@@ -58,12 +58,13 @@ Solo dibuja las líneas que se ven, así que desplazarse por 200 000 líneas cue
 
 **Logo del agente en la pestaña**: si en una pestaña corre un agente de programación, a la derecha del título (justo antes del botón de cerrar) sale su logo: Claude Code, Codex (OpenAI), Antigravity (`agy`), Gemini CLI, GitHub Copilot CLI, Cursor (`cursor-agent`), opencode, Amp, Grok, Qwen Code, Kiro, Mistral Vibe, Goose, Cline, Kimi, Junie y Kilo Code. Se detecta por el proceso que tiene el terminal, no por lo que escribiste, así que funciona con alias, `npx`, scripts que lo lanzan o sin integración con la shell. Mientras no cambia el programa en primer plano solo cuesta una llamada al sistema. Los logos monocromos toman el color del título; los de color llevan el suyo. Son los trazados SVG oficiales, que midterm rellena él mismo (con antialiasing, degradados y desenfoque), sin dependencias.
 
-**Paneles inteligentes** (los dos botones de arriba a la derecha): un panel con todos tus agentes y otro con los servidores web que tienes en marcha. Se ponen como un panel más de la pestaña, en una columna a la derecha (con los dos abiertos comparten columna: agentes arriba, puertos abajo), así que se redimensionan, se mueven con `⌘⌥` + flechas, se pliegan y se cierran con `⌘W` como cualquier otro. El botón vuelve a cerrarlos.
+**Paneles inteligentes** (los tres botones de arriba a la derecha): un panel con todos tus agentes, otro con los servidores web que tienes en marcha y otro con tus procesos. Se ponen como un panel más de la pestaña, en una columna a la derecha (si abres varios comparten columna: agentes arriba, puertos debajo y procesos al final), así que se redimensionan, se mueven con `⌘⌥` + flechas, se pliegan y se cierran con `⌘W` como cualquier otro. El botón vuelve a cerrarlos.
 
 - **Agentes** (`⇧⌘A`): los de todas las pestañas y ventanas, lo que te necesita primero. De Claude Code se sabe todo por `OSC 7501`: si trabaja (y desde cuándo), qué hace («Revisando src/app.rs»), sus subagentes, si espera que apruebes un permiso o contestes una pregunta, o si ha terminado su turno (bien o con error). Codex, Gemini CLI, opencode, Amp… se reconocen por su proceso y se ve si están activos o en reposo. Clic (o `↩`) en uno te lleva a su panel; `s` (o el botón ■) lo detiene con `Esc`, como si lo pulsaras allí.
 - **Puertos** (`⇧⌘L`): los servidores web de tu usuario con el título de su página, el framework (Vite, Next.js, Astro…), lo que ejecuta, su carpeta y la pestaña de midterm que lo lanzó (clic para ir). Avisa si escucha en todas las interfaces («visible en la red»). `↩` lo abre en el navegador, `c` copia la URL y `x` (o la papelera) lo para sin preguntar: la fila dice «Parando…» hasta que suelta el puerto y, si en 2 s no ha terminado por las buenas, se mata (`x` otra vez lo mata ya). Los puertos que no son web (bases de datos, el inspector de Node, AirPlay…) van plegados abajo (`a`). Se leen con libproc cada 3 s solo mientras se ve el panel, y a cada puerto nuevo se le pregunta una vez si habla HTTP (a los de Redis, Postgres y compañía, nunca).
 - **Avisos**: cuando un agente que no estás viendo te necesita o termina, sale una tarjeta arriba a la derecha (clic o `⌘J` para ir) y el botón de agentes lleva el número de los que te esperan. Con midterm en segundo plano, el aviso es de macOS (pulsarlo te lleva al panel del agente) y, si te espera, rebota el Dock. `agent_notifications = false` quita los de macOS. `⌘J` en cualquier momento salta al agente que más te necesita.
-- `midterm --agents --ports` abre la ventana con los paneles ya puestos.
+- **Procesos** (`⇧⌘M`): tus procesos con su CPU (en % de un núcleo, como el Monitor de Actividad), su memoria (la huella física, la misma columna «Memoria»), cuánto llevan en marcha, lo que ejecutan o la app a la que pertenecen (los ayudantes de Chrome son de «Google Chrome»), su carpeta, los puertos en que escuchan, el pid y la pestaña de midterm que los lanzó (clic para ir). Arriba, la CPU de toda la máquina y la memoria usada (amarilla o roja si hay presión de memoria). Se ordenan por CPU, memoria o los más recientes (`s` o clic en la columna), `/` filtra por nombre, comando, carpeta, pid o puerto (`Esc` lo borra) y `x` (o la papelera) para el proceso sin preguntar, como en el panel de puertos: «Parando…» hasta que termina, a los 2 s se mata si sigue (`x` otra vez o `⇧X`, ya). midterm y `loginwindow` (cerraría la sesión) no se pueden parar desde aquí. Los de macOS (Finder, Spotlight…) salen más apagados. Se leen con libproc cada 2 s solo mientras se ve el panel (unos 3 ms por lectura). Los de otros usuarios (root y los demonios del sistema) no salen: macOS no deja leerlos sin privilegios y tampoco se podrían parar.
+- `midterm --agents --ports --procs` abre la ventana con los paneles ya puestos.
 
 **Vista previa de ficheros** (como Quick Peek de better-claude): pasa el ratón por una ruta que exista en la salida (`ls`, `git status`, un error del compilador, una respuesta de Claude Code…) y se subraya; al momento se abre a su lado una tarjeta con lo que hay dentro, sin quitarte el foco:
 
@@ -95,7 +96,7 @@ Las rutas relativas se buscan en la carpeta de la shell y en las que recibe el c
 | `⌘1`…`⌘9`, `⌃⇥`, `⌘⇧←/→` | Cambiar de pestaña |
 | `⌘P` | Paleta de comandos e historial |
 | `⌘E` | Panel de cambios (git diff) |
-| `⇧⌘A` / `⇧⌘L` | Panel de agentes / de puertos |
+| `⇧⌘A` / `⇧⌘L` / `⇧⌘M` | Panel de agentes / de puertos / de procesos |
 | `⌘J` | Ir al agente que te necesita |
 | Clic en una ruta | Entrar en la carpeta (`cd`) o abrir el fichero |
 | `⌘`+clic en una ruta | Mostrarla en el Finder (`⌘⌥`+clic: abrirla) |
@@ -189,10 +190,13 @@ En bash todo funciona menos los bloques.
 | `app.rs` | Ventana, teclado, ratón, pestañas, paneles y acciones |
 | `app/windows.rs` | Varias ventanas en el mismo proceso: la del evento en curso usa los campos de `App` y las demás guardan los suyos aparte |
 | `app/tabdrag.rs` | Arrastrar pestañas: reordenar, llevar a otra ventana, sacar a una nueva o soltar como columna |
-| `smart.rs` | Paneles inteligentes (agentes y puertos): filas, botones, teclado, avisos en la ventana y botones de la barra |
+| `smart.rs` | Paneles inteligentes (agentes, puertos y procesos): filas, botones, teclado, avisos en la ventana y botones de la barra |
+| `smart/procview.rs` | Vista del panel de procesos: columnas, orden, filtro y parar |
 | `app/smartglue.rs` | Los paneles inteligentes dentro de la App: como hojas del árbol de paneles, sus datos de todas las ventanas y los avisos |
 | `agentstatus.rs` | Estado de cada agente (OSC 7501 o, si no lo cuenta, por su salida) |
 | `ports.rs` | Puertos en escucha con libproc (sin `lsof`), su proceso y carpeta, y si hablan HTTP (título y framework) |
+| `procs.rs` | Tus procesos con libproc: CPU por diferencia entre lecturas, memoria, arranque, puertos, y la CPU y memoria de la máquina |
+| `app/procglue.rs` | El panel de procesos dentro de la App: lecturas mientras se ve, filas con la pestaña que los lanzó y pararlos |
 | `notify.rs` | Avisos del Centro de notificaciones (UserNotifications por el runtime de Objective‑C, sin dependencias) |
 
 El truco de los bloques: al recibir `133;A`, midterm abre un hipervínculo OSC 8 interno (`midterm:<id>`), que se cierra al ejecutar el comando. Así las celdas del prompt llevan la marca, que se mueve con el texto al hacer scroll, al redimensionar (reflow) y al salir del historial. No hay que llevar la cuenta de números de línea.

@@ -207,6 +207,29 @@ pub fn listens(pid: u32) -> bool {
     !mac::listening(pid).is_empty()
 }
 
+// Lo mismo que se mira aquí de cada proceso, para el panel de procesos.
+
+/// Puertos TCP en los que escucha, sin repetir.
+pub fn listening_ports(pid: u32) -> Vec<u16> {
+    let mut v: Vec<u16> = mac::listening(pid).into_iter().map(|s| s.port).collect();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
+pub fn process_args(pid: u32) -> Vec<String> {
+    mac::args(pid)
+}
+
+pub fn process_path(pid: u32) -> Option<String> {
+    mac::pid_path(pid)
+}
+
+/// Binario de macOS (no es tuyo aunque se ejecute con tu usuario).
+pub fn system_binary(path: &str) -> bool {
+    is_system(path)
+}
+
 fn is_system(path: &str) -> bool {
     ["/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/", "/Library/Apple/"].iter().any(|p| path.starts_with(p))
 }

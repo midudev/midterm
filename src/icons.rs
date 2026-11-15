@@ -35,6 +35,8 @@ pub enum Icon {
     ArrowRight,
     Reload,
     Trash,
+    /// Panel de procesos: la línea de un pulso.
+    Activity,
 }
 
 /// Grosor del trazo, en unidades de la caja de 24.
@@ -201,6 +203,14 @@ impl Icon {
                 circle.push((21.0, 8.0));
                 lines(vec![circle, vec![(21.0, 3.0), (21.0, 8.0), (16.0, 8.0)]])
             },
+            Icon::Activity => lines(vec![vec![
+                (22.0, 12.0),
+                (18.0, 12.0),
+                (15.0, 21.0),
+                (9.0, 3.0),
+                (6.0, 12.0),
+                (2.0, 12.0),
+            ]]),
             Icon::Trash => {
                 let mut can = vec![(19.0, 6.0)];
                 arc(&mut can, (17.0, 20.0), 2.0, 0.0, 90.0);
@@ -308,6 +318,7 @@ mod tests {
             Icon::ArrowRight,
             Icon::Reload,
             Icon::Trash,
+            Icon::Activity,
         ] {
             let px = rasterize(icon, 32);
             let ink = px.iter().filter(|&&a| a > 128).count();

@@ -111,6 +111,7 @@ strings! {
     ActChanges => "View changes (git diff)", "Ver cambios (git diff)";
     ActAgents => "Agents panel", "Panel de agentes";
     ActPorts => "Ports panel (web servers)", "Panel de puertos (servidores web)";
+    ActProcs => "Processes panel (CPU and memory)", "Panel de procesos (CPU y memoria)";
     ActJumpAgent => "Go to the agent that needs you", "Ir al agente que te necesita";
     ActCopyLastOutput => "Copy last command output", "Copiar salida del último comando";
     ActCopyLastCommand => "Copy last command", "Copiar último comando";
@@ -231,8 +232,8 @@ strings! {
     MetalFailed => "Metal: {}", "Metal: {}";
     NoMonospaceFont => "no monospace font found", "no se encontró ninguna fuente monoespaciada";
     StartFailed => "couldn't start: {}", "no se pudo iniciar: {}";
-    CliHelp => "Usage: midterm [--cwd <directory>] [--diff] [--agents] [--ports]\n\n  --diff    also opens the changes panel (git diff)\n  --agents  also opens the agents panel\n  --ports   also opens the ports panel (web servers)",
-        "Uso: midterm [--cwd <directorio>] [--diff] [--agents] [--ports]\n\n  --diff    abre también el panel de cambios (git diff)\n  --agents  abre también el panel de agentes\n  --ports   abre también el panel de puertos (servidores web)";
+    CliHelp => "Usage: midterm [--cwd <directory>] [--diff] [--agents] [--ports] [--procs]\n\n  --diff    also opens the changes panel (git diff)\n  --agents  also opens the agents panel\n  --ports   also opens the ports panel (web servers)\n  --procs   also opens the processes panel (CPU and memory)",
+        "Uso: midterm [--cwd <directorio>] [--diff] [--agents] [--ports] [--procs]\n\n  --diff    abre también el panel de cambios (git diff)\n  --agents  abre también el panel de agentes\n  --ports   abre también el panel de puertos (servidores web)\n  --procs   abre también el panel de procesos (CPU y memoria)";
 
     // ── Command blocks ──
     BlockRunning => "● running", "● en curso";
@@ -313,6 +314,7 @@ strings! {
     // ── Smart panels (agents and ports) ──
     SmartAgents => "Agents", "Agentes";
     SmartPorts => "Ports", "Puertos";
+    SmartProcs => "Processes", "Procesos";
     SmartWaiting1 => "1 waiting for you", "1 te espera";
     SmartWaitingN => "{} waiting for you", "{} te esperan";
     SmartWorking1 => "1 working", "1 trabajando";
@@ -328,6 +330,8 @@ strings! {
     SmartHintStop => "stop", "parar";
     SmartHintOthers => "others", "otros";
     SmartHintReload => "reload", "recargar";
+    SmartHintFilter => "filter", "filtrar";
+    SmartHintSort => "sort", "ordenar";
     SmartNoAgents => "No agents running", "Ningún agente en marcha";
     SmartNoAgentsDetail => "Start Claude Code, Codex, Gemini… in any tab", "Abre Claude Code, Codex, Gemini… en cualquier pestaña";
     SmartAgo => "{} ago", "hace {}";
@@ -343,6 +347,20 @@ strings! {
     SmartOtherWindowTab => "Other window · tab {}", "Otra ventana · pestaña {}";
     SmartStopped => "Stopped :{} ({})", "Parado :{} ({})";
     SmartStopFailed => "Couldn't stop :{}", "No se ha podido parar :{}";
+    SmartProcsLoading => "Reading processes…", "Leyendo procesos…";
+    SmartProcs1 => "1 process", "1 proceso";
+    SmartProcsN => "{} processes", "{} procesos";
+    SmartProcsFilter => "filter by name, command, folder, port…", "filtra por nombre, comando, carpeta, puerto…";
+    SmartNoProcsMatch => "No process matches “{}”", "Ningún proceso coincide con «{}»";
+    SmartColMem => "Memory", "Memoria";
+    SmartColTime => "Time", "Tiempo";
+    SmartProcsCpu => "CPU {}", "CPU {}";
+    SmartProcsMem => "Memory {} of {}", "Memoria {} de {}";
+    SmartProcSuspended => "suspended", "detenido";
+    SmartPid => "pid {}", "pid {}";
+    SmartProcStopped => "Stopped {} ({})", "Parado {} ({})";
+    SmartProcStopFailed => "Couldn't stop {}", "No se ha podido parar {}";
+    SmartProcProtected => "{} can't be stopped from here", "{} no se puede parar desde aquí";
     SmartNoAgentWaiting => "No agent needs you", "Ningún agente te necesita";
     SmartDoneIn => "Done in {}", "Ha terminado en {}";
     SmartFailedIn => "Failed after {}", "Ha fallado tras {}";

@@ -1,11 +1,11 @@
-//! Los paneles inteligentes (agentes y puertos) dentro de la App: abrirlos como paneles de la
+//! Los paneles inteligentes (agentes, puertos y procesos) dentro de la App: abrirlos como paneles de la
 //! pestaña, prepararles los datos de todas las ventanas, repartirles el teclado y el ratón, y los
 //! avisos de los agentes (dentro de la ventana o, con la app detrás, del sistema).
 
 use super::*;
 use crate::agentstatus::{self, State};
 use crate::ports::{Port, Watcher};
-use crate::smart::{self, AgentRow, BarState, Intent, Kind, Notice, PortRow, SmartPane};
+use crate::smart::{self, AgentRow, BarState, Intent, Kind, Notice, PortRow, ProcRow, SmartPane};
 
 /// Cada cuánto se vuelven a leer los puertos mientras se ve su panel.
 const PORTS_EVERY: Duration = Duration::from_secs(3);
@@ -47,7 +47,7 @@ struct Stopping {
 }
 
 impl App {
-    fn smart_in_tab(&self, tab: &Tab, kind: Kind) -> Option<usize> {
+    pub(super) fn smart_in_tab(&self, tab: &Tab, kind: Kind) -> Option<usize> {
         let mut ids = Vec::new();
         tab.root.panes(&mut ids);
         ids.into_iter().find(|id| self.smart.get(id).is_some_and(|s| s.kind == kind))
@@ -91,13 +91,23 @@ impl App {
         }
     }
 
-    /// Pone el panel en la pestaña: una columna a la derecha de todo o, si ya está el otro
-    /// panel inteligente, debajo (agentes) o encima (puertos) de él, en su misma columna.
+    /// Pone el panel en la pestaña: una columna a la derecha de todo o, si ya hay otro panel
+    /// inteligente, en su columna, en este orden de arriba abajo: agentes, puertos y procesos.
     fn open_smart(&mut self, kind: Kind) {
         if self.tabs.get(self.active).is_none() {
             return;
         }
-        let other = self.smart_here(if kind == Kind::Agents { Kind::Ports } else { Kind::Agents });
+        const ORDER: [Kind; 3] = [Kind::Agents, Kind::Ports, Kind::Procs];
+        let rank = |k: Kind| ORDER.iter().position(|o| *o == k).unwrap_or(0);
+        let open: Vec<(Kind, usize)> =
+            ORDER.iter().filter(|k| **k != kind).filter_map(|k| self.smart_here(*k).map(|id| (*k, id))).collect();
+        // Debajo del último que va antes que él o, si no hay, encima del primero que va después.
+        let other = open
+            .iter()
+            .rev()
+            .find(|(k, _)| rank(*k) < rank(kind))
+            .map(|(_, id)| (*id, false))
+            .or_else(|| open.iter().find(|(k, _)| rank(*k) > rank(kind)).map(|(_, id)| (*id, true)));
         let id = self.next_id;
         self.next_id += 1;
         self.smart.insert(id, SmartPane::new(kind));
@@ -105,8 +115,8 @@ impl App {
             (self.layout.content, self.layout.sizes.gap, self.gfx.as_ref().map_or(8.0, |g| g.fonts.cell_w));
         let tab = &mut self.tabs[self.active];
         match other {
-            Some(o) => {
-                tab.root.insert(o, Node::leaf(id), false, kind == Kind::Agents);
+            Some((o, before)) => {
+                tab.root.insert(o, Node::leaf(id), false, before);
             },
             None => {
                 // Unas 56 columnas, sin dejar al terminal con menos de 40.
@@ -122,6 +132,7 @@ impl App {
         match kind {
             Kind::Ports => self.request_ports(false),
             Kind::Agents => crate::notify::request_permission(),
+            Kind::Procs => self.request_procs(),
         }
     }
 
@@ -167,34 +178,14 @@ impl App {
 
     /// Los puertos, con el panel de midterm que lanzó cada uno (si lo lanzó uno).
     pub(super) fn port_rows(&self) -> Vec<PortRow> {
-        let mut shells: Vec<(u32, usize, String)> = Vec::new();
-        for win in self.windows() {
-            for (ti, tab) in win.tabs.iter().enumerate() {
-                let mut ids = Vec::new();
-                tab.root.panes(&mut ids);
-                for id in ids {
-                    if let Some(p) = self.panes.get(&id) {
-                        let place = if win.current {
-                            i18n::tf(S::SmartTab, &[&(ti + 1)])
-                        } else {
-                            i18n::tf(S::SmartOtherWindowTab, &[&(ti + 1)])
-                        };
-                        shells.push((p.pid(), id, place));
-                    }
-                }
-            }
-        }
+        let shells = self.pane_shells();
         let home = config::home_dir();
         self.ports
             .list
             .iter()
             .map(|port| {
                 let owner = port.ancestors.iter().find_map(|pid| shells.iter().find(|(s, _, _)| s == pid));
-                let project = port.cwd.as_ref().map_or_else(String::new, |c| match c.strip_prefix(&home) {
-                    Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
-                    Ok(rest) => format!("~/{}", rest.display()),
-                    Err(_) => c.display().to_string(),
-                });
+                let project = port.cwd.as_deref().map_or_else(String::new, |c| procglue::short_path(&home, c));
                 PortRow {
                     port: port.clone(),
                     pane: owner.map(|(_, id, _)| *id),
@@ -209,6 +200,7 @@ impl App {
         BarState {
             agents_open: self.smart_here(Kind::Agents).is_some(),
             ports_open: self.smart_here(Kind::Ports).is_some(),
+            procs_open: self.smart_here(Kind::Procs).is_some(),
             waiting: agents.iter().filter(|a| a.status.state == State::Waiting).count(),
             unseen,
             working: agents.iter().any(|a| a.status.state == State::Working),
@@ -233,15 +225,35 @@ impl App {
         &self,
         agents: &'a [AgentRow],
         ports: &'a [PortRow],
+        procs: &'a [ProcRow],
         stopping: &'a [u32],
         spin: u64,
     ) -> smart::Data<'a> {
-        smart::Data { agents, ports, ports_loading: !self.ports.loaded, stopping, now: Instant::now(), spin }
+        let (procs_loading, system) = self.procs_info();
+        smart::Data {
+            agents,
+            ports,
+            ports_loading: !self.ports.loaded,
+            procs,
+            procs_loading,
+            system,
+            stopping,
+            now: Instant::now(),
+            spin,
+        }
     }
 
-    /// Procesos que se están parando (su fila lo indica).
+    /// Procesos que se están parando desde el panel de puertos o el de procesos (su fila lo
+    /// indica en los dos).
     pub(super) fn ports_stopping(&self) -> Vec<u32> {
-        self.ports.stopping.iter().map(|s| s.pid).collect()
+        self.ports.stopping.iter().map(|s| s.pid).chain(self.procs_stopping()).collect()
+    }
+
+    /// Que la siguiente lectura de puertos sea ya (un proceso ha terminado).
+    pub(super) fn ports_soon(&mut self) {
+        if self.wants_ports() {
+            self.ports.soon = Some(Instant::now());
+        }
     }
 
     /// Hay que leer los puertos: se ve su panel en alguna ventana.
@@ -286,6 +298,9 @@ impl App {
         let mut at = |t: Instant| wake = Some(wake.map_or(t, |w: Instant| w.min(t)));
         // Antes que la lectura: un servidor que acaba de terminar pide una enseguida.
         if let Some(t) = self.stop_wake(now) {
+            at(t);
+        }
+        if let Some(t) = self.procs_wake(now) {
             at(t);
         }
         if self.wants_ports() && !self.ports.in_flight {
@@ -502,6 +517,7 @@ impl App {
                 self.toast(i18n::tf(S::PathCopied, &[&url]));
             },
             Intent::Kill(pid) => self.stop_port(pid),
+            Intent::StopProc(pid, force) => self.stop_proc(pid, force),
             Intent::Reload => self.request_ports(true),
             Intent::Unfocus => {
                 let to = layout::neighbor(&self.layout.panes, id, Dir::Left)

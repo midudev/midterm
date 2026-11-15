@@ -36,6 +36,7 @@ use crate::renderer::{Frame, Renderer};
 use crate::themes;
 
 mod diffglue;
+mod procglue;
 mod smartglue;
 mod tabdrag;
 mod windows;
@@ -153,7 +154,7 @@ pub struct App {
     toast: Option<(String, Instant)>,
     zoom: f32,
     initial_cwd: Option<PathBuf>,
-    /// Paneles inteligentes que se abren al arrancar (`--agents`, `--ports`).
+    /// Paneles inteligentes que se abren al arrancar (`--agents`, `--ports`, `--procs`).
     initial_panels: Vec<crate::smart::Kind>,
     frame: Frame,
     clipboard: Clipboard,
@@ -189,11 +190,13 @@ pub struct App {
     /// Pestaña que se está arrastrando y lo que dibuja esta ventana mientras tanto.
     tab_drag: Option<tabdrag::TabDrag>,
     drag_hint: Option<tabdrag::DragHint>,
-    /// Paneles inteligentes (agentes y puertos): hojas del árbol de paneles como los terminales,
+    /// Paneles inteligentes (agentes, puertos y procesos): hojas del árbol de paneles como los terminales,
     /// de todas las ventanas (una pestaña se puede llevar a otra).
     smart: HashMap<usize, crate::smart::SmartPane>,
     /// Puertos en escucha (los lee otro hilo mientras se ve su panel).
     ports: smartglue::PortsState,
+    /// Procesos (también los lee otro hilo mientras se ve su panel).
+    procs: procglue::ProcsState,
     /// Avisos de agentes dentro de la ventana enfocada, dónde se dibujaron y el que está bajo el ratón.
     notices: Vec<crate::smart::Notice>,
     notices_drawn: Vec<(Rect, usize)>,
@@ -340,6 +343,7 @@ impl App {
             drag_hint: None,
             smart: HashMap::new(),
             ports: Default::default(),
+            procs: Default::default(),
             notices: Vec::new(),
             notices_drawn: Vec::new(),
             notice_hover: None,
@@ -964,6 +968,7 @@ impl App {
             Action::Changes => self.toggle_diff(),
             Action::Agents => self.smart_shortcut(crate::smart::Kind::Agents),
             Action::Ports => self.smart_shortcut(crate::smart::Kind::Ports),
+            Action::Procs => self.smart_shortcut(crate::smart::Kind::Procs),
             Action::JumpAgent => self.jump_to_agent(),
             Action::Quit => self.exit = true,
         }
@@ -1765,6 +1770,7 @@ impl App {
             "p" => self.open_palette(),
             "a" if shift => self.do_action(Action::Agents),
             "l" if shift => self.do_action(Action::Ports),
+            "m" if shift => self.do_action(Action::Procs),
             "j" => self.do_action(Action::JumpAgent),
             "a" => self.do_action(Action::SelectAll),
             "q" => self.do_action(Action::Quit),
@@ -2197,7 +2203,11 @@ impl App {
     fn tab_bar_click(&mut self, x: f32, y: f32, button: MouseButton) {
         let Some(bar) = &self.layout.bar else { return };
         // Botones de los paneles inteligentes, arriba a la derecha.
-        let tools = [(bar.agents, crate::smart::Kind::Agents), (bar.ports, crate::smart::Kind::Ports)];
+        let tools = [
+            (bar.agents, crate::smart::Kind::Agents),
+            (bar.ports, crate::smart::Kind::Ports),
+            (bar.procs, crate::smart::Kind::Procs),
+        ];
         if let Some((_, kind)) = tools.iter().find(|(r, _)| r.contains(x, y)) {
             if button == MouseButton::Left {
                 self.toggle_smart(*kind);
@@ -2569,6 +2579,8 @@ impl App {
         let (agent_rows, unseen) = self.agent_rows();
         let port_rows =
             if self.smart_here(crate::smart::Kind::Ports).is_some() { self.port_rows() } else { Vec::new() };
+        let proc_rows =
+            if self.smart_here(crate::smart::Kind::Procs).is_some() { self.proc_rows() } else { Vec::new() };
         let bar_state = self.bar_state(&agent_rows, unseen);
         // El permiso para los avisos de macOS se pide al ver el primer agente (el sistema pregunta
         // una sola vez), no al primer aviso, que si no se perdería.
@@ -2593,7 +2605,7 @@ impl App {
         let now = Instant::now();
         let mut marquee_wake = None;
         let stopping = self.ports_stopping();
-        let smart_data = self.smart_data(&agent_rows, &port_rows, &stopping, self.spin_step());
+        let smart_data = self.smart_data(&agent_rows, &port_rows, &proc_rows, &stopping, self.spin_step());
         let occluded = self.occluded;
         let flash = self.flash_alpha();
         let Some(g) = self.gfx.as_mut() else { return };
@@ -2698,7 +2710,7 @@ impl App {
             draw::track_marquees(&mut self.marquees, hovered_tab, now);
             marquee_wake = draw::draw_tab_bar(&mut ctx, &bar, &infos, w, hover, spin, &mut self.marquees, now);
             self.marquees.retain(|m| m.tab < infos.len() && (m.hovered || m.shift > 0.0));
-            crate::smart::draw_bar_buttons(&mut ctx, bar.agents, bar.ports, &bar_state, hover);
+            crate::smart::draw_bar_buttons(&mut ctx, [bar.agents, bar.ports, bar.procs], &bar_state, hover);
             tabdrag::draw(&mut ctx, &bar, self.drag_hint.as_ref(), self.tab_drag.as_ref());
             // Con el panel de cambios a pantalla completa no se ve ningún panel del terminal.
             if let Some(s) = self.search.as_ref().filter(|_| !diff_covers) {
@@ -2752,6 +2764,7 @@ impl App {
                 let tips = [
                     (bar.agents, crate::smart::Kind::Agents.title(), "⇧⌘A"),
                     (bar.ports, crate::smart::Kind::Ports.title(), "⇧⌘L"),
+                    (bar.procs, crate::smart::Kind::Procs.title(), "⇧⌘M"),
                 ];
                 if let Some((r, label, keys)) = tips.iter().find(|(r, _, _)| r.contains(x, y)) {
                     crate::smart::draw_tooltip(&mut ctx, *r, label, keys, w);
@@ -2889,6 +2902,7 @@ impl ApplicationHandler<UserEvent> for App {
             },
             UserEvent::Activity => self.redraw_all(),
             UserEvent::Ports(list) => self.ports_loaded(list),
+            UserEvent::Procs(snap) => self.procs_loaded(*snap),
             UserEvent::FocusPane(pane) => self.go_to_pane(pane),
             UserEvent::AgentWaiting(pane) => self.agent_event(pane, None),
             UserEvent::AgentDone { pane, ok, secs } => self.agent_event(pane, Some((ok, secs))),

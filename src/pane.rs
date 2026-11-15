@@ -54,6 +54,8 @@ pub enum UserEvent {
     Peek(Box<crate::peek::Loaded>),
     /// Puertos en escucha leídos en otro hilo (panel de puertos).
     Ports(Vec<crate::ports::Port>),
+    /// Procesos leídos en otro hilo (panel de procesos).
+    Procs(Box<crate::procs::Snapshot>),
     /// Se ha pulsado el aviso de macOS de un agente: hay que ir a su panel.
     FocusPane(usize),
     /// El agente del panel (OSC 7501) ha pasado a esperar al usuario: un permiso, una pregunta…

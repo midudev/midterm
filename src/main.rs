@@ -23,6 +23,7 @@ mod palette;
 mod pane;
 mod peek;
 mod ports;
+mod procs;
 mod prefs;
 mod quicklook;
 mod renderer;
@@ -91,6 +92,7 @@ fn main() {
             "--diff" => diff = true,
             "--agents" => panels.push(smart::Kind::Agents),
             "--ports" => panels.push(smart::Kind::Ports),
+            "--procs" | "--processes" => panels.push(smart::Kind::Procs),
             "--version" | "-V" => {
                 println!("midterm {}", env!("CARGO_PKG_VERSION"));
                 return;

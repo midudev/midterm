@@ -1,4 +1,5 @@
-//! Paneles inteligentes: los agentes de todas las pestañas y los servidores web en marcha.
+//! Paneles inteligentes: los agentes de todas las pestañas, los servidores web en marcha y tus
+//! procesos.
 //!
 //! Son hojas del árbol de paneles de la pestaña, como un terminal (se dividen, se redimensionan,
 //! se mueven con ⌘⌥ + flechas y se cierran con ⌘W), pero no tienen shell: los dibuja midterm con
@@ -23,10 +24,14 @@ use crate::layout::Rect;
 use crate::ports::Port;
 use crate::renderer::{L_PANE_UI, L_TERM, L_TOP, L_UI};
 
+mod procview;
+pub use procview::ProcRow;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Agents,
     Ports,
+    Procs,
 }
 
 impl Kind {
@@ -34,6 +39,7 @@ impl Kind {
         match self {
             Kind::Agents => Icon::Bot,
             Kind::Ports => Icon::Globe,
+            Kind::Procs => Icon::Activity,
         }
     }
 
@@ -41,6 +47,7 @@ impl Kind {
         t(match self {
             Kind::Agents => S::SmartAgents,
             Kind::Ports => S::SmartPorts,
+            Kind::Procs => S::SmartProcs,
         })
     }
 }
@@ -69,7 +76,12 @@ pub struct Data<'a> {
     pub ports: &'a [PortRow],
     /// Aún no ha llegado la primera lectura de puertos.
     pub ports_loading: bool,
-    /// Procesos que se están parando (su fila lo dice hasta que dejan de escuchar).
+    pub procs: &'a [ProcRow],
+    /// Aún no ha llegado la primera lectura de procesos.
+    pub procs_loading: bool,
+    /// Lo que se usa de la máquina entera (CPU y memoria).
+    pub system: crate::procs::System,
+    /// Procesos que se están parando (su fila lo dice hasta que terminan o dejan de escuchar).
     pub stopping: &'a [u32],
     pub now: Instant,
     /// Paso del indicador de trabajo (el mismo que el de las pestañas).
@@ -90,6 +102,8 @@ pub enum Intent {
     Copy(String),
     /// Parar el proceso (sin preguntar; otra vez mientras se para, a la fuerza).
     Kill(u32),
+    /// Parar un proceso del panel de procesos (`true`: matarlo ya, sin esperar).
+    StopProc(u32, bool),
     Reload,
     /// Devolver el foco al terminal.
     Unfocus,
@@ -112,12 +126,16 @@ enum Hit {
     Row(usize),
     Button(usize, Btn),
     Place(usize),
+    /// Cabecera del panel de procesos: ordenar por una columna o escribir el filtro.
+    Sort(procview::Sort),
+    Filter,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RowKey {
     Pane(usize),
     Port(u32, u16),
+    Proc(u32),
 }
 
 /// Lo que se puede hacer con cada fila dibujada (para el teclado y el ratón).
@@ -145,6 +163,7 @@ pub struct SmartPane {
     hover: Option<Hit>,
     /// Puertos que no son web (desplegados).
     show_others: bool,
+    procs: procview::ProcView,
     rows: Vec<RowAct>,
     body: Rect,
     content_h: f32,
@@ -160,6 +179,7 @@ impl SmartPane {
             hits: Vec::new(),
             hover: None,
             show_others: false,
+            procs: Default::default(),
             rows: Vec::new(),
             body: Rect::default(),
             content_h: 0.0,
@@ -171,6 +191,11 @@ impl SmartPane {
     pub fn key(&mut self, ev: &KeyEvent, mods: ModifiersState) -> Intent {
         if mods.control_key() || mods.alt_key() {
             return Intent::None;
+        }
+        if self.kind == Kind::Procs {
+            if let Some(i) = self.procs_key(ev, mods) {
+                return i;
+            }
         }
         let ch = match ev.key_without_modifiers().as_ref() {
             Key::Character(c) => c.to_lowercase(),
@@ -194,7 +219,7 @@ impl SmartPane {
             Key::Named(NamedKey::PageUp) if n > 0 => return select(self, cur.map_or(0, |i| i.saturating_sub(5))),
             Key::Named(NamedKey::Enter) => {
                 return match (self.kind, row) {
-                    (Kind::Agents, Some(r)) => r.pane.map_or(Intent::None, Intent::Go),
+                    (Kind::Agents | Kind::Procs, Some(r)) => r.pane.map_or(Intent::None, Intent::Go),
                     (Kind::Ports, Some(r)) => match (r.url, r.pane) {
                         (Some(u), _) => Intent::Open(u),
                         (None, Some(p)) => Intent::Go(p),
@@ -239,7 +264,7 @@ impl SmartPane {
         let changed = hit != self.hover;
         self.hover = hit;
         let icon = match hit {
-            Some(Hit::Row(_)) if self.kind == Kind::Ports => CursorIcon::Default,
+            Some(Hit::Row(_)) if self.kind != Kind::Agents => CursorIcon::Default,
             Some(_) => CursorIcon::Pointer,
             None => CursorIcon::Default,
         };
@@ -270,6 +295,7 @@ impl SmartPane {
                 }
             },
             Hit::Place(i) => row(i).and_then(|r| r.pane).map_or(Intent::None, Intent::Go),
+            Hit::Sort(_) | Hit::Filter => self.procs_press(hit),
             Hit::Button(i, b) => {
                 let Some(r) = row(i) else { return Intent::None };
                 self.selected = Some(r.key);
@@ -279,6 +305,7 @@ impl SmartPane {
                     (Btn::Open, _) => r.url.map_or(Intent::None, Intent::Open),
                     (Btn::Copy, _) => r.url.map_or(Intent::None, Intent::Copy),
                     (Btn::Kill, RowKey::Port(pid, _)) => Intent::Kill(pid),
+                    (Btn::Kill, RowKey::Proc(pid)) => Intent::StopProc(pid, false),
                     (Btn::Kill, _) => Intent::None,
                 }
             },
@@ -317,6 +344,7 @@ impl SmartPane {
         match self.kind {
             Kind::Agents => self.draw_agents(ctx, focused, data),
             Kind::Ports => self.draw_ports(ctx, focused, data),
+            Kind::Procs => self.draw_procs(ctx, focused, data, bg),
         }
     }
 
@@ -386,6 +414,7 @@ impl SmartPane {
                     vec![(i18n::plural(web, S::SmartServers1, S::SmartServersN), theme.muted)]
                 }
             },
+            Kind::Procs => procview::summary(theme, data),
         };
         for (text, color) in parts {
             let room = ((right - x) / cw).floor() as usize;
@@ -419,6 +448,14 @@ impl SmartPane {
                 ("g", t(S::SmartHintGo)),
                 ("a", t(S::SmartHintOthers)),
                 ("r", t(S::SmartHintReload)),
+            ],
+            Kind::Procs => vec![
+                ("↑↓", t(S::SmartHintSelect)),
+                ("x", t(S::SmartHintStop)),
+                ("/", t(S::SmartHintFilter)),
+                ("s", t(S::SmartHintSort)),
+                ("g", t(S::SmartHintGo)),
+                ("esc", t(S::SmartHintBack)),
             ],
         };
         let mut x = r.x + (cw * 1.5).round();
@@ -869,6 +906,7 @@ pub struct BarState {
     /// El panel está abierto en la pestaña que se ve.
     pub agents_open: bool,
     pub ports_open: bool,
+    pub procs_open: bool,
     /// Agentes que te esperan (sale el número) y que han terminado sin que lo vieras (un punto).
     pub waiting: usize,
     pub unseen: bool,
@@ -876,12 +914,19 @@ pub struct BarState {
     pub working: bool,
 }
 
-/// Dibuja los dos botones de arriba a la derecha.
-pub fn draw_bar_buttons(ctx: &mut Ctx, agents: Rect, ports: Rect, st: &BarState, hover: Option<(f32, f32)>) {
+/// Dibuja los botones de arriba a la derecha.
+pub fn draw_bar_buttons(
+    ctx: &mut Ctx,
+    [agents, ports, procs]: [Rect; 3],
+    st: &BarState,
+    hover: Option<(f32, f32)>,
+) {
     let theme = ctx.theme;
     let s = ctx.scale;
     let radius = (6.0 * s).round();
-    for (r, kind, open) in [(agents, Kind::Agents, st.agents_open), (ports, Kind::Ports, st.ports_open)] {
+    let buttons =
+        [(agents, Kind::Agents, st.agents_open), (ports, Kind::Ports, st.ports_open), (procs, Kind::Procs, st.procs_open)];
+    for (r, kind, open) in buttons {
         if r.w <= 0.0 {
             continue;
         }

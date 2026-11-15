@@ -792,6 +792,7 @@ pub struct TabBar {
     /// Botones de los paneles inteligentes, arriba a la derecha (ver `smart::draw_bar_buttons`).
     pub agents: Rect,
     pub ports: Rect,
+    pub procs: Rect,
 }
 
 pub struct TabInfo {
@@ -943,10 +944,11 @@ pub fn tab_bar_layout(fonts: &Fonts, scale: f32, width: f32, inset: f32, tabs: &
     let pill_h = height - 2.0 * margin;
     let gap = (4.0 * scale).round();
     let right = (8.0 * scale).round();
-    // Los dos botones de los paneles inteligentes, pegados al borde derecho.
+    // Los botones de los paneles inteligentes, pegados al borde derecho.
     let ports = Rect::new(width - right - pill_h, margin, pill_h, pill_h);
     let agents = Rect::new(ports.x - gap - pill_h, margin, pill_h, pill_h);
-    let tools = 2.0 * pill_h + 3.0 * gap;
+    let procs = Rect::new(agents.x - gap - pill_h, margin, pill_h, pill_h);
+    let tools = 3.0 * pill_h + 4.0 * gap;
     let n = tabs.len().max(1) as f32;
     let avail = width - inset - right - tools - pill_h - gap * n;
     let max_w = (cw * 26.0).max(180.0 * scale);
@@ -961,7 +963,7 @@ pub fn tab_bar_layout(fonts: &Fonts, scale: f32, width: f32, inset: f32, tabs: &
         x += tab_w + gap;
     }
     let plus = Rect::new(x, margin, pill_h, pill_h);
-    TabBar { height, tabs: hits, plus, agents, ports }
+    TabBar { height, tabs: hits, plus, agents, ports, procs }
 }
 
 /// Fuente de los títulos de las pestañas: un poco más pequeña que la del terminal.
