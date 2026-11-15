@@ -417,8 +417,9 @@ pub(super) fn draw(ctx: &mut Ctx, bar: &TabBar, hint: Option<&DragHint>, drag: O
     let outline = Rect::new(x - line, y - line, pill_w + 2.0 * line, pill_h + 2.0 * line);
     ctx.rounded(L_TOP, outline, radius + line, theme.accent);
     ctx.rounded(L_TOP, Rect::new(x, y, pill_w, pill_h), radius, bg);
-    let ch = ctx.fonts.cell_h;
+    let font = crate::draw::TAB_FONT;
+    let ch = ctx.fonts.cell(font).h;
     let pad = (10.0 * s).round();
     let ty = (y + (pill_h - ch) / 2.0).round();
-    ctx.label_fade(L_TOP, x + pad, x + pill_w - pad, ty, &d.label, theme.fg, crate::font::REGULAR);
+    ctx.label_fade(L_TOP, x + pad, x + pill_w - pad, ty, &d.label, theme.fg, font, 0.0);
 }

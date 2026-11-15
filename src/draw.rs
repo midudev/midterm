@@ -31,13 +31,13 @@ pub struct Ctx<'a> {
 impl Ctx<'_> {
     pub fn glyph(&mut self, layer: usize, c: char, style: u8, x: f32, y_top: f32, color: Color) {
         if let Some(g) = self.renderer.glyph(self.fonts, c, style) {
-            self.frame.glyph(layer, &g, x, y_top + self.fonts.baseline, color);
+            self.frame.glyph(layer, &g, x, y_top + self.fonts.cell(style).baseline, color);
         }
     }
 
     /// Dibuja texto monoespaciado; devuelve la x final.
     pub fn text(&mut self, layer: usize, mut x: f32, y_top: f32, s: &str, color: Color, style: u8) -> f32 {
-        let cw = self.fonts.cell_w;
+        let cw = self.fonts.cell(style).w;
         for c in s.chars() {
             let w = c.width().unwrap_or(0) as f32;
             if c != ' ' {
@@ -48,22 +48,46 @@ impl Ctx<'_> {
         x
     }
 
-    /// Etiqueta de una línea entre `l` y `r`: centrada si cabe; si no, como en Warp, se ve el
-    /// final y el principio se desvanece contra `l` en vez de cortarse con «…».
-    pub fn label_fade(&mut self, layer: usize, l: f32, r: f32, y_top: f32, s: &str, color: Color, style: u8) {
-        let w = self.text_width(s);
-        if w <= r - l {
+    /// Lo que le falta a `s` para caber entre `l` y `r` (0 si cabe).
+    pub fn label_overflow(&self, l: f32, r: f32, s: &str, style: u8) -> f32 {
+        (self.text_width_in(s, style) - (r - l)).max(0.0)
+    }
+
+    /// Etiqueta de una línea entre `l` y `r`: centrada si cabe; si no, se ve el principio y el
+    /// final se desvanece contra `r`. `shift` (de 0 a `label_overflow`) la corre a la izquierda
+    /// para leer el resto: el principio se desvanece contra `l` y el final, mientras quede texto
+    /// fuera, contra `r`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn label_fade(
+        &mut self,
+        layer: usize,
+        l: f32,
+        r: f32,
+        y_top: f32,
+        s: &str,
+        color: Color,
+        style: u8,
+        shift: f32,
+    ) {
+        let over = self.label_overflow(l, r, s, style);
+        if over <= 0.0 {
+            let w = self.text_width_in(s, style);
             self.text(layer, (l + (r - l - w) / 2.0).round(), y_top, s, color, style);
             return;
         }
-        let fade_w = (2.5 * self.fonts.cell_w).min((r - l) / 3.0).max(1.0);
-        let fade = |x: f32| ((x - l) / fade_w).clamp(0.0, 1.0);
-        let cw = self.fonts.cell_w;
-        let baseline = y_top + self.fonts.baseline;
-        let mut x = (r - w).round();
+        let cell = self.fonts.cell(style);
+        let shift = shift.clamp(0.0, over);
+        let fade_w = (2.5 * cell.w).min((r - l) / 3.0).max(1.0);
+        // Cada desvanecido mide como mucho lo que queda escondido por su lado: así crece y se
+        // encoge con el desplazamiento en vez de aparecer de golpe.
+        let (fl, fr) = (fade_w.min(shift), fade_w.min(over - shift));
+        let side = |d: f32, w: f32| if w < 0.5 { 1.0 } else { (d / w).clamp(0.0, 1.0) };
+        let fade = |x: f32| side(x - l, fl).min(side(r - x, fr));
+        let baseline = y_top + cell.baseline;
+        let mut x = (l - shift).round();
         for c in s.chars() {
-            let adv = c.width().unwrap_or(0) as f32 * cw;
-            if c != ' ' && x + adv > l {
+            let adv = c.width().unwrap_or(0) as f32 * cell.w;
+            if c != ' ' && x + adv > l && x < r {
                 if let Some(g) = self.renderer.glyph(self.fonts, c, style) {
                     self.frame.glyph_fade(layer, &g, x, baseline, color, fade);
                 }
@@ -90,7 +114,12 @@ impl Ctx<'_> {
     }
 
     pub fn text_width(&self, s: &str) -> f32 {
-        s.chars().map(|c| c.width().unwrap_or(0) as f32).sum::<f32>() * self.fonts.cell_w
+        self.text_width_in(s, font::REGULAR)
+    }
+
+    /// Ancho de `s` con la fuente de `style` (la pequeña con `font::SMALL`).
+    pub fn text_width_in(&self, s: &str, style: u8) -> f32 {
+        s.chars().map(|c| c.width().unwrap_or(0) as f32).sum::<f32>() * self.fonts.cell(style).w
     }
 
     pub fn rect(&mut self, layer: usize, r: Rect, c: Color) {
@@ -799,10 +828,108 @@ pub fn draw_spinner(ctx: &mut Ctx, layer: usize, cx: f32, cy: f32, size: f32, st
     }
 }
 
+/// Título de una pestaña que no cabe y se desliza para leerlo entero: con el ratón encima va
+/// hasta el final, espera y vuelve (y así mientras siga encima); al salir regresa al principio.
+#[derive(Clone, Copy, Debug)]
+pub struct Marquee {
+    pub tab: usize,
+    pub hovered: bool,
+    /// Cuándo empezó el tramo actual (al entrar o salir el ratón) y desde qué desplazamiento.
+    pub since: std::time::Instant,
+    pub from: f32,
+    /// Desplazamiento dibujado en el último frame, en píxeles.
+    pub shift: f32,
+}
+
+/// Pone al día los títulos que se deslizan con la pestaña que ahora está bajo el ratón: la que
+/// deja de estarlo vuelve al principio y la nueva empieza (o retoma desde donde iba).
+pub fn track_marquees(ms: &mut Vec<Marquee>, hovered: Option<usize>, now: std::time::Instant) {
+    for m in ms.iter_mut() {
+        if m.hovered && Some(m.tab) != hovered {
+            *m = Marquee { hovered: false, since: now, from: m.shift, ..*m };
+        }
+    }
+    if let Some(i) = hovered {
+        match ms.iter_mut().find(|m| m.tab == i) {
+            Some(m) if !m.hovered => *m = Marquee { hovered: true, since: now, from: m.shift, ..*m },
+            Some(_) => {},
+            None => ms.push(Marquee::new(i, now)),
+        }
+    }
+}
+
+/// Espera antes de empezar a deslizar, en segundos.
+const MARQUEE_DELAY: f32 = 0.35;
+/// Pausas en el final y, de vuelta, en el principio.
+const MARQUEE_HOLD_END: f32 = 1.2;
+const MARQUEE_HOLD_START: f32 = 0.9;
+/// Velocidad en puntos por segundo.
+const MARQUEE_SPEED: f32 = 40.0;
+
+impl Marquee {
+    pub fn new(tab: usize, now: std::time::Instant) -> Marquee {
+        Marquee { tab, hovered: true, since: now, from: 0.0, shift: 0.0 }
+    }
+
+    /// Desplazamiento con `over` píxeles de título fuera y cuándo vuelve a cambiar, en segundos
+    /// (0: en el próximo frame; `None`: ya no se mueve).
+    pub fn at(&self, over: f32, scale: f32, now: std::time::Instant) -> (f32, Option<f32>) {
+        let smooth = |x: f32| {
+            let x = x.clamp(0.0, 1.0);
+            x * x * (3.0 - 2.0 * x)
+        };
+        let t = now.saturating_duration_since(self.since).as_secs_f32();
+        let speed = MARQUEE_SPEED * scale;
+        let from = self.from.min(over);
+        if !self.hovered {
+            // De vuelta al principio, rápido y frenando al llegar.
+            let dur = (from / (3.0 * speed)).clamp(0.15, 0.35);
+            if from <= 0.0 || t >= dur {
+                return (0.0, None);
+            }
+            let k = 1.0 - (1.0 - t / dur).powi(3);
+            return (from * (1.0 - k), Some(0.0));
+        }
+        if over <= 0.0 {
+            return (0.0, None);
+        }
+        let leg = |d: f32| (d / speed).max(0.25);
+        // Si ya estaba desplazado (vuelve a entrar mientras regresaba), sigue sin esperar.
+        let delay = if from > 0.5 { 0.0 } else { MARQUEE_DELAY };
+        if t < delay {
+            return (from, Some(delay - t));
+        }
+        let t = t - delay;
+        let first = leg(over - from);
+        if t < first {
+            return (from + (over - from) * smooth(t / first), Some(0.0));
+        }
+        let back = leg(over);
+        let mut t = (t - first) % (MARQUEE_HOLD_END + back + MARQUEE_HOLD_START + back);
+        if t < MARQUEE_HOLD_END {
+            return (over, Some(MARQUEE_HOLD_END - t));
+        }
+        t -= MARQUEE_HOLD_END;
+        if t < back {
+            return (over * (1.0 - smooth(t / back)), Some(0.0));
+        }
+        t -= back;
+        if t < MARQUEE_HOLD_START {
+            return (0.0, Some(MARQUEE_HOLD_START - t));
+        }
+        (over * smooth((t - MARQUEE_HOLD_START) / back), Some(0.0))
+    }
+}
+
+/// Alto de la barra de pestañas (y ancho de un panel plegado), en píxeles.
+pub fn bar_height(fonts: &Fonts, scale: f32) -> f32 {
+    (fonts.cell_h + 22.0 * scale).max(38.0 * scale).round()
+}
+
 /// Pestañas al estilo Warp: mismo ancho para todas, título centrado y botón de cerrar al pasar el ratón.
 pub fn tab_bar_layout(fonts: &Fonts, scale: f32, width: f32, inset: f32, tabs: &[TabInfo]) -> TabBar {
-    let (cw, ch) = (fonts.cell_w, fonts.cell_h);
-    let height = (ch + 18.0 * scale).max(34.0 * scale).round();
+    let cw = fonts.cell_w;
+    let height = bar_height(fonts, scale);
     let margin = (4.0 * scale).round();
     let pill_h = height - 2.0 * margin;
     let gap = (4.0 * scale).round();
@@ -828,10 +955,27 @@ pub fn tab_bar_layout(fonts: &Fonts, scale: f32, width: f32, inset: f32, tabs: &
     TabBar { height, tabs: hits, plus, agents, ports }
 }
 
-/// `spin`: paso actual del indicador de las pestañas que trabajan.
-pub fn draw_tab_bar(ctx: &mut Ctx, bar: &TabBar, tabs: &[TabInfo], width: f32, hover: Option<(f32, f32)>, spin: u64) {
+/// Fuente de los títulos de las pestañas: un poco más pequeña que la del terminal.
+pub const TAB_FONT: u8 = font::SMALL;
+
+/// `spin`: paso actual del indicador de las pestañas que trabajan. `marquees`: títulos que se
+/// deslizan (se apunta en cada uno el desplazamiento dibujado). Devuelve en cuántos segundos hay
+/// que volver a dibujar para seguir deslizándolos (0: en el próximo frame).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_tab_bar(
+    ctx: &mut Ctx,
+    bar: &TabBar,
+    tabs: &[TabInfo],
+    width: f32,
+    hover: Option<(f32, f32)>,
+    spin: u64,
+    marquees: &mut [Marquee],
+    now: std::time::Instant,
+) -> Option<f32> {
     let theme = ctx.theme;
     let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
+    let lc = ctx.fonts.cell(TAB_FONT);
+    let mut wake: Option<f32> = None;
     let s = ctx.scale;
     let line = s.round().max(1.0);
     let tint = |t: f32| theme.chrome.mix(theme.fg, t);
@@ -876,9 +1020,9 @@ pub fn draw_tab_bar(ctx: &mut Ctx, bar: &TabBar, tabs: &[TabInfo], width: f32, h
         // El logo del agente va justo antes del botón de cerrar (o de donde sale) y se reserva su
         // sitio como el del botón. Si la pestaña es tan estrecha que no queda título, no sale.
         let logo_px = (14.0 * s).round();
-        let logo = t.agent.filter(|_| p.w - 2.0 * pad - logo_px >= 6.0 * cw);
+        let logo = t.agent.filter(|_| p.w - 2.0 * pad - logo_px >= 6.0 * lc.w);
         let extra = if logo.is_some() { logo_px + 6.0 * s } else { 0.0 };
-        let roomy = p.w - 2.0 * (side + extra) >= 8.0 * cw;
+        let roomy = p.w - 2.0 * (side + extra) >= 8.0 * lc.w;
         let (mut l, r) = if roomy {
             (p.x + side + extra, p.x + p.w - side - extra)
         } else if is_hovered {
@@ -898,10 +1042,10 @@ pub fn draw_tab_bar(ctx: &mut Ctx, bar: &TabBar, tabs: &[TabInfo], width: f32, h
             l += size + 4.0 * s;
         }
         // Si el título no cabe centrado y no hay nada a su izquierda, aprovecha ese hueco.
-        if roomy && mark.is_none() && ctx.text_width(&t.label) > r - l {
+        if roomy && mark.is_none() && ctx.text_width_in(&t.label, TAB_FONT) > r - l {
             l = p.x + pad;
         }
-        let ty = (p.y + (p.h - ch) / 2.0).round();
+        let ty = (p.y + (p.h - lc.h) / 2.0).round();
         let color = if t.dragged {
             theme.muted.alpha(0.5)
         } else if t.active {
@@ -911,7 +1055,16 @@ pub fn draw_tab_bar(ctx: &mut Ctx, bar: &TabBar, tabs: &[TabInfo], width: f32, h
         } else {
             theme.muted
         };
-        ctx.label_fade(L_UI, l, r, ty, &t.label, color, font::REGULAR);
+        let mut shift = 0.0;
+        if let Some(m) = marquees.iter_mut().find(|m| m.tab == hit.index) {
+            let (sh, next) = m.at(ctx.label_overflow(l, r, &t.label, TAB_FONT), s, now);
+            m.shift = sh;
+            shift = sh;
+            if let Some(n) = next {
+                wake = Some(wake.map_or(n, |w| w.min(n)));
+            }
+        }
+        ctx.label_fade(L_UI, l, r, ty, &t.label, color, TAB_FONT, shift);
 
         match mark {
             Some((size, None)) => draw_spinner(ctx, L_UI, mark_cx, p.y + p.h / 2.0, size, spin, color),
@@ -960,11 +1113,12 @@ pub fn draw_tab_bar(ctx: &mut Ctx, bar: &TabBar, tabs: &[TabInfo], width: f32, h
     let x = (bar.plus.x + (bar.plus.w - cw) / 2.0).round();
     let y = (bar.plus.y + (bar.plus.h - ch) / 2.0).round();
     ctx.text(L_UI, x, y, "+", if over { theme.fg } else { theme.muted }, font::REGULAR);
+    wake
 }
 
 /// Ancho de un panel plegado: lo que mide de alto la barra de pestañas.
 pub fn fold_width(fonts: &Fonts, scale: f32) -> f32 {
-    (fonts.cell_h + 18.0 * scale).max(34.0 * scale).round()
+    bar_height(fonts, scale)
 }
 
 pub struct Folded<'a> {
@@ -1247,5 +1401,43 @@ mod tests {
         assert!(whole_chip_at(&t, Line(-1), 11).is_none());
         assert!(whole_chip_at(&t, Line(0), 1).is_none());
         assert!(whole_chip_at(&t, Line(0), 5).is_some());
+    }
+
+    #[test]
+    fn tab_title_slides_to_the_end_and_back() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let at = |m: &Marquee, ms: u64| m.at(100.0, 1.0, t0 + Duration::from_millis(ms));
+        let mut ms = Vec::new();
+        track_marquees(&mut ms, Some(2), t0);
+        let m = ms[0];
+        // Espera quieta en el principio, se desliza hasta el final y se queda ahí un rato.
+        assert_eq!(at(&m, 100).0, 0.0);
+        // A 40 pt/s, 100 px tardan 2,5 s: a la mitad del tramo va por la mitad.
+        let delay = (MARQUEE_DELAY * 1000.0) as u64;
+        let (mid, next) = at(&m, delay + 1250);
+        assert!((mid - 50.0).abs() < 0.5 && next == Some(0.0), "{mid}");
+        let (end, next) = at(&m, delay + 2600);
+        assert_eq!(end, 100.0);
+        assert!(next.is_some_and(|n| (n - (MARQUEE_HOLD_END - 0.1)).abs() < 0.01), "{next:?}");
+        // Un título que cabe no se mueve ni pide frames.
+        assert_eq!(m.at(0.0, 1.0, t0 + Duration::from_secs(1)), (0.0, None));
+
+        // Al salir el ratón vuelve al principio desde donde iba y luego deja de pedir frames.
+        ms[0].shift = 60.0;
+        let t1 = t0 + Duration::from_secs(2);
+        track_marquees(&mut ms, None, t1);
+        let back = ms[0];
+        assert!(!back.hovered && back.from == 60.0);
+        let (x, next) = back.at(100.0, 1.0, t1 + Duration::from_millis(50));
+        assert!(x > 0.0 && x < 60.0 && next == Some(0.0), "{x}");
+        assert_eq!(back.at(100.0, 1.0, t1 + Duration::from_secs(1)), (0.0, None));
+
+        // Si vuelve a entrar antes de llegar, sigue desde ahí sin esperar.
+        ms[0].shift = 30.0;
+        track_marquees(&mut ms, Some(2), t1 + Duration::from_millis(100));
+        let again = ms[0];
+        assert!(again.hovered && again.from == 30.0);
+        assert!(again.at(100.0, 1.0, t1 + Duration::from_millis(150)).0 > 30.0);
     }
 }

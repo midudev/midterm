@@ -7,6 +7,20 @@ use crossfont::{
 pub const REGULAR: u8 = 0;
 pub const BOLD: u8 = 1;
 pub const ITALIC: u8 = 2;
+/// Bit de estilo para la fuente pequeña de la interfaz (títulos de las pestañas). Solo regular.
+pub const SMALL: u8 = 4;
+
+/// Tamaño de la fuente pequeña respecto a la del terminal.
+const SMALL_RATIO: f32 = 0.88;
+
+/// Medidas de una fuente en píxeles físicos: avance de cada carácter, alto de línea y distancia
+/// desde la parte superior de la línea hasta la línea base.
+#[derive(Clone, Copy, Debug)]
+pub struct Cell {
+    pub w: f32,
+    pub h: f32,
+    pub baseline: f32,
+}
 
 #[cfg(target_os = "macos")]
 const DEFAULT_FAMILIES: &[&str] = &["Hack", "Geist Mono", "JetBrains Mono", "SF Mono", "Menlo", "Monaco"];
@@ -17,6 +31,10 @@ pub struct Fonts {
     rasterizer: Rasterizer,
     size: Size,
     keys: [FontKey; 4],
+    small_key: FontKey,
+    small_size: Size,
+    /// La fuente pequeña, sin el interlineado del terminal.
+    pub small: Cell,
     /// Medidas de celda en píxeles físicos.
     pub cell_w: f32,
     pub cell_h: f32,
@@ -74,10 +92,25 @@ impl Fonts {
         let underline_y = (baseline - m.underline_position - underline_h / 2.0).round();
         let strike_y = (baseline - m.strikeout_position - m.strikeout_thickness.max(1.0) / 2.0).round();
 
+        let small_px = (px * SMALL_RATIO).round().max(1.0);
+        let small_size = if cfg!(target_os = "macos") { Size::new(small_px) } else { Size::from_px(small_px) };
+        let small_desc = FontDesc::new(family.as_str(), style(Slant::Normal, Weight::Normal));
+        let small_key = rasterizer.load_font(&small_desc, small_size).unwrap_or(regular);
+        let _ = rasterizer.get_glyph(GlyphKey { character: '0', font_key: small_key, size: small_size });
+        let sm = rasterizer.metrics(small_key, small_size).unwrap_or(m);
+        let small = Cell {
+            w: (sm.average_advance as f32).round().max(1.0),
+            h: (sm.line_height as f32).round().max(1.0),
+            baseline: (sm.line_height as f32 + sm.descent).round(),
+        };
+
         Ok(Fonts {
             rasterizer,
             size,
             keys: [regular, bold, italic, bold_italic],
+            small_key,
+            small_size,
+            small,
             cell_w,
             cell_h,
             baseline: baseline.round(),
@@ -87,8 +120,21 @@ impl Fonts {
         })
     }
 
+    /// Medidas de la fuente con la que se dibuja `style`.
+    pub fn cell(&self, style: u8) -> Cell {
+        if style & SMALL != 0 {
+            self.small
+        } else {
+            Cell { w: self.cell_w, h: self.cell_h, baseline: self.baseline }
+        }
+    }
+
     pub fn rasterize(&mut self, c: char, style: u8) -> RasterizedGlyph {
-        let key = GlyphKey { character: c, font_key: self.keys[(style & 3) as usize], size: self.size };
+        let key = if style & SMALL != 0 {
+            GlyphKey { character: c, font_key: self.small_key, size: self.small_size }
+        } else {
+            GlyphKey { character: c, font_key: self.keys[(style & 3) as usize], size: self.size }
+        };
         match self.rasterizer.get_glyph(key) {
             Ok(g) => g,
             // Glifo ausente en todas las fuentes de reserva: dibuja el "tofu" que devuelve la fuente.

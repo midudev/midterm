@@ -54,6 +54,8 @@ per_window! {
     last_title: String = String::new(),
     occluded: bool = false,
     spin_drawn: u64 = 0,
+    marquees: Vec<draw::Marquee> = Vec::new(),
+    marquee_wake: Option<Instant> = None,
     blink_epoch: Instant = Instant::now(),
     blink_at: Option<(usize, Point)> = None,
     blink_drawn: f32 = 1.0,
@@ -85,6 +87,62 @@ pub(super) struct NewWindow {
     pub(super) zoom: f32,
 }
 
+/// Centra en vertical los botones de la ventana (cerrar, minimizar y zoom) en una barra de
+/// `bar_h` puntos. AppKit los deja a la altura de su barra de título, más baja que la de
+/// pestañas, y los recoloca al cambiar el tamaño, el foco o la pantalla completa: hay que volver
+/// a llamarla tras cada cambio. En pantalla completa no hay botones en la barra y no se toca.
+#[cfg(target_os = "macos")]
+pub(super) fn center_window_buttons(window: &Window, bar_h: f32) {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::NSRect;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    if window.fullscreen().is_some() || bar_h <= 0.0 {
+        return;
+    }
+    let Ok(handle) = window.window_handle() else { return };
+    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return };
+    let view = h.ns_view.as_ptr().cast::<AnyObject>();
+    let (bar_h, scale) = (bar_h as f64, window.scale_factor());
+    // SAFETY: la vista, su ventana y los botones viven mientras exista `window`, y esto corre en
+    // el hilo principal (el de los eventos).
+    unsafe {
+        let ns_window: *mut AnyObject = msg_send![&*view, window];
+        let Some(ns_window) = ns_window.as_ref() else { return };
+        // NSWindowCloseButton, NSWindowMiniaturizeButton y NSWindowZoomButton.
+        let buttons = [0usize, 1, 2].map(|kind| -> *mut AnyObject { msg_send![ns_window, standardWindowButton: kind] });
+        let Some(close) = buttons[0].as_ref() else { return };
+        let titlebar: *mut AnyObject = msg_send![close, superview];
+        let Some(titlebar) = titlebar.as_ref() else { return };
+        let container: *mut AnyObject = msg_send![titlebar, superview];
+        let Some(container) = container.as_ref() else { return };
+        // El contenedor de la barra de título pasa a medir lo que la de pestañas, pegado arriba
+        // (en AppKit la y crece hacia arriba). Si no, los botones quedarían fuera y no se podrían pulsar.
+        let win: NSRect = msg_send![ns_window, frame];
+        let mut frame: NSRect = msg_send![container, frame];
+        let top = win.size.height - bar_h;
+        if frame.size.height != bar_h || frame.origin.y != top {
+            frame.size.height = bar_h;
+            frame.origin.y = top;
+            let _: () = msg_send![container, setFrame: frame];
+        }
+        let tb: NSRect = msg_send![titlebar, frame];
+        for b in buttons {
+            let Some(b) = b.as_ref() else { continue };
+            let mut f: NSRect = msg_send![b, frame];
+            let y = ((tb.size.height - f.size.height) / 2.0 * scale).round() / scale;
+            if f.origin.y != y {
+                f.origin.y = y;
+                let _: () = msg_send![b, setFrameOrigin: f.origin];
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn center_window_buttons(_window: &Window, _bar_h: f32) {}
+
 /// Pruebas (`MIDTERM_BACKGROUND=1`): las ventanas se abren sin quitarle el foco a la app que
 /// se está usando.
 pub fn background() -> bool {
@@ -92,6 +150,13 @@ pub fn background() -> bool {
 }
 
 impl App {
+    /// Recoloca los botones de la ventana actual (ver `center_window_buttons`).
+    pub(super) fn center_window_buttons(&self) {
+        if let Some(g) = &self.gfx {
+            center_window_buttons(&g.window, draw::bar_height(&g.fonts, g.scale) / g.scale);
+        }
+    }
+
     /// Trae la ventana actual al frente con el foco.
     pub(super) fn focus_window(&self) {
         if let Some(g) = self.gfx.as_ref().filter(|_| !background()) {

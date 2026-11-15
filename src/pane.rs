@@ -296,7 +296,10 @@ pub struct Pane {
     /// Bloque que estaba en marcha cuando se puso `title`: si sigue en marcha, el título es del
     /// programa (Claude Code pone el tema de la sesión) y dice más que el comando.
     pub title_block: Option<u64>,
+    /// Nombre de la carpeta actual («midterm», «~» en la home), para el panel de agentes.
     pub cwd_label: String,
+    /// Ruta de la carpeta actual con la home abreviada («~/Dev/midterm»), para la pestaña.
+    pub cwd_path: String,
     pub selected_block: Option<u64>,
     pub scroll_accum: f64,
     pub shell_name: String,
@@ -435,6 +438,7 @@ impl Pane {
             title: None,
             title_block: None,
             cwd_label: String::new(),
+            cwd_path: String::new(),
             selected_block: None,
             done_folded: None,
             scroll_accum: 0.0,
@@ -538,7 +542,18 @@ impl Pane {
             } else {
                 cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into())
             };
+            self.cwd_path = tilde_path(&cwd, &home);
         }
+    }
+}
+
+/// La ruta con la home abreviada: «~», «~/Dev», «/tmp».
+pub fn tilde_path(path: &std::path::Path, home: &std::path::Path) -> String {
+    let home_ok = !home.as_os_str().is_empty() && home != std::path::Path::new("/");
+    match path.strip_prefix(home) {
+        Ok(rest) if home_ok && rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) if home_ok => format!("~/{}", rest.display()),
+        _ => path.display().to_string(),
     }
 }
 
@@ -899,6 +914,19 @@ mod tests {
     fn row(t: &Term<VoidListener>, line: i32) -> String {
         let r = &t.grid()[Line(line)];
         (0..t.columns()).map(|c| r[Column(c)].c).collect::<String>().trim_end().to_string()
+    }
+
+    #[test]
+    fn paths_abbreviate_the_home() {
+        let home = std::path::Path::new("/Users/midu");
+        let t = |p: &str| tilde_path(std::path::Path::new(p), home);
+        assert_eq!(t("/Users/midu"), "~");
+        assert_eq!(t("/Users/midu/Dev"), "~/Dev");
+        assert_eq!(t("/Users/midu/Dev/midterm"), "~/Dev/midterm");
+        assert_eq!(t("/Users/midudev"), "/Users/midudev");
+        assert_eq!(t("/tmp"), "/tmp");
+        assert_eq!(t("/"), "/");
+        assert_eq!(tilde_path(std::path::Path::new("/tmp"), std::path::Path::new("/")), "/tmp");
     }
 
     #[test]

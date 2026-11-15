@@ -74,12 +74,15 @@ struct Mouse {
     path_click: Option<PathBuf>,
     /// Panel plegado (pestaña vertical) bajo el ratón.
     folded: Option<usize>,
+    /// El ratón ha salido de la ventana (`pos` es donde estaba).
+    outside: bool,
 }
 
 impl Default for Mouse {
     fn default() -> Self {
         Mouse {
             pos: (0.0, 0.0),
+            outside: false,
             left_down: false,
             press_pos: (0.0, 0.0),
             selecting: None,
@@ -112,6 +115,8 @@ struct Layout {
 /// Tamaño mínimo de un panel al redimensionar (columnas, filas). Una columna más estrecha
 /// no se puede leer: se pliega en una pestaña vertical.
 const MIN_PANE: (f32, f32) = (12.0, 3.0);
+/// Cada cuánto se repinta un título de pestaña mientras se desliza.
+const MARQUEE_FRAME: Duration = Duration::from_millis(16);
 
 pub struct App {
     cfg: Config,
@@ -160,6 +165,9 @@ pub struct App {
     /// Origen de los pasos del indicador de actividad de las pestañas y último paso dibujado.
     spin_epoch: Instant,
     spin_drawn: u64,
+    /// Títulos de pestaña que se deslizan para leerlos enteros y cuándo toca el próximo frame.
+    marquees: Vec<draw::Marquee>,
+    marquee_wake: Option<Instant>,
     /// Parpadeo del cursor: última actividad (escribir, moverse el cursor…), qué cursor
     /// parpadea (panel y posición) y la opacidad con que se dibujó en el último frame.
     blink_epoch: Instant,
@@ -210,35 +218,51 @@ fn cursor_shape(cfg: &Config) -> CursorShape {
     }
 }
 
-/// Lo que hace el panel, como en Warp: el título que ha puesto el programa en marcha (Claude
-/// Code pone el tema de la sesión) o, si no ha puesto ninguno, el comando. Sin nada en marcha,
-/// su carpeta.
+/// Nombre del panel: su carpeta («~/Dev»), el comando en marcha y, si lo ha puesto, el título del
+/// programa (Claude Code pone el tema de lo que le has pedido): «~/Dev · claude · Arreglar tests».
 fn pane_label(p: &Pane) -> String {
-    let (integration, running) = {
+    let (integration, running, app) = {
         let s = p.shared.lock();
-        (s.integration, s.running().map(|b| (b.id, b.command.clone())))
+        (s.integration, s.running().map(|b| (b.id, b.command.clone())), s.program_app.clone())
     };
-    let title = p.title.as_ref().filter(|t| !t.is_empty());
-    if integration {
-        if let Some((block, cmd)) = running {
-            if let Some(t) = title.filter(|_| p.title_block == Some(block)) {
-                return t.clone();
-            }
-            if let Some(cmd) = cmd.filter(|c| !c.is_empty()) {
-                return cmd;
-            }
+    let title = p.title.as_deref().filter(|t| !t.is_empty());
+    let (cmd, title) = match &running {
+        // Con la integración, el título solo vale mientras siga en marcha lo que lo puso.
+        Some((block, cmd)) if integration => (cmd.as_deref(), title.filter(|_| p.title_block == Some(*block))),
+        _ if integration => (None, None),
+        _ => (None, title),
+    };
+    let agent = app
+        .as_deref()
+        .map(crate::agentstatus::display_name)
+        .or_else(|| p.agent.map(crate::agentstatus::agent_name));
+    let path = if p.cwd_path.is_empty() { &p.shell_name } else { &p.cwd_path };
+    compose_label(path, cmd, title, agent.as_deref())
+}
+
+/// Une carpeta, comando y título con « · », sin el título si no añade nada: el nombre del agente
+/// («Claude Code» antes del primer mensaje) o la carpeta o el comando repetidos.
+fn compose_label(path: &str, cmd: Option<&str>, title: Option<&str>, agent: Option<&str>) -> String {
+    let cmd = cmd.map(|c| c.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|c| !c.is_empty());
+    let mut label = path.to_string();
+    if let Some(c) = &cmd {
+        label.push_str(" · ");
+        label.push_str(c);
+    }
+    if let Some(t) = title.map(str::trim).filter(|t| !t.is_empty()) {
+        let same = |x: &str| x.eq_ignore_ascii_case(t);
+        let program = cmd.as_deref().and_then(|c| c.split(' ').next()).map(|w| w.rsplit('/').next().unwrap_or(w));
+        let redundant = same(path)
+            || (path.len() > 1 && t.ends_with(path))
+            || cmd.as_deref().is_some_and(same)
+            || program.is_some_and(same)
+            || agent.is_some_and(same);
+        if !redundant {
+            label.push_str(" · ");
+            label.push_str(t);
         }
-        if !p.cwd_label.is_empty() {
-            return p.cwd_label.clone();
-        }
     }
-    if let Some(t) = title {
-        return t.clone();
-    }
-    if !p.cwd_label.is_empty() {
-        return p.cwd_label.clone();
-    }
-    p.shell_name.clone()
+    label
 }
 
 fn regex_escape(s: &str) -> String {
@@ -299,6 +323,8 @@ impl App {
             occluded: false,
             spin_epoch: Instant::now(),
             spin_drawn: 0,
+            marquees: Vec::new(),
+            marquee_wake: None,
             blink_epoch: Instant::now(),
             blink_at: None,
             blink_drawn: 1.0,
@@ -520,6 +546,7 @@ impl App {
         let size = g.window.inner_size();
         let (w, h) = (size.width as f32, size.height as f32);
         let bar = draw::tab_bar_layout(&g.fonts, g.scale, w, inset, &infos);
+        windows::center_window_buttons(&g.window, bar.height / g.scale);
         let full = Rect::new(0.0, bar.height, w, (h - bar.height).max(1.0));
         let content = match self.diff.as_mut() {
             Some(d) => d.layout(full, g.fonts.cell_w),
@@ -2257,6 +2284,7 @@ impl App {
 
     fn on_mouse_move(&mut self, x: f32, y: f32) {
         self.mouse.pos = (x, y);
+        self.mouse.outside = false;
         if self.tab_drag_move(x, y) {
             return;
         }
@@ -2538,7 +2566,9 @@ impl App {
         let dim_inactive = self.cfg.dim_inactive_panes;
         let diff_covers = self.diff_covers();
         let diff_focus = self.diff_focused();
-        let hover = Some(self.mouse.pos);
+        let hover = (!self.mouse.outside).then_some(self.mouse.pos);
+        let now = Instant::now();
+        let mut marquee_wake = None;
         let smart_data = self.smart_data(&agent_rows, &port_rows, self.spin_step());
         let occluded = self.occluded;
         let flash = self.flash_alpha();
@@ -2636,7 +2666,14 @@ impl App {
                 d.draw(&mut ctx);
             }
             let bar = draw::tab_bar_layout(ctx.fonts, g.scale, w, inset, &infos);
-            draw::draw_tab_bar(&mut ctx, &bar, &infos, w, hover, spin);
+            let hovered_tab = hover
+                .filter(|_| self.tab_drag.is_none())
+                .and_then(|(x, y)| bar.tabs.iter().find(|h| h.rect.contains(x, y)))
+                .map(|h| h.index)
+                .filter(|&i| infos.get(i).is_some_and(|t| !t.dragged));
+            draw::track_marquees(&mut self.marquees, hovered_tab, now);
+            marquee_wake = draw::draw_tab_bar(&mut ctx, &bar, &infos, w, hover, spin, &mut self.marquees, now);
+            self.marquees.retain(|m| m.tab < infos.len() && (m.hovered || m.shift > 0.0));
             crate::smart::draw_bar_buttons(&mut ctx, bar.agents, bar.ports, &bar_state, hover);
             tabdrag::draw(&mut ctx, &bar, self.drag_hint.as_ref(), self.tab_drag.as_ref());
             // Con el panel de cambios a pantalla completa no se ve ningún panel del terminal.
@@ -2702,6 +2739,8 @@ impl App {
             }
         }
         self.history_drawn = history_drawn;
+        self.marquee_wake =
+            marquee_wake.filter(|_| !occluded).map(|secs| now + Duration::from_secs_f32(secs).max(MARQUEE_FRAME));
         // Tapada del todo no se ve nada y la capa no devolvería drawables (esperaría hasta 1 s);
         // al destaparse se repinta.
         let clear = self.theme.bg.alpha(self.cfg.background_opacity);
@@ -2928,6 +2967,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Occluded(o) => {
                 self.occluded = o;
                 if !o {
+                    self.center_window_buttons();
                     self.redraw();
                 }
             },
@@ -2938,6 +2978,7 @@ impl ApplicationHandler<UserEvent> for App {
             },
             WindowEvent::Focused(f) => {
                 self.focused = f;
+                self.center_window_buttons();
                 if f {
                     self.stamp = self.next_stamp();
                 } else if self.tab_drag.as_ref().is_some_and(|d| Some(d.src) == self.cur_id()) {
@@ -3003,11 +3044,13 @@ impl ApplicationHandler<UserEvent> for App {
             },
             WindowEvent::CursorMoved { position, .. } => self.on_mouse_move(position.x as f32, position.y as f32),
             WindowEvent::CursorLeft { .. } => {
+                self.mouse.outside = true;
+                let over_bar = self.layout.bar.as_ref().is_some_and(|b| self.mouse.pos.1 < b.height);
                 let divider = self.mouse.divider.is_none() && self.hovered_divider.take().is_some();
                 let peek = self.peek.clear();
                 let fold = self.mouse.folded.take().is_some();
                 let palette = self.palette_hover.take().is_some();
-                if self.hovered_block.take().is_some() || divider || peek || fold || palette {
+                if self.hovered_block.take().is_some() || divider || peek || fold || palette || over_bar {
                     self.redraw();
                 }
             },
@@ -3089,6 +3132,15 @@ impl App {
             let next = self.spin_epoch + Duration::from_millis((step + 1) * draw::SPINNER_STEP_MS);
             wake = Some(wake.map_or(next, |w: Instant| w.min(next)));
         }
+        // Títulos de pestaña que se deslizan: un frame por paso mientras se mueven.
+        if let Some(t) = self.marquee_wake {
+            if Instant::now() >= t {
+                self.marquee_wake = None;
+                self.redraw();
+            } else {
+                wake = Some(wake.map_or(t, |w: Instant| w.min(t)));
+            }
+        }
         // Parpadeo del cursor: un frame solo cuando cambia su opacidad (durante los fundidos)
         // y ninguno en cuanto se queda fijo.
         let blink = self.blink_ms();
@@ -3121,5 +3173,28 @@ impl App {
         }
         let fades = self.layout.panes.iter().filter_map(|(id, _)| self.panes.get(id)?.prompt_fade());
         fades.reduce(|(a, t), (b, u)| (a + b, t.min(u)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compose_label;
+
+    #[test]
+    fn tab_label_is_path_command_and_agent_topic() {
+        assert_eq!(compose_label("~/Dev", None, None, None), "~/Dev");
+        assert_eq!(compose_label("~/Dev", Some("npm run dev"), None, None), "~/Dev · npm run dev");
+        assert_eq!(
+            compose_label("~/Dev/midterm", Some("claude"), Some("Arreglar tests"), Some("Claude Code")),
+            "~/Dev/midterm · claude · Arreglar tests"
+        );
+        // Antes del primer mensaje Claude Code se titula con su nombre: no se repite.
+        assert_eq!(compose_label("~/Dev", Some("claude"), Some("Claude Code"), Some("Claude Code")), "~/Dev · claude");
+        // Ni el programa, ni la carpeta, ni el título de la shell con la carpeta.
+        assert_eq!(compose_label("~", Some("/usr/bin/htop -d 5"), Some("htop"), None), "~ · /usr/bin/htop -d 5");
+        assert_eq!(compose_label("~/Dev", None, Some("midu@mac: ~/Dev"), None), "~/Dev");
+        assert_eq!(compose_label("~/Dev", None, Some("vim notas.md"), None), "~/Dev · vim notas.md");
+        // Un comando de varias líneas cabe en una.
+        assert_eq!(compose_label("~", Some("for f in *\ndo echo $f\ndone"), None, None), "~ · for f in * do echo $f done");
     }
 }
