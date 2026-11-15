@@ -1,0 +1,3 @@
+# midterm solo funciona en macOS 27 o posterior; debe coincidir con LSMinimumSystemVersion.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "27.0"

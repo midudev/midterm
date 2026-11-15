@@ -1,0 +1,52 @@
+[package]
+name = "midterm"
+version = "0.1.0"
+edition = "2021"
+description = "Una terminal mínima, rápida y ligera para macOS"
+
+[dependencies]
+alacritty_terminal = "0.26"
+crossfont = "0.9"
+winit = "0.30"
+raw-window-handle = "0.6"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+libc = "0.2"
+unicode-width = "0.2"
+# Renderizado con Metal. Las mismas versiones de objc2 que usa winit, para no enlazar dos.
+objc2 = "0.5"
+objc2-foundation = { version = "0.2", features = ["NSString", "NSError", "NSGeometry"] }
+objc2-metal = { version = "0.2", features = [
+    "bitflags",
+    "MTLBuffer",
+    "MTLCommandBuffer",
+    "MTLCommandEncoder",
+    "MTLCommandQueue",
+    "MTLDevice",
+    "MTLDrawable",
+    "MTLLibrary",
+    "MTLPixelFormat",
+    "MTLRenderCommandEncoder",
+    "MTLRenderPass",
+    "MTLRenderPipeline",
+    "MTLResource",
+    "MTLTexture",
+    "MTLTypes",
+] }
+objc2-quartz-core = { version = "0.2", features = ["CALayer", "CAMetalLayer", "objc2-metal"] }
+
+# Ya vienen con crossfont: solo se usan para listar las fuentes instaladas en Preferencias.
+[target.'cfg(target_os = "macos")'.dependencies]
+core-text = "21"
+core-foundation = "0.10"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[features]
+# Cuenta la memoria que reserva la propia app (para medir); no se usa en la build normal.
+memstats = []
