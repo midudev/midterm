@@ -21,6 +21,7 @@ pub enum Field {
     LineHeight,
     Padding,
     Cursor,
+    CursorColor,
     CursorBlink,
     Opacity,
     Blur,
@@ -61,6 +62,7 @@ const ENTRIES: &[Entry] = &[
     Entry::Field(Field::LineHeight),
     Entry::Field(Field::Padding),
     Entry::Field(Field::Cursor),
+    Entry::Field(Field::CursorColor),
     Entry::Field(Field::CursorBlink),
     Entry::Field(Field::Opacity),
     Entry::Field(Field::Blur),
@@ -79,6 +81,19 @@ const ENTRIES: &[Entry] = &[
 ];
 
 const CURSORS: &[(&str, S)] = &[("block", S::CursorBlock), ("beam", S::CursorBeam), ("underline", S::CursorUnderline)];
+/// "theme" deja el color propio de cada tema; el resto vale para todos.
+const CURSOR_COLORS: &[(&str, S)] = &[
+    ("theme", S::ColorTheme),
+    ("#0099ff", S::ColorBlue),
+    ("#06b6d4", S::ColorCyan),
+    ("#22c55e", S::ColorGreen),
+    ("#facc15", S::ColorYellow),
+    ("#f97316", S::ColorOrange),
+    ("#ef4444", S::ColorRed),
+    ("#ec4899", S::ColorPink),
+    ("#a855f7", S::ColorPurple),
+    ("#ffffff", S::ColorWhite),
+];
 const OPTION_ALT: &[(&str, S)] =
     &[("none", S::AltNone), ("left", S::AltLeft), ("right", S::AltRight), ("both", S::AltBoth)];
 const SCROLLBACK: &[usize] = &[1_000, 2_000, 5_000, 10_000, 20_000, 50_000, 100_000];
@@ -89,7 +104,12 @@ impl Field {
         match self {
             Field::Theme | Field::Font => Kind::List,
             Field::FontSize | Field::LineHeight | Field::Padding | Field::Opacity => Kind::Number,
-            Field::Language | Field::Cursor | Field::Scrollback | Field::OptionAsAlt | Field::Notify => Kind::Choice,
+            Field::Language
+            | Field::Cursor
+            | Field::CursorColor
+            | Field::Scrollback
+            | Field::OptionAsAlt
+            | Field::Notify => Kind::Choice,
             Field::CursorBlink
             | Field::Blur
             | Field::CopyOnSelect
@@ -111,6 +131,7 @@ impl Field {
             Field::LineHeight => S::FieldLineHeight,
             Field::Padding => S::FieldPadding,
             Field::Cursor => S::FieldCursor,
+            Field::CursorColor => S::FieldCursorColor,
             Field::CursorBlink => S::FieldCursorBlink,
             Field::Opacity => S::FieldOpacity,
             Field::Blur => S::FieldBlur,
@@ -136,6 +157,7 @@ impl Field {
             Field::LineHeight => S::HelpLineHeight,
             Field::Padding => S::HelpPadding,
             Field::Cursor => S::HelpCursor,
+            Field::CursorColor => S::HelpCursorColor,
             Field::CursorBlink => S::HelpCursorBlink,
             Field::Opacity => S::HelpOpacity,
             Field::Blur => S::HelpBlur,
@@ -256,6 +278,17 @@ fn fmt_lines(n: usize) -> String {
     tf(S::LinesN, &[&out])
 }
 
+/// Posición de `cursor_color` en `CURSOR_COLORS` («#09f» es el mismo que «#0099ff»).
+/// `None` si es un color a medida.
+fn cursor_color_index(cfg: &Config) -> Option<usize> {
+    let v = cfg.cursor_color.trim();
+    if v.eq_ignore_ascii_case("theme") {
+        return Some(0);
+    }
+    let Some(c) = Color::hex(v) else { return Some(0) };
+    CURSOR_COLORS.iter().position(|(id, _)| Color::hex(id).is_some_and(|p| p.to_rgb() == c.to_rgb()))
+}
+
 fn current_font(cfg: &Config) -> &str {
     cfg.font_family.as_deref().unwrap_or("Hack")
 }
@@ -274,6 +307,10 @@ fn value_label(cfg: &Config, f: Field) -> String {
             .find(|(id, _)| matches!((cfg.cursor_style.as_str(), *id), (a, b) if a == b || (a == "bar" && b == "beam")))
             .map(|(_, l)| t(*l).to_string())
             .unwrap_or_else(|| t(S::CursorBlock).into()),
+        Field::CursorColor => match cursor_color_index(cfg) {
+            Some(i) => t(CURSOR_COLORS[i].1).into(),
+            None => cfg.cursor_color.trim().to_ascii_lowercase(),
+        },
         Field::OptionAsAlt => OPTION_ALT
             .iter()
             .find(|(id, _)| *id == cfg.option_as_alt)
@@ -340,6 +377,10 @@ fn adjust(cfg: &mut Config, f: Field, delta: i32, fonts: &[String], wrap: bool) 
             Field::Cursor => {
                 let i = CURSORS.iter().position(|(id, _)| *id == cfg.cursor_style).unwrap_or(0);
                 cfg.cursor_style = CURSORS[step(i, delta, CURSORS.len(), true)].0.into();
+            },
+            Field::CursorColor => {
+                let i = cursor_color_index(cfg).unwrap_or(0);
+                cfg.cursor_color = CURSOR_COLORS[step(i, delta, CURSOR_COLORS.len(), true)].0.into();
             },
             Field::OptionAsAlt => {
                 let i = OPTION_ALT.iter().position(|(id, _)| *id == cfg.option_as_alt).unwrap_or(0);
@@ -416,6 +457,9 @@ pub fn changed_keys(old: &Config, new: &Config) -> Vec<(&'static str, String)> {
     }
     if old.cursor_style != new.cursor_style {
         out.push(("cursor_style", toml_str(&new.cursor_style)));
+    }
+    if old.cursor_color != new.cursor_color {
+        out.push(("cursor_color", toml_str(&new.cursor_color)));
     }
     if old.option_as_alt != new.option_as_alt {
         out.push(("option_as_alt", toml_str(&new.option_as_alt)));
@@ -1000,10 +1044,15 @@ pub fn draw(ctx: &mut Ctx, p: &mut Prefs, cfg: &Config, win: (f32, f32), top: f3
                 Kind::Number | Kind::Choice | Kind::List => {
                     let arrows = if selected { theme.fg } else { theme.muted };
                     let vc = if selected { theme.fg } else { theme.fg.alpha(0.85) };
-                    let swatches = if f == Field::Theme { 6 } else { 0 };
+                    // Muestra de la paleta del tema activo, o del color del cursor que se ve.
+                    let swatches: &[Color] = match f {
+                        Field::Theme => &theme.ansi[1..=6],
+                        Field::CursorColor => std::slice::from_ref(&theme.cursor),
+                        _ => &[],
+                    };
                     let sw = (ch * 0.5).round();
                     let gap = (3.0 * s).round();
-                    let sw_total = if swatches > 0 { swatches as f32 * (sw + gap) + cw } else { 0.0 };
+                    let sw_total = if swatches.is_empty() { 0.0 } else { swatches.len() as f32 * (sw + gap) + cw };
                     let room = xr - label_end - 6.0 * cw - sw_total;
                     let value = truncate(&value_label(cfg, f), max_chars(room));
                     let vw = ctx.text_width(&value);
@@ -1015,11 +1064,10 @@ pub fn draw(ctx: &mut Ctx, p: &mut Prefs, cfg: &Config, win: (f32, f32), top: f3
                     ctx.text(L_TOP, minus_x, ty, "‹", arrows, font::REGULAR);
                     hit.minus = Rect::new(minus_x - 0.75 * cw, row.y, 2.5 * cw, row_h);
                     hit.plus = Rect::new(plus_x - 0.75 * cw, row.y, 2.5 * cw, row_h);
-                    if swatches > 0 {
-                        // Muestra de la paleta del tema activo.
-                        let mut sx = minus_x - cw - swatches as f32 * (sw + gap);
+                    if !swatches.is_empty() {
+                        let mut sx = minus_x - cw - swatches.len() as f32 * (sw + gap);
                         let sy = row.y + ((row_h - sw) / 2.0).round();
-                        for c in &theme.ansi[1..=swatches] {
+                        for c in swatches {
                             ctx.rect(L_TOP, Rect::new(sx.round(), sy, sw, sw), *c);
                             sx += sw + gap;
                         }
@@ -1093,6 +1141,7 @@ mod tests {
         new.background_opacity = 0.85;
         new.background_blur = true;
         new.cursor_style = "beam".into();
+        new.cursor_color = "#0099ff".into();
         new.option_as_alt = "left".into();
         new.scrollback = 20_000;
         new.notify_after_secs = f32::INFINITY;
@@ -1104,7 +1153,7 @@ mod tests {
         new.file_preview = false;
         new.agent_notifications = false;
         let keys = changed_keys(&base, &new);
-        assert_eq!(keys.len(), 18);
+        assert_eq!(keys.len(), 19);
         let mut text = config::DEFAULT_CONFIG.to_string();
         for (k, v) in &keys {
             text = set_root_key(&text, k, v);
@@ -1132,6 +1181,17 @@ mod tests {
         assert_eq!(c.scrollback, 1_000);
         adjust(&mut c, Field::Cursor, -1, &[], false);
         assert_eq!(c.cursor_style, "underline");
+        adjust(&mut c, Field::CursorColor, 1, &[], false);
+        assert_eq!(c.cursor_color, "#0099ff");
+        adjust(&mut c, Field::CursorColor, -2, &[], false);
+        assert_eq!(c.cursor_color, "#ffffff");
+        // La forma corta cuenta como el mismo color; uno a medida sigue desde «Del tema».
+        c.cursor_color = "#09F".into();
+        adjust(&mut c, Field::CursorColor, 1, &[], false);
+        assert_eq!(c.cursor_color, "#06b6d4");
+        c.cursor_color = "#123456".into();
+        adjust(&mut c, Field::CursorColor, 1, &[], false);
+        assert_eq!(c.cursor_color, "#0099ff");
         let fonts = vec!["Hack".to_string(), "Menlo".to_string()];
         adjust(&mut c, Field::Font, 1, &fonts, false);
         assert_eq!(c.font_family.as_deref(), Some("Menlo"));
@@ -1146,9 +1206,13 @@ mod tests {
         assert_eq!(toml_float(13.0), "13.0");
         assert_eq!(toml_float(0.85), "0.85");
         assert_eq!(toml_float(f32::INFINITY), "inf");
-        let mut c = Config::default();
-        c.notify_after_secs = f32::INFINITY;
+        let mut c = Config { notify_after_secs: f32::INFINITY, ..Config::default() };
         assert_eq!(value_label(&c, Field::Notify), "Never");
+        assert_eq!(value_label(&c, Field::CursorColor), "Theme");
+        c.cursor_color = "#123ABC".into();
+        assert_eq!(value_label(&c, Field::CursorColor), "#123abc");
+        c.cursor_color = "#09f".into();
+        assert_eq!(value_label(&c, Field::CursorColor), "Blue");
         c.language = "es".into();
         assert_eq!(value_label(&c, Field::Language), "Español");
     }

@@ -154,6 +154,7 @@ strings! {
     FieldLineHeight => "Line height", "Interlineado";
     FieldPadding => "Padding", "Margen interior";
     FieldCursor => "Cursor", "Cursor";
+    FieldCursorColor => "Cursor color", "Color del cursor";
     FieldCursorBlink => "Blinking cursor", "Cursor parpadeante";
     FieldOpacity => "Background opacity", "Opacidad del fondo";
     FieldBlur => "Blur background", "Desenfocar el fondo";
@@ -174,6 +175,7 @@ strings! {
     HelpLineHeight => "Height of each line relative to the font's.", "Alto de cada línea respecto al de la fuente.";
     HelpPadding => "Space between the text and the pane edge.", "Espacio entre el texto y el borde del panel.";
     HelpCursor => "Cursor shape unless the program asks for another.", "Forma del cursor si el programa no pide otra.";
+    HelpCursorColor => "“Theme” uses each theme's own color.", "«Del tema» usa el color propio de cada tema.";
     HelpCursorBlink => "Smooth fade; stops after 30 s idle.", "Con un fundido suave; para tras 30 s sin actividad.";
     HelpOpacity => "Below 100 % you can see what's behind.", "Por debajo de 100 % se ve lo que hay detrás.";
     HelpBlur => "Only noticeable with opacity below 100 %.", "Solo se nota con opacidad por debajo de 100 %.";
@@ -190,6 +192,16 @@ strings! {
     CursorBlock => "Block", "Bloque";
     CursorBeam => "Bar", "Barra";
     CursorUnderline => "Underline", "Subrayado";
+    ColorTheme => "Theme", "Del tema";
+    ColorBlue => "Blue", "Azul";
+    ColorCyan => "Cyan", "Cian";
+    ColorGreen => "Green", "Verde";
+    ColorYellow => "Yellow", "Amarillo";
+    ColorOrange => "Orange", "Naranja";
+    ColorRed => "Red", "Rojo";
+    ColorPink => "Pink", "Rosa";
+    ColorPurple => "Purple", "Morado";
+    ColorWhite => "White", "Blanco";
     AltNone => "No", "No";
     AltLeft => "Left Option", "Option izquierda";
     AltRight => "Right Option", "Option derecha";

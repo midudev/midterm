@@ -45,6 +45,8 @@ pub struct Config {
     pub file_preview: bool,
     /// "block", "beam" o "underline".
     pub cursor_style: String,
+    /// "theme": el color propio de cada tema. O un color "#rrggbb" / "#rgb" para todos.
+    pub cursor_color: String,
     /// El cursor parpadea con un fundido suave (salvo que el programa lo pida fijo).
     pub cursor_blink: bool,
     /// Avisar (rebote en el Dock) cuando termina un comando largo sin la ventana enfocada.
@@ -91,6 +93,7 @@ impl Default for Config {
             autosuggest: true,
             file_preview: true,
             cursor_style: "block".into(),
+            cursor_color: "theme".into(),
             cursor_blink: true,
             notify_after_secs: 10.0,
             agent_notifications: true,
@@ -121,6 +124,7 @@ history_menu = true       # ↑ at the prompt opens the history menu (⌃P is st
 autosuggest = true        # faded suggestion from your history as you type; ⇥ or → accepts it (new panes)
 file_preview = true       # hover a path to peek at it; click enters the folder or opens the file; ⌘-click shows it in Finder
 cursor_style = "block"    # "block" | "beam" | "underline"
+cursor_color = "theme"    # "theme": each theme's own | "#rrggbb" for every theme
 cursor_blink = true       # smooth fade; stops after 30 s idle, programs can ask for a steady one
 notify_after_secs = 10.0
 agent_notifications = true # macOS notification when an agent needs you or finishes (in-window while midterm is in front)
@@ -132,7 +136,6 @@ background_blur = false   # blurs what's behind the window (with opacity < 1)
 # [colors]                # on top of the Geist theme; default «Vercel Dark»
 # background = "#000000"
 # foreground = "#ededed"
-# cursor = "#ededed"
 # selection = "#2e2e2e"
 # accent = "#52a9ff"
 # palette = ["#1a1a1a", "#e5484d", "#63c174", "#f1a10d", "#52a9ff", "#bf7af0", "#0ac5b3", "#a0a0a0",
@@ -209,13 +212,32 @@ impl Color {
         Color([r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0])
     }
 
+    /// "#rrggbb" o la forma corta "#rgb".
     pub fn hex(s: &str) -> Option<Color> {
         let s = s.trim().trim_start_matches('#');
-        if s.len() != 6 {
-            return None;
-        }
+        let long: String;
+        let s = match s.len() {
+            6 => s,
+            3 => {
+                long = s.chars().flat_map(|c| [c, c]).collect();
+                &long
+            },
+            _ => return None,
+        };
         let v = u32::from_str_radix(s, 16).ok()?;
         Some(Color::rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
+    }
+
+    /// Luminancia relativa (WCAG).
+    fn luminance(self) -> f32 {
+        let l = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+        0.2126 * l(self.0[0]) + 0.7152 * l(self.0[1]) + 0.0722 * l(self.0[2])
+    }
+
+    /// Relación de contraste (WCAG), de 1 a 21.
+    fn contrast(self, other: Color) -> f32 {
+        let (a, b) = (self.luminance(), other.luminance());
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
     pub fn from_rgb(c: Rgb) -> Color {
@@ -270,8 +292,12 @@ impl Theme {
         if let Some(c) = o.foreground.as_deref().and_then(Color::hex) {
             t.fg = c;
         }
-        if let Some(c) = o.cursor.as_deref().and_then(Color::hex) {
+        // `cursor_color` manda sobre `[colors] cursor` (que se sigue aceptando).
+        let cursor = Some(cfg.cursor_color.as_str()).filter(|c| !c.trim().eq_ignore_ascii_case("theme"));
+        if let Some(c) = cursor.or(o.cursor.as_deref()).and_then(Color::hex) {
             t.cursor = c;
+            // El texto bajo el cursor de bloque: fondo o texto del tema, el que mejor se lea.
+            t.cursor_text = if c.contrast(t.bg) >= c.contrast(t.fg) { t.bg } else { t.fg };
         }
         if let Some(c) = o.selection.as_deref().and_then(Color::hex) {
             t.selection = c;
@@ -295,7 +321,7 @@ impl Theme {
         Theme {
             bg: h("#000000"),
             fg: h("#ededed"),
-            cursor: h("#ededed"),
+            cursor: h("#0099ff"),
             cursor_text: h("#000000"),
             selection: h("#2e2e2e"),
             ansi: [
@@ -403,9 +429,36 @@ mod tests {
         assert!(d.dark);
         assert_eq!(d.bg.to_rgb(), Rgb { r: 0, g: 0, b: 0 });
         assert_eq!(d.ansi[4].to_rgb(), Color::hex("#52a9ff").unwrap().to_rgb());
+        assert_eq!(d.cursor.to_rgb(), Rgb { r: 0, g: 0x99, b: 0xff });
         let l = Theme::light();
+        assert_eq!(l.cursor.to_rgb(), Color::hex("#24292f").unwrap().to_rgb());
         assert_eq!(l.bg.to_rgb(), Color::hex("#fbfbfa").unwrap().to_rgb());
         assert_eq!(l.ansi[1].to_rgb(), Color::hex("#cf2f36").unwrap().to_rgb());
+    }
+
+    #[test]
+    fn cursor_color_per_theme_or_custom() {
+        let with = |theme: &str, cursor: &str| {
+            Theme::from_config(&Config { theme: theme.into(), cursor_color: cursor.into(), ..Config::default() })
+        };
+        // "theme": cada tema con el suyo.
+        assert_eq!(with("dark", "theme").cursor.to_rgb(), Color::hex("#0099ff").unwrap().to_rgb());
+        assert_eq!(with("nord", "theme").cursor.to_rgb(), Color::hex("#d8dee9").unwrap().to_rgb());
+        assert_eq!(with("light", "theme").cursor.to_rgb(), Color::hex("#24292f").unwrap().to_rgb());
+        // Uno a medida vale para todos los temas, también en forma corta.
+        let pink = with("nord", "#f0f");
+        assert_eq!(pink.cursor.to_rgb(), Rgb { r: 255, g: 0, b: 255 });
+        // Blanco sobre el tema claro: el texto del cursor de bloque pasa a ser el oscuro.
+        let white = with("light", "#ffffff");
+        assert_eq!(white.cursor_text.to_rgb(), white.fg.to_rgb());
+        assert_eq!(with("dark", "#ffffff").cursor_text.to_rgb(), Rgb { r: 0, g: 0, b: 0 });
+        // Un valor que no es un color se ignora.
+        assert_eq!(with("dark", "azul").cursor.to_rgb(), Color::hex("#0099ff").unwrap().to_rgb());
+        // `[colors] cursor` sigue funcionando si `cursor_color` es "theme".
+        let mut cfg = Config::default();
+        cfg.colors.cursor = Some("#00ff00".into());
+        assert_eq!(Theme::from_config(&cfg).cursor.to_rgb(), Rgb { r: 0, g: 255, b: 0 });
+        assert!(Color::hex("#0099f").is_none() && Color::hex("#ñññ").is_none());
     }
 
     #[test]
