@@ -25,6 +25,7 @@ pub fn row_mark<T>(term: &Term<T>, line: Line) -> Option<u64> {
 
 /// Busca hacia arriba (desde `line`, sin incluirla) el bloque al que pertenece. Es la búsqueda
 /// completa: la app usa `mark_above_cached`, que da lo mismo sin recorrerlo todo cada vez.
+#[cfg(test)]
 pub fn mark_above<T>(term: &Term<T>, line: i32, limit: usize) -> Option<u64> {
     let top = term.topmost_line().0;
     let mut l = line - 1;

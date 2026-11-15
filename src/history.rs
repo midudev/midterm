@@ -398,12 +398,14 @@ fn command(ctx: &mut Ctx, x: f32, ty: f32, text: &str, query: &str) {
 }
 
 /// Dibuja el menú pegado al prompt: encima si cabe y, si no, debajo de la línea del cursor.
-/// `pane` y `pad`: rectángulo y margen interior del panel; `prompt`: lo que devuelve [`anchor`].
+/// `pane` y `pad`: rectángulo y margen interior del panel; `oy`: y de su primera fila (ver
+/// `draw::grid_origin`); `prompt`: lo que devuelve [`anchor`].
 pub fn draw(
     ctx: &mut Ctx,
     menu: &HistoryMenu,
     pane: Rect,
     pad: f32,
+    oy: f32,
     prompt: (f32, i32),
     hover: Option<(f32, f32)>,
 ) -> Drawn {
@@ -423,7 +425,6 @@ pub fn draw(
     // Encima del prompt si cabe entero; si no, debajo del cursor; si no, donde haya más sitio.
     let inset = (pad * 0.5).max(4.0 * s).round();
     let gap = (4.0 * s).round();
-    let oy = (pane.y + pad).round();
     // Encima, el borde va justo sobre la línea del bloque: con hueco asomaría media línea de la salida anterior.
     let above_bottom = (oy + prompt.0 * ch).round();
     let below_top = oy + (prompt.1 + 1) as f32 * ch + gap;

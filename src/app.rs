@@ -165,7 +165,6 @@ pub struct App {
     occluded: bool,
     /// Origen de los pasos del indicador de actividad de las pestañas y último paso dibujado.
     spin_epoch: Instant,
-    spin_drawn: u64,
     /// Títulos de pestaña que se deslizan para leerlos enteros y cuándo toca el próximo frame.
     marquees: Vec<draw::Marquee>,
     marquee_wake: Option<Instant>,
@@ -173,9 +172,12 @@ pub struct App {
     /// parpadea (panel y posición) y la opacidad con que se dibujó en el último frame.
     blink_epoch: Instant,
     blink_at: Option<(usize, Point)>,
-    blink_drawn: f32,
+    /// El último frame le pasó el parpadeo del cursor a Core Animation (ver `blink`).
+    blink_drawn: bool,
     /// Fundido del primer prompt de los paneles visibles: paso dibujado en el último frame.
     fade_drawn: Option<u64>,
+    /// Barras de desplazamiento de los paneles visibles: paso dibujado en el último frame.
+    scrollbar_drawn: Option<u64>,
     exit: bool,
     /// Panel de cambios (git diff), si está abierto.
     diff: Option<crate::diffview::DiffView>,
@@ -199,8 +201,8 @@ pub struct App {
     procs: procglue::ProcsState,
     /// Avisos de agentes dentro de la ventana enfocada, dónde se dibujaron y el que está bajo el ratón.
     notices: Vec<crate::smart::Notice>,
-    notices_drawn: Vec<(Rect, usize)>,
-    notice_hover: Option<usize>,
+    notices_drawn: Vec<crate::smart::NoticeHit>,
+    notice_hover: Option<(usize, bool)>,
     /// Panel inteligente bajo el ratón.
     smart_hover: Option<usize>,
     /// Último repintado del panel de agentes para poner al día sus duraciones (de cada ventana).
@@ -224,14 +226,25 @@ fn cursor_shape(cfg: &Config) -> CursorShape {
 /// Nombre del panel: su carpeta («~/Dev»), el comando en marcha y, si lo ha puesto, el título del
 /// programa (Claude Code pone el tema de lo que le has pedido): «~/Dev · claude · Arreglar tests».
 fn pane_label(p: &Pane) -> String {
-    let (integration, running, app) = {
-        let s = p.shared.lock();
-        (s.integration, s.running().map(|b| (b.id, b.command.clone())), s.program_app.clone())
-    };
+    let (path, cmd, title, agent) = label_parts(p);
+    compose_label(path, cmd.as_deref(), title, agent.as_deref())
+}
+
+/// El tema del panel, si el programa ha puesto uno que diga algo (Claude Code resume lo que le
+/// has pedido): lo mismo que añade el título a la pestaña.
+fn pane_topic(p: &Pane) -> Option<String> {
+    let (path, cmd, title, agent) = label_parts(p);
+    let cmd = cmd.as_deref().map(one_line).filter(|c| !c.is_empty());
+    useful_title(path, cmd.as_deref(), title, agent.as_deref()).map(str::to_string)
+}
+
+/// Lo que forma el nombre del panel: carpeta, comando en marcha, título del programa y agente.
+fn label_parts(p: &Pane) -> (&str, Option<String>, Option<&str>, Option<String>) {
+    let (integration, running, app) = p.label_meta();
     let title = p.title.as_deref().filter(|t| !t.is_empty());
-    let (cmd, title) = match &running {
+    let (cmd, title) = match running {
         // Con la integración, el título solo vale mientras siga en marcha lo que lo puso.
-        Some((block, cmd)) if integration => (cmd.as_deref(), title.filter(|_| p.title_block == Some(*block))),
+        Some((block, cmd)) if integration => (cmd, title.filter(|_| p.title_block == Some(block))),
         _ if integration => (None, None),
         _ => (None, title),
     };
@@ -240,32 +253,41 @@ fn pane_label(p: &Pane) -> String {
         .map(crate::agentstatus::display_name)
         .or_else(|| p.agent.map(crate::agentstatus::agent_name));
     let path = if p.cwd_path.is_empty() { &p.shell_name } else { &p.cwd_path };
-    compose_label(path, cmd, title, agent.as_deref())
+    (path, cmd, title, agent)
 }
 
-/// Une carpeta, comando y título con « · », sin el título si no añade nada: el nombre del agente
-/// («Claude Code» antes del primer mensaje) o la carpeta o el comando repetidos.
+/// Un comando de varias líneas, en una.
+fn one_line(c: &str) -> String {
+    c.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Une carpeta, comando y título con « · », sin el título si no añade nada (`useful_title`).
 fn compose_label(path: &str, cmd: Option<&str>, title: Option<&str>, agent: Option<&str>) -> String {
-    let cmd = cmd.map(|c| c.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|c| !c.is_empty());
+    let cmd = cmd.map(one_line).filter(|c| !c.is_empty());
     let mut label = path.to_string();
     if let Some(c) = &cmd {
         label.push_str(" · ");
         label.push_str(c);
     }
-    if let Some(t) = title.map(str::trim).filter(|t| !t.is_empty()) {
-        let same = |x: &str| x.eq_ignore_ascii_case(t);
-        let program = cmd.as_deref().and_then(|c| c.split(' ').next()).map(|w| w.rsplit('/').next().unwrap_or(w));
-        let redundant = same(path)
-            || (path.len() > 1 && t.ends_with(path))
-            || cmd.as_deref().is_some_and(same)
-            || program.is_some_and(same)
-            || agent.is_some_and(same);
-        if !redundant {
-            label.push_str(" · ");
-            label.push_str(t);
-        }
+    if let Some(t) = useful_title(path, cmd.as_deref(), title, agent) {
+        label.push_str(" · ");
+        label.push_str(t);
     }
     label
+}
+
+/// El título, si añade algo: no es el nombre del agente («Claude Code» antes del primer mensaje)
+/// ni repite la carpeta o el comando (`cmd`, ya en una línea).
+fn useful_title<'a>(path: &str, cmd: Option<&str>, title: Option<&'a str>, agent: Option<&str>) -> Option<&'a str> {
+    let t = title.map(str::trim).filter(|t| !t.is_empty())?;
+    let same = |x: &str| x.eq_ignore_ascii_case(t);
+    let program = cmd.and_then(|c| c.split(' ').next()).map(|w| w.rsplit('/').next().unwrap_or(w));
+    let redundant = same(path)
+        || (path.len() > 1 && t.ends_with(path))
+        || cmd.is_some_and(same)
+        || program.is_some_and(same)
+        || agent.is_some_and(same);
+    (!redundant).then_some(t)
 }
 
 fn regex_escape(s: &str) -> String {
@@ -325,13 +347,13 @@ impl App {
             last_title: String::new(),
             occluded: false,
             spin_epoch: Instant::now(),
-            spin_drawn: 0,
             marquees: Vec::new(),
             marquee_wake: None,
             blink_epoch: Instant::now(),
             blink_at: None,
-            blink_drawn: 1.0,
+            blink_drawn: false,
             fade_drawn: None,
+            scrollbar_drawn: None,
             exit: false,
             diff: None,
             peek: Default::default(),
@@ -391,13 +413,23 @@ impl App {
         let window = el.create_window(attrs).map_err(|_| i18n::t(S::WindowFailed))?;
         let renderer = Renderer::new(&window).map_err(|e| i18n::tf(S::MetalFailed, &[&e]))?;
         let scale = window.scale_factor() as f32;
-        let fonts = Fonts::new(self.cfg.font_family.as_deref(), self.font_size(), scale, self.cfg.line_height)?;
+        let fonts = Fonts::load(self.cfg.font_family.as_deref(), self.font_size(), scale, self.cfg.line_height)?;
         window.set_ime_allowed(true);
         Ok(Gfx { window, renderer, fonts, scale })
     }
 
     fn font_size(&self) -> f32 {
         (self.cfg.font_size + self.zoom).clamp(6.0, 72.0)
+    }
+
+    /// Empieza a cargar en otro hilo las fuentes de la primera ventana (ver `font::preload`):
+    /// las de la configuración, sin zoom, a la escala de la pantalla principal.
+    pub fn preload_fonts() {
+        crate::font::preload(|| {
+            let cfg = Config::load().0;
+            let size = cfg.font_size.clamp(6.0, 72.0);
+            Some((cfg.font_family, size, crate::font::main_display_scale()?, cfg.line_height))
+        });
     }
 
     // ───────────────────────── Utilidades ─────────────────────────
@@ -467,19 +499,23 @@ impl App {
                 activity: t.activity,
                 status: self.tab_status(t),
                 dragged: self.drag_hint.as_ref().and_then(|h| h.source) == Some(i),
-                agent: self.tab_agent(t),
+                agents: self.tab_agents(t),
             })
             .collect()
     }
 
-    /// Agente del panel con el foco o, si no tiene, el de otro panel de la pestaña.
-    fn tab_agent(&self, tab: &Tab) -> Option<crate::agents::Agent> {
-        if let Some(a) = self.panes.get(&tab.focused).and_then(|p| p.agent) {
-            return Some(a);
-        }
-        let mut ids = Vec::new();
+    /// Agentes de los paneles de la pestaña, sin repetir: primero el del panel con el foco y
+    /// luego los demás en el orden de los paneles.
+    fn tab_agents(&self, tab: &Tab) -> Vec<crate::agents::Agent> {
+        let mut ids = vec![tab.focused];
         tab.root.panes(&mut ids);
-        ids.iter().filter_map(|id| self.panes.get(id)).find_map(|p| p.agent)
+        let mut agents = Vec::new();
+        for a in ids.iter().filter_map(|id| self.panes.get(id)?.agent) {
+            if !agents.contains(&a) {
+                agents.push(a);
+            }
+        }
+        agents
     }
 
     /// Lo que hacen los paneles de la pestaña; manda lo más urgente.
@@ -1246,6 +1282,7 @@ impl App {
             return;
         }
         let cur = pane.selected_block.and_then(|id| spans.iter().position(|sp| sp.id == id));
+        let mut moved = false;
         let next = match (cur, dir < 0) {
             (None, true) => Some(spans.len() - 1),
             (None, false) => None,
@@ -1262,14 +1299,19 @@ impl App {
                 if sp.start < top || sp.end > bottom {
                     let desired = (-sp.start).clamp(0, s.term.history_size() as i32);
                     s.term.scroll_display(Scroll::Delta(desired - off));
+                    moved = true;
                 }
             },
             None => {
                 pane.selected_block = None;
+                moved = s.term.grid().display_offset() != 0;
                 s.term.scroll_display(Scroll::Bottom);
             },
         }
         drop(s);
+        if moved {
+            pane.scrolled();
+        }
         self.redraw();
     }
 
@@ -1663,7 +1705,9 @@ impl App {
             return;
         }
         if self.cmd_held() {
-            self.cmd_shortcut(&ev);
+            if !self.smart_cmd_key(&ev) {
+                self.cmd_shortcut(&ev);
+            }
             return;
         }
         let m = self.mods;
@@ -1821,14 +1865,15 @@ impl App {
         let pane = self.panes.get(&pid)?;
         let pad = (self.cfg.padding * g.scale).round();
         let (cw, ch) = (g.fonts.cell_w, g.fonts.cell_h);
-        let ox = (rect.x + pad).round();
-        let oy = (rect.y + pad).round();
+        let ((ox, oy), offset) = {
+            let s = pane.shared.lock();
+            (draw::grid_origin(&s.term, rect, pad, ch), s.term.grid().display_offset() as i32)
+        };
         let fx = ((x - ox) / cw).max(0.0);
         let fy = ((y - oy) / ch).max(0.0);
         let col = (fx.floor() as usize).min(pane.dims.cols.saturating_sub(1));
         let row = (fy.floor() as usize).min(pane.dims.rows.saturating_sub(1));
         let side = if fx.fract() < 0.5 { Side::Left } else { Side::Right };
-        let offset = pane.shared.lock().term.grid().display_offset() as i32;
         Some((Point::new(Line(row as i32 - offset), Column(col)), side))
     }
 
@@ -2039,8 +2084,8 @@ impl App {
             if x < rect.x + pad && pad > 0.0 {
                 if let Some(p) = self.panes.get_mut(&pid) {
                     let s = p.shared.lock();
-                    let id =
-                        blocks::row_mark(&s.term, pt.line).or_else(|| blocks::mark_above(&s.term, pt.line.0, 5000));
+                    let id = blocks::row_mark(&s.term, pt.line)
+                        .or_else(|| blocks::mark_above_cached(&s.term, pt.line.0, 5000, &s.above_hint, false));
                     let started = id.and_then(|id| s.block(id)).is_some_and(|b| b.started.is_some());
                     drop(s);
                     p.selected_block = if started { id } else { None };
@@ -2236,7 +2281,11 @@ impl App {
             self.mouse.last_bar_click = Some(now);
             if let Some(g) = &self.gfx {
                 if double {
-                    g.window.set_maximized(!g.window.is_maximized());
+                    // En la franja de la barra de título nativa macOS ya amplía (o restaura) la
+                    // ventana: hacerlo también aquí la devolvía enseguida a su tamaño.
+                    if f64::from(y / g.scale) >= windows::native_titlebar_height(&g.window) {
+                        windows::toggle_zoom(&g.window);
+                    }
                 } else {
                     let _ = g.window.drag_window();
                 }
@@ -2285,7 +2334,7 @@ impl App {
         let p = self.panes.get(&pid)?;
         // Solo sobre el texto, no en el margen del panel.
         let pad = (self.cfg.padding * g.scale).round();
-        let (ox, oy) = ((rect.x + pad).round(), (rect.y + pad).round());
+        let (ox, oy) = draw::grid_origin(&p.shared.lock().term, rect, pad, g.fonts.cell_h);
         let (gw, gh) = (p.dims.cols as f32 * g.fonts.cell_w, p.dims.rows as f32 * g.fonts.cell_h);
         if x < ox || y < oy || x >= ox + gw || y >= oy + gh {
             return None;
@@ -2303,7 +2352,8 @@ impl App {
         if s.term.mode().intersects(TermMode::MOUSE_MODE) {
             return None;
         }
-        let block = blocks::row_mark(&s.term, pt.line).or_else(|| blocks::mark_above(&s.term, pt.line.0, 3000));
+        let block = blocks::row_mark(&s.term, pt.line)
+            .or_else(|| blocks::mark_above_cached(&s.term, pt.line.0, 3000, &s.above_hint, false));
         let command = block.and_then(|id| s.block(id)).and_then(|b| b.command.as_deref());
         let bases = crate::peek::bases(cwd, command);
         crate::peek::path_at(&s.term, pt, &bases).map(|hit| (pid, hit))
@@ -2362,6 +2412,11 @@ impl App {
                         s.term.scroll_display(Scroll::Delta(1));
                     } else if y > rect.y + rect.h {
                         s.term.scroll_display(Scroll::Delta(-1));
+                    }
+                }
+                if y < rect.y || y > rect.y + rect.h {
+                    if let Some(p) = self.panes.get_mut(&pid) {
+                        p.scrolled();
                     }
                 }
                 if let Some((pt, side)) = self.grid_point(pid, rect, x, y) {
@@ -2460,7 +2515,8 @@ impl App {
                 if below_cursor {
                     None
                 } else {
-                    blocks::row_mark(&s.term, pt.line).or_else(|| blocks::mark_above(&s.term, pt.line.0, 3000))
+                    blocks::row_mark(&s.term, pt.line)
+                        .or_else(|| blocks::mark_above_cached(&s.term, pt.line.0, 3000, &s.above_hint, false))
                 }
             } else {
                 None
@@ -2566,13 +2622,16 @@ impl App {
             p.write(seq.repeat(n.unsigned_abs() as usize));
         } else {
             p.shared.lock().term.scroll_display(Scroll::Delta(n));
+            p.scrolled();
             self.redraw();
         }
     }
 
     // ───────────────────────── Render ─────────────────────────
 
-    fn render(&mut self) {
+    /// Pinta la ventana actual. `sync`: al cambiar de tamaño, el frame sale junto con el tamaño
+    /// nuevo de la ventana (ver `Renderer::submit`).
+    fn render(&mut self, sync: bool) {
         self.check_history();
         self.prune_notices();
         // Datos de los paneles inteligentes (de todas las ventanas) y de los botones de la barra.
@@ -2589,13 +2648,14 @@ impl App {
         }
         let infos = self.tab_infos();
         let spin = self.spin_step();
-        self.spin_drawn = spin;
-        let cursor_alpha = self.blink_ms().map_or(1.0, blink::opacity);
-        self.blink_drawn = cursor_alpha;
+        // Tras un momento sin actividad, el parpadeo lo lleva Core Animation (ver `blink`).
+        let blink = self.blink_ms().filter(|&ms| ms >= blink::SHOW_MS).map(|_| self.blink_epoch);
+        self.blink_drawn = blink.is_some();
         self.fade_drawn = self.prompt_fade().map(|(step, _)| step);
+        self.scrollbar_drawn = self.scrollbars().map(|(step, _)| step);
         let inset = self.bar_inset();
         let focused_id = self.focused_id();
-        let title = self.tabs.get(self.active).map(|t| self.tab_label(t)).unwrap_or_default();
+        let title = infos.get(self.active).map(|t| t.label.clone()).unwrap_or_default();
         let window_focused = self.focused;
         let pad_pt = self.cfg.padding;
         let dim_inactive = self.cfg.dim_inactive_panes;
@@ -2675,18 +2735,18 @@ impl App {
                         hovered_block,
                         link,
                         preedit: if focused && !diff_focus { self.preedit.as_deref() } else { None },
-                        cursor_alpha: if focused { cursor_alpha } else { 1.0 },
                     },
                 );
                 if focused {
                     cursor_px = drawn.cursor;
                 }
                 if let Some(h) = self.peek.on(*pid) {
-                    let (offset, rows) = {
+                    let (origin, offset, rows) = {
                         let s = pane.shared.lock();
-                        (s.term.grid().display_offset() as i32, s.term.screen_lines())
+                        let origin = draw::grid_origin(&s.term, *rect, pad, ctx.fonts.cell_h);
+                        (origin, s.term.grid().display_offset() as i32, s.term.screen_lines())
                     };
-                    crate::peek::draw_underline(&mut ctx, &h.hit, *rect, pad, offset, rows);
+                    crate::peek::draw_underline(&mut ctx, &h.hit, origin, offset, rows);
                 }
             }
             if let Some((pid, a)) = flash.filter(|_| !diff_covers) {
@@ -2722,17 +2782,22 @@ impl App {
             if let Some(hm) = self.history.as_ref().filter(|_| !diff_covers) {
                 let rect = self.layout.panes.iter().find(|(p, _)| *p == hm.pane).map(|(_, r)| *r);
                 if let (Some(rect), Some(p)) = (rect, self.panes.get(&hm.pane)) {
-                    let anchor = history::anchor(&p.shared.lock());
-                    history_drawn = Some(history::draw(&mut ctx, hm, rect, pad, anchor, hover));
+                    let (anchor, (_, top)) = {
+                        let s = p.shared.lock();
+                        (history::anchor(&s), draw::grid_origin(&s.term, rect, pad, ctx.fonts.cell_h))
+                    };
+                    history_drawn = Some(history::draw(&mut ctx, hm, rect, pad, top, anchor, hover));
                 }
             }
             if let (Some(hv), Some(p)) = (self.peek.hover.as_ref(), self.peek.shown.as_ref()) {
                 let rect = self.layout.panes.iter().find(|(id, _)| *id == hv.pane).map(|(_, r)| *r);
                 let pane = self.panes.get(&hv.pane);
                 if let (Some(r), Some(pane), false) = (rect, pane, diff_covers || self.palette.is_some()) {
-                    let offset = pane.shared.lock().term.grid().display_offset() as i32;
-                    let oy = (r.y + pad).round();
                     let ch = ctx.fonts.cell_h;
+                    let ((_, oy), offset) = {
+                        let s = pane.shared.lock();
+                        (draw::grid_origin(&s.term, r, pad, ch), s.term.grid().display_offset() as i32)
+                    };
                     let first = hv.hit.runs.first().map_or(0, |r| r.line) + offset;
                     let last = hv.hit.runs.last().map_or(0, |r| r.line) + offset;
                     let row = (oy + first as f32 * ch, oy + (last + 1) as f32 * ch);
@@ -2755,7 +2820,7 @@ impl App {
             // Avisos de los agentes, bajo los botones (solo en la ventana enfocada).
             self.notices_drawn = if window_focused && self.palette.is_none() && self.prefs.is_none() {
                 let (right, top) = (w - (10.0 * g.scale).round(), bar.height + (10.0 * g.scale).round());
-                crate::smart::draw_notices(&mut ctx, &self.notices, right, top, hover)
+                crate::smart::draw_notices(&mut ctx, &mut self.notices, right, top, hover, now)
             } else {
                 Vec::new()
             };
@@ -2778,13 +2843,15 @@ impl App {
         self.history_drawn = history_drawn;
         self.marquee_wake =
             marquee_wake.filter(|_| !occluded).map(|secs| now + Duration::from_secs_f32(secs).max(MARQUEE_FRAME));
+        self.frame.blink = blink;
+        self.frame.sprite_epoch = Some(self.spin_epoch);
         // Tapada del todo no se ve nada y la capa no devolvería drawables (esperaría hasta 1 s);
         // al destaparse se repinta.
         let clear = self.theme.bg.alpha(self.cfg.background_opacity);
-        if !occluded || std::env::var_os("MIDTERM_SCREENSHOT_NOW").is_some() {
-            if !g.renderer.draw(&self.frame, size.width, size.height, clear) {
-                g.window.request_redraw();
-            }
+        if (!occluded || std::env::var_os("MIDTERM_SCREENSHOT_NOW").is_some())
+            && !g.renderer.draw(&self.frame, size.width, size.height, clear, sync)
+        {
+            g.window.request_redraw();
         }
 
         if let Some((x, y)) = cursor_px {
@@ -2809,6 +2876,8 @@ impl App {
         if title != self.last_title {
             g.window.set_title(&title);
             self.last_title = title;
+            // AppKit recoloca los botones de la ventana al cambiar el título.
+            windows::center_window_buttons(&g.window, draw::bar_height(&g.fonts, g.scale) / g.scale);
         }
 
         // Prueba: volcar el frame a un PPM y salir (MIDTERM_SCREENSHOT=ruta).
@@ -2891,7 +2960,7 @@ impl ApplicationHandler<UserEvent> for App {
             },
             UserEvent::Diff(set) => {
                 if self.switch_to_diff(set.gen) {
-                    self.diff_loaded(set);
+                    self.diff_loaded(*set);
                 }
             },
             UserEvent::Peek(loaded) => {
@@ -2971,11 +3040,9 @@ impl ApplicationHandler<UserEvent> for App {
                         };
                         p.write(f(ws).into_bytes());
                     },
-                    TermEvent::Bell => {
-                        if !self.focused {
-                            if let Some(g) = &self.gfx {
-                                g.window.request_user_attention(Some(UserAttentionType::Informational));
-                            }
+                    TermEvent::Bell if !self.focused => {
+                        if let Some(g) = &self.gfx {
+                            g.window.request_user_attention(Some(UserAttentionType::Informational));
                         }
                     },
                     _ => {},
@@ -2990,17 +3057,34 @@ impl ApplicationHandler<UserEvent> for App {
         }
         match event {
             WindowEvent::CloseRequested => self.close_window(),
-            WindowEvent::RedrawRequested => self.render(),
-            WindowEvent::Resized(_) => {
+            WindowEvent::RedrawRequested => self.render(false),
+            WindowEvent::Resized(size) => {
                 self.relayout();
-                self.redraw();
+                // Se pinta ya, sin esperar al repintado pedido: macOS manda un `Resized` por cada
+                // paso del zoom, pero no deja correr el bucle de eventos hasta que acaba. Si
+                // llegó mientras se atendía otro evento, winit lo guarda y lo entrega después,
+                // cuando la ventana ya tiene otro tamaño: entonces basta un repintado (si había
+                // varios, salen todos seguidos y solo se vería el último).
+                if self.gfx.as_ref().is_some_and(|g| g.window.inner_size() == size) {
+                    self.render(true);
+                } else {
+                    self.redraw();
+                }
             },
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                // winit lo manda también al crear la ventana, con la escala que ya usó `init_gfx`:
+                // ahí las fuentes ya están cargadas y volver a cargarlas costaba ~25 ms de arranque.
+                let same = self.gfx.as_ref().is_some_and(|g| g.scale == scale_factor as f32);
                 if let Some(g) = self.gfx.as_mut() {
                     g.scale = scale_factor as f32;
                     g.renderer.set_scale(scale_factor);
                 }
-                self.rebuild_fonts();
+                if same {
+                    self.relayout();
+                    self.redraw();
+                } else {
+                    self.rebuild_fonts();
+                }
             },
             WindowEvent::Occluded(o) => {
                 self.occluded = o;
@@ -3083,6 +3167,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::CursorMoved { position, .. } => self.on_mouse_move(position.x as f32, position.y as f32),
             WindowEvent::CursorLeft { .. } => {
                 self.mouse.outside = true;
+                self.hover_notice(None);
                 let over_bar = self.layout.bar.as_ref().is_some_and(|b| self.mouse.pos.1 < b.height);
                 let divider = self.mouse.divider.is_none() && self.hovered_divider.take().is_some();
                 let peek = self.peek.clear();
@@ -3160,16 +3245,7 @@ impl App {
                 wake = Some(wake.map_or(*until, |w: Instant| w.min(*until)));
             }
         }
-        // Indicador de las pestañas que trabajan: un frame por paso y solo mientras haga falta,
-        // así en reposo no se despierta nada.
-        if !self.occluded && self.tabs.iter().any(|t| self.tab_status(t) == Activity::Busy) {
-            let step = self.spin_step();
-            if step != self.spin_drawn {
-                self.redraw();
-            }
-            let next = self.spin_epoch + Duration::from_millis((step + 1) * draw::SPINNER_STEP_MS);
-            wake = Some(wake.map_or(next, |w: Instant| w.min(next)));
-        }
+        // El indicador de las pestañas que trabajan lo anima Core Animation: no pide frames.
         // Títulos de pestaña que se deslizan: un frame por paso mientras se mueven.
         if let Some(t) = self.marquee_wake {
             if Instant::now() >= t {
@@ -3179,15 +3255,18 @@ impl App {
                 wake = Some(wake.map_or(t, |w: Instant| w.min(t)));
             }
         }
-        // Parpadeo del cursor: un frame solo cuando cambia su opacidad (durante los fundidos)
-        // y ninguno en cuanto se queda fijo.
+        // Parpadeo del cursor: un frame para pasárselo a Core Animation (o quitárselo) y ninguno
+        // mientras parpadea.
         let blink = self.blink_ms();
-        if blink.map_or(1.0, blink::opacity) != self.blink_drawn {
+        if blink.is_some_and(|ms| ms >= blink::SHOW_MS) != self.blink_drawn {
             self.redraw();
         }
-        if let Some(next) = blink.and_then(blink::next_change) {
-            let next = self.blink_epoch + Duration::from_millis(next);
+        if blink.is_some_and(|ms| ms < blink::SHOW_MS) {
+            let next = self.blink_epoch + Duration::from_millis(blink::SHOW_MS);
             wake = Some(wake.map_or(next, |w: Instant| w.min(next)));
+        }
+        if let Some(t) = self.gfx.as_mut().and_then(|g| g.renderer.trim()) {
+            wake = Some(wake.map_or(t, |w: Instant| w.min(t)));
         }
         if let Some(next) = self.flash_wake() {
             wake = Some(wake.map_or(next, |w: Instant| w.min(next)));
@@ -3200,7 +3279,26 @@ impl App {
         if let Some((_, next)) = fade {
             wake = Some(wake.map_or(next, |w: Instant| w.min(next)));
         }
+        // Barras de desplazamiento: un frame al empezar a desvanecerse, uno por paso del fundido
+        // y el último para borrarlas.
+        let bars = self.scrollbars();
+        if bars.map(|(step, _)| step) != self.scrollbar_drawn {
+            self.redraw();
+        }
+        if let Some((_, next)) = bars {
+            wake = Some(wake.map_or(next, |w: Instant| w.min(next)));
+        }
         wake
+    }
+
+    /// Barras de desplazamiento a la vista en los paneles visibles: un número que cambia con
+    /// cada paso de cualquiera de ellas y cuándo toca el siguiente.
+    fn scrollbars(&self) -> Option<(u64, Instant)> {
+        if self.occluded {
+            return None;
+        }
+        let bars = self.layout.panes.iter().filter_map(|(id, _)| self.panes.get(id)?.scrollbar());
+        bars.reduce(|(a, t), (b, u)| (a + b, t.min(u)))
     }
 
     /// Fundido del primer prompt en los paneles visibles de la ventana: un número que cambia

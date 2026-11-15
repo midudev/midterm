@@ -1,5 +1,5 @@
 //! Vista del panel de procesos: tus procesos con su CPU, memoria y cuánto llevan en marcha, en el
-//! orden que elijas y filtrados por lo que escribas, y pararlos con una tecla.
+//! orden que elijas, buscados según escribes (sin abrir nada antes), y pararlos con ⌘⌫.
 
 use std::time::SystemTime;
 
@@ -10,7 +10,6 @@ use crate::procs::{self, Pressure, Proc};
 pub struct ProcRow {
     pub proc: Proc,
     pub pane: Option<usize>,
-    pub place: Option<String>,
     /// Carpeta del proceso, abreviada (`~/Dev/app`).
     pub project: String,
 }
@@ -32,15 +31,21 @@ impl Sort {
             Sort::Recent => Sort::Cpu,
         }
     }
+
+    fn prev(self) -> Sort {
+        self.next().next()
+    }
 }
 
 /// Lo propio del panel de procesos.
 #[derive(Default)]
 pub(super) struct ProcView {
     pub(super) sort: Sort,
-    /// Lo escrito para filtrar y si se está escribiendo.
+    /// Lo escrito en el buscador.
     pub(super) filter: String,
-    pub(super) typing: bool,
+    /// Ha cambiado la búsqueda: al pintar se elige lo que mejor encaja, para que ⏎ y ⌘⌫ vayan a
+    /// él.
+    pick: bool,
 }
 
 /// Columnas de la derecha (CPU, memoria y tiempo): su borde derecho, si caben.
@@ -80,82 +85,67 @@ impl Cols {
 }
 
 impl SmartPane {
-    /// Teclas propias del panel de procesos. `None`: son de las de todos los paneles (moverse con
-    /// las flechas, ir a la pestaña…).
+    /// Teclas propias del panel de procesos: lo que escribes va directo al buscador. `None`: son
+    /// de las de todos los paneles (moverse con las flechas, ⏎ para ir a la pestaña, `Esc` para
+    /// volver…).
     pub(super) fn procs_key(&mut self, ev: &KeyEvent, mods: ModifiersState) -> Option<Intent> {
-        if self.procs.typing {
-            let v = &mut self.procs;
-            match &ev.logical_key {
-                Key::Named(NamedKey::Escape) => {
-                    v.filter.clear();
-                    v.typing = false;
-                },
-                Key::Named(NamedKey::Enter) => v.typing = false,
-                Key::Named(NamedKey::Backspace) => {
-                    v.filter.pop();
-                },
-                Key::Named(
-                    NamedKey::ArrowUp
-                    | NamedKey::ArrowDown
-                    | NamedKey::PageUp
-                    | NamedKey::PageDown
-                    | NamedKey::Home
-                    | NamedKey::End,
-                ) => return None,
-                _ => match ev.text.as_deref() {
-                    Some(t) if !t.is_empty() && !t.chars().any(char::is_control) => v.filter.push_str(t),
-                    _ => return Some(Intent::None),
-                },
-            }
-            // Lo que mejor encaja, arriba.
-            self.scroll = 0.0;
-            return Some(Intent::Redraw);
+        let v = &mut self.procs;
+        match &ev.logical_key {
+            // Con algo escrito, `Esc` lo borra; si no, vuelve como en los demás paneles.
+            Key::Named(NamedKey::Escape) if !v.filter.is_empty() => v.filter.clear(),
+            Key::Named(NamedKey::Backspace) => {
+                v.filter.pop()?;
+            },
+            Key::Named(NamedKey::Tab) => {
+                v.sort = if mods.shift_key() { v.sort.prev() } else { v.sort.next() };
+                self.reveal = true;
+                return Some(Intent::Redraw);
+            },
+            Key::Named(
+                NamedKey::Escape
+                | NamedKey::Enter
+                | NamedKey::ArrowUp
+                | NamedKey::ArrowDown
+                | NamedKey::PageUp
+                | NamedKey::PageDown
+                | NamedKey::Home
+                | NamedKey::End,
+            ) => return None,
+            _ => match ev.text.as_deref() {
+                // Un espacio al principio no busca nada.
+                Some(t) if t.trim().is_empty() && v.filter.is_empty() => return Some(Intent::None),
+                Some(t) if !t.is_empty() && !t.chars().any(char::is_control) => v.filter.push_str(t),
+                _ => return None,
+            },
         }
-        let letter = match ev.key_without_modifiers().as_ref() {
-            Key::Character(c) => c.to_lowercase(),
-            _ => String::new(),
-        };
-        // `/` va con ⇧ en muchos teclados: mejor lo que escribe la tecla.
-        let typed = match ev.logical_key.as_ref() {
-            Key::Character(c) => c.to_string(),
-            _ => String::new(),
-        };
+        // Lo que mejor encaja, arriba y elegido.
+        v.pick = !v.filter.is_empty();
+        self.scroll = 0.0;
+        Some(Intent::Redraw)
+    }
+
+    /// Teclas con ⌘ del panel de procesos: ⌘⌫ para el elegido (⇧⌘⌫ lo mata ya, sin esperar; otra
+    /// vez mientras se para, también). `None`: no es suya.
+    pub fn procs_cmd_key(&mut self, ev: &KeyEvent, mods: ModifiersState) -> Option<Intent> {
+        if self.kind != Kind::Procs || ev.logical_key != Key::Named(NamedKey::Backspace) {
+            return None;
+        }
         let pid = match self.selected {
             Some(RowKey::Proc(pid)) if self.rows.iter().any(|r| r.key == RowKey::Proc(pid)) => Some(pid),
             _ => None,
         };
-        match &ev.logical_key {
-            Key::Named(NamedKey::Escape) if !self.procs.filter.is_empty() => {
-                self.procs.filter.clear();
-                return Some(Intent::Redraw);
-            },
-            Key::Named(_) => return None,
-            _ => {},
-        }
-        if typed == "/" || letter == "f" {
-            self.procs.typing = true;
-            return Some(Intent::Redraw);
-        }
-        match letter.as_str() {
-            "s" => {
-                self.procs.sort = self.procs.sort.next();
-                self.reveal = true;
-                Some(Intent::Redraw)
-            },
-            // ⇧X lo mata sin esperar.
-            "x" => Some(pid.map_or(Intent::None, |p| Intent::StopProc(p, mods.shift_key()))),
-            _ => None,
-        }
+        Some(pid.map_or(Intent::None, |p| Intent::StopProc(p, mods.shift_key())))
     }
 
-    /// Clic en la cabecera: ordenar por esa columna o escribir el filtro.
+    /// Clic en la cabecera: ordenar por esa columna. En el buscador basta con que el panel tenga
+    /// el foco, que ya lo da el clic.
     pub(super) fn procs_press(&mut self, hit: Hit) -> Intent {
         match hit {
             Hit::Sort(s) => {
                 self.procs.sort = s;
                 self.reveal = true;
             },
-            Hit::Filter => self.procs.typing = true,
+            Hit::Filter => {},
             _ => return Intent::None,
         }
         Intent::Redraw
@@ -178,6 +168,15 @@ impl SmartPane {
         let needle = self.procs.filter.to_lowercase();
         let mut shown: Vec<&ProcRow> = data.procs.iter().filter(|p| matches(p, &needle)).collect();
         sort_rows(&mut shown, self.procs.sort);
+        if !needle.is_empty() {
+            // Primero los que se llaman así; dentro de cada grupo, el orden elegido (es estable).
+            shown.sort_by_cached_key(|p| rank(p, &needle));
+        }
+        if std::mem::take(&mut self.procs.pick) {
+            if let Some(p) = shown.first() {
+                self.selected = Some(RowKey::Proc(p.proc.pid));
+            }
+        }
 
         let pad = (cw * 1.5).round();
         let cols = Cols::fit(list.x + pad, list.x + list.w - pad, cw);
@@ -214,7 +213,7 @@ impl SmartPane {
             let pr = &p.proc;
             let r = Rect::new(list.x, y, list.w, h);
             let selected = self.selected == Some(RowKey::Proc(pr.pid));
-            let hovered = matches!(self.hover, Some(Hit::Row(j) | Hit::Button(j, _) | Hit::Place(j)) if j == i);
+            let hovered = matches!(self.hover, Some(Hit::Row(j) | Hit::Button(j, _)) if j == i);
             row_background(ctx, r, selected, hovered, focused);
             self.hits.push((clip(r, list), Hit::Row(i)));
             let line1 = (y + ch * 0.55).round();
@@ -258,9 +257,9 @@ impl SmartPane {
                 x = ctx.text(L_TERM, x + cw, line1, &tag, faded(color), font::REGULAR);
             }
 
-            // Línea 2, a la derecha: «Parando…», los botones (ratón encima o fila elegida) o la
-            // pestaña que lo lanzó y el pid.
-            let mut l2_right;
+            // Línea 2, a la derecha: «Parando…», los botones (ratón encima o fila elegida) o el pid.
+            // La pestaña que lo lanzó no se nombra: se va a ella con la flecha.
+            let l2_right;
             if stopping {
                 let label = t(S::SmartStopping);
                 let lx = (right_edge - ctx.text_width(label)).round();
@@ -294,23 +293,6 @@ impl SmartPane {
                 let px = (right_edge - ctx.text_width(&pid)).round();
                 ctx.text(L_TERM, px, line2, &pid, faded(theme.muted).alpha(0.8), font::REGULAR);
                 l2_right = px - cw * 2.0;
-                if let Some(place) = &p.place {
-                    let w = ctx.text_width(place);
-                    let px = (l2_right - w).round();
-                    if px > tx + 12.0 * cw {
-                        let over = self.hover == Some(Hit::Place(i));
-                        ctx.text(
-                            L_TERM,
-                            px,
-                            line2,
-                            place,
-                            if over { theme.accent } else { theme.muted },
-                            font::REGULAR,
-                        );
-                        self.hits.push((clip(Rect::new(px - cw * 0.5, line2, w + cw, ch), list), Hit::Place(i)));
-                        l2_right = px - cw * 2.0;
-                    }
-                }
             }
 
             // Línea 2: la app o lo que ejecuta, y su carpeta.
@@ -368,39 +350,44 @@ impl SmartPane {
             self.hits.push((Rect::new(right - w * cw - cw, r.y, hw, r.h), Hit::Sort(sort)));
         }
 
-        // A la izquierda, el filtro o, sin él, cuántos hay.
-        let x0 = r.x + inset;
+        // A la izquierda, el buscador: la lupa y lo escrito o, sin nada, entre cuántos busca.
         let end = cols.text_end;
-        let v = &self.procs;
-        if v.typing || !v.filter.is_empty() {
-            let mut x = ctx.text(L_PANE_UI, x0, ty, "/", theme.accent, font::BOLD) + cw * 0.5;
-            let count = format!("{shown}/{total}");
+        let filter = &self.procs.filter;
+        let mut x = r.x + inset;
+        let icon_px = (ch * 0.8).round() as u32;
+        if let Some(g) = ctx.renderer.icon(Icon::Search, icon_px) {
+            let iy = (r.y + (r.h - icon_px as f32) / 2.0).round();
+            let color = if !filter.is_empty() {
+                theme.accent
+            } else if focused || self.hover == Some(Hit::Filter) {
+                theme.fg
+            } else {
+                theme.muted
+            };
+            ctx.frame.glyph(L_PANE_UI, &g, x, iy, color);
+            x += icon_px as f32 + (cw * 0.8).round();
+        }
+        let count = format!("{shown}/{total}");
+        if !filter.is_empty() {
             let room = ((end - x - ctx.text_width(&count) - 2.0 * cw) / cw).floor().max(1.0) as usize;
-            if !v.filter.is_empty() {
-                x = ctx.text(L_PANE_UI, x, ty, &truncate(&v.filter, room), theme.fg, font::REGULAR);
+            x = ctx.text(L_PANE_UI, x, ty, &truncate(filter, room), theme.fg, font::REGULAR);
+        }
+        if focused {
+            let caret =
+                Rect::new(x + line, ty + (ch * 0.1).round(), (1.5 * s).round().max(1.0), (ch * 0.8).round());
+            ctx.rect(L_PANE_UI, caret, theme.accent);
+        }
+        if filter.is_empty() {
+            let px = if focused { x + cw * 0.5 } else { x };
+            let room = ((end - px) / cw).floor().max(1.0) as usize;
+            // Si no cabe entre cuántos busca, solo «Buscar…».
+            let mut label = i18n::plural(total, S::SmartProcsSearch1, S::SmartProcsSearchN);
+            if label.chars().count() > room {
+                label = t(S::SmartProcsSearch).to_string();
             }
-            if v.typing && focused {
-                let caret =
-                    Rect::new(x + line, ty + (ch * 0.1).round(), (1.5 * s).round().max(1.0), (ch * 0.8).round());
-                ctx.rect(L_PANE_UI, caret, theme.accent);
-            }
-            if v.filter.is_empty() {
-                ctx.text(L_PANE_UI, x + cw * 0.5, ty, t(S::SmartProcsFilter), theme.muted, font::REGULAR);
-            } else if x + 2.0 * cw + ctx.text_width(&count) <= end {
-                ctx.text(L_PANE_UI, x + 2.0 * cw, ty, &count, theme.muted, font::REGULAR);
-            }
-        } else {
-            let label = i18n::plural(total, S::SmartProcs1, S::SmartProcsN);
-            let room = ((end - x0) / cw).floor().max(1.0) as usize;
-            let over = self.hover == Some(Hit::Filter);
-            ctx.text(
-                L_PANE_UI,
-                x0,
-                ty,
-                &truncate(&label, room),
-                if over { theme.fg } else { theme.muted },
-                font::REGULAR,
-            );
+            ctx.text(L_PANE_UI, px, ty, &truncate(&label, room), theme.muted, font::REGULAR);
+        } else if x + 2.0 * cw + ctx.text_width(&count) <= end {
+            ctx.text(L_PANE_UI, x + 2.0 * cw, ty, &count, theme.muted, font::REGULAR);
         }
         self.hits.push((Rect::new(r.x, r.y, (end - r.x).max(0.0), r.h), Hit::Filter));
     }
@@ -413,7 +400,7 @@ pub(super) fn summary(theme: &crate::config::Theme, data: &Data) -> Vec<(String,
     }
     let sys = data.system;
     let cpu = tf(S::SmartProcsCpu, &[&format!("{} %", sys.cpu.round() as u32)]);
-    let mem = tf(S::SmartProcsMem, &[&bytes_text(sys.mem_used), &bytes_text(sys.mem_total)]);
+    let mem = ram_text(sys.mem_used, sys.mem_total);
     let mem_color = match sys.pressure {
         Pressure::Normal => theme.muted,
         Pressure::Warn => theme.ansi[3],
@@ -434,6 +421,19 @@ fn matches(p: &ProcRow, needle: &str) -> bool {
         || has(&p.project)
         || pr.pid.to_string().starts_with(needle)
         || pr.ports.iter().any(|port| format!(":{port}").contains(needle))
+}
+
+/// Cuánto se parece al nombre: 0 si empieza por lo buscado, 1 si lo lleva (o su app) y 2 si
+/// solo encaja por el comando, la carpeta, el pid o un puerto.
+fn rank(p: &ProcRow, needle: &str) -> u8 {
+    let name = p.proc.name.to_lowercase();
+    if name.starts_with(needle) {
+        0
+    } else if name.contains(needle) || p.proc.app.as_deref().is_some_and(|a| a.to_lowercase().contains(needle)) {
+        1
+    } else {
+        2
+    }
 }
 
 fn sort_rows(v: &mut [&ProcRow], by: Sort) {
@@ -507,6 +507,15 @@ fn bytes_text(b: u64) -> String {
     }
 }
 
+/// Memoria de la máquina, corta: «RAM 18/36 GB». En GB enteros (de 1024, como el resto); con
+/// un decimal por debajo de 1 GB, que «RAM 0/8 GB» no dice nada.
+fn ram_text(used: u64, total: u64) -> String {
+    const G: f64 = 1024.0 * 1024.0 * 1024.0;
+    let (used, total) = (used as f64 / G, total as f64 / G);
+    let used = if used < 1.0 { decimal(used, 1) } else { decimal(used, 0) };
+    tf(S::SmartProcsMem, &[&used, &decimal(total, 0)])
+}
+
 /// Número con `places` decimales y la coma del idioma; sin «,0» si es exacto.
 fn decimal(v: f64, places: usize) -> String {
     let s = format!("{v:.places$}");
@@ -543,6 +552,41 @@ mod tests {
         assert_eq!(age_text(125), "2 min");
         assert_eq!(age_text(3 * 3600 + 59), "3 h");
         assert_eq!(age_text(5 * 86400), "5 d");
+        const G: u64 = 1024 * 1024 * 1024;
+        assert_eq!(ram_text(18 * G + G / 5, 36 * G), "RAM 18/36 GB");
+        assert_eq!(ram_text(G / 2, 8 * G), format!("RAM 0{dp}5/8 GB"));
+    }
+
+    #[test]
+    fn name_matches_first() {
+        let row = |pid, name: &str, command: &str| ProcRow {
+            proc: Proc {
+                pid,
+                name: name.into(),
+                command: command.into(),
+                app: None,
+                cwd: None,
+                ancestors: Vec::new(),
+                cpu: 0.0,
+                mem: 0,
+                started: SystemTime::UNIX_EPOCH,
+                suspended: false,
+                system: false,
+                ports: Vec::new(),
+            },
+            pane: None,
+            project: String::new(),
+        };
+        let rows = [
+            row(1, "zsh", "nodemon server.js"),
+            row(2, "Code Helper (Node)", "code"),
+            row(3, "node", "node server.js"),
+            row(4, "Safari", "safari"),
+        ];
+        let needle = "node";
+        let mut shown: Vec<&ProcRow> = rows.iter().filter(|p| matches(p, needle)).collect();
+        shown.sort_by_cached_key(|p| rank(p, needle));
+        assert_eq!(shown.iter().map(|p| p.proc.pid).collect::<Vec<_>>(), [3, 2, 1]);
     }
 
     #[test]

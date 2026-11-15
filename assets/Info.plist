@@ -20,6 +20,12 @@
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
     <string>27.0</string>
+    <!-- malloc devuelve al sistema la memoria que se libera (ver main.rs) -->
+    <key>LSEnvironment</key>
+    <dict>
+        <key>MallocSpaceEfficient</key>
+        <string>1</string>
+    </dict>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.developer-tools</string>
     <key>NSHighResolutionCapable</key>

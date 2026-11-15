@@ -2,9 +2,9 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::AsRawFd;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -34,6 +34,10 @@ pub const PROMPT_ROWS: usize = 2;
 const PROMPT_FADE_MS: u64 = 120;
 /// Paso entre frames durante ese fundido.
 const PROMPT_FADE_FRAME_MS: u64 = 16;
+/// La barra de desplazamiento sale al desplazarse, se queda este rato quieta…
+const SCROLLBAR_HOLD_MS: u64 = 700;
+/// …y luego se desvanece en este otro.
+const SCROLLBAR_FADE_MS: u64 = 220;
 
 pub enum UserEvent {
     /// Hay contenido nuevo en el panel.
@@ -194,6 +198,8 @@ pub struct Shared {
     /// Panel recién abierto que espera el prompt propio: mientras la pantalla siga vacía, el
     /// cursor se dibuja ya donde lo dejará el prompt, así su llegada no empuja nada.
     pub reserve_prompt: bool,
+    /// Hasta dónde se sabe que no hay marcas de bloque (ver `blocks::AboveHint`).
+    pub above_hint: crate::blocks::HintCell,
 }
 
 impl Shared {
@@ -272,6 +278,10 @@ impl Shared {
     }
 }
 
+/// Integración activa, comando en marcha (bloque y texto) y nombre que da el programa de sí
+/// mismo: lo que `Pane::label_meta` lee de `Shared`.
+pub type LabelMeta = (bool, Option<(u64, Option<String>)>, Option<String>);
+
 pub struct SpawnOptions {
     pub cwd: Option<PathBuf>,
     pub shell: Option<String>,
@@ -294,6 +304,12 @@ pub struct Pane {
     pub dirty: Arc<AtomicBool>,
     /// `Activity` del panel; la escribe el hilo lector.
     activity: Arc<AtomicU8>,
+    /// El programa cuenta su estado (`Shared::program` no está vacío); la escribe el hilo lector.
+    reports: Arc<AtomicBool>,
+    /// Cambia cuando la shell o el programa cuentan algo (prompt, comando, estado): hasta
+    /// entonces vale lo último que se leyó para la etiqueta (ver `label_meta`).
+    meta_stamp: Arc<AtomicU64>,
+    meta: std::cell::RefCell<Option<(u64, LabelMeta)>>,
     pub dims: Dims,
     /// Título que ha puesto el programa (OSC 0/2), ya sin su indicador animado (`clean_title`).
     pub title: Option<String>,
@@ -316,6 +332,8 @@ pub struct Pane {
     own_prompt: bool,
     /// Cuándo llegó el primer prompt, para el fundido de sus chips.
     prompt_since: Option<Instant>,
+    /// Último desplazamiento por el historial, para mostrar la barra un momento.
+    scrolled_at: Option<Instant>,
 }
 
 /// Grupo de procesos en primer plano visto por última vez (ver `Pane::refresh_agent`).
@@ -363,6 +381,7 @@ impl Pane {
             program_changed: None,
             last_output: None,
             reserve_prompt: false,
+            above_hint: Default::default(),
         }));
 
         let shell = opts.shell.clone().unwrap_or_else(default_shell);
@@ -415,6 +434,8 @@ impl Pane {
         let reader = pty.file().try_clone()?;
         let dirty = Arc::new(AtomicBool::new(false));
         let activity = Arc::new(AtomicU8::new(Activity::Idle as u8));
+        let reports = Arc::new(AtomicBool::new(false));
+        let meta_stamp = Arc::new(AtomicU64::new(0));
 
         std::thread::Builder::new().name(format!("pty-write-{id}")).stack_size(64 * 1024).spawn(move || {
             while let Ok(buf) = rx.recv() {
@@ -427,12 +448,20 @@ impl Pane {
         {
             let shared = shared.clone();
             let dirty = dirty.clone();
-            let activity = activity.clone();
+            let activity = (activity.clone(), reports.clone(), meta_stamp.clone());
             let reply = tx.clone();
+            // Leer del PTY e interpretar van en hilos distintos: el kernel entrega la salida en
+            // trozos de 1 KB, y con los dos pasos en serie cada trozo esperaba al anterior.
+            let inbox = Arc::new(Inbox::default());
+            let feeder = inbox.clone();
             std::thread::Builder::new()
                 .name(format!("pty-read-{id}"))
+                .stack_size(64 * 1024)
+                .spawn(move || pty_reader(reader, &feeder))?;
+            std::thread::Builder::new()
+                .name(format!("pty-parse-{id}"))
                 .stack_size(256 * 1024)
-                .spawn(move || reader_loop(id, reader, fd, shared, dirty, activity, reply, proxy))?;
+                .spawn(move || reader_loop(id, &inbox, shared, dirty, activity, reply, proxy))?;
         }
 
         Ok(Pane {
@@ -441,6 +470,9 @@ impl Pane {
             pty,
             dirty,
             activity,
+            reports,
+            meta_stamp,
+            meta: Default::default(),
             dims,
             title: None,
             title_block: None,
@@ -454,6 +486,7 @@ impl Pane {
             probe: None,
             own_prompt,
             prompt_since: None,
+            scrolled_at: None,
         })
     }
 
@@ -481,6 +514,39 @@ impl Pane {
         1.0 - (1.0 - x.min(1.0)).powi(3)
     }
 
+    /// Se ha desplazado por el historial: la barra de desplazamiento sale (o sigue) a la vista.
+    pub fn scrolled(&mut self) {
+        self.scrolled_at = Some(Instant::now());
+    }
+
+    /// Paso de la barra de desplazamiento (0 mientras está quieta, luego uno por frame del
+    /// fundido) y cuándo toca el siguiente, o `None` si ya no se ve.
+    pub fn scrollbar(&self) -> Option<(u64, Instant)> {
+        let since = self.scrolled_at?;
+        let ms = since.elapsed().as_millis() as u64;
+        let fade = ms.checked_sub(SCROLLBAR_HOLD_MS);
+        match fade {
+            None => Some((0, since + Duration::from_millis(SCROLLBAR_HOLD_MS))),
+            Some(f) if f < SCROLLBAR_FADE_MS => {
+                let step = f / PROMPT_FADE_FRAME_MS + 1;
+                Some((step, since + Duration::from_millis(SCROLLBAR_HOLD_MS + step * PROMPT_FADE_FRAME_MS)))
+            },
+            Some(_) => None,
+        }
+    }
+
+    /// Opacidad de la barra de desplazamiento (0 = no se ve), con una curva que frena al final.
+    pub fn scrollbar_alpha(&self) -> f32 {
+        match self.scrollbar() {
+            None => 0.0,
+            Some((0, _)) => 1.0,
+            Some((step, _)) => {
+                let x = (step * PROMPT_FADE_FRAME_MS) as f32 / SCROLLBAR_FADE_MS as f32;
+                (1.0 - x.min(1.0)).powi(2)
+            },
+        }
+    }
+
     pub fn write(&self, bytes: impl Into<Vec<u8>>) {
         let bytes = bytes.into();
         if !bytes.is_empty() {
@@ -493,12 +559,41 @@ impl Pane {
             return;
         }
         self.dims = dims;
-        self.shared.lock().term.resize(dims);
+        let mut s = self.shared.lock();
+        s.term.resize(dims);
+        // Al reajustar las líneas, las filas cambian de sitio.
+        s.above_hint.set(None);
+        drop(s);
         self.pty.on_resize(window_size(dims, cell));
     }
 
     pub fn activity(&self) -> Activity {
         Activity::from_u8(self.activity.load(Ordering::Acquire))
+    }
+
+    /// Lo que la etiqueta de la pestaña necesita del terminal. Solo lo bloquea para leerlo si
+    /// ha llegado alguna marca de la shell o del programa desde la última vez: la etiqueta se
+    /// pide en cada frame y, con salida a tope, cada bloqueo es una espera.
+    pub fn label_meta(&self) -> LabelMeta {
+        let stamp = self.meta_stamp.load(Ordering::Acquire);
+        if let Some((at, meta)) = &*self.meta.borrow() {
+            if *at == stamp {
+                return meta.clone();
+            }
+        }
+        let meta = {
+            let s = self.shared.lock();
+            (s.integration, s.running().map(|b| (b.id, b.command.clone())), s.program_app.clone())
+        };
+        *self.meta.borrow_mut() = Some((stamp, meta.clone()));
+        meta
+    }
+
+    /// ¿Puede haber un agente en el panel? Se ha reconocido uno por su proceso o el programa
+    /// cuenta su estado. Si no, `agentstatus::status` no daría nada y no hace falta bloquear el
+    /// terminal para preguntarlo (se pregunta en cada frame, por cada panel).
+    pub fn may_have_agent(&self) -> bool {
+        self.agent.is_some() || self.reports.load(Ordering::Acquire)
     }
 
     pub fn pid(&self) -> u32 {
@@ -573,39 +668,66 @@ fn window_size(d: Dims, cell: (f32, f32)) -> WindowSize {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn reader_loop(
-    id: usize,
-    mut reader: std::fs::File,
-    fd: RawFd,
-    shared: Arc<FairMutex<Shared>>,
-    dirty: Arc<AtomicBool>,
-    activity: Arc<AtomicU8>,
-    reply: mpsc::Sender<Vec<u8>>,
-    proxy: EventLoopProxy<UserEvent>,
-) {
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut out = Vec::with_capacity(64 * 1024 + 256);
-    let mut events = Vec::new();
-    let mut parser: Processor<StdSyncHandler> = Processor::new();
-    let mut scanner = Scanner::new();
-    let notify = |dirty: &AtomicBool| {
-        if !dirty.swap(true, Ordering::AcqRel) {
-            let _ = proxy.send_event(UserEvent::Wakeup(id));
-        }
-    };
+/// Lo que el hilo que lee el PTY deja para el que lo interpreta.
+#[derive(Default)]
+struct Inbox {
+    state: std::sync::Mutex<InboxState>,
+    /// Hay datos (o se ha cerrado el PTY).
+    data: std::sync::Condvar,
+    /// Vuelve a haber sitio.
+    room: std::sync::Condvar,
+}
 
-    loop {
-        // Actualizaciones sincronizadas (DECSET 2026): no esperar más allá del plazo.
-        if let Some(deadline) = parser.sync_timeout().sync_timeout() {
-            let now = Instant::now();
-            if deadline <= now || !wait_readable(fd, deadline - now) {
-                parser.stop_sync(&mut shared.lock().term);
-                notify(&dirty);
-                continue;
+#[derive(Default)]
+struct InboxState {
+    bytes: Vec<u8>,
+    closed: bool,
+}
+
+/// Con esto pendiente, el lector espera: así el programa sigue frenado por el terminal (un ⌃C
+/// corta la salida enseguida) y el terminal no se bloquea más de lo que tarda este tramo.
+const INBOX_MAX: usize = 64 * 1024;
+
+enum Taken {
+    Data,
+    Timeout,
+    Closed,
+}
+
+impl Inbox {
+    fn lock(&self) -> std::sync::MutexGuard<'_, InboxState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Pasa a `into` todo lo pendiente, esperando (como mucho hasta `deadline`) si no hay nada.
+    fn take(&self, into: &mut Vec<u8>, deadline: Option<Instant>) -> Taken {
+        let mut st = self.lock();
+        while st.bytes.is_empty() {
+            if st.closed {
+                return Taken::Closed;
             }
+            st = match deadline {
+                None => self.data.wait(st).unwrap_or_else(|e| e.into_inner()),
+                Some(d) => {
+                    let Some(left) = d.checked_duration_since(Instant::now()).filter(|l| !l.is_zero()) else {
+                        return Taken::Timeout;
+                    };
+                    self.data.wait_timeout(st, left).unwrap_or_else(|e| e.into_inner()).0
+                },
+            };
         }
+        into.clear();
+        std::mem::swap(&mut st.bytes, into);
+        drop(st);
+        self.room.notify_one();
+        Taken::Data
+    }
+}
 
+/// Lee el PTY sin parar y lo deja en `inbox`; al cerrarse, lo marca.
+fn pty_reader(mut reader: std::fs::File, inbox: &Inbox) {
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
         let n = match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,
@@ -616,10 +738,57 @@ fn reader_loop(
             },
             Err(_) => break,
         };
+        let mut st = inbox.lock();
+        while st.bytes.len() >= INBOX_MAX {
+            st = inbox.room.wait(st).unwrap_or_else(|e| e.into_inner());
+        }
+        st.bytes.extend_from_slice(&buf[..n]);
+        drop(st);
+        inbox.data.notify_one();
+    }
+    inbox.lock().closed = true;
+    inbox.data.notify_one();
+}
+
+fn reader_loop(
+    id: usize,
+    inbox: &Inbox,
+    shared: Arc<FairMutex<Shared>>,
+    dirty: Arc<AtomicBool>,
+    (activity, reports, meta_stamp): (Arc<AtomicU8>, Arc<AtomicBool>, Arc<AtomicU64>),
+    reply: mpsc::Sender<Vec<u8>>,
+    proxy: EventLoopProxy<UserEvent>,
+) {
+    let mut buf = Vec::with_capacity(INBOX_MAX + 64 * 1024);
+    let mut out = Vec::with_capacity(INBOX_MAX + 64 * 1024);
+    let mut events = Vec::new();
+    let mut parser: Processor<StdSyncHandler> = Processor::new();
+    let mut scanner = Scanner::new();
+    let mut marks = crate::blocks::MarkWatch::default();
+    let notify = |dirty: &AtomicBool| {
+        if !dirty.swap(true, Ordering::AcqRel) {
+            let _ = proxy.send_event(UserEvent::Wakeup(id));
+        }
+    };
+
+    loop {
+        // Actualizaciones sincronizadas (DECSET 2026): no esperar más allá del plazo.
+        match inbox.take(&mut buf, parser.sync_timeout().sync_timeout()) {
+            Taken::Data => {},
+            Taken::Timeout => {
+                let mut s = shared.lock();
+                parser.stop_sync(&mut s.term);
+                marks.output(&s.term, &s.above_hint, false, false);
+                drop(s);
+                notify(&dirty);
+                continue;
+            },
+            Taken::Closed => break,
+        }
 
         out.clear();
         events.clear();
-        scanner.feed(&buf[..n], &mut out, &mut events);
+        scanner.feed(&buf, &mut out, &mut events);
         // Antes de procesar el resto: la pregunta va seguida de un DA1 que contesta el
         // emulador, y nuestra respuesta tiene que llegar antes que la suya.
         if events.contains(&ScanEvent::StatusQuery) {
@@ -643,6 +812,12 @@ fn reader_loop(
                     parser.advance(&mut s.term, &out[at..]);
                 },
                 _ => parser.advance(&mut s.term, &out),
+            }
+            let buffered = parser.sync_timeout().sync_timeout().is_some();
+            marks.output(&s.term, &s.above_hint, scanner.take_marked(), buffered);
+            // Todo lo que entra en la etiqueta de la pestaña cambia aquí, con algún evento.
+            if !events.is_empty() {
+                meta_stamp.fetch_add(1, Ordering::Release);
             }
             for ev in events.drain(..) {
                 match ev {
@@ -719,6 +894,7 @@ fn reader_loop(
                     ScanEvent::Progress(on) => s.progress = on,
                 }
             }
+            reports.store(!s.program.is_empty(), Ordering::Release);
             let now = s.activity() as u8;
             if activity.swap(now, Ordering::AcqRel) != now {
                 notices.push(UserEvent::Activity);
@@ -792,16 +968,6 @@ pub(crate) fn trim_top_blank_rows<T: EventListener>(term: &mut Term<T>) {
     term.grid_mut().cursor.point.line = Line(cursor.line.0 - n as i32);
 }
 
-fn wait_readable(fd: RawFd, timeout: Duration) -> bool {
-    unsafe {
-        let mut set: libc::fd_set = std::mem::zeroed();
-        libc::FD_ZERO(&mut set);
-        libc::FD_SET(fd, &mut set);
-        let mut tv = libc::timeval { tv_sec: timeout.as_secs() as _, tv_usec: timeout.subsec_micros() as _ };
-        libc::select(fd + 1, &mut set, std::ptr::null_mut(), std::ptr::null_mut(), &mut tv) > 0
-    }
-}
-
 pub fn default_shell() -> String {
     if let Ok(s) = std::env::var("SHELL") {
         if !s.is_empty() {
@@ -827,9 +993,7 @@ pub fn default_shell() -> String {
 fn default_lang() -> &'static str {
     static LANG: OnceLock<String> = OnceLock::new();
     LANG.get_or_init(|| {
-        #[cfg(target_os = "macos")]
-        if let Ok(out) = std::process::Command::new("/usr/bin/defaults").args(["read", "-g", "AppleLocale"]).output() {
-            let s = String::from_utf8_lossy(&out.stdout);
+        if let Some(s) = apple_locale() {
             let loc = s.trim().split('@').next().unwrap_or("");
             let ok = loc.len() == 5
                 && loc.as_bytes()[2] == b'_'
@@ -841,6 +1005,27 @@ fn default_lang() -> &'static str {
         }
         "en_US.UTF-8".to_string()
     })
+}
+
+/// `AppleLocale` de las preferencias globales: lo que da `defaults read -g AppleLocale`, pero sin
+/// lanzar un proceso (unos 7 ms en el hilo principal al abrir la primera pestaña).
+fn apple_locale() -> Option<String> {
+    use core_foundation::base::{CFType, CFTypeRef, TCFType};
+    use core_foundation::string::{CFString, CFStringRef};
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        static kCFPreferencesAnyApplication: CFStringRef;
+        fn CFPreferencesCopyAppValue(key: CFStringRef, application: CFStringRef) -> CFTypeRef;
+    }
+
+    let key = CFString::from_static_string("AppleLocale");
+    // SAFETY: la clave vive durante la llamada y el valor devuelto llega con +1 (regla «Copy»).
+    let value = unsafe {
+        let v = CFPreferencesCopyAppValue(key.as_concrete_TypeRef(), kCFPreferencesAnyApplication);
+        (!v.is_null()).then(|| CFType::wrap_under_create_rule(v))?
+    };
+    value.downcast_into::<CFString>().map(|s| s.to_string())
 }
 
 /// Escribe (una vez por arranque) los ficheros de integración con zsh.

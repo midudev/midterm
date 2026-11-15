@@ -115,13 +115,13 @@ impl App {
         }
     }
 
-    pub(super) fn diff_loaded(&mut self, set: Box<DiffSet>) {
+    pub(super) fn diff_loaded(&mut self, set: DiffSet) {
         let Some(d) = self.diff.as_mut() else { return };
         if set.gen != d.gen {
             return;
         }
         d.loading = false;
-        d.set_data(*set);
+        d.set_data(set);
         if std::mem::take(&mut d.pending) {
             self.reload_diff();
         }
@@ -313,13 +313,14 @@ impl App {
         let Some(p) = self.panes.get(&pid) else { return false };
         let pad = (self.cfg.padding * g.scale).round();
         let (cw, ch) = (g.fonts.cell_w, g.fonts.cell_h);
-        let fx = (x - (rect.x + pad).round() + (cw * CHIP_INSET).round()) / cw;
-        let fy = (y - (rect.y + pad).round()) / ch;
+        let s = p.shared.lock();
+        let t = &s.term;
+        let (ox, oy) = crate::draw::grid_origin(t, rect, pad, ch);
+        let fx = (x - ox + (cw * CHIP_INSET).round()) / cw;
+        let fy = (y - oy) / ch;
         if fx < 0.0 || fy < 0.0 {
             return false;
         }
-        let s = p.shared.lock();
-        let t = &s.term;
         let col = Column(fx as usize);
         if col.0 >= t.columns() {
             return false;

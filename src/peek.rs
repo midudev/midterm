@@ -792,10 +792,11 @@ impl Peeker {
 
 // ───────────────────────── Dibujo ─────────────────────────
 
-/// Subraya la ruta. `rect`, `pad`: el panel; `offset`: desplazamiento del historial.
-pub fn draw_underline(ctx: &mut Ctx, hit: &PathHit, rect: Rect, pad: f32, offset: i32, rows: usize) {
+/// Subraya la ruta. `origin`: esquina de la rejilla del panel (ver `draw::grid_origin`);
+/// `offset`: desplazamiento del historial.
+pub fn draw_underline(ctx: &mut Ctx, hit: &PathHit, origin: (f32, f32), offset: i32, rows: usize) {
     let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
-    let (ox, oy) = ((rect.x + pad).round(), (rect.y + pad).round());
+    let (ox, oy) = origin;
     let h = ctx.fonts.underline_h.max(1.0);
     for r in &hit.runs {
         let row = r.line + offset;

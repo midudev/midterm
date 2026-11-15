@@ -82,6 +82,11 @@ fn use_config_language() {
 }
 
 fn main() {
+    // Viene del Info.plist (LSEnvironment): con ella, malloc devuelve al sistema la memoria que se
+    // libera (scrollback que se vacía, pestañas cerradas, la vista de cambios), que en macOS 27 si
+    // no se queda en el proceso. Ya la ha leído al arrancar: se quita para que no la hereden las
+    // shells ni lo que se ejecute en ellas.
+    std::env::remove_var("MallocSpaceEfficient");
     let mut cwd: Option<PathBuf> = None;
     let mut diff = false;
     let mut panels = Vec::new();
@@ -107,6 +112,8 @@ fn main() {
         }
     }
 
+    // Las fuentes se cargan en otro hilo mientras AppKit crea la aplicación y la ventana.
+    app::App::preload_fonts();
     let mut builder = EventLoop::<pane::UserEvent>::with_user_event();
     #[cfg(target_os = "macos")]
     {

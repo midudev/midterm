@@ -2,21 +2,23 @@
 name = "midterm"
 version = "0.1.0"
 edition = "2021"
+# La más alta que piden las dependencias (alacritty_terminal → home).
+rust-version = "1.88"
 description = "Una terminal mínima, rápida y ligera para macOS"
 
 [dependencies]
 alacritty_terminal = "0.26"
 crossfont = "0.9"
 winit = "0.30"
-raw-window-handle = "0.6"
 serde = { version = "1", features = ["derive"] }
-toml = "0.8"
+toml = "1"
 libc = "0.2"
 unicode-width = "0.2"
-# Renderizado con Metal. Las mismas versiones de objc2 que usa winit, para no enlazar dos.
-objc2 = "0.5"
-objc2-foundation = { version = "0.2", features = ["NSString", "NSError", "NSGeometry"] }
-objc2-metal = { version = "0.2", features = [
+# Renderizado con Metal. winit 0.30 y crossfont siguen en objc2 0.5 (winit 0.31 ya usa esta):
+# hasta entonces conviven las dos, sin coste medible en el binario.
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSError", "NSGeometry"] }
+objc2-metal = { version = "0.3", features = [
     "bitflags",
     "MTLBuffer",
     "MTLCommandBuffer",
@@ -33,11 +35,9 @@ objc2-metal = { version = "0.2", features = [
     "MTLTexture",
     "MTLTypes",
 ] }
-objc2-quartz-core = { version = "0.2", features = ["CALayer", "CAMetalLayer", "objc2-metal"] }
-
-# Ya vienen con crossfont: solo se usan para listar las fuentes instaladas en Preferencias.
-[target.'cfg(target_os = "macos")'.dependencies]
-core-text = "21"
+objc2-quartz-core = { version = "0.3", features = ["CALayer", "CAMetalLayer", "objc2-metal"] }
+# Tipos de CoreFoundation para las pocas llamadas directas a CoreText, Quick Look y las
+# preferencias del sistema. Ya viene con crossfont, en esta misma versión.
 core-foundation = "0.10"
 
 [profile.release]
@@ -46,6 +46,11 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Las proc-macros y los build scripts no se recortan: en macOS 27 `strip` deja sus dylib
+# inservibles («mis-aligned LINKEDIT string pool») y una compilación limpia falla.
+[profile.release.build-override]
+strip = false
 
 [features]
 # Cuenta la memoria que reserva la propia app (para medir); no se usa en la build normal.

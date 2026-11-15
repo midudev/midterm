@@ -80,7 +80,7 @@ impl Default for Config {
             font_family: None,
             font_size: 13.0,
             line_height: 1.05,
-            padding: 10.0,
+            padding: 16.0,
             scrollback: 5_000,
             theme: "dark".into(),
             option_as_alt: "none".into(),
@@ -111,7 +111,7 @@ language = "en"           # "en" (English) | "es" (Español)
 # font_family = "Hack"         # default: Hack (bundled) → Geist Mono → JetBrains Mono → SF Mono → Menlo
 font_size = 13.0
 line_height = 1.05        # with Hack, 1:2 cells (keeps the Claude Code logo and block glyphs in proportion)
-padding = 10.0
+padding = 16.0
 scrollback = 5000         # the main memory cost: ~24 bytes per cell
 theme = "dark"            # "dark" | "light" (Vercel's Geist)
 option_as_alt = "none"    # "none" | "left" | "right" | "both"

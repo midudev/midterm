@@ -163,12 +163,16 @@ impl App {
                 tab.root.panes(&mut ids);
                 for id in ids {
                     let Some(p) = self.panes.get(&id) else { continue };
+                    if !p.may_have_agent() {
+                        continue;
+                    }
                     let Some(status) = agentstatus::status(&p.shared.lock(), p.agent, now) else { continue };
                     if matches!(status.state, State::Done(_)) && tab.activity.is_some() {
                         unseen = true;
                     }
                     let here = win.current && ti == win.active && !tab.root.is_folded(id);
-                    out.push(AgentRow { pane: id, status, project: p.cwd_label.clone(), here });
+                    let topic = super::pane_topic(p);
+                    out.push(AgentRow { pane: id, status, project: p.cwd_label.clone(), topic, here });
                 }
             }
         }
@@ -184,12 +188,11 @@ impl App {
             .list
             .iter()
             .map(|port| {
-                let owner = port.ancestors.iter().find_map(|pid| shells.iter().find(|(s, _, _)| s == pid));
+                let owner = port.ancestors.iter().find_map(|pid| shells.iter().find(|(s, _)| s == pid));
                 let project = port.cwd.as_deref().map_or_else(String::new, |c| procglue::short_path(&home, c));
                 PortRow {
                     port: port.clone(),
-                    pane: owner.map(|(_, id, _)| *id),
-                    place: owner.map(|(_, _, place)| place.clone()),
+                    pane: owner.map(|(_, id)| *id),
                     project,
                 }
             })
@@ -312,12 +315,22 @@ impl App {
                 at(due);
             }
         }
+        // El aviso bajo el ratón espera a que salga.
+        let held = if self.mouse.outside { None } else { self.notice_at(self.mouse.pos.0, self.mouse.pos.1) };
+        let held = held.map(|(p, _)| p);
         let before = self.notices.len();
-        self.notices.retain(|n| n.until > now);
-        if self.notices.len() != before {
+        self.notices.retain(|n| n.until > now || Some(n.pane) == held);
+        // Mientras alguno entra, se va o cambia de hueco, un frame por paso.
+        let moving = self.notices.iter().any(|n| n.animating(now, Some(n.pane) == held));
+        if self.notices.len() != before || moving {
             self.redraw_all();
         }
-        if let Some(t) = self.notices.iter().map(|n| n.until).min() {
+        if moving {
+            at(now + FLASH_FRAME);
+        }
+        // Y si no, hasta que al primero le toque irse.
+        let leave = |n: &Notice| n.until.checked_sub(smart::NOTICE_OUT).unwrap_or(n.until);
+        if let Some(t) = self.notices.iter().filter(|n| Some(n.pane) != held).map(leave).min() {
             at(t);
         }
         let mut ids = Vec::new();
@@ -402,6 +415,16 @@ impl App {
 
     // ───────────────────────── Teclado y ratón ─────────────────────────
 
+    /// Teclas con ⌘ que son de un panel inteligente enfocado (⌘⌫ en el de procesos). true si se
+    /// las queda.
+    pub(super) fn smart_cmd_key(&mut self, ev: &KeyEvent) -> bool {
+        let Some(id) = self.focused_id() else { return false };
+        let mods = self.mods;
+        let Some(i) = self.smart.get_mut(&id).and_then(|s| s.procs_cmd_key(ev, mods)) else { return false };
+        self.smart_intent(id, i);
+        true
+    }
+
     /// Teclas sin ⌘ con un panel inteligente enfocado. true si se las queda.
     pub(super) fn smart_key(&mut self, ev: &KeyEvent) -> bool {
         let Some(id) = self.focused_id().filter(|id| self.smart.contains_key(id)) else { return false };
@@ -415,21 +438,47 @@ impl App {
         self.pane_at(x, y).map(|(id, _)| id).filter(|id| self.smart.contains_key(id))
     }
 
-    fn notice_at(&self, x: f32, y: f32) -> Option<usize> {
+    /// El aviso bajo `(x, y)` y si es su X.
+    fn notice_at(&self, x: f32, y: f32) -> Option<(usize, bool)> {
         if !self.focused {
             return None;
         }
-        self.notices_drawn.iter().find(|(r, _)| r.contains(x, y)).map(|(_, p)| *p)
+        let hit = self.notices_drawn.iter().find(|h| h.contains(x, y))?;
+        Some((hit.pane, hit.close.contains(x, y)))
     }
 
-    /// Clic en un aviso de agente: lleva a su panel. true si era para un aviso.
+    /// Clic en un aviso de agente: la X lo quita y el resto lleva a su panel. true si era
+    /// para un aviso.
     pub(super) fn notice_click(&mut self, state: ElementState, button: MouseButton) -> bool {
         let (x, y) = self.mouse.pos;
-        let Some(pane) = self.notice_at(x, y).filter(|_| state == ElementState::Pressed) else { return false };
+        let Some((pane, close)) = self.notice_at(x, y).filter(|_| state == ElementState::Pressed) else {
+            return false;
+        };
         if button == MouseButton::Left {
-            self.go_to_pane(pane);
+            if close {
+                self.notices.retain(|n| n.pane != pane);
+                self.redraw_all();
+            } else {
+                self.go_to_pane(pane);
+            }
         }
         true
+    }
+
+    /// El ratón entra en un aviso, en su X o sale. Mientras está encima no caduca; al salir le
+    /// quedan unos segundos para no desaparecer de golpe.
+    pub(super) fn hover_notice(&mut self, h: Option<(usize, bool)>) {
+        if h == self.notice_hover {
+            return;
+        }
+        if let Some((old, _)) = self.notice_hover.filter(|(p, _)| h.map(|(q, _)| q) != Some(*p)) {
+            let min = Instant::now() + smart::NOTICE_GRACE;
+            if let Some(n) = self.notices.iter_mut().find(|n| n.pane == old) {
+                n.until = n.until.max(min);
+            }
+        }
+        self.notice_hover = h;
+        self.redraw();
     }
 
     /// Botón del ratón sobre un panel inteligente. true si era para él.
@@ -454,10 +503,7 @@ impl App {
     /// Ratón encima de un aviso o de un panel inteligente. true si era para ellos.
     pub(super) fn smart_mouse_move(&mut self, x: f32, y: f32) -> bool {
         let notice = self.notice_at(x, y);
-        if notice != self.notice_hover {
-            self.notice_hover = notice;
-            self.redraw();
-        }
+        self.hover_notice(notice);
         let over = if notice.is_some() { None } else { self.smart_at(x, y) };
         if over != self.smart_hover {
             if let Some(old) = self.smart_hover.and_then(|o| self.smart.get_mut(&o)) {
@@ -600,7 +646,8 @@ impl App {
         }
         let Some(p) = self.panes.get(&pane) else { return };
         let Some(st) = agentstatus::status(&p.shared.lock(), p.agent, Instant::now()) else { return };
-        let title = if p.cwd_label.is_empty() { st.name.clone() } else { format!("{} · {}", st.name, p.cwd_label) };
+        let place = p.cwd_label.clone();
+        let title = if place.is_empty() { st.name.clone() } else { format!("{} · {}", st.name, place) };
         let (state, text) = match done {
             Some((ok, secs)) => {
                 let d = agentstatus::duration(Duration::from_secs_f32(secs.max(0.0)));
@@ -617,8 +664,11 @@ impl App {
         let app_active = self.windows().iter().any(|w| w.focused);
         if app_active {
             self.notices.retain(|n| n.pane != pane);
-            let until = Instant::now() + smart::NOTICE_FOR;
-            self.notices.insert(0, Notice { pane, agent: st.agent, title, text, state, until });
+            let born = Instant::now();
+            let until = born + smart::NOTICE_FOR;
+            let notice =
+                Notice { pane, agent: st.agent, name: st.name.clone(), place, text, state, until, born, slot: None };
+            self.notices.insert(0, notice);
             self.notices.truncate(3);
             self.redraw_all();
         } else {

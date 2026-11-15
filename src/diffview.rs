@@ -959,12 +959,12 @@ impl DiffView {
             let (ty, th, thumb_h) = self.thumb_geometry();
             let free = (th - thumb_h).max(0.0);
             let t = if self.max_scroll() > 0.0 { self.scroll / self.max_scroll() } else { 0.0 };
-            let w = (5.0 * s).round();
-            let x = body.x + body.w - w - (3.0 * s).round();
+            let w = (6.0 * s).round();
+            let x = body.x + body.w - w - (2.5 * s).round();
             let active = matches!(self.drag, Some(Drag::Thumb { .. })) || matches!(self.hover, Some(Hit::Thumb));
             let thumb = Rect::new(x, (ty + free * t).round(), w, thumb_h.round());
             ctx.rounded(L_PANE_UI, thumb, w / 2.0, theme.fg.alpha(if active { 0.38 } else { 0.16 }));
-            let track = Rect::new(x - 4.0 * s, ty, w + 7.0 * s, th);
+            let track = Rect::new(x - 4.0 * s, ty, w + 6.5 * s, th);
             self.hits.push((track, Hit::Track));
             self.hits.push((Rect::new(track.x, thumb.y, track.w, thumb.h), Hit::Thumb));
         }
@@ -1304,6 +1304,7 @@ fn draw_number(ctx: &mut Ctx, g: &Geom, y: f32, n: u32, color: Color) {
     ctx.text(L_TERM, x, y, &t, color, font::REGULAR);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_header(
     ctx: &mut Ctx,
     pal: &Pal,
@@ -1424,7 +1425,7 @@ fn group(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push('\u{2009}');
         }
         out.push(c);

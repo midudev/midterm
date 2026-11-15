@@ -53,13 +53,13 @@ per_window! {
     last_ime: Option<(i32, i32)> = None,
     last_title: String = String::new(),
     occluded: bool = false,
-    spin_drawn: u64 = 0,
     marquees: Vec<draw::Marquee> = Vec::new(),
     marquee_wake: Option<Instant> = None,
     blink_epoch: Instant = Instant::now(),
     blink_at: Option<(usize, Point)> = None,
-    blink_drawn: f32 = 1.0,
+    blink_drawn: bool = false,
     fade_drawn: Option<u64> = None,
+    scrollbar_drawn: Option<u64> = None,
     diff: Option<crate::diffview::DiffView> = None,
     peek: crate::peek::Peeker = Default::default(),
     drag_hint: Option<tabdrag::DragHint> = None,
@@ -96,7 +96,7 @@ pub(super) fn center_window_buttons(window: &Window, bar_h: f32) {
     use objc2::msg_send;
     use objc2::runtime::AnyObject;
     use objc2_foundation::NSRect;
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     if window.fullscreen().is_some() || bar_h <= 0.0 {
         return;
@@ -142,6 +142,64 @@ pub(super) fn center_window_buttons(window: &Window, bar_h: f32) {
 
 #[cfg(not(target_os = "macos"))]
 pub(super) fn center_window_buttons(_window: &Window, _bar_h: f32) {}
+
+/// Amplía la ventana o la devuelve a su tamaño, como el botón verde con ⌥ (el doble clic en la
+/// barra de pestañas). `Window::set_maximized` hace en macOS toda la animación del zoom ahí
+/// mismo, dentro del evento que se está atendiendo: winit guarda los `Resized` de cada paso
+/// para cuando acabe y el contenido no sigue a la ventana. Pedido para la siguiente vuelta del
+/// bucle, cada paso llega a tiempo de pintarse (ver `WindowEvent::Resized`).
+#[cfg(target_os = "macos")]
+pub(super) fn toggle_zoom(window: &Window) {
+    use objc2::runtime::AnyObject;
+    use objc2::{msg_send, sel};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = window.window_handle() else { return };
+    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return };
+    let view = h.ns_view.as_ptr().cast::<AnyObject>();
+    // SAFETY: la vista y su ventana viven mientras exista `window`, y esto corre en el hilo
+    // principal (el de los eventos).
+    unsafe {
+        let ns_window: *mut AnyObject = msg_send![&*view, window];
+        let Some(ns_window) = ns_window.as_ref() else { return };
+        let none: *const AnyObject = std::ptr::null();
+        let _: () = msg_send![ns_window, performSelector: sel!(zoom:), withObject: none, afterDelay: 0.0f64];
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn toggle_zoom(window: &Window) {
+    window.set_maximized(!window.is_maximized());
+}
+
+/// Alto, en puntos, de la franja de arriba que macOS trata como barra de título (32 pt en macOS
+/// 27): ahí el doble clic ya lo atiende él, con la acción de Ajustes del Sistema, aunque también
+/// nos llegue. La barra de pestañas es más alta, así que solo su parte de abajo es nuestra.
+#[cfg(target_os = "macos")]
+pub(super) fn native_titlebar_height(window: &Window) -> f64 {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::NSRect;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = window.window_handle() else { return 0.0 };
+    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return 0.0 };
+    let view = h.ns_view.as_ptr().cast::<AnyObject>();
+    // SAFETY: la vista y su ventana viven mientras exista `window`, y esto corre en el hilo
+    // principal (el de los eventos).
+    unsafe {
+        let ns_window: *mut AnyObject = msg_send![&*view, window];
+        let Some(ns_window) = ns_window.as_ref() else { return 0.0 };
+        let frame: NSRect = msg_send![ns_window, frame];
+        let layout: NSRect = msg_send![ns_window, contentLayoutRect];
+        (frame.size.height - layout.size.height).max(0.0)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn native_titlebar_height(_window: &Window) -> f64 {
+    0.0
+}
 
 /// Pruebas (`MIDTERM_BACKGROUND=1`): las ventanas se abren sin quitarle el foco a la app que
 /// se está usando.

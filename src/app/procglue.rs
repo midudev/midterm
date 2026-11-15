@@ -78,11 +78,10 @@ impl App {
             .list
             .iter()
             .map(|p| {
-                let owner = p.ancestors.iter().find_map(|pid| shells.iter().find(|(s, _, _)| s == pid));
+                let owner = p.ancestors.iter().find_map(|pid| shells.iter().find(|(s, _)| s == pid));
                 ProcRow {
                     proc: p.clone(),
-                    pane: owner.map(|(_, id, _)| *id),
-                    place: owner.map(|(_, _, place)| place.clone()),
+                    pane: owner.map(|(_, id)| *id),
                     project: p.cwd.as_deref().map_or_else(String::new, |c| short_path(&home, c)),
                 }
             })
@@ -99,21 +98,16 @@ impl App {
         self.procs.stopping.iter().map(|s| s.pid)
     }
 
-    /// El shell de cada panel de midterm (de todas las ventanas), con el panel y dónde está.
-    pub(super) fn pane_shells(&self) -> Vec<(u32, usize, String)> {
+    /// El shell de cada panel de midterm (de todas las ventanas), con el panel.
+    pub(super) fn pane_shells(&self) -> Vec<(u32, usize)> {
         let mut shells = Vec::new();
         for win in self.windows() {
-            for (ti, tab) in win.tabs.iter().enumerate() {
+            for tab in win.tabs {
                 let mut ids = Vec::new();
                 tab.root.panes(&mut ids);
                 for id in ids {
                     if let Some(p) = self.panes.get(&id) {
-                        let place = if win.current {
-                            i18n::tf(S::SmartTab, &[&(ti + 1)])
-                        } else {
-                            i18n::tf(S::SmartOtherWindowTab, &[&(ti + 1)])
-                        };
-                        shells.push((p.pid(), id, place));
+                        shells.push((p.pid(), id));
                     }
                 }
             }
