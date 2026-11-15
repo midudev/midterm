@@ -742,8 +742,8 @@ fn header_path(rest: &str) -> Option<String> {
 
 /// Ruta de `diff --git a/x b/x` (la cabecera es ambigua con espacios; se afina después).
 fn git_header_path(rest: &str) -> String {
-    if rest.starts_with('"') {
-        if let Some(end) = rest[1..].find("\" ").map(|p| p + 2) {
+    if let Some(quoted) = rest.strip_prefix('"') {
+        if let Some(end) = quoted.find("\" ").map(|p| p + 2) {
             return header_path(rest[end..].trim()).unwrap_or_default();
         }
     }

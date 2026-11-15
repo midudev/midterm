@@ -1281,11 +1281,12 @@ fn code(lang: &Lang, line: &str, state: u8, out: &mut Vec<(u32, Tok)>) -> u8 {
                 Tok::Const
             } else if lang.types.contains(&word) {
                 Tok::Type
-            } else if next == Some(b'(') || (lang.name == "rust" && next == Some(b'!')) || generic_call(b, i) {
-                Tok::Func
-            } else if lang.commands && first_word {
-                Tok::Func
-            } else if lang.name == "css" && s > 0 && b[s - 1] == b'.' {
+            } else if next == Some(b'(')
+                || (lang.name == "rust" && next == Some(b'!'))
+                || generic_call(b, i)
+                || (lang.commands && first_word)
+                || (lang.name == "css" && s > 0 && b[s - 1] == b'.')
+            {
                 Tok::Func
             } else if lang.caps_types && word.as_bytes()[0].is_ascii_uppercase() {
                 let all_caps = word.len() > 1 && word.bytes().all(|d| !d.is_ascii_lowercase());

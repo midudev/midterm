@@ -30,6 +30,7 @@ pub fn is_special(c: char) -> bool {
 }
 
 /// Dibuja `c` en la celda; devuelve false si no es un carácter que sepamos dibujar.
+#[allow(clippy::too_many_arguments)]
 pub fn draw(
     frame: &mut Frame,
     layer: usize,
@@ -52,6 +53,7 @@ pub fn draw(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_box(
     frame: &mut Frame,
     layer: usize,
@@ -255,6 +257,7 @@ fn draw_box(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_block(frame: &mut Frame, layer: usize, cp: u32, x: f32, y: f32, w: f32, h: f32, color: Color) {
     let fh = |n: f32| (h * n / 8.0).round();
     let fw = |n: f32| (w * n / 8.0).round();
