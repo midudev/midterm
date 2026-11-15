@@ -1,0 +1,964 @@
+//! Un panel = un PTY con su shell + el estado del terminal (alacritty_terminal).
+
+use std::collections::{HashMap, VecDeque};
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, RawFd};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::sync::FairMutex;
+use alacritty_terminal::term::{Config as TermConfig, TermMode};
+use alacritty_terminal::tty;
+use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor, StdSyncHandler};
+use alacritty_terminal::Term;
+use winit::event_loop::EventLoopProxy;
+
+use crate::agents::{self, Agent};
+use crate::config;
+use crate::scanner::{ProgramState, ScanEvent, Scanner, STATUS_REPLY};
+
+const ZSHENV: &str = include_str!("../assets/shell/zsh/.zshenv");
+const ZSH_INTEGRATION: &str = include_str!("../assets/shell/midterm.zsh");
+const MAX_BLOCKS: usize = 2000;
+
+/// Filas que ocupa el primer prompt propio encima del cursor: la de los chips y la vacía de
+/// debajo (ver `_midterm_build_prompt` en `midterm.zsh`). La vacía de encima de los chips no
+/// cuenta: arriba del todo la quita `trim_top_blank_rows`.
+pub const PROMPT_ROWS: usize = 2;
+/// Duración del fundido con que aparecen los chips del primer prompt de un panel.
+const PROMPT_FADE_MS: u64 = 120;
+/// Paso entre frames durante ese fundido.
+const PROMPT_FADE_FRAME_MS: u64 = 16;
+
+pub enum UserEvent {
+    /// Hay contenido nuevo en el panel.
+    Wakeup(usize),
+    /// La shell del panel ha terminado.
+    Exited(usize),
+    /// Evento del emulador que necesita al hilo principal.
+    Term(usize, Event),
+    /// Nuevo prompt (integración con la shell).
+    Prompt(usize),
+    /// Un comando ha terminado (o un turno de Claude Code).
+    CommandDone { pane: usize, exit: Option<i32>, secs: f32 },
+    /// Ha cambiado la actividad de un panel (el indicador de su pestaña).
+    Activity,
+    /// Cambios de git cargados para el panel de cambios.
+    Diff(Box<crate::diff::DiffSet>),
+    /// Vista previa de un fichero leída en otro hilo.
+    Peek(Box<crate::peek::Loaded>),
+    /// Puertos en escucha leídos en otro hilo (panel de puertos).
+    Ports(Vec<crate::ports::Port>),
+    /// Se ha pulsado el aviso de macOS de un agente: hay que ir a su panel.
+    FocusPane(usize),
+    /// El agente del panel (OSC 7501) ha pasado a esperar al usuario: un permiso, una pregunta…
+    AgentWaiting(usize),
+    /// El agente del panel ha terminado un turno.
+    AgentDone { pane: usize, ok: bool, secs: f32 },
+}
+
+#[derive(Clone)]
+pub struct EventProxy {
+    pane: usize,
+    proxy: EventLoopProxy<UserEvent>,
+    tx: mpsc::Sender<Vec<u8>>,
+}
+
+impl EventListener for EventProxy {
+    fn send_event(&self, event: Event) {
+        match event {
+            // Respuestas del terminal (DA, posición del cursor...) vuelven directas al PTY.
+            Event::PtyWrite(s) => {
+                let _ = self.tx.send(s.into_bytes());
+            },
+            Event::Wakeup | Event::MouseCursorDirty | Event::CursorBlinkingChange => {},
+            other => {
+                let _ = self.proxy.send_event(UserEvent::Term(self.pane, other));
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dims {
+    pub cols: usize,
+    pub rows: usize,
+}
+
+impl Dimensions for Dims {
+    fn total_lines(&self) -> usize {
+        self.rows
+    }
+    fn screen_lines(&self) -> usize {
+        self.rows
+    }
+    fn columns(&self) -> usize {
+        self.cols
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BlockInfo {
+    pub id: u64,
+    pub command: Option<String>,
+    pub started: Option<Instant>,
+    pub finished: Option<Instant>,
+    pub exit: Option<i32>,
+    /// Empezaba por espacio: no se ofrece en el menú de historial.
+    pub private: bool,
+}
+
+impl BlockInfo {
+    pub fn duration(&self) -> Option<Duration> {
+        Some(self.finished?.duration_since(self.started?))
+    }
+    pub fn running(&self) -> bool {
+        self.started.is_some() && self.finished.is_none()
+    }
+}
+
+/// Lo que hace el panel, para el indicador de la pestaña. El orden es la prioridad al juntar
+/// varios paneles: lo que espera al usuario manda sobre lo que trabaja.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Activity {
+    #[default]
+    Idle,
+    Busy,
+    /// Claude Code espera al usuario (un permiso, una pregunta…).
+    Waiting,
+}
+
+impl Activity {
+    fn from_u8(v: u8) -> Activity {
+        match v {
+            1 => Activity::Busy,
+            2 => Activity::Waiting,
+            _ => Activity::Idle,
+        }
+    }
+}
+
+/// Si el programa cuenta su estado (Claude Code), manda eso; si no, una barra de progreso o un
+/// comando en marcha. Los programas a pantalla completa (vim, htop, less…) esperan al usuario,
+/// así que no cuentan como trabajo.
+fn activity_of(program: &[(String, ProgramState)], progress: bool, running: bool, alt_screen: bool) -> Activity {
+    if !program.is_empty() {
+        let any = |st| program.iter().any(|(_, s)| *s == st);
+        return if any(ProgramState::Blocked) {
+            Activity::Waiting
+        } else if any(ProgramState::Working) {
+            Activity::Busy
+        } else {
+            Activity::Idle
+        };
+    }
+    if progress || (running && !alt_screen) {
+        Activity::Busy
+    } else {
+        Activity::Idle
+    }
+}
+
+pub struct Shared {
+    pub term: Term<EventProxy>,
+    pub blocks: VecDeque<BlockInfo>,
+    /// La shell está mostrando el prompt (entre 133;A y 133;C).
+    pub at_prompt: bool,
+    /// Hemos recibido marcas de integración alguna vez.
+    pub integration: bool,
+    /// Dónde empieza lo que escribe el usuario (133;B), relativo a la primera fila del prompt:
+    /// (filas, columna). Ver `history::typed_text`.
+    pub input_at: Option<(i32, usize)>,
+    /// Estado que publica el programa en primer plano (OSC 7501), por tarea: "" es la principal.
+    pub program: Vec<(String, ProgramState)>,
+    /// Desde cuándo trabaja la tarea principal (para la duración del turno).
+    pub program_since: Option<Instant>,
+    /// Hay una barra de progreso en marcha (OSC 9;4).
+    pub progress: bool,
+    /// Lo que cuenta el programa de sí mismo (OSC 7501), para el panel de agentes: quién es,
+    /// qué hace la tarea principal, qué espera y desde cuándo está en su estado actual.
+    pub program_app: Option<String>,
+    pub program_msg: Option<String>,
+    pub program_kind: Option<String>,
+    pub program_changed: Option<Instant>,
+    /// Última vez que el programa escribió algo (para saber si un agente que no cuenta su
+    /// estado está trabajando).
+    pub last_output: Option<Instant>,
+    /// Panel recién abierto que espera el prompt propio: mientras la pantalla siga vacía, el
+    /// cursor se dibuja ya donde lo dejará el prompt, así su llegada no empuja nada.
+    pub reserve_prompt: bool,
+}
+
+impl Shared {
+    pub fn block(&self, id: u64) -> Option<&BlockInfo> {
+        let i = self.blocks.binary_search_by_key(&id, |b| b.id).ok()?;
+        self.blocks.get(i)
+    }
+
+    fn block_mut(&mut self, id: u64) -> &mut BlockInfo {
+        match self.blocks.binary_search_by_key(&id, |b| b.id) {
+            Ok(i) => &mut self.blocks[i],
+            Err(i) => {
+                let b = BlockInfo { id, command: None, started: None, finished: None, exit: None, private: false };
+                self.blocks.insert(i, b);
+                &mut self.blocks[i]
+            },
+        }
+    }
+
+    /// Último bloque terminado (el "último comando").
+    pub fn last_finished(&self) -> Option<&BlockInfo> {
+        self.blocks.iter().rev().find(|b| b.finished.is_some())
+    }
+
+    /// Comando en ejecución, si lo hay.
+    pub fn running(&self) -> Option<&BlockInfo> {
+        self.blocks.back().filter(|b| b.running())
+    }
+
+    pub fn activity(&self) -> Activity {
+        let alt = self.term.mode().contains(TermMode::ALT_SCREEN);
+        activity_of(&self.program, self.progress, self.running().is_some(), alt)
+    }
+
+    /// El programa que contaba su estado ha terminado: se olvida lo que dijo.
+    fn forget_program(&mut self) {
+        self.program.clear();
+        self.program_since = None;
+        self.progress = false;
+        self.program_app = None;
+        self.program_msg = None;
+        self.program_kind = None;
+        self.program_changed = None;
+    }
+
+    /// Alguna tarea espera al usuario.
+    fn blocked(&self) -> bool {
+        self.program.iter().any(|(_, s)| *s == ProgramState::Blocked)
+    }
+
+    /// Guarda el estado de una tarea. Devuelve `Some((ok, segundos))` si la principal acaba de
+    /// terminar un turno.
+    fn set_status(&mut self, task: String, state: ProgramState) -> Option<(bool, f32)> {
+        let mut finished = None;
+        if task.is_empty() {
+            let prev = self.program.iter().find(|(t, _)| t.is_empty()).map(|(_, s)| *s);
+            if prev != Some(state) {
+                self.program_changed = Some(Instant::now());
+            }
+            if state == ProgramState::Working && prev != Some(ProgramState::Working) {
+                self.program_since = Some(Instant::now());
+            } else if state != ProgramState::Working {
+                // Solo si lo vimos trabajar: al reanudar una sesión ya llega como `done`.
+                if let Some(since) = self.program_since.take() {
+                    if matches!(state, ProgramState::Done | ProgramState::Error) {
+                        finished = Some((state == ProgramState::Done, since.elapsed().as_secs_f32()));
+                    }
+                }
+            }
+        }
+        match self.program.iter_mut().find(|(t, _)| *t == task) {
+            Some(entry) => entry.1 = state,
+            None => self.program.push((task, state)),
+        }
+        finished
+    }
+}
+
+pub struct SpawnOptions {
+    pub cwd: Option<PathBuf>,
+    pub shell: Option<String>,
+    pub integration: bool,
+    /// Prompt propio de midterm (solo con la integración de zsh).
+    pub prompt: bool,
+    pub scrollback: usize,
+    pub cursor: CursorShape,
+    pub cursor_blink: bool,
+    /// Tema oscuro activo al abrir el panel (el resaltado de zsh elige su verde con esto).
+    pub dark: bool,
+}
+
+pub struct Pane {
+    pub shared: Arc<FairMutex<Shared>>,
+    tx: mpsc::Sender<Vec<u8>>,
+    pty: tty::Pty,
+    pub dirty: Arc<AtomicBool>,
+    /// `Activity` del panel; la escribe el hilo lector.
+    activity: Arc<AtomicU8>,
+    pub dims: Dims,
+    /// Título que ha puesto el programa (OSC 0/2), ya sin su indicador animado (`clean_title`).
+    pub title: Option<String>,
+    /// Bloque que estaba en marcha cuando se puso `title`: si sigue en marcha, el título es del
+    /// programa (Claude Code pone el tema de la sesión) y dice más que el comando.
+    pub title_block: Option<u64>,
+    pub cwd_label: String,
+    pub selected_block: Option<u64>,
+    pub scroll_accum: f64,
+    pub shell_name: String,
+    /// Agente que tiene el terminal (Claude Code, Codex…), para el logo de la pestaña.
+    pub agent: Option<Agent>,
+    probe: Option<Probe>,
+    /// Terminó un comando mientras el panel estaba plegado: `true` si fue bien.
+    pub done_folded: Option<bool>,
+    /// La shell pinta el prompt propio de midterm (zsh con la integración).
+    own_prompt: bool,
+    /// Cuándo llegó el primer prompt, para el fundido de sus chips.
+    prompt_since: Option<Instant>,
+}
+
+/// Grupo de procesos en primer plano visto por última vez (ver `Pane::refresh_agent`).
+struct Probe {
+    pgid: i32,
+    since: Instant,
+    last: Instant,
+}
+
+const AGENT_RETRY_FOR: Duration = Duration::from_secs(10);
+const AGENT_RETRY_EVERY: Duration = Duration::from_millis(500);
+
+/// `blink`: el cursor parpadea salvo que el programa pida uno fijo (DECSCUSR o `CSI ?12l`).
+pub fn term_config(scrollback: usize, cursor: CursorShape, blink: bool) -> TermConfig {
+    TermConfig {
+        scrolling_history: scrollback,
+        default_cursor_style: CursorStyle { shape: cursor, blinking: blink },
+        ..Default::default()
+    }
+}
+
+impl Pane {
+    pub fn spawn(
+        id: usize,
+        opts: SpawnOptions,
+        dims: Dims,
+        cell: (f32, f32),
+        proxy: EventLoopProxy<UserEvent>,
+    ) -> std::io::Result<Pane> {
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let listener = EventProxy { pane: id, proxy: proxy.clone(), tx: tx.clone() };
+        let term = Term::new(term_config(opts.scrollback, opts.cursor, opts.cursor_blink), &dims, listener);
+        let shared = Arc::new(FairMutex::new(Shared {
+            term,
+            blocks: VecDeque::new(),
+            at_prompt: false,
+            integration: false,
+            input_at: None,
+            program: Vec::new(),
+            program_since: None,
+            progress: false,
+            program_app: None,
+            program_msg: None,
+            program_kind: None,
+            program_changed: None,
+            last_output: None,
+            reserve_prompt: false,
+        }));
+
+        let shell = opts.shell.clone().unwrap_or_else(default_shell);
+        let shell_name = shell.rsplit('/').next().unwrap_or("sh").to_string();
+
+        let mut own_prompt = false;
+        let mut env = HashMap::new();
+        env.insert("TERM".into(), "xterm-256color".into());
+        env.insert("COLORTERM".into(), "truecolor".into());
+        env.insert("TERM_PROGRAM".into(), "midterm".into());
+        env.insert("TERM_PROGRAM_VERSION".into(), env!("CARGO_PKG_VERSION").into());
+        if std::env::var_os("LANG").is_none() && std::env::var_os("LC_ALL").is_none() {
+            env.insert("LANG".into(), default_lang().to_string());
+        }
+        if opts.integration && shell_name == "zsh" {
+            if let Some((zdotdir, script)) = shell_integration_files() {
+                if let Some(orig) = std::env::var_os("ZDOTDIR") {
+                    env.insert("MIDTERM_ORIG_ZDOTDIR".into(), orig.to_string_lossy().into_owned());
+                }
+                env.insert("ZDOTDIR".into(), zdotdir.to_string_lossy().into_owned());
+                env.insert("MIDTERM_SHELL_INTEGRATION".into(), script.to_string_lossy().into_owned());
+                if opts.prompt {
+                    env.insert("MIDTERM_PROMPT".into(), "1".into());
+                    own_prompt = true;
+                }
+                env.insert("MIDTERM_THEME".into(), if opts.dark { "dark" } else { "light" }.into());
+            }
+        }
+
+        let cwd = opts.cwd.filter(|p| p.is_dir()).or_else(|| Some(config::home_dir()));
+        let options = tty::Options {
+            shell: Some(tty::Shell::new(shell, vec!["-l".into()])),
+            working_directory: cwd,
+            env,
+            ..Default::default()
+        };
+        let pty = tty::new(&options, window_size(dims, cell), id as u64)?;
+        shared.lock().reserve_prompt = own_prompt;
+
+        // alacritty deja el fd en modo no bloqueante; nosotros usamos hilos bloqueantes.
+        let fd = pty.file().as_raw_fd();
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK);
+        }
+        let mut writer = pty.file().try_clone()?;
+        let reader = pty.file().try_clone()?;
+        let dirty = Arc::new(AtomicBool::new(false));
+        let activity = Arc::new(AtomicU8::new(Activity::Idle as u8));
+
+        std::thread::Builder::new().name(format!("pty-write-{id}")).stack_size(64 * 1024).spawn(move || {
+            while let Ok(buf) = rx.recv() {
+                if writer.write_all(&buf).is_err() {
+                    break;
+                }
+            }
+        })?;
+
+        {
+            let shared = shared.clone();
+            let dirty = dirty.clone();
+            let activity = activity.clone();
+            let reply = tx.clone();
+            std::thread::Builder::new()
+                .name(format!("pty-read-{id}"))
+                .stack_size(256 * 1024)
+                .spawn(move || reader_loop(id, reader, fd, shared, dirty, activity, reply, proxy))?;
+        }
+
+        Ok(Pane {
+            shared,
+            tx,
+            pty,
+            dirty,
+            activity,
+            dims,
+            title: None,
+            title_block: None,
+            cwd_label: String::new(),
+            selected_block: None,
+            done_folded: None,
+            scroll_accum: 0.0,
+            shell_name,
+            agent: None,
+            probe: None,
+            own_prompt,
+            prompt_since: None,
+        })
+    }
+
+    /// Ha llegado un prompt: si es el primero del prompt propio, empieza el fundido de sus chips.
+    pub fn prompt_arrived(&mut self) {
+        if self.own_prompt && self.prompt_since.is_none() {
+            self.prompt_since = Some(Instant::now());
+        }
+    }
+
+    /// Paso del fundido del primer prompt y cuándo toca el siguiente, o `None` si no hay.
+    pub fn prompt_fade(&self) -> Option<(u64, Instant)> {
+        let since = self.prompt_since?;
+        let ms = since.elapsed().as_millis() as u64;
+        (ms < PROMPT_FADE_MS).then(|| {
+            let step = ms / PROMPT_FADE_FRAME_MS;
+            (step, since + Duration::from_millis((step + 1) * PROMPT_FADE_FRAME_MS))
+        })
+    }
+
+    /// Opacidad de los chips del prompt (1 = del todo), con una curva que frena al final.
+    pub fn prompt_alpha(&self) -> f32 {
+        let Some((step, _)) = self.prompt_fade() else { return 1.0 };
+        let x = ((step + 1) * PROMPT_FADE_FRAME_MS) as f32 / PROMPT_FADE_MS as f32;
+        1.0 - (1.0 - x.min(1.0)).powi(3)
+    }
+
+    pub fn write(&self, bytes: impl Into<Vec<u8>>) {
+        let bytes = bytes.into();
+        if !bytes.is_empty() {
+            let _ = self.tx.send(bytes);
+        }
+    }
+
+    pub fn resize(&mut self, dims: Dims, cell: (f32, f32)) {
+        if dims == self.dims {
+            return;
+        }
+        self.dims = dims;
+        self.shared.lock().term.resize(dims);
+        self.pty.on_resize(window_size(dims, cell));
+    }
+
+    pub fn activity(&self) -> Activity {
+        Activity::from_u8(self.activity.load(Ordering::Acquire))
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pty.child().id()
+    }
+
+    /// Mira qué grupo de procesos tiene el terminal y, si es otro, si es un agente. Mientras no
+    /// cambia solo cuesta una llamada al sistema; un programa que no lo es se vuelve a mirar
+    /// durante unos segundos, por si es un lanzador (`npx`, un script…) que aún no lo ha
+    /// arrancado. Devuelve `true` si cambia el agente.
+    pub fn refresh_agent(&mut self) -> bool {
+        let shell = self.pid() as i32;
+        let pgid = agents::foreground_pgid(self.pty.file().as_raw_fd()).filter(|&g| g != shell);
+        let now = Instant::now();
+        let agent = match (pgid, self.probe.as_mut()) {
+            (None, _) => {
+                self.probe = None;
+                None
+            },
+            (Some(g), Some(p)) if p.pgid == g => {
+                let settled = self.agent.is_some() || now - p.since > AGENT_RETRY_FOR;
+                if settled || now - p.last < AGENT_RETRY_EVERY {
+                    return false;
+                }
+                p.last = now;
+                agents::detect(g)
+            },
+            (Some(g), _) => {
+                self.probe = Some(Probe { pgid: g, since: now, last: now });
+                agents::detect(g)
+            },
+        };
+        let changed = agent != self.agent;
+        self.agent = agent;
+        changed
+    }
+
+    /// Directorio actual de la shell (vía el PID, no necesita integración).
+    pub fn cwd(&self) -> Option<PathBuf> {
+        process_cwd(self.pid())
+    }
+
+    pub fn refresh_cwd_label(&mut self) {
+        if let Some(cwd) = self.cwd() {
+            let home = config::home_dir();
+            self.cwd_label = if cwd == home {
+                "~".into()
+            } else {
+                cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into())
+            };
+        }
+    }
+}
+
+fn window_size(d: Dims, cell: (f32, f32)) -> WindowSize {
+    WindowSize {
+        num_lines: d.rows as u16,
+        num_cols: d.cols as u16,
+        cell_width: cell.0 as u16,
+        cell_height: cell.1 as u16,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reader_loop(
+    id: usize,
+    mut reader: std::fs::File,
+    fd: RawFd,
+    shared: Arc<FairMutex<Shared>>,
+    dirty: Arc<AtomicBool>,
+    activity: Arc<AtomicU8>,
+    reply: mpsc::Sender<Vec<u8>>,
+    proxy: EventLoopProxy<UserEvent>,
+) {
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut out = Vec::with_capacity(64 * 1024 + 256);
+    let mut events = Vec::new();
+    let mut parser: Processor<StdSyncHandler> = Processor::new();
+    let mut scanner = Scanner::new();
+    let notify = |dirty: &AtomicBool| {
+        if !dirty.swap(true, Ordering::AcqRel) {
+            let _ = proxy.send_event(UserEvent::Wakeup(id));
+        }
+    };
+
+    loop {
+        // Actualizaciones sincronizadas (DECSET 2026): no esperar más allá del plazo.
+        if let Some(deadline) = parser.sync_timeout().sync_timeout() {
+            let now = Instant::now();
+            if deadline <= now || !wait_readable(fd, deadline - now) {
+                parser.stop_sync(&mut shared.lock().term);
+                notify(&dirty);
+                continue;
+            }
+        }
+
+        let n = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            },
+            Err(_) => break,
+        };
+
+        out.clear();
+        events.clear();
+        scanner.feed(&buf[..n], &mut out, &mut events);
+        // Antes de procesar el resto: la pregunta va seguida de un DA1 que contesta el
+        // emulador, y nuestra respuesta tiene que llegar antes que la suya.
+        if events.contains(&ScanEvent::StatusQuery) {
+            let _ = reply.send(STATUS_REPLY.to_vec());
+        }
+
+        let mut notices = Vec::new();
+        {
+            let mut s = shared.lock();
+            s.last_output = Some(Instant::now());
+            // Con 133;B se procesa hasta ahí, se mira dónde está el cursor y luego el resto.
+            let input = events.iter().rev().find_map(|e| match e {
+                ScanEvent::InputStart { id, at } => Some((*id, *at)),
+                _ => None,
+            });
+            let mut input_at = None;
+            match input {
+                Some((bid, at)) if at <= out.len() => {
+                    parser.advance(&mut s.term, &out[..at]);
+                    input_at = crate::history::input_offset(&s, bid);
+                    parser.advance(&mut s.term, &out[at..]);
+                },
+                _ => parser.advance(&mut s.term, &out),
+            }
+            for ev in events.drain(..) {
+                match ev {
+                    ScanEvent::PromptStart(bid) => {
+                        s.integration = true;
+                        s.at_prompt = true;
+                        s.input_at = None;
+                        s.forget_program();
+                        s.block_mut(bid);
+                        while s.blocks.len() > MAX_BLOCKS {
+                            s.blocks.pop_front();
+                        }
+                        notices.push(UserEvent::Prompt(id));
+                    },
+                    ScanEvent::InputStart { id: bid, .. } => {
+                        if s.at_prompt && s.blocks.back().map(|b| b.id) == Some(bid) {
+                            s.input_at = input_at;
+                        }
+                    },
+                    ScanEvent::CommandStart { id: bid, command } => {
+                        s.at_prompt = false;
+                        s.input_at = None;
+                        s.forget_program();
+                        let b = s.block_mut(bid);
+                        b.command = command;
+                        b.started = Some(Instant::now());
+                    },
+                    ScanEvent::Private(bid) => s.block_mut(bid).private = true,
+                    ScanEvent::CommandEnd { id: bid, exit } => {
+                        s.forget_program();
+                        let b = s.block_mut(bid);
+                        if b.started.is_some() && b.finished.is_none() {
+                            b.finished = Some(Instant::now());
+                            b.exit = exit;
+                            let secs = b.duration().map(|d| d.as_secs_f32()).unwrap_or(0.0);
+                            notices.push(UserEvent::CommandDone { pane: id, exit, secs });
+                        }
+                    },
+                    ScanEvent::StatusQuery => {},
+                    ScanEvent::Status { task, state, info } => {
+                        let was_blocked = s.blocked();
+                        if info.app.is_some() {
+                            s.program_app = info.app;
+                        }
+                        if task.is_empty() {
+                            s.program_msg = info.msg;
+                        }
+                        if state == ProgramState::Blocked {
+                            s.program_kind = info.kind;
+                            if !was_blocked {
+                                s.program_changed = Some(Instant::now());
+                            }
+                        }
+                        let finished = s.set_status(task, state);
+                        if !s.blocked() {
+                            s.program_kind = None;
+                        }
+                        if !was_blocked && s.blocked() {
+                            notices.push(UserEvent::AgentWaiting(id));
+                        }
+                        if let Some((ok, secs)) = finished {
+                            let exit = Some(if ok { 0 } else { 1 });
+                            notices.push(UserEvent::CommandDone { pane: id, exit, secs });
+                            notices.push(UserEvent::AgentDone { pane: id, ok, secs });
+                        }
+                    },
+                    ScanEvent::StatusClear(None) => s.forget_program(),
+                    ScanEvent::StatusClear(Some(task)) => {
+                        s.program.retain(|(t, _)| *t != task);
+                        if !s.blocked() {
+                            s.program_kind = None;
+                        }
+                    },
+                    ScanEvent::Progress(on) => s.progress = on,
+                }
+            }
+            let now = s.activity() as u8;
+            if activity.swap(now, Ordering::AcqRel) != now {
+                notices.push(UserEvent::Activity);
+            }
+            if s.at_prompt && s.integration {
+                trim_top_blank_rows(&mut s.term);
+            }
+            // En cuanto algo mueve el cursor (el prompt, o lo que escriba el .zshrc) ya no se
+            // reserva nada: se dibuja donde está.
+            if s.reserve_prompt {
+                let t = &s.term;
+                let untouched = t.grid().cursor.point == Default::default()
+                    && t.history_size() == 0
+                    && !t.mode().contains(TermMode::ALT_SCREEN);
+                s.reserve_prompt = untouched;
+            }
+        }
+        for n in notices {
+            let _ = proxy.send_event(n);
+        }
+        notify(&dirty);
+    }
+    let _ = proxy.send_event(UserEvent::Exited(id));
+}
+
+/// Con la pantalla recién abierta o limpia, sube el prompt hasta la primera fila.
+///
+/// Muchos prompts empiezan con líneas vacías (`add_newline` de starship, o una línea de
+/// relleno que solo tiene contenido dentro de un repo). Arriba del todo solo dejan un hueco
+/// raro bajo las pestañas, así que se quitan las filas en blanco que hay por encima del
+/// cursor. Solo actúa si no hay historial: entre comandos el prompt se queda como lo pinta
+/// la shell. Contenido y cursor suben juntos, así que los movimientos relativos de zle
+/// (redibujar el prompt, RPROMPT) siguen cuadrando.
+pub(crate) fn trim_top_blank_rows<T: EventListener>(term: &mut Term<T>) {
+    use alacritty_terminal::index::{Column, Line};
+    use alacritty_terminal::term::cell::Flags;
+    use alacritty_terminal::term::TermMode;
+    use alacritty_terminal::vte::ansi::{Color, Handler, NamedColor};
+
+    if term.mode().contains(TermMode::ALT_SCREEN) || term.history_size() != 0 {
+        return;
+    }
+    let cursor = term.grid().cursor.point;
+    if cursor.line.0 <= 0 {
+        return;
+    }
+    let visible = Flags::INVERSE | Flags::ALL_UNDERLINES | Flags::STRIKEOUT;
+    let cols = term.columns();
+    let blank = |line: i32| {
+        let row = &term.grid()[Line(line)];
+        (0..cols).all(|c| {
+            let cell = &row[Column(c)];
+            cell.c == ' '
+                && cell.bg == Color::Named(NamedColor::Background)
+                && !cell.flags.intersects(visible)
+                // Las celdas con la marca del prompt tienen `extra`: lista vacía, no `None`.
+                && cell.zerowidth().is_none_or(|z| z.is_empty())
+        })
+    };
+    let n = (0..cursor.line.0).take_while(|&l| blank(l)).count();
+    if n == 0 {
+        return;
+    }
+    // delete_lines borra desde la fila del cursor: se lleva arriba, se borra y se devuelve
+    // a su sitio menos `n` (sin `goto`, que perdería el ajuste de línea pendiente).
+    term.grid_mut().cursor.point.line = Line(0);
+    term.delete_lines(n);
+    // Borrar desde la fila 0 es un scroll: las filas en blanco pasarían al historial,
+    // que estaba vacío (condición de arriba).
+    term.grid_mut().clear_history();
+    term.grid_mut().cursor.point.line = Line(cursor.line.0 - n as i32);
+}
+
+fn wait_readable(fd: RawFd, timeout: Duration) -> bool {
+    unsafe {
+        let mut set: libc::fd_set = std::mem::zeroed();
+        libc::FD_ZERO(&mut set);
+        libc::FD_SET(fd, &mut set);
+        let mut tv = libc::timeval { tv_sec: timeout.as_secs() as _, tv_usec: timeout.subsec_micros() as _ };
+        libc::select(fd + 1, &mut set, std::ptr::null_mut(), std::ptr::null_mut(), &mut tv) > 0
+    }
+}
+
+pub fn default_shell() -> String {
+    if let Ok(s) = std::env::var("SHELL") {
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    unsafe {
+        let pw = libc::getpwuid(libc::getuid());
+        if !pw.is_null() && !(*pw).pw_shell.is_null() {
+            if let Ok(s) = std::ffi::CStr::from_ptr((*pw).pw_shell).to_str() {
+                return s.to_string();
+            }
+        }
+    }
+    if cfg!(target_os = "macos") {
+        "/bin/zsh".into()
+    } else {
+        "/bin/sh".into()
+    }
+}
+
+/// Al abrir la app desde el Finder no hay LANG: lo deducimos del idioma del sistema.
+fn default_lang() -> &'static str {
+    static LANG: OnceLock<String> = OnceLock::new();
+    LANG.get_or_init(|| {
+        #[cfg(target_os = "macos")]
+        if let Ok(out) = std::process::Command::new("/usr/bin/defaults").args(["read", "-g", "AppleLocale"]).output() {
+            let s = String::from_utf8_lossy(&out.stdout);
+            let loc = s.trim().split('@').next().unwrap_or("");
+            let ok = loc.len() == 5
+                && loc.as_bytes()[2] == b'_'
+                && loc[..2].chars().all(|c| c.is_ascii_lowercase())
+                && loc[3..].chars().all(|c| c.is_ascii_uppercase());
+            if ok {
+                return format!("{loc}.UTF-8");
+            }
+        }
+        "en_US.UTF-8".to_string()
+    })
+}
+
+/// Escribe (una vez por arranque) los ficheros de integración con zsh.
+fn shell_integration_files() -> Option<(PathBuf, PathBuf)> {
+    static FILES: OnceLock<Option<(PathBuf, PathBuf)>> = OnceLock::new();
+    FILES
+        .get_or_init(|| {
+            let dir = config::data_dir().join("shell");
+            let zdot = dir.join("zsh");
+            std::fs::create_dir_all(&zdot).ok()?;
+            let write = |p: PathBuf, content: &str| -> Option<PathBuf> {
+                if std::fs::read_to_string(&p).ok().as_deref() != Some(content) {
+                    std::fs::write(&p, content).ok()?;
+                }
+                Some(p)
+            };
+            write(zdot.join(".zshenv"), ZSHENV)?;
+            let script = write(dir.join("midterm.zsh"), ZSH_INTEGRATION)?;
+            Some((zdot, script))
+        })
+        .clone()
+}
+
+#[cfg(target_os = "macos")]
+pub fn process_cwd(pid: u32) -> Option<PathBuf> {
+    use std::ffi::CStr;
+    unsafe {
+        let mut info: libc::proc_vnodepathinfo = std::mem::zeroed();
+        let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+        let r = libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            &mut info as *mut _ as *mut libc::c_void,
+            size,
+        );
+        if r != size {
+            return None;
+        }
+        let ptr = info.pvi_cdir.vip_path.as_ptr() as *const libc::c_char;
+        let s = CStr::from_ptr(ptr).to_str().ok()?;
+        if s.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(s))
+        }
+    }
+}
+
+/// Título de la pestaña sin los símbolos con que empiezan los de los agentes, que además se
+/// animan mientras trabajan: «✳ Arreglar tests», «⠐ Arreglar tests», «◇  Ready».
+pub fn clean_title(t: &str) -> String {
+    t.trim_start_matches(|c: char| c.is_whitespace() || c.is_control() || (!c.is_ascii() && !c.is_alphanumeric()))
+        .trim_end()
+        .to_string()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn process_cwd(pid: u32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alacritty_terminal::event::VoidListener;
+    use alacritty_terminal::index::{Column, Line, Point};
+
+    fn term(cols: usize, rows: usize) -> Term<VoidListener> {
+        Term::new(term_config(100, CursorShape::Block, false), &Dims { cols, rows }, VoidListener)
+    }
+
+    fn feed(t: &mut Term<VoidListener>, bytes: &[u8]) {
+        let mut p: Processor<StdSyncHandler> = Processor::new();
+        p.advance(t, bytes);
+    }
+
+    fn row(t: &Term<VoidListener>, line: i32) -> String {
+        let r = &t.grid()[Line(line)];
+        (0..t.columns()).map(|c| r[Column(c)].c).collect::<String>().trim_end().to_string()
+    }
+
+    #[test]
+    fn titles_lose_the_agent_spinner() {
+        assert_eq!(clean_title("✳ Fix tab titles"), "Fix tab titles");
+        assert_eq!(clean_title("⠐ Fix tab titles"), "Fix tab titles");
+        assert_eq!(clean_title("◇  Ready (midterm) "), "Ready (midterm)");
+        assert_eq!(clean_title("~/Dev/midterm"), "~/Dev/midterm");
+        assert_eq!(clean_title("Año nuevo"), "Año nuevo");
+        assert_eq!(clean_title("✳ "), "");
+    }
+
+    #[test]
+    fn activity_from_program_status_progress_and_commands() {
+        use ProgramState::*;
+        let st = |list: &[(&str, ProgramState)]| list.iter().map(|(t, s)| (t.to_string(), *s)).collect::<Vec<_>>();
+        // Sin estado del programa: comando en marcha salvo a pantalla completa, o barra de progreso.
+        assert_eq!(activity_of(&[], false, false, false), Activity::Idle);
+        assert_eq!(activity_of(&[], false, true, false), Activity::Busy);
+        assert_eq!(activity_of(&[], false, true, true), Activity::Idle);
+        assert_eq!(activity_of(&[], true, false, false), Activity::Busy);
+        // Claude Code en reposo sigue siendo un comando en marcha, pero manda lo que dice él.
+        assert_eq!(activity_of(&st(&[("", Idle)]), false, true, false), Activity::Idle);
+        assert_eq!(activity_of(&st(&[("", Done)]), true, true, false), Activity::Idle);
+        assert_eq!(activity_of(&st(&[("", Working)]), false, true, false), Activity::Busy);
+        // Un agente en segundo plano trabajando cuenta; uno que espera al usuario, más.
+        assert_eq!(activity_of(&st(&[("", Idle), ("a1", Working)]), false, true, false), Activity::Busy);
+        assert_eq!(activity_of(&st(&[("", Working), ("a1", Blocked)]), false, true, false), Activity::Waiting);
+        assert!(Activity::Waiting > Activity::Busy && Activity::Busy > Activity::Idle);
+    }
+
+    #[test]
+    fn prompt_with_leading_blank_lines_goes_to_the_top() {
+        // Como starship con add_newline y una línea de relleno vacía.
+        let mut t = term(20, 6);
+        // El PTY convierte cada \n en \r\n.
+        feed(&mut t, b"\r\n\x1b[1m                   \x1b[0m\r\n\x1b[33m\xe2\x97\x8e\x1b[0m ");
+        trim_top_blank_rows(&mut t);
+        assert_eq!(row(&t, 0), "◎");
+        assert_eq!(t.grid().cursor.point, Point::new(Line(0), Column(2)));
+        assert_eq!(t.history_size(), 0);
+        // Lo que se escribe después sigue en su sitio.
+        feed(&mut t, b"ls");
+        assert_eq!(row(&t, 0), "◎ ls");
+    }
+
+    #[test]
+    fn keeps_content_and_history() {
+        let mut t = term(20, 4);
+        feed(&mut t, b"hola\r\n\r\n$ ");
+        trim_top_blank_rows(&mut t);
+        assert_eq!(row(&t, 0), "hola");
+        assert_eq!(t.grid().cursor.point.line, Line(2));
+
+        // Con historial no se toca nada, aunque lo visible arriba esté en blanco.
+        let mut t = term(20, 3);
+        feed(&mut t, b"a\r\nb\r\nc\r\n\r\n\r\n$ ");
+        assert!(t.history_size() > 0);
+        let before = t.grid().cursor.point;
+        trim_top_blank_rows(&mut t);
+        assert_eq!(t.grid().cursor.point, before);
+    }
+}

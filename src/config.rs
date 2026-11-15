@@ -1,0 +1,414 @@
+//! Configuración (TOML) y temas.
+
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use alacritty_terminal::vte::ansi::Rgb;
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Idioma de la interfaz: "en" (por defecto) o "es". Ver `i18n`.
+    pub language: String,
+    /// Familia de la fuente. Si no se indica: Hack (incluida con la app) → Geist Mono → JetBrains Mono → SF Mono → Menlo.
+    pub font_family: Option<String>,
+    /// Tamaño en puntos.
+    pub font_size: f32,
+    /// Multiplicador del alto de línea (1.0 = el de la fuente).
+    pub line_height: f32,
+    /// Margen interior de cada panel, en puntos.
+    pub padding: f32,
+    /// Líneas de historial por panel (la memoria solo se reserva cuando se usan).
+    pub scrollback: usize,
+    /// "dark" o "light" (Geist de Vercel: «Vercel Dark» / «Vercel Light»).
+    pub theme: String,
+    /// Qué tecla Option actúa como Alt/Meta: "none", "left", "right" o "both".
+    /// Con teclado español conviene "none" (Option escribe @ # | \ [ ] { } ~).
+    pub option_as_alt: String,
+    /// Shell a lanzar. Por defecto, $SHELL.
+    pub shell: Option<String>,
+    /// Integración automática con zsh (bloques de comandos).
+    pub shell_integration: bool,
+    /// "midterm": prompt propio con chips (carpeta, rama y cambios de git).
+    /// "shell": el de tu configuración (starship, p10k…). Se aplica en los paneles nuevos.
+    pub prompt: String,
+    /// Atenuar los paneles que no tienen el foco.
+    pub dim_inactive_panes: bool,
+    /// Copiar automáticamente al seleccionar.
+    pub copy_on_select: bool,
+    /// ↑ en el prompt abre el menú de historial (necesita la integración con zsh).
+    pub history_menu: bool,
+    /// Vista previa de ficheros al pasar el ratón por una ruta.
+    pub file_preview: bool,
+    /// "block", "beam" o "underline".
+    pub cursor_style: String,
+    /// El cursor parpadea con un fundido suave (salvo que el programa lo pida fijo).
+    pub cursor_blink: bool,
+    /// Avisar (rebote en el Dock) cuando termina un comando largo sin la ventana enfocada.
+    pub notify_after_secs: f32,
+    /// Aviso de macOS cuando un agente (Claude Code…) te necesita o termina con la app en
+    /// segundo plano. Con la app delante, el aviso sale dentro de la ventana.
+    pub agent_notifications: bool,
+    /// Opacidad del fondo de la ventana (0.3–1.0).
+    pub background_opacity: f32,
+    /// Desenfocar lo que hay detrás de la ventana cuando el fondo es translúcido.
+    pub background_blur: bool,
+    pub colors: ColorOverrides,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ColorOverrides {
+    pub background: Option<String>,
+    pub foreground: Option<String>,
+    pub cursor: Option<String>,
+    pub selection: Option<String>,
+    pub accent: Option<String>,
+    /// 16 colores ANSI (normal 0‑7 + brillantes 8‑15).
+    pub palette: Option<Vec<String>>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            language: "en".into(),
+            font_family: None,
+            font_size: 13.0,
+            line_height: 1.05,
+            padding: 10.0,
+            scrollback: 5_000,
+            theme: "dark".into(),
+            option_as_alt: "none".into(),
+            shell: None,
+            shell_integration: true,
+            prompt: "midterm".into(),
+            dim_inactive_panes: true,
+            copy_on_select: false,
+            history_menu: true,
+            file_preview: true,
+            cursor_style: "block".into(),
+            cursor_blink: true,
+            notify_after_secs: 10.0,
+            agent_notifications: true,
+            background_opacity: 1.0,
+            background_blur: false,
+            colors: ColorOverrides::default(),
+        }
+    }
+}
+
+pub const DEFAULT_CONFIG: &str = r##"# midterm — configuration
+# Reloads automatically when the window regains focus.
+
+language = "en"           # "en" (English) | "es" (Español)
+# font_family = "Hack"         # default: Hack (bundled) → Geist Mono → JetBrains Mono → SF Mono → Menlo
+font_size = 13.0
+line_height = 1.05        # with Hack, 1:2 cells (keeps the Claude Code logo and block glyphs in proportion)
+padding = 10.0
+scrollback = 5000         # the main memory cost: ~24 bytes per cell
+theme = "dark"            # "dark" | "light" (Vercel's Geist)
+option_as_alt = "none"    # "none" | "left" | "right" | "both"
+# shell = "/bin/zsh"
+shell_integration = true  # command blocks in zsh
+prompt = "midterm"        # "midterm": folder, git branch and changes | "shell": your own (starship, p10k…)
+dim_inactive_panes = true
+copy_on_select = false
+history_menu = true       # ↑ at the prompt opens the history menu (⌃P is still zsh's)
+file_preview = true       # hover a path to peek at it; click enters the folder or opens the file; ⌘-click shows it in Finder
+cursor_style = "block"    # "block" | "beam" | "underline"
+cursor_blink = true       # smooth fade; stops after 30 s idle, programs can ask for a steady one
+notify_after_secs = 10.0
+agent_notifications = true # macOS notification when an agent needs you or finishes (in-window while midterm is in front)
+background_opacity = 1.0  # 0.3–1.0; below 1 the window is translucent
+background_blur = false   # blurs what's behind the window (with opacity < 1)
+# Themes: "system" (follows macOS), "dark", "light", "dracula", "nord", "one-dark", "tokyo-night",
+#         "catppuccin-mocha", "catppuccin-latte", "gruvbox-dark", "gruvbox-light". ⌘, opens Preferences.
+
+# [colors]                # on top of the Geist theme; default «Vercel Dark»
+# background = "#000000"
+# foreground = "#ededed"
+# cursor = "#ededed"
+# selection = "#2e2e2e"
+# accent = "#52a9ff"
+# palette = ["#1a1a1a", "#e5484d", "#63c174", "#f1a10d", "#52a9ff", "#bf7af0", "#0ac5b3", "#a0a0a0",
+#            "#8f8f8f", "#fe7573", "#83e293", "#ffc983", "#97c9fe", "#d7a4ff", "#4be6d3", "#ffffff"]
+"##;
+
+pub fn config_dir() -> PathBuf {
+    if let Some(x) = std::env::var_os("XDG_CONFIG_HOME") {
+        return PathBuf::from(x).join("midterm");
+    }
+    home_dir().join(".config").join("midterm")
+}
+
+pub fn config_path() -> PathBuf {
+    config_dir().join("config.toml")
+}
+
+pub fn data_dir() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        return home_dir().join("Library/Application Support/midterm");
+    }
+    if let Some(x) = std::env::var_os("XDG_DATA_HOME") {
+        return PathBuf::from(x).join("midterm");
+    }
+    home_dir().join(".local/share/midterm")
+}
+
+pub fn home_dir() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+}
+
+pub fn config_mtime() -> Option<SystemTime> {
+    std::fs::metadata(config_path()).and_then(|m| m.modified()).ok()
+}
+
+impl Config {
+    /// Carga la config; si no existe o tiene errores, usa valores por defecto.
+    pub fn load() -> (Config, Option<String>) {
+        match std::fs::read_to_string(config_path()) {
+            Ok(text) => match toml::from_str::<Config>(&text) {
+                Ok(cfg) => (cfg.sanitized(), None),
+                Err(e) => (Config::default(), Some(format!("config.toml: {}", e.message()))),
+            },
+            Err(_) => (Config::default(), None),
+        }
+    }
+
+    /// Crea el fichero con los valores por defecto si no existe.
+    pub fn ensure_file() -> PathBuf {
+        let path = config_path();
+        if !path.exists() {
+            let _ = std::fs::create_dir_all(config_dir());
+            let _ = std::fs::write(&path, DEFAULT_CONFIG);
+        }
+        path
+    }
+
+    fn sanitized(mut self) -> Self {
+        self.font_size = self.font_size.clamp(6.0, 72.0);
+        self.line_height = self.line_height.clamp(0.8, 3.0);
+        self.padding = self.padding.clamp(0.0, 80.0);
+        self.scrollback = self.scrollback.min(200_000);
+        self.background_opacity =
+            if self.background_opacity.is_nan() { 1.0 } else { self.background_opacity.clamp(0.3, 1.0) };
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Color(pub [f32; 4]);
+
+impl Color {
+    pub fn rgb(r: u8, g: u8, b: u8) -> Color {
+        Color([r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0])
+    }
+
+    pub fn hex(s: &str) -> Option<Color> {
+        let s = s.trim().trim_start_matches('#');
+        if s.len() != 6 {
+            return None;
+        }
+        let v = u32::from_str_radix(s, 16).ok()?;
+        Some(Color::rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
+    }
+
+    pub fn from_rgb(c: Rgb) -> Color {
+        Color::rgb(c.r, c.g, c.b)
+    }
+
+    pub fn to_rgb(self) -> Rgb {
+        let f = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        Rgb { r: f(self.0[0]), g: f(self.0[1]), b: f(self.0[2]) }
+    }
+
+    pub fn alpha(self, a: f32) -> Color {
+        Color([self.0[0], self.0[1], self.0[2], self.0[3] * a])
+    }
+
+    pub fn mix(self, other: Color, t: f32) -> Color {
+        let m = |a: f32, b: f32| a + (b - a) * t;
+        Color([m(self.0[0], other.0[0]), m(self.0[1], other.0[1]), m(self.0[2], other.0[2]), m(self.0[3], other.0[3])])
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Theme {
+    pub bg: Color,
+    pub fg: Color,
+    pub cursor: Color,
+    pub cursor_text: Color,
+    pub selection: Color,
+    pub ansi: [Color; 16],
+    // Interfaz
+    pub chrome: Color,
+    pub chrome_hover: Color,
+    pub border: Color,
+    pub muted: Color,
+    pub accent: Color,
+    pub error: Color,
+    pub success: Color,
+    pub search_match: Color,
+    pub search_current: Color,
+    pub dark: bool,
+}
+
+impl Theme {
+    pub fn from_config(cfg: &Config) -> Theme {
+        let mut t = crate::themes::base(&cfg.theme);
+        let o = &cfg.colors;
+        if let Some(c) = o.background.as_deref().and_then(Color::hex) {
+            t.bg = c;
+            t.chrome = c;
+            t.cursor_text = c;
+        }
+        if let Some(c) = o.foreground.as_deref().and_then(Color::hex) {
+            t.fg = c;
+        }
+        if let Some(c) = o.cursor.as_deref().and_then(Color::hex) {
+            t.cursor = c;
+        }
+        if let Some(c) = o.selection.as_deref().and_then(Color::hex) {
+            t.selection = c;
+        }
+        if let Some(c) = o.accent.as_deref().and_then(Color::hex) {
+            t.accent = c;
+        }
+        if let Some(p) = &o.palette {
+            for (i, s) in p.iter().take(16).enumerate() {
+                if let Some(c) = Color::hex(s) {
+                    t.ansi[i] = c;
+                }
+            }
+        }
+        t
+    }
+
+    /// Geist — «Vercel Dark» (https://vercel.com/geist/terminal).
+    pub fn dark() -> Theme {
+        let h = |s| Color::hex(s).unwrap();
+        Theme {
+            bg: h("#000000"),
+            fg: h("#ededed"),
+            cursor: h("#ededed"),
+            cursor_text: h("#000000"),
+            selection: h("#2e2e2e"),
+            ansi: [
+                h("#1a1a1a"),
+                h("#e5484d"),
+                h("#63c174"),
+                h("#f1a10d"),
+                h("#52a9ff"),
+                h("#bf7af0"),
+                h("#0ac5b3"),
+                h("#a0a0a0"),
+                h("#8f8f8f"),
+                h("#fe7573"),
+                h("#83e293"),
+                h("#ffc983"),
+                h("#97c9fe"),
+                h("#d7a4ff"),
+                h("#4be6d3"),
+                h("#ffffff"),
+            ],
+            chrome: h("#000000"),
+            chrome_hover: h("#1a1a1a"),
+            border: h("#1f1f1f"),
+            muted: h("#8f8f8f"),
+            accent: h("#52a9ff"),
+            error: h("#e5484d"),
+            success: h("#63c174"),
+            search_match: h("#543805"),
+            search_current: h("#f1a10d"),
+            dark: true,
+        }
+    }
+
+    /// Geist — «Vercel Light» (https://vercel.com/geist/terminal).
+    pub fn light() -> Theme {
+        let h = |s| Color::hex(s).unwrap();
+        Theme {
+            bg: h("#fbfbfa"),
+            fg: h("#24292f"),
+            cursor: h("#24292f"),
+            cursor_text: h("#fbfbfa"),
+            selection: h("#dce3ec"),
+            ansi: [
+                h("#24292f"),
+                h("#cf2f36"),
+                h("#18703a"),
+                h("#8a5300"),
+                h("#1a5fb4"),
+                h("#7e3ab8"),
+                h("#0b7268"),
+                h("#4f5359"),
+                h("#656a70"),
+                h("#a8242b"),
+                h("#0f5a2c"),
+                h("#6b3f00"),
+                h("#124a8c"),
+                h("#622a92"),
+                h("#085a52"),
+                h("#171717"),
+            ],
+            chrome: h("#fbfbfa"),
+            chrome_hover: h("#f0f0ef"),
+            border: h("#e6e6e4"),
+            muted: h("#656a70"),
+            accent: h("#1a5fb4"),
+            error: h("#cf2f36"),
+            success: h("#18703a"),
+            search_match: h("#ffe9a8"),
+            search_current: h("#f1a10d"),
+            dark: false,
+        }
+    }
+
+    /// Color de la paleta de 256 colores (sin aplicar sobrescrituras OSC 4).
+    pub fn indexed(&self, i: u8) -> Color {
+        match i {
+            0..=15 => self.ansi[i as usize],
+            16..=231 => {
+                let idx = i - 16;
+                let v = |x: u8| if x == 0 { 0 } else { x * 40 + 55 };
+                Color::rgb(v(idx / 36), v((idx / 6) % 6), v(idx % 6))
+            },
+            _ => {
+                let g = 8 + (i - 232) * 10;
+                Color::rgb(g, g, g)
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_parses() {
+        let cfg: Config = toml::from_str(DEFAULT_CONFIG).unwrap();
+        assert_eq!(cfg.font_size, 13.0);
+        assert!(cfg.shell_integration);
+    }
+
+    #[test]
+    fn default_theme_is_geist() {
+        let d = Theme::from_config(&Config::default());
+        assert!(d.dark);
+        assert_eq!(d.bg.to_rgb(), Rgb { r: 0, g: 0, b: 0 });
+        assert_eq!(d.ansi[4].to_rgb(), Color::hex("#52a9ff").unwrap().to_rgb());
+        let l = Theme::light();
+        assert_eq!(l.bg.to_rgb(), Color::hex("#fbfbfa").unwrap().to_rgb());
+        assert_eq!(l.ansi[1].to_rgb(), Color::hex("#cf2f36").unwrap().to_rgb());
+    }
+
+    #[test]
+    fn palette_256() {
+        let t = Theme::dark();
+        assert_eq!(t.indexed(16).to_rgb(), Rgb { r: 0, g: 0, b: 0 });
+        assert_eq!(t.indexed(231).to_rgb(), Rgb { r: 255, g: 255, b: 255 });
+        assert_eq!(t.indexed(232).to_rgb(), Rgb { r: 8, g: 8, b: 8 });
+    }
+}

@@ -1,0 +1,289 @@
+//! Varias ventanas en el mismo proceso. La ventana actual (la del evento que se está atendiendo)
+//! tiene su estado en los campos de `App`, así el resto del código no sabe que hay más; las
+//! demás lo guardan en un `Win` y se intercambian al llegar un evento para ellas.
+
+use super::*;
+use winit::dpi::LogicalPosition;
+
+macro_rules! per_window {
+    ($($field:ident: $ty:ty = $init:expr,)*) => {
+        /// Lo que es de cada ventana (los paneles, la configuración y el tema son de todas).
+        pub(super) struct Win {
+            $($field: $ty,)*
+        }
+
+        impl Win {
+            fn new() -> Win {
+                Win { $($field: $init,)* }
+            }
+        }
+
+        impl App {
+            /// Cambia el estado de la ventana actual por el de `w`.
+            fn exchange(&mut self, w: &mut Win) {
+                $(std::mem::swap(&mut self.$field, &mut w.$field);)*
+            }
+        }
+    };
+}
+
+per_window! {
+    gfx: Option<Gfx> = None,
+    tabs: Vec<Tab> = Vec::new(),
+    active: usize = 0,
+    mouse: Mouse = Mouse::default(),
+    focused: bool = true,
+    search: Option<Search> = None,
+    palette: Option<Palette> = None,
+    palette_scroll: usize = 0,
+    palette_hover: Option<usize> = None,
+    history: Option<HistoryMenu> = None,
+    history_drawn: Option<history::Drawn> = None,
+    history_hover: Option<usize> = None,
+    history_wheel: f64 = 0.0,
+    prefs: Option<Prefs> = None,
+    prefs_wheel: f64 = 0.0,
+    preedit: Option<String> = None,
+    hovered_block: Option<(usize, u64)> = None,
+    hovered_link: Option<(usize, LinkHit)> = None,
+    hovered_divider: Option<usize> = None,
+    toast: Option<(String, Instant)> = None,
+    zoom: f32 = 0.0,
+    layout: Layout = Layout::default(),
+    last_ime: Option<(i32, i32)> = None,
+    last_title: String = String::new(),
+    occluded: bool = false,
+    spin_drawn: u64 = 0,
+    blink_epoch: Instant = Instant::now(),
+    blink_at: Option<(usize, Point)> = None,
+    blink_drawn: f32 = 1.0,
+    fade_drawn: Option<u64> = None,
+    diff: Option<crate::diffview::DiffView> = None,
+    peek: crate::peek::Peeker = Default::default(),
+    drag_hint: Option<tabdrag::DragHint> = None,
+    stamp: u64 = 0,
+    smart_tick: Option<Instant> = None,
+    flash: Option<(usize, Instant)> = None,
+}
+
+/// Una ventana vista desde fuera (para lo que junta todas: el panel de agentes, los puertos…).
+pub(super) struct WinView<'a> {
+    /// Es la actual (la de los campos de `App`).
+    pub(super) current: bool,
+    pub(super) tabs: &'a [Tab],
+    pub(super) active: usize,
+    pub(super) focused: bool,
+}
+
+/// Ventana por abrir: con una pestaña nueva en `cwd` o con una que ya existe.
+pub(super) struct NewWindow {
+    pub(super) cwd: Option<PathBuf>,
+    pub(super) tab: Option<Tab>,
+    /// Esquina superior izquierda y tamaño del contenido, en puntos de pantalla.
+    pub(super) pos: Option<LogicalPosition<f64>>,
+    pub(super) size: Option<LogicalSize<f64>>,
+    pub(super) zoom: f32,
+}
+
+/// Pruebas (`MIDTERM_BACKGROUND=1`): las ventanas se abren sin quitarle el foco a la app que
+/// se está usando.
+pub fn background() -> bool {
+    std::env::var_os("MIDTERM_BACKGROUND").is_some()
+}
+
+impl App {
+    /// Trae la ventana actual al frente con el foco.
+    pub(super) fn focus_window(&self) {
+        if let Some(g) = self.gfx.as_ref().filter(|_| !background()) {
+            g.window.focus_window();
+        }
+    }
+
+    /// Todas las ventanas, la actual primero.
+    pub(super) fn windows(&self) -> Vec<WinView<'_>> {
+        let mut out = vec![WinView { current: true, tabs: &self.tabs, active: self.active, focused: self.focused }];
+        out.extend(self.others.iter().filter(|w| w.gfx.is_some()).map(|w| WinView {
+            current: false,
+            tabs: &w.tabs,
+            active: w.active,
+            focused: w.focused,
+        }));
+        out
+    }
+
+    pub(super) fn cur_id(&self) -> Option<WindowId> {
+        self.gfx.as_ref().map(|g| g.window.id())
+    }
+
+    /// Todas las ventanas, la actual primero.
+    pub(super) fn window_ids(&self) -> Vec<WindowId> {
+        let others = self.others.iter().filter_map(|w| w.gfx.as_ref().map(|g| g.window.id()));
+        self.cur_id().into_iter().chain(others).collect()
+    }
+
+    /// Hace actual la ventana `id`. False si no existe.
+    pub(super) fn switch_to(&mut self, id: WindowId) -> bool {
+        if self.cur_id() == Some(id) {
+            return true;
+        }
+        let Some(i) = self.others.iter().position(|w| w.gfx.as_ref().is_some_and(|g| g.window.id() == id)) else {
+            return false;
+        };
+        let mut w = self.others.swap_remove(i);
+        self.exchange(&mut w);
+        if w.gfx.is_some() {
+            self.others.push(w);
+        }
+        true
+    }
+
+    /// Hace actual la ventana que tiene el panel. False si no está en ninguna.
+    pub(super) fn switch_to_pane(&mut self, pid: usize) -> bool {
+        if self.tabs.iter().any(|t| t.root.contains(pid)) {
+            return true;
+        }
+        let id = self
+            .others
+            .iter()
+            .find(|w| w.tabs.iter().any(|t| t.root.contains(pid)))
+            .and_then(|w| w.gfx.as_ref().map(|g| g.window.id()));
+        id.is_some_and(|id| self.switch_to(id))
+    }
+
+    /// Hace actual la ventana cuyo panel de cambios espera la carga `gen`.
+    pub(super) fn switch_to_diff(&mut self, gen: u64) -> bool {
+        if self.diff.as_ref().is_some_and(|d| d.gen == gen) {
+            return true;
+        }
+        let id = self
+            .others
+            .iter()
+            .find(|w| w.diff.as_ref().is_some_and(|d| d.gen == gen))
+            .and_then(|w| w.gfx.as_ref().map(|g| g.window.id()));
+        id.is_some_and(|id| self.switch_to(id))
+    }
+
+    /// Hace actual la ventana que espera esta vista previa (si no es la actual).
+    pub(super) fn switch_to_peek(&mut self, l: &crate::peek::Loaded) {
+        if self.peek.expects(l) {
+            return;
+        }
+        let id = self.others.iter().find(|w| w.peek.expects(l)).and_then(|w| w.gfx.as_ref().map(|g| g.window.id()));
+        if let Some(id) = id {
+            self.switch_to(id);
+        }
+    }
+
+    pub(super) fn redraw_all(&self) {
+        self.redraw();
+        for g in self.others.iter().filter_map(|w| w.gfx.as_ref()) {
+            g.window.request_redraw();
+        }
+    }
+
+    /// Repinta la ventana en la que se ve el panel, si se ve en alguna.
+    pub(super) fn redraw_pane(&self, pid: usize) {
+        if self.pane_visible(pid) {
+            self.redraw();
+            return;
+        }
+        let shows = |w: &&Win| w.tabs.get(w.active).is_some_and(|t| t.root.contains(pid));
+        if let Some(g) = self.others.iter().find(shows).and_then(|w| w.gfx.as_ref()) {
+            g.window.request_redraw();
+        }
+    }
+
+    /// Orden en que se han activado las ventanas: la más reciente está encima.
+    pub(super) fn next_stamp(&mut self) -> u64 {
+        self.stamp_seq += 1;
+        self.stamp_seq
+    }
+
+    /// Posición y tamaño del contenido de la ventana actual en pantalla, en puntos.
+    pub(super) fn screen_frame(&self) -> Option<(LogicalPosition<f64>, LogicalSize<f64>)> {
+        let g = self.gfx.as_ref()?;
+        let s = g.window.scale_factor();
+        let pos = g.window.inner_position().ok()?.to_logical(s);
+        Some((pos, g.window.inner_size().to_logical(s)))
+    }
+
+    /// Abre una ventana y la deja como actual. Devuelve false si no se ha podido (la pestaña,
+    /// si la había, vuelve a la ventana de antes).
+    pub(super) fn open_window(&mut self, el: &ActiveEventLoop, req: NewWindow) -> bool {
+        let mut prev = Win::new();
+        prev.zoom = req.zoom;
+        self.exchange(&mut prev);
+        match self.init_gfx(el, req.size, req.pos) {
+            Ok(g) => self.gfx = Some(g),
+            Err(e) => {
+                self.exchange(&mut prev);
+                if let Some(tab) = req.tab {
+                    self.tabs.push(tab);
+                    self.active = self.tabs.len() - 1;
+                    self.structure_changed();
+                }
+                self.toast(e);
+                return false;
+            },
+        }
+        if prev.gfx.is_some() {
+            self.others.push(prev);
+        }
+        self.stamp = self.next_stamp();
+        self.apply_window_opacity();
+        match req.tab {
+            Some(tab) => {
+                self.tabs.push(tab);
+                self.active = 0;
+                self.structure_changed();
+            },
+            None => self.new_tab(req.cwd),
+        }
+        true
+    }
+
+    /// Esquina para una ventana nueva: un poco más abajo y a la derecha que la actual.
+    pub(super) fn cascade(&self) -> Option<LogicalPosition<f64>> {
+        let g = self.gfx.as_ref()?;
+        let p = g.window.outer_position().ok()?.to_logical::<f64>(g.window.scale_factor());
+        Some(LogicalPosition::new(p.x + 24.0, p.y + 24.0))
+    }
+
+    /// Cierra la ventana actual y sus shells (se suelta en `reap_windows`).
+    pub(super) fn close_window(&mut self) {
+        for tab in std::mem::take(&mut self.tabs) {
+            let mut ids = Vec::new();
+            tab.root.panes(&mut ids);
+            for id in ids {
+                self.panes.remove(&id);
+                self.smart.remove(&id);
+            }
+        }
+        self.search = None;
+        self.history = None;
+        self.peek.clear();
+    }
+
+    /// Suelta las ventanas que se han quedado sin pestañas. Sin ninguna, se sale.
+    pub(super) fn reap_windows(&mut self) {
+        let before = self.others.len();
+        self.others.retain(|w| !w.tabs.is_empty());
+        let mut dropped = self.others.len() != before;
+        if self.gfx.is_some() && self.tabs.is_empty() {
+            let next = self.others.iter().enumerate().max_by_key(|(_, w)| w.stamp).map(|(i, _)| i);
+            match next {
+                Some(i) => {
+                    let mut w = self.others.swap_remove(i);
+                    self.exchange(&mut w);
+                    drop(w);
+                    self.focus_window();
+                },
+                None => self.exit = true,
+            }
+            dropped = true;
+        }
+        if dropped && self.tab_drag.as_ref().is_some_and(|d| !self.window_ids().contains(&d.src)) {
+            self.tab_drag = None;
+        }
+    }
+}

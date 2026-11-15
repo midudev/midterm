@@ -1,0 +1,390 @@
+//! UI text in every supported language.
+//!
+//! Zero-cost by design: each language is a `static` array of `&'static str` laid out in
+//! the same order as the `S` enum, so `t(S::Foo)` is one relaxed atomic load plus an
+//! array index. No allocation, no hashing, no files to load, no dependencies.
+//!
+//! Adding a language: add a variant to `Lang` (with its config id and native name) and
+//! one more column to every row of `strings!`. The macro won't compile if a row is
+//! missing a column, and the tests check that placeholders (`{}`) match across languages.
+
+use std::fmt::Display;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Lang {
+    En,
+    Es,
+}
+
+impl Lang {
+    /// (config.toml id, native name), in the order shown in Preferences.
+    pub const ALL: &'static [(Lang, &'static str, &'static str)] =
+        &[(Lang::En, "en", "English"), (Lang::Es, "es", "Español")];
+
+    /// Unknown ids fall back to English.
+    pub fn from_id(id: &str) -> Lang {
+        let id = id.trim().to_ascii_lowercase();
+        let base = id.split(['-', '_']).next().unwrap_or("");
+        Lang::ALL.iter().find(|(_, i, _)| *i == base).map_or(Lang::En, |(l, _, _)| *l)
+    }
+
+    pub fn native_name(self) -> &'static str {
+        Lang::ALL.iter().find(|(l, _, _)| *l == self).map_or("English", |(_, _, n)| n)
+    }
+}
+
+static LANG: AtomicU8 = AtomicU8::new(Lang::En as u8);
+
+pub fn set(lang: Lang) {
+    LANG.store(lang as u8, Ordering::Relaxed);
+}
+
+/// Sets the language from a `language = "…"` value of config.toml.
+pub fn set_from(id: &str) {
+    set(Lang::from_id(id));
+}
+
+#[inline]
+fn table() -> &'static [&'static str] {
+    match LANG.load(Ordering::Relaxed) {
+        x if x == Lang::Es as u8 => ES,
+        _ => EN,
+    }
+}
+
+/// Translated text.
+#[inline]
+pub fn t(s: S) -> &'static str {
+    table()[s as usize]
+}
+
+/// Translated text with each `{}` replaced by the next argument (word order may differ per language).
+pub fn tf(s: S, args: &[&dyn Display]) -> String {
+    use std::fmt::Write;
+    let text = t(s);
+    let mut out = String::with_capacity(text.len() + 8 * args.len());
+    let mut args = args.iter();
+    let mut parts = text.split("{}");
+    if let Some(first) = parts.next() {
+        out.push_str(first);
+    }
+    for part in parts {
+        if let Some(a) = args.next() {
+            let _ = write!(out, "{a}");
+        }
+        out.push_str(part);
+    }
+    out
+}
+
+/// `one` if `n == 1`, otherwise `many` with `{}` = n.
+pub fn plural(n: usize, one: S, many: S) -> String {
+    if n == 1 {
+        tf(one, &[&n])
+    } else {
+        tf(many, &[&n])
+    }
+}
+
+macro_rules! strings {
+    ($($key:ident => $en:literal, $es:literal;)*) => {
+        /// A piece of UI text. Look it up with `t()` / `tf()`.
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub enum S { $($key),* }
+
+        static EN: &[&str] = &[$($en),*];
+        static ES: &[&str] = &[$($es),*];
+
+        #[cfg(test)]
+        const KEYS: &[S] = &[$(S::$key),*];
+    };
+}
+
+strings! {
+    // ── Command palette ──
+    ActNewTab => "New tab", "Nueva pestaña";
+    ActSplitRight => "Split right", "Dividir a la derecha";
+    ActSplitDown => "Split down", "Dividir hacia abajo";
+    ActFind => "Find in output", "Buscar en la salida";
+    ActChanges => "View changes (git diff)", "Ver cambios (git diff)";
+    ActAgents => "Agents panel", "Panel de agentes";
+    ActPorts => "Ports panel (web servers)", "Panel de puertos (servidores web)";
+    ActJumpAgent => "Go to the agent that needs you", "Ir al agente que te necesita";
+    ActCopyLastOutput => "Copy last command output", "Copiar salida del último comando";
+    ActCopyLastCommand => "Copy last command", "Copiar último comando";
+    ActRerunLast => "Rerun last command", "Repetir último comando";
+    ActPrevBlock => "Select previous block", "Seleccionar bloque anterior";
+    ActNextBlock => "Select next block", "Seleccionar bloque siguiente";
+    ActClear => "Clear screen and scrollback", "Limpiar pantalla e historial";
+    ActNextTab => "Next tab", "Pestaña siguiente";
+    ActPrevTab => "Previous tab", "Pestaña anterior";
+    ActNextPane => "Next pane", "Panel siguiente";
+    ActEqualizePanes => "Equalize pane sizes", "Igualar tamaño de los paneles";
+    ActClosePane => "Close pane", "Cerrar panel";
+    ActCloseTab => "Close tab", "Cerrar pestaña";
+    ActNewWindow => "New window", "Nueva ventana";
+    ActMoveTabToWindow => "Move tab to new window", "Mover pestaña a una ventana nueva";
+    ActZoomIn => "Increase text size", "Aumentar texto";
+    ActZoomOut => "Decrease text size", "Reducir texto";
+    ActZoomReset => "Reset text size", "Tamaño de texto original";
+    ActToggleTheme => "Toggle light/dark theme", "Cambiar tema claro/oscuro";
+    ActSelectAll => "Select all", "Seleccionar todo";
+    ActToggleFullscreen => "Toggle full screen", "Pantalla completa";
+    ActPreferences => "Preferences: theme, font, size…", "Preferencias: tema, fuente, tamaño…";
+    ActOpenConfig => "Edit config.toml", "Editar config.toml";
+    ActReloadConfig => "Reload configuration", "Recargar configuración";
+    ActQuit => "Quit", "Salir";
+    PaletteHistoryHint => "history", "historial";
+    PalettePlaceholder => "Type a command or search history…", "Escribe un comando o busca en el historial…";
+    PaletteNoResults => "no results", "sin resultados";
+
+    // ── Preferences ──
+    PrefsTitle => "Preferences", "Preferencias";
+    SecGeneral => "General", "General";
+    SecAppearance => "Appearance", "Apariencia";
+    SecTerminal => "Terminal", "Terminal";
+    SecAdvanced => "Advanced", "Avanzado";
+    FieldLanguage => "Language", "Idioma";
+    FieldTheme => "Theme", "Tema";
+    FieldFont => "Font", "Fuente";
+    FieldFontSize => "Font size", "Tamaño de fuente";
+    FieldLineHeight => "Line height", "Interlineado";
+    FieldPadding => "Padding", "Margen interior";
+    FieldCursor => "Cursor", "Cursor";
+    FieldCursorBlink => "Blinking cursor", "Cursor parpadeante";
+    FieldOpacity => "Background opacity", "Opacidad del fondo";
+    FieldBlur => "Blur background", "Desenfocar el fondo";
+    FieldScrollback => "Scrollback per pane", "Historial por panel";
+    FieldOptionAsAlt => "Option as Alt", "Option como Alt";
+    FieldCopyOnSelect => "Copy on select", "Copiar al seleccionar";
+    FieldDimInactive => "Dim inactive panes", "Atenuar paneles inactivos";
+    FieldHistoryMenu => "History on ↑", "Historial con ↑";
+    FieldFilePreview => "File preview on hover", "Vista previa de ficheros";
+    FieldNotify => "Notify when done", "Avisar al terminar";
+    FieldAgentNotify => "Agent notifications", "Avisos de los agentes";
+    FieldOpenFile => "Edit config.toml", "Editar config.toml";
+    HelpLanguage => "Menus, panels and messages of the app.", "Menús, paneles y mensajes de la app.";
+    HelpTheme => "“System” follows macOS light or dark mode.", "«Sistema» sigue el modo claro u oscuro de macOS.";
+    HelpFont => "Installed monospace fonts; Hack is bundled.", "Monoespaciadas instaladas; Hack viene incluida.";
+    HelpFontSize => "⌘+ and ⌘- aren't saved; this value is.", "⌘+ y ⌘- no se guardan; este valor sí.";
+    HelpLineHeight => "Height of each line relative to the font's.", "Alto de cada línea respecto al de la fuente.";
+    HelpPadding => "Space between the text and the pane edge.", "Espacio entre el texto y el borde del panel.";
+    HelpCursor => "Cursor shape unless the program asks for another.", "Forma del cursor si el programa no pide otra.";
+    HelpCursorBlink => "Smooth fade; stops after 30 s idle.", "Con un fundido suave; para tras 30 s sin actividad.";
+    HelpOpacity => "Below 100 % you can see what's behind.", "Por debajo de 100 % se ve lo que hay detrás.";
+    HelpBlur => "Only noticeable with opacity below 100 %.", "Solo se nota con opacidad por debajo de 100 %.";
+    HelpScrollback => "Uses memory as it fills: ~24 bytes per cell.", "Ocupa memoria al llenarse: ~24 bytes por celda.";
+    HelpOptionAsAlt => "“No” keeps Option for symbols: @ # | \\ [ ]", "«No» con teclado español: Option escribe @ # | \\ [ ]";
+    HelpCopyOnSelect => "Copies to the clipboard as soon as you release the mouse.", "Copia al portapapeles en cuanto sueltas el ratón.";
+    HelpDimInactive => "Darkens unfocused panes when there are several.", "Oscurece los paneles sin foco cuando hay varios.";
+    HelpHistoryMenu => "↑ at the prompt opens your history, filtered by what you typed.", "↑ en el prompt abre tu historial, filtrado por lo escrito.";
+    HelpFilePreview => "Hover a path to peek at it; click to enter or open it.", "Pasa el ratón por una ruta para verla; clic para entrar o abrirla.";
+    HelpNotify => "Bounces the Dock if a long command ends while unfocused.", "Rebota el Dock si un comando largo acaba sin foco.";
+    HelpAgentNotify => "macOS notification when an agent needs you or finishes.", "Aviso de macOS cuando un agente te necesita o termina.";
+    HelpOpenFile => "Custom colors, shell and every other option.", "Colores a medida, shell y el resto de opciones.";
+    CursorBlock => "Block", "Bloque";
+    CursorBeam => "Bar", "Barra";
+    CursorUnderline => "Underline", "Subrayado";
+    AltNone => "No", "No";
+    AltLeft => "Left Option", "Option izquierda";
+    AltRight => "Right Option", "Option derecha";
+    AltBoth => "Both", "Las dos";
+    ThousandsSep => ",", " ";
+    LinesN => "{} lines", "{} líneas";
+    NotifyNever => "Never", "Nunca";
+    NotifyAfter => "After {} s", "Tras {} s";
+    FontBundled => "{} (bundled)", "{} (incluida)";
+    ThemeSystem => "System (light or dark)", "Sistema (claro u oscuro)";
+    ThemeDark => "Dark", "Oscuro";
+    ThemeLight => "Light", "Claro";
+    PickerCount => "{} of {}", "{} de {}";
+    PickerFilter => "Type to filter…", "Escribe para filtrar…";
+    PickerEmpty => "No results", "Sin resultados";
+    PickerCurrent => "current", "actual";
+    PickerHint => "↑↓ preview · ↩ choose · Esc back", "↑↓ probar · ↩ elegir · Esc volver";
+    HintToggle => "↩ toggle", "↩ cambiar";
+    HintAdjust => "← → adjust", "← → ajustar";
+    HintChoice => "← → change", "← → cambiar";
+    HintList => "↩ list · ← →", "↩ lista · ← →";
+    HintOpen => "↩ open", "↩ abrir";
+    SaveConfigBroken => "config.toml has errors: fix them to save", "config.toml tiene errores: corrígelo para poder guardar";
+    SaveFailed => "Couldn't save: {}", "No se pudo guardar: {}";
+    SaveWriteFailed => "Couldn't save config.toml: {}", "No se pudo guardar config.toml: {}";
+
+    // ── Toasts and errors ──
+    ShellFailed => "Couldn't start the shell: {}", "No se pudo abrir la shell: {}";
+    ConfigReloaded => "Configuration reloaded", "Configuración recargada";
+    ConfigApplied => "Configuration applied", "Configuración aplicada";
+    BlocksNeedZsh => "Blocks need the zsh integration", "Los bloques necesitan la integración con zsh";
+    OutputCopied1 => "Output copied · {} line", "Salida copiada · {} línea";
+    OutputCopiedN => "Output copied · {} lines", "Salida copiada · {} líneas";
+    CommandCopied => "Command copied", "Comando copiado";
+    NoFinishedCommand => "No finished command yet", "No hay ningún comando terminado";
+    NoPreviousCommand => "No previous command", "No hay ningún comando anterior";
+    CommandRunningCopied => "A command is running: copied to the clipboard", "Hay un comando en curso: copiado al portapapeles";
+    PathCopied => "Copied: {}", "Copiado: {}";
+    WindowFailed => "couldn't create the window", "no se pudo crear la ventana";
+    MetalFailed => "Metal: {}", "Metal: {}";
+    NoMonospaceFont => "no monospace font found", "no se encontró ninguna fuente monoespaciada";
+    StartFailed => "couldn't start: {}", "no se pudo iniciar: {}";
+    CliHelp => "Usage: midterm [--cwd <directory>] [--diff] [--agents] [--ports]\n\n  --diff    also opens the changes panel (git diff)\n  --agents  also opens the agents panel\n  --ports   also opens the ports panel (web servers)",
+        "Uso: midterm [--cwd <directorio>] [--diff] [--agents] [--ports]\n\n  --diff    abre también el panel de cambios (git diff)\n  --agents  abre también el panel de agentes\n  --ports   abre también el panel de puertos (servidores web)";
+
+    // ── Command blocks ──
+    BlockRunning => "● running", "● en curso";
+
+    // ── History menu ──
+    JustNow => "just now", "ahora mismo";
+    MinutesAgo => "{} min ago", "hace {} min";
+    HourAgo => "1 hour ago", "hace 1 hora";
+    HoursAgo => "{} hours ago", "hace {} horas";
+    DayAgo => "1 day ago", "hace 1 día";
+    DaysAgo => "{} days ago", "hace {} días";
+    WeekAgo => "1 week ago", "hace 1 semana";
+    WeeksAgo => "{} weeks ago", "hace {} semanas";
+    MonthAgo => "1 month ago", "hace 1 mes";
+    MonthsAgo => "{} months ago", "hace {} meses";
+    YearAgo => "1 year ago", "hace 1 año";
+    YearsAgo => "{} years ago", "hace {} años";
+    HistToNavigate => "to navigate", "para navegar";
+    HistToClose => "to close", "para cerrar";
+    HistEmpty => "History is empty", "El historial está vacío";
+    HistNoMatch => "Nothing in history contains “{}”", "Nada en el historial contiene «{}»";
+    HistTitle => "HISTORY", "HISTORIAL";
+    HistCount => "{} of {}", "{} de {}";
+    HistRun => "run", "ejecutar";
+    HistEdit => "edit", "editar";
+
+    // ── Changes (git diff) ──
+    GitMissing => "git isn't available (install the Command Line Tools)", "git no está disponible (instala las Command Line Tools)";
+    NotARepo => "Not a git repository", "No es un repositorio git";
+    LargeFile => "Large file ({} MB)", "Fichero grande ({} MB)";
+    BinaryFile => "Binary file", "Fichero binario";
+    EmptyFile => "Empty file", "Fichero vacío";
+    RenamedUnchanged => "Renamed without changes", "Renombrado sin cambios";
+    NoContentChanges => "No content changes", "Sin cambios en el contenido";
+    ModeChange => "Permissions", "Permisos";
+    DiffLoading => "Loading changes…", "Cargando cambios…";
+    DiffClean => "No changes", "Sin cambios";
+    DiffCleanDetail => "The working tree is clean", "El árbol de trabajo está limpio";
+    UnchangedLine1 => "1 unchanged line", "1 línea sin cambios";
+    UnchangedLinesN => "{} unchanged lines", "{} líneas sin cambios";
+    NothingToShow => "Nothing to show", "Sin cambios que mostrar";
+    Files1 => "1 file", "1 fichero";
+    FilesN => "{} files", "{} ficheros";
+    Line1 => "1 line", "1 línea";
+    DiffTitle => "Changes", "Cambios";
+    DiffFiles => "Files", "Ficheros";
+    DiffScroll => "scroll", "desplazar";
+    DiffHunk => "change", "cambio";
+    DiffFile => "file", "fichero";
+    DiffFold => "fold", "plegar";
+    DiffContext => "context", "contexto";
+    DiffDock => "dock", "acoplar";
+    DiffExpand => "expand", "ampliar";
+    DiffReload => "reload", "recargar";
+    DiffClose => "close", "cerrar";
+    StatusNew => "new", "nuevo";
+    StatusUntracked => "untracked", "sin seguimiento";
+    StatusDeleted => "deleted", "eliminado";
+    StatusRenamed => "renamed", "renombrado";
+
+    // ── File preview on hover ──
+    PeekFolder => "Folder", "Carpeta";
+    PeekItem1 => "1 item", "1 elemento";
+    PeekItemsN => "{} items", "{} elementos";
+    PeekMore => "{} more", "{} más";
+    PeekEmptyFolder => "Empty folder", "Carpeta vacía";
+    PeekUnreadable => "Can't read it", "No se puede leer";
+    PeekText => "Text", "Texto";
+    PeekImage => "{} image", "Imagen {}";
+    PeekVideo => "{} video", "Vídeo {}";
+    PeekAudio => "{} audio", "Audio {}";
+    PeekDocument => "{} document", "Documento {}";
+    PeekFont => "{} font", "Fuente {}";
+    PeekArchive => "{} archive", "Archivo {}";
+    PeekApp => "Application", "Aplicación";
+    PeekBytes => "{} bytes", "{} bytes";
+    DecimalPoint => ".", ",";
+    // ── Smart panels (agents and ports) ──
+    SmartAgents => "Agents", "Agentes";
+    SmartPorts => "Ports", "Puertos";
+    SmartWaiting1 => "1 waiting for you", "1 te espera";
+    SmartWaitingN => "{} waiting for you", "{} te esperan";
+    SmartWorking1 => "1 working", "1 trabajando";
+    SmartWorkingN => "{} working", "{} trabajando";
+    SmartServers1 => "1 web server", "1 servidor web";
+    SmartServersN => "{} web servers", "{} servidores web";
+    SmartHintSelect => "select", "elegir";
+    SmartHintGo => "go", "ir";
+    SmartHintInterrupt => "stop", "detener";
+    SmartHintBack => "back", "volver";
+    SmartHintOpen => "open", "abrir";
+    SmartHintCopy => "copy", "copiar";
+    SmartHintStop => "stop", "parar";
+    SmartHintOthers => "others", "otros";
+    SmartHintReload => "reload", "recargar";
+    SmartNoAgents => "No agents running", "Ningún agente en marcha";
+    SmartNoAgentsDetail => "Start Claude Code, Codex, Gemini… in any tab", "Abre Claude Code, Codex, Gemini… en cualquier pestaña";
+    SmartAgo => "{} ago", "hace {}";
+    SmartSubagents1 => "1 subagent", "1 subagente";
+    SmartSubagentsN => "{} subagents", "{} subagentes";
+    SmartPortsLoading => "Looking for servers…", "Buscando servidores…";
+    SmartNoServers => "No web servers running", "Ningún servidor web en marcha";
+    SmartNoServersDetail => "Start one (npm run dev, bun --hot…) and it shows up here", "Arranca uno (npm run dev, bun --hot…) y saldrá aquí";
+    SmartConfirmStop => "Stop?", "¿Parar?";
+    SmartOnNetwork => "on the network", "visible en la red";
+    SmartOthers1 => "1 more port (not web)", "1 puerto más (no web)";
+    SmartOthersN => "{} more ports (not web)", "{} puertos más (no web)";
+    SmartTab => "Tab {}", "Pestaña {}";
+    SmartOtherWindowTab => "Other window · tab {}", "Otra ventana · pestaña {}";
+    SmartStopped => "Stopped :{} ({})", "Parado :{} ({})";
+    SmartStopFailed => "Couldn't stop :{}", "No se ha podido parar :{}";
+    SmartNoAgentWaiting => "No agent needs you", "Ningún agente te necesita";
+    SmartDoneIn => "Done in {}", "Ha terminado en {}";
+    SmartFailedIn => "Failed after {}", "Ha fallado tras {}";
+    AgentNeedsPermission => "Needs your permission", "Necesita tu permiso";
+    AgentNeedsAnswer => "Waiting for your answer", "Espera tu respuesta";
+    AgentWorking => "Working", "Trabajando";
+    AgentActive => "Active", "Activo";
+    AgentDone => "Done", "Ha terminado";
+    AgentFailed => "Failed", "Ha fallado";
+    AgentIdle => "Waiting for your message", "Espera tu mensaje";
+    AgentQuiet => "Idle", "En reposo";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tables_line_up() {
+        assert_eq!(EN.len(), KEYS.len());
+        assert_eq!(ES.len(), KEYS.len());
+        for (i, k) in KEYS.iter().enumerate() {
+            assert_eq!(*k as usize, i);
+            let (en, es) = (EN[i], ES[i]);
+            assert!(!en.is_empty() && !es.is_empty(), "{k:?}");
+            assert_eq!(en.matches("{}").count(), es.matches("{}").count(), "placeholders of {k:?}");
+        }
+    }
+
+    #[test]
+    fn langs() {
+        assert_eq!(Lang::from_id("es"), Lang::Es);
+        assert_eq!(Lang::from_id("es-ES"), Lang::Es);
+        assert_eq!(Lang::from_id("EN"), Lang::En);
+        assert_eq!(Lang::from_id("klingon"), Lang::En);
+        assert_eq!(Lang::Es.native_name(), "Español");
+    }
+
+    #[test]
+    fn formats() {
+        // English is the default and tests never switch the global language.
+        assert_eq!(tf(S::PickerCount, &[&3, &10]), "3 of 10");
+        assert_eq!(plural(1, S::Files1, S::FilesN), "1 file");
+        assert_eq!(plural(4, S::Files1, S::FilesN), "4 files");
+    }
+}

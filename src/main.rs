@@ -1,0 +1,131 @@
+//! midterm — una terminal mínima para macOS escrita en Rust.
+
+mod agents;
+mod agentstatus;
+mod app;
+mod blink;
+mod blocks;
+mod boxdraw;
+mod clipboard;
+mod config;
+mod diff;
+mod diffview;
+mod draw;
+mod font;
+mod history;
+mod i18n;
+mod icons;
+mod input;
+mod layout;
+mod logos;
+mod notify;
+mod palette;
+mod pane;
+mod peek;
+mod ports;
+mod prefs;
+mod quicklook;
+mod renderer;
+mod scanner;
+mod smart;
+mod syntax;
+mod themes;
+
+use std::path::PathBuf;
+
+#[cfg(feature = "memstats")]
+pub mod memstats {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::sync::atomic::{AtomicIsize, Ordering};
+
+    pub static ALLOCATED: AtomicIsize = AtomicIsize::new(0);
+    pub static PEAK: AtomicIsize = AtomicIsize::new(0);
+
+    pub struct Counting;
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+            let n = ALLOCATED.fetch_add(l.size() as isize, Ordering::Relaxed) + l.size() as isize;
+            PEAK.fetch_max(n, Ordering::Relaxed);
+            unsafe { System.alloc(l) }
+        }
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+            ALLOCATED.fetch_sub(l.size() as isize, Ordering::Relaxed);
+            unsafe { System.dealloc(p, l) }
+        }
+        unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
+            let d = new as isize - l.size() as isize;
+            let n = ALLOCATED.fetch_add(d, Ordering::Relaxed) + d;
+            PEAK.fetch_max(n, Ordering::Relaxed);
+            unsafe { System.realloc(p, l, new) }
+        }
+    }
+
+    #[global_allocator]
+    static A: Counting = Counting;
+
+    pub fn report() {
+        let mb = |v: isize| v as f64 / 1_048_576.0;
+        eprintln!(
+            "memstats: heap Rust {:.2} MB (pico {:.2} MB)",
+            mb(ALLOCATED.load(Ordering::Relaxed)),
+            mb(PEAK.load(Ordering::Relaxed))
+        );
+    }
+}
+
+use winit::event_loop::{ControlFlow, EventLoop};
+
+/// The app sets the language when it loads the config; messages printed before that call this.
+fn use_config_language() {
+    i18n::set_from(&config::Config::load().0.language);
+}
+
+fn main() {
+    let mut cwd: Option<PathBuf> = None;
+    let mut diff = false;
+    let mut panels = Vec::new();
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--cwd" | "-d" | "--working-directory" => cwd = args.next().map(PathBuf::from),
+            "--diff" => diff = true,
+            "--agents" => panels.push(smart::Kind::Agents),
+            "--ports" => panels.push(smart::Kind::Ports),
+            "--version" | "-V" => {
+                println!("midterm {}", env!("CARGO_PKG_VERSION"));
+                return;
+            },
+            "--help" | "-h" => {
+                use_config_language();
+                println!("midterm {}\n\n{}", env!("CARGO_PKG_VERSION"), i18n::t(i18n::S::CliHelp));
+                return;
+            },
+            // macOS añade -psn_* al abrir desde el Finder en versiones antiguas.
+            _ => {},
+        }
+    }
+
+    let mut builder = EventLoop::<pane::UserEvent>::with_user_event();
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::EventLoopBuilderExtMacOS;
+        builder.with_activate_ignoring_other_apps(!app::background());
+    }
+    let event_loop = match builder.build() {
+        Ok(el) => el,
+        Err(e) => {
+            use_config_language();
+            eprintln!("midterm: {}", i18n::tf(i18n::S::StartFailed, &[&e]));
+            std::process::exit(1);
+        },
+    };
+    event_loop.set_control_flow(ControlFlow::Wait);
+    let mut app = app::App::new(event_loop.create_proxy(), cwd);
+    if diff {
+        app.start_with_diff();
+    }
+    app.start_with_panels(panels);
+    if let Err(e) = event_loop.run_app(&mut app) {
+        eprintln!("midterm: {e}");
+    }
+}
