@@ -9,8 +9,13 @@ use crate::smart::{self, AgentRow, BarState, Intent, Kind, Notice, PortRow, Smar
 
 /// Cada cuánto se vuelven a leer los puertos mientras se ve su panel.
 const PORTS_EVERY: Duration = Duration::from_secs(3);
-/// Tras parar un servidor, se vuelve a mirar enseguida.
-const PORTS_SOON: Duration = Duration::from_millis(700);
+/// Al parar un servidor se mira cada poco si ya ha soltado el puerto (barato: solo sus
+/// descriptores) y, si no termina por las buenas, se mata.
+const STOP_POLL: Duration = Duration::from_millis(40);
+const STOP_FORCE_AFTER: Duration = Duration::from_secs(2);
+const STOP_GIVE_UP: Duration = Duration::from_secs(4);
+/// Una lectura que empezó antes de que muriera aún lo trae: se ignora durante este rato.
+const STOPPED_FOR: Duration = Duration::from_secs(5);
 /// Destello del panel al que se va: se enciende rápido y se apaga despacio.
 const FLASH_IN: Duration = Duration::from_millis(90);
 const FLASH_OUT: Duration = Duration::from_millis(650);
@@ -26,6 +31,19 @@ pub(super) struct PortsState {
     in_flight: bool,
     last: Option<Instant>,
     soon: Option<Instant>,
+    /// Servidores que se están parando.
+    stopping: Vec<Stopping>,
+    /// Los que ya han terminado y cuándo (para no resucitarlos con una lectura vieja).
+    stopped: Vec<(u32, Instant)>,
+}
+
+struct Stopping {
+    pid: u32,
+    port: u16,
+    name: String,
+    since: Instant,
+    /// Ya se le ha mandado `SIGKILL`.
+    forced: bool,
 }
 
 impl App {
@@ -211,8 +229,19 @@ impl App {
         }
     }
 
-    pub(super) fn smart_data<'a>(&self, agents: &'a [AgentRow], ports: &'a [PortRow], spin: u64) -> smart::Data<'a> {
-        smart::Data { agents, ports, ports_loading: !self.ports.loaded, now: Instant::now(), spin }
+    pub(super) fn smart_data<'a>(
+        &self,
+        agents: &'a [AgentRow],
+        ports: &'a [PortRow],
+        stopping: &'a [u32],
+        spin: u64,
+    ) -> smart::Data<'a> {
+        smart::Data { agents, ports, ports_loading: !self.ports.loaded, stopping, now: Instant::now(), spin }
+    }
+
+    /// Procesos que se están parando (su fila lo indica).
+    pub(super) fn ports_stopping(&self) -> Vec<u32> {
+        self.ports.stopping.iter().map(|s| s.pid).collect()
     }
 
     /// Hay que leer los puertos: se ve su panel en alguna ventana.
@@ -238,7 +267,10 @@ impl App {
         self.ports.in_flight = true;
     }
 
-    pub(super) fn ports_loaded(&mut self, list: Vec<Port>) {
+    pub(super) fn ports_loaded(&mut self, mut list: Vec<Port>) {
+        let now = Instant::now();
+        self.ports.stopped.retain(|(_, at)| now.duration_since(*at) < STOPPED_FOR);
+        list.retain(|p| !self.ports.stopped.iter().any(|(pid, _)| *pid == p.pid));
         self.ports.list = list;
         self.ports.loaded = true;
         self.ports.in_flight = false;
@@ -252,6 +284,10 @@ impl App {
         let now = Instant::now();
         let mut wake: Option<Instant> = None;
         let mut at = |t: Instant| wake = Some(wake.map_or(t, |w: Instant| w.min(t)));
+        // Antes que la lectura: un servidor que acaba de terminar pide una enseguida.
+        if let Some(t) = self.stop_wake(now) {
+            at(t);
+        }
         if self.wants_ports() && !self.ports.in_flight {
             let due = self.ports.soon.or(self.ports.last.map(|t| t + PORTS_EVERY)).unwrap_or(now);
             if now >= due {
@@ -275,13 +311,6 @@ impl App {
         }
         for id in ids {
             let Some(sp) = self.smart.get(&id) else { continue };
-            if let Some(t) = sp.wake() {
-                if now >= t {
-                    self.redraw();
-                } else {
-                    at(t);
-                }
-            }
             // Las duraciones («Trabajando · 1 min») se ponen al día una vez por segundo.
             let agents = || self.panes.values().any(|p| p.agent.is_some() || !p.shared.lock().program.is_empty());
             if sp.kind == Kind::Agents && !self.occluded && agents() {
@@ -298,13 +327,71 @@ impl App {
         wake
     }
 
+    /// Para el servidor sin preguntar: `SIGTERM` y su fila dice «Parando…» hasta que suelta el
+    /// puerto. Pedirlo otra vez mientras tanto lo mata ya.
+    fn stop_port(&mut self, pid: u32) {
+        if let Some(s) = self.ports.stopping.iter_mut().find(|s| s.pid == pid) {
+            if !s.forced {
+                s.forced = crate::ports::stop(pid, true);
+            }
+            return;
+        }
+        let (port, name) =
+            self.ports.list.iter().find(|p| p.pid == pid).map_or((0, String::new()), |p| (p.port, p.process.clone()));
+        if !crate::ports::stop(pid, false) {
+            self.toast(i18n::tf(S::SmartStopFailed, &[&port]));
+            self.ports.soon = Some(Instant::now());
+            return;
+        }
+        self.ports.stopping.push(Stopping { pid, port, name, since: Instant::now(), forced: false });
+        self.redraw_all();
+    }
+
+    /// Mira si los servidores que se paran ya han terminado: su fila se va en el momento (sin
+    /// esperar a la siguiente lectura) y, si se resisten, se matan. Devuelve cuándo volver a mirar.
+    fn stop_wake(&mut self, now: Instant) -> Option<Instant> {
+        if self.ports.stopping.is_empty() {
+            return None;
+        }
+        let mut done = Vec::new();
+        let mut failed = Vec::new();
+        self.ports.stopping.retain_mut(|s| {
+            if !crate::ports::listens(s.pid) {
+                done.push((s.pid, s.port, std::mem::take(&mut s.name)));
+                return false;
+            }
+            let waited = now.duration_since(s.since);
+            if waited >= STOP_GIVE_UP {
+                failed.push(s.port);
+                return false;
+            }
+            if waited >= STOP_FORCE_AFTER && !s.forced {
+                s.forced = crate::ports::stop(s.pid, true);
+            }
+            true
+        });
+        for (pid, port, name) in done {
+            self.ports.list.retain(|p| p.pid != pid);
+            self.ports.stopped.push((pid, now));
+            self.toast(i18n::tf(S::SmartStopped, &[&port, &name]));
+            self.ports.soon = Some(now);
+        }
+        for port in failed {
+            self.toast(i18n::tf(S::SmartStopFailed, &[&port]));
+            self.ports.soon = Some(now);
+        }
+        // Un frame por vuelta: el indicador de la fila se mueve y la que ha terminado se va.
+        self.redraw_all();
+        (!self.ports.stopping.is_empty()).then(|| now + STOP_POLL)
+    }
+
     // ───────────────────────── Teclado y ratón ─────────────────────────
 
     /// Teclas sin ⌘ con un panel inteligente enfocado. true si se las queda.
     pub(super) fn smart_key(&mut self, ev: &KeyEvent) -> bool {
         let Some(id) = self.focused_id().filter(|id| self.smart.contains_key(id)) else { return false };
         let mods = self.mods;
-        let i = self.smart.get_mut(&id).map_or(Intent::None, |s| s.key(ev, mods, Instant::now()));
+        let i = self.smart.get_mut(&id).map_or(Intent::None, |s| s.key(ev, mods));
         self.smart_intent(id, i);
         true
     }
@@ -343,7 +430,7 @@ impl App {
         if self.focused_id() != Some(id) {
             self.focus_pane(id);
         }
-        let i = self.smart.get_mut(&id).map_or(Intent::None, |s| s.press(x, y, Instant::now()));
+        let i = self.smart.get_mut(&id).map_or(Intent::None, |s| s.press(x, y));
         self.smart_intent(id, i);
         self.redraw();
         true
@@ -414,16 +501,7 @@ impl App {
                 self.clipboard.set(&url);
                 self.toast(i18n::tf(S::PathCopied, &[&url]));
             },
-            Intent::Kill(pid) => {
-                let port = self.ports.list.iter().find(|p| p.pid == pid).map(|p| (p.port, p.process.clone()));
-                let (num, name) = port.unwrap_or((0, String::new()));
-                if crate::ports::stop(pid) {
-                    self.toast(i18n::tf(S::SmartStopped, &[&num, &name]));
-                } else {
-                    self.toast(i18n::tf(S::SmartStopFailed, &[&num]));
-                }
-                self.ports.soon = Some(Instant::now() + PORTS_SOON);
-            },
+            Intent::Kill(pid) => self.stop_port(pid),
             Intent::Reload => self.request_ports(true),
             Intent::Unfocus => {
                 let to = layout::neighbor(&self.layout.panes, id, Dir::Left)

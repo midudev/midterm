@@ -195,8 +195,16 @@ pub fn scan(cache: &mut HashMap<(u32, u16), Option<Http>>) -> Vec<Port> {
 }
 
 /// Para un proceso con SIGTERM (como `kill`).
-pub fn stop(pid: u32) -> bool {
-    pid > 1 && unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) } == 0
+/// Pide al proceso que termine (`SIGTERM`) o, con `force`, lo mata (`SIGKILL`).
+pub fn stop(pid: u32, force: bool) -> bool {
+    let sig = if force { libc::SIGKILL } else { libc::SIGTERM };
+    pid > 1 && unsafe { libc::kill(pid as libc::pid_t, sig) } == 0
+}
+
+/// El proceso sigue escuchando en algún puerto. Uno que ha terminado (o es un zombi a la espera
+/// de que su padre lo recoja) ya no tiene descriptores, así que no.
+pub fn listens(pid: u32) -> bool {
+    !mac::listening(pid).is_empty()
 }
 
 fn is_system(path: &str) -> bool {
@@ -626,6 +634,40 @@ mod tests {
         // La segunda lectura no vuelve a preguntar (el servidor ya no contestaría).
         let again = scan(&mut cache);
         assert!(again.iter().find(|p| p.port == port).unwrap().http.is_some());
+    }
+
+    #[test]
+    fn stop_releases_the_port_even_as_a_zombie() {
+        // Un servidor en otro proceso que ignora SIGTERM: solo cae con la fuerza. No se recoge
+        // (`wait`) hasta el final, así que entretanto es un zombi, como cuando el shell tarda.
+        let script = "import signal,socket,time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\ns=socket.socket()\ns.bind(('127.0.0.1',0))\ns.listen()\nprint('ok',flush=True)\ntime.sleep(30)";
+        let Ok(mut child) = std::process::Command::new("python3")
+            .args(["-c", script])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+        else {
+            return;
+        };
+        let mut line = [0u8; 3];
+        child.stdout.as_mut().unwrap().read_exact(&mut line).unwrap();
+        let pid = child.id();
+        assert!(listens(pid));
+        let gone = |ms: u64| {
+            let until = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < until {
+                if !listens(pid) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            false
+        };
+        assert!(stop(pid, false));
+        assert!(!gone(300), "ignores SIGTERM");
+        assert!(stop(pid, true));
+        assert!(gone(2000), "SIGKILL releases the port");
+        let _ = child.wait();
+        assert!(!stop(1, true));
     }
 
     #[test]

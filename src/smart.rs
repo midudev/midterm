@@ -23,9 +23,6 @@ use crate::layout::Rect;
 use crate::ports::Port;
 use crate::renderer::{L_PANE_UI, L_TERM, L_TOP, L_UI};
 
-/// Cuánto dura la confirmación de «parar» un servidor.
-const CONFIRM: Duration = Duration::from_secs(3);
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Agents,
@@ -72,6 +69,8 @@ pub struct Data<'a> {
     pub ports: &'a [PortRow],
     /// Aún no ha llegado la primera lectura de puertos.
     pub ports_loading: bool,
+    /// Procesos que se están parando (su fila lo dice hasta que dejan de escuchar).
+    pub stopping: &'a [u32],
     pub now: Instant,
     /// Paso del indicador de trabajo (el mismo que el de las pestañas).
     pub spin: u64,
@@ -89,7 +88,7 @@ pub enum Intent {
     Interrupt(usize),
     Open(String),
     Copy(String),
-    /// Parar el proceso (ya confirmado).
+    /// Parar el proceso (sin preguntar; otra vez mientras se para, a la fuerza).
     Kill(u32),
     Reload,
     /// Devolver el foco al terminal.
@@ -146,8 +145,6 @@ pub struct SmartPane {
     hover: Option<Hit>,
     /// Puertos que no son web (desplegados).
     show_others: bool,
-    /// «Parar» pulsado una vez: hasta cuándo vale la confirmación.
-    confirm: Option<(u32, u16, Instant)>,
     rows: Vec<RowAct>,
     body: Rect,
     content_h: f32,
@@ -163,21 +160,15 @@ impl SmartPane {
             hits: Vec::new(),
             hover: None,
             show_others: false,
-            confirm: None,
             rows: Vec::new(),
             body: Rect::default(),
             content_h: 0.0,
         }
     }
 
-    /// Cuándo hay que volver a dibujar aunque no pase nada (caduca la confirmación de parar).
-    pub fn wake(&self) -> Option<Instant> {
-        self.confirm.map(|(_, _, until)| until)
-    }
-
     // ───────────────────────── Teclado y ratón ─────────────────────────
 
-    pub fn key(&mut self, ev: &KeyEvent, mods: ModifiersState, now: Instant) -> Intent {
+    pub fn key(&mut self, ev: &KeyEvent, mods: ModifiersState) -> Intent {
         if mods.control_key() || mods.alt_key() {
             return Intent::None;
         }
@@ -225,7 +216,7 @@ impl SmartPane {
             (Kind::Ports, "o") => row.and_then(|r| r.url).map_or(Intent::None, Intent::Open),
             (Kind::Ports, "c" | "y") => row.and_then(|r| r.url).map_or(Intent::None, Intent::Copy),
             (Kind::Ports, "x") => match row {
-                Some(RowAct { key: RowKey::Port(pid, port), .. }) => self.kill(pid, port, now),
+                Some(RowAct { key: RowKey::Port(pid, _), .. }) => Intent::Kill(pid),
                 _ => Intent::None,
             },
             (Kind::Ports, "a") => {
@@ -234,20 +225,6 @@ impl SmartPane {
             },
             (Kind::Ports, "r") => Intent::Reload,
             _ => Intent::None,
-        }
-    }
-
-    /// «Parar» pide confirmación: la primera vez solo cambia el botón.
-    fn kill(&mut self, pid: u32, port: u16, now: Instant) -> Intent {
-        match self.confirm {
-            Some((p, q, until)) if p == pid && q == port && now < until => {
-                self.confirm = None;
-                Intent::Kill(pid)
-            },
-            _ => {
-                self.confirm = Some((pid, port, now + CONFIRM));
-                Intent::Redraw
-            },
         }
     }
 
@@ -274,7 +251,7 @@ impl SmartPane {
         self.hover.take().is_some()
     }
 
-    pub fn press(&mut self, x: f32, y: f32, now: Instant) -> Intent {
+    pub fn press(&mut self, x: f32, y: f32) -> Intent {
         let Some(hit) = self.hit_at(x, y) else { return Intent::None };
         let row = |i: usize| self.rows.get(i).cloned();
         match hit {
@@ -301,7 +278,7 @@ impl SmartPane {
                     (Btn::Interrupt, _) => r.pane.map_or(Intent::None, Intent::Interrupt),
                     (Btn::Open, _) => r.url.map_or(Intent::None, Intent::Open),
                     (Btn::Copy, _) => r.url.map_or(Intent::None, Intent::Copy),
-                    (Btn::Kill, RowKey::Port(pid, port)) => self.kill(pid, port, now),
+                    (Btn::Kill, RowKey::Port(pid, _)) => Intent::Kill(pid),
                     (Btn::Kill, _) => Intent::None,
                 }
             },
@@ -324,9 +301,6 @@ impl SmartPane {
         self.rows.clear();
         if rect.w <= 0.0 || rect.h <= 0.0 {
             return;
-        }
-        if self.confirm.is_some_and(|(_, _, until)| data.now >= until) {
-            self.confirm = None;
         }
         let theme = ctx.theme;
         let ch = ctx.fonts.cell_h;
@@ -627,7 +601,7 @@ impl SmartPane {
         let others: Vec<&PortRow> = data.ports.iter().filter(|p| !p.port.is_web()).collect();
         let row_h = (3.1 * ch).round();
         let toggle_h = (2.0 * ch).round();
-        let empty_h = if web.is_empty() { (5.0 * ch).round() } else { 0.0 };
+        let empty_h = if web.is_empty() { (4.0 * ch).round() } else { 0.0 };
 
         // Medidas: servidores web, el desplegable de los demás y, abierto, sus filas.
         let mut top = (ch * 0.4).round() + empty_h;
@@ -653,7 +627,7 @@ impl SmartPane {
         if web.is_empty() {
             let r = Rect::new(body.x, (body.y + ch * 0.4 - self.scroll).round(), body.w, empty_h);
             if r.y + r.h > body.y {
-                center_text(ctx, r, t(S::SmartNoServers), Some(t(S::SmartNoServersDetail)));
+                center_text(ctx, r, t(S::SmartNoServers), None);
             }
         }
 
@@ -675,20 +649,31 @@ impl SmartPane {
             let line1 = (y + ch * 0.55).round();
             let line2 = line1 + ch;
             let right_edge = r.x + r.w - pad;
-            let faded = |c: Color| if *is_web { c } else { c.mix(theme.bg, 0.3) };
+            // Mientras se para, la fila se apaga y en lugar de los botones sale «Parando…».
+            let stopping = data.stopping.contains(&p.port.pid);
+            let fade = if stopping { 0.5 } else if *is_web { 0.0 } else { 0.3 };
+            let faded = |c: Color| c.mix(theme.bg, fade);
 
             // Puerto.
             let num = format!(":{}", p.port.port);
-            let num_color = if *is_web { theme.accent } else { theme.muted };
+            let num_color = if *is_web && !stopping { theme.accent } else { theme.muted };
             ctx.text(L_TERM, r.x + pad, line1, &num, num_color, font::BOLD);
             let tx = r.x + pad + num_w;
 
-            // Botones, centrados en la fila: ir a la pestaña que lo lanzó, abrir, copiar y parar
-            // (con confirmación). Ocupan el sitio de lo que va a la derecha de las dos líneas.
-            let confirming = self.confirm.is_some_and(|(pid, port, _)| pid == p.port.pid && port == p.port.port);
-            let show_buttons = hovered || (selected && focused) || confirming;
+            // Botones, centrados en la fila: ir a la pestaña que lo lanzó, abrir, copiar y parar.
+            // Ocupan el sitio de lo que va a la derecha de las dos líneas.
+            let show_buttons = !stopping && (hovered || (selected && focused));
+            let busy_right = show_buttons || stopping;
             let mut right = right_edge;
-            if show_buttons {
+            if stopping {
+                let label = t(S::SmartStopping);
+                let lx = (right_edge - ctx.text_width(label)).round();
+                ctx.text(L_TERM, lx, (y + (h - ch) / 2.0).round(), label, theme.error, font::REGULAR);
+                let size = (ch * 0.62).round();
+                let sx = lx - cw * 0.7 - size / 2.0;
+                crate::draw::draw_spinner(ctx, L_TERM, sx, y + h / 2.0, size, data.spin, theme.error);
+                right = sx - size / 2.0 - cw;
+            } else if show_buttons {
                 let by = (y + (h - bs) / 2.0).round();
                 let mut bx = right_edge;
                 let mut buttons: Vec<(Btn, Icon)> = vec![(Btn::Kill, Icon::Trash)];
@@ -701,22 +686,11 @@ impl SmartPane {
                 }
                 for (b, icon) in buttons {
                     let over = self.hover == Some(Hit::Button(i, b));
-                    if b == Btn::Kill && confirming {
-                        let label = t(S::SmartConfirmStop);
-                        let w = (ctx.text_width(label) + 2.0 * cw).round();
-                        bx -= w;
-                        let br = Rect::new(bx, by, w, bs);
-                        ctx.rounded(L_TERM, br, (5.0 * s).round(), theme.error.alpha(if over { 0.32 } else { 0.22 }));
-                        let ty = (br.y + (bs - ch) / 2.0).round();
-                        ctx.text(L_TERM, br.x + cw, ty, label, theme.error, font::BOLD);
-                        self.hits.push((br, Hit::Button(i, b)));
-                    } else {
-                        bx -= bs;
-                        let br = Rect::new(bx, by, bs, bs);
-                        let tint = (b == Btn::Kill).then_some(theme.error);
-                        icon_button(ctx, L_TERM, br, icon, over, tint, 0.55);
-                        self.hits.push((br, Hit::Button(i, b)));
-                    }
+                    bx -= bs;
+                    let br = Rect::new(bx, by, bs, bs);
+                    let tint = (b == Btn::Kill).then_some(theme.error);
+                    icon_button(ctx, L_TERM, br, icon, over, tint, 0.55);
+                    self.hits.push((br, Hit::Button(i, b)));
                     bx -= (3.0 * s).round();
                 }
                 right = bx - cw;
@@ -728,7 +702,7 @@ impl SmartPane {
                 h.tech.clone().or_else(|| (h.status != 200 && h.status != 0).then(|| h.status.to_string()))
             });
             let mut l1_right = right;
-            if let (Some(tag), false) = (tag.as_ref(), show_buttons) {
+            if let (Some(tag), false) = (tag.as_ref(), busy_right) {
                 let tag = truncate(tag, 16);
                 let w = ctx.text_width(&tag);
                 if tx + w + 8.0 * cw < right {
@@ -743,7 +717,7 @@ impl SmartPane {
             // Línea 2: proceso y carpeta; a la derecha (sin botones), la pestaña que lo lanzó o si
             // se ve en la red.
             let mut l2_right = right;
-            if let Some(place) = p.place.as_ref().filter(|_| !show_buttons) {
+            if let Some(place) = p.place.as_ref().filter(|_| !busy_right) {
                 let w = ctx.text_width(place);
                 let px = (right_edge - w).round();
                 let over = self.hover == Some(Hit::Place(i));
@@ -751,7 +725,7 @@ impl SmartPane {
                 self.hits.push((Rect::new(px - cw * 0.5, line2, w + cw, ch), Hit::Place(i)));
                 l2_right = px - cw * 2.0;
             }
-            if p.port.public && !show_buttons {
+            if p.port.public && !busy_right {
                 let lan = t(S::SmartOnNetwork);
                 let w = ctx.text_width(lan);
                 if tx + w + 10.0 * cw < l2_right {

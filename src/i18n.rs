@@ -335,8 +335,7 @@ strings! {
     SmartSubagentsN => "{} subagents", "{} subagentes";
     SmartPortsLoading => "Looking for servers…", "Buscando servidores…";
     SmartNoServers => "No web servers running", "Ningún servidor web en marcha";
-    SmartNoServersDetail => "Start one (npm run dev, bun --hot…) and it shows up here", "Arranca uno (npm run dev, bun --hot…) y saldrá aquí";
-    SmartConfirmStop => "Stop?", "¿Parar?";
+    SmartStopping => "Stopping…", "Parando…";
     SmartOnNetwork => "on the network", "visible en la red";
     SmartOthers1 => "1 more port (not web)", "1 puerto más (no web)";
     SmartOthersN => "{} more ports (not web)", "{} puertos más (no web)";

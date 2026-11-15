@@ -2592,7 +2592,8 @@ impl App {
         let hover = (!self.mouse.outside).then_some(self.mouse.pos);
         let now = Instant::now();
         let mut marquee_wake = None;
-        let smart_data = self.smart_data(&agent_rows, &port_rows, self.spin_step());
+        let stopping = self.ports_stopping();
+        let smart_data = self.smart_data(&agent_rows, &port_rows, &stopping, self.spin_step());
         let occluded = self.occluded;
         let flash = self.flash_alpha();
         let Some(g) = self.gfx.as_mut() else { return };
