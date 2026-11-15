@@ -1,0 +1,330 @@
+//! Iconos de los chips del prompt (carpeta y rama), dibujados a mano para no depender de
+//! una Nerd Font. Son trazos sobre una caja de 24×24 unidades, como los iconos Lucide, que se
+//! rasterizan con antialiasing a partir de la distancia de cada píxel al trazo.
+
+use std::f32::consts::PI;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
+    Folder,
+    Branch,
+    /// Vista previa de un fichero sin miniatura.
+    File,
+    // Panel de cambios
+    ChevronDown,
+    ChevronRight,
+    Maximize,
+    Minimize,
+    Close,
+    Unfold,
+    // Teclas de los atajos (⌘ ⇧ ⌃ ⌥ ⇥ ↑ ↓): las fuentes de reserva las dan con otro tamaño
+    // y otra línea base que las letras de la fuente monoespaciada.
+    Command,
+    Shift,
+    Control,
+    Option,
+    Tab,
+    ArrowUp,
+    ArrowDown,
+    // Paneles inteligentes (agentes y puertos) y sus botones.
+    Bot,
+    Globe,
+    ExternalLink,
+    Copy,
+    Stop,
+    ArrowRight,
+    Reload,
+    Trash,
+}
+
+/// Grosor del trazo, en unidades de la caja de 24.
+const STROKE: f32 = 2.0;
+
+impl Icon {
+    /// Icono de cada tipo de chip.
+    pub fn for_chip(kind: &str) -> Option<Icon> {
+        match kind {
+            "dir" => Some(Icon::Folder),
+            "git" => Some(Icon::Branch),
+            _ => None,
+        }
+    }
+
+    /// Icono de cada símbolo de tecla de un atajo.
+    pub fn for_key(c: char) -> Option<Icon> {
+        match c {
+            '⌘' => Some(Icon::Command),
+            '⇧' => Some(Icon::Shift),
+            '⌃' => Some(Icon::Control),
+            '⌥' => Some(Icon::Option),
+            '⇥' => Some(Icon::Tab),
+            '↑' => Some(Icon::ArrowUp),
+            '↓' => Some(Icon::ArrowDown),
+            _ => None,
+        }
+    }
+
+    /// Clave para la caché de glifos: un carácter del plano privado por icono y tamaño.
+    pub fn cache_key(self, size: u32) -> char {
+        let base = 0xF0000 + (self as u32) * 0x1000;
+        char::from_u32(base + size.min(0xFFF)).unwrap_or('\u{F0000}')
+    }
+
+    fn shape(self) -> Shape {
+        match self {
+            Icon::Folder => {
+                let mut p = Vec::new();
+                arc(&mut p, (20.0, 18.0), 2.0, 90.0, 0.0);
+                arc(&mut p, (20.0, 8.0), 2.0, 0.0, -90.0);
+                p.extend_from_slice(&[(12.1, 6.0), (10.4, 5.1), (9.6, 3.9), (7.9, 3.0)]);
+                arc(&mut p, (4.0, 5.0), 2.0, -90.0, -180.0);
+                arc(&mut p, (4.0, 18.0), 2.0, 180.0, 90.0);
+                p.push(p[0]);
+                Shape { lines: vec![p], rings: vec![] }
+            },
+            Icon::File => {
+                let mut p = vec![(15.0, 2.0), (6.0, 2.0)];
+                arc(&mut p, (6.0, 4.0), 2.0, -90.0, -180.0);
+                arc(&mut p, (6.0, 20.0), 2.0, 180.0, 90.0);
+                arc(&mut p, (18.0, 20.0), 2.0, 90.0, 0.0);
+                p.extend_from_slice(&[(20.0, 7.0), (15.0, 2.0)]);
+                let mut fold = vec![(14.0, 2.0)];
+                arc(&mut fold, (16.0, 6.0), 2.0, 180.0, 90.0);
+                fold.push((20.0, 8.0));
+                Shape { lines: vec![p, fold], rings: vec![] }
+            },
+            Icon::Branch => {
+                let mut curve = Vec::new();
+                arc(&mut curve, (9.0, 9.0), 9.0, 0.0, 90.0);
+                Shape {
+                    lines: vec![vec![(6.0, 3.0), (6.0, 15.0)], curve],
+                    rings: vec![((18.0, 6.0), 3.0), ((6.0, 18.0), 3.0)],
+                }
+            },
+            Icon::ChevronDown => lines(vec![vec![(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]]),
+            Icon::ChevronRight => lines(vec![vec![(9.0, 6.0), (15.0, 12.0), (9.0, 18.0)]]),
+            Icon::Maximize => lines(vec![
+                vec![(15.0, 3.0), (21.0, 3.0), (21.0, 9.0)],
+                vec![(9.0, 21.0), (3.0, 21.0), (3.0, 15.0)],
+                vec![(21.0, 3.0), (14.0, 10.0)],
+                vec![(3.0, 21.0), (10.0, 14.0)],
+            ]),
+            Icon::Minimize => lines(vec![
+                vec![(4.0, 14.0), (10.0, 14.0), (10.0, 20.0)],
+                vec![(20.0, 10.0), (14.0, 10.0), (14.0, 4.0)],
+                vec![(14.0, 10.0), (21.0, 3.0)],
+                vec![(3.0, 21.0), (10.0, 14.0)],
+            ]),
+            Icon::Close => lines(vec![vec![(18.0, 6.0), (6.0, 18.0)], vec![(6.0, 6.0), (18.0, 18.0)]]),
+            Icon::Unfold => {
+                lines(vec![vec![(7.0, 15.0), (12.0, 20.0), (17.0, 15.0)], vec![(7.0, 9.0), (12.0, 4.0), (17.0, 9.0)]])
+            },
+            Icon::Command => {
+                // Cuadrado central con un lazo de 3/4 de vuelta en cada esquina.
+                let (lo, hi, r) = (7.0, 17.0, 2.5);
+                let mut l = vec![
+                    vec![(lo + r, lo), (lo + r, hi)],
+                    vec![(hi - r, lo), (hi - r, hi)],
+                    vec![(lo, lo + r), (hi, lo + r)],
+                    vec![(lo, hi - r), (hi, hi - r)],
+                ];
+                for (c, a0) in [((lo, lo), 90.0), ((hi, lo), 180.0), ((hi, hi), 270.0), ((lo, hi), 0.0)] {
+                    let mut p = Vec::new();
+                    arc(&mut p, c, r, a0, a0 + 270.0);
+                    l.push(p);
+                }
+                lines(l)
+            },
+            Icon::Shift => lines(vec![vec![
+                (12.0, 4.0),
+                (19.5, 11.5),
+                (15.0, 11.5),
+                (15.0, 20.0),
+                (9.0, 20.0),
+                (9.0, 11.5),
+                (4.5, 11.5),
+                (12.0, 4.0),
+            ]]),
+            Icon::Control => lines(vec![vec![(6.0, 15.0), (12.0, 9.0), (18.0, 15.0)]]),
+            Icon::Option => {
+                lines(vec![vec![(4.0, 5.0), (9.5, 5.0), (14.5, 19.0), (20.0, 19.0)], vec![(14.0, 5.0), (20.0, 5.0)]])
+            },
+            Icon::Tab => lines(vec![
+                vec![(4.0, 12.0), (16.0, 12.0)],
+                vec![(10.5, 6.5), (16.0, 12.0), (10.5, 17.5)],
+                vec![(20.0, 5.5), (20.0, 18.5)],
+            ]),
+            Icon::ArrowUp => lines(vec![vec![(5.0, 12.0), (12.0, 5.0), (19.0, 12.0)], vec![(12.0, 5.0), (12.0, 19.0)]]),
+            Icon::ArrowDown => {
+                lines(vec![vec![(5.0, 12.0), (12.0, 19.0), (19.0, 12.0)], vec![(12.0, 5.0), (12.0, 19.0)]])
+            },
+            Icon::Bot => lines(vec![
+                vec![(12.0, 8.0), (12.0, 4.0), (8.0, 4.0)],
+                rounded_rect(4.0, 8.0, 16.0, 12.0, 2.0),
+                vec![(2.0, 14.0), (4.0, 14.0)],
+                vec![(20.0, 14.0), (22.0, 14.0)],
+                vec![(15.0, 13.0), (15.0, 15.0)],
+                vec![(9.0, 13.0), (9.0, 15.0)],
+            ]),
+            Icon::Globe => {
+                // Meridiano: una elipse de 4 × 10 (los dos arcos de Lucide).
+                let meridian: Vec<(f32, f32)> = (0..=36)
+                    .map(|i| {
+                        let a = i as f32 * 10.0 * PI / 180.0;
+                        (12.0 + 4.0 * a.cos(), 12.0 + 10.0 * a.sin())
+                    })
+                    .collect();
+                Shape { lines: vec![meridian, vec![(2.0, 12.0), (22.0, 12.0)]], rings: vec![((12.0, 12.0), 10.0)] }
+            },
+            Icon::ExternalLink => {
+                let mut frame = vec![(18.0, 13.0)];
+                arc(&mut frame, (16.0, 19.0), 2.0, 0.0, 90.0);
+                arc(&mut frame, (5.0, 19.0), 2.0, 90.0, 180.0);
+                arc(&mut frame, (5.0, 8.0), 2.0, 180.0, 270.0);
+                frame.push((11.0, 6.0));
+                lines(vec![vec![(15.0, 3.0), (21.0, 3.0), (21.0, 9.0)], vec![(10.0, 14.0), (21.0, 3.0)], frame])
+            },
+            Icon::Copy => {
+                let mut back = Vec::new();
+                arc(&mut back, (4.0, 14.0), 2.0, 90.0, 180.0);
+                arc(&mut back, (4.0, 4.0), 2.0, 180.0, 270.0);
+                arc(&mut back, (14.0, 4.0), 2.0, 270.0, 360.0);
+                lines(vec![rounded_rect(8.0, 8.0, 14.0, 14.0, 2.0), back])
+            },
+            Icon::Stop => lines(vec![rounded_rect(6.0, 6.0, 12.0, 12.0, 2.0)]),
+            Icon::ArrowRight => {
+                lines(vec![vec![(5.0, 12.0), (19.0, 12.0)], vec![(12.0, 5.0), (19.0, 12.0), (12.0, 19.0)]])
+            },
+            Icon::Reload => {
+                let mut circle = Vec::new();
+                arc(&mut circle, (12.0, 12.0), 9.0, 0.0, 315.0);
+                circle.push((21.0, 8.0));
+                lines(vec![circle, vec![(21.0, 3.0), (21.0, 8.0), (16.0, 8.0)]])
+            },
+            Icon::Trash => {
+                let mut can = vec![(19.0, 6.0)];
+                arc(&mut can, (17.0, 20.0), 2.0, 0.0, 90.0);
+                arc(&mut can, (7.0, 20.0), 2.0, 90.0, 180.0);
+                can.push((5.0, 6.0));
+                let mut handle = vec![(8.0, 6.0)];
+                arc(&mut handle, (10.0, 4.0), 2.0, 180.0, 270.0);
+                arc(&mut handle, (14.0, 4.0), 2.0, 270.0, 360.0);
+                handle.push((16.0, 6.0));
+                lines(vec![
+                    vec![(3.0, 6.0), (21.0, 6.0)],
+                    can,
+                    handle,
+                    vec![(10.0, 11.0), (10.0, 17.0)],
+                    vec![(14.0, 11.0), (14.0, 17.0)],
+                ])
+            },
+        }
+    }
+}
+
+/// Rectángulo de esquinas redondeadas, cerrado.
+fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Vec<(f32, f32)> {
+    let mut p = Vec::new();
+    arc(&mut p, (x + w - r, y + r), r, -90.0, 0.0);
+    arc(&mut p, (x + w - r, y + h - r), r, 0.0, 90.0);
+    arc(&mut p, (x + r, y + h - r), r, 90.0, 180.0);
+    arc(&mut p, (x + r, y + r), r, 180.0, 270.0);
+    p.push(p[0]);
+    p
+}
+
+fn lines(lines: Vec<Vec<(f32, f32)>>) -> Shape {
+    Shape { lines, rings: vec![] }
+}
+
+struct Shape {
+    /// Polilíneas abiertas (o cerradas repitiendo el primer punto).
+    lines: Vec<Vec<(f32, f32)>>,
+    /// Circunferencias: centro y radio.
+    rings: Vec<((f32, f32), f32)>,
+}
+
+/// Añade los puntos de un arco (ángulos en grados, y hacia abajo).
+fn arc(out: &mut Vec<(f32, f32)>, c: (f32, f32), r: f32, a0: f32, a1: f32) {
+    let steps = ((a1 - a0).abs() / 10.0).ceil().max(2.0) as i32;
+    for i in 0..=steps {
+        let a = (a0 + (a1 - a0) * i as f32 / steps as f32) * PI / 180.0;
+        out.push((c.0 + r * a.cos(), c.1 + r * a.sin()));
+    }
+}
+
+fn segment_dist(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    let (qx, qy) = (a.0 + t * dx - p.0, a.1 + t * dy - p.1);
+    (qx * qx + qy * qy).sqrt()
+}
+
+/// Mapa de cobertura (un byte de alfa por píxel) de `size`×`size`.
+pub fn rasterize(icon: Icon, size: u32) -> Vec<u8> {
+    let shape = icon.shape();
+    let k = size as f32 / 24.0;
+    let mut out = vec![0u8; (size * size) as usize];
+    for py in 0..size {
+        for px in 0..size {
+            let p = ((px as f32 + 0.5) / k, (py as f32 + 0.5) / k);
+            let mut d = f32::MAX;
+            for line in &shape.lines {
+                for w in line.windows(2) {
+                    d = d.min(segment_dist(p, w[0], w[1]));
+                }
+            }
+            for &(c, r) in &shape.rings {
+                let (dx, dy) = (p.0 - c.0, p.1 - c.1);
+                d = d.min(((dx * dx + dy * dy).sqrt() - r).abs());
+            }
+            let edge = (d - STROKE / 2.0) * k; // distancia al borde del trazo, en píxeles
+            out[(py * size + px) as usize] = ((0.5 - edge).clamp(0.0, 1.0) * 255.0).round() as u8;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icons_have_ink() {
+        for icon in [
+            Icon::Folder,
+            Icon::File,
+            Icon::Branch,
+            Icon::ChevronDown,
+            Icon::Maximize,
+            Icon::Close,
+            Icon::Unfold,
+            Icon::Bot,
+            Icon::Globe,
+            Icon::ExternalLink,
+            Icon::Copy,
+            Icon::Stop,
+            Icon::ArrowRight,
+            Icon::Reload,
+            Icon::Trash,
+        ] {
+            let px = rasterize(icon, 32);
+            let ink = px.iter().filter(|&&a| a > 128).count();
+            // Trazo visible, pero sin rellenar la caja.
+            assert!(ink > 40 && ink < 32 * 32 / 2, "{icon:?}: {ink}");
+        }
+        for c in ['⌘', '⇧', '⌃', '⌥', '⇥', '↑', '↓'] {
+            let icon = Icon::for_key(c).unwrap();
+            let ink = rasterize(icon, 32).iter().filter(|&&a| a > 128).count();
+            assert!(ink > 25 && ink < 32 * 32 / 2, "{c}: {ink}");
+        }
+        assert_eq!(Icon::for_key('A'), None);
+        // El centro de ⌘ es el hueco del cuadrado, no trazo.
+        assert_eq!(rasterize(Icon::Command, 24)[12 * 24 + 12], 0);
+        // Centro de la carpeta vacío; centro del círculo de la rama también.
+        assert_eq!(rasterize(Icon::Folder, 24)[12 * 24 + 12], 0);
+        assert_eq!(rasterize(Icon::Branch, 24)[6 * 24 + 18], 0);
+        assert_ne!(Icon::Folder.cache_key(30), Icon::Branch.cache_key(30));
+    }
+}

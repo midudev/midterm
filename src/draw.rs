@@ -1,0 +1,1243 @@
+//! Construcción de cada frame: paneles, bloques, pestañas, buscador y paleta.
+
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::{Column, Direction, Line, Point};
+use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
+use alacritty_terminal::term::color::Colors;
+use alacritty_terminal::term::search::{Match, RegexIter, RegexSearch};
+use alacritty_terminal::term::TermMode;
+use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor};
+use alacritty_terminal::Term;
+use unicode_width::UnicodeWidthChar;
+
+use crate::agents::Agent;
+use crate::blocks::{self, LinkHit};
+use crate::config::{Color, Theme};
+use crate::font::{self, Fonts};
+use crate::icons::Icon;
+use crate::layout::{Divider, Rect};
+use crate::palette::{ItemKind, Palette};
+use crate::pane::{Activity, Pane};
+use crate::renderer::{Frame, Renderer, L_DECOR, L_PANE_UI, L_TERM, L_TOP, L_UI};
+
+pub struct Ctx<'a> {
+    pub frame: &'a mut Frame,
+    pub renderer: &'a mut Renderer,
+    pub fonts: &'a mut Fonts,
+    pub theme: &'a Theme,
+    pub scale: f32,
+}
+
+impl Ctx<'_> {
+    pub fn glyph(&mut self, layer: usize, c: char, style: u8, x: f32, y_top: f32, color: Color) {
+        if let Some(g) = self.renderer.glyph(self.fonts, c, style) {
+            self.frame.glyph(layer, &g, x, y_top + self.fonts.baseline, color);
+        }
+    }
+
+    /// Dibuja texto monoespaciado; devuelve la x final.
+    pub fn text(&mut self, layer: usize, mut x: f32, y_top: f32, s: &str, color: Color, style: u8) -> f32 {
+        let cw = self.fonts.cell_w;
+        for c in s.chars() {
+            let w = c.width().unwrap_or(0) as f32;
+            if c != ' ' {
+                self.glyph(layer, c, style, x, y_top, color);
+            }
+            x += w * cw;
+        }
+        x
+    }
+
+    /// Etiqueta de una línea entre `l` y `r`: centrada si cabe; si no, como en Warp, se ve el
+    /// final y el principio se desvanece contra `l` en vez de cortarse con «…».
+    pub fn label_fade(&mut self, layer: usize, l: f32, r: f32, y_top: f32, s: &str, color: Color, style: u8) {
+        let w = self.text_width(s);
+        if w <= r - l {
+            self.text(layer, (l + (r - l - w) / 2.0).round(), y_top, s, color, style);
+            return;
+        }
+        let fade_w = (2.5 * self.fonts.cell_w).min((r - l) / 3.0).max(1.0);
+        let fade = |x: f32| ((x - l) / fade_w).clamp(0.0, 1.0);
+        let cw = self.fonts.cell_w;
+        let baseline = y_top + self.fonts.baseline;
+        let mut x = (r - w).round();
+        for c in s.chars() {
+            let adv = c.width().unwrap_or(0) as f32 * cw;
+            if c != ' ' && x + adv > l {
+                if let Some(g) = self.renderer.glyph(self.fonts, c, style) {
+                    self.frame.glyph_fade(layer, &g, x, baseline, color, fade);
+                }
+            }
+            x += adv;
+        }
+    }
+
+    /// Texto girado que se lee de arriba abajo (la parte de arriba de las letras, a la derecha).
+    /// La línea ocupa de `x` a `x + cell_h`; devuelve la y final.
+    pub fn text_down(&mut self, layer: usize, x: f32, mut y: f32, s: &str, color: Color, style: u8) -> f32 {
+        let cw = self.fonts.cell_w;
+        let baseline_x = (x + self.fonts.cell_h - self.fonts.baseline).round();
+        for c in s.chars() {
+            let w = c.width().unwrap_or(0) as f32;
+            if c != ' ' {
+                if let Some(g) = self.renderer.glyph(self.fonts, c, style) {
+                    self.frame.glyph_rotated(layer, &g, baseline_x, y.round(), color);
+                }
+            }
+            y += w * cw;
+        }
+        y
+    }
+
+    pub fn text_width(&self, s: &str) -> f32 {
+        s.chars().map(|c| c.width().unwrap_or(0) as f32).sum::<f32>() * self.fonts.cell_w
+    }
+
+    pub fn rect(&mut self, layer: usize, r: Rect, c: Color) {
+        self.frame.rect(layer, r.x, r.y, r.w, r.h, c);
+    }
+
+    pub fn rounded(&mut self, layer: usize, r: Rect, radius: f32, c: Color) {
+        self.frame.rounded(layer, r.x, r.y, r.w, r.h, radius, c);
+    }
+
+    pub fn border(&mut self, layer: usize, r: Rect, t: f32, c: Color) {
+        self.frame.rect(layer, r.x, r.y, r.w, t, c);
+        self.frame.rect(layer, r.x, r.y + r.h - t, r.w, t, c);
+        self.frame.rect(layer, r.x, r.y + t, t, r.h - 2.0 * t, c);
+        self.frame.rect(layer, r.x + r.w - t, r.y + t, t, r.h - 2.0 * t, c);
+    }
+}
+
+/// Medidas de las teclas de un atajo, sacadas de la altura de las mayúsculas de la fuente.
+struct KeyMetrics {
+    /// Lado de cada tecla (son cuadradas).
+    side: f32,
+    gap: f32,
+    cap: f32,
+    icon: u32,
+}
+
+impl Ctx<'_> {
+    fn key_metrics(&mut self) -> KeyMetrics {
+        let ch = self.fonts.cell_h;
+        let cap = self.renderer.glyph(self.fonts, 'H', font::REGULAR).map(|g| g.top).unwrap_or((ch * 0.6).round());
+        let side = (cap * 1.8).round();
+        // Con la misma paridad que la tecla, el icono queda centrado en píxeles enteros.
+        let mut icon = (cap * 1.5).round();
+        if (side - icon) % 2.0 != 0.0 {
+            icon += 1.0;
+        }
+        KeyMetrics { side, gap: (3.0 * self.scale).round(), cap, icon: icon as u32 }
+    }
+
+    /// Ancho de un atajo dibujado con `keys`.
+    pub fn keys_width(&mut self, keys: &str) -> f32 {
+        let m = self.key_metrics();
+        let n = keys.chars().count() as f32;
+        if n == 0.0 {
+            0.0
+        } else {
+            n * m.side + (n - 1.0) * m.gap
+        }
+    }
+
+    /// Dibuja un atajo ("⇧⌘D") como una fila de teclas que acaba en `right`, centrada en
+    /// vertical en `mid_y`. Las teclas son opacas: `bg` es el color que tienen debajo.
+    /// Los modificadores y las flechas son iconos; el resto, glifos centrados en la tecla.
+    pub fn keys(&mut self, layer: usize, keys: &str, right: f32, mid_y: f32, bg: Color, fg: Color) {
+        let m = self.key_metrics();
+        let theme = self.theme;
+        let line = (self.scale * 0.5).round().max(1.0);
+        let edge = bg.mix(theme.fg, if theme.dark { 0.15 } else { 0.17 });
+        let fill = bg.mix(theme.fg, if theme.dark { 0.07 } else { 0.035 });
+        let radius = (m.side * 0.22).round();
+        let y = (mid_y - m.side / 2.0).round();
+        let mut x = (right - self.keys_width(keys)).round();
+        for c in keys.chars() {
+            let r = Rect::new(x, y, m.side, m.side);
+            self.rounded(layer, r, radius, edge);
+            // Borde inferior un poco más grueso: da relieve de tecla.
+            let inner = Rect::new(r.x + line, r.y + line, r.w - 2.0 * line, r.h - 3.0 * line);
+            self.rounded(layer, inner, radius - line, fill);
+            if let Some(icon) = Icon::for_key(c) {
+                if let Some(g) = self.renderer.icon(icon, m.icon) {
+                    let o = ((m.side - m.icon as f32) / 2.0).round();
+                    self.frame.glyph(layer, &g, x + o, y + o, fg);
+                }
+            } else if let Some(g) = self.renderer.glyph(self.fonts, c, font::REGULAR) {
+                let gx = (x + (m.side - g.w) / 2.0 - g.left).round();
+                // Letras, cifras y puntuación baja sobre una línea base común (la de las
+                // mayúsculas centradas); los demás símbolos (+ - =), centrados por su tinta.
+                let baseline = if c.is_alphanumeric() || ",.;:'`[]()".contains(c) {
+                    (y + (m.side + m.cap) / 2.0).round()
+                } else {
+                    (y + (m.side - g.h) / 2.0 + g.top).round()
+                };
+                self.frame.glyph(layer, &g, gx, baseline, fg);
+            }
+            x += m.side + m.gap;
+        }
+    }
+}
+
+pub fn truncate(s: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut w = 0;
+    for c in s.chars() {
+        let cw = c.width().unwrap_or(0);
+        if w + cw > max {
+            out.pop();
+            out.push('…');
+            return out;
+        }
+        w += cw;
+        out.push(c);
+    }
+    out
+}
+
+fn resolve(c: AnsiColor, theme: &Theme, colors: &Colors) -> Color {
+    match c {
+        AnsiColor::Spec(rgb) => Color::from_rgb(rgb),
+        AnsiColor::Indexed(i) => colors[i as usize].map(Color::from_rgb).unwrap_or_else(|| theme.indexed(i)),
+        AnsiColor::Named(n) => {
+            if let Some(rgb) = colors[n] {
+                return Color::from_rgb(rgb);
+            }
+            match n {
+                NamedColor::Foreground | NamedColor::BrightForeground => theme.fg,
+                NamedColor::Background => theme.bg,
+                NamedColor::Cursor => theme.cursor,
+                NamedColor::DimForeground => theme.fg.mix(theme.bg, 0.35),
+                n if (n as usize) < 16 => theme.ansi[n as usize],
+                n => {
+                    let base = n as usize - NamedColor::DimBlack as usize;
+                    theme.ansi[base.min(7)].mix(theme.bg, 0.35)
+                },
+            }
+        },
+    }
+}
+
+/// Color para responder a OSC 10/11/12/4 (consulta de colores).
+pub fn query_color(index: usize, theme: &Theme, colors: &Colors) -> Color {
+    if let Some(rgb) = colors[index] {
+        return Color::from_rgb(rgb);
+    }
+    match index {
+        0..=255 => theme.indexed(index as u8),
+        256 => theme.fg,
+        257 => theme.bg,
+        258 => theme.cursor,
+        _ => theme.fg,
+    }
+}
+
+pub struct Search {
+    pub pane: usize,
+    pub query: String,
+    pub regex: Option<RegexSearch>,
+    pub current: Option<Match>,
+    pub count: usize,
+}
+
+pub struct PaneDraw<'a> {
+    pub rect: Rect,
+    pub pad: f32,
+    pub focused: bool,
+    pub window_focused: bool,
+    pub dim: bool,
+    pub search: Option<&'a mut Search>,
+    pub hovered_block: Option<u64>,
+    pub link: Option<&'a LinkHit>,
+    pub preedit: Option<&'a str>,
+    /// Opacidad del cursor (1 = visible), para el parpadeo.
+    pub cursor_alpha: f32,
+}
+
+/// Destello sobre un panel (al ir a él): un velo y un borde del color de acento, con
+/// intensidad `a` (0–1).
+pub fn draw_flash(ctx: &mut Ctx, r: Rect, a: f32) {
+    if a <= 0.0 {
+        return;
+    }
+    let accent = ctx.theme.accent;
+    ctx.rect(L_PANE_UI, r, accent.alpha(0.10 * a));
+    let t = (2.0 * ctx.scale).round().max(1.0);
+    ctx.border(L_PANE_UI, r, t, accent.alpha(0.85 * a));
+}
+
+pub struct PaneDrawn {
+    /// Posición del cursor (para la ventana de IME).
+    pub cursor: Option<(f32, f32)>,
+}
+
+pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
+    let theme = ctx.theme;
+    let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
+    let ox = (d.rect.x + d.pad).round();
+    let oy = (d.rect.y + d.pad).round();
+    let shared = pane.shared.lock();
+    let term = &shared.term;
+    let rows = term.screen_lines();
+    let cols = term.columns();
+    let content = term.renderable_content();
+    let offset = content.display_offset as i32;
+    let colors = content.colors;
+    let mode = content.mode;
+    let alt = mode.contains(TermMode::ALT_SCREEN);
+
+    // Cursor
+    let mut cursor_shape = content.cursor.shape;
+    if cursor_shape != CursorShape::Hidden && (!d.focused || !d.window_focused) {
+        cursor_shape = CursorShape::HollowBlock;
+    }
+    let mut cursor_pt = content.cursor.point;
+    // Panel recién abierto, aún sin prompt: el cursor va ya debajo de la fila de chips que
+    // llegará, para que al pintarse no lo empujen hacia abajo.
+    if shared.reserve_prompt && !alt && offset == 0 && cursor_pt == Point::default() {
+        cursor_pt.line = Line(crate::pane::PROMPT_ROWS.min(rows - 1) as i32);
+    }
+    let cursor_row = cursor_pt.line.0 + offset;
+    let cursor_visible = cursor_shape != CursorShape::Hidden && cursor_row >= 0 && (cursor_row as usize) < rows;
+    let preedit_active = d.preedit.is_some_and(|p| !p.is_empty()) && d.focused;
+    // El cursor sin foco (hueco) no parpadea.
+    let cursor_alpha = if cursor_shape == CursorShape::HollowBlock { 1.0 } else { d.cursor_alpha.clamp(0.0, 1.0) };
+
+    // Coincidencias visibles de la búsqueda.
+    let mut matches: Vec<Match> = Vec::new();
+    let mut current: Option<Match> = None;
+    if let Some(s) = d.search {
+        current = s.current.clone();
+        if let Some(re) = s.regex.as_mut() {
+            let start = Point::new(Line(-offset), Column(0));
+            let end = Point::new(Line(rows as i32 - 1 - offset), Column(cols - 1));
+            matches = RegexIter::new(start, end, Direction::Right, term, re).take(500).collect();
+        }
+    }
+
+    let mut row_marks: Vec<Option<u64>> = vec![None; rows];
+    let selection = content.selection;
+
+    // Chips del prompt (carpeta, rama, cambios). Ocupan su fila y parte de la vacía de debajo,
+    // así que el texto de esa fila baja para quedar centrado. Van antes que las celdas.
+    // La fila entera se corre `inset` a la izquierda para que el borde del primer chip quede
+    // en la columna del cursor de la fila de abajo.
+    // El primer prompt del panel aparece con un fundido rápido (fondo, icono y texto).
+    let chips = if !alt && shared.integration { prompt_chips(term, offset, rows, cols, theme, colors) } else { vec![] };
+    let chip_alpha = pane.prompt_alpha();
+    let mut row_dy = vec![0.0f32; rows];
+    let mut row_dx = vec![0.0f32; rows];
+    if !chips.is_empty() {
+        let line = ctx.scale.round().max(1.0);
+        let top = (ch * CHIP_TOP).round();
+        let bottom = ch + (ch * CHIP_DROP).round();
+        let dy = ((top + bottom - ch) / 2.0).round();
+        let inset = (cw * CHIP_INSET).round();
+        let fill = theme.bg.mix(theme.fg, chip_alpha * if theme.dark { 0.045 } else { 0.03 });
+        let edge = theme.bg.mix(theme.fg, chip_alpha * if theme.dark { 0.2 } else { 0.16 });
+        let icon_px = (cw * 1.7).min(ch).round() as u32;
+        for c in chips.iter().filter(|c| !c.split) {
+            row_dy[c.row] = dy;
+            row_dx[c.row] = -inset;
+            let y = oy + c.row as f32 * ch;
+            let y0 = (y + top).max(d.rect.y);
+            let y1 = (y + bottom).min(d.rect.y + d.rect.h);
+            let x0 = ox + c.start as f32 * cw;
+            let r = Rect::new(x0, y0, (c.end + 1 - c.start) as f32 * cw - 2.0 * inset, y1 - y0);
+            let radius = (r.h * 0.2).round();
+            ctx.rounded(L_TERM, r, radius, edge);
+            let inner = Rect::new(r.x + line, r.y + line, r.w - 2.0 * line, r.h - 2.0 * line);
+            ctx.rounded(L_TERM, inner, radius - line, fill);
+            if let Some((icon, color)) = c.icon {
+                if let Some(g) = ctx.renderer.icon(icon, icon_px) {
+                    let ix = ox + (c.start + 1) as f32 * cw - (cw * 0.1).round() - inset;
+                    let iy = (r.y + (r.h - icon_px as f32) / 2.0).round();
+                    ctx.frame.glyph(L_TERM, &g, ix, iy, color.alpha(chip_alpha));
+                }
+            }
+        }
+    }
+
+    for ind in content.display_iter {
+        let p = ind.point;
+        let row = p.line.0 + offset;
+        if row < 0 || row as usize >= rows {
+            continue;
+        }
+        let cell: &Cell = ind.cell;
+        if cell.extra.is_some() && row_marks[row as usize].is_none() {
+            if let Some(l) = cell.hyperlink() {
+                row_marks[row as usize] = crate::scanner::parse_mark(l.uri()).map(|(id, _)| id);
+            }
+        }
+        if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+            continue;
+        }
+        let col = p.column.0;
+        // Lo que queda de un chip partido no se pinta (ni su texto).
+        if chips.iter().any(|c| c.split && c.row == row as usize && (c.start..=c.end).contains(&col)) {
+            continue;
+        }
+        let x = ox + col as f32 * cw + row_dx[row as usize];
+        let y = oy + row as f32 * ch + row_dy[row as usize];
+        let w = if cell.flags.contains(Flags::WIDE_CHAR) { 2.0 * cw } else { cw };
+
+        let mut fg = resolve(cell.fg, theme, colors);
+        let mut bg = resolve(cell.bg, theme, colors);
+        let mut bg_default = cell.bg == AnsiColor::Named(NamedColor::Background);
+        if cell.flags.contains(Flags::BOLD) && cell.fg == AnsiColor::Named(NamedColor::Foreground) {
+            fg = resolve(AnsiColor::Named(NamedColor::BrightForeground), theme, colors);
+        }
+        if cell.flags.contains(Flags::DIM) {
+            fg = fg.mix(bg, 0.4);
+        }
+        if row_dy[row as usize] > 0.0 {
+            fg = fg.alpha(chip_alpha);
+        }
+        if cell.flags.contains(Flags::INVERSE) {
+            std::mem::swap(&mut fg, &mut bg);
+            bg_default = false;
+        }
+        if selection.is_some_and(|s| s.contains(p)) {
+            bg = theme.selection;
+            bg_default = false;
+        }
+        if let Some(m) = matches.iter().find(|m| m.contains(&p)) {
+            let is_current = current.as_ref().is_some_and(|c| c == m);
+            bg = if is_current { theme.search_current } else { theme.search_match };
+            if is_current {
+                fg = Color::rgb(0, 0, 0);
+            }
+            bg_default = false;
+        }
+        let is_cursor = cursor_visible && p == cursor_pt;
+        if !bg_default {
+            ctx.frame.rect(L_TERM, x, y, w, ch, bg);
+        }
+        if is_cursor && cursor_shape == CursorShape::Block && !preedit_active {
+            // Encima del fondo de la celda: en el fundido del parpadeo se ve lo de debajo.
+            ctx.frame.rect(L_TERM, x, y, w, ch, theme.cursor.alpha(cursor_alpha));
+            fg = fg.mix(theme.cursor_text, cursor_alpha);
+        }
+
+        let hidden = cell.flags.contains(Flags::HIDDEN);
+        let drawn_box = !hidden
+            && crate::boxdraw::is_special(cell.c)
+            && crate::boxdraw::draw(
+                ctx.frame,
+                L_TERM,
+                cell.c,
+                x,
+                y,
+                w,
+                ch,
+                fg,
+                ctx.fonts.underline_h.max(ctx.scale.round()),
+            );
+        if !hidden && !drawn_box && cell.c != ' ' && cell.c != '\t' {
+            let mut style = font::REGULAR;
+            if cell.flags.contains(Flags::BOLD) {
+                style |= font::BOLD;
+            }
+            if cell.flags.contains(Flags::ITALIC) {
+                style |= font::ITALIC;
+            }
+            ctx.glyph(L_TERM, cell.c, style, x, y, fg);
+            if let Some(zw) = cell.zerowidth() {
+                for &z in zw {
+                    ctx.glyph(L_TERM, z, style, x, y, fg);
+                }
+            }
+        }
+
+        let ul = cell.flags.intersects(Flags::ALL_UNDERLINES);
+        if ul && !hidden {
+            let uc = cell.underline_color().map(|c| resolve(c, theme, colors)).unwrap_or(fg);
+            let uy = y + ctx.fonts.underline_y;
+            let uh = ctx.fonts.underline_h;
+            if cell.flags.contains(Flags::DOUBLE_UNDERLINE) {
+                ctx.frame.rect(L_DECOR, x, uy, w, uh, uc);
+                ctx.frame.rect(L_DECOR, x, uy - 2.0 * uh, w, uh, uc);
+            } else if cell.flags.contains(Flags::UNDERCURL) {
+                let n = w as i32;
+                for i in 0..n {
+                    let t = (i as f32 / (cw / 2.0) * std::f32::consts::PI).sin();
+                    ctx.frame.rect(L_DECOR, x + i as f32, uy + (t * uh).round() - uh, 1.0, uh, uc);
+                }
+            } else if cell.flags.intersects(Flags::DOTTED_UNDERLINE | Flags::DASHED_UNDERLINE) {
+                let step = if cell.flags.contains(Flags::DOTTED_UNDERLINE) { 2.0 * uh } else { cw / 2.0 };
+                let mut i = 0.0;
+                while i < w {
+                    ctx.frame.rect(L_DECOR, x + i, uy, (step / 2.0).max(1.0), uh, uc);
+                    i += step;
+                }
+            } else {
+                ctx.frame.rect(L_DECOR, x, uy, w, uh, uc);
+            }
+        }
+        if cell.flags.contains(Flags::STRIKEOUT) && !hidden {
+            ctx.frame.rect(L_DECOR, x, y + ctx.fonts.strike_y, w, ctx.fonts.underline_h, fg);
+        }
+    }
+
+    // Enlace bajo el ratón (con ⌘).
+    if let Some(link) = d.link {
+        let row = link.line + offset;
+        if row >= 0 && (row as usize) < rows {
+            let y = oy + row as f32 * ch + ctx.fonts.underline_y;
+            let y = y + row_dy[row as usize];
+            let x = ox + link.start as f32 * cw + row_dx[row as usize];
+            let w = (link.end + 1 - link.start) as f32 * cw;
+            ctx.frame.rect(L_DECOR, x, y, w, ctx.fonts.underline_h.max(1.0), theme.accent);
+        }
+    }
+
+    // Cursor con forma distinta del bloque relleno.
+    let mut cursor_px = None;
+    if cursor_visible {
+        let cell = &term.grid()[cursor_pt];
+        let wide = cell.flags.contains(Flags::WIDE_CHAR);
+        let x = ox + cursor_pt.column.0 as f32 * cw;
+        let y = oy + cursor_row as f32 * ch;
+        let w = if wide { 2.0 * cw } else { cw };
+        let t = (1.0 * ctx.scale).max(1.0).round();
+        cursor_px = Some((x, y));
+        let color = theme.cursor.alpha(cursor_alpha);
+        match cursor_shape {
+            CursorShape::Beam => ctx.frame.rect(L_DECOR, x, y, (2.0 * ctx.scale).round(), ch, color),
+            CursorShape::Underline => ctx.frame.rect(L_DECOR, x, y + ch - 2.0 * t, w, 2.0 * t, color),
+            CursorShape::HollowBlock => ctx.border(L_DECOR, Rect::new(x, y, w, ch), t, theme.cursor),
+            _ => {},
+        }
+        if preedit_active {
+            let text = d.preedit.unwrap_or_default();
+            let tw = ctx.text_width(text);
+            ctx.frame.rect(L_PANE_UI, x, y, tw, ch, theme.bg);
+            ctx.text(L_PANE_UI, x, y, text, theme.fg, font::REGULAR);
+            ctx.frame.rect(L_PANE_UI, x, y + ch - t, tw, t, theme.fg);
+        }
+    }
+
+    // Bloques: separadores, fallos, selección y detalle al pasar el ratón.
+    if !alt && shared.integration {
+        let mut owner: Vec<Option<u64>> = vec![None; rows];
+        let above = blocks::mark_above(term, -offset, 5000);
+        let mut carry = above;
+        let sep = ctx.scale.round().max(1.0);
+        // Dónde empieza cada bloque respecto a su primera fila. Si es la vacía de encima de
+        // los chips, la línea baja hasta quedar a medio camino entre la salida anterior y ellos.
+        let mut cut = vec![0.0f32; rows + 1];
+        for r in 0..rows {
+            if let Some(id) = row_marks[r] {
+                let prev = if r == 0 { above } else { row_marks[r - 1] };
+                let first_row = prev != Some(id);
+                let nothing_above = r == 0 && above.is_none();
+                if first_row && !nothing_above {
+                    // Primera fila de un bloque: línea separadora encima.
+                    cut[r] = (ch * block_sep(term, Line(r as i32 - offset))).round();
+                    let y = oy + r as f32 * ch + cut[r];
+                    ctx.frame.rect(L_DECOR, d.rect.x, y - sep, d.rect.w, sep, theme.border);
+                }
+                carry = Some(id);
+            }
+            if (r as i32) <= cursor_row || cursor_row < 0 {
+                owner[r] = carry;
+            }
+        }
+
+        let bar_w = (2.0 * ctx.scale).round();
+        let bar_x = (d.rect.x + (d.pad - bar_w) / 2.0).round().max(d.rect.x);
+        let mut r = 0;
+        while r < rows {
+            let Some(id) = owner[r] else {
+                r += 1;
+                continue;
+            };
+            let mut e = r;
+            while e + 1 < rows && owner[e + 1] == Some(id) {
+                e += 1;
+            }
+            let y0 = oy + r as f32 * ch + cut[r];
+            let h = oy + (e + 1) as f32 * ch + cut[e + 1] - y0;
+            let info = shared.block(id);
+            let failed = info.and_then(|b| b.exit).is_some_and(|c| c != 0);
+            let selected = pane.selected_block == Some(id);
+            // Tinte de fondo del bloque (seleccionado o fallido), para que el detalle lo use también.
+            let tint = if selected {
+                Some((theme.accent, 0.10))
+            } else if failed {
+                Some((theme.error, if theme.dark { 0.09 } else { 0.06 }))
+            } else {
+                None
+            };
+            if let Some((c, a)) = tint {
+                ctx.frame.rect(L_TERM, d.rect.x, y0, d.rect.w, h, c.alpha(a));
+                ctx.frame.rect(L_DECOR, bar_x, y0, bar_w + ctx.scale, h, c);
+            }
+            let block_bg = tint.map_or(theme.bg, |(c, a)| theme.bg.mix(c, a));
+            // Detalle del bloque al pasar el ratón por encima (en su primera fila).
+            if d.hovered_block == Some(id) && row_marks[r] == Some(id) {
+                if let Some(b) = info {
+                    let label = if b.running() {
+                        crate::i18n::t(crate::i18n::S::BlockRunning).to_string()
+                    } else if let Some(dur) = b.duration() {
+                        let secs = dur.as_secs_f32();
+                        let t = if secs < 1.0 {
+                            format!("{} ms", (secs * 1000.0).round())
+                        } else if secs < 60.0 {
+                            format!("{secs:.1} s")
+                        } else {
+                            format!("{}m {}s", secs as u32 / 60, secs as u32 % 60)
+                        };
+                        match b.exit {
+                            Some(0) | None => format!("✓ {t}"),
+                            Some(code) => format!("✗ {code} · {t}"),
+                        }
+                    } else {
+                        String::new()
+                    };
+                    if !label.is_empty() {
+                        let tw = ctx.text_width(&label) + 2.0 * cw;
+                        let bx = (d.rect.x + d.rect.w - d.pad - tw).max(ox);
+                        let color = if failed { theme.error } else { theme.muted };
+                        // A la altura de los chips, no en la fila vacía por la que pasa la línea.
+                        let lr = if cut[r] > 0.0 && r < e { r + 1 } else { r };
+                        let ly = oy + lr as f32 * ch + row_dy[lr];
+                        ctx.frame.rect(L_PANE_UI, bx, ly, tw, ch, block_bg);
+                        ctx.text(L_PANE_UI, bx + cw, ly, &label, color, font::REGULAR);
+                    }
+                }
+            }
+            r = e + 1;
+        }
+    }
+
+    if d.dim {
+        ctx.frame.rect(L_DECOR, d.rect.x, d.rect.y, d.rect.w, d.rect.h, theme.bg.alpha(0.38));
+    }
+
+    PaneDrawn { cursor: cursor_px }
+}
+
+/// Dónde empieza y acaba el chip respecto a su fila, en altos de celda: empieza algo por
+/// debajo del borde superior y se mete en la fila vacía que el prompt deja debajo. Con
+/// `CHIP_SEP` (en la fila vacía de encima) los huecos salida anterior → línea y línea → chip
+/// quedan iguales (~0.85 filas) y el de chip → comando algo menor (~0.6), para que el chip
+/// vaya con su comando.
+pub(crate) const CHIP_TOP: f32 = 0.42;
+pub(crate) const CHIP_DROP: f32 = 0.54;
+/// Cuánto baja la línea que separa los bloques dentro de la fila vacía que el prompt propio
+/// deja encima de los chips.
+pub(crate) const CHIP_SEP: f32 = 0.55;
+/// Margen horizontal del chip dentro de sus celdas, en anchos de celda. Los chips van
+/// seguidos (sin celda entre ellos), así que el hueco entre dos es el doble de esto.
+pub(crate) const CHIP_INSET: f32 = 0.32;
+
+/// Tramo de un chip en una fila visible (columnas `start..=end`).
+struct ChipRun {
+    row: usize,
+    start: usize,
+    end: usize,
+    /// Icono y su color (el de las celdas reservadas para él, tras el primer espacio).
+    icon: Option<(Icon, Color)>,
+    /// Partido entre dos filas (ver `chip_split`): no se dibuja, ni la caja ni el texto.
+    split: bool,
+}
+
+/// ¿Está partido entre dos filas el chip que ocupa `start..=end` de `line`? El prompt nunca
+/// parte un chip (lo pasa entero a otra fila o no lo saca), pero al cambiar el ancho el
+/// terminal reajusta las líneas ya escritas (reflow) y puede partirlo. Partido no es usable.
+fn chip_split<T>(term: &Term<T>, line: Line, start: usize, end: usize, link: &Hyperlink) -> bool {
+    let cols = term.columns();
+    let grid = term.grid();
+    let wraps = |l: Line| grid[l][Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+    // Sigue en la fila de abajo. Si allí empieza otro chip es que este cabía justo; si no hay
+    // chip (zsh ya ha borrado el resto al repintar el prompt), es un trozo suelto.
+    if end + 1 == cols && wraps(line) {
+        let next = Line(line.0 + 1);
+        let other = next <= term.bottommost_line()
+            && chip_of(&grid[next][Column(0)]).is_some_and(|l| l != *link);
+        if !other {
+            return true;
+        }
+    }
+    // Viene de la fila de arriba.
+    start == 0
+        && line > term.topmost_line()
+        && wraps(Line(line.0 - 1))
+        && chip_of(&grid[Line(line.0 - 1)][Column(cols - 1)]).as_ref() == Some(link)
+}
+
+/// Marca del chip entero (no partido) que pasa por la celda `col` de `line`, si lo hay.
+pub(crate) fn whole_chip_at<T>(term: &Term<T>, line: Line, col: usize) -> Option<Hyperlink> {
+    if line < term.topmost_line() || line > term.bottommost_line() || col >= term.columns() {
+        return None;
+    }
+    let row = &term.grid()[line];
+    let link = chip_of(&row[Column(col)])?;
+    let same = |c: usize| chip_of(&row[Column(c)]).as_ref() == Some(&link);
+    let start = (0..col).rev().take_while(|&c| same(c)).last().unwrap_or(col);
+    let end = (col + 1..term.columns()).take_while(|&c| same(c)).last().unwrap_or(col);
+    (!chip_split(term, line, start, end, &link)).then_some(link)
+}
+
+/// Marca del chip al que pertenece la celda, si es de uno.
+fn chip_of(cell: &Cell) -> Option<Hyperlink> {
+    cell.extra.as_ref()?;
+    let link = cell.hyperlink()?;
+    matches!(crate::scanner::parse_mark(link.uri()), Some((_, Some(_)))).then_some(link)
+}
+
+/// Cuánto baja (en altos de celda) la línea separadora del bloque que empieza en `line`: con el
+/// prompt propio esa fila es la vacía de encima de los chips y la línea va por ella.
+pub(crate) fn block_sep<T>(term: &Term<T>, line: Line) -> f32 {
+    let below = Line(line.0 + 1);
+    let chips = below <= term.bottommost_line()
+        && (0..term.columns()).any(|c| chip_of(&term.grid()[below][Column(c)]).is_some());
+    if chips {
+        CHIP_SEP
+    } else {
+        0.0
+    }
+}
+
+/// Chips visibles: tramos de celdas con la marca `midterm:<id>:<tipo>` (ver `scanner`).
+fn prompt_chips<T>(
+    term: &Term<T>,
+    offset: i32,
+    rows: usize,
+    cols: usize,
+    theme: &Theme,
+    colors: &Colors,
+) -> Vec<ChipRun> {
+    let mut out = Vec::new();
+    for r in 0..rows {
+        let line = Line(r as i32 - offset);
+        let row = &term.grid()[line];
+        let mut c = 0;
+        while c < cols {
+            let Some(link) = chip_of(&row[Column(c)]) else {
+                c += 1;
+                continue;
+            };
+            let start = c;
+            while c + 1 < cols && chip_of(&row[Column(c + 1)]).as_ref() == Some(&link) {
+                c += 1;
+            }
+            let split = chip_split(term, line, start, c, &link);
+            let kind = crate::scanner::parse_mark(link.uri()).and_then(|(_, k)| k).unwrap_or("");
+            let icon = Icon::for_chip(kind)
+                .filter(|_| start + 2 <= c)
+                .map(|i| (i, resolve(row[Column(start + 1)].fg, theme, colors)));
+            out.push(ChipRun { row: r, start, end: c, icon, split });
+            c += 1;
+        }
+    }
+    out
+}
+
+pub struct TabHit {
+    pub index: usize,
+    /// Zona clicable: todo el alto de la barra.
+    pub rect: Rect,
+    /// La pestaña visible (redondeada).
+    pub pill: Rect,
+    pub close: Rect,
+}
+
+pub struct TabBar {
+    pub height: f32,
+    pub tabs: Vec<TabHit>,
+    pub plus: Rect,
+    /// Botones de los paneles inteligentes, arriba a la derecha (ver `smart::draw_bar_buttons`).
+    pub agents: Rect,
+    pub ports: Rect,
+}
+
+pub struct TabInfo {
+    pub label: String,
+    pub active: bool,
+    /// Terminó un comando mientras no se veía: `true` si fue bien.
+    pub activity: Option<bool>,
+    /// Lo que hacen ahora sus paneles: trabajando (indicador animado) o esperando al usuario.
+    pub status: Activity,
+    /// Se está arrastrando: en su sitio queda solo el hueco.
+    pub dragged: bool,
+    /// Agente que se ejecuta en ella (Claude Code, Codex…): su logo va a la derecha.
+    pub agent: Option<Agent>,
+}
+
+/// Milisegundos por fotograma del indicador de actividad de las pestañas.
+pub const SPINNER_STEP_MS: u64 = 80;
+
+/// Fotogramas del spinner braille clásico (⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏). Cada bit es un punto de la celda de
+/// 2×3: los bits 0-2 son la columna izquierda de arriba abajo y los 3-5 la derecha.
+const SPINNER_FRAMES: [u8; 10] = [0x0B, 0x19, 0x39, 0x38, 0x3C, 0x34, 0x26, 0x27, 0x07, 0x0F];
+
+/// Indicador de trabajo: celda braille de 2×3 puntos y `size` de alto cuyos puntos encendidos giran con `step`.
+pub fn draw_spinner(ctx: &mut Ctx, layer: usize, cx: f32, cy: f32, size: f32, step: u64, color: Color) {
+    let dot = (size * 0.2).round().max(2.0);
+    let gap = ((size - dot) / 2.0).round();
+    let x0 = (cx - (gap + dot) / 2.0).round();
+    let y0 = (cy - (2.0 * gap + dot) / 2.0).round();
+    let mask = SPINNER_FRAMES[(step % SPINNER_FRAMES.len() as u64) as usize];
+    for bit in 0..6 {
+        if mask & (1 << bit) != 0 {
+            let (col, row) = ((bit / 3) as f32, (bit % 3) as f32);
+            ctx.rounded(layer, Rect::new(x0 + col * gap, y0 + row * gap, dot, dot), dot / 2.0, color);
+        }
+    }
+}
+
+/// Pestañas al estilo Warp: mismo ancho para todas, título centrado y botón de cerrar al pasar el ratón.
+pub fn tab_bar_layout(fonts: &Fonts, scale: f32, width: f32, inset: f32, tabs: &[TabInfo]) -> TabBar {
+    let (cw, ch) = (fonts.cell_w, fonts.cell_h);
+    let height = (ch + 18.0 * scale).max(34.0 * scale).round();
+    let margin = (4.0 * scale).round();
+    let pill_h = height - 2.0 * margin;
+    let gap = (4.0 * scale).round();
+    let right = (8.0 * scale).round();
+    // Los dos botones de los paneles inteligentes, pegados al borde derecho.
+    let ports = Rect::new(width - right - pill_h, margin, pill_h, pill_h);
+    let agents = Rect::new(ports.x - gap - pill_h, margin, pill_h, pill_h);
+    let tools = 2.0 * pill_h + 3.0 * gap;
+    let n = tabs.len().max(1) as f32;
+    let avail = width - inset - right - tools - pill_h - gap * n;
+    let max_w = (cw * 26.0).max(180.0 * scale);
+    let tab_w = (avail / n).clamp((cw * 4.0).max(32.0 * scale), max_w).floor();
+    let cs = (pill_h - 6.0 * scale).round();
+    let mut x = inset;
+    let mut hits = Vec::with_capacity(tabs.len());
+    for i in 0..tabs.len() {
+        let pill = Rect::new(x, margin, tab_w, pill_h);
+        let close = Rect::new(x + tab_w - cs - 3.0 * scale, margin + ((pill_h - cs) / 2.0).round(), cs, cs);
+        hits.push(TabHit { index: i, rect: Rect::new(x, 0.0, tab_w + gap, height), pill, close });
+        x += tab_w + gap;
+    }
+    let plus = Rect::new(x, margin, pill_h, pill_h);
+    TabBar { height, tabs: hits, plus, agents, ports }
+}
+
+/// `spin`: paso actual del indicador de las pestañas que trabajan.
+pub fn draw_tab_bar(ctx: &mut Ctx, bar: &TabBar, tabs: &[TabInfo], width: f32, hover: Option<(f32, f32)>, spin: u64) {
+    let theme = ctx.theme;
+    let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
+    let s = ctx.scale;
+    let line = s.round().max(1.0);
+    let tint = |t: f32| theme.chrome.mix(theme.fg, t);
+    let radius = (6.0 * s).round();
+    ctx.frame.rect(L_UI, 0.0, 0.0, width, bar.height, theme.chrome);
+    ctx.frame.rect(L_UI, 0.0, bar.height - line, width, line, theme.border);
+
+    let inside = |r: &Rect| hover.is_some_and(|(x, y)| r.contains(x, y));
+    let hovered = bar.tabs.iter().find(|h| inside(&h.rect)).map(|h| h.index);
+    let busy = |i: usize| tabs.get(i).is_some_and(|t| t.active) || hovered == Some(i);
+
+    // Separadores finos entre pestañas, salvo junto a la activa o la que está bajo el ratón.
+    for pair in bar.tabs.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        if busy(a.index) || busy(b.index) {
+            continue;
+        }
+        let x = ((a.pill.x + a.pill.w + b.pill.x - line) / 2.0).round();
+        let h = (a.pill.h * 0.5).round();
+        ctx.frame.rect(L_UI, x, a.pill.y + ((a.pill.h - h) / 2.0).round(), line, h, tint(0.14));
+    }
+
+    for (hit, t) in bar.tabs.iter().zip(tabs) {
+        let p = hit.pill;
+        let is_hovered = hovered == Some(hit.index) && !t.dragged;
+        if t.dragged {
+            ctx.rounded(L_UI, p, radius, tint(0.05));
+        } else if t.active {
+            ctx.rounded(L_UI, p, radius, tint(0.17));
+            let inner = Rect::new(p.x + line, p.y + line, p.w - 2.0 * line, p.h - 2.0 * line);
+            ctx.rounded(L_UI, inner, radius - line, tint(0.11));
+        } else if is_hovered {
+            ctx.rounded(L_UI, p, radius, tint(0.06));
+        }
+
+        // Título centrado. Si hay sitio se reserva el hueco del botón de cerrar a ambos lados para
+        // que no se mueva al pasar el ratón; en pestañas estrechas solo se aparta cuando aparece.
+        let pad = (8.0 * s).round();
+        let d = (6.0 * s).round();
+        let spinner = (12.0 * s).round();
+        let side = hit.close.w + 6.0 * s;
+        // El logo del agente va justo antes del botón de cerrar (o de donde sale) y se reserva su
+        // sitio como el del botón. Si la pestaña es tan estrecha que no queda título, no sale.
+        let logo_px = (14.0 * s).round();
+        let logo = t.agent.filter(|_| p.w - 2.0 * pad - logo_px >= 6.0 * cw);
+        let extra = if logo.is_some() { logo_px + 6.0 * s } else { 0.0 };
+        let roomy = p.w - 2.0 * (side + extra) >= 8.0 * cw;
+        let (mut l, r) = if roomy {
+            (p.x + side + extra, p.x + p.w - side - extra)
+        } else if is_hovered {
+            (p.x + pad, hit.close.x - extra)
+        } else {
+            (p.x + pad, p.x + p.w - pad - extra)
+        };
+        let logo_x = if roomy || is_hovered { hit.close.x - 2.0 * s - logo_px } else { p.x + p.w - pad - logo_px };
+        // A la izquierda del título: trabajando, esperando al usuario o el aviso de terminado.
+        let mark = match t.status {
+            Activity::Busy => Some((spinner, None)),
+            Activity::Waiting => Some((d, Some(theme.accent))),
+            Activity::Idle => t.activity.map(|ok| (d, Some(if ok { theme.success } else { theme.error }))),
+        };
+        let mark_cx = if roomy { p.x + side / 2.0 } else { l + mark.map_or(0.0, |(size, _)| size / 2.0) };
+        if let Some((size, _)) = mark.filter(|_| !roomy) {
+            l += size + 4.0 * s;
+        }
+        // Si el título no cabe centrado y no hay nada a su izquierda, aprovecha ese hueco.
+        if roomy && mark.is_none() && ctx.text_width(&t.label) > r - l {
+            l = p.x + pad;
+        }
+        let ty = (p.y + (p.h - ch) / 2.0).round();
+        let color = if t.dragged {
+            theme.muted.alpha(0.5)
+        } else if t.active {
+            theme.fg
+        } else if is_hovered {
+            theme.fg.mix(theme.muted, 0.35)
+        } else {
+            theme.muted
+        };
+        ctx.label_fade(L_UI, l, r, ty, &t.label, color, font::REGULAR);
+
+        match mark {
+            Some((size, None)) => draw_spinner(ctx, L_UI, mark_cx, p.y + p.h / 2.0, size, spin, color),
+            Some((size, Some(c))) => {
+                let dot = Rect::new((mark_cx - size / 2.0).round(), (p.y + (p.h - size) / 2.0).round(), size, size);
+                ctx.rounded(L_UI, dot, size / 2.0, c);
+            },
+            None => {},
+        }
+
+        if let Some(agent) = logo {
+            let (ink, own) = ctx.renderer.logo(agent, logo_px as u32);
+            let (x, y) = (logo_x.round(), (p.y + (p.h - logo_px) / 2.0).round());
+            if let Some(g) = ink {
+                ctx.frame.glyph(L_UI, &g, x, y, color);
+            }
+            // Los logos con color propio se apagan un poco en las pestañas de fondo, como el título.
+            let alpha = if t.dragged {
+                0.5
+            } else if t.active || is_hovered {
+                1.0
+            } else {
+                0.8
+            };
+            if let Some(g) = own {
+                ctx.frame.glyph(L_UI, &g, x, y, theme.fg.alpha(alpha));
+            }
+        }
+
+        if is_hovered {
+            let over = inside(&hit.close);
+            if over {
+                ctx.rounded(L_UI, hit.close, (4.0 * s).round(), tint(0.14));
+            }
+            let c = hit.close;
+            let x = (c.x + (c.w - cw) / 2.0).round();
+            let y = (c.y + (c.h - ch) / 2.0).round();
+            ctx.text(L_UI, x, y, "×", if over { theme.fg } else { theme.muted }, font::REGULAR);
+        }
+    }
+
+    let over = inside(&bar.plus);
+    if over {
+        ctx.rounded(L_UI, bar.plus, radius, tint(0.06));
+    }
+    let x = (bar.plus.x + (bar.plus.w - cw) / 2.0).round();
+    let y = (bar.plus.y + (bar.plus.h - ch) / 2.0).round();
+    ctx.text(L_UI, x, y, "+", if over { theme.fg } else { theme.muted }, font::REGULAR);
+}
+
+/// Ancho de un panel plegado: lo que mide de alto la barra de pestañas.
+pub fn fold_width(fonts: &Fonts, scale: f32) -> f32 {
+    (fonts.cell_h + 18.0 * scale).max(34.0 * scale).round()
+}
+
+pub struct Folded<'a> {
+    pub rect: Rect,
+    /// Lo que ejecuta (o la carpeta), como el título de una pestaña.
+    pub label: &'a str,
+    pub status: Activity,
+    /// Terminó un comando mientras estaba plegado: `true` si fue bien.
+    pub done: Option<bool>,
+    pub hovered: bool,
+}
+
+/// Panel plegado: una pestaña vertical, como las de la barra pero de lado, con el nombre de lo
+/// que ejecuta leído de arriba abajo y encima el indicador de actividad.
+pub fn draw_folded(ctx: &mut Ctx, f: &Folded, spin: u64) {
+    let theme = ctx.theme;
+    let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
+    let s = ctx.scale;
+    let tint = |t: f32| theme.chrome.mix(theme.fg, t);
+    let r = f.rect;
+    ctx.rect(L_TERM, r, theme.chrome);
+    let margin = (4.0 * s).round();
+    let pill = Rect::new(r.x + margin, r.y + margin, r.w - 2.0 * margin, r.h - 2.0 * margin);
+    if pill.w <= 0.0 || pill.h <= 0.0 {
+        return;
+    }
+    if f.hovered {
+        ctx.rounded(L_DECOR, pill, (6.0 * s).round(), tint(0.06));
+    }
+    let color = if f.hovered { theme.fg.mix(theme.muted, 0.35) } else { theme.muted };
+    let cx = pill.x + pill.w / 2.0;
+    let mut y = pill.y + (10.0 * s).round();
+    let spinner = (12.0 * s).round();
+    let dot = (6.0 * s).round();
+    let mark = match f.status {
+        Activity::Busy => Some((spinner, None)),
+        Activity::Waiting => Some((dot, Some(theme.accent))),
+        Activity::Idle => f.done.map(|ok| (dot, Some(if ok { theme.success } else { theme.error }))),
+    };
+    if let Some((size, c)) = mark {
+        match c {
+            None => draw_spinner(ctx, L_DECOR, cx, y + size / 2.0, size, spin, color),
+            Some(c) => {
+                let d = Rect::new((cx - size / 2.0).round(), y.round(), size, size);
+                ctx.rounded(L_DECOR, d, size / 2.0, c);
+            },
+        }
+        y += size + (8.0 * s).round();
+    }
+    let room = pill.y + pill.h - (10.0 * s).round() - y;
+    let max_chars = (room / cw).floor();
+    if max_chars >= 1.0 {
+        let label = truncate(f.label, max_chars as usize);
+        ctx.text_down(L_DECOR, (cx - ch / 2.0).round(), y, &label, color, font::REGULAR);
+    }
+}
+
+/// `active`: divisor bajo el ratón o que se está arrastrando, se resalta más grueso.
+pub fn draw_dividers(ctx: &mut Ctx, dividers: &[Divider], active: Option<usize>) {
+    for d in dividers {
+        if Some(d.index) == active {
+            let e = ctx.scale.round().max(1.0);
+            let r = d.rect;
+            let r = if d.horizontal {
+                Rect::new(r.x - e, r.y, r.w + 2.0 * e, r.h)
+            } else {
+                Rect::new(r.x, r.y - e, r.w, r.h + 2.0 * e)
+            };
+            ctx.rect(L_UI, r, ctx.theme.accent);
+        } else {
+            ctx.rect(L_UI, d.rect, ctx.theme.border);
+        }
+    }
+}
+
+pub fn draw_search(ctx: &mut Ctx, pane_rect: Rect, s: &Search) {
+    let theme = ctx.theme;
+    let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
+    let p = (6.0 * ctx.scale).round();
+    let w = (cw * 44.0).min(pane_rect.w - 2.0 * p);
+    let r = Rect::new(pane_rect.x + pane_rect.w - w - p, pane_rect.y + p, w, ch + 2.0 * p);
+    ctx.rect(L_UI, r, theme.chrome_hover);
+    ctx.border(L_UI, r, ctx.scale.round().max(1.0), theme.border);
+    let status = if s.query.is_empty() {
+        String::new()
+    } else if s.count == 0 {
+        crate::i18n::t(crate::i18n::S::PaletteNoResults).to_string()
+    } else if s.count >= 10_000 {
+        "10000+".to_string()
+    } else {
+        format!("{}", s.count)
+    };
+    let sw = ctx.text_width(&status);
+    let max_q = (((w - sw - 4.0 * cw) / cw) as usize).max(4);
+    let q = if s.query.chars().count() > max_q {
+        let skip = s.query.chars().count() - max_q;
+        format!("…{}", s.query.chars().skip(skip + 1).collect::<String>())
+    } else {
+        s.query.clone()
+    };
+    let x = ctx.text(L_UI, r.x + cw, r.y + p, "⌕ ", theme.muted, font::REGULAR);
+    let x = ctx.text(L_UI, x, r.y + p, &q, theme.fg, font::REGULAR);
+    ctx.frame.rect(L_UI, x + 1.0, r.y + p, (1.5 * ctx.scale).round(), ch, theme.accent);
+    ctx.text(L_UI, r.x + r.w - sw - cw, r.y + p, &status, theme.muted, font::REGULAR);
+}
+
+pub struct PaletteLayout {
+    pub rect: Rect,
+    pub rows: Vec<Rect>,
+}
+
+pub const PALETTE_ROWS: usize = 10;
+
+pub fn palette_layout(fonts: &Fonts, scale: f32, win_w: f32, top: f32, results: usize) -> PaletteLayout {
+    let (cw, ch) = (fonts.cell_w, fonts.cell_h);
+    let w = (cw * 72.0).min(win_w - 32.0 * scale).max(cw * 20.0);
+    let x = ((win_w - w) / 2.0).round();
+    let row_h = (ch * 1.5).round();
+    let input_h = (ch * 2.2).round();
+    let n = results.min(PALETTE_ROWS);
+    let h = input_h + n as f32 * row_h + if n > 0 { 8.0 * scale } else { 0.0 };
+    let rect = Rect::new(x, top, w, h);
+    let rows = (0..n).map(|i| Rect::new(x, top + input_h + 4.0 * scale + i as f32 * row_h, w, row_h)).collect();
+    PaletteLayout { rect, rows }
+}
+
+/// `hover` es la fila (en pantalla) bajo el ratón: se tiñe más flojo que la seleccionada.
+pub fn draw_palette(
+    ctx: &mut Ctx,
+    layout: &PaletteLayout,
+    pal: &Palette,
+    scroll: usize,
+    hover: Option<usize>,
+    win: (f32, f32),
+) {
+    let theme = ctx.theme;
+    let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
+    ctx.frame.rect(L_TOP, 0.0, 0.0, win.0, win.1, Color([0.0, 0.0, 0.0, if theme.dark { 0.35 } else { 0.12 }]));
+    let r = layout.rect;
+    let bg = if theme.dark { Color::hex("#0a0a0a").unwrap() } else { theme.bg };
+    ctx.rect(L_TOP, r, bg);
+    ctx.border(L_TOP, r, ctx.scale.round().max(1.0), theme.border);
+    let input_h = (ch * 2.2).round();
+    let ty = r.y + ((input_h - ch) / 2.0).round();
+    let x = ctx.text(L_TOP, r.x + 1.5 * cw, ty, "› ", theme.accent, font::REGULAR);
+    let shown =
+        if pal.query.is_empty() { crate::i18n::t(crate::i18n::S::PalettePlaceholder) } else { pal.query.as_str() };
+    let color = if pal.query.is_empty() { theme.muted } else { theme.fg };
+    let end = ctx.text(L_TOP, x, ty, &truncate(shown, ((r.w / cw) as usize).saturating_sub(6)), color, font::REGULAR);
+    let caret_x = if pal.query.is_empty() { x } else { end };
+    ctx.frame.rect(L_TOP, caret_x + 1.0, ty, (1.5 * ctx.scale).round(), ch, theme.accent);
+    if !layout.rows.is_empty() {
+        let sep = ctx.scale.round().max(1.0);
+        ctx.frame.rect(L_TOP, r.x, r.y + input_h, r.w, sep, theme.border);
+    }
+    for (i, row) in layout.rows.iter().enumerate() {
+        let idx = scroll + i;
+        let Some(item) = pal.item(idx) else { break };
+        let selected = idx == pal.selected;
+        let tint = if selected {
+            0.16
+        } else if hover == Some(i) {
+            0.08
+        } else {
+            0.0
+        };
+        if tint > 0.0 {
+            ctx.rect(
+                L_TOP,
+                Rect::new(row.x + 4.0 * ctx.scale, row.y, row.w - 8.0 * ctx.scale, row.h),
+                theme.accent.alpha(tint),
+            );
+        }
+        let ty = row.y + ((row.h - ch) / 2.0).round();
+        let keys = matches!(item.kind, ItemKind::Action(_));
+        let hint_w = if keys { ctx.keys_width(&item.hint) } else { ctx.text_width(&item.hint) };
+        let max_label = (((row.w - hint_w) / cw) as usize).saturating_sub(6).max(4);
+        let (prefix, pcolor) = match item.kind {
+            ItemKind::Action(_) => ("  ", theme.muted),
+            ItemKind::History(_) => ("$ ", theme.muted),
+        };
+        let x = ctx.text(L_TOP, row.x + 1.5 * cw, ty, prefix, pcolor, font::REGULAR);
+        ctx.text(
+            L_TOP,
+            x,
+            ty,
+            &truncate(&item.label, max_label),
+            if tint > 0.0 { theme.fg } else { theme.fg.alpha(0.85) },
+            font::REGULAR,
+        );
+        let right = row.x + row.w - 1.5 * cw;
+        if keys {
+            let under = bg.mix(theme.accent, tint);
+            let fg = if tint > 0.0 { theme.fg.mix(theme.muted, 0.3) } else { theme.muted };
+            ctx.keys(L_TOP, &item.hint, right, row.y + row.h / 2.0, under, fg);
+        } else {
+            ctx.text(L_TOP, right - hint_w, ty, &item.hint, theme.muted, font::REGULAR);
+        }
+    }
+}
+
+pub fn draw_toast(ctx: &mut Ctx, text: &str, win: (f32, f32)) {
+    let theme = ctx.theme;
+    let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
+    let w = ctx.text_width(text) + 3.0 * cw;
+    let h = ch + 14.0 * ctx.scale;
+    let r = Rect::new(((win.0 - w) / 2.0).round(), (win.1 - h - 18.0 * ctx.scale).round(), w.round(), h.round());
+    ctx.rect(L_TOP, r, if theme.dark { Color::hex("#1f1f1f").unwrap() } else { Color::hex("#171717").unwrap() });
+    let tc = if theme.dark { theme.fg } else { Color::hex("#ffffff").unwrap() };
+    ctx.text(L_TOP, r.x + 1.5 * cw, r.y + 7.0 * ctx.scale, text, tc, font::REGULAR);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Theme;
+    use crate::pane::{term_config, Dims};
+    use crate::scanner::Scanner;
+    use alacritty_terminal::event::VoidListener;
+    use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
+
+    #[test]
+    fn chips_from_the_zsh_prompt() {
+        // Lo que emite el prompt de midterm.zsh en un repo con cambios (el PTY pone \r\n).
+        // Los chips van seguidos: el hueco entre ellos lo pone el dibujo, no una celda.
+        let prompt = "\x1b]133;A\x07 \r\n\
+                      \x1b]7717;chip=dir\x07 \x1b[90m  \x1b[39m\x1b[1m~/repo\x1b[0m \x1b]7717;chip=\x07\
+                      \x1b]7717;chip=git\x07 \x1b[32m  \x1b[1mmain\x1b[0m \x1b]7717;chip=\x07\
+                      \x1b]7717;chip=diff\x07 \x1b[33m\u{b1} 2\x1b[39m \x1b[32m+2\x1b[39m \x1b]7717;chip=\x07\r\n \r\n";
+        let mut t = Term::new(term_config(100, CursorShape::Block, false), &Dims { cols: 60, rows: 6 }, VoidListener);
+        let (mut scanner, mut out, mut events) = (Scanner::new(), Vec::new(), Vec::new());
+        scanner.feed(prompt.as_bytes(), &mut out, &mut events);
+        let mut p: Processor<StdSyncHandler> = Processor::new();
+        p.advance(&mut t, &out);
+
+        let theme = Theme::dark();
+        let chips = prompt_chips(&t, 0, 6, 60, &theme, &Colors::default());
+        let spans: Vec<(usize, usize, usize)> = chips.iter().map(|c| (c.row, c.start, c.end)).collect();
+        // " ▢▢~/repo " | " ▢▢main " | " ± 2 +2 ", debajo de la fila vacía por la que va la línea.
+        assert_eq!(spans, vec![(1, 0, 9), (1, 10, 17), (1, 18, 25)]);
+        assert_eq!(chips[0].icon, Some((Icon::Folder, theme.ansi[8])));
+        assert_eq!(chips[1].icon, Some((Icon::Branch, theme.ansi[2])));
+        assert_eq!(chips[2].icon, None);
+        // La línea separadora baja por la fila vacía de encima, no por la de los chips.
+        assert_eq!(block_sep(&t, Line(0)), CHIP_SEP);
+        assert_eq!(block_sep(&t, Line(1)), 0.0);
+        // El prompt entero (filas vacías, chips y huecos) sigue siendo del mismo bloque.
+        for line in [0, 1, 2] {
+            assert_eq!(blocks::row_mark(&t, Line(line)), Some(1));
+        }
+        // Arriba del todo sobra la fila vacía de encima: el cursor queda donde se dibuja
+        // mientras se espera el primer prompt.
+        crate::pane::trim_top_blank_rows(&mut t);
+        assert_eq!(prompt_chips(&t, 0, 6, 60, &theme, &Colors::default())[0].row, 0);
+        assert_eq!(t.grid().cursor.point, Point::new(Line(crate::pane::PROMPT_ROWS as i32), Column(0)));
+    }
+
+    #[test]
+    fn split_chips_are_hidden() {
+        // Un prompt pintado a 60 columnas que luego se estrecha a 14: el reflow parte el chip de
+        // la rama entre dos filas. Ese no se dibuja ni se puede pulsar; los otros dos, sí.
+        let prompt = "\x1b]133;A\x07\
+                      \x1b]7717;chip=dir\x07 \x1b[90m  \x1b[39m~/repo \x1b]7717;chip=\x07\
+                      \x1b]7717;chip=git\x07 \x1b[32m  main\x1b[0m \x1b]7717;chip=\x07\
+                      \x1b]7717;chip=diff\x07 \u{b1} 2 \x1b]7717;chip=\x07\r\n \r\n";
+        let mut t = Term::new(term_config(100, CursorShape::Block, false), &Dims { cols: 60, rows: 6 }, VoidListener);
+        let (mut scanner, mut out, mut events) = (Scanner::new(), Vec::new(), Vec::new());
+        scanner.feed(prompt.as_bytes(), &mut out, &mut events);
+        let mut p: Processor<StdSyncHandler> = Processor::new();
+        p.advance(&mut t, &out);
+        t.resize(Dims { cols: 14, rows: 6 });
+
+        let theme = Theme::dark();
+        // La primera fila del prompt ha subido al historial: se mira con la vista una fila arriba.
+        let chips = prompt_chips(&t, 1, 6, 14, &theme, &Colors::default());
+        let spans: Vec<(usize, usize, usize, bool)> = chips.iter().map(|c| (c.row, c.start, c.end, c.split)).collect();
+        // " ▢▢~/repo " | " ▢▢m" + "ain " | " ± 2" (el reflow quita el espacio del final)
+        assert_eq!(spans, vec![(0, 0, 9, false), (0, 10, 13, true), (1, 0, 3, true), (1, 4, 7, false)]);
+        assert!(whole_chip_at(&t, Line(-1), 2).is_some());
+        assert!(whole_chip_at(&t, Line(-1), 11).is_none());
+        assert!(whole_chip_at(&t, Line(0), 1).is_none());
+        assert!(whole_chip_at(&t, Line(0), 5).is_some());
+    }
+}
