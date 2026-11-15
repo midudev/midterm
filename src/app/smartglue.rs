@@ -1,0 +1,568 @@
+//! Los paneles inteligentes (agentes y puertos) dentro de la App: abrirlos como paneles de la
+//! pestaña, prepararles los datos de todas las ventanas, repartirles el teclado y el ratón, y los
+//! avisos de los agentes (dentro de la ventana o, con la app detrás, del sistema).
+
+use super::*;
+use crate::agentstatus::{self, State};
+use crate::ports::{Port, Watcher};
+use crate::smart::{self, AgentRow, BarState, Intent, Kind, Notice, PortRow, SmartPane};
+
+/// Cada cuánto se vuelven a leer los puertos mientras se ve su panel.
+const PORTS_EVERY: Duration = Duration::from_secs(3);
+/// Tras parar un servidor, se vuelve a mirar enseguida.
+const PORTS_SOON: Duration = Duration::from_millis(700);
+/// Destello del panel al que se va: se enciende rápido y se apaga despacio.
+const FLASH_IN: Duration = Duration::from_millis(90);
+const FLASH_OUT: Duration = Duration::from_millis(650);
+/// Paso entre frames del destello.
+const FLASH_FRAME: Duration = Duration::from_millis(16);
+
+/// Los puertos en escucha: el hilo que los lee y la última lectura.
+#[derive(Default)]
+pub(super) struct PortsState {
+    watcher: Option<Watcher>,
+    list: Vec<Port>,
+    loaded: bool,
+    in_flight: bool,
+    last: Option<Instant>,
+    soon: Option<Instant>,
+}
+
+impl App {
+    fn smart_in_tab(&self, tab: &Tab, kind: Kind) -> Option<usize> {
+        let mut ids = Vec::new();
+        tab.root.panes(&mut ids);
+        ids.into_iter().find(|id| self.smart.get(id).is_some_and(|s| s.kind == kind))
+    }
+
+    /// El panel de ese tipo en la pestaña que se ve, si está.
+    pub(super) fn smart_here(&self, kind: Kind) -> Option<usize> {
+        self.tabs.get(self.active).and_then(|t| self.smart_in_tab(t, kind))
+    }
+
+    /// El panel del terminal que hace de «actual» con un panel inteligente enfocado: el enfocado
+    /// si es un terminal y, si no, el primero de la pestaña (para la carpeta de una pestaña nueva…).
+    pub(super) fn term_pane(&self) -> Option<&Pane> {
+        if let Some(p) = self.focused_pane() {
+            return Some(p);
+        }
+        let mut ids = Vec::new();
+        self.tabs.get(self.active)?.root.panes(&mut ids);
+        ids.iter().find_map(|id| self.panes.get(id))
+    }
+
+    /// `midterm --agents --ports`: la ventana se abre ya con esos paneles.
+    pub fn start_with_panels(&mut self, panels: Vec<Kind>) {
+        self.initial_panels = panels;
+    }
+
+    /// Botón de la barra: abre el panel en la pestaña, o lo cierra si ya está.
+    pub(super) fn toggle_smart(&mut self, kind: Kind) {
+        match self.smart_here(kind) {
+            Some(id) => self.close_pane(id),
+            None => self.open_smart(kind),
+        }
+    }
+
+    /// Atajo (como ⌘E): lo abre; si ya está, le da el foco; si ya lo tenía, lo cierra.
+    pub(super) fn smart_shortcut(&mut self, kind: Kind) {
+        match self.smart_here(kind) {
+            Some(id) if self.focused_id() == Some(id) => self.close_pane(id),
+            Some(id) => self.focus_pane(id),
+            None => self.open_smart(kind),
+        }
+    }
+
+    /// Pone el panel en la pestaña: una columna a la derecha de todo o, si ya está el otro
+    /// panel inteligente, debajo (agentes) o encima (puertos) de él, en su misma columna.
+    fn open_smart(&mut self, kind: Kind) {
+        if self.tabs.get(self.active).is_none() {
+            return;
+        }
+        let other = self.smart_here(if kind == Kind::Agents { Kind::Ports } else { Kind::Agents });
+        let id = self.next_id;
+        self.next_id += 1;
+        self.smart.insert(id, SmartPane::new(kind));
+        let (content, gap, cw) =
+            (self.layout.content, self.layout.sizes.gap, self.gfx.as_ref().map_or(8.0, |g| g.fonts.cell_w));
+        let tab = &mut self.tabs[self.active];
+        match other {
+            Some(o) => {
+                tab.root.insert(o, Node::leaf(id), false, kind == Kind::Agents);
+            },
+            None => {
+                // Unas 56 columnas, sin dejar al terminal con menos de 40.
+                let total = (content.w - gap).max(1.0);
+                let want = (total * 0.34).clamp(46.0 * cw, 64.0 * cw).min(total - 40.0 * cw);
+                let ratio = if want > 20.0 * cw { ((total - want) / total).clamp(0.3, 0.85) } else { 0.5 };
+                let old = std::mem::replace(&mut tab.root, Node::leaf(usize::MAX));
+                tab.root = Node::Split { horizontal: true, ratio, a: Box::new(old), b: Box::new(Node::leaf(id)) };
+            },
+        }
+        tab.focused = id;
+        self.structure_changed();
+        match kind {
+            Kind::Ports => self.request_ports(false),
+            Kind::Agents => crate::notify::request_permission(),
+        }
+    }
+
+    /// Ya no quedan terminales en la pestaña del panel `id` (que se acaba de cerrar): los paneles
+    /// inteligentes no se quedan solos, la pestaña se cierra.
+    pub(super) fn close_orphan_tab(&mut self) {
+        let orphan = self.tabs.iter().position(|t| {
+            let mut ids = Vec::new();
+            t.root.panes(&mut ids);
+            !ids.is_empty() && ids.iter().all(|id| self.smart.contains_key(id))
+        });
+        if let Some(ti) = orphan {
+            self.close_tab(ti);
+        }
+    }
+
+    // ───────────────────────── Datos ─────────────────────────
+
+    /// Los agentes de todas las ventanas, lo que te necesita primero, y si alguno ha terminado sin
+    /// que lo vieras.
+    pub(super) fn agent_rows(&self) -> (Vec<AgentRow>, bool) {
+        let now = Instant::now();
+        let mut out = Vec::new();
+        let mut unseen = false;
+        for win in self.windows() {
+            for (ti, tab) in win.tabs.iter().enumerate() {
+                let mut ids = Vec::new();
+                tab.root.panes(&mut ids);
+                for id in ids {
+                    let Some(p) = self.panes.get(&id) else { continue };
+                    let Some(status) = agentstatus::status(&p.shared.lock(), p.agent, now) else { continue };
+                    if matches!(status.state, State::Done(_)) && tab.activity.is_some() {
+                        unseen = true;
+                    }
+                    let here = win.current && ti == win.active && !tab.root.is_folded(id);
+                    out.push(AgentRow { pane: id, status, project: p.cwd_label.clone(), here });
+                }
+            }
+        }
+        out.sort_by_key(|a| a.status.state.rank());
+        (out, unseen)
+    }
+
+    /// Los puertos, con el panel de midterm que lanzó cada uno (si lo lanzó uno).
+    pub(super) fn port_rows(&self) -> Vec<PortRow> {
+        let mut shells: Vec<(u32, usize, String)> = Vec::new();
+        for win in self.windows() {
+            for (ti, tab) in win.tabs.iter().enumerate() {
+                let mut ids = Vec::new();
+                tab.root.panes(&mut ids);
+                for id in ids {
+                    if let Some(p) = self.panes.get(&id) {
+                        let place = if win.current {
+                            i18n::tf(S::SmartTab, &[&(ti + 1)])
+                        } else {
+                            i18n::tf(S::SmartOtherWindowTab, &[&(ti + 1)])
+                        };
+                        shells.push((p.pid(), id, place));
+                    }
+                }
+            }
+        }
+        let home = config::home_dir();
+        self.ports
+            .list
+            .iter()
+            .map(|port| {
+                let owner = port.ancestors.iter().find_map(|pid| shells.iter().find(|(s, _, _)| s == pid));
+                let project = port.cwd.as_ref().map_or_else(String::new, |c| match c.strip_prefix(&home) {
+                    Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+                    Ok(rest) => format!("~/{}", rest.display()),
+                    Err(_) => c.display().to_string(),
+                });
+                PortRow {
+                    port: port.clone(),
+                    pane: owner.map(|(_, id, _)| *id),
+                    place: owner.map(|(_, _, place)| place.clone()),
+                    project,
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn bar_state(&self, agents: &[AgentRow], unseen: bool) -> BarState {
+        BarState {
+            agents_open: self.smart_here(Kind::Agents).is_some(),
+            ports_open: self.smart_here(Kind::Ports).is_some(),
+            waiting: agents.iter().filter(|a| a.status.state == State::Waiting).count(),
+            unseen,
+            working: agents.iter().any(|a| a.status.state == State::Working),
+        }
+    }
+
+    /// Lo que dibuja un panel inteligente plegado (una pestaña vertical).
+    pub(super) fn smart_folded_status(kind: Kind, agents: &[AgentRow]) -> Activity {
+        if kind != Kind::Agents {
+            return Activity::Idle;
+        }
+        if agents.iter().any(|a| a.status.state == State::Waiting) {
+            Activity::Waiting
+        } else if agents.iter().any(|a| a.status.state == State::Working) {
+            Activity::Busy
+        } else {
+            Activity::Idle
+        }
+    }
+
+    pub(super) fn smart_data<'a>(&self, agents: &'a [AgentRow], ports: &'a [PortRow], spin: u64) -> smart::Data<'a> {
+        smart::Data { agents, ports, ports_loading: !self.ports.loaded, now: Instant::now(), spin }
+    }
+
+    /// Hay que leer los puertos: se ve su panel en alguna ventana.
+    pub(super) fn wants_ports(&self) -> bool {
+        self.windows().iter().any(|w| w.tabs.get(w.active).is_some_and(|t| self.smart_in_tab(t, Kind::Ports).is_some()))
+    }
+
+    // ───────────────────────── Puertos ─────────────────────────
+
+    pub(super) fn request_ports(&mut self, rescan: bool) {
+        if self.ports.watcher.is_none() {
+            let proxy = self.proxy.clone();
+            self.ports.watcher = Watcher::spawn(move |list| {
+                let _ = proxy.send_event(UserEvent::Ports(list));
+            });
+        }
+        let Some(w) = &self.ports.watcher else { return };
+        if rescan {
+            w.rescan();
+        } else {
+            w.scan();
+        }
+        self.ports.in_flight = true;
+    }
+
+    pub(super) fn ports_loaded(&mut self, list: Vec<Port>) {
+        self.ports.list = list;
+        self.ports.loaded = true;
+        self.ports.in_flight = false;
+        self.ports.last = Some(Instant::now());
+        self.redraw_all();
+    }
+
+    /// Temporizadores de los paneles inteligentes de la ventana actual: lecturas de puertos,
+    /// avisos que caducan, duraciones del panel de agentes y la confirmación de «parar».
+    pub(super) fn smart_wake(&mut self) -> Option<Instant> {
+        let now = Instant::now();
+        let mut wake: Option<Instant> = None;
+        let mut at = |t: Instant| wake = Some(wake.map_or(t, |w: Instant| w.min(t)));
+        if self.wants_ports() && !self.ports.in_flight {
+            let due = self.ports.soon.or(self.ports.last.map(|t| t + PORTS_EVERY)).unwrap_or(now);
+            if now >= due {
+                self.ports.soon = None;
+                self.request_ports(false);
+            } else {
+                at(due);
+            }
+        }
+        let before = self.notices.len();
+        self.notices.retain(|n| n.until > now);
+        if self.notices.len() != before {
+            self.redraw_all();
+        }
+        if let Some(t) = self.notices.iter().map(|n| n.until).min() {
+            at(t);
+        }
+        let mut ids = Vec::new();
+        if let Some(t) = self.tabs.get(self.active) {
+            t.root.panes(&mut ids);
+        }
+        for id in ids {
+            let Some(sp) = self.smart.get(&id) else { continue };
+            if let Some(t) = sp.wake() {
+                if now >= t {
+                    self.redraw();
+                } else {
+                    at(t);
+                }
+            }
+            // Las duraciones («Trabajando · 1 min») se ponen al día una vez por segundo.
+            let agents = || self.panes.values().any(|p| p.agent.is_some() || !p.shared.lock().program.is_empty());
+            if sp.kind == Kind::Agents && !self.occluded && agents() {
+                let next = self.smart_tick.map_or(now, |t| t + Duration::from_secs(1));
+                if now >= next {
+                    self.smart_tick = Some(now);
+                    self.redraw();
+                    at(now + Duration::from_secs(1));
+                } else {
+                    at(next);
+                }
+            }
+        }
+        wake
+    }
+
+    // ───────────────────────── Teclado y ratón ─────────────────────────
+
+    /// Teclas sin ⌘ con un panel inteligente enfocado. true si se las queda.
+    pub(super) fn smart_key(&mut self, ev: &KeyEvent) -> bool {
+        let Some(id) = self.focused_id().filter(|id| self.smart.contains_key(id)) else { return false };
+        let mods = self.mods;
+        let i = self.smart.get_mut(&id).map_or(Intent::None, |s| s.key(ev, mods, Instant::now()));
+        self.smart_intent(id, i);
+        true
+    }
+
+    fn smart_at(&self, x: f32, y: f32) -> Option<usize> {
+        self.pane_at(x, y).map(|(id, _)| id).filter(|id| self.smart.contains_key(id))
+    }
+
+    fn notice_at(&self, x: f32, y: f32) -> Option<usize> {
+        if !self.focused {
+            return None;
+        }
+        self.notices_drawn.iter().find(|(r, _)| r.contains(x, y)).map(|(_, p)| *p)
+    }
+
+    /// Clic en un aviso de agente: lleva a su panel. true si era para un aviso.
+    pub(super) fn notice_click(&mut self, state: ElementState, button: MouseButton) -> bool {
+        let (x, y) = self.mouse.pos;
+        let Some(pane) = self.notice_at(x, y).filter(|_| state == ElementState::Pressed) else { return false };
+        if button == MouseButton::Left {
+            self.go_to_pane(pane);
+        }
+        true
+    }
+
+    /// Botón del ratón sobre un panel inteligente. true si era para él.
+    pub(super) fn smart_mouse_button(&mut self, state: ElementState, button: MouseButton) -> bool {
+        let (x, y) = self.mouse.pos;
+        if state != ElementState::Pressed {
+            return false;
+        }
+        let Some(id) = self.smart_at(x, y) else { return false };
+        if button != MouseButton::Left {
+            return true;
+        }
+        if self.focused_id() != Some(id) {
+            self.focus_pane(id);
+        }
+        let i = self.smart.get_mut(&id).map_or(Intent::None, |s| s.press(x, y, Instant::now()));
+        self.smart_intent(id, i);
+        self.redraw();
+        true
+    }
+
+    /// Ratón encima de un aviso o de un panel inteligente. true si era para ellos.
+    pub(super) fn smart_mouse_move(&mut self, x: f32, y: f32) -> bool {
+        let notice = self.notice_at(x, y);
+        if notice != self.notice_hover {
+            self.notice_hover = notice;
+            self.redraw();
+        }
+        let over = if notice.is_some() { None } else { self.smart_at(x, y) };
+        if over != self.smart_hover {
+            if let Some(old) = self.smart_hover.and_then(|o| self.smart.get_mut(&o)) {
+                if old.leave() {
+                    self.redraw();
+                }
+            }
+            self.smart_hover = over;
+        }
+        if notice.is_some() {
+            self.set_cursor_icon(CursorIcon::Pointer);
+            return true;
+        }
+        let Some(id) = over else { return false };
+        let Some(sp) = self.smart.get_mut(&id) else { return false };
+        let (changed, icon) = sp.mouse_move(x, y);
+        if changed {
+            self.redraw();
+        }
+        self.set_cursor_icon(icon);
+        if self.hovered_block.take().is_some() | self.hovered_link.take().is_some() {
+            self.redraw();
+        }
+        true
+    }
+
+    /// Rueda o trackpad sobre un panel inteligente. true si era para él.
+    pub(super) fn smart_scroll(&mut self, delta: MouseScrollDelta) -> bool {
+        let (x, y) = self.mouse.pos;
+        let Some(id) = self.smart_at(x, y) else { return false };
+        let ch = self.gfx.as_ref().map_or(16.0, |g| g.fonts.cell_h);
+        let dy = match delta {
+            MouseScrollDelta::LineDelta(_, dy) => dy * 3.0 * ch,
+            MouseScrollDelta::PixelDelta(p) => p.y as f32,
+        };
+        if self.smart.get_mut(&id).is_some_and(|s| s.wheel(dy)) {
+            self.redraw();
+        }
+        true
+    }
+
+    fn smart_intent(&mut self, id: usize, i: Intent) {
+        match i {
+            Intent::None => {},
+            Intent::Redraw => self.redraw(),
+            Intent::Close => self.close_pane(id),
+            Intent::Go(pane) => self.go_to_pane(pane),
+            // Esc, como al pulsarlo en el panel del agente (Claude Code y Codex paran el turno).
+            Intent::Interrupt(pane) => {
+                if let Some(p) = self.panes.get(&pane) {
+                    p.write(vec![0x1b]);
+                }
+            },
+            Intent::Open(url) => clipboard::open(&url),
+            Intent::Copy(url) => {
+                self.clipboard.set(&url);
+                self.toast(i18n::tf(S::PathCopied, &[&url]));
+            },
+            Intent::Kill(pid) => {
+                let port = self.ports.list.iter().find(|p| p.pid == pid).map(|p| (p.port, p.process.clone()));
+                let (num, name) = port.unwrap_or((0, String::new()));
+                if crate::ports::stop(pid) {
+                    self.toast(i18n::tf(S::SmartStopped, &[&num, &name]));
+                } else {
+                    self.toast(i18n::tf(S::SmartStopFailed, &[&num]));
+                }
+                self.ports.soon = Some(Instant::now() + PORTS_SOON);
+            },
+            Intent::Reload => self.request_ports(true),
+            Intent::Unfocus => {
+                let to = layout::neighbor(&self.layout.panes, id, Dir::Left)
+                    .filter(|n| self.panes.contains_key(n))
+                    .or_else(|| self.layout.panes.iter().map(|(p, _)| *p).find(|p| self.panes.contains_key(p)));
+                if let Some(to) = to {
+                    self.focus_pane(to);
+                }
+            },
+        }
+    }
+
+    // ───────────────────────── Ir a un agente y avisos ─────────────────────────
+
+    /// Trae al frente el panel: su ventana, su pestaña (desplegado) y el foco.
+    pub(super) fn go_to_pane(&mut self, pane: usize) {
+        if !self.switch_to_pane(pane) {
+            return;
+        }
+        if let Some(ti) = self.tabs.iter().position(|t| t.root.contains(pane)) {
+            self.select_tab(ti);
+            self.focus_pane(pane);
+            self.flash = Some((pane, Instant::now()));
+        }
+        self.focus_window();
+        self.notices.retain(|n| n.pane != pane);
+        crate::notify::clear(pane);
+        self.redraw_all();
+    }
+
+    /// Intensidad del destello ahora (0–1) y su panel, mientras dura.
+    pub(super) fn flash_alpha(&self) -> Option<(usize, f32)> {
+        let (pane, start) = self.flash.filter(|_| !self.occluded)?;
+        let t = start.elapsed();
+        let ease = |x: f32| {
+            let x = x.clamp(0.0, 1.0);
+            x * x * (3.0 - 2.0 * x)
+        };
+        let a = if t < FLASH_IN {
+            ease(t.as_secs_f32() / FLASH_IN.as_secs_f32())
+        } else {
+            1.0 - ease((t - FLASH_IN).as_secs_f32() / FLASH_OUT.as_secs_f32())
+        };
+        (t < FLASH_IN + FLASH_OUT).then_some((pane, a))
+    }
+
+    /// Frames del destello: uno por paso mientras dura y el último para borrarlo.
+    pub(super) fn flash_wake(&mut self) -> Option<Instant> {
+        self.flash?;
+        self.redraw();
+        if self.flash_alpha().is_none() {
+            self.flash = None;
+            return None;
+        }
+        Some(Instant::now() + FLASH_FRAME)
+    }
+
+    /// ⌘J: al agente del último aviso o, si no hay, al que más te necesita y no estás viendo.
+    pub(super) fn jump_to_agent(&mut self) {
+        let target = self.notices.first().map(|n| n.pane).or_else(|| {
+            let (rows, _) = self.agent_rows();
+            let pick = |f: &dyn Fn(&AgentRow) -> bool| rows.iter().find(|a| !a.here && f(a)).map(|a| a.pane);
+            pick(&|a| a.status.state == State::Waiting).or_else(|| pick(&|a| matches!(a.status.state, State::Done(_))))
+        });
+        match target {
+            Some(p) => self.go_to_pane(p),
+            None => self.toast(i18n::t(S::SmartNoAgentWaiting)),
+        }
+    }
+
+    /// Un agente te necesita (`done: None`) o ha terminado un turno. Si no lo estás viendo, se
+    /// avisa: dentro de la ventana con midterm delante y, si no, con un aviso de macOS.
+    pub(super) fn agent_event(&mut self, pane: usize, done: Option<(bool, f32)>) {
+        if !self.switch_to_pane(pane) {
+            return;
+        }
+        let folded = self.tabs.iter().any(|t| t.root.is_folded(pane));
+        if self.focused && self.pane_visible(pane) && !folded {
+            return;
+        }
+        let Some(p) = self.panes.get(&pane) else { return };
+        let Some(st) = agentstatus::status(&p.shared.lock(), p.agent, Instant::now()) else { return };
+        let title = if p.cwd_label.is_empty() { st.name.clone() } else { format!("{} · {}", st.name, p.cwd_label) };
+        let (state, text) = match done {
+            Some((ok, secs)) => {
+                let d = agentstatus::duration(Duration::from_secs_f32(secs.max(0.0)));
+                (State::Done(ok), i18n::tf(if ok { S::SmartDoneIn } else { S::SmartFailedIn }, &[&d]))
+            },
+            None => {
+                let mut text = agentstatus::state_text(&st).to_string();
+                if let Some(msg) = &st.msg {
+                    text = format!("{text} · {msg}");
+                }
+                (State::Waiting, text)
+            },
+        };
+        let app_active = self.windows().iter().any(|w| w.focused);
+        if app_active {
+            self.notices.retain(|n| n.pane != pane);
+            let until = Instant::now() + smart::NOTICE_FOR;
+            self.notices.insert(0, Notice { pane, agent: st.agent, title, text, state, until });
+            self.notices.truncate(3);
+            self.redraw_all();
+        } else {
+            if self.cfg.agent_notifications {
+                crate::notify::send(pane, &title, &text);
+            }
+            if done.is_none() {
+                if let Some(g) = &self.gfx {
+                    g.window.request_user_attention(Some(UserAttentionType::Informational));
+                }
+            }
+        }
+    }
+
+    /// Lo que se ve en la ventana enfocada ya no necesita aviso.
+    pub(super) fn prune_notices(&mut self) {
+        if !self.focused {
+            return;
+        }
+        let before = self.notices.len();
+        let visible: Vec<usize> =
+            self.layout.panes.iter().map(|(id, _)| *id).filter(|id| !self.layout.folded.contains(id)).collect();
+        self.notices.retain(|n| !visible.contains(&n.pane));
+        if self.notices.len() != before {
+            self.redraw_all();
+        }
+        if let Some(id) = self.focused_id() {
+            crate::notify::clear(id);
+        }
+    }
+
+    /// Prepara los avisos de macOS (una vez, con la app ya creada).
+    pub(super) fn init_notifications(&self) {
+        let proxy = std::sync::Mutex::new(self.proxy.clone());
+        crate::notify::init(move |pane| {
+            if let Ok(p) = proxy.lock() {
+                let _ = p.send_event(UserEvent::FocusPane(pane));
+            }
+        });
+    }
+}

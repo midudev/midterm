@@ -1,0 +1,717 @@
+//! Puertos TCP en escucha de tus procesos: qué servidores web tienes en marcha, quién los ha
+//! lanzado y desde qué carpeta.
+//!
+//! Se leen con libproc (lo mismo que usa `lsof`), sin lanzar ningún proceso: se recorren los
+//! descriptores de cada proceso del usuario y se quedan los sockets TCP en `LISTEN`. Después se
+//! le pregunta a cada puerto nuevo, una sola vez, si habla HTTP (y el `<title>` de su página).
+//! Todo va en un hilo que duerme mientras nadie pide una lectura: con el panel cerrado no cuesta
+//! nada.
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// Lo que responde un puerto que habla HTTP.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Http {
+    pub status: u16,
+    /// HTTPS: contesta a HTTP con una alerta TLS.
+    pub tls: bool,
+    /// Devuelve una página (`Content-Type: text/html`).
+    pub html: bool,
+    pub title: Option<String>,
+    /// Framework o servidor, si lo dice (`X-Powered-By`, `<meta name="generator">`, Vite…).
+    pub tech: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Port {
+    pub port: u16,
+    pub pid: u32,
+    /// Nombre corto del proceso (`node`, `bun`, `python3.12`…).
+    pub process: String,
+    /// Lo que ejecuta, abreviado: `vite`, `next dev`, `-m http.server 8000`…
+    pub command: String,
+    pub cwd: Option<PathBuf>,
+    /// El proceso y sus padres, del más cercano al más lejano: para saber qué panel lo lanzó.
+    pub ancestors: Vec<u32>,
+    /// Escucha en todas las interfaces (se ve desde otros equipos de la red).
+    pub public: bool,
+    /// Binario de macOS (AirPlay, Handoff…): no es tuyo aunque escuche.
+    pub system: bool,
+    /// Dirección a la que conectarse para hablar con él.
+    addr: IpAddr,
+    pub http: Option<Http>,
+}
+
+impl Port {
+    /// Un servidor web tuyo (lo que sale en el panel sin desplegar «otros»): contesta a `/` sin
+    /// error, o con una página de error del propio servidor (un 500 de desarrollo). Las APIs
+    /// internas (el inspector de Node, las de Claude Code, las DevTools del navegador) responden
+    /// 404 a `/` y se quedan en «otros».
+    pub fn is_web(&self) -> bool {
+        !self.system
+            && self
+                .http
+                .as_ref()
+                .is_some_and(|h| h.tls || (200..400).contains(&h.status) || (h.html && h.status >= 500))
+    }
+
+    pub fn url(&self) -> String {
+        let scheme = if self.http.as_ref().is_some_and(|h| h.tls) { "https" } else { "http" };
+        format!("{scheme}://localhost:{}", self.port)
+    }
+}
+
+/// Peticiones al hilo de los puertos.
+enum Req {
+    Scan,
+    /// Vuelve a preguntar a todos los puertos, también a los que ya conocía.
+    Rescan,
+}
+
+/// El hilo que lee los puertos. Se lanza la primera vez que hace falta y se queda dormido
+/// esperando la siguiente petición.
+pub struct Watcher {
+    tx: mpsc::Sender<Req>,
+}
+
+impl Watcher {
+    /// `done` recibe cada lectura (desde el hilo de los puertos).
+    pub fn spawn(done: impl Fn(Vec<Port>) + Send + 'static) -> Option<Watcher> {
+        let (tx, rx) = mpsc::channel::<Req>();
+        std::thread::Builder::new()
+            .name("ports".into())
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let mut cache: HashMap<(u32, u16), Option<Http>> = HashMap::new();
+                while let Ok(mut req) = rx.recv() {
+                    // Varias peticiones seguidas cuentan como una (la más exigente).
+                    while let Ok(r) = rx.try_recv() {
+                        if matches!(r, Req::Rescan) {
+                            req = Req::Rescan;
+                        }
+                    }
+                    if matches!(req, Req::Rescan) {
+                        cache.clear();
+                    }
+                    done(scan(&mut cache));
+                }
+            })
+            .ok()?;
+        Some(Watcher { tx })
+    }
+
+    pub fn scan(&self) {
+        let _ = self.tx.send(Req::Scan);
+    }
+
+    pub fn rescan(&self) {
+        let _ = self.tx.send(Req::Rescan);
+    }
+}
+
+/// Lee los puertos en escucha y pregunta por HTTP a los que no estén en `cache`.
+pub fn scan(cache: &mut HashMap<(u32, u16), Option<Http>>) -> Vec<Port> {
+    let procs = mac::processes();
+    let me = unsafe { libc::getuid() };
+    let parent: HashMap<u32, u32> = procs.iter().map(|p| (p.pid, p.ppid)).collect();
+    let mut out: Vec<Port> = Vec::new();
+    for p in procs.iter().filter(|p| p.uid == me && p.pid != 0) {
+        let socks = mac::listening(p.pid);
+        if socks.is_empty() {
+            continue;
+        }
+        let path = mac::pid_path(p.pid).unwrap_or_default();
+        let args = mac::args(p.pid);
+        let command = command_label(&args, &p.name);
+        // El nombre del proceso puede ser raro (Claude Code se llama como su versión): mejor el
+        // del ejecutable con que se lanzó.
+        let process = args
+            .first()
+            .and_then(|a| a.rsplit('/').next())
+            .filter(|a| !a.is_empty() && !a.contains(' '))
+            .map_or_else(|| p.name.clone(), str::to_string);
+        let cwd = crate::pane::process_cwd(p.pid);
+        let mut ancestors = vec![p.pid];
+        while let Some(&pp) = parent.get(ancestors.last().unwrap()) {
+            if pp <= 1 || ancestors.len() > 64 || ancestors.contains(&pp) {
+                break;
+            }
+            ancestors.push(pp);
+        }
+        let system = is_system(&path);
+        for s in socks {
+            if let Some(existing) = out.iter_mut().find(|o| o.pid == p.pid && o.port == s.port) {
+                existing.public |= s.public;
+                // Mejor IPv4 que IPv6 para conectar, si escucha en las dos.
+                if existing.addr.is_ipv6() && s.addr.is_ipv4() {
+                    existing.addr = s.addr;
+                }
+                continue;
+            }
+            out.push(Port {
+                port: s.port,
+                pid: p.pid,
+                process: process.clone(),
+                command: command.clone(),
+                cwd: cwd.clone(),
+                ancestors: ancestors.clone(),
+                public: s.public,
+                system,
+                addr: s.addr,
+                http: None,
+            });
+        }
+    }
+    out.sort_by_key(|p| (p.port, p.pid));
+    cache.retain(|k, _| out.iter().any(|p| (p.pid, p.port) == *k));
+    // Los puertos nuevos se preguntan a la vez: la lectura tarda lo que el más lento.
+    let fresh: Vec<(u32, u16, IpAddr)> = out
+        .iter()
+        .filter(|p| !cache.contains_key(&(p.pid, p.port)))
+        .filter(|p| !p.system && probe_allowed(p.port))
+        .map(|p| (p.pid, p.port, p.addr))
+        .collect();
+    let answers: Vec<((u32, u16), Option<Http>)> = std::thread::scope(|sc| {
+        let jobs: Vec<_> = fresh
+            .chunks(fresh.len().div_ceil(8).max(1))
+            .map(|chunk| {
+                sc.spawn(move || {
+                    chunk.iter().map(|&(pid, port, addr)| ((pid, port), probe(addr, port))).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        jobs.into_iter().flat_map(|j| j.join().unwrap_or_default()).collect()
+    });
+    cache.extend(answers);
+    for p in &mut out {
+        p.http = cache.entry((p.pid, p.port)).or_insert(None).clone();
+    }
+    out
+}
+
+/// Para un proceso con SIGTERM (como `kill`).
+pub fn stop(pid: u32) -> bool {
+    pid > 1 && unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) } == 0
+}
+
+fn is_system(path: &str) -> bool {
+    ["/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/", "/Library/Apple/"].iter().any(|p| path.starts_with(p))
+}
+
+/// Puertos de protocolos que no son HTTP: no se les pregunta (Redis, por ejemplo, avisa en su
+/// log de un posible ataque si le llega una petición HTTP).
+fn probe_allowed(port: u16) -> bool {
+    const NOT_HTTP: &[u16] = &[
+        21, 22, 23, 25, 53, 110, 111, 135, 139, 143, 389, 445, 465, 514, 587, 636, 993, 995, 1433, 1521, 1883, 2049,
+        2181, 3306, 3389, 4369, 5222, 5432, 5672, 5900, 6379, 6380, 6443, 8883, 9042, 9092, 9093, 11211, 25672, 26257,
+        27017, 27018, 27019, 28015, 33060,
+    ];
+    !NOT_HTTP.contains(&port)
+}
+
+// ───────────────────────── HTTP ─────────────────────────
+
+/// Pregunta `GET /` y mira si contesta HTTP. Plazos cortos: un puerto que no contesta no
+/// debe frenar la lectura.
+fn probe(addr: IpAddr, port: u16) -> Option<Http> {
+    let target = SocketAddr::new(addr, port);
+    let mut s = TcpStream::connect_timeout(&target, Duration::from_millis(250)).ok()?;
+    let deadline = Instant::now() + Duration::from_millis(900);
+    s.set_write_timeout(Some(Duration::from_millis(300))).ok()?;
+    let req = format!(
+        "GET / HTTP/1.1\r\nHost: localhost:{port}\r\nUser-Agent: midterm\r\nAccept: text/html,*/*\r\nConnection: close\r\n\r\n"
+    );
+    s.write_all(req.as_bytes()).ok()?;
+    let mut buf = Vec::with_capacity(8 * 1024);
+    let mut chunk = [0u8; 8 * 1024];
+    while buf.len() < 64 * 1024 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || s.set_read_timeout(Some(left)).is_err() {
+            break;
+        }
+        match s.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+        if enough(&buf) {
+            break;
+        }
+    }
+    parse_response(&buf)
+}
+
+/// Ya hay bastante para decidir: no es HTTP, es TLS, o llegó la cabecera y el cuerpo entero (o,
+/// si es una página, su `<title>`). Así un servidor que no cierra la conexión no hace esperar.
+fn enough(buf: &[u8]) -> bool {
+    if buf.len() >= 5 && !buf.starts_with(b"HTTP/") {
+        return true;
+    }
+    let Some(end) = find(buf, b"\r\n\r\n") else { return false };
+    let head = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+    let body = buf.len() - end - 4;
+    if find(&buf[end..], b"</title>").is_some() || find(&buf[end..], b"</head>").is_some() {
+        return true;
+    }
+    let length =
+        head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok());
+    match length {
+        Some(n) => body >= n,
+        None => !head.contains("text/html"),
+    }
+}
+
+fn parse_response(buf: &[u8]) -> Option<Http> {
+    // Alerta TLS (0x15 0x03 0x0X): es un servidor HTTPS.
+    if buf.len() >= 2 && buf[0] == 0x15 && buf[1] == 0x03 {
+        return Some(Http { status: 0, tls: true, html: false, title: None, tech: None });
+    }
+    let text = String::from_utf8_lossy(buf);
+    let status_line = text.lines().next()?;
+    let mut parts = status_line.split_whitespace();
+    if !parts.next()?.starts_with("HTTP/") {
+        return None;
+    }
+    let status: u16 = parts.next()?.parse().ok()?;
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let header = |name: &str| {
+        head.lines().skip(1).find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim().eq_ignore_ascii_case(name).then(|| v.trim().to_string())
+        })
+    };
+    // nginx: «The plain HTTP request was sent to HTTPS port».
+    let tls = status == 400 && body.contains("HTTPS port");
+    let html = header("content-type").is_some_and(|c| c.to_ascii_lowercase().contains("text/html"))
+        || body.trim_start().get(..15).is_some_and(|b| b.to_ascii_lowercase().starts_with("<!doctype html"));
+    let title = tag_text(body, "title").map(|t| clean(&decode_entities(&t))).filter(|t| !t.is_empty());
+    let tech = header("x-powered-by")
+        .or_else(|| meta_generator(body))
+        .or_else(|| body.contains("/@vite/client").then(|| "Vite".to_string()))
+        .or_else(|| (body.contains("__next") || body.contains("/_next/")).then(|| "Next.js".to_string()))
+        .or_else(|| header("server"))
+        .map(|t| clean(&t))
+        .filter(|t| !t.is_empty());
+    Some(Http { status, tls, html, title, tech })
+}
+
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w.eq_ignore_ascii_case(needle))
+}
+
+/// Texto de la primera etiqueta `<tag …>…</tag>` (sin distinguir mayúsculas).
+fn tag_text(html: &str, tag: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let open = lower.find(&format!("<{tag}"))?;
+    let start = open + lower[open..].find('>')? + 1;
+    let end = start + lower[start..].find(&format!("</{tag}"))?;
+    Some(html.get(start..end)?.to_string())
+}
+
+fn meta_generator(html: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let at = lower.find("name=\"generator\"")?;
+    let tag_start = lower[..at].rfind('<')?;
+    let tag_end = at + lower[at..].find('>')?;
+    let tag = &html[tag_start..tag_end];
+    let c = tag.to_ascii_lowercase().find("content=\"")? + "content=\"".len();
+    let v = &tag[c..];
+    Some(v[..v.find('"')?].to_string())
+}
+
+fn decode_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&nbsp;", " ")
+}
+
+/// Una sola línea, sin espacios de más y de un largo razonable.
+fn clean(s: &str) -> String {
+    let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    one.chars().filter(|c| !c.is_control()).take(120).collect()
+}
+
+// ───────────────────────── Nombre de lo que ejecuta ─────────────────────────
+
+/// Abrevia la línea de comandos: las rutas, reducidas a lo que dicen (`…/node_modules/vite/bin/
+/// vite.js` → `vite`) y, si el intérprete (`node`, `bun`, `python`…) ejecuta un script, sin él.
+pub fn command_label(args: &[String], name: &str) -> String {
+    const RUNTIMES: &[&str] = &["node", "bun", "deno", "ruby", "php", "java", "tsx", "ts-node", "npx", "bunx"];
+    let Some(first) = args.first() else { return name.to_string() };
+    let base = first.rsplit('/').next().unwrap_or(first);
+    let runtime = RUNTIMES.contains(&base) || base.starts_with("python");
+    let script = args.get(1).is_some_and(|a| {
+        a.contains('/') || [".js", ".mjs", ".cjs", ".ts", ".py", ".rb", ".php"].iter().any(|e| a.ends_with(e))
+    });
+    let rest: Vec<String> = if runtime && script {
+        args[1..].iter().map(|a| short_arg(a)).collect()
+    } else {
+        std::iter::once(base.to_string()).chain(args[1..].iter().map(|a| short_arg(a))).collect()
+    };
+    let label = rest.join(" ");
+    let label = clean(&label);
+    if label.is_empty() {
+        base.to_string()
+    } else {
+        label
+    }
+}
+
+fn short_arg(a: &str) -> String {
+    if !a.contains('/') {
+        return a.to_string();
+    }
+    // El paquete del último `node_modules/` (con `.bin/` y ámbitos `@scope/pkg`).
+    if let Some(i) = a.rfind("node_modules/") {
+        let after = &a[i + "node_modules/".len()..];
+        let after = after.strip_prefix(".bin/").unwrap_or(after);
+        let mut it = after.split('/');
+        let first = it.next().unwrap_or(after);
+        return if first.starts_with('@') { format!("{first}/{}", it.next().unwrap_or("")) } else { first.to_string() };
+    }
+    a.trim_end_matches('/').rsplit('/').next().unwrap_or(a).to_string()
+}
+
+// ───────────────────────── libproc ─────────────────────────
+
+struct Proc {
+    pid: u32,
+    ppid: u32,
+    uid: u32,
+    name: String,
+}
+
+struct Sock {
+    port: u16,
+    public: bool,
+    addr: IpAddr,
+}
+
+mod mac {
+    use super::{IpAddr, Ipv4Addr, Ipv6Addr, Proc, Sock};
+    use std::ffi::c_void;
+
+    const PROC_PIDFDSOCKETINFO: libc::c_int = 3;
+    const PROX_FDTYPE_SOCKET: u32 = 2;
+    const SOCKINFO_TCP: i32 = 2;
+    const TSI_S_LISTEN: i32 = 1;
+    const INI_IPV4: u8 = 0x1;
+    const INI_IPV6: u8 = 0x2;
+
+    /// `struct socket_fdinfo` de `<sys/proc_info.h>` (792 bytes en arm64 y x86_64). Solo se
+    /// leen unos campos, por su posición: un `proc_fileinfo` (24 bytes) y luego `socket_info`,
+    /// cuyo `soi_proto` (la unión con `tcp_sockinfo`) empieza en el byte 240.
+    pub(super) const FDINFO_SIZE: usize = 792;
+    const OFF_FAMILY: usize = 24 + 160;
+    const OFF_KIND: usize = 24 + 232;
+    const PROTO: usize = 24 + 240;
+    // Dentro de `in_sockinfo` (y de `tcp_sockinfo`, que empieza por ella).
+    const OFF_LPORT: usize = PROTO + 4;
+    const OFF_VFLAG: usize = PROTO + 24;
+    const OFF_LADDR: usize = PROTO + 48;
+    const OFF_TCP_STATE: usize = PROTO + 80;
+
+    #[repr(C, align(8))]
+    struct FdInfo([u8; FDINFO_SIZE]);
+
+    fn i32_at(b: &[u8], off: usize) -> i32 {
+        i32::from_ne_bytes(b[off..off + 4].try_into().unwrap())
+    }
+
+    pub(super) fn processes() -> Vec<Proc> {
+        unsafe {
+            let n = libc::proc_listallpids(std::ptr::null_mut(), 0);
+            if n <= 0 {
+                return Vec::new();
+            }
+            let mut pids = vec![0 as libc::pid_t; n as usize + 64];
+            let bytes = (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
+            let n = libc::proc_listallpids(pids.as_mut_ptr() as *mut c_void, bytes);
+            if n <= 0 {
+                return Vec::new();
+            }
+            pids.truncate(n as usize);
+            let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+            pids.iter()
+                .filter_map(|&pid| {
+                    let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+                    let r =
+                        libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, &mut info as *mut _ as *mut c_void, size);
+                    if r != size {
+                        return None;
+                    }
+                    let name = cstr(&info.pbi_name).filter(|s| !s.is_empty()).or_else(|| cstr(&info.pbi_comm))?;
+                    Some(Proc { pid: pid as u32, ppid: info.pbi_ppid, uid: info.pbi_uid, name })
+                })
+                .collect()
+        }
+    }
+
+    fn cstr(b: &[libc::c_char]) -> Option<String> {
+        let bytes: Vec<u8> = b.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// Sockets TCP en `LISTEN` del proceso.
+    pub(super) fn listening(pid: u32) -> Vec<Sock> {
+        let pid = pid as libc::c_int;
+        let mut out = Vec::new();
+        unsafe {
+            let need = libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0);
+            if need <= 0 {
+                return out;
+            }
+            let fd_size = std::mem::size_of::<libc::proc_fdinfo>();
+            let mut fds: Vec<libc::proc_fdinfo> = vec![std::mem::zeroed(); need as usize / fd_size + 16];
+            let got = libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDLISTFDS,
+                0,
+                fds.as_mut_ptr() as *mut c_void,
+                (fds.len() * fd_size) as libc::c_int,
+            );
+            if got <= 0 {
+                return out;
+            }
+            fds.truncate(got as usize / fd_size);
+            let mut info = FdInfo([0; FDINFO_SIZE]);
+            for fd in fds.iter().filter(|f| f.proc_fdtype == PROX_FDTYPE_SOCKET) {
+                let r = libc::proc_pidfdinfo(
+                    pid,
+                    fd.proc_fd,
+                    PROC_PIDFDSOCKETINFO,
+                    info.0.as_mut_ptr() as *mut c_void,
+                    FDINFO_SIZE as libc::c_int,
+                );
+                if r as usize != FDINFO_SIZE {
+                    continue;
+                }
+                if let Some(s) = parse_socket(&info.0) {
+                    out.push(s);
+                }
+            }
+        }
+        out
+    }
+
+    pub(super) fn parse_socket(b: &[u8]) -> Option<Sock> {
+        let family = i32_at(b, OFF_FAMILY);
+        if i32_at(b, OFF_KIND) != SOCKINFO_TCP || !(family == libc::AF_INET || family == libc::AF_INET6) {
+            return None;
+        }
+        if i32_at(b, OFF_TCP_STATE) != TSI_S_LISTEN {
+            return None;
+        }
+        // El puerto va en orden de red dentro de un `int`.
+        let port = u16::from_be(i32_at(b, OFF_LPORT) as u16);
+        if port == 0 {
+            return None;
+        }
+        let vflag = b[OFF_VFLAG];
+        let (addr, public) = if vflag & INI_IPV4 != 0 && vflag & INI_IPV6 == 0 {
+            // `in4in6_addr`: 12 bytes de relleno y la dirección IPv4.
+            let a = Ipv4Addr::new(b[OFF_LADDR + 12], b[OFF_LADDR + 13], b[OFF_LADDR + 14], b[OFF_LADDR + 15]);
+            if a.is_unspecified() {
+                (IpAddr::V4(Ipv4Addr::LOCALHOST), true)
+            } else {
+                (IpAddr::V4(a), !a.is_loopback())
+            }
+        } else {
+            let raw: [u8; 16] = b[OFF_LADDR..OFF_LADDR + 16].try_into().ok()?;
+            let a = Ipv6Addr::from(raw);
+            if let Some(v4) = a.to_ipv4_mapped() {
+                (IpAddr::V4(if v4.is_unspecified() { Ipv4Addr::LOCALHOST } else { v4 }), !v4.is_loopback())
+            } else if a.is_unspecified() {
+                // `::` con IPv4 mapeado (lo normal en Node): mejor conectar por IPv4.
+                let v4 = vflag & INI_IPV4 != 0;
+                (if v4 { IpAddr::V4(Ipv4Addr::LOCALHOST) } else { IpAddr::V6(Ipv6Addr::LOCALHOST) }, true)
+            } else {
+                (IpAddr::V6(a), !a.is_loopback())
+            }
+        };
+        Some(Sock { port, public, addr })
+    }
+
+    pub(super) fn pid_path(pid: u32) -> Option<String> {
+        let mut buf = vec![0u8; 4 * libc::MAXPATHLEN as usize];
+        let n = unsafe { libc::proc_pidpath(pid as libc::c_int, buf.as_mut_ptr() as *mut c_void, buf.len() as u32) };
+        if n <= 0 {
+            return None;
+        }
+        buf.truncate(n as usize);
+        String::from_utf8(buf).ok()
+    }
+
+    /// Argumentos del proceso (`KERN_PROCARGS2`): `argc`, la ruta del ejecutable, relleno y
+    /// luego `argv`.
+    pub(super) fn args(pid: u32) -> Vec<String> {
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut size = buf.len();
+        let r = unsafe {
+            libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr() as *mut c_void, &mut size, std::ptr::null_mut(), 0)
+        };
+        if r != 0 || size < 4 {
+            return Vec::new();
+        }
+        parse_procargs(&buf[..size])
+    }
+
+    pub(super) fn parse_procargs(b: &[u8]) -> Vec<String> {
+        if b.len() < 4 {
+            return Vec::new();
+        }
+        let argc = i32::from_ne_bytes(b[..4].try_into().unwrap()).clamp(0, 256) as usize;
+        let mut i = 4;
+        while i < b.len() && b[i] != 0 {
+            i += 1;
+        }
+        while i < b.len() && b[i] == 0 {
+            i += 1;
+        }
+        let mut out = Vec::with_capacity(argc);
+        for part in b[i..].split(|&c| c == 0).take(argc) {
+            out.push(String::from_utf8_lossy(part).into_owned());
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_our_own_listener_and_talks_http() {
+        // Un servidor HTTP mínimo en un puerto libre de la máquina.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let _keep = l.try_clone().unwrap();
+        std::thread::spawn(move || {
+            for s in l.incoming().take(1) {
+                let mut s = s.unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let body = "<html><head><title> Mi  app &amp; cía </title></head></html>";
+                let res = format!(
+                    "HTTP/1.1 200 OK\r\nX-Powered-By: Next.js\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(res.as_bytes());
+            }
+        });
+        let socks = mac::listening(std::process::id());
+        let s = socks.iter().find(|s| s.port == port).expect("own listener");
+        assert!(!s.public);
+        assert_eq!(s.addr, IpAddr::V4(Ipv4Addr::LOCALHOST));
+
+        let mut cache = HashMap::new();
+        let ports = scan(&mut cache);
+        let p = ports.iter().find(|p| p.port == port && p.pid == std::process::id()).expect("in scan");
+        let http = p.http.as_ref().expect("http");
+        assert_eq!(http.status, 200);
+        assert_eq!(http.title.as_deref(), Some("Mi app & cía"));
+        assert_eq!(http.tech.as_deref(), Some("Next.js"));
+        assert!(p.is_web());
+        assert_eq!(p.url(), format!("http://localhost:{port}"));
+        assert_eq!(p.ancestors[0], std::process::id());
+        // La segunda lectura no vuelve a preguntar (el servidor ya no contestaría).
+        let again = scan(&mut cache);
+        assert!(again.iter().find(|p| p.port == port).unwrap().http.is_some());
+    }
+
+    #[test]
+    fn public_listener_and_procargs() {
+        let l = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let socks = mac::listening(std::process::id());
+        let s = socks.iter().find(|s| s.port == port).expect("own listener");
+        assert!(s.public);
+        assert_eq!(s.addr, IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let args = mac::args(std::process::id());
+        assert!(!args.is_empty());
+        assert!(mac::pid_path(std::process::id()).is_some());
+        drop(l);
+    }
+
+    #[test]
+    fn parses_responses() {
+        let tls = parse_response(&[0x15, 0x03, 0x01, 0x00, 0x02]).unwrap();
+        assert!(tls.tls);
+        assert_eq!(parse_response(b"-ERR unknown command\r\n"), None);
+        assert_eq!(parse_response(b""), None);
+        let vite = parse_response(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html><head><script type=\"module\" src=\"/@vite/client\"></script><TITLE>Vite + React</TITLE>",
+        )
+        .unwrap();
+        assert_eq!(vite.title.as_deref(), Some("Vite + React"));
+        assert_eq!(vite.tech.as_deref(), Some("Vite"));
+        let astro = parse_response(
+            b"HTTP/1.1 302 Found\r\nLocation: /es\r\nServer: nginx\r\n\r\n<meta name=\"generator\" content=\"Astro v5.1\">",
+        )
+        .unwrap();
+        assert_eq!(astro.status, 302);
+        assert_eq!(astro.tech.as_deref(), Some("Astro v5.1"));
+        assert_eq!(astro.title, None);
+        let api = parse_response(b"HTTP/1.0 404 Not Found\r\nServer: SimpleHTTP/0.6 Python/3.12\r\n\r\n").unwrap();
+        assert_eq!(api.tech.as_deref(), Some("SimpleHTTP/0.6 Python/3.12"));
+        assert!(!api.html && vite.html);
+        // Decidir pronto: cabecera y cuerpo completos, aunque el servidor no cierre.
+        assert!(enough(b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\nno"));
+        assert!(!enough(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\nno"));
+        assert!(enough(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{"));
+        assert!(!enough(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html>"));
+        assert!(enough(b"SSH-2.0-OpenSSH"));
+    }
+
+    #[test]
+    fn command_labels() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            command_label(&a(&["node", "/p/app/node_modules/.bin/vite", "--port", "3000"]), "node"),
+            "vite --port 3000"
+        );
+        assert_eq!(
+            command_label(
+                &a(&["/opt/node", "/p/node_modules/.pnpm/next@15/node_modules/next/dist/bin/next", "dev"]),
+                "node"
+            ),
+            "next dev"
+        );
+        assert_eq!(command_label(&a(&["node", "/p/node_modules/@astrojs/cli/bin.js"]), "node"), "@astrojs/cli");
+        assert_eq!(
+            command_label(&a(&["python3", "-m", "http.server", "8000"]), "Python"),
+            "python3 -m http.server 8000"
+        );
+        assert_eq!(command_label(&a(&["/opt/bin/bun", "run", "dev"]), "bun"), "bun run dev");
+        assert_eq!(command_label(&a(&["bun", "--hot", "server.ts"]), "bun"), "bun --hot server.ts");
+        assert_eq!(command_label(&a(&["bun", "server.ts"]), "bun"), "server.ts");
+        assert_eq!(command_label(&a(&["next-server (v15.0.3)"]), "node"), "next-server (v15.0.3)");
+        assert_eq!(command_label(&a(&["/usr/local/bin/caddy", "run"]), "caddy"), "caddy run");
+        assert_eq!(command_label(&[], "rapportd"), "rapportd");
+        assert_eq!(command_label(&a(&["node"]), "node"), "node");
+    }
+
+    #[test]
+    fn procargs_layout() {
+        let mut b = 2i32.to_ne_bytes().to_vec();
+        b.extend_from_slice(b"/usr/bin/node\0\0\0\0node\0server.js\0PATH=/bin\0");
+        assert_eq!(mac::parse_procargs(&b), vec!["node".to_string(), "server.js".to_string()]);
+    }
+
+    #[test]
+    fn system_and_probe_lists() {
+        assert!(is_system("/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter"));
+        assert!(is_system("/usr/libexec/rapportd"));
+        assert!(!is_system("/opt/homebrew/bin/node"));
+        assert!(!probe_allowed(6379) && !probe_allowed(5432) && probe_allowed(3000) && probe_allowed(5173));
+    }
+}

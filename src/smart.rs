@@ -1,0 +1,1055 @@
+//! Paneles inteligentes: los agentes de todas las pestañas y los servidores web en marcha.
+//!
+//! Son hojas del árbol de paneles de la pestaña, como un terminal (se dividen, se redimensionan,
+//! se mueven con ⌘⌥ + flechas y se cierran con ⌘W), pero no tienen shell: los dibuja midterm con
+//! lo que sabe de todos los paneles y del sistema. Este módulo es solo la vista; los datos los
+//! prepara la App en cada frame (`Data`) y lo que hay que hacer vuelve como `Intent`.
+
+use std::time::{Duration, Instant};
+
+use winit::event::KeyEvent;
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+use winit::window::CursorIcon;
+
+use crate::agents::Agent;
+use crate::agentstatus::{self, State, Status};
+use crate::config::Color;
+use crate::draw::{truncate, Ctx};
+use crate::font;
+use crate::i18n::{self, t, tf, S};
+use crate::icons::Icon;
+use crate::layout::Rect;
+use crate::ports::Port;
+use crate::renderer::{L_PANE_UI, L_TERM, L_TOP, L_UI};
+
+/// Cuánto dura la confirmación de «parar» un servidor.
+const CONFIRM: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Agents,
+    Ports,
+}
+
+impl Kind {
+    pub fn icon(self) -> Icon {
+        match self {
+            Kind::Agents => Icon::Bot,
+            Kind::Ports => Icon::Globe,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        t(match self {
+            Kind::Agents => S::SmartAgents,
+            Kind::Ports => S::SmartPorts,
+        })
+    }
+}
+
+/// Un agente, tal como lo ve el panel.
+pub struct AgentRow {
+    pub pane: usize,
+    pub status: Status,
+    /// Carpeta del panel.
+    pub project: String,
+    /// Se ve ahora mismo (no hace falta ir).
+    pub here: bool,
+}
+
+/// Un puerto, con el panel de midterm que lo lanzó (si lo lanzó uno).
+pub struct PortRow {
+    pub port: Port,
+    pub pane: Option<usize>,
+    pub place: Option<String>,
+    /// Carpeta del proceso, abreviada (`~/Dev/app`).
+    pub project: String,
+}
+
+pub struct Data<'a> {
+    pub agents: &'a [AgentRow],
+    pub ports: &'a [PortRow],
+    /// Aún no ha llegado la primera lectura de puertos.
+    pub ports_loading: bool,
+    pub now: Instant,
+    /// Paso del indicador de trabajo (el mismo que el de las pestañas).
+    pub spin: u64,
+}
+
+/// Lo que la App tiene que hacer tras un evento del panel.
+#[derive(Debug, PartialEq)]
+pub enum Intent {
+    None,
+    Redraw,
+    Close,
+    /// Ir al panel: su ventana, su pestaña y el foco.
+    Go(usize),
+    /// Detener lo que hace el agente del panel (Esc, como al pulsarlo en él).
+    Interrupt(usize),
+    Open(String),
+    Copy(String),
+    /// Parar el proceso (ya confirmado).
+    Kill(u32),
+    Reload,
+    /// Devolver el foco al terminal.
+    Unfocus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Btn {
+    Go,
+    Interrupt,
+    Open,
+    Copy,
+    Kill,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hit {
+    Close,
+    Reload,
+    Others,
+    Row(usize),
+    Button(usize, Btn),
+    Place(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowKey {
+    Pane(usize),
+    Port(u32, u16),
+}
+
+/// Lo que se puede hacer con cada fila dibujada (para el teclado y el ratón).
+#[derive(Clone)]
+struct RowAct {
+    key: RowKey,
+    pane: Option<usize>,
+    url: Option<String>,
+    /// El agente trabaja: se puede detener.
+    working: bool,
+    /// Ya se ve: no hace falta ir.
+    here: bool,
+    top: f32,
+    h: f32,
+}
+
+pub struct SmartPane {
+    pub kind: Kind,
+    selected: Option<RowKey>,
+    /// Desplazamiento de la lista, en píxeles.
+    scroll: f32,
+    /// Hay que asegurarse de que la fila elegida se ve (tras moverse con el teclado).
+    reveal: bool,
+    hits: Vec<(Rect, Hit)>,
+    hover: Option<Hit>,
+    /// Puertos que no son web (desplegados).
+    show_others: bool,
+    /// «Parar» pulsado una vez: hasta cuándo vale la confirmación.
+    confirm: Option<(u32, u16, Instant)>,
+    rows: Vec<RowAct>,
+    body: Rect,
+    content_h: f32,
+}
+
+impl SmartPane {
+    pub fn new(kind: Kind) -> SmartPane {
+        SmartPane {
+            kind,
+            selected: None,
+            scroll: 0.0,
+            reveal: false,
+            hits: Vec::new(),
+            hover: None,
+            show_others: false,
+            confirm: None,
+            rows: Vec::new(),
+            body: Rect::default(),
+            content_h: 0.0,
+        }
+    }
+
+    /// Cuándo hay que volver a dibujar aunque no pase nada (caduca la confirmación de parar).
+    pub fn wake(&self) -> Option<Instant> {
+        self.confirm.map(|(_, _, until)| until)
+    }
+
+    // ───────────────────────── Teclado y ratón ─────────────────────────
+
+    pub fn key(&mut self, ev: &KeyEvent, mods: ModifiersState, now: Instant) -> Intent {
+        if mods.control_key() || mods.alt_key() {
+            return Intent::None;
+        }
+        let ch = match ev.key_without_modifiers().as_ref() {
+            Key::Character(c) => c.to_lowercase(),
+            _ => String::new(),
+        };
+        let n = self.rows.len();
+        let cur = self.selected.and_then(|k| self.rows.iter().position(|r| r.key == k));
+        let select = |me: &mut SmartPane, i: usize| {
+            me.selected = me.rows.get(i).map(|r| r.key);
+            me.reveal = true;
+            Intent::Redraw
+        };
+        let row = cur.and_then(|i| self.rows.get(i)).cloned();
+        match &ev.logical_key {
+            Key::Named(NamedKey::Escape) => return Intent::Unfocus,
+            Key::Named(NamedKey::ArrowDown) if n > 0 => return select(self, cur.map_or(0, |i| (i + 1).min(n - 1))),
+            Key::Named(NamedKey::ArrowUp) if n > 0 => return select(self, cur.map_or(n - 1, |i| i.saturating_sub(1))),
+            Key::Named(NamedKey::Home) if n > 0 => return select(self, 0),
+            Key::Named(NamedKey::End) if n > 0 => return select(self, n - 1),
+            Key::Named(NamedKey::PageDown) if n > 0 => return select(self, cur.map_or(0, |i| (i + 5).min(n - 1))),
+            Key::Named(NamedKey::PageUp) if n > 0 => return select(self, cur.map_or(0, |i| i.saturating_sub(5))),
+            Key::Named(NamedKey::Enter) => {
+                return match (self.kind, row) {
+                    (Kind::Agents, Some(r)) => r.pane.map_or(Intent::None, Intent::Go),
+                    (Kind::Ports, Some(r)) => match (r.url, r.pane) {
+                        (Some(u), _) => Intent::Open(u),
+                        (None, Some(p)) => Intent::Go(p),
+                        _ => Intent::None,
+                    },
+                    _ => Intent::None,
+                };
+            },
+            _ => {},
+        }
+        match (self.kind, ch.as_str()) {
+            (_, "j") if n > 0 => select(self, cur.map_or(0, |i| (i + 1).min(n - 1))),
+            (_, "k") if n > 0 => select(self, cur.map_or(n - 1, |i| i.saturating_sub(1))),
+            (_, "g") => row.and_then(|r| r.pane).map_or(Intent::None, Intent::Go),
+            (Kind::Agents, "s") => match row {
+                Some(RowAct { pane: Some(p), working: true, .. }) => Intent::Interrupt(p),
+                _ => Intent::None,
+            },
+            (Kind::Ports, "o") => row.and_then(|r| r.url).map_or(Intent::None, Intent::Open),
+            (Kind::Ports, "c" | "y") => row.and_then(|r| r.url).map_or(Intent::None, Intent::Copy),
+            (Kind::Ports, "x") => match row {
+                Some(RowAct { key: RowKey::Port(pid, port), .. }) => self.kill(pid, port, now),
+                _ => Intent::None,
+            },
+            (Kind::Ports, "a") => {
+                self.show_others = !self.show_others;
+                Intent::Redraw
+            },
+            (Kind::Ports, "r") => Intent::Reload,
+            _ => Intent::None,
+        }
+    }
+
+    /// «Parar» pide confirmación: la primera vez solo cambia el botón.
+    fn kill(&mut self, pid: u32, port: u16, now: Instant) -> Intent {
+        match self.confirm {
+            Some((p, q, until)) if p == pid && q == port && now < until => {
+                self.confirm = None;
+                Intent::Kill(pid)
+            },
+            _ => {
+                self.confirm = Some((pid, port, now + CONFIRM));
+                Intent::Redraw
+            },
+        }
+    }
+
+    fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
+        // Botones antes que su fila (los dos están en la lista; los botones van detrás).
+        self.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, h)| *h)
+    }
+
+    /// Ratón encima: devuelve si hay que repintar y el cursor.
+    pub fn mouse_move(&mut self, x: f32, y: f32) -> (bool, CursorIcon) {
+        let hit = self.hit_at(x, y);
+        let changed = hit != self.hover;
+        self.hover = hit;
+        let icon = match hit {
+            Some(Hit::Row(_)) if self.kind == Kind::Ports => CursorIcon::Default,
+            Some(_) => CursorIcon::Pointer,
+            None => CursorIcon::Default,
+        };
+        (changed, icon)
+    }
+
+    /// El ratón se ha ido del panel.
+    pub fn leave(&mut self) -> bool {
+        self.hover.take().is_some()
+    }
+
+    pub fn press(&mut self, x: f32, y: f32, now: Instant) -> Intent {
+        let Some(hit) = self.hit_at(x, y) else { return Intent::None };
+        let row = |i: usize| self.rows.get(i).cloned();
+        match hit {
+            Hit::Close => Intent::Close,
+            Hit::Reload => Intent::Reload,
+            Hit::Others => {
+                self.show_others = !self.show_others;
+                Intent::Redraw
+            },
+            Hit::Row(i) => {
+                let Some(r) = row(i) else { return Intent::None };
+                self.selected = Some(r.key);
+                match (self.kind, r.pane) {
+                    (Kind::Agents, Some(p)) => Intent::Go(p),
+                    _ => Intent::Redraw,
+                }
+            },
+            Hit::Place(i) => row(i).and_then(|r| r.pane).map_or(Intent::None, Intent::Go),
+            Hit::Button(i, b) => {
+                let Some(r) = row(i) else { return Intent::None };
+                self.selected = Some(r.key);
+                match (b, r.key) {
+                    (Btn::Go, _) => r.pane.map_or(Intent::None, Intent::Go),
+                    (Btn::Interrupt, _) => r.pane.map_or(Intent::None, Intent::Interrupt),
+                    (Btn::Open, _) => r.url.map_or(Intent::None, Intent::Open),
+                    (Btn::Copy, _) => r.url.map_or(Intent::None, Intent::Copy),
+                    (Btn::Kill, RowKey::Port(pid, port)) => self.kill(pid, port, now),
+                    (Btn::Kill, _) => Intent::None,
+                }
+            },
+        }
+    }
+
+    /// Rueda o trackpad (píxeles). Devuelve si se ha movido.
+    pub fn wheel(&mut self, dy: f32) -> bool {
+        let max = (self.content_h - self.body.h).max(0.0);
+        let new = (self.scroll - dy).clamp(0.0, max);
+        let moved = (new - self.scroll).abs() >= 0.5;
+        self.scroll = new;
+        moved
+    }
+
+    // ───────────────────────── Dibujo ─────────────────────────
+
+    pub fn draw(&mut self, ctx: &mut Ctx, rect: Rect, focused: bool, data: &Data) {
+        self.hits.clear();
+        self.rows.clear();
+        if rect.w <= 0.0 || rect.h <= 0.0 {
+            return;
+        }
+        if self.confirm.is_some_and(|(_, _, until)| data.now >= until) {
+            self.confirm = None;
+        }
+        let theme = ctx.theme;
+        let ch = ctx.fonts.cell_h;
+        let bg = Color([theme.bg.0[0], theme.bg.0[1], theme.bg.0[2], 1.0]);
+        ctx.rect(L_TERM, rect, bg);
+
+        let bar_h = (ch * 2.2).round();
+        let foot_h = if focused && rect.h > bar_h + 10.0 * ch { (ch * 1.8).round() } else { 0.0 };
+        self.body = Rect::new(rect.x, rect.y + bar_h, rect.w, rect.h - bar_h - foot_h);
+        self.draw_bar(ctx, Rect::new(rect.x, rect.y, rect.w, bar_h), focused, data, bg);
+        if foot_h > 0.0 {
+            self.draw_footer(ctx, Rect::new(rect.x, rect.y + rect.h - foot_h, rect.w, foot_h), bg);
+        }
+        match self.kind {
+            Kind::Agents => self.draw_agents(ctx, focused, data),
+            Kind::Ports => self.draw_ports(ctx, focused, data),
+        }
+    }
+
+    fn draw_bar(&mut self, ctx: &mut Ctx, bar: Rect, focused: bool, data: &Data, bg: Color) {
+        let theme = ctx.theme;
+        let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
+        let line = s.round().max(1.0);
+        ctx.rect(L_PANE_UI, bar, bg);
+        let edge = if focused { theme.accent.alpha(0.7) } else { theme.border };
+        ctx.frame.rect(L_PANE_UI, bar.x, bar.y + bar.h - line, bar.w, line, edge);
+        let ty = (bar.y + (bar.h - ch) / 2.0).round();
+        let dim = |c: Color| if focused { c } else { c.mix(bg, 0.25) };
+
+        // Botones a la derecha: cerrar y, en el de puertos, recargar.
+        let bs = (bar.h * 0.68).round();
+        let by = (bar.y + (bar.h - bs) / 2.0).round();
+        let mut bx = bar.x + bar.w - bs - (8.0 * s).round();
+        let mut buttons = vec![(Hit::Close, Icon::Close)];
+        if self.kind == Kind::Ports {
+            buttons.push((Hit::Reload, Icon::Reload));
+        }
+        for (hit, icon) in buttons {
+            let r = Rect::new(bx, by, bs, bs);
+            icon_button(
+                ctx,
+                L_PANE_UI,
+                r,
+                icon,
+                self.hover == Some(hit),
+                None,
+                if icon == Icon::Close { 0.62 } else { 0.5 },
+            );
+            self.hits.push((r, hit));
+            bx -= bs + (2.0 * s).round();
+        }
+        let right = bx + bs - (6.0 * s).round();
+
+        let mut x = bar.x + (cw * 1.5).round();
+        let icon_px = (ch * 0.95).min(bar.h * 0.6).round() as u32;
+        if let Some(g) = ctx.renderer.icon(self.kind.icon(), icon_px) {
+            let iy = (bar.y + (bar.h - icon_px as f32) / 2.0).round();
+            ctx.frame.glyph(L_PANE_UI, &g, x, iy, dim(theme.accent));
+            x += icon_px as f32 + (cw * 0.7).round();
+        }
+        x = ctx.text(L_PANE_UI, x, ty, self.kind.title(), dim(theme.fg), font::BOLD) + cw * 1.5;
+
+        // Resumen: qué te espera, qué trabaja / cuántos servidores hay.
+        let parts: Vec<(String, Color)> = match self.kind {
+            Kind::Agents => {
+                let count = |f: fn(State) -> bool| data.agents.iter().filter(|a| f(a.status.state)).count();
+                let waiting = count(|s| s == State::Waiting);
+                let working = count(|s| s == State::Working);
+                let mut v = Vec::new();
+                if waiting > 0 {
+                    v.push((i18n::plural(waiting, S::SmartWaiting1, S::SmartWaitingN), theme.accent));
+                }
+                if working > 0 {
+                    v.push((i18n::plural(working, S::SmartWorking1, S::SmartWorkingN), theme.muted));
+                }
+                v
+            },
+            Kind::Ports => {
+                let web = data.ports.iter().filter(|p| p.port.is_web()).count();
+                if data.ports_loading {
+                    vec![]
+                } else {
+                    vec![(i18n::plural(web, S::SmartServers1, S::SmartServersN), theme.muted)]
+                }
+            },
+        };
+        for (text, color) in parts {
+            let room = ((right - x) / cw).floor() as usize;
+            if room < 4 {
+                break;
+            }
+            let t = truncate(&text, room);
+            x = ctx.text(L_PANE_UI, x, ty, &t, dim(color), font::REGULAR) + cw * 1.5;
+        }
+    }
+
+    fn draw_footer(&self, ctx: &mut Ctx, r: Rect, bg: Color) {
+        let theme = ctx.theme;
+        let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
+        let line = s.round().max(1.0);
+        ctx.rect(L_PANE_UI, r, bg);
+        ctx.frame.rect(L_PANE_UI, r.x, r.y, r.w, line, theme.border);
+        let ty = (r.y + (r.h - ch) / 2.0).round();
+        let hints: Vec<(&str, &str)> = match self.kind {
+            Kind::Agents => vec![
+                ("↑↓", t(S::SmartHintSelect)),
+                ("⏎", t(S::SmartHintGo)),
+                ("s", t(S::SmartHintInterrupt)),
+                ("esc", t(S::SmartHintBack)),
+            ],
+            Kind::Ports => vec![
+                ("↑↓", t(S::SmartHintSelect)),
+                ("⏎", t(S::SmartHintOpen)),
+                ("c", t(S::SmartHintCopy)),
+                ("x", t(S::SmartHintStop)),
+                ("g", t(S::SmartHintGo)),
+                ("a", t(S::SmartHintOthers)),
+                ("r", t(S::SmartHintReload)),
+            ],
+        };
+        let mut x = r.x + (cw * 1.5).round();
+        let end = r.x + r.w - cw;
+        for (k, v) in hints {
+            let w = ctx.text_width(k) + cw * 0.6 + ctx.text_width(v);
+            if x + w > end {
+                break;
+            }
+            let x2 = ctx.text(L_PANE_UI, x, ty, k, theme.fg.alpha(0.85), font::REGULAR);
+            x = ctx.text(L_PANE_UI, x2 + cw * 0.6, ty, v, theme.muted, font::REGULAR) + cw * 2.0;
+        }
+    }
+
+    /// Coloca el desplazamiento para que se vea la fila elegida y lo limita al contenido.
+    fn settle_scroll(&mut self) {
+        let max = (self.content_h - self.body.h).max(0.0);
+        if std::mem::take(&mut self.reveal) {
+            if let Some(r) = self.selected.and_then(|k| self.rows.iter().find(|r| r.key == k)) {
+                if r.top < self.scroll {
+                    self.scroll = r.top;
+                } else if r.top + r.h > self.scroll + self.body.h {
+                    self.scroll = r.top + r.h - self.body.h;
+                }
+            }
+        }
+        self.scroll = self.scroll.clamp(0.0, max);
+    }
+
+    fn draw_agents(&mut self, ctx: &mut Ctx, focused: bool, data: &Data) {
+        let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
+        let body = self.body;
+        if data.agents.is_empty() {
+            self.content_h = 0.0;
+            center_text(ctx, body, t(S::SmartNoAgents), Some(t(S::SmartNoAgentsDetail)));
+            return;
+        }
+        // Primero las medidas (para el desplazamiento) y luego el dibujo.
+        let mut top = (ch * 0.4).round();
+        for a in data.agents {
+            let lines = if a.status.msg.is_some() || a.status.background > 0 { 3.0 } else { 2.0 };
+            let h = ((lines + 1.1) * ch).round();
+            self.rows.push(RowAct {
+                key: RowKey::Pane(a.pane),
+                pane: Some(a.pane),
+                url: None,
+                working: a.status.state == State::Working,
+                here: a.here,
+                top,
+                h,
+            });
+            top += h;
+        }
+        self.content_h = top + (ch * 0.4).round();
+        self.settle_scroll();
+
+        let theme = ctx.theme;
+        let pad = (cw * 1.5).round();
+        let logo_px = (ch * 1.15).round();
+        let text_x0 = body.x + pad + logo_px + (cw * 1.0).round();
+        let bs = (ch * 1.45).round();
+        for (i, a) in data.agents.iter().enumerate() {
+            let RowAct { top, h, here, working, .. } = self.rows[i].clone();
+            let y = (body.y + top - self.scroll).round();
+            if y + h <= body.y || y >= body.y + body.h {
+                continue;
+            }
+            let r = Rect::new(body.x, y, body.w, h);
+            let selected = self.selected == Some(RowKey::Pane(a.pane));
+            let hovered = matches!(self.hover, Some(Hit::Row(j) | Hit::Button(j, _) | Hit::Place(j)) if j == i);
+            row_background(ctx, r, selected, hovered, focused);
+            self.hits.push((r, Hit::Row(i)));
+
+            let st = &a.status;
+            let color = state_color(theme, st.state);
+            let line1 = (y + (ch * 0.55)).round();
+            let line2 = line1 + ch;
+            let line3 = line2 + ch;
+            let right_edge = r.x + r.w - pad;
+
+            // Logo del agente (o el estado, si no tiene).
+            let lx = body.x + pad;
+            let ly = (line1 + (ch - logo_px) / 2.0).round();
+            if !draw_logo(ctx, st.agent, lx, ly, logo_px as u32, theme.fg) {
+                let d = (ch * 0.45).round();
+                ctx.rounded(
+                    L_TERM,
+                    Rect::new(lx + ((logo_px - d) / 2.0).round(), ly + ((logo_px - d) / 2.0).round(), d, d),
+                    d / 2.0,
+                    color,
+                );
+            }
+
+            // Línea 1: nombre y carpeta.
+            let room = ((right_edge - text_x0) / cw).floor().max(1.0) as usize;
+            let name = truncate(&st.name, room);
+            let mut x = ctx.text(L_TERM, text_x0, line1, &name, theme.fg, font::BOLD);
+            let room = ((right_edge - x - cw) / cw).floor();
+            if room >= 4.0 && !a.project.is_empty() {
+                x += cw;
+                ctx.text(L_TERM, x, line1, &truncate(&a.project, room as usize), theme.muted, font::REGULAR);
+            }
+
+            // Botones (con el ratón encima o la fila elegida): detener e ir.
+            let mut buttons: Vec<(Btn, Icon)> = Vec::new();
+            if !here {
+                buttons.push((Btn::Go, Icon::ArrowRight));
+            }
+            if working && st.precise {
+                buttons.push((Btn::Interrupt, Icon::Stop));
+            }
+            let show_buttons = hovered || (selected && focused);
+            let mut text_end = right_edge;
+            if show_buttons && !buttons.is_empty() {
+                let by = (line2 + (ch - bs) / 2.0 + ch * 0.5).round();
+                let mut bx = right_edge - bs;
+                for (b, icon) in buttons {
+                    let br = Rect::new(bx, by, bs, bs);
+                    let over = self.hover == Some(Hit::Button(i, b));
+                    let tint = (b == Btn::Interrupt).then_some(theme.error);
+                    icon_button(ctx, L_TERM, br, icon, over, tint, 0.55);
+                    self.hits.push((br, Hit::Button(i, b)));
+                    bx -= bs + (3.0 * s).round();
+                }
+                text_end = bx + bs - cw;
+            }
+
+            // Línea 2: el estado y cuánto lleva.
+            let mark = (ch * 0.42).round();
+            let mx = text_x0 + mark / 2.0;
+            let my = line2 + ch / 2.0;
+            match st.state {
+                State::Working => crate::draw::draw_spinner(ctx, L_TERM, mx, my, (ch * 0.62).round(), data.spin, color),
+                State::Idle => {
+                    let ring = Rect::new((mx - mark / 2.0).round(), (my - mark / 2.0).round(), mark, mark);
+                    ctx.rounded(L_TERM, ring, mark / 2.0, theme.muted.alpha(0.55));
+                },
+                _ => {
+                    let dot = Rect::new((mx - mark / 2.0).round(), (my - mark / 2.0).round(), mark, mark);
+                    ctx.rounded(L_TERM, dot, mark / 2.0, color);
+                },
+            }
+            let sx = text_x0 + mark + cw;
+            let mut status = agentstatus::state_text(st).to_string();
+            if let Some(since) = st.since {
+                let d = agentstatus::duration(data.now.saturating_duration_since(since));
+                let when = match st.state {
+                    State::Working | State::Waiting => d,
+                    _ => tf(S::SmartAgo, &[&d]),
+                };
+                status = format!("{status} · {when}");
+            }
+            let room = ((text_end - sx) / cw).floor().max(1.0) as usize;
+            let text_color = if st.state == State::Idle { theme.muted } else { color };
+            ctx.text(L_TERM, sx, line2, &truncate(&status, room), text_color, font::REGULAR);
+
+            // Línea 3: lo que dice que hace y los subagentes.
+            let mut detail = st.msg.clone().unwrap_or_default();
+            if st.background > 0 {
+                let bg = i18n::plural(st.background, S::SmartSubagents1, S::SmartSubagentsN);
+                detail = if detail.is_empty() { bg } else { format!("{detail} · {bg}") };
+            }
+            if !detail.is_empty() {
+                let room = ((text_end - sx) / cw).floor().max(1.0) as usize;
+                ctx.text(L_TERM, sx, line3, &truncate(&detail, room), theme.muted, font::REGULAR);
+            }
+        }
+    }
+
+    fn draw_ports(&mut self, ctx: &mut Ctx, focused: bool, data: &Data) {
+        let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
+        let theme = ctx.theme;
+        let body = self.body;
+        if data.ports_loading {
+            self.content_h = 0.0;
+            center_text(ctx, body, t(S::SmartPortsLoading), None);
+            return;
+        }
+        let web: Vec<&PortRow> = data.ports.iter().filter(|p| p.port.is_web()).collect();
+        let others: Vec<&PortRow> = data.ports.iter().filter(|p| !p.port.is_web()).collect();
+        let row_h = (3.1 * ch).round();
+        let toggle_h = (2.0 * ch).round();
+        let empty_h = if web.is_empty() { (5.0 * ch).round() } else { 0.0 };
+
+        // Medidas: servidores web, el desplegable de los demás y, abierto, sus filas.
+        let mut top = (ch * 0.4).round() + empty_h;
+        let mut list: Vec<(&PortRow, bool)> = web.iter().map(|p| (*p, true)).collect();
+        for p in &web {
+            self.rows.push(port_act(p, top, row_h));
+            top += row_h;
+        }
+        let toggle_top = top;
+        if !others.is_empty() {
+            top += toggle_h;
+            if self.show_others {
+                for p in &others {
+                    self.rows.push(port_act(p, top, row_h));
+                    list.push((p, false));
+                    top += row_h;
+                }
+            }
+        }
+        self.content_h = top + (ch * 0.4).round();
+        self.settle_scroll();
+
+        if web.is_empty() {
+            let r = Rect::new(body.x, (body.y + ch * 0.4 - self.scroll).round(), body.w, empty_h);
+            if r.y + r.h > body.y {
+                center_text(ctx, r, t(S::SmartNoServers), Some(t(S::SmartNoServersDetail)));
+            }
+        }
+
+        let pad = (cw * 1.5).round();
+        let num_w = 7.0 * cw;
+        let bs = (ch * 1.45).round();
+        for (i, (p, is_web)) in list.iter().enumerate() {
+            let RowAct { top, h, .. } = self.rows[i].clone();
+            let y = (body.y + top - self.scroll).round();
+            if y + h <= body.y || y >= body.y + body.h {
+                continue;
+            }
+            let r = Rect::new(body.x, y, body.w, h);
+            let key = RowKey::Port(p.port.pid, p.port.port);
+            let selected = self.selected == Some(key);
+            let hovered = matches!(self.hover, Some(Hit::Row(j) | Hit::Button(j, _) | Hit::Place(j)) if j == i);
+            row_background(ctx, r, selected, hovered, focused);
+            self.hits.push((r, Hit::Row(i)));
+            let line1 = (y + ch * 0.55).round();
+            let line2 = line1 + ch;
+            let right_edge = r.x + r.w - pad;
+            let faded = |c: Color| if *is_web { c } else { c.mix(theme.bg, 0.3) };
+
+            // Puerto.
+            let num = format!(":{}", p.port.port);
+            let num_color = if *is_web { theme.accent } else { theme.muted };
+            ctx.text(L_TERM, r.x + pad, line1, &num, num_color, font::BOLD);
+            let tx = r.x + pad + num_w;
+
+            // Botones, centrados en la fila: ir a la pestaña que lo lanzó, abrir, copiar y parar
+            // (con confirmación). Ocupan el sitio de lo que va a la derecha de las dos líneas.
+            let confirming = self.confirm.is_some_and(|(pid, port, _)| pid == p.port.pid && port == p.port.port);
+            let show_buttons = hovered || (selected && focused) || confirming;
+            let mut right = right_edge;
+            if show_buttons {
+                let by = (y + (h - bs) / 2.0).round();
+                let mut bx = right_edge;
+                let mut buttons: Vec<(Btn, Icon)> = vec![(Btn::Kill, Icon::Trash)];
+                if p.port.http.is_some() {
+                    buttons.push((Btn::Copy, Icon::Copy));
+                    buttons.push((Btn::Open, Icon::ExternalLink));
+                }
+                if p.pane.is_some() {
+                    buttons.push((Btn::Go, Icon::ArrowRight));
+                }
+                for (b, icon) in buttons {
+                    let over = self.hover == Some(Hit::Button(i, b));
+                    if b == Btn::Kill && confirming {
+                        let label = t(S::SmartConfirmStop);
+                        let w = (ctx.text_width(label) + 2.0 * cw).round();
+                        bx -= w;
+                        let br = Rect::new(bx, by, w, bs);
+                        ctx.rounded(L_TERM, br, (5.0 * s).round(), theme.error.alpha(if over { 0.32 } else { 0.22 }));
+                        let ty = (br.y + (bs - ch) / 2.0).round();
+                        ctx.text(L_TERM, br.x + cw, ty, label, theme.error, font::BOLD);
+                        self.hits.push((br, Hit::Button(i, b)));
+                    } else {
+                        bx -= bs;
+                        let br = Rect::new(bx, by, bs, bs);
+                        let tint = (b == Btn::Kill).then_some(theme.error);
+                        icon_button(ctx, L_TERM, br, icon, over, tint, 0.55);
+                        self.hits.push((br, Hit::Button(i, b)));
+                    }
+                    bx -= (3.0 * s).round();
+                }
+                right = bx - cw;
+            }
+
+            // Línea 1: título de la página (o lo que ejecuta) y, a la derecha, el framework.
+            let http = p.port.http.as_ref();
+            let tag = http.and_then(|h| {
+                h.tech.clone().or_else(|| (h.status != 200 && h.status != 0).then(|| h.status.to_string()))
+            });
+            let mut l1_right = right;
+            if let (Some(tag), false) = (tag.as_ref(), show_buttons) {
+                let tag = truncate(tag, 16);
+                let w = ctx.text_width(&tag);
+                if tx + w + 8.0 * cw < right {
+                    ctx.text(L_TERM, (right - w).round(), line1, &tag, faded(theme.muted), font::REGULAR);
+                    l1_right = right - w - cw;
+                }
+            }
+            let title = http.and_then(|h| h.title.clone()).unwrap_or_else(|| p.port.command.clone());
+            let room = ((l1_right - tx) / cw).floor().max(1.0) as usize;
+            ctx.text(L_TERM, tx, line1, &truncate(&title, room), faded(theme.fg), font::REGULAR);
+
+            // Línea 2: proceso y carpeta; a la derecha (sin botones), la pestaña que lo lanzó o si
+            // se ve en la red.
+            let mut l2_right = right;
+            if let Some(place) = p.place.as_ref().filter(|_| !show_buttons) {
+                let w = ctx.text_width(place);
+                let px = (right_edge - w).round();
+                let over = self.hover == Some(Hit::Place(i));
+                ctx.text(L_TERM, px, line2, place, if over { theme.accent } else { theme.muted }, font::REGULAR);
+                self.hits.push((Rect::new(px - cw * 0.5, line2, w + cw, ch), Hit::Place(i)));
+                l2_right = px - cw * 2.0;
+            }
+            if p.port.public && !show_buttons {
+                let lan = t(S::SmartOnNetwork);
+                let w = ctx.text_width(lan);
+                if tx + w + 10.0 * cw < l2_right {
+                    ctx.text(L_TERM, (l2_right - w).round(), line2, lan, faded(theme.ansi[3]), font::REGULAR);
+                    l2_right -= w + cw * 2.0;
+                }
+            }
+            let what = if http.and_then(|h| h.title.as_ref()).is_some() {
+                p.port.command.as_str()
+            } else {
+                p.port.process.as_str()
+            };
+            let detail = if p.project.is_empty() { what.to_string() } else { format!("{what} · {}", p.project) };
+            let room = ((l2_right - tx) / cw).floor().max(1.0) as usize;
+            ctx.text(L_TERM, tx, line2, &truncate(&detail, room), faded(theme.muted), font::REGULAR);
+        }
+
+        // Desplegable de los puertos que no son web.
+        if !others.is_empty() {
+            let y = (body.y + toggle_top - self.scroll).round();
+            if y + toggle_h > body.y && y < body.y + body.h {
+                let r = Rect::new(body.x, y, body.w, toggle_h);
+                let over = self.hover == Some(Hit::Others);
+                if over {
+                    ctx.rect(L_TERM, r, theme.fg.alpha(0.04));
+                }
+                let icon = if self.show_others { Icon::ChevronDown } else { Icon::ChevronRight };
+                let px = (ch * 0.8).round() as u32;
+                let ty = (y + (toggle_h - ch) / 2.0).round();
+                if let Some(g) = ctx.renderer.icon(icon, px) {
+                    let iy = (y + (toggle_h - px as f32) / 2.0).round();
+                    ctx.frame.glyph(L_TERM, &g, r.x + pad, iy, theme.muted);
+                }
+                let label = i18n::plural(others.len(), S::SmartOthers1, S::SmartOthersN);
+                ctx.text(
+                    L_TERM,
+                    r.x + pad + px as f32 + cw,
+                    ty,
+                    &label,
+                    if over { theme.fg } else { theme.muted },
+                    font::REGULAR,
+                );
+                self.hits.push((r, Hit::Others));
+            }
+        }
+    }
+}
+
+fn port_act(p: &PortRow, top: f32, h: f32) -> RowAct {
+    RowAct {
+        key: RowKey::Port(p.port.pid, p.port.port),
+        pane: p.pane,
+        url: p.port.http.as_ref().map(|_| p.port.url()),
+        working: false,
+        here: false,
+        top,
+        h,
+    }
+}
+
+fn state_color(theme: &crate::config::Theme, st: State) -> Color {
+    match st {
+        State::Waiting => theme.accent,
+        State::Working => theme.fg,
+        State::Done(true) => theme.success,
+        State::Done(false) => theme.error,
+        State::Idle => theme.muted,
+    }
+}
+
+fn row_background(ctx: &mut Ctx, r: Rect, selected: bool, hovered: bool, focused: bool) {
+    let theme = ctx.theme;
+    let line = ctx.scale.round().max(1.0);
+    if selected && focused {
+        ctx.rect(L_TERM, r, theme.accent.alpha(0.12));
+    } else if selected || hovered {
+        ctx.rect(L_TERM, r, theme.fg.alpha(0.045));
+    }
+    let inset = (ctx.fonts.cell_w * 1.5).round();
+    ctx.frame.rect(L_TERM, r.x + inset, r.y + r.h - line, r.w - 2.0 * inset, line, theme.border.alpha(0.6));
+}
+
+/// Botón cuadrado con un icono. `tint`: color del icono al pasar el ratón (si no, el del texto).
+fn icon_button(ctx: &mut Ctx, layer: usize, r: Rect, icon: Icon, over: bool, tint: Option<Color>, frac: f32) {
+    let theme = ctx.theme;
+    let s = ctx.scale;
+    if over {
+        let fill = tint.map_or(theme.fg.alpha(0.09), |c| c.alpha(0.16));
+        ctx.rounded(layer, r, (5.0 * s).round(), fill);
+    }
+    let px = (r.h * frac).round() as u32;
+    if let Some(g) = ctx.renderer.icon(icon, px) {
+        let ix = (r.x + (r.w - px as f32) / 2.0).round();
+        let iy = (r.y + (r.h - px as f32) / 2.0).round();
+        let color = match (over, tint) {
+            (true, Some(c)) => c,
+            (true, None) => theme.fg,
+            (false, _) => theme.muted,
+        };
+        ctx.frame.glyph(layer, &g, ix, iy, color);
+    }
+}
+
+/// Logo del agente en `(x, y)`; false si no hay logo que poner.
+fn draw_logo(ctx: &mut Ctx, agent: Option<Agent>, x: f32, y: f32, size: u32, ink: Color) -> bool {
+    let Some(agent) = agent else { return false };
+    let (a, b) = ctx.renderer.logo(agent, size);
+    if a.is_none() && b.is_none() {
+        return false;
+    }
+    if let Some(g) = a {
+        ctx.frame.glyph(L_TERM, &g, x, y, ink);
+    }
+    if let Some(g) = b {
+        ctx.frame.glyph(L_TERM, &g, x, y, ctx.theme.fg);
+    }
+    true
+}
+
+fn center_text(ctx: &mut Ctx, r: Rect, title: &str, sub: Option<&str>) {
+    let theme = ctx.theme;
+    let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
+    let max = ((r.w - 4.0 * cw) / cw).floor().max(4.0) as usize;
+    let lines = if sub.is_some() { 2.6 } else { 1.0 };
+    let mut y = (r.y + (r.h - lines * ch) / 2.0).round();
+    let title = truncate(title, max);
+    let x = (r.x + (r.w - ctx.text_width(&title)) / 2.0).round();
+    ctx.text(L_TERM, x, y, &title, theme.fg, font::REGULAR);
+    if let Some(sub) = sub {
+        y += (1.6 * ch).round();
+        let sub = truncate(sub, max);
+        let x = (r.x + (r.w - ctx.text_width(&sub)) / 2.0).round();
+        ctx.text(L_TERM, x, y, &sub, theme.muted, font::REGULAR);
+    }
+}
+
+// ───────────────────────── Botones de la barra ─────────────────────────
+
+/// Estado de los botones de la barra de pestañas.
+pub struct BarState {
+    /// El panel está abierto en la pestaña que se ve.
+    pub agents_open: bool,
+    pub ports_open: bool,
+    /// Agentes que te esperan (sale el número) y que han terminado sin que lo vieras (un punto).
+    pub waiting: usize,
+    pub unseen: bool,
+    /// Agentes trabajando (el icono se tiñe).
+    pub working: bool,
+}
+
+/// Dibuja los dos botones de arriba a la derecha.
+pub fn draw_bar_buttons(ctx: &mut Ctx, agents: Rect, ports: Rect, st: &BarState, hover: Option<(f32, f32)>) {
+    let theme = ctx.theme;
+    let s = ctx.scale;
+    let radius = (6.0 * s).round();
+    for (r, kind, open) in [(agents, Kind::Agents, st.agents_open), (ports, Kind::Ports, st.ports_open)] {
+        if r.w <= 0.0 {
+            continue;
+        }
+        let over = hover.is_some_and(|(x, y)| r.contains(x, y));
+        if open {
+            ctx.rounded(L_UI, r, radius, theme.accent.alpha(0.18));
+        } else if over {
+            ctx.rounded(L_UI, r, radius, theme.chrome.mix(theme.fg, 0.08));
+        }
+        let px = (r.h * 0.52).round() as u32;
+        let color = if open {
+            theme.accent
+        } else if over || (kind == Kind::Agents && st.working) {
+            theme.fg
+        } else {
+            theme.muted
+        };
+        if let Some(g) = ctx.renderer.icon(kind.icon(), px) {
+            let ix = (r.x + (r.w - px as f32) / 2.0).round();
+            let iy = (r.y + (r.h - px as f32) / 2.0).round();
+            ctx.frame.glyph(L_UI, &g, ix, iy, color);
+        }
+        // Insignia: número de agentes que te esperan o punto de «ha terminado».
+        if kind == Kind::Agents && (st.waiting > 0 || st.unseen) {
+            let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
+            if st.waiting > 0 {
+                let label = if st.waiting > 9 { "9+".to_string() } else { st.waiting.to_string() };
+                let h = (ch * 0.95).round();
+                let w = (ctx.text_width(&label) + cw * 0.6).max(h).round();
+                let b = Rect::new((r.x + r.w - w * 0.75).round(), (r.y - h * 0.15).round(), w, h);
+                ctx.rounded(L_UI, b, h / 2.0, theme.accent);
+                let tx = (b.x + (w - ctx.text_width(&label)) / 2.0).round();
+                let ty = (b.y + (h - ch) / 2.0).round();
+                ctx.text(L_UI, tx, ty, &label, theme.bg, font::BOLD);
+            } else {
+                let d = (r.h * 0.26).round();
+                let dot = Rect::new((r.x + r.w - d * 1.1).round(), (r.y + d * 0.2).round(), d, d);
+                ctx.rounded(L_UI, dot, d / 2.0, theme.success);
+            }
+        }
+    }
+}
+
+/// Etiqueta bajo un botón de la barra: qué hace y su atajo.
+pub fn draw_tooltip(ctx: &mut Ctx, anchor: Rect, label: &str, keys: &str, win_w: f32) {
+    let theme = ctx.theme;
+    let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
+    let pad = (cw * 1.0).round();
+    let keys_w = if keys.is_empty() { 0.0 } else { ctx.keys_width(keys) + cw };
+    let w = (ctx.text_width(label) + keys_w + 2.0 * pad).round();
+    let h = (ch * 1.8).round();
+    let x = (anchor.x + anchor.w / 2.0 - w / 2.0).min(win_w - w - 6.0 * s).max(6.0 * s).round();
+    let y = (anchor.y + anchor.h + 6.0 * s).round();
+    let r = Rect::new(x, y, w, h);
+    let bg = if theme.dark { Color::hex("#1f1f1f").unwrap() } else { Color::hex("#171717").unwrap() };
+    let fg = if theme.dark { theme.fg } else { Color::hex("#ffffff").unwrap() };
+    ctx.rounded(L_TOP, r, (5.0 * s).round(), bg);
+    let ty = (y + (h - ch) / 2.0).round();
+    ctx.text(L_TOP, x + pad, ty, label, fg, font::REGULAR);
+    if !keys.is_empty() {
+        ctx.keys(L_TOP, keys, x + w - pad, y + h / 2.0, bg, fg.alpha(0.75));
+    }
+}
+
+// ───────────────────────── Avisos dentro de la ventana ─────────────────────────
+
+/// Un aviso de un agente que no se ve (arriba a la derecha, bajo los botones).
+pub struct Notice {
+    pub pane: usize,
+    pub agent: Option<Agent>,
+    pub title: String,
+    pub text: String,
+    pub state: State,
+    pub until: Instant,
+}
+
+/// Cuánto se queda un aviso en pantalla.
+pub const NOTICE_FOR: Duration = Duration::from_secs(8);
+
+/// Dibuja los avisos apilados desde `top`, pegados a `right`. Devuelve dónde ha caído cada uno.
+pub fn draw_notices(
+    ctx: &mut Ctx,
+    notices: &[Notice],
+    right: f32,
+    top: f32,
+    hover: Option<(f32, f32)>,
+) -> Vec<(Rect, usize)> {
+    let theme = ctx.theme;
+    let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
+    let line = s.round().max(1.0);
+    let w = (cw * 44.0).round();
+    let h = (ch * 3.4).round();
+    let gap = (8.0 * s).round();
+    let mut out = Vec::new();
+    let mut y = top;
+    let bg = if theme.dark { Color::hex("#161616").unwrap() } else { theme.bg };
+    for (i, n) in notices.iter().take(3).enumerate() {
+        let r = Rect::new((right - w).round(), y.round(), w, h);
+        let over = hover.is_some_and(|(x, y)| r.contains(x, y));
+        let radius = (8.0 * s).round();
+        let color = state_color(theme, n.state);
+        ctx.rounded(
+            L_TOP,
+            Rect::new(r.x - line, r.y - line, r.w + 2.0 * line, r.h + 2.0 * line),
+            radius + line,
+            if over { color.alpha(0.8) } else { theme.border },
+        );
+        ctx.rounded(L_TOP, r, radius, if over { bg.mix(theme.fg, 0.04) } else { bg });
+        ctx.rounded(
+            L_TOP,
+            Rect::new(r.x + line, r.y + (8.0 * s).round(), (3.0 * s).round(), r.h - (16.0 * s).round()),
+            (1.5 * s).round(),
+            color,
+        );
+        let pad = (cw * 1.6).round();
+        let logo = (ch * 1.2).round();
+        let l1 = (r.y + ch * 0.6).round();
+        let l2 = l1 + (ch * 1.25).round();
+        let lx = r.x + pad;
+        let (a, b) = match n.agent {
+            Some(agent) => ctx.renderer.logo(agent, logo as u32),
+            None => (None, None),
+        };
+        let ly = (l1 + (ch - logo) / 2.0).round();
+        if let Some(g) = a {
+            ctx.frame.glyph(L_TOP, &g, lx, ly, theme.fg);
+        }
+        if let Some(g) = b {
+            ctx.frame.glyph(L_TOP, &g, lx, ly, theme.fg);
+        }
+        let tx = lx + logo + cw;
+        let keys = if i == 0 { "⌘J" } else { "" };
+        let keys_w = if keys.is_empty() { 0.0 } else { ctx.keys_width(keys) + cw };
+        let room = ((r.x + r.w - pad - keys_w - tx) / cw).floor().max(1.0) as usize;
+        ctx.text(L_TOP, tx, l1, &truncate(&n.title, room), theme.fg, font::BOLD);
+        if !keys.is_empty() {
+            ctx.keys(L_TOP, keys, r.x + r.w - pad, l1 + ch / 2.0, bg, theme.muted);
+        }
+        let room = ((r.x + r.w - pad - tx) / cw).floor().max(1.0) as usize;
+        ctx.text(L_TOP, tx, l2, &truncate(&n.text, room), color, font::REGULAR);
+        out.push((r, n.pane));
+        y += h + gap;
+    }
+    out
+}
