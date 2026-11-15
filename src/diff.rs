@@ -1,0 +1,1014 @@
+//! Cambios sin confirmar de un repositorio git, listos para el visor.
+//!
+//! Se piden al propio `git` (sin libgit2 ni gix): `status` para la rama y los ficheros sin
+//! seguimiento, y `diff HEAD` para el resto. Todo se hace en un hilo aparte; aquí se parsea el
+//! diff unificado, se calcula el estado de resaltado de cada línea (un byte) y qué palabras
+//! cambian dentro de cada pareja de líneas quitada/añadida.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+
+use crate::i18n::{t, tf, S};
+use crate::syntax::{self, Lang, Tok};
+
+/// Hash del árbol vacío: la base de un repositorio sin ningún commit.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+/// Más allá de esto no se lee un fichero (ni para contexto ni si está sin seguimiento).
+const MAX_FILE: u64 = 4 << 20;
+/// Ficheros sin seguimiento que se cargan como mucho.
+const MAX_UNTRACKED: usize = 400;
+/// Un fichero con más líneas de diff que esto empieza plegado.
+const HEAVY_LINES: usize = 3000;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Ctx,
+    Add,
+    Del,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Status {
+    Modified,
+    Added,
+    Untracked,
+    Deleted,
+    Renamed,
+}
+
+impl Status {
+    pub fn letter(self) -> &'static str {
+        match self {
+            Status::Modified => "M",
+            Status::Added => "A",
+            Status::Untracked => "U",
+            Status::Deleted => "D",
+            Status::Renamed => "R",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Line {
+    pub kind: Kind,
+    /// Número de línea antes y después (0 si no existe en ese lado).
+    pub old: u32,
+    pub new: u32,
+    start: u32,
+    end: u32,
+    /// Estado del resaltado al empezar la línea.
+    pub state: u8,
+    emph_start: u32,
+    emph_len: u32,
+}
+
+#[derive(Debug)]
+pub struct Hunk {
+    pub new_start: u32,
+    pub new_len: u32,
+    /// Líneas `first..end` del fichero.
+    pub first: usize,
+    pub end: usize,
+    /// Lo que git pone tras `@@ … @@` (la función o sección en la que cae).
+    pub context: String,
+}
+
+impl Hunk {
+    /// Primera línea nueva que cubre (si no añade ninguna, la siguiente a donde estaría).
+    pub fn new_first(&self) -> u32 {
+        if self.new_len == 0 {
+            self.new_start + 1
+        } else {
+            self.new_start
+        }
+    }
+
+    pub fn new_end(&self) -> u32 {
+        self.new_first() + self.new_len
+    }
+}
+
+/// El fichero tal como está ahora en disco: sirve para desplegar el contexto oculto.
+pub struct Source {
+    text: String,
+    starts: Vec<u32>,
+    states: Vec<u8>,
+}
+
+impl Source {
+    fn new(text: String, lang: &Lang) -> Source {
+        let mut starts = vec![0u32];
+        for (i, b) in text.bytes().enumerate() {
+            if b == b'\n' {
+                starts.push(i as u32 + 1);
+            }
+        }
+        if text.ends_with('\n') || text.is_empty() {
+            starts.pop();
+        }
+        let mut src = Source { text, starts, states: Vec::new() };
+        let mut states = Vec::with_capacity(src.starts.len());
+        let mut st = syntax::NORMAL;
+        let mut scratch = Vec::new();
+        for n in 1..=src.lines() {
+            states.push(st);
+            st = syntax::advance(lang, src.line(n), st, &mut scratch);
+        }
+        src.states = states;
+        src
+    }
+
+    pub fn lines(&self) -> u32 {
+        self.starts.len() as u32
+    }
+
+    /// Línea `n` (desde 1), sin el salto final.
+    pub fn line(&self, n: u32) -> &str {
+        let i = (n as usize).saturating_sub(1);
+        let Some(&s) = self.starts.get(i) else { return "" };
+        let e = self.starts.get(i + 1).map(|&e| e as usize).unwrap_or(self.text.len());
+        let l = &self.text[s as usize..e];
+        let l = l.strip_suffix('\n').unwrap_or(l);
+        l.strip_suffix('\r').unwrap_or(l)
+    }
+
+    pub fn state(&self, n: u32) -> u8 {
+        self.states.get((n as usize).saturating_sub(1)).copied().unwrap_or(syntax::NORMAL)
+    }
+}
+
+pub struct FileDiff {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub status: Status,
+    pub binary: bool,
+    /// Algo que contar cuando no hay líneas (permisos, binario, demasiado grande…).
+    pub note: Option<String>,
+    pub added: u32,
+    pub removed: u32,
+    text: String,
+    pub lines: Vec<Line>,
+    emph: Vec<(u32, u32)>,
+    pub hunks: Vec<Hunk>,
+    pub source: Option<Source>,
+    pub lang: &'static Lang,
+    /// Empieza plegado (lockfiles, diffs enormes).
+    pub heavy: bool,
+    /// Cifras del número de línea más alto.
+    pub digits: u32,
+}
+
+impl FileDiff {
+    fn new(path: String, status: Status) -> FileDiff {
+        FileDiff {
+            lang: syntax::detect(&path),
+            path,
+            old_path: None,
+            status,
+            binary: false,
+            note: None,
+            added: 0,
+            removed: 0,
+            text: String::new(),
+            lines: Vec::new(),
+            emph: Vec::new(),
+            hunks: Vec::new(),
+            source: None,
+            heavy: false,
+            digits: 1,
+        }
+    }
+
+    pub fn text(&self, l: &Line) -> &str {
+        &self.text[l.start as usize..l.end as usize]
+    }
+
+    /// Tramos (en bytes) que cambian dentro de la línea.
+    pub fn emph(&self, l: &Line) -> &[(u32, u32)] {
+        &self.emph[l.emph_start as usize..(l.emph_start + l.emph_len) as usize]
+    }
+
+    fn push_line(&mut self, kind: Kind, old: u32, new: u32, text: &str) {
+        let text = text.strip_suffix('\r').unwrap_or(text);
+        let start = self.text.len() as u32;
+        self.text.push_str(text);
+        let end = self.text.len() as u32;
+        self.lines.push(Line { kind, old, new, start, end, state: 0, emph_start: 0, emph_len: 0 });
+        match kind {
+            Kind::Add => self.added += 1,
+            Kind::Del => self.removed += 1,
+            Kind::Ctx => {},
+        }
+    }
+}
+
+pub struct DiffSet {
+    pub gen: u64,
+    pub root: PathBuf,
+    /// Ruta del repositorio para mostrar (con ~).
+    pub label: String,
+    pub branch: String,
+    pub files: Vec<FileDiff>,
+    pub added: u32,
+    pub removed: u32,
+    pub error: Option<String>,
+    /// Ficheros sin seguimiento que no se han cargado (por haber demasiados).
+    pub omitted: usize,
+}
+
+fn tilde(p: &Path) -> String {
+    let home = crate::config::home_dir();
+    match p.strip_prefix(&home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => p.display().to_string(),
+    }
+}
+
+/// El `git` a usar. Al abrir la app desde el Finder el PATH es el mínimo, así que se prueba
+/// también Homebrew. `/usr/bin/git` sin las Command Line Tools abriría su instalador.
+fn git_bin() -> Option<&'static str> {
+    static BIN: OnceLock<Option<&'static str>> = OnceLock::new();
+    *BIN.get_or_init(|| {
+        for p in ["/opt/homebrew/bin/git", "/usr/local/bin/git"] {
+            if Path::new(p).exists() {
+                return Some(p);
+            }
+        }
+        let clt = Command::new("/usr/bin/xcode-select")
+            .arg("-p")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        clt.then_some("/usr/bin/git")
+    })
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let bin = git_bin().ok_or(t(S::GitMissing))?;
+    let out = Command::new(bin)
+        .arg("--no-optional-locks")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
+    if !out.status.success() {
+        let msg = String::from_utf8_lossy(&out.stderr);
+        let msg = msg.lines().next().unwrap_or("").trim_start_matches("fatal: ").to_string();
+        return Err(msg);
+    }
+    Ok(out.stdout)
+}
+
+/// Carga los cambios del repositorio que contiene `cwd`.
+pub fn load(gen: u64, cwd: &Path) -> DiffSet {
+    let mut set = DiffSet {
+        gen,
+        root: cwd.to_path_buf(),
+        label: tilde(cwd),
+        branch: String::new(),
+        files: Vec::new(),
+        added: 0,
+        removed: 0,
+        error: None,
+        omitted: 0,
+    };
+    // Todo a la vez: la raíz, la rama, el diff y los ficheros sin seguimiento. `ls-files` en vez
+    // de `status`, que volvería a leer y hashear cada fichero modificado.
+    let diff_args = |base: &'static str| -> Vec<&'static str> {
+        vec![
+            "-c",
+            "core.quotepath=off",
+            "-c",
+            "diff.noprefix=false",
+            "-c",
+            "diff.mnemonicPrefix=false",
+            "-c",
+            "diff.relative=false",
+            "diff",
+            base,
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "-M",
+            "-U3",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--ignore-submodules=dirty",
+            "--",
+        ]
+    };
+    let (top, branch, diff, others) = std::thread::scope(|sc| {
+        let top = sc.spawn(|| git(cwd, &["rev-parse", "--show-toplevel"]));
+        let branch = sc.spawn(|| git(cwd, &["symbolic-ref", "-q", "--short", "HEAD"]));
+        let others = sc.spawn(|| git(cwd, &["ls-files", "--others", "--exclude-standard", "-z", "--full-name", ":/"]));
+        let diff = git(cwd, &diff_args("HEAD"));
+        let join = |h: std::thread::ScopedJoinHandle<'_, Result<Vec<u8>, String>>| {
+            h.join().unwrap_or_else(|_| Err("git".into()))
+        };
+        (join(top), join(branch), diff, join(others))
+    });
+    let root = match top {
+        Ok(o) => PathBuf::from(String::from_utf8_lossy(&o).trim_end_matches('\n')),
+        Err(e) => {
+            set.error = Some(if e.contains("not a git repository") { t(S::NotARepo).into() } else { e });
+            return set;
+        },
+    };
+    set.root = root.clone();
+    set.label = tilde(&root);
+    set.branch = match branch {
+        Ok(b) => String::from_utf8_lossy(&b).trim().to_string(),
+        // HEAD suelto: el commit abreviado.
+        Err(_) => git(&root, &["rev-parse", "--short", "HEAD"])
+            .map(|o| String::from_utf8_lossy(&o).trim().to_string())
+            .unwrap_or_default(),
+    };
+    let mut untracked: Vec<String> = others
+        .unwrap_or_default()
+        .split(|&b| b == 0)
+        .filter(|p| !p.is_empty())
+        .map(|p| String::from_utf8_lossy(p).into_owned())
+        .collect();
+    untracked.sort();
+
+    // Sin ningún commit todavía, la base es el árbol vacío.
+    let diff = match diff {
+        Err(e) if e.contains("HEAD") => git(&root, &diff_args(EMPTY_TREE)),
+        other => other,
+    };
+    match diff {
+        Ok(out) => parse_unified(&String::from_utf8_lossy(&out), &mut set.files),
+        Err(e) => set.error = Some(e),
+    }
+
+    if untracked.len() > MAX_UNTRACKED {
+        set.omitted = untracked.len() - MAX_UNTRACKED;
+        untracked.truncate(MAX_UNTRACKED);
+    }
+    for path in untracked {
+        set.files.push(untracked_file(&root, path));
+    }
+    set.files.sort_by(|a, b| a.path.cmp(&b.path));
+
+    // Cada fichero es independiente: se reparten entre los núcleos.
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
+    let chunk = set.files.len().div_ceil(threads).max(4);
+    std::thread::scope(|sc| {
+        for part in set.files.chunks_mut(chunk) {
+            let root = &root;
+            sc.spawn(move || part.iter_mut().for_each(|f| finish(root, f)));
+        }
+    });
+    for f in &set.files {
+        set.added += f.added;
+        set.removed += f.removed;
+    }
+    set
+}
+
+fn read_text(path: &Path) -> Result<String, String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if meta.len() > MAX_FILE {
+        return Err(tf(S::LargeFile, &[&format!("{:.1}", meta.len() as f64 / 1_048_576.0)]));
+    }
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    if bytes[..bytes.len().min(8000)].contains(&0) {
+        return Err(t(S::BinaryFile).into());
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn untracked_file(root: &Path, path: String) -> FileDiff {
+    let mut f = FileDiff::new(path, Status::Untracked);
+    match read_text(&root.join(&f.path)) {
+        Ok(text) => {
+            let src = Source::new(text, f.lang);
+            let n = src.lines();
+            for i in 1..=n {
+                let l = src.line(i).to_string();
+                f.push_line(Kind::Add, 0, i, &l);
+            }
+            f.hunks.push(Hunk {
+                new_start: if n == 0 { 0 } else { 1 },
+                new_len: n,
+                first: 0,
+                end: f.lines.len(),
+                context: String::new(),
+            });
+            f.source = Some(src);
+            if n == 0 {
+                f.note = Some(t(S::EmptyFile).into());
+            }
+        },
+        Err(e) => {
+            f.binary = e == t(S::BinaryFile);
+            f.note = Some(e);
+        },
+    }
+    f
+}
+
+/// Contexto, estados de resaltado, palabras cambiadas y anchura del número de línea.
+fn finish(root: &Path, f: &mut FileDiff) {
+    if f.source.is_none() && !f.binary && !f.lines.is_empty() && f.status != Status::Deleted {
+        if let Ok(text) = read_text(&root.join(&f.path)) {
+            f.source = Some(Source::new(text, f.lang));
+        }
+    }
+    if f.lines.is_empty() && f.note.is_none() {
+        f.note = Some(match (f.binary, f.status) {
+            (true, _) => t(S::BinaryFile).into(),
+            (_, Status::Renamed) => t(S::RenamedUnchanged).into(),
+            (_, Status::Added) => t(S::EmptyFile).into(),
+            _ => t(S::NoContentChanges).into(),
+        });
+    }
+    highlight_states(f);
+    word_diff(f);
+    let lock = matches!(
+        f.path.rsplit('/').next().unwrap_or(""),
+        "package-lock.json"
+            | "pnpm-lock.yaml"
+            | "yarn.lock"
+            | "bun.lock"
+            | "bun.lockb"
+            | "Cargo.lock"
+            | "Gemfile.lock"
+            | "composer.lock"
+            | "poetry.lock"
+            | "uv.lock"
+            | "go.sum"
+            | "Package.resolved"
+    );
+    f.heavy = lock || f.lines.len() > HEAVY_LINES;
+    let max_line =
+        f.lines.iter().map(|l| l.old.max(l.new)).chain(f.source.as_ref().map(|s| s.lines())).max().unwrap_or(1);
+    f.digits = max_line.max(1).ilog10() + 1;
+}
+
+/// Estado del resaltado al principio de cada línea del diff. Las del lado nuevo lo toman del
+/// fichero en disco (exacto); las quitadas lo arrastran dentro de su fragmento.
+fn highlight_states(f: &mut FileDiff) {
+    let lang = f.lang;
+    let mut scratch: Vec<(u32, Tok)> = Vec::new();
+    let src = f.source.as_ref();
+    for h in &f.hunks {
+        let start = src.map(|s| s.state(h.new_first())).unwrap_or(syntax::NORMAL);
+        let (mut os, mut ns) = (start, start);
+        for i in h.first..h.end {
+            let l = f.lines[i];
+            let text = &f.text[l.start as usize..l.end as usize];
+            let state = match (l.kind, src) {
+                (Kind::Del, _) => {
+                    let s = os;
+                    os = syntax::advance(lang, text, os, &mut scratch);
+                    s
+                },
+                // Con el fichero en disco el lado nuevo es exacto y no hace falta recorrerlo.
+                (Kind::Add, Some(src)) => src.state(l.new),
+                (Kind::Ctx, Some(src)) => {
+                    os = src.state(l.new + 1);
+                    src.state(l.new)
+                },
+                (Kind::Add, None) => {
+                    let s = ns;
+                    ns = syntax::advance(lang, text, ns, &mut scratch);
+                    s
+                },
+                (Kind::Ctx, None) => {
+                    let s = ns;
+                    ns = syntax::advance(lang, text, ns, &mut scratch);
+                    os = ns;
+                    s
+                },
+            };
+            f.lines[i].state = state;
+        }
+    }
+}
+
+// ───────────────────────── Palabras cambiadas ─────────────────────────
+
+/// Trocea en palabras, espacios y signos sueltos (rangos de bytes).
+fn tokens(s: &str, out: &mut Vec<(u32, u32)>) {
+    out.clear();
+    let b = s.as_bytes();
+    let class = |c: u8| {
+        if c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80 {
+            0
+        } else if c == b' ' || c == b'\t' {
+            1
+        } else {
+            2
+        }
+    };
+    let mut i = 0;
+    while i < b.len() {
+        let st = i;
+        let k = class(b[i]);
+        i += 1;
+        // Los bytes ≥ 0x80 van siempre con las palabras: nunca se parte un carácter UTF-8.
+        if k != 2 {
+            while i < b.len() && class(b[i]) == k {
+                i += 1;
+            }
+        }
+        out.push((st as u32, i as u32));
+    }
+}
+
+/// Búferes reutilizados entre parejas de líneas (sin asignar memoria por línea).
+#[derive(Default)]
+struct WordDiff {
+    dt: Vec<(u32, u32)>,
+    at: Vec<(u32, u32)>,
+    dp: Vec<u16>,
+    dc: Vec<bool>,
+    ac: Vec<bool>,
+}
+
+impl WordDiff {
+    /// Marca en `dc`/`ac` los tokens que no están en la subsecuencia común más larga. Antes
+    /// recorta el principio y el final comunes, así que lo normal (un cambio pequeño en una
+    /// línea larga) no llega a la tabla.
+    fn run(&mut self, d: &str, a: &str) -> bool {
+        tokens(d, &mut self.dt);
+        tokens(a, &mut self.at);
+        let (dt, at) = (std::mem::take(&mut self.dt), std::mem::take(&mut self.at));
+        let ok = self.mark(d, a, &dt, &at);
+        self.dt = dt;
+        self.at = at;
+        ok
+    }
+
+    fn mark(&mut self, d: &str, a: &str, dt: &[(u32, u32)], at: &[(u32, u32)]) -> bool {
+        let (db, ab) = (d.as_bytes(), a.as_bytes());
+        let eq = |i: usize, j: usize| {
+            let (x, y) = (dt[i], at[j]);
+            db[x.0 as usize..x.1 as usize] == ab[y.0 as usize..y.1 as usize]
+        };
+        let (n, m) = (dt.len(), at.len());
+        let mut pre = 0;
+        while pre < n && pre < m && eq(pre, pre) {
+            pre += 1;
+        }
+        let mut suf = 0;
+        while suf < n - pre && suf < m - pre && eq(n - 1 - suf, m - 1 - suf) {
+            suf += 1;
+        }
+        self.dc.clear();
+        self.dc.resize(n, false);
+        self.ac.clear();
+        self.ac.resize(m, false);
+        let (dn, am) = (n - pre - suf, m - pre - suf);
+        if dn == 0 || am == 0 {
+            self.dc[pre..pre + dn].fill(true);
+            self.ac[pre..pre + am].fill(true);
+            return true;
+        }
+        if dn * am > 200_000 {
+            return false;
+        }
+        let w = am + 1;
+        self.dp.clear();
+        self.dp.resize((dn + 1) * w, 0);
+        for i in (0..dn).rev() {
+            for j in (0..am).rev() {
+                self.dp[i * w + j] = if eq(pre + i, pre + j) {
+                    self.dp[(i + 1) * w + j + 1] + 1
+                } else {
+                    self.dp[(i + 1) * w + j].max(self.dp[i * w + j + 1])
+                };
+            }
+        }
+        self.dc[pre..pre + dn].fill(true);
+        self.ac[pre..pre + am].fill(true);
+        let (mut i, mut j) = (0, 0);
+        while i < dn && j < am {
+            if eq(pre + i, pre + j) {
+                self.dc[pre + i] = false;
+                self.ac[pre + j] = false;
+                i += 1;
+                j += 1;
+            } else if self.dp[(i + 1) * w + j] >= self.dp[i * w + j + 1] {
+                i += 1;
+            } else {
+                j += 1;
+            }
+        }
+        true
+    }
+}
+
+/// Une los tokens cambiados en tramos (los espacios entre dos cambios también cuentan).
+fn ranges(s: &str, toks: &[(u32, u32)], changed: &[bool], out: &mut Vec<(u32, u32)>) -> usize {
+    let start = out.len();
+    for (k, &(st, en)) in toks.iter().enumerate() {
+        if !changed[k] {
+            continue;
+        }
+        let joined = out.len() > start;
+        match out.last_mut() {
+            Some(last) if joined && s[last.1 as usize..st as usize].trim().is_empty() => last.1 = en,
+            _ => out.push((st, en)),
+        }
+    }
+    // Sin espacios en los bordes: se resalta lo que cambia, no el hueco de alrededor.
+    let mut k = start;
+    while k < out.len() {
+        let r = out[k];
+        let t = &s[r.0 as usize..r.1 as usize];
+        let lead = t.len() - t.trim_start().len();
+        let trail = t.len() - t.trim_end().len();
+        if lead + trail >= t.len() {
+            out.remove(k);
+        } else {
+            out[k] = (r.0 + lead as u32, r.1 - trail as u32);
+            k += 1;
+        }
+    }
+    out.len() - start
+}
+
+fn word_diff(f: &mut FileDiff) {
+    let mut wd = WordDiff::default();
+    let mut i = 0;
+    let n = f.lines.len();
+    while i < n {
+        if f.lines[i].kind != Kind::Del {
+            i += 1;
+            continue;
+        }
+        let d0 = i;
+        while i < n && f.lines[i].kind == Kind::Del {
+            i += 1;
+        }
+        let a0 = i;
+        while i < n && f.lines[i].kind == Kind::Add {
+            i += 1;
+        }
+        let pairs = (a0 - d0).min(i - a0);
+        for k in 0..pairs {
+            let (di, ai) = (d0 + k, a0 + k);
+            let (dl, al) = (f.lines[di], f.lines[ai]);
+            let ds = &f.text[dl.start as usize..dl.end as usize];
+            let as_ = &f.text[al.start as usize..al.end as usize];
+            if ds.len() > 4000 || as_.len() > 4000 || ds.trim() == as_.trim() || !wd.run(ds, as_) {
+                continue;
+            }
+            // Si casi nada coincide, la línea se ha reescrito: resaltar palabras solo mete ruido.
+            let same: usize = wd
+                .dt
+                .iter()
+                .zip(&wd.dc)
+                .filter(|(_, c)| !**c)
+                .map(|(&(s, e), _)| ds[s as usize..e as usize].trim().len())
+                .sum();
+            let total = ds.trim().len().max(as_.trim().len()).max(1);
+            if same * 10 < total * 4 {
+                continue;
+            }
+            for (li, s, toks, ch) in [(di, ds, &wd.dt, &wd.dc), (ai, as_, &wd.at, &wd.ac)] {
+                let start = f.emph.len() as u32;
+                let count = ranges(s, toks, ch, &mut f.emph);
+                if count > 0 {
+                    f.lines[li].emph_start = start;
+                    f.lines[li].emph_len = count as u32;
+                }
+            }
+        }
+    }
+}
+
+// ───────────────────────── Diff unificado ─────────────────────────
+
+/// Quita las comillas de C con las que git escribe rutas con caracteres raros.
+fn unquote(s: &str) -> String {
+    let Some(inner) = s.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else { return s.to_string() };
+    let b = inner.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() {
+            i += 1;
+            match b[i] {
+                b'n' => out.push(b'\n'),
+                b't' => out.push(b'\t'),
+                b'r' => out.push(b'\r'),
+                b'"' => out.push(b'"'),
+                b'\\' => out.push(b'\\'),
+                b'a' => out.push(7),
+                b'b' => out.push(8),
+                b'f' => out.push(12),
+                b'v' => out.push(11),
+                d @ b'0'..=b'7' => {
+                    let mut v = (d - b'0') as u32;
+                    for _ in 0..2 {
+                        if i + 1 < b.len() && (b'0'..=b'7').contains(&b[i + 1]) {
+                            i += 1;
+                            v = v * 8 + (b[i] - b'0') as u32;
+                        }
+                    }
+                    out.push(v as u8);
+                },
+                c => out.push(c),
+            }
+            i += 1;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Ruta de una línea `--- a/x` / `+++ b/x` (None si es /dev/null).
+fn header_path(rest: &str) -> Option<String> {
+    let rest = rest.strip_suffix('\t').unwrap_or(rest);
+    if rest == "/dev/null" {
+        return None;
+    }
+    let p = unquote(rest);
+    Some(p.strip_prefix("a/").or_else(|| p.strip_prefix("b/")).unwrap_or(&p).to_string())
+}
+
+/// Ruta de `diff --git a/x b/x` (la cabecera es ambigua con espacios; se afina después).
+fn git_header_path(rest: &str) -> String {
+    if rest.starts_with('"') {
+        if let Some(end) = rest[1..].find("\" ").map(|p| p + 2) {
+            return header_path(rest[end..].trim()).unwrap_or_default();
+        }
+    }
+    // `a/x b/x`: las dos mitades iguales (con `get`, que no parte un carácter UTF-8).
+    let n = rest.len();
+    if n % 2 == 1 {
+        let a = rest.get(..n / 2).and_then(|a| a.strip_prefix("a/"));
+        let b = rest.get(n / 2 + 1..).and_then(|b| b.strip_prefix("b/"));
+        if let (Some(a), Some(b)) = (a, b) {
+            if a == b {
+                return b.to_string();
+            }
+        }
+    }
+    rest.rfind(" b/").map(|p| rest[p + 3..].to_string()).unwrap_or_else(|| rest.to_string())
+}
+
+fn parse_range(s: &str) -> (u32, u32) {
+    let mut it = s.splitn(2, ',');
+    let start = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let len = it.next().map(|v| v.parse().unwrap_or(0)).unwrap_or(1);
+    (start, len)
+}
+
+fn parse_unified(out: &str, files: &mut Vec<FileDiff>) {
+    let mut cur: Option<FileDiff> = None;
+    let (mut old_no, mut new_no) = (0u32, 0u32);
+    let (mut old_left, mut new_left) = (0u32, 0u32);
+    for raw in out.split('\n') {
+        if old_left > 0 || new_left > 0 {
+            let tag = raw.as_bytes().first().copied().unwrap_or(b' ');
+            if let (Some(f), true) = (cur.as_mut(), matches!(tag, b' ' | b'-' | b'+' | b'\\')) {
+                let text = raw.get(1..).unwrap_or("");
+                match tag {
+                    b' ' => {
+                        f.push_line(Kind::Ctx, old_no, new_no, text);
+                        old_no += 1;
+                        new_no += 1;
+                        old_left = old_left.saturating_sub(1);
+                        new_left = new_left.saturating_sub(1);
+                    },
+                    b'-' => {
+                        f.push_line(Kind::Del, old_no, 0, text);
+                        old_no += 1;
+                        old_left = old_left.saturating_sub(1);
+                    },
+                    b'+' => {
+                        f.push_line(Kind::Add, 0, new_no, text);
+                        new_no += 1;
+                        new_left = new_left.saturating_sub(1);
+                    },
+                    _ => {},
+                }
+                if let Some(h) = f.hunks.last_mut() {
+                    h.end = f.lines.len();
+                }
+                continue;
+            }
+            // Algo inesperado: se da el fragmento por terminado y la línea se trata como cabecera.
+            old_left = 0;
+            new_left = 0;
+        }
+        if raw.starts_with('\\') {
+            continue;
+        }
+        if let Some(rest) = raw.strip_prefix("diff --git ") {
+            if let Some(f) = cur.take() {
+                files.push(f);
+            }
+            cur = Some(FileDiff::new(git_header_path(rest), Status::Modified));
+            continue;
+        }
+        let Some(f) = cur.as_mut() else { continue };
+        if raw.starts_with("new file mode") {
+            f.status = Status::Added;
+        } else if raw.starts_with("deleted file mode") {
+            f.status = Status::Deleted;
+        } else if let Some(p) = raw.strip_prefix("rename from ") {
+            f.old_path = Some(unquote(p));
+            f.status = Status::Renamed;
+        } else if let Some(p) = raw.strip_prefix("rename to ") {
+            f.path = unquote(p);
+        } else if let Some(m) = raw.strip_prefix("old mode ") {
+            f.note = Some(format!("{} {m}", t(S::ModeChange)));
+        } else if let Some(m) = raw.strip_prefix("new mode ") {
+            if let Some(n) = f.note.as_mut() {
+                n.push_str(&format!(" → {m}"));
+            }
+        } else if raw.starts_with("Binary files ") || raw.starts_with("GIT binary patch") {
+            f.binary = true;
+        } else if let Some(p) = raw.strip_prefix("--- ") {
+            if let Some(p) = header_path(p) {
+                if f.status == Status::Deleted || f.path.is_empty() {
+                    f.path = p;
+                }
+            }
+        } else if let Some(p) = raw.strip_prefix("+++ ") {
+            if let Some(p) = header_path(p) {
+                f.path = p;
+            }
+        } else if let Some(rest) = raw.strip_prefix("@@ -") {
+            let (ranges, context) = rest.split_once(" @@").unwrap_or((rest, ""));
+            let (old, new) = ranges.split_once(" +").unwrap_or((ranges, "0,0"));
+            let (os, ol) = parse_range(old);
+            let (ns, nl) = parse_range(new);
+            old_no = os.max(1);
+            new_no = ns.max(1);
+            old_left = ol;
+            new_left = nl;
+            f.hunks.push(Hunk {
+                new_start: ns,
+                new_len: nl,
+                first: f.lines.len(),
+                end: f.lines.len(),
+                context: context.trim().to_string(),
+            });
+        }
+    }
+    if let Some(f) = cur.take() {
+        files.push(f);
+    }
+    // Las notas de permisos solo valen si no hay nada más que enseñar.
+    for f in files.iter_mut() {
+        f.lang = syntax::detect(&f.path);
+        if !f.lines.is_empty() && f.note.as_deref().is_some_and(|n| n.starts_with(t(S::ModeChange))) {
+            f.note = None;
+        }
+    }
+}
+
+/// Un `DiffSet` a partir de un diff unificado y el contenido actual de cada fichero (tests).
+#[cfg(test)]
+pub fn from_unified(text: &str, sources: &[(&str, &str)]) -> DiffSet {
+    let mut files = Vec::new();
+    parse_unified(text, &mut files);
+    for f in &mut files {
+        if let Some((_, src)) = sources.iter().find(|(p, _)| *p == f.path) {
+            f.source = Some(Source::new(src.to_string(), f.lang));
+        }
+        finish(Path::new("/nonexistent"), f);
+    }
+    DiffSet {
+        gen: 1,
+        root: PathBuf::from("/repo"),
+        label: "~/repo".into(),
+        branch: "main".into(),
+        added: files.iter().map(|f| f.added).sum(),
+        removed: files.iter().map(|f| f.removed).sum(),
+        files,
+        error: None,
+        omitted: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = "diff --git a/src/a.ts b/src/a.ts
+index 1111111..2222222 100644
+--- a/src/a.ts
++++ b/src/a.ts
+@@ -1,4 +1,5 @@ export function x() {
+ import { z } from 'astro:schema'
+-import { foo } from './foo'
++import { foo, bar } from './foo'
++import { baz } from './baz'
+
+ const a = 1
+@@ -10,2 +11,0 @@
+-const gone = 1
+-const gone2 = 2
+diff --git a/old name.txt b/new name.txt
+similarity index 100%
+rename from old name.txt
+rename to new name.txt
+diff --git a/bin.png b/bin.png
+Binary files a/bin.png and b/bin.png differ
+diff --git a/run.sh b/run.sh
+old mode 100644
+new mode 100755
+diff --git a/gone.rs b/gone.rs
+deleted file mode 100644
+--- a/gone.rs
++++ /dev/null
+@@ -1,2 +0,0 @@
+-fn main() {
+-}
+\\ No newline at end of file
+";
+
+    #[test]
+    fn parses_unified_diff() {
+        let mut files = Vec::new();
+        parse_unified(SAMPLE, &mut files);
+        assert_eq!(files.len(), 5);
+        let a = &files[0];
+        assert_eq!(a.path, "src/a.ts");
+        assert_eq!(a.hunks.len(), 2);
+        assert_eq!((a.added, a.removed), (2, 3));
+        assert_eq!(a.hunks[0].context, "export function x() {");
+        assert_eq!(a.lines[0].kind, Kind::Ctx);
+        assert_eq!((a.lines[0].old, a.lines[0].new), (1, 1));
+        assert_eq!(a.text(&a.lines[1]), "import { foo } from './foo'");
+        assert_eq!(a.lines[3].new, 3);
+        // Línea de contexto vacía (git escribe un espacio).
+        assert_eq!(a.text(&a.lines[4]), "");
+        assert_eq!(a.hunks[1].new_first(), 12);
+        assert_eq!(a.hunks[1].end - a.hunks[1].first, 2);
+        let r = &files[1];
+        assert_eq!(
+            (r.status, r.path.as_str(), r.old_path.as_deref()),
+            (Status::Renamed, "new name.txt", Some("old name.txt"))
+        );
+        assert!(files[2].binary);
+        assert_eq!(files[3].note.as_deref(), Some("Permissions 100644 → 100755"));
+        let d = &files[4];
+        assert_eq!((d.status, d.path.as_str(), d.removed), (Status::Deleted, "gone.rs", 2));
+    }
+
+    #[test]
+    fn word_level_changes() {
+        let mut files = Vec::new();
+        parse_unified(SAMPLE, &mut files);
+        let f = &mut files[0];
+        word_diff(f);
+        let del = f.lines[1];
+        let add = f.lines[2];
+        let e: Vec<&str> = f.emph(&add).iter().map(|&(s, e)| &f.text(&add)[s as usize..e as usize]).collect();
+        assert_eq!(e, vec![", bar"]);
+        assert!(f.emph(&del).is_empty());
+    }
+
+    #[test]
+    fn header_paths() {
+        assert_eq!(git_header_path("a/src/x.rs b/src/x.rs"), "src/x.rs");
+        assert_eq!(git_header_path("a/a b c b/a b c"), "a b c");
+        assert_eq!(git_header_path("\"a/t\\303\\251\" \"b/t\\303\\251\""), "té");
+        assert_eq!(unquote("\"a\\tb\""), "a\tb");
+        // Rutas no ASCII de distinta longitud (renombrados): sin partir caracteres.
+        assert_eq!(git_header_path("a/añb.rs b/x.rs"), "x.rs");
+        assert_eq!(git_header_path("a/ñ b/ñ"), "ñ");
+    }
+
+    /// MT_BENCH_REPO=<ruta> cargo test --release -- --ignored --nocapture bench_load
+    #[test]
+    #[ignore]
+    fn bench_load() {
+        let Some(repo) = std::env::var_os("MT_BENCH_REPO") else { return };
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            let set = load(1, Path::new(&repo));
+            let lines: usize = set.files.iter().map(|f| f.lines.len()).sum();
+            eprintln!("load: {:?} — {} files, {} lines", t.elapsed(), set.files.len(), lines);
+        }
+    }
+
+    #[test]
+    fn source_lines() {
+        let s = Source::new("uno\r\ndos\n\ntres".into(), &syntax::PLAIN);
+        assert_eq!(s.lines(), 4);
+        assert_eq!(s.line(1), "uno");
+        assert_eq!(s.line(3), "");
+        assert_eq!(s.line(4), "tres");
+        assert_eq!(Source::new("a\n".into(), &syntax::PLAIN).lines(), 1);
+        assert_eq!(Source::new(String::new(), &syntax::PLAIN).lines(), 0);
+    }
+}

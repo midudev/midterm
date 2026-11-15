@@ -1,0 +1,1669 @@
+//! Panel de cambios: el `git diff` del repositorio del panel activo, acoplado a la derecha de
+//! la ventana o a pantalla completa.
+//!
+//! Se dibuja con el mismo renderer que el terminal y solo las filas que se ven: abrirlo y
+//! desplazarse cuesta lo mismo con 10 líneas cambiadas que con 100 000. Las filas se guardan
+//! aplanadas (cabecera, línea, contexto plegado…) con su posición en altos de línea, así que
+//! encontrar la primera visible es una búsqueda binaria y el zoom no mueve nada de sitio.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use unicode_width::UnicodeWidthChar;
+use winit::event::KeyEvent;
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::window::CursorIcon;
+
+use crate::config::{Color, Theme};
+use crate::diff::{DiffSet, FileDiff, Kind, Status};
+use crate::draw::{truncate, Ctx};
+use crate::font;
+use crate::i18n::{self, S};
+use crate::icons::Icon;
+use crate::layout::Rect;
+use crate::renderer::{L_DECOR, L_PANE_UI, L_TERM, L_UI};
+use crate::syntax::{self, Lang, Tok};
+
+/// Alturas, en líneas.
+const TOP: f32 = 0.75;
+const HEADER: f32 = 2.0;
+const NOTE: f32 = 2.2;
+const FOOT: f32 = 0.45;
+const SPACE: f32 = 0.9;
+const END: f32 = 4.0;
+/// Al saltar a un cambio, cuántas líneas quedan por encima.
+const LEAD: f32 = 4.0;
+const TAB: usize = 4;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Row {
+    Header(u32),
+    /// Fichero y línea del diff.
+    Line(u32, u32),
+    /// Contexto oculto: líneas nuevas `from..to`, antes del fragmento `hunk`.
+    Gap {
+        file: u32,
+        from: u32,
+        to: u32,
+        hunk: u32,
+    },
+    /// Línea de contexto desplegada (número de línea en disco).
+    Src(u32, u32),
+    Note(u32),
+    Foot(u32),
+    Space,
+}
+
+impl Row {
+    fn height(self) -> f32 {
+        match self {
+            Row::Header(_) => HEADER,
+            Row::Note(_) => NOTE,
+            Row::Foot(_) => FOOT,
+            Row::Space => SPACE,
+            _ => 1.0,
+        }
+    }
+
+    fn file(self) -> Option<u32> {
+        match self {
+            Row::Header(f) | Row::Line(f, _) | Row::Src(f, _) | Row::Note(f) | Row::Foot(f) => Some(f),
+            Row::Gap { file, .. } => Some(file),
+            Row::Space => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Hit {
+    Close,
+    Maximize,
+    Header(u32),
+    Gap(u32, u32),
+    Side(u32),
+    Thumb,
+    Track,
+    Divider,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Drag {
+    Divider,
+    Thumb { grab: f32 },
+}
+
+/// Lo que la App tiene que hacer tras un evento del panel.
+#[derive(Debug, PartialEq)]
+pub enum Intent {
+    None,
+    Redraw,
+    Close,
+    /// Ha cambiado el tamaño o el modo (acoplado / pantalla completa).
+    Relayout,
+    Copy(String),
+    Reload,
+    /// Devolver el foco al terminal.
+    Unfocus,
+}
+
+pub struct DiffView {
+    pub set: Option<DiffSet>,
+    pub loading: bool,
+    pub gen: u64,
+    /// Ha llegado otra petición de recarga mientras se cargaba.
+    pub pending: bool,
+    /// Directorio de la última carga (para seguir al panel del terminal activo).
+    pub cwd: Option<PathBuf>,
+    pub focused: bool,
+    pub maximized: bool,
+    /// Fracción del ancho que ocupa acoplado.
+    frac: f32,
+    /// Área del panel y de todo el contenido (los fija `layout`).
+    pub rect: Rect,
+    content: Rect,
+    /// Tapa todo el contenido (maximizado o ventana estrecha).
+    pub covers: bool,
+    collapsed: HashMap<String, bool>,
+    expanded: HashMap<String, HashSet<u32>>,
+    rows: Vec<Row>,
+    ys: Vec<f32>,
+    total: f32,
+    /// Filas `[cabecera, fin)` de cada fichero.
+    files: Vec<(usize, usize)>,
+    /// Filas donde empieza un bloque de cambios.
+    changes: Vec<usize>,
+    scroll: f32,
+    hscroll: f32,
+    side_scroll: f32,
+    hits: Vec<(Rect, Hit)>,
+    hover: Option<Hit>,
+    drag: Option<Drag>,
+    body: Rect,
+    side: Option<Rect>,
+    cell: (f32, f32),
+    scale: f32,
+    scratch: Vec<(u32, Tok)>,
+}
+
+impl DiffView {
+    pub fn new() -> DiffView {
+        DiffView {
+            set: None,
+            loading: false,
+            gen: 0,
+            pending: false,
+            cwd: None,
+            focused: true,
+            maximized: false,
+            frac: 0.5,
+            rect: Rect::default(),
+            content: Rect::default(),
+            covers: false,
+            collapsed: HashMap::new(),
+            expanded: HashMap::new(),
+            rows: Vec::new(),
+            ys: Vec::new(),
+            total: 0.0,
+            files: Vec::new(),
+            changes: Vec::new(),
+            scroll: 0.0,
+            hscroll: 0.0,
+            side_scroll: 0.0,
+            hits: Vec::new(),
+            hover: None,
+            drag: None,
+            body: Rect::default(),
+            side: None,
+            cell: (8.0, 16.0),
+            scale: 1.0,
+            scratch: Vec::new(),
+        }
+    }
+
+    pub fn root(&self) -> Option<PathBuf> {
+        self.set.as_ref().filter(|s| s.error.is_none()).map(|s| s.root.clone())
+    }
+
+    /// Reparte `content` entre el panel y los paneles del terminal: (panel, terminal, tapa).
+    /// Si el panel lo tapa todo, el terminal conserva su tamaño (no se redimensiona al maximizar).
+    pub fn split(&self, content: Rect, cell_w: f32) -> (Rect, Rect, bool) {
+        let min_panel = 60.0 * cell_w;
+        let min_term = 36.0 * cell_w;
+        // Sin `clamp`: en una ventana estrecha el mínimo supera al máximo (y `clamp` haría panic).
+        let w = (content.w * self.frac).round().max(min_panel).min(content.w - min_term);
+        if self.maximized || w < min_panel || content.w - w < min_term {
+            return (content, content, true);
+        }
+        let panel = Rect::new(content.x + content.w - w, content.y, w, content.h);
+        (panel, Rect::new(content.x, content.y, panel.x - content.x, content.h), false)
+    }
+
+    /// Coloca el panel y devuelve el área que queda para el terminal.
+    pub fn layout(&mut self, content: Rect, cell_w: f32) -> Rect {
+        let (panel, term, covers) = self.split(content, cell_w);
+        self.content = content;
+        self.rect = panel;
+        self.covers = covers;
+        self.clamp();
+        term
+    }
+
+    /// ⌘↑ / ⌘↓ con el panel enfocado.
+    pub fn edge(&mut self, end: bool) -> Intent {
+        self.scroll_to(if end { f32::MAX } else { 0.0 })
+    }
+
+    /// El punto cae en el panel (o en el borde que lo redimensiona).
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        self.rect.contains(x, y) || self.divider_hit(x, y)
+    }
+
+    fn divider_hit(&self, x: f32, y: f32) -> bool {
+        let tol = (4.0 * self.scale).round();
+        !self.covers && y >= self.rect.y && y < self.rect.y + self.rect.h && (x - self.rect.x).abs() <= tol
+    }
+
+    // ───────────────────────── Datos ─────────────────────────
+
+    /// Nuevos datos de git. Si es el mismo repositorio, conserva lo plegado y la posición.
+    pub fn set_data(&mut self, set: DiffSet) {
+        let same = self.set.as_ref().is_some_and(|s| s.root == set.root);
+        let anchor = if same { self.anchor() } else { None };
+        if !same {
+            self.collapsed.clear();
+            self.expanded.clear();
+            self.scroll = 0.0;
+            self.hscroll = 0.0;
+            self.side_scroll = 0.0;
+        }
+        self.set = Some(set);
+        // Las zonas de clic eran del dibujo anterior: hasta el próximo no valen.
+        self.hits.clear();
+        self.hover = None;
+        self.rebuild();
+        if let Some((path, off)) = anchor {
+            if let Some(fi) = self.file_index(&path) {
+                self.scroll = self.ys[self.files[fi].0] + off;
+            }
+        }
+        self.clamp();
+    }
+
+    fn file_index(&self, path: &str) -> Option<usize> {
+        self.set.as_ref()?.files.iter().position(|f| f.path == path)
+    }
+
+    /// Fichero de arriba del todo y cuánto se ha bajado dentro de él.
+    fn anchor(&self) -> Option<(String, f32)> {
+        let fi = self.current_file()?;
+        let f = self.set.as_ref()?.files.get(fi)?;
+        Some((f.path.clone(), self.scroll - self.ys[self.files[fi].0]))
+    }
+
+    fn collapsed(&self, f: &FileDiff) -> bool {
+        self.collapsed.get(&f.path).copied().unwrap_or(f.heavy)
+    }
+
+    fn rebuild(&mut self) {
+        let mut rows = Vec::new();
+        let mut files = Vec::new();
+        let mut changes = Vec::new();
+        if let Some(set) = &self.set {
+            for (i, f) in set.files.iter().enumerate() {
+                let fi = i as u32;
+                let header = rows.len();
+                rows.push(Row::Header(fi));
+                if !self.collapsed(f) {
+                    if f.lines.is_empty() {
+                        rows.push(Row::Note(fi));
+                    } else {
+                        let open = self.expanded.get(&f.path);
+                        let gap = |rows: &mut Vec<Row>, from: u32, to: u32, hunk: u32| {
+                            if f.source.is_some() && open.is_some_and(|s| s.contains(&from)) {
+                                rows.extend((from..to).map(|n| Row::Src(fi, n)));
+                            } else {
+                                rows.push(Row::Gap { file: fi, from, to, hunk });
+                            }
+                        };
+                        let mut prev_end = 1;
+                        for (hi, h) in f.hunks.iter().enumerate() {
+                            if h.new_first() > prev_end {
+                                gap(&mut rows, prev_end, h.new_first(), hi as u32);
+                            }
+                            for li in h.first..h.end {
+                                let kind = f.lines[li].kind;
+                                if kind != Kind::Ctx && (li == h.first || f.lines[li - 1].kind == Kind::Ctx) {
+                                    changes.push(rows.len());
+                                }
+                                rows.push(Row::Line(fi, li as u32));
+                            }
+                            prev_end = prev_end.max(h.new_end());
+                        }
+                        if let Some(src) = &f.source {
+                            if prev_end <= src.lines() {
+                                gap(&mut rows, prev_end, src.lines() + 1, f.hunks.len() as u32);
+                            }
+                        }
+                    }
+                    rows.push(Row::Foot(fi));
+                }
+                files.push((header, rows.len()));
+                rows.push(Row::Space);
+            }
+        }
+        let mut ys = Vec::with_capacity(rows.len());
+        let mut y = TOP;
+        for r in &rows {
+            ys.push(y);
+            y += r.height();
+        }
+        self.total = y + END - if rows.is_empty() { 0.0 } else { SPACE };
+        self.rows = rows;
+        self.ys = ys;
+        self.files = files;
+        self.changes = changes;
+    }
+
+    // ───────────────────────── Desplazamiento ─────────────────────────
+
+    fn view_rows(&self) -> f32 {
+        if self.body.h > 0.0 {
+            self.body.h / self.cell.1
+        } else {
+            (self.rect.h / self.cell.1 - 4.0).max(1.0)
+        }
+    }
+
+    fn max_scroll(&self) -> f32 {
+        (self.total - self.view_rows()).max(0.0)
+    }
+
+    fn clamp(&mut self) {
+        self.scroll = self.scroll.clamp(0.0, self.max_scroll());
+        self.hscroll = self.hscroll.max(0.0);
+    }
+
+    fn scroll_by(&mut self, rows: f32) -> Intent {
+        let old = self.scroll;
+        self.scroll += rows;
+        self.clamp();
+        if self.scroll != old {
+            Intent::Redraw
+        } else {
+            Intent::None
+        }
+    }
+
+    fn scroll_to(&mut self, y: f32) -> Intent {
+        let old = self.scroll;
+        self.scroll = y;
+        self.clamp();
+        if self.scroll != old {
+            Intent::Redraw
+        } else {
+            Intent::None
+        }
+    }
+
+    /// Primera fila visible (a partir de `y` en líneas).
+    fn row_at(&self, y: f32) -> usize {
+        self.ys.partition_point(|&r| r <= y).saturating_sub(1)
+    }
+
+    /// Fichero que se está leyendo: el de la fila justo bajo la cabecera fija.
+    fn current_file(&self) -> Option<usize> {
+        if self.rows.is_empty() {
+            return None;
+        }
+        let i = self.row_at(self.scroll + HEADER * 0.5);
+        match self.rows[i].file() {
+            Some(f) => Some(f as usize),
+            None => self.rows[i + 1..].iter().find_map(|r| r.file()).map(|f| f as usize),
+        }
+    }
+
+    pub fn current_path(&self) -> Option<String> {
+        let fi = self.current_file()?;
+        Some(self.set.as_ref()?.files.get(fi)?.path.clone())
+    }
+
+    fn jump_file(&mut self, delta: i32) -> Intent {
+        let headers: Vec<f32> = self.files.iter().map(|&(h, _)| self.ys[h] - TOP * 0.5).collect();
+        let target = if delta > 0 {
+            headers.iter().copied().find(|&y| y > self.scroll + 0.01)
+        } else {
+            headers.iter().rev().copied().find(|&y| y < self.scroll - 0.01)
+        };
+        match target {
+            Some(y) => self.scroll_to(y),
+            None if delta > 0 => self.scroll_to(f32::MAX),
+            None => self.scroll_to(0.0),
+        }
+    }
+
+    fn jump_change(&mut self, delta: i32) -> Intent {
+        let ys: Vec<f32> = self.changes.iter().map(|&r| self.ys[r] - LEAD).collect();
+        let target = if delta > 0 {
+            ys.iter().copied().find(|&y| y > self.scroll + 0.01)
+        } else {
+            ys.iter().rev().copied().find(|&y| y < self.scroll - 0.01)
+        };
+        match target {
+            Some(y) => self.scroll_to(y),
+            None => Intent::None,
+        }
+    }
+
+    // ───────────────────────── Plegar y desplegar ─────────────────────────
+
+    fn toggle_file(&mut self, fi: usize) -> Intent {
+        let Some(f) = self.set.as_ref().and_then(|s| s.files.get(fi)) else { return Intent::None };
+        let path = f.path.clone();
+        let now = !self.collapsed(f);
+        let h = self.files[fi].0;
+        // La cabecera no se mueve de su sitio en pantalla (o queda arriba si estaba fija).
+        let rel = (self.ys[h] - self.scroll).max(0.0);
+        self.collapsed.insert(path, now);
+        self.rebuild();
+        self.scroll = self.ys[self.files[fi].0] - rel;
+        self.clamp();
+        Intent::Redraw
+    }
+
+    fn toggle_all(&mut self) -> Intent {
+        let Some(set) = &self.set else { return Intent::None };
+        let any_open = set.files.iter().any(|f| !self.collapsed(f));
+        let paths: Vec<String> = set.files.iter().map(|f| f.path.clone()).collect();
+        let anchor = self.current_file();
+        for p in paths {
+            self.collapsed.insert(p, any_open);
+        }
+        self.rebuild();
+        if let Some(fi) = anchor {
+            self.scroll = self.ys[self.files[fi].0] - TOP * 0.5;
+        }
+        self.clamp();
+        Intent::Redraw
+    }
+
+    fn expand_gap(&mut self, fi: u32, from: u32) -> Intent {
+        let Some(f) = self.set.as_ref().and_then(|s| s.files.get(fi as usize)) else { return Intent::None };
+        if f.source.is_none() {
+            return Intent::None;
+        }
+        self.expanded.entry(f.path.clone()).or_default().insert(from);
+        self.rebuild();
+        self.clamp();
+        Intent::Redraw
+    }
+
+    /// Despliega (o vuelve a plegar) todo el contexto del fichero actual.
+    fn toggle_context(&mut self) -> Intent {
+        let Some(fi) = self.current_file() else { return Intent::None };
+        let Some(f) = self.set.as_ref().and_then(|s| s.files.get(fi)) else { return Intent::None };
+        if f.source.is_none() {
+            return Intent::None;
+        }
+        let (h, e) = self.files[fi];
+        let gaps: Vec<u32> = self.rows[h..e]
+            .iter()
+            .filter_map(|r| match r {
+                Row::Gap { from, .. } => Some(*from),
+                _ => None,
+            })
+            .collect();
+        let path = f.path.clone();
+        let rel = self.scroll - self.ys[h];
+        if gaps.is_empty() {
+            self.expanded.remove(&path);
+        } else {
+            self.expanded.entry(path).or_default().extend(gaps);
+        }
+        self.rebuild();
+        self.scroll = self.ys[self.files[fi].0] + rel.max(0.0);
+        self.clamp();
+        Intent::Redraw
+    }
+
+    // ───────────────────────── Teclado ─────────────────────────
+
+    pub fn key(&mut self, ev: &KeyEvent, mods: ModifiersState) -> Intent {
+        let page = (self.view_rows() - 3.0).max(1.0);
+        let ctrl = mods.control_key();
+        let shift = mods.shift_key();
+        match &ev.logical_key {
+            Key::Named(NamedKey::Escape) => return Intent::Close,
+            Key::Named(NamedKey::ArrowDown) => return self.scroll_by(1.0),
+            Key::Named(NamedKey::ArrowUp) => return self.scroll_by(-1.0),
+            Key::Named(NamedKey::ArrowLeft) => return self.hscroll_by(-(TAB as f32)),
+            Key::Named(NamedKey::ArrowRight) => return self.hscroll_by(TAB as f32),
+            Key::Named(NamedKey::PageDown) => return self.scroll_by(page),
+            Key::Named(NamedKey::PageUp) => return self.scroll_by(-page),
+            Key::Named(NamedKey::Home) => return self.scroll_to(0.0),
+            Key::Named(NamedKey::End) => return self.scroll_to(f32::MAX),
+            Key::Named(NamedKey::Space) => return self.scroll_by(if shift { -page } else { page }),
+            Key::Named(NamedKey::Tab) => return self.jump_file(if shift { -1 } else { 1 }),
+            Key::Named(NamedKey::Enter) => {
+                return match self.current_file() {
+                    Some(fi) => self.toggle_file(fi),
+                    None => Intent::None,
+                }
+            },
+            _ => {},
+        }
+        let text = ev.text.as_deref().unwrap_or("");
+        if ctrl {
+            use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+            return match ev.key_without_modifiers().as_ref() {
+                Key::Character("d") => self.scroll_by((page / 2.0).ceil()),
+                Key::Character("u") => self.scroll_by(-(page / 2.0).ceil()),
+                Key::Character("n") | Key::Character("e") => self.scroll_by(1.0),
+                Key::Character("p") | Key::Character("y") => self.scroll_by(-1.0),
+                _ => Intent::None,
+            };
+        }
+        match text {
+            "j" => self.scroll_by(1.0),
+            "k" => self.scroll_by(-1.0),
+            "h" => self.hscroll_by(-(TAB as f32)),
+            "l" => self.hscroll_by(TAB as f32),
+            "d" => self.scroll_by((page / 2.0).ceil()),
+            "u" => self.scroll_by(-(page / 2.0).ceil()),
+            "g" => self.scroll_to(0.0),
+            "G" => self.scroll_to(f32::MAX),
+            "n" => self.jump_change(1),
+            "p" | "N" => self.jump_change(-1),
+            "]" | "}" => self.jump_file(1),
+            "[" | "{" => self.jump_file(-1),
+            "o" | "x" => match self.current_file() {
+                Some(fi) => self.toggle_file(fi),
+                None => Intent::None,
+            },
+            "a" => self.toggle_all(),
+            "e" => self.toggle_context(),
+            "r" => Intent::Reload,
+            "y" | "c" => self.current_path().map(Intent::Copy).unwrap_or(Intent::None),
+            "f" | "m" => {
+                self.maximized = !self.covers;
+                Intent::Relayout
+            },
+            "q" => Intent::Close,
+            _ => Intent::None,
+        }
+    }
+
+    fn hscroll_by(&mut self, cols: f32) -> Intent {
+        let old = self.hscroll;
+        self.hscroll = (self.hscroll + cols).max(0.0);
+        if old != self.hscroll {
+            Intent::Redraw
+        } else {
+            Intent::None
+        }
+    }
+
+    pub fn toggle_maximized(&mut self) -> Intent {
+        self.maximized = !self.covers;
+        Intent::Relayout
+    }
+
+    // ───────────────────────── Ratón ─────────────────────────
+
+    fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
+        if self.divider_hit(x, y) {
+            return Some(Hit::Divider);
+        }
+        self.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, h)| *h)
+    }
+
+    /// Movimiento del ratón: `None` si no tiene que ver con el panel.
+    pub fn mouse_move(&mut self, x: f32, y: f32) -> Option<(Intent, CursorIcon)> {
+        match self.drag {
+            Some(Drag::Divider) => {
+                let c = self.content;
+                if c.w > 0.0 {
+                    let frac = ((c.x + c.w - x) / c.w).clamp(0.2, 0.85);
+                    if (frac - self.frac).abs() > f32::EPSILON {
+                        self.frac = frac;
+                        return Some((Intent::Relayout, CursorIcon::ColResize));
+                    }
+                }
+                return Some((Intent::None, CursorIcon::ColResize));
+            },
+            Some(Drag::Thumb { grab }) => {
+                let (track_y, track_h, thumb_h) = self.thumb_geometry();
+                let free = (track_h - thumb_h).max(1.0);
+                let t = ((y - grab - track_y) / free).clamp(0.0, 1.0);
+                return Some((self.scroll_to(t * self.max_scroll()), CursorIcon::Default));
+            },
+            None => {},
+        }
+        if !self.contains(x, y) {
+            let had = self.hover.take().is_some();
+            return if had { Some((Intent::Redraw, CursorIcon::Default)) } else { None };
+        }
+        let hit = self.hit_at(x, y);
+        let icon = match hit {
+            Some(Hit::Divider) => CursorIcon::ColResize,
+            Some(Hit::Close | Hit::Maximize | Hit::Header(_) | Hit::Side(_)) => CursorIcon::Pointer,
+            Some(Hit::Gap(f, _)) => {
+                let expandable =
+                    self.set.as_ref().and_then(|s| s.files.get(f as usize)).is_some_and(|f| f.source.is_some());
+                if expandable {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                }
+            },
+            _ => CursorIcon::Default,
+        };
+        let intent = if hit != self.hover {
+            self.hover = hit;
+            Intent::Redraw
+        } else {
+            Intent::None
+        };
+        Some((intent, icon))
+    }
+
+    /// Clic: `None` si no ha caído en el panel.
+    pub fn press(&mut self, x: f32, y: f32) -> Option<Intent> {
+        if !self.contains(x, y) {
+            return None;
+        }
+        let was_focused = std::mem::replace(&mut self.focused, true);
+        let focus = if was_focused { Intent::None } else { Intent::Redraw };
+        Some(match self.hit_at(x, y) {
+            Some(Hit::Divider) => {
+                self.drag = Some(Drag::Divider);
+                focus
+            },
+            Some(Hit::Close) => Intent::Close,
+            Some(Hit::Maximize) => self.toggle_maximized(),
+            Some(Hit::Header(f)) => self.toggle_file(f as usize),
+            Some(Hit::Gap(f, from)) => match self.expand_gap(f, from) {
+                Intent::None => focus,
+                i => i,
+            },
+            Some(Hit::Side(f)) => match self.files.get(f as usize) {
+                Some(&(h, _)) => {
+                    self.scroll_to(self.ys[h] - TOP * 0.5);
+                    Intent::Redraw
+                },
+                None => focus,
+            },
+            Some(Hit::Thumb) => {
+                let (track_y, track_h, thumb_h) = self.thumb_geometry();
+                let free = (track_h - thumb_h).max(1.0);
+                let thumb_y = track_y + free * self.scroll / self.max_scroll().max(1e-3);
+                self.drag = Some(Drag::Thumb { grab: y - thumb_y });
+                Intent::Redraw
+            },
+            Some(Hit::Track) => {
+                let (track_y, track_h, thumb_h) = self.thumb_geometry();
+                let free = (track_h - thumb_h).max(1.0);
+                let t = ((y - thumb_h / 2.0 - track_y) / free).clamp(0.0, 1.0);
+                self.scroll_to(t * self.max_scroll());
+                self.drag = Some(Drag::Thumb { grab: thumb_h / 2.0 });
+                Intent::Redraw
+            },
+            None => focus,
+        })
+    }
+
+    /// Suelta el botón; true si estaba arrastrando algo del panel.
+    pub fn release(&mut self) -> bool {
+        self.drag.take().is_some()
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// Rueda o trackpad, en píxeles (positivo = contenido hacia abajo/derecha, como winit).
+    pub fn wheel(&mut self, dx: f32, dy: f32, x: f32, y: f32) -> Intent {
+        let (cw, ch) = self.cell;
+        if let Some(side) = self.side {
+            if side.contains(x, y) {
+                let n = self.set.as_ref().map(|s| s.files.len()).unwrap_or(0) as f32;
+                let visible = (side.h / (ch * 1.6)).floor() - 1.0;
+                let old = self.side_scroll;
+                self.side_scroll = (self.side_scroll - dy / (ch * 1.6)).clamp(0.0, (n - visible).max(0.0));
+                return if old != self.side_scroll { Intent::Redraw } else { Intent::None };
+            }
+        }
+        let a = self.scroll_by(-dy / ch);
+        let b = if dx != 0.0 { self.hscroll_by(-dx / cw) } else { Intent::None };
+        if a == Intent::Redraw || b == Intent::Redraw {
+            Intent::Redraw
+        } else {
+            Intent::None
+        }
+    }
+
+    /// (y de la pista, alto de la pista, alto del pulgar) de la barra de desplazamiento.
+    fn thumb_geometry(&self) -> (f32, f32, f32) {
+        let b = self.body;
+        let pad = (3.0 * self.scale).round();
+        let track_h = (b.h - 2.0 * pad).max(1.0);
+        let view = self.view_rows();
+        let thumb_h = (track_h * view / self.total.max(view)).max(28.0 * self.scale).min(track_h);
+        (b.y + pad, track_h, thumb_h)
+    }
+
+    // ───────────────────────── Dibujo ─────────────────────────
+
+    pub fn draw(&mut self, ctx: &mut Ctx) {
+        self.hits.clear();
+        let theme = ctx.theme;
+        let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
+        self.cell = (cw, ch);
+        self.scale = s;
+        let line = s.round().max(1.0);
+        let pal = Pal::new(theme);
+        let r = self.rect;
+        if r.w <= 0.0 || r.h <= 0.0 {
+            return;
+        }
+
+        // Fondo opaco: el contenido que pasa por debajo de las barras no se transparenta.
+        ctx.rect(L_TERM, r, pal.bg);
+
+        let bar_h = (ch * 2.2).round();
+        let foot_h = if self.focused && r.h > bar_h + 8.0 * ch { (ch * 1.8).round() } else { 0.0 };
+        let mut body = Rect::new(r.x, r.y + bar_h, r.w, r.h - bar_h - foot_h);
+        let nfiles = self.set.as_ref().map(|s| s.files.len()).unwrap_or(0);
+        self.side = None;
+        if self.covers && r.w >= 100.0 * cw && nfiles > 1 {
+            let w = (r.w * 0.22).clamp(26.0 * cw, 44.0 * cw).round();
+            self.side = Some(Rect::new(r.x, body.y, w, body.h));
+            body.x += w;
+            body.w -= w;
+        }
+        self.body = body;
+        self.clamp();
+
+        self.draw_bar(ctx, &pal, Rect::new(r.x, r.y, r.w, bar_h));
+        if !self.covers {
+            let active = matches!(self.hover, Some(Hit::Divider)) || self.drag == Some(Drag::Divider);
+            let c = if active { theme.accent } else { theme.border };
+            let w = if active { 2.0 * line } else { line };
+            ctx.frame.rect(L_UI, r.x, r.y, w, r.h, c);
+        }
+        if foot_h > 0.0 {
+            self.draw_footer(ctx, &pal, Rect::new(r.x, r.y + r.h - foot_h, r.w, foot_h));
+        }
+
+        let Some(set) = &self.set else {
+            if self.loading {
+                center_text(ctx, body, i18n::t(S::DiffLoading), None, &pal);
+            }
+            return;
+        };
+        if let Some(e) = &set.error {
+            center_text(ctx, body, e, Some(&set.label), &pal);
+            return;
+        }
+        if set.files.is_empty() {
+            center_text(ctx, body, i18n::t(S::DiffClean), Some(i18n::t(S::DiffCleanDetail)), &pal);
+            return;
+        }
+        if let Some(side) = self.side {
+            self.draw_side(ctx, &pal, side);
+        }
+
+        // Filas visibles.
+        let mx = (cw * 1.5).round();
+        let card_x = body.x + mx;
+        let card_w = body.w - 2.0 * mx - (6.0 * s).round();
+        let radius = (6.0 * s).round();
+        let top_px = body.y - self.scroll * ch;
+        let ypx = |u: f32| (top_px + u * ch).round();
+        let first = self.row_at(self.scroll);
+        let bottom = body.y + body.h;
+        let mut last = first;
+        while last < self.rows.len() && ypx(self.ys[last]) < bottom {
+            last += 1;
+        }
+        let hscroll = self.hscroll.floor() as usize;
+
+        // Tarjetas (marco y cabecera) de los ficheros visibles, por debajo de las líneas.
+        let mut seen = None;
+        for i in first..last {
+            let Some(fi) = self.rows[i].file() else { continue };
+            if seen == Some(fi) {
+                continue;
+            }
+            seen = Some(fi);
+            let (h, e) = self.files[fi as usize];
+            let top = ypx(self.ys[h]);
+            let bot = ypx(self.ys[e - 1] + self.rows[e - 1].height());
+            let top_c = top.max(body.y - 2.0 * radius);
+            let bot_c = bot.min(bottom + 2.0 * radius);
+            let card = Rect::new(card_x, top_c, card_w, bot_c - top_c);
+            ctx.rounded(L_TERM, card, radius, theme.border);
+            let inner = Rect::new(card.x + line, card.y + line, card.w - 2.0 * line, card.h - 2.0 * line);
+            ctx.rounded(L_TERM, inner, (radius - line).max(0.0), pal.bg);
+        }
+
+        let set = self.set.as_ref().unwrap();
+        let scratch = &mut self.scratch;
+        let hits = &mut self.hits;
+        let hover = self.hover;
+        for i in first..last {
+            let y = ypx(self.ys[i]);
+            let row = self.rows[i];
+            let Some(fi) = row.file() else { continue };
+            let f = &set.files[fi as usize];
+            let g = Geom::new(card_x, card_w, f.digits, cw, line);
+            match row {
+                Row::Header(_) => {
+                    let collapsed = self.collapsed.get(&f.path).copied().unwrap_or(f.heavy);
+                    let rect = Rect::new(card_x, y, card_w, HEADER * ch);
+                    let hovered = hover == Some(Hit::Header(fi));
+                    draw_header(ctx, &pal, f, rect, collapsed, hovered, L_TERM, radius);
+                    if y + rect.h > body.y && y < bottom {
+                        hits.push((clip(rect, body), Hit::Header(fi)));
+                    }
+                },
+                Row::Line(_, li) => {
+                    let l = f.lines[li as usize];
+                    let (bg, em, mark) = match l.kind {
+                        Kind::Add => (Some(pal.add_bg), pal.add_em, pal.add),
+                        Kind::Del => (Some(pal.del_bg), pal.del_em, pal.del),
+                        Kind::Ctx => (None, pal.bg, pal.muted),
+                    };
+                    let row_bg = bg.unwrap_or(pal.bg);
+                    if let Some(bg) = bg {
+                        ctx.frame.rect(L_TERM, g.inner_x, y, g.inner_w, ch, bg);
+                        ctx.frame.rect(L_TERM, g.inner_x, y, (2.0 * s).round(), ch, mark);
+                    }
+                    let (num, ncolor) = match l.kind {
+                        // Como en GitHub Desktop o Zed: las quitadas no tienen número en el lado nuevo.
+                        Kind::Del => (0, pal.del),
+                        Kind::Add => (l.new, pal.add.alpha(0.85)),
+                        Kind::Ctx => (l.new, pal.faint),
+                    };
+                    draw_number(ctx, &g, y, num, ncolor);
+                    let sign = match l.kind {
+                        Kind::Add => "+",
+                        Kind::Del => "−",
+                        Kind::Ctx => "",
+                    };
+                    if !sign.is_empty() {
+                        ctx.text(L_TERM, g.sign_x, y, sign, mark.alpha(0.8), font::REGULAR);
+                    }
+                    let text = f.text(&l);
+                    let cut = draw_code(
+                        ctx,
+                        &pal,
+                        f.lang,
+                        text,
+                        l.state,
+                        f.emph(&l),
+                        em,
+                        (g.code_x, y, g.clip),
+                        hscroll,
+                        scratch,
+                    );
+                    if cut {
+                        fade(ctx, g.clip, y, ch, cw, row_bg);
+                    }
+                },
+                Row::Src(_, n) => {
+                    let src = f.source.as_ref().unwrap();
+                    draw_number(ctx, &g, y, n, pal.faint);
+                    let cut = draw_code(
+                        ctx,
+                        &pal,
+                        f.lang,
+                        src.line(n),
+                        src.state(n),
+                        &[],
+                        pal.bg,
+                        (g.code_x, y, g.clip),
+                        hscroll,
+                        scratch,
+                    );
+                    if cut {
+                        fade(ctx, g.clip, y, ch, cw, pal.bg);
+                    }
+                },
+                Row::Gap { from, to, hunk, .. } => {
+                    let expandable = f.source.is_some();
+                    let hovered = expandable && hover == Some(Hit::Gap(fi, from));
+                    let rect = Rect::new(g.inner_x, y, g.inner_w, ch);
+                    ctx.rect(L_TERM, rect, if hovered { pal.gap_hover } else { pal.gap_bg });
+                    let icon_px = (ch * 0.8).round() as u32;
+                    let ix = (g.num_end - icon_px as f32).round();
+                    let iy = (y + (ch - icon_px as f32) / 2.0).round();
+                    let icolor = if hovered { pal.fg } else { pal.muted };
+                    if let Some(gl) = ctx.renderer.icon(Icon::Unfold, icon_px) {
+                        ctx.frame.glyph(L_TERM, &gl, ix, iy, icolor);
+                    }
+                    let n = to - from;
+                    let label = i18n::plural(n as usize, S::UnchangedLine1, S::UnchangedLinesN);
+                    let max = ((g.clip - g.code_x) / cw).max(0.0) as usize;
+                    let x = ctx.text(L_TERM, g.code_x, y, &truncate(&label, max), icolor, font::REGULAR);
+                    let context = f.hunks.get(hunk as usize).map(|h| h.context.as_str()).unwrap_or("");
+                    let used = label.chars().count() + 3;
+                    if !context.is_empty() && max > used + 4 {
+                        ctx.text(L_TERM, x + 2.0 * cw, y, &truncate(context, max - used), pal.faint, font::REGULAR);
+                    }
+                    if y + ch > body.y && y < bottom {
+                        hits.push((clip(rect, body), Hit::Gap(fi, from)));
+                    }
+                },
+                Row::Note(_) => {
+                    let text = f.note.as_deref().unwrap_or(i18n::t(S::NothingToShow));
+                    let ty = (y + (NOTE * ch - ch) / 2.0).round();
+                    let max = ((g.clip - g.inner_x) / cw).max(0.0) as usize;
+                    ctx.text(
+                        L_TERM,
+                        g.inner_x + 2.0 * cw,
+                        ty,
+                        &truncate(text, max.saturating_sub(2)),
+                        pal.muted,
+                        font::REGULAR,
+                    );
+                },
+                Row::Foot(_) | Row::Space => {},
+            }
+        }
+
+        // Cabecera fija del fichero que se está leyendo.
+        if let Some(fi) = self.rows.get(first).and_then(|r| r.file()) {
+            let (h, e) = self.files[fi as usize];
+            let f = &set.files[fi as usize];
+            let collapsed = self.collapsed.get(&f.path).copied().unwrap_or(f.heavy);
+            let header_top = ypx(self.ys[h]);
+            let hh = HEADER * ch;
+            if header_top < body.y && !collapsed {
+                let card_bot = ypx(self.ys[e - 1] + self.rows[e - 1].height());
+                let y = body.y.min(card_bot - hh);
+                if y + hh > body.y {
+                    let rect = Rect::new(card_x, y, card_w, hh);
+                    // Bordes laterales de la tarjeta y fondo bajo la cabecera.
+                    ctx.rect(L_PANE_UI, Rect::new(card_x, y, card_w, hh), theme.border);
+                    let hovered = self.hover == Some(Hit::Header(fi));
+                    draw_header(ctx, &pal, f, rect, false, hovered, L_PANE_UI, 0.0);
+                    let r = clip(rect, body);
+                    self.hits.push((r, Hit::Header(fi)));
+                }
+            }
+        }
+
+        // Barra de desplazamiento.
+        let view = self.view_rows();
+        if self.total > view + 0.5 {
+            let (ty, th, thumb_h) = self.thumb_geometry();
+            let free = (th - thumb_h).max(0.0);
+            let t = if self.max_scroll() > 0.0 { self.scroll / self.max_scroll() } else { 0.0 };
+            let w = (5.0 * s).round();
+            let x = body.x + body.w - w - (3.0 * s).round();
+            let active = matches!(self.drag, Some(Drag::Thumb { .. })) || matches!(self.hover, Some(Hit::Thumb));
+            let thumb = Rect::new(x, (ty + free * t).round(), w, thumb_h.round());
+            ctx.rounded(L_PANE_UI, thumb, w / 2.0, theme.fg.alpha(if active { 0.38 } else { 0.16 }));
+            let track = Rect::new(x - 4.0 * s, ty, w + 7.0 * s, th);
+            self.hits.push((track, Hit::Track));
+            self.hits.push((Rect::new(track.x, thumb.y, track.w, thumb.h), Hit::Thumb));
+        }
+    }
+
+    fn draw_bar(&mut self, ctx: &mut Ctx, pal: &Pal, bar: Rect) {
+        let theme = ctx.theme;
+        let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
+        let line = s.round().max(1.0);
+        ctx.rect(L_UI, bar, pal.bg);
+        ctx.frame.rect(L_UI, bar.x, bar.y + bar.h - line, bar.w, line, theme.border);
+        let ty = (bar.y + (bar.h - ch) / 2.0).round();
+        let dim = |c: Color| if self.focused { c } else { c.mix(pal.bg, 0.25) };
+
+        // Botones: cerrar y maximizar/restaurar.
+        let bs = (bar.h * 0.68).round();
+        let by = (bar.y + (bar.h - bs) / 2.0).round();
+        let mut bx = bar.x + bar.w - bs - (8.0 * s).round();
+        let buttons =
+            [(Hit::Close, Icon::Close), (Hit::Maximize, if self.covers { Icon::Minimize } else { Icon::Maximize })];
+        for (hit, icon) in buttons {
+            let rect = Rect::new(bx, by, bs, bs);
+            let hovered = self.hover == Some(hit);
+            if hovered {
+                ctx.rounded(L_UI, rect, (5.0 * s).round(), pal.hover);
+            }
+            let px = (bs * if icon == Icon::Close { 0.62 } else { 0.5 }).round() as u32;
+            if let Some(g) = ctx.renderer.icon(icon, px) {
+                let ix = (rect.x + (bs - px as f32) / 2.0).round();
+                let iy = (rect.y + (bs - px as f32) / 2.0).round();
+                ctx.frame.glyph(L_UI, &g, ix, iy, if hovered { pal.fg } else { pal.muted });
+            }
+            self.hits.push((rect, hit));
+            bx -= bs + (2.0 * s).round();
+        }
+        let right = bx + bs - (6.0 * s).round();
+
+        // Resumen a la derecha: ficheros, +añadidas −quitadas.
+        let mut stats: Vec<(String, Color)> = Vec::new();
+        if let Some(set) = self.set.as_ref().filter(|s| s.error.is_none()) {
+            let n = set.files.len();
+            if n > 0 {
+                stats.push((i18n::plural(n, S::Files1, S::FilesN), dim(pal.muted)));
+                stats.push((format!("+{}", set.added), dim(pal.add)));
+                stats.push((format!("−{}", set.removed), dim(pal.del)));
+            }
+        }
+        let stats_w: f32 = stats.iter().map(|(t, _)| ctx.text_width(t) + cw).sum::<f32>();
+        let mut sx = right - stats_w;
+
+        // Rama y repositorio a la izquierda.
+        let mut x = bar.x + (cw * 1.5).round();
+        if let Some(set) = &self.set {
+            let room = ((sx - x) / cw).floor() as i32 - 3;
+            if !set.branch.is_empty() && room > 6 {
+                let icon_px = (ch * 0.95).min(bar.h * 0.6).round() as u32;
+                if let Some(g) = ctx.renderer.icon(Icon::Branch, icon_px) {
+                    let iy = (bar.y + (bar.h - icon_px as f32) / 2.0).round();
+                    ctx.frame.glyph(L_UI, &g, x, iy, dim(pal.add));
+                    x += icon_px as f32 + (cw * 0.6).round();
+                }
+                let b = truncate(&set.branch, (room as usize / 2).max(6));
+                x = ctx.text(L_UI, x, ty, &b, dim(pal.fg), font::BOLD);
+                x += cw * 1.5;
+            }
+            let room = ((sx - x) / cw).floor().max(0.0) as usize;
+            if room > 4 {
+                ctx.text(
+                    L_UI,
+                    x,
+                    ty,
+                    &truncate_left(&set.label, room.saturating_sub(1)),
+                    dim(pal.muted),
+                    font::REGULAR,
+                );
+            }
+        } else {
+            ctx.text(L_UI, x, ty, i18n::t(S::DiffTitle), dim(pal.fg), font::BOLD);
+        }
+        if sx > x {
+            for (t, c) in &stats {
+                sx = ctx.text(L_UI, sx, ty, t, *c, font::REGULAR) + cw;
+            }
+        }
+    }
+
+    fn draw_footer(&self, ctx: &mut Ctx, pal: &Pal, r: Rect) {
+        let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
+        let line = s.round().max(1.0);
+        ctx.rect(L_UI, r, pal.bg);
+        ctx.frame.rect(L_UI, r.x, r.y, r.w, line, ctx.theme.border);
+        let ty = (r.y + (r.h - ch) / 2.0).round();
+        let hints: &[(&str, &str)] = &[
+            ("↑↓", i18n::t(S::DiffScroll)),
+            ("n p", i18n::t(S::DiffHunk)),
+            ("[ ]", i18n::t(S::DiffFile)),
+            ("⏎", i18n::t(S::DiffFold)),
+            ("e", i18n::t(S::DiffContext)),
+            ("f", i18n::t(if self.covers { S::DiffDock } else { S::DiffExpand })),
+            ("r", i18n::t(S::DiffReload)),
+            ("esc", i18n::t(S::DiffClose)),
+        ];
+        let mut x = r.x + (cw * 1.5).round();
+        let end = r.x + r.w - cw;
+        for (k, v) in hints {
+            let w = ctx.text_width(k) + cw + ctx.text_width(v);
+            if x + w > end {
+                break;
+            }
+            let x2 = ctx.text(L_UI, x, ty, k, pal.fg.alpha(0.85), font::REGULAR);
+            x = ctx.text(L_UI, x2 + cw * 0.6, ty, v, pal.muted, font::REGULAR) + cw * 2.0;
+        }
+    }
+
+    fn draw_side(&mut self, ctx: &mut Ctx, pal: &Pal, r: Rect) {
+        let theme = ctx.theme;
+        let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
+        let line = s.round().max(1.0);
+        let Some(set) = &self.set else { return };
+        ctx.rect(L_UI, r, pal.side_bg);
+        ctx.frame.rect(L_UI, r.x + r.w - line, r.y, line, r.h, theme.border);
+        let row_h = (ch * 1.6).round();
+        let pad = (cw * 1.2).round();
+        let title_y = (r.y + (row_h - ch) / 2.0 + 4.0 * s).round();
+        let x = ctx.text(L_UI, r.x + pad, title_y, i18n::t(S::DiffFiles), pal.muted, font::REGULAR);
+        ctx.text(L_UI, x + cw, title_y, &set.files.len().to_string(), pal.faint, font::REGULAR);
+        let list_y = r.y + row_h + 4.0 * s;
+        let visible = ((r.y + r.h - list_y) / row_h).floor().max(0.0) as usize;
+        let n = set.files.len();
+        let current = self.current_file();
+        // La selección siempre a la vista.
+        if let Some(c) = current {
+            let c = c as f32;
+            if c < self.side_scroll {
+                self.side_scroll = c;
+            } else if visible > 0 && c >= self.side_scroll + visible as f32 {
+                self.side_scroll = c + 1.0 - visible as f32;
+            }
+        }
+        self.side_scroll = self.side_scroll.clamp(0.0, n.saturating_sub(visible) as f32);
+        let start = self.side_scroll.floor() as usize;
+        for (k, fi) in (start..n).take(visible).enumerate() {
+            let f = &set.files[fi];
+            let y = list_y + k as f32 * row_h;
+            let item = Rect::new(r.x + 4.0 * s, y, r.w - 8.0 * s - line, row_h);
+            let is_cur = current == Some(fi);
+            let hovered = self.hover == Some(Hit::Side(fi as u32));
+            if is_cur {
+                ctx.rounded(L_UI, item, (5.0 * s).round(), theme.accent.alpha(0.14));
+            } else if hovered {
+                ctx.rounded(L_UI, item, (5.0 * s).round(), pal.hover);
+            }
+            let ty = (y + (row_h - ch) / 2.0).round();
+            let (letter, lc) = status_style(f.status, pal);
+            ctx.text(L_UI, item.x + pad - 4.0 * s, ty, letter, lc, font::BOLD);
+            let parts: Vec<(String, Color)> = [(f.added, "+", pal.add), (f.removed, "−", pal.del)]
+                .into_iter()
+                .filter(|(n, _, _)| *n > 0)
+                .map(|(n, sign, c)| (format!("{sign}{n}"), c.alpha(0.8)))
+                .collect();
+            let counts_w = parts.iter().map(|(t, _)| ctx.text_width(t) + cw).sum::<f32>() - cw;
+            let name_x = item.x + pad - 4.0 * s + 2.0 * cw;
+            let room = ((item.x + item.w - pad - counts_w - name_x) / cw).floor().max(1.0) as usize;
+            let (dir, name) = split_path(&f.path);
+            let name_t = truncate(name, room);
+            let nx =
+                ctx.text(L_UI, name_x, ty, &name_t, if is_cur { pal.fg } else { pal.fg.alpha(0.88) }, font::REGULAR);
+            let used = name_t.chars().count() + 1;
+            if !dir.is_empty() && room > used + 3 {
+                ctx.text(L_UI, nx + cw, ty, &truncate_left(dir, room - used), pal.faint, font::REGULAR);
+            }
+            let mut cx = item.x + item.w - pad - counts_w.max(0.0);
+            for (t, c) in &parts {
+                cx = ctx.text(L_UI, cx, ty, t, *c, font::REGULAR) + cw;
+            }
+            self.hits.push((item, Hit::Side(fi as u32)));
+        }
+    }
+}
+
+/// Colores del panel, derivados del tema.
+struct Pal {
+    bg: Color,
+    fg: Color,
+    muted: Color,
+    faint: Color,
+    hover: Color,
+    side_bg: Color,
+    header_bg: Color,
+    header_hover: Color,
+    gap_bg: Color,
+    gap_hover: Color,
+    add: Color,
+    del: Color,
+    add_bg: Color,
+    del_bg: Color,
+    add_em: Color,
+    del_em: Color,
+    accent: Color,
+    toks: [Color; 12],
+}
+
+impl Pal {
+    fn new(t: &Theme) -> Pal {
+        let bg = Color([t.bg.0[0], t.bg.0[1], t.bg.0[2], 1.0]);
+        let k = if t.dark { 1.0 } else { 0.8 };
+        let (add, del) = (t.success, t.error);
+        let toks = [
+            t.fg,                                                      // Plain
+            t.ansi[5],                                                 // Keyword
+            t.ansi[2],                                                 // Str
+            t.muted,                                                   // Comment
+            t.ansi[3],                                                 // Number
+            t.ansi[4],                                                 // Func
+            t.ansi[6],                                                 // Type
+            t.ansi[3],                                                 // Const
+            t.ansi[6],                                                 // Tag
+            t.ansi[12].mix(t.ansi[4], if t.dark { 0.0 } else { 1.0 }), // Attr
+            t.fg.mix(bg, 0.3),                                         // Punct
+            t.ansi[4],                                                 // Heading
+        ];
+        Pal {
+            bg,
+            fg: t.fg,
+            muted: t.muted,
+            faint: t.muted.mix(bg, 0.4),
+            hover: t.fg.alpha(0.07),
+            side_bg: bg.mix(t.fg, 0.02 * k),
+            header_bg: bg.mix(t.fg, 0.045 * k),
+            header_hover: bg.mix(t.fg, 0.075 * k),
+            gap_bg: bg.mix(t.fg, 0.03 * k),
+            gap_hover: bg.mix(t.accent, 0.14),
+            add,
+            del,
+            add_bg: bg.mix(add, 0.13 * k),
+            del_bg: bg.mix(del, 0.13 * k),
+            add_em: bg.mix(add, 0.34 * k),
+            del_em: bg.mix(del, 0.34 * k),
+            accent: t.accent,
+            toks,
+        }
+    }
+
+    fn tok(&self, t: Tok) -> (Color, u8) {
+        let i = t as usize;
+        let style = match t {
+            Tok::Comment => font::ITALIC,
+            Tok::Heading => font::BOLD,
+            _ => font::REGULAR,
+        };
+        (self.toks[i], style)
+    }
+}
+
+/// Columnas de una fila de código dentro de la tarjeta.
+struct Geom {
+    inner_x: f32,
+    inner_w: f32,
+    num_end: f32,
+    sign_x: f32,
+    code_x: f32,
+    clip: f32,
+}
+
+impl Geom {
+    fn new(card_x: f32, card_w: f32, digits: u32, cw: f32, line: f32) -> Geom {
+        let inner_x = card_x + line;
+        let num_end = inner_x + (digits.max(2) as f32 + 1.5) * cw;
+        let sign_x = num_end + cw;
+        Geom {
+            inner_x,
+            inner_w: card_w - 2.0 * line,
+            num_end: num_end.round(),
+            sign_x: sign_x.round(),
+            code_x: (sign_x + 2.0 * cw).round(),
+            clip: (card_x + card_w - cw).round(),
+        }
+    }
+}
+
+fn clip(r: Rect, to: Rect) -> Rect {
+    let y0 = r.y.max(to.y);
+    let y1 = (r.y + r.h).min(to.y + to.h);
+    Rect::new(r.x, y0, r.w, (y1 - y0).max(0.0))
+}
+
+fn status_style(st: Status, pal: &Pal) -> (&'static str, Color) {
+    let c = match st {
+        Status::Modified => pal.toks[Tok::Number as usize],
+        Status::Added | Status::Untracked => pal.add,
+        Status::Deleted => pal.del,
+        Status::Renamed => pal.accent,
+    };
+    (st.letter(), c)
+}
+
+fn split_path(p: &str) -> (&str, &str) {
+    match p.rfind('/') {
+        Some(i) => (&p[..i + 1], &p[i + 1..]),
+        None => ("", p),
+    }
+}
+
+fn width(s: &str) -> usize {
+    s.chars().map(|c| c.width().unwrap_or(0)).sum()
+}
+
+/// Recorta por la izquierda: `…/actions/`.
+fn truncate_left(s: &str, max: usize) -> String {
+    let w: usize = s.chars().map(|c| c.width().unwrap_or(0)).sum();
+    if w <= max {
+        return s.to_string();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    let mut out: Vec<char> = Vec::new();
+    let mut used = 1;
+    for c in s.chars().rev() {
+        let cw = c.width().unwrap_or(0);
+        if used + cw > max {
+            break;
+        }
+        used += cw;
+        out.push(c);
+    }
+    out.push('…');
+    out.into_iter().rev().collect()
+}
+
+fn draw_number(ctx: &mut Ctx, g: &Geom, y: f32, n: u32, color: Color) {
+    if n == 0 {
+        return;
+    }
+    let t = n.to_string();
+    let x = g.num_end - ctx.text_width(&t);
+    ctx.text(L_TERM, x, y, &t, color, font::REGULAR);
+}
+
+fn draw_header(
+    ctx: &mut Ctx,
+    pal: &Pal,
+    f: &FileDiff,
+    r: Rect,
+    collapsed: bool,
+    hovered: bool,
+    layer: usize,
+    radius: f32,
+) {
+    let theme = ctx.theme;
+    let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
+    let line = s.round().max(1.0);
+    let fill = if hovered { pal.header_hover } else { pal.header_bg };
+    // Banda de la cabecera: esquinas de arriba redondeadas (y las de abajo si está plegado).
+    let band = Rect::new(r.x + line, r.y + line, r.w - 2.0 * line, r.h - if collapsed { 2.0 * line } else { line });
+    if radius > 0.0 {
+        ctx.rounded(layer, band, (radius - line).max(0.0), fill);
+        if !collapsed {
+            ctx.rect(layer, Rect::new(band.x, band.y + band.h - radius, band.w, radius), fill);
+        }
+    } else {
+        ctx.rect(layer, band, fill);
+    }
+    if !collapsed {
+        ctx.frame.rect(layer, r.x, r.y + r.h - line, r.w, line, theme.border);
+    }
+
+    let ty = (r.y + (r.h - ch) / 2.0).round();
+    let icon_px = (ch * 0.8).round() as u32;
+    let mut x = r.x + cw;
+    if let Some(g) = ctx.renderer.icon(if collapsed { Icon::ChevronRight } else { Icon::ChevronDown }, icon_px) {
+        let iy = (r.y + (r.h - icon_px as f32) / 2.0).round();
+        ctx.frame.glyph(layer, &g, x.round(), iy, if hovered { pal.fg } else { pal.muted });
+    }
+    x += icon_px as f32 + cw;
+
+    // A la derecha: estado y, si está plegado, cuántas líneas esconde.
+    let mut right = r.x + r.w - cw * 1.5;
+    let tag: Option<(String, Color)> = match f.status {
+        Status::Added => Some((i18n::t(S::StatusNew).into(), pal.add)),
+        Status::Untracked => Some((i18n::t(S::StatusUntracked).into(), pal.add.mix(pal.muted, 0.35))),
+        Status::Deleted => Some((i18n::t(S::StatusDeleted).into(), pal.del)),
+        Status::Renamed => Some((i18n::t(S::StatusRenamed).into(), pal.accent)),
+        Status::Modified => None,
+    };
+    let lines_hint = (collapsed && !f.lines.is_empty()).then(|| {
+        let n = f.lines.len();
+        if f.heavy && n > 999 {
+            i18n::tf(S::LinesN, &[&group(n)])
+        } else {
+            i18n::plural(n, S::Line1, S::LinesN)
+        }
+    });
+    for (t, c) in lines_hint.map(|t| (t, pal.faint)).into_iter().chain(tag) {
+        let w = ctx.text_width(&t);
+        if right - w < x + 16.0 * cw {
+            continue;
+        }
+        right -= w;
+        ctx.text(layer, right, ty, &t, c, font::REGULAR);
+        right -= cw * 2.0;
+    }
+
+    // Insignia +N −M.
+    let mut badge: Vec<(String, Color)> = Vec::new();
+    if f.added > 0 {
+        badge.push((format!("+{}", f.added), pal.add));
+    }
+    if f.removed > 0 {
+        badge.push((format!("−{}", f.removed), pal.del));
+    }
+    if f.binary {
+        badge = vec![("bin".into(), pal.muted)];
+    }
+    let badge_w: f32 = badge.iter().map(|(t, _)| ctx.text_width(t)).sum::<f32>()
+        + cw * (badge.len().saturating_sub(1) as f32)
+        + 1.6 * cw;
+
+    // Ruta: carpeta atenuada y nombre; si no cabe se recorta la carpeta por la izquierda. En un
+    // renombrado, la ruta anterior va delante y ocupa como mucho un tercio.
+    let mut room = ((right - x - badge_w - 1.5 * cw) / cw).floor().max(4.0) as usize;
+    let (dir, name) = split_path(&f.path);
+    let name_w = width(name);
+    if let Some(old) = f.old_path.as_deref().filter(|_| f.status == Status::Renamed) {
+        let t = format!("{old} → ");
+        if room > name_w + 8 {
+            let t = truncate_left(&t, (room / 3).max(6));
+            x = ctx.text(layer, x, ty, &t, pal.faint, font::REGULAR);
+            room = room.saturating_sub(width(&t));
+        }
+    }
+    if name_w >= room {
+        x = ctx.text(layer, x, ty, &truncate(name, room), pal.fg, font::BOLD);
+    } else {
+        let d = truncate_left(dir, room - name_w);
+        x = ctx.text(layer, x, ty, &d, pal.muted, font::REGULAR);
+        x = ctx.text(layer, x, ty, name, pal.fg, font::BOLD);
+    }
+
+    if !badge.is_empty() {
+        let bh = (ch * 1.25).round();
+        let bx = (x + 1.2 * cw).round();
+        let by = (r.y + (r.h - bh) / 2.0).round();
+        let br = Rect::new(bx, by, badge_w.round(), bh);
+        ctx.rounded(layer, br, (bh * 0.3).round(), theme.border);
+        let inner = Rect::new(br.x + line, br.y + line, br.w - 2.0 * line, br.h - 2.0 * line);
+        ctx.rounded(layer, inner, (bh * 0.3 - line).round().max(0.0), pal.bg);
+        let mut tx = bx + 0.8 * cw;
+        for (t, c) in &badge {
+            tx = ctx.text(layer, tx, ty, t, *c, font::REGULAR) + cw;
+        }
+    }
+}
+
+/// 12345 → "12 345"
+fn group(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push('\u{2009}');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Dibuja una línea de código coloreada. `at` = (x, y, x donde se corta). Devuelve true si
+/// no ha cabido entera.
+#[allow(clippy::too_many_arguments)]
+fn draw_code(
+    ctx: &mut Ctx,
+    pal: &Pal,
+    lang: &Lang,
+    text: &str,
+    state: u8,
+    emph: &[(u32, u32)],
+    em_color: Color,
+    at: (f32, f32, f32),
+    hscroll: usize,
+    spans: &mut Vec<(u32, Tok)>,
+) -> bool {
+    let (x0, y, clip) = at;
+    syntax::highlight(lang, text, state, spans);
+    let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
+    let radius = (2.0 * ctx.scale).round();
+    let mut col = 0usize;
+    let mut si = 0;
+    let mut ei = 0;
+    let mut em: Option<(f32, f32)> = None;
+    let mut cut = false;
+    for (bi, c) in text.char_indices() {
+        let b = bi as u32;
+        while si < spans.len() && b >= spans[si].0 {
+            si += 1;
+        }
+        while ei < emph.len() && b >= emph[ei].1 {
+            ei += 1;
+        }
+        let in_em = ei < emph.len() && b >= emph[ei].0;
+        let w = if c == '\t' { TAB - col % TAB } else { c.width().unwrap_or(0) };
+        if w == 0 {
+            continue;
+        }
+        if col >= hscroll {
+            let x = x0 + (col - hscroll) as f32 * cw;
+            if x + w as f32 * cw > clip {
+                cut = true;
+                break;
+            }
+            if in_em {
+                let e = em.get_or_insert((x, x));
+                e.1 = x + w as f32 * cw;
+            } else if let Some((a, b)) = em.take() {
+                ctx.rounded(L_TERM, Rect::new(a, y, b - a, ch), radius, em_color);
+            }
+            if c != ' ' && c != '\t' {
+                let tok = spans.get(si).map(|s| s.1).unwrap_or(Tok::Plain);
+                let (color, style) = pal.tok(tok);
+                ctx.glyph(L_TERM, c, style, x, y, color);
+            }
+        } else if col + w > hscroll && in_em {
+            em.get_or_insert((x0, x0));
+        }
+        col += w;
+    }
+    if let Some((a, b)) = em {
+        ctx.rounded(L_TERM, Rect::new(a, y, b - a, ch), radius, em_color);
+    }
+    cut
+}
+
+/// Degradado sobre el final de una línea que no cabe.
+fn fade(ctx: &mut Ctx, clip: f32, y: f32, ch: f32, cw: f32, bg: Color) {
+    let steps = 8;
+    let w = (2.5 * cw / steps as f32).ceil();
+    let x0 = clip - steps as f32 * w;
+    for k in 0..steps {
+        let a = (k + 1) as f32 / steps as f32;
+        ctx.frame.rect(L_DECOR, x0 + k as f32 * w, y, w, ch, bg.alpha(a * a));
+    }
+    ctx.frame.rect(L_DECOR, clip, y, cw, ch, bg);
+}
+
+fn center_text(ctx: &mut Ctx, r: Rect, title: &str, sub: Option<&str>, pal: &Pal) {
+    let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
+    let max = ((r.w / cw) as usize).saturating_sub(4).max(1);
+    let lines = if sub.is_some() { 2.0 } else { 1.0 };
+    let mut y = (r.y + (r.h - lines * ch * 1.4) / 2.0 - ch).round().max(r.y + ch);
+    let t = truncate(title, max);
+    let x = (r.x + (r.w - ctx.text_width(&t)) / 2.0).round();
+    ctx.text(L_TERM, x, y, &t, pal.fg, font::BOLD);
+    if let Some(sub) = sub {
+        y += (ch * 1.4).round();
+        let t = truncate_left(sub, max);
+        let x = (r.x + (r.w - ctx.text_width(&t)) / 2.0).round();
+        ctx.text(L_TERM, x, y, &t, pal.muted, font::REGULAR);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diff::from_unified;
+
+    /// Fichero de 30 líneas con cambios en la 10 y la 25, y otro fichero añadido.
+    fn view() -> DiffView {
+        let src: String =
+            (1..=30).map(|i| if i == 10 || i == 25 { format!("NUEVA {i}\n") } else { format!("l{i}\n") }).collect();
+        let diff = "diff --git a/a.txt b/a.txt
+--- a/a.txt
++++ b/a.txt
+@@ -7,7 +7,7 @@
+ l7
+ l8
+ l9
+-l10
++NUEVA 10
+ l11
+ l12
+ l13
+@@ -22,7 +22,7 @@
+ l22
+ l23
+ l24
+-l25
++NUEVA 25
+ l26
+ l27
+ l28
+diff --git a/b.txt b/b.txt
+new file mode 100644
+--- /dev/null
++++ b/b.txt
+@@ -0,0 +1,2 @@
++uno
++dos
+";
+        let set = from_unified(diff, &[("a.txt", &src), ("b.txt", "uno\ndos\n")]);
+        let mut v = DiffView::new();
+        v.cell = (8.0, 16.0);
+        v.rect = Rect::new(0.0, 0.0, 800.0, 160.0);
+        v.body = Rect::new(0.0, 0.0, 800.0, 160.0); // 10 filas
+        v.set_data(set);
+        v
+    }
+
+    fn gaps(v: &DiffView) -> Vec<(u32, u32)> {
+        v.rows
+            .iter()
+            .filter_map(|r| if let Row::Gap { from, to, .. } = r { Some((*from, *to)) } else { None })
+            .collect()
+    }
+
+    #[test]
+    fn rows_and_gaps() {
+        let v = view();
+        // Contexto oculto: antes del primer fragmento, entre los dos y hasta el final.
+        assert_eq!(gaps(&v), vec![(1, 7), (14, 22), (29, 31)]);
+        assert_eq!(v.files.len(), 2);
+        assert_eq!(v.changes.len(), 3);
+        assert!(matches!(v.rows[0], Row::Header(0)));
+    }
+
+    #[test]
+    fn expand_and_collapse() {
+        let mut v = view();
+        let before = v.rows.len();
+        assert_eq!(v.expand_gap(0, 14), Intent::Redraw);
+        assert_eq!(v.rows.len(), before - 1 + 8);
+        assert_eq!(gaps(&v), vec![(1, 7), (29, 31)]);
+        assert!(v.rows.contains(&Row::Src(0, 14)) && v.rows.contains(&Row::Src(0, 21)));
+        // `e`: todo el contexto del fichero actual, y otra vez para volver a plegarlo.
+        v.toggle_context();
+        assert!(gaps(&v).is_empty());
+        v.toggle_context();
+        assert_eq!(gaps(&v).len(), 3);
+        // Plegar el primer fichero deja solo su cabecera.
+        v.toggle_file(0);
+        assert_eq!(v.files[0].1 - v.files[0].0, 1);
+        v.toggle_file(0);
+        assert!(v.files[0].1 - v.files[0].0 > 1);
+    }
+
+    #[test]
+    fn navigation() {
+        let mut v = view();
+        assert_eq!(v.current_file(), Some(0));
+        assert_eq!(v.jump_change(1), Intent::Redraw);
+        let first = v.scroll;
+        v.jump_change(1);
+        assert!(v.scroll > first);
+        v.jump_change(-1);
+        assert_eq!(v.scroll, first);
+        v.jump_file(1);
+        assert_eq!(v.current_file(), Some(1));
+        assert_eq!(v.current_path().as_deref(), Some("b.txt"));
+        v.scroll_to(f32::MAX);
+        assert_eq!(v.scroll, v.max_scroll());
+        v.scroll_to(-5.0);
+        assert_eq!(v.scroll, 0.0);
+    }
+
+    #[test]
+    fn reload_keeps_place() {
+        let mut v = view();
+        v.jump_file(1);
+        v.toggle_file(0);
+        let path = v.current_path();
+        // Mismos datos otra vez (como tras un comando): se queda en el mismo fichero y plegado.
+        let again = view().set.take().unwrap();
+        v.set_data(again);
+        assert_eq!(v.current_path(), path);
+        assert_eq!(v.files[0].1 - v.files[0].0, 1);
+    }
+
+    #[test]
+    fn layout_split() {
+        let mut v = DiffView::new();
+        let content = Rect::new(0.0, 30.0, 1600.0, 900.0);
+        let term = v.layout(content, 10.0);
+        assert!(!v.covers);
+        assert_eq!(term.w + v.rect.w, 1600.0);
+        // Ventana estrecha: el panel lo tapa todo y el terminal conserva su tamaño.
+        let term = v.layout(Rect::new(0.0, 30.0, 800.0, 900.0), 10.0);
+        assert!(v.covers);
+        assert_eq!(term.w, 800.0);
+        v.maximized = true;
+        v.layout(content, 10.0);
+        assert!(v.covers && v.rect.w == 1600.0);
+    }
+
+    #[test]
+    fn helpers() {
+        assert_eq!(truncate_left("src/actions/", 8), "…ctions/");
+        assert_eq!(truncate_left("abc", 8), "abc");
+        assert_eq!(split_path("src/a.rs"), ("src/", "a.rs"));
+        assert_eq!(split_path("a.rs"), ("", "a.rs"));
+        assert_eq!(group(12345), "12\u{2009}345");
+        assert_eq!(group(999), "999");
+    }
+}
