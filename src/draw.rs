@@ -772,22 +772,30 @@ pub struct TabInfo {
 /// Milisegundos por fotograma del indicador de actividad de las pestañas.
 pub const SPINNER_STEP_MS: u64 = 80;
 
-/// Fotogramas del spinner braille clásico (⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏). Cada bit es un punto de la celda de
-/// 2×3: los bits 0-2 son la columna izquierda de arriba abajo y los 3-5 la derecha.
-const SPINNER_FRAMES: [u8; 10] = [0x0B, 0x19, 0x39, 0x38, 0x3C, 0x34, 0x26, 0x27, 0x07, 0x0F];
+/// Recorrido de los puntos del indicador por el borde de una celda de 2×3, en el sentido de las
+/// agujas del reloj: (columna, fila).
+const SPINNER_PATH: [(u8, u8); 6] = [(0, 0), (1, 0), (1, 1), (1, 2), (0, 2), (0, 1)];
+/// Opacidad de cada punto según lo lejos que queda detrás del primero: una estela en degradado.
+const SPINNER_TRAIL: [f32; 6] = [1.0, 0.72, 0.49, 0.3, 0.18, 0.12];
+/// Pasos que tarda la cabeza en llegar al punto siguiente; entre medias, los puntos se funden.
+const SPINNER_STEPS_PER_DOT: u64 = 2;
 
-/// Indicador de trabajo: celda braille de 2×3 puntos y `size` de alto cuyos puntos encendidos giran con `step`.
+/// Indicador de trabajo: seis puntos de `size` de alto en una celda de 2×3 por cuyo borde gira
+/// una estela que se apaga en degradado.
 pub fn draw_spinner(ctx: &mut Ctx, layer: usize, cx: f32, cy: f32, size: f32, step: u64, color: Color) {
-    let dot = (size * 0.2).round().max(2.0);
+    let dot = (size * 0.16).round().max(2.0);
     let gap = ((size - dot) / 2.0).round();
     let x0 = (cx - (gap + dot) / 2.0).round();
     let y0 = (cy - (2.0 * gap + dot) / 2.0).round();
-    let mask = SPINNER_FRAMES[(step % SPINNER_FRAMES.len() as u64) as usize];
-    for bit in 0..6 {
-        if mask & (1 << bit) != 0 {
-            let (col, row) = ((bit / 3) as f32, (bit % 3) as f32);
-            ctx.rounded(layer, Rect::new(x0 + col * gap, y0 + row * gap, dot, dot), dot / 2.0, color);
-        }
+    let n = SPINNER_PATH.len();
+    let head = (step / SPINNER_STEPS_PER_DOT) as usize % n;
+    let t = (step % SPINNER_STEPS_PER_DOT) as f32 / SPINNER_STEPS_PER_DOT as f32;
+    for (i, &(col, row)) in SPINNER_PATH.iter().enumerate() {
+        // Distancia detrás de la cabeza ahora y en el paso siguiente.
+        let d = (head + n - i) % n;
+        let a = SPINNER_TRAIL[d] + (SPINNER_TRAIL[(d + 1) % n] - SPINNER_TRAIL[d]) * t;
+        let r = Rect::new(x0 + col as f32 * gap, y0 + row as f32 * gap, dot, dot);
+        ctx.rounded(layer, r, dot / 2.0, color.alpha(a));
     }
 }
 
