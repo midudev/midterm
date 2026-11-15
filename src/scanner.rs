@@ -96,11 +96,35 @@ enum State {
 
 const MAX_OSC: usize = 16 * 1024;
 
+/// Posición del primer byte de `hay` igual a `a` o a `b`. Mira ocho bytes de cada vez: en cada
+/// palabra, el truco de «¿tiene algún byte a cero?» sobre `palabra ^ aaaaaaaa` deja encendido el
+/// bit alto del primer byte que coincide (los de después pueden dar falsos positivos, pero solo
+/// se usa el primero).
+fn find2(hay: &[u8], a: u8, b: u8) -> Option<usize> {
+    const LOW: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    let zero_byte = |v: u64| v.wrapping_sub(LOW) & !v & HIGH;
+    let (ra, rb) = (LOW * a as u64, LOW * b as u64);
+    let mut chunks = hay.chunks_exact(8);
+    let mut at = 0;
+    for chunk in &mut chunks {
+        let word = u64::from_le_bytes(chunk.try_into().expect("ocho bytes"));
+        let hit = zero_byte(word ^ ra) | zero_byte(word ^ rb);
+        if hit != 0 {
+            return Some(at + hit.trailing_zeros() as usize / 8);
+        }
+        at += 8;
+    }
+    chunks.remainder().iter().position(|&c| c == a || c == b).map(|i| at + i)
+}
+
 pub struct Scanner {
     state: State,
     osc: Vec<u8>,
     osc_overflow: bool,
     mark_open: bool,
+    /// Ha pasado hacia el terminal algún hipervínculo con una marca (ver `take_marked`).
+    marked: bool,
     next_id: u64,
     current: u64,
     chips: u64,
@@ -119,6 +143,7 @@ impl Scanner {
             osc: Vec::new(),
             osc_overflow: false,
             mark_open: false,
+            marked: false,
             next_id: 1,
             current: 0,
             chips: 0,
@@ -127,110 +152,120 @@ impl Scanner {
 
     /// Procesa `input`, escribe en `out` los bytes que deben llegar al parser y en `events`
     /// los eventos de integración encontrados.
+    ///
+    /// Va por tramos, no byte a byte: el PTY entrega trozos de ~1 KB y este bucle se ejecuta para
+    /// cada uno, así que cada tramo se busca de golpe (`find2`) y se copia de una vez.
     pub fn feed(&mut self, input: &[u8], out: &mut Vec<u8>, events: &mut Vec<ScanEvent>) {
         let mut i = 0;
         while i < input.len() {
-            if self.state == State::Ground {
-                // Camino rápido: copia de golpe todo lo que no sea ESC.
-                let start = i;
-                while i < input.len() && input[i] != 0x1b {
-                    i += 1;
-                }
-                out.extend_from_slice(&input[start..i]);
-                if i < input.len() {
-                    self.state = State::Esc; // ESC retenido hasta saber qué viene
-                    i += 1;
-                }
-                continue;
-            }
-            let b = input[i];
+            let rest = &input[i..];
             match self.state {
-                State::Ground => unreachable!(),
-                State::Esc => match b {
-                    b']' => {
-                        self.state = State::Osc;
-                        self.osc.clear();
-                        self.osc_overflow = false;
+                // Texto: todo lo que no sea ESC pasa tal cual.
+                State::Ground => match find2(rest, 0x1b, 0x1b) {
+                    Some(n) => {
+                        out.extend_from_slice(&rest[..n]);
+                        self.state = State::Esc; // ESC retenido hasta saber qué viene
+                        i += n + 1;
                     },
-                    b'[' => {
-                        out.extend_from_slice(b"\x1b[");
-                        self.state = State::Csi;
-                    },
-                    b'P' | b'X' | b'^' | b'_' => {
-                        out.push(0x1b);
-                        out.push(b);
-                        self.state = State::Str;
-                    },
-                    0x1b => out.push(0x1b),
-                    0x20..=0x2f => {
-                        out.push(0x1b);
-                        out.push(b);
-                        self.state = State::EscInter;
-                    },
-                    _ => {
-                        out.push(0x1b);
-                        out.push(b);
-                        self.state = State::Ground;
+                    None => {
+                        out.extend_from_slice(rest);
+                        return;
                     },
                 },
-                State::EscInter => {
-                    if b == 0x1b {
-                        self.state = State::Esc;
-                    } else {
-                        out.push(b);
-                        if (0x30..=0x7e).contains(&b) {
+                State::Esc => {
+                    let b = rest[0];
+                    match b {
+                        b']' => {
+                            self.state = State::Osc;
+                            self.osc.clear();
+                            self.osc_overflow = false;
+                        },
+                        b'[' => {
+                            out.extend_from_slice(b"\x1b[");
+                            self.state = State::Csi;
+                        },
+                        b'P' | b'X' | b'^' | b'_' => {
+                            out.extend_from_slice(&[0x1b, b]);
+                            self.state = State::Str;
+                        },
+                        0x1b => out.push(0x1b),
+                        0x20..=0x2f => {
+                            out.extend_from_slice(&[0x1b, b]);
+                            self.state = State::EscInter;
+                        },
+                        _ => {
+                            out.extend_from_slice(&[0x1b, b]);
                             self.state = State::Ground;
-                        }
+                        },
+                    }
+                    i += 1;
+                },
+                // Secuencia de control: hasta su byte final, o hasta un ESC que la corta.
+                State::Csi | State::EscInter => {
+                    let first_final = if self.state == State::Csi { 0x40 } else { 0x30 };
+                    match rest.iter().position(|&b| b == 0x1b || (first_final..=0x7e).contains(&b)) {
+                        Some(n) if rest[n] == 0x1b => {
+                            out.extend_from_slice(&rest[..n]);
+                            self.state = State::Esc;
+                            i += n + 1;
+                        },
+                        Some(n) => {
+                            out.extend_from_slice(&rest[..=n]);
+                            self.state = State::Ground;
+                            i += n + 1;
+                        },
+                        None => {
+                            out.extend_from_slice(rest);
+                            return;
+                        },
                     }
                 },
-                State::Csi => {
-                    if b == 0x1b {
-                        self.state = State::Esc;
-                    } else {
-                        out.push(b);
-                        if (0x40..=0x7e).contains(&b) {
-                            self.state = State::Ground;
-                        }
+                // OSC: se guarda (hasta MAX_OSC) y se decide al terminar si es nuestro.
+                State::Osc => {
+                    let end = find2(rest, 0x07, 0x1b);
+                    let body = &rest[..end.unwrap_or(rest.len())];
+                    let room = MAX_OSC - self.osc.len();
+                    if body.len() > room {
+                        self.osc_overflow = true;
                     }
-                },
-                State::Osc => match b {
-                    0x07 => {
+                    self.osc.extend_from_slice(&body[..body.len().min(room)]);
+                    let Some(n) = end else { return };
+                    if rest[n] == 0x07 {
                         self.finish_osc(true, out, events);
                         self.state = State::Ground;
-                    },
-                    0x1b => self.state = State::OscEsc,
-                    _ => {
-                        if self.osc.len() < MAX_OSC {
-                            self.osc.push(b);
-                        } else {
-                            self.osc_overflow = true;
-                        }
-                    },
+                    } else {
+                        self.state = State::OscEsc;
+                    }
+                    i += n + 1;
                 },
                 State::OscEsc => {
                     self.finish_osc(false, out, events);
-                    if b == b'\\' {
+                    if rest[0] == b'\\' {
                         self.state = State::Ground;
+                        i += 1;
                     } else {
-                        // ESC que no es ST: cierra el OSC y empieza otra secuencia.
+                        // ESC que no es ST: cierra el OSC y empieza otra secuencia con este byte.
                         self.state = State::Esc;
-                        continue; // reprocesa este byte en estado Esc
                     }
                 },
-                State::Str => {
-                    out.push(b);
-                    if b == 0x1b {
-                        self.state = State::StrEsc;
-                    } else if b == 0x07 {
-                        self.state = State::Ground;
-                    }
+                // DCS, SOS, PM, APC: pasan enteros hasta su ST (o BEL).
+                State::Str => match find2(rest, 0x07, 0x1b) {
+                    Some(n) => {
+                        out.extend_from_slice(&rest[..=n]);
+                        self.state = if rest[n] == 0x1b { State::StrEsc } else { State::Ground };
+                        i += n + 1;
+                    },
+                    None => {
+                        out.extend_from_slice(rest);
+                        return;
+                    },
                 },
                 State::StrEsc => {
-                    out.push(b);
-                    self.state = if b == b'\\' { State::Ground } else { State::Str };
+                    out.push(rest[0]);
+                    self.state = if rest[0] == b'\\' { State::Ground } else { State::Str };
+                    i += 1;
                 },
             }
-            i += 1;
         }
     }
 
@@ -256,6 +291,10 @@ impl Scanner {
                 return;
             }
         }
+        // Un OSC 8 ajeno con nuestro esquema también marcaría celdas.
+        if self.osc.starts_with(b"8;") && self.osc.windows(MARK_SCHEME.len()).any(|w| w == MARK_SCHEME.as_bytes()) {
+            self.marked = true;
+        }
         out.extend_from_slice(b"\x1b]");
         out.extend_from_slice(&self.osc);
         if bel {
@@ -276,6 +315,13 @@ impl Scanner {
         let id = self.current;
         out.extend_from_slice(format!("\x1b]8;id=mt{id};{MARK_SCHEME}{id}\x1b\\").as_bytes());
         self.mark_open = true;
+        self.marked = true;
+    }
+
+    /// ¿Ha salido hacia el terminal, desde la última vez que se preguntó, algún hipervínculo con
+    /// una marca? Lo que se escriba después puede llevarla (ver `blocks::MarkWatch`).
+    pub fn take_marked(&mut self) -> bool {
+        std::mem::take(&mut self.marked)
     }
 
     /// Chip del prompt. Fuera de un prompt marcado se descarta (no hay bloque al que pegarlo).
@@ -298,6 +344,7 @@ impl Scanner {
             self.chips += 1;
             let (id, n) = (self.current, self.chips);
             out.extend_from_slice(format!("\x1b]8;id=mt{id}c{n};{MARK_SCHEME}{id}:{kind}\x1b\\").as_bytes());
+            self.marked = true;
         }
     }
 
@@ -421,8 +468,210 @@ fn split_once_each(args: &[u8]) -> impl Iterator<Item = &[u8]> {
 }
 
 #[cfg(test)]
+impl Scanner {
+    /// La versión byte a byte de `feed`, tal como era: referencia para `matches_reference`.
+    fn feed_reference(&mut self, input: &[u8], out: &mut Vec<u8>, events: &mut Vec<ScanEvent>) {
+        let mut i = 0;
+        while i < input.len() {
+            if self.state == State::Ground {
+                // Camino rápido: copia de golpe todo lo que no sea ESC.
+                let start = i;
+                while i < input.len() && input[i] != 0x1b {
+                    i += 1;
+                }
+                out.extend_from_slice(&input[start..i]);
+                if i < input.len() {
+                    self.state = State::Esc; // ESC retenido hasta saber qué viene
+                    i += 1;
+                }
+                continue;
+            }
+            let b = input[i];
+            match self.state {
+                State::Ground => unreachable!(),
+                State::Esc => match b {
+                    b']' => {
+                        self.state = State::Osc;
+                        self.osc.clear();
+                        self.osc_overflow = false;
+                    },
+                    b'[' => {
+                        out.extend_from_slice(b"\x1b[");
+                        self.state = State::Csi;
+                    },
+                    b'P' | b'X' | b'^' | b'_' => {
+                        out.push(0x1b);
+                        out.push(b);
+                        self.state = State::Str;
+                    },
+                    0x1b => out.push(0x1b),
+                    0x20..=0x2f => {
+                        out.push(0x1b);
+                        out.push(b);
+                        self.state = State::EscInter;
+                    },
+                    _ => {
+                        out.push(0x1b);
+                        out.push(b);
+                        self.state = State::Ground;
+                    },
+                },
+                State::EscInter => {
+                    if b == 0x1b {
+                        self.state = State::Esc;
+                    } else {
+                        out.push(b);
+                        if (0x30..=0x7e).contains(&b) {
+                            self.state = State::Ground;
+                        }
+                    }
+                },
+                State::Csi => {
+                    if b == 0x1b {
+                        self.state = State::Esc;
+                    } else {
+                        out.push(b);
+                        if (0x40..=0x7e).contains(&b) {
+                            self.state = State::Ground;
+                        }
+                    }
+                },
+                State::Osc => match b {
+                    0x07 => {
+                        self.finish_osc(true, out, events);
+                        self.state = State::Ground;
+                    },
+                    0x1b => self.state = State::OscEsc,
+                    _ => {
+                        if self.osc.len() < MAX_OSC {
+                            self.osc.push(b);
+                        } else {
+                            self.osc_overflow = true;
+                        }
+                    },
+                },
+                State::OscEsc => {
+                    self.finish_osc(false, out, events);
+                    if b == b'\\' {
+                        self.state = State::Ground;
+                    } else {
+                        // ESC que no es ST: cierra el OSC y empieza otra secuencia.
+                        self.state = State::Esc;
+                        continue; // reprocesa este byte en estado Esc
+                    }
+                },
+                State::Str => {
+                    out.push(b);
+                    if b == 0x1b {
+                        self.state = State::StrEsc;
+                    } else if b == 0x07 {
+                        self.state = State::Ground;
+                    }
+                },
+                State::StrEsc => {
+                    out.push(b);
+                    self.state = if b == b'\\' { State::Ground } else { State::Str };
+                },
+            }
+            i += 1;
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn find2_matches_a_plain_search() {
+        let mut seed = 0x1234_5678_9abc_def1u64;
+        let mut rnd = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for _ in 0..20_000 {
+            // Pocos valores distintos (y cercanos a los buscados) para que haya coincidencias.
+            let hay: Vec<u8> =
+                (0..rnd(40)).map(|_| [0x07, 0x1b, 0x1a, 0x1c, 0x9b, 0x87, 0x00, 0xff, b'a'][rnd(9)]).collect();
+            let (a, b) = if rnd(2) == 0 { (0x07, 0x1b) } else { (0x1b, 0x1b) };
+            assert_eq!(find2(&hay, a, b), hay.iter().position(|&c| c == a || c == b), "{hay:?}");
+        }
+    }
+
+    /// `feed` (por tramos) da exactamente lo mismo que la versión byte a byte, con cualquier
+    /// mezcla de secuencias y partida por cualquier sitio.
+    #[test]
+    fn matches_reference() {
+        const PIECES: &[&[u8]] = &[
+            b"\x1b",
+            b"\x1b",
+            b"\x1b",
+            b"]",
+            b"[",
+            b"\\",
+            b"\x07",
+            b"P",
+            b"X",
+            b"^",
+            b"_",
+            b"(",
+            b"B",
+            b"m",
+            b";",
+            b"0",
+            b"hola",
+            b" ",
+            b"\r\n",
+            b"133;A",
+            b"133;B",
+            b"133;C;cmd=ls",
+            b"133;D;1",
+            b"7717;chip=git",
+            b"7717;chip=",
+            b"7501;?",
+            b"7501;state=working",
+            b"9;4;1",
+            b"8;;http://x",
+            b"8;;",
+            b"31",
+            b"?25h",
+            b"\xc3\xb1",
+            b"\x00",
+        ];
+        let mut seed = 0x9e3779b97f4a7c15u64;
+        let mut rnd = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for _ in 0..2000 {
+            let mut input = Vec::new();
+            for _ in 0..rnd(40) + 1 {
+                input.extend_from_slice(PIECES[rnd(PIECES.len())]);
+            }
+            // Algún OSC enorme, para el límite de MAX_OSC.
+            if rnd(200) == 0 {
+                input.extend_from_slice(b"\x1b]0;");
+                input.extend(std::iter::repeat_n(b'x', MAX_OSC + rnd(40)));
+                input.extend_from_slice(b"\x07fin");
+            }
+            let (mut a, mut b) = (Scanner::new(), Scanner::new());
+            let (mut out_a, mut out_b, mut ev_a, mut ev_b) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            let mut at = 0;
+            while at < input.len() {
+                let n = (rnd(12) + 1).min(input.len() - at);
+                a.feed(&input[at..at + n], &mut out_a, &mut ev_a);
+                b.feed_reference(&input[at..at + n], &mut out_b, &mut ev_b);
+                at += n;
+            }
+            assert_eq!(out_a, out_b, "entrada: {:?}", String::from_utf8_lossy(&input));
+            assert_eq!(ev_a, ev_b, "entrada: {:?}", String::from_utf8_lossy(&input));
+            assert_eq!((a.state, a.mark_open, a.osc_overflow), (b.state, b.mark_open, b.osc_overflow));
+        }
+    }
 
     fn run(chunks: &[&[u8]]) -> (Vec<u8>, Vec<ScanEvent>) {
         let mut s = Scanner::new();
