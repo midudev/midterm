@@ -148,6 +148,13 @@ _midterm_preexec() {
 # para filtrar el historial con lo que lleves escrito.
 _midterm_line_init() {
   builtin printf '\e]133;B\a'
+  _midterm_sug_valid=0
+}
+
+# Al terminar la línea (↩) la sugerencia no se queda pintada en la pantalla. ⌃C no pasa por aquí:
+# lo que quede de ella en una línea cortada midterm ya no lo dibuja (solo la pinta en el prompt activo).
+_midterm_line_finish() {
+  POSTDISPLAY=
 }
 
 # Resaltado mientras escribes: la palabra en posición de comando se pone en verde si existe
@@ -182,6 +189,7 @@ _midterm_highlight() {
   emulate -L zsh
   setopt extendedglob
   local -a hl
+  (( _midterm_sug )) && _midterm_autosuggest
   if (( ! ${+ZSH_HIGHLIGHT_VERSION} && ! ${+FAST_HIGHLIGHT} )) && [[ -n $BUFFER ]]; then
     local tok i=0 n=${#BUFFER} start cmdpos=1 pre=0
     for tok in "${(@z)BUFFER}"; do
@@ -213,8 +221,128 @@ _midterm_highlight() {
       esac
     done
   fi
+  (( $#POSTDISPLAY && _midterm_sug )) && hl+=("$#BUFFER $(( $#BUFFER + $#POSTDISPLAY )) $_midterm_sug_style,memo=midterm")
   # zle desplaza y reescribe las entradas al editar: las nuestras se reconocen por el memo.
   region_highlight=("${(@)region_highlight:#*memo=midterm*}" $hl)
+}
+
+# Sugerencias mientras escribes (como fish): detrás del cursor sale, semitransparente, el comando
+# más reciente del historial que empieza por lo escrito. ⇥, → o ⌘→ la aceptan entera y ⌥→, palabra
+# a palabra. Si el historial no tiene nada y la última palabra es el principio de una sola ruta,
+# sugiere el resto (con `/` si es una carpeta). Sin procesos ni subshells: una búsqueda en
+# `$history` (en C) y, como mucho, leer una carpeta, y solo cuando cambia lo escrito. ⇥ solo es
+# de la sugerencia mientras se ve; si no, hace lo de siempre (el completado de zsh, fzf-tab…), y
+# justo después de completar no sale, para que el segundo ⇥ abra el menú.
+# Con zsh-autosuggestions se aparta (y, si no les has cambiado el estilo, midterm pinta las suyas
+# igual).
+typeset -gi _midterm_sug=${MIDTERM_AUTOSUGGEST:-0}
+builtin unset MIDTERM_AUTOSUGGEST
+# midterm dibuja este color como el del texto, semitransparente (`draw::GHOST`).
+typeset -g _midterm_sug_style='fg=#7e7e7f'
+typeset -g _midterm_sug_for= _midterm_sug_text= _midterm_sug_tab=
+typeset -gi _midterm_sug_valid=0 _midterm_sug_bound=0
+
+# Lo que falta para completar `$1`, en `REPLY`.
+_midterm_suggest() {
+  emulate -L zsh
+  setopt extendedglob
+  REPLY=
+  (( $#1 <= 500 )) && [[ $1 == *[^[:space:]]* ]] || return 0
+  # `$history` va de lo más nuevo a lo más viejo: el primero que empieza por lo escrito, es más
+  # largo y cabe en una línea.
+  local nl=$'\n'
+  local h=${history[(r)${(b)1}[^$nl]##]}
+  if [[ -n $h ]]; then
+    REPLY=${h:$#1}
+    return 0
+  fi
+  # Ruta: la última palabra, sin comillas, variables, comodines ni opciones. En posición de
+  # comando solo si lleva `/`: los comandos salen del historial.
+  local w=${1##*[[:space:]]}
+  [[ -n $w && $w != -* && $w != *[\'\"\\\$\`\*\?\[\]\(\)\{\}\<\>\|\;\&\#\!\=\^]* ]] || return 0
+  [[ $w == '~'* && $w != '~/'* ]] && return 0
+  local before=${${1:0:$#1-$#w}%%[[:space:]]#}
+  [[ $w == */* || ( -n $before && $before != *[\|\&\;\(] ) ]] || return 0
+  local p=$w
+  [[ $p == '~/'* ]] && p=$HOME/${p#'~/'}
+  local -a m
+  m=($p*(NoN[1,2]))
+  (( $#m == 1 )) || return 0
+  local rest=${m[1]:$#p}
+  REPLY=${(q)rest}
+  [[ -d $m[1] ]] && REPLY+=/
+  return 0
+}
+
+# Antes de pintar la línea: pone o quita la sugerencia, y ⇥ la acepta solo mientras se ve.
+_midterm_autosuggest() {
+  local REPLY
+  if (( CURSOR != $#BUFFER || REGION_ACTIVE )) || [[ -n $PREBUFFER || $KEYMAP == vicmd ]] \
+    || [[ $LASTWIDGET == (*complete*|*menu*|*expand*|${_midterm_sug_tab:-_}) ]]; then
+    POSTDISPLAY=
+  else
+    if (( ! _midterm_sug_valid )) || [[ $BUFFER != "$_midterm_sug_for" ]]; then
+      _midterm_suggest "$BUFFER"
+      _midterm_sug_for=$BUFFER _midterm_sug_text=$REPLY _midterm_sug_valid=1
+    fi
+    POSTDISPLAY=$_midterm_sug_text
+  fi
+  local want=$(( $#POSTDISPLAY > 0 ))
+  if (( want != _midterm_sug_bound )) && [[ -n $_midterm_sug_tab ]]; then
+    _midterm_sug_bound=$want
+    if (( want )); then
+      builtin bindkey -M main '^I' _midterm_sug_accept
+    else
+      builtin bindkey -M main '^I' $_midterm_sug_tab
+    fi
+  fi
+}
+
+_midterm_sug_accept() {
+  BUFFER+=$POSTDISPLAY
+  POSTDISPLAY=
+  CURSOR=$#BUFFER
+}
+
+# → y ⌘→ al final de la línea la aceptan entera; en otro sitio se mueven como siempre.
+_midterm_sug_full() {
+  if (( $#POSTDISPLAY && CURSOR == $#BUFFER )); then
+    _midterm_sug_accept
+  else
+    zle _midterm_orig_$WIDGET -- "$@"
+  fi
+}
+
+# ⌥→ la acepta palabra a palabra (lo que avance forward-word).
+_midterm_sug_word() {
+  if (( $#POSTDISPLAY && CURSOR == $#BUFFER )); then
+    local full=$BUFFER$POSTDISPLAY
+    BUFFER=$full
+    zle _midterm_orig_$WIDGET -- "$@"
+    POSTDISPLAY=${full:$CURSOR}
+    BUFFER=${full:0:$CURSOR}
+  else
+    zle _midterm_orig_$WIDGET -- "$@"
+  fi
+}
+
+_midterm_sug_init() {
+  if (( ${+functions[_zsh_autosuggest_start]} || ${+ZSH_AUTOSUGGEST_STRATEGY} )); then
+    _midterm_sug=0
+    [[ ${ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE:-fg=8} == fg=8 ]] && typeset -g ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE=$_midterm_sug_style
+    return
+  fi
+  local w
+  zle -N _midterm_sug_accept
+  for w in forward-char end-of-line; do
+    zle -A $w _midterm_orig_$w && zle -N $w _midterm_sug_full
+  done
+  for w in forward-word emacs-forward-word; do
+    zle -A $w _midterm_orig_$w && zle -N $w _midterm_sug_word
+  done
+  w=${${(z)"$(builtin bindkey -M main '^I')"}[2]}
+  [[ -z $w || $w == undefined-key ]] && w=expand-or-complete
+  _midterm_sug_tab=$w
 }
 
 # Tras cargar el .zshrc (temas, oh-my-zsh, p10k...) reordenamos los hooks una sola vez.
@@ -230,6 +358,10 @@ _midterm_init() {
   builtin autoload -Uz add-zle-hook-widget
   add-zle-hook-widget line-pre-redraw _midterm_highlight
   add-zle-hook-widget line-init _midterm_line_init
+  if (( _midterm_sug )); then
+    _midterm_sug_init
+    (( _midterm_sug )) && add-zle-hook-widget line-finish _midterm_line_finish
+  fi
   _midterm_precmd_last
 }
 

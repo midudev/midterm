@@ -161,6 +161,7 @@ strings! {
     FieldCopyOnSelect => "Copy on select", "Copiar al seleccionar";
     FieldDimInactive => "Dim inactive panes", "Atenuar paneles inactivos";
     FieldHistoryMenu => "History on ↑", "Historial con ↑";
+    FieldAutosuggest => "Suggestions as you type", "Sugerencias al escribir";
     FieldFilePreview => "File preview on hover", "Vista previa de ficheros";
     FieldNotify => "Notify when done", "Avisar al terminar";
     FieldAgentNotify => "Agent notifications", "Avisos de los agentes";
@@ -180,6 +181,7 @@ strings! {
     HelpCopyOnSelect => "Copies to the clipboard as soon as you release the mouse.", "Copia al portapapeles en cuanto sueltas el ratón.";
     HelpDimInactive => "Darkens unfocused panes when there are several.", "Oscurece los paneles sin foco cuando hay varios.";
     HelpHistoryMenu => "↑ at the prompt opens your history, filtered by what you typed.", "↑ en el prompt abre tu historial, filtrado por lo escrito.";
+    HelpAutosuggest => "Faded hint from your history; ⇥ or → accepts it (new panes).", "Sugerencia tenue de tu historial; ⇥ o → la aceptan (paneles nuevos).";
     HelpFilePreview => "Hover a path to peek at it; click to enter or open it.", "Pasa el ratón por una ruta para verla; clic para entrar o abrirla.";
     HelpNotify => "Bounces the Dock if a long command ends while unfocused.", "Rebota el Dock si un comando largo acaba sin foco.";
     HelpAgentNotify => "macOS notification when an agent needs you or finishes.", "Aviso de macOS cuando un agente te necesita o termina.";

@@ -733,6 +733,7 @@ impl App {
             shell: self.cfg.shell.clone(),
             integration: self.cfg.shell_integration,
             prompt: self.cfg.prompt != "shell",
+            autosuggest: self.cfg.autosuggest,
             scrollback: self.cfg.scrollback,
             cursor: cursor_shape(&self.cfg),
             cursor_blink: self.cfg.cursor_blink,
@@ -2156,7 +2157,29 @@ impl App {
             return;
         }
         let cols = s.term.columns() as i64;
-        let delta = (pt.line.0 - cur.line.0) as i64 * cols + (pt.column.0 as i64 - cur.column.0 as i64);
+        let mut delta = (pt.line.0 - cur.line.0) as i64 * cols + (pt.column.0 as i64 - cur.column.0 as i64);
+        if delta > 0 {
+            // Hacia la derecha, como mucho hasta el final de lo escrito: lo que sigue son huecos o
+            // la sugerencia de zsh, y → al final de la línea la aceptaría.
+            let grid = s.term.grid();
+            let bottom = s.term.bottommost_line();
+            let mut end = 0;
+            for i in 0..(delta + 4 * cols).min(8000) {
+                let n = cur.column.0 as i64 + i;
+                let p = Point::new(Line(cur.line.0 + (n / cols) as i32), Column((n % cols) as usize));
+                if p.line > bottom {
+                    break;
+                }
+                let cell = &grid[p];
+                if cell.fg == crate::draw::GHOST {
+                    break;
+                }
+                if cell.c != ' ' || cell.flags.contains(alacritty_terminal::term::cell::Flags::WIDE_CHAR_SPACER) {
+                    end = i + 1;
+                }
+            }
+            delta = delta.min(end);
+        }
         if delta == 0 || delta.abs() > 4000 {
             return;
         }

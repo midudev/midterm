@@ -6,7 +6,7 @@ use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::search::{Match, RegexIter, RegexSearch};
 use alacritty_terminal::term::TermMode;
-use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor};
+use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Rgb};
 use alacritty_terminal::Term;
 use unicode_width::UnicodeWidthChar;
 
@@ -226,6 +226,12 @@ pub fn truncate(s: &str, max: usize) -> String {
     out
 }
 
+/// Color con el que la integración de zsh pinta la sugerencia de lo que escribes
+/// (`_midterm_sug_style` en `midterm.zsh`). Se dibuja como el texto, semitransparente, y solo en
+/// el prompt en el que se escribe: lo que quede en una línea cortada con ⌃C no se ve.
+pub const GHOST: AnsiColor = AnsiColor::Spec(Rgb { r: 0x7e, g: 0x7e, b: 0x7f });
+const GHOST_ALPHA: f32 = 0.4;
+
 fn resolve(c: AnsiColor, theme: &Theme, colors: &Colors) -> Color {
     match c {
         AnsiColor::Spec(rgb) => Color::from_rgb(rgb),
@@ -348,6 +354,7 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
 
     let mut row_marks: Vec<Option<u64>> = vec![None; rows];
     let selection = content.selection;
+    let live_prompt = if shared.at_prompt { shared.blocks.back().map(|b| b.id) } else { None };
 
     // Chips del prompt (carpeta, rama, cambios). Ocupan su fila y parte de la vacía de debajo,
     // así que el texto de esa fila baja para quedar centrado. Van antes que las celdas.
@@ -413,7 +420,8 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
         let y = oy + row as f32 * ch + row_dy[row as usize];
         let w = if cell.flags.contains(Flags::WIDE_CHAR) { 2.0 * cw } else { cw };
 
-        let mut fg = resolve(cell.fg, theme, colors);
+        let ghost = cell.fg == GHOST;
+        let mut fg = if ghost { theme.fg.alpha(GHOST_ALPHA) } else { resolve(cell.fg, theme, colors) };
         let mut bg = resolve(cell.bg, theme, colors);
         let mut bg_default = cell.bg == AnsiColor::Named(NamedColor::Background);
         if cell.flags.contains(Flags::BOLD) && cell.fg == AnsiColor::Named(NamedColor::Foreground) {
@@ -451,7 +459,8 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
             fg = fg.mix(theme.cursor_text, cursor_alpha);
         }
 
-        let hidden = cell.flags.contains(Flags::HIDDEN);
+        let hidden = cell.flags.contains(Flags::HIDDEN)
+            || (ghost && (live_prompt.is_none() || row_marks[row as usize] != live_prompt));
         let drawn_box = !hidden
             && crate::boxdraw::is_special(cell.c)
             && crate::boxdraw::draw(
@@ -1374,6 +1383,25 @@ mod tests {
         crate::pane::trim_top_blank_rows(&mut t);
         assert_eq!(prompt_chips(&t, 0, 6, 60, &theme, &Colors::default())[0].row, 0);
         assert_eq!(t.grid().cursor.point, Point::new(Line(crate::pane::PROMPT_ROWS as i32), Column(0)));
+    }
+
+    #[test]
+    fn zsh_suggestion_uses_the_ghost_color() {
+        // midterm.zsh marca la sugerencia con este color exacto (region_highlight → SGR 38;2).
+        let zsh = include_str!("../assets/shell/midterm.zsh");
+        assert!(zsh.contains("_midterm_sug_style='fg=#7e7e7f'"));
+        let line = "\x1b]133;A\x07% \x1b]133;B\x07git s\x1b[38;2;126;126;127mtatus\x1b[39m\x1b[5D";
+        let mut t = Term::new(term_config(100, CursorShape::Block, false), &Dims { cols: 40, rows: 4 }, VoidListener);
+        let (mut scanner, mut out, mut events) = (Scanner::new(), Vec::new(), Vec::new());
+        scanner.feed(line.as_bytes(), &mut out, &mut events);
+        let mut p: Processor<StdSyncHandler> = Processor::new();
+        p.advance(&mut t, &out);
+        let fg = |c: usize| t.grid()[Line(0)][Column(c)].fg;
+        assert_ne!(fg(6), GHOST);
+        assert!((7..12).all(|c| fg(c) == GHOST));
+        // El cursor queda al principio de la sugerencia, y la fila es del prompt en curso.
+        assert_eq!(t.grid().cursor.point.column, Column(7));
+        assert_eq!(blocks::row_mark(&t, Line(0)), Some(1));
     }
 
     #[test]

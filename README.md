@@ -40,6 +40,8 @@ Para probarla sin instalar: `cargo run --release`.
 
 **Historial con `↑`** (zsh, como en Warp): en el prompt, `↑` abre un menú pegado a él con tus últimos comandos y cuándo los ejecutaste, el más reciente abajo. Se filtra con lo que lleves escrito (`git` + `↑` muestra solo los de git) y sigue filtrando mientras escribes. `↑↓` para elegir, `↩` lo ejecuta, `⇥` (o clic) lo deja escrito para editarlo y `Esc` o `↓` desde el último lo cierra. Junta tu `~/.zsh_history` con lo ejecutado en esta sesión, aunque zsh aún no lo haya guardado, y omite los comandos que empiezan por espacio. En un comando de varias líneas, `↑` sigue subiendo de línea. Se desactiva con `history_menu = false`.
 
+**Sugerencias mientras escribes** (zsh, como en fish): detrás del cursor sale, semitransparente, el comando más reciente de tu historial que empieza por lo que llevas escrito. `⇥` o `→` lo aceptan entero, `⌘→` también y `⌥→` palabra a palabra. Si el historial no tiene nada y estás escribiendo una ruta que solo puede ser una (`cd ~/Dev/mid` → `term/`), sugiere el resto. `⇥` solo acepta mientras ves la sugerencia: sin ella completa como siempre, y justo después de completar no sale ninguna para que el segundo `⇥` abra el menú. Lo calcula zsh sin lanzar procesos (una búsqueda en `$history` y, como mucho, leer una carpeta) y solo cuando cambia lo escrito. Si ya usas zsh-autosuggestions, midterm se aparta y pinta las suyas igual. Se desactiva con `autosuggest = false`.
+
 **Cambios (git diff)** (`⌘E`, o clic en el chip de la rama o de los cambios del prompt): un panel a la derecha con los cambios sin confirmar del repositorio del panel activo, incluidos los ficheros sin seguimiento. Cada fichero va en su tarjeta con `+añadidas −quitadas`, resaltado de sintaxis y, dentro de cada línea, las palabras que cambian. El contexto oculto se despliega con un clic y los lockfiles o diffs enormes empiezan plegados. Se recarga solo al terminar cada comando y al volver a la ventana, y sigue al panel del terminal que tengas activo.
 
 - `↑↓` / `j k` desplazan, `n` / `p` saltan al cambio siguiente / anterior y `]` / `[` (o `⇥`) al fichero siguiente / anterior.
@@ -73,7 +75,7 @@ Las rutas relativas se buscan en la carpeta de la shell y en las que recibe el c
 
 **Paleta** (`⌘P`): todas las acciones más búsqueda difusa en tu historial de zsh. Elige un comando y queda escrito en el prompt, sin ejecutarse.
 
-**Preferencias** (`⌘,`): idioma (inglés por defecto o español, `language = "en" | "es"`), tema, fuente, tamaño, interlineado, margen, cursor (forma y parpadeo), opacidad y desenfoque del fondo, historial, Option como Alt, copiar al seleccionar, atenuar paneles, vista previa de ficheros y aviso al terminar. Los cambios se ven al momento y se guardan en `config.toml` tocando solo la línea de cada opción, así que tus comentarios se quedan como están. En Tema y Fuente, `↩` abre una lista con buscador: con `↑↓` pruebas cada opción en vivo, `↩` la elige y `Esc` deja la que tenías. La lista de fuentes son las monoespaciadas que tienes instaladas.
+**Preferencias** (`⌘,`): idioma (inglés por defecto o español, `language = "en" | "es"`), tema, fuente, tamaño, interlineado, margen, cursor (forma y parpadeo), opacidad y desenfoque del fondo, historial, sugerencias, Option como Alt, copiar al seleccionar, atenuar paneles, vista previa de ficheros y aviso al terminar. Los cambios se ven al momento y se guardan en `config.toml` tocando solo la línea de cada opción, así que tus comentarios se quedan como están. En Tema y Fuente, `↩` abre una lista con buscador: con `↑↓` pruebas cada opción en vivo, `↩` la elige y `Esc` deja la que tenías. La lista de fuentes son las monoespaciadas que tienes instaladas.
 
 **Y además**: pestañas que se abren en el mismo directorio, paneles divididos, búsqueda en el historial, `⌘`+clic para abrir enlaces (también OSC 8), arrastrar ficheros para pegar su ruta, aviso en el Dock cuando termina un comando largo con la ventana en segundo plano, tema Geist de Vercel (claro y oscuro), y recarga de la configuración al volver a la ventana.
 
@@ -98,6 +100,7 @@ Las rutas relativas se buscan en la carpeta de la shell y en las que recibe el c
 | Clic en una ruta | Entrar en la carpeta (`cd`) o abrir el fichero |
 | `⌘`+clic en una ruta | Mostrarla en el Finder (`⌘⌥`+clic: abrirla) |
 | `↑` (en el prompt) | Menú de historial: `↩` ejecutar, `⇥` editar, `Esc` cerrar |
+| `⇥` o `→` (con sugerencia) | Aceptarla entera (`⌥→`: palabra a palabra) |
 | `⌘F`, `↩` / `⇧↩` | Buscar, coincidencia anterior / siguiente |
 | `⌘↑` / `⌘↓` | Bloque anterior / siguiente |
 | `⌘C` | Copiar selección (o salida del bloque seleccionado) |
@@ -129,6 +132,7 @@ prompt = "midterm"         # "midterm" (chips: carpeta, rama y cambios) | "shell
 dim_inactive_panes = true
 copy_on_select = false
 history_menu = true        # ↑ en el prompt abre el historial (⌃P sigue siendo el de zsh)
+autosuggest = true         # sugerencia tenue de tu historial al escribir; ⇥ o → la aceptan (en paneles nuevos)
 file_preview = true        # pasar el ratón por una ruta la previsualiza; clic entra o la abre; ⌘+clic la muestra en el Finder
 cursor_style = "block"     # "block" | "beam" | "underline"
 cursor_blink = true        # fundido suave; fijo tras 30 s sin actividad o si el programa lo pide

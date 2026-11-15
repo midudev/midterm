@@ -39,6 +39,8 @@ pub struct Config {
     pub copy_on_select: bool,
     /// ↑ en el prompt abre el menú de historial (necesita la integración con zsh).
     pub history_menu: bool,
+    /// Sugerencia semitransparente del historial mientras escribes; ⇥ o → la aceptan (zsh).
+    pub autosuggest: bool,
     /// Vista previa de ficheros al pasar el ratón por una ruta.
     pub file_preview: bool,
     /// "block", "beam" o "underline".
@@ -86,6 +88,7 @@ impl Default for Config {
             dim_inactive_panes: true,
             copy_on_select: false,
             history_menu: true,
+            autosuggest: true,
             file_preview: true,
             cursor_style: "block".into(),
             cursor_blink: true,
@@ -115,6 +118,7 @@ prompt = "midterm"        # "midterm": folder, git branch and changes | "shell":
 dim_inactive_panes = true
 copy_on_select = false
 history_menu = true       # ↑ at the prompt opens the history menu (⌃P is still zsh's)
+autosuggest = true        # faded suggestion from your history as you type; ⇥ or → accepts it (new panes)
 file_preview = true       # hover a path to peek at it; click enters the folder or opens the file; ⌘-click shows it in Finder
 cursor_style = "block"    # "block" | "beam" | "underline"
 cursor_blink = true       # smooth fade; stops after 30 s idle, programs can ask for a steady one

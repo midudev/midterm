@@ -276,6 +276,8 @@ pub struct SpawnOptions {
     pub integration: bool,
     /// Prompt propio de midterm (solo con la integración de zsh).
     pub prompt: bool,
+    /// Sugerencias del historial mientras escribes (solo con la integración de zsh).
+    pub autosuggest: bool,
     pub scrollback: usize,
     pub cursor: CursorShape,
     pub cursor_blink: bool,
@@ -385,6 +387,9 @@ impl Pane {
                     own_prompt = true;
                 }
                 env.insert("MIDTERM_THEME".into(), if opts.dark { "dark" } else { "light" }.into());
+                if opts.autosuggest {
+                    env.insert("MIDTERM_AUTOSUGGEST".into(), "1".into());
+                }
             }
         }
 

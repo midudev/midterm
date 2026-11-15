@@ -29,6 +29,7 @@ pub enum Field {
     CopyOnSelect,
     DimInactive,
     HistoryMenu,
+    Autosuggest,
     FilePreview,
     Notify,
     AgentNotify,
@@ -69,6 +70,7 @@ const ENTRIES: &[Entry] = &[
     Entry::Field(Field::CopyOnSelect),
     Entry::Field(Field::DimInactive),
     Entry::Field(Field::HistoryMenu),
+    Entry::Field(Field::Autosuggest),
     Entry::Field(Field::FilePreview),
     Entry::Field(Field::Notify),
     Entry::Field(Field::AgentNotify),
@@ -93,6 +95,7 @@ impl Field {
             | Field::CopyOnSelect
             | Field::DimInactive
             | Field::HistoryMenu
+            | Field::Autosuggest
             | Field::FilePreview
             | Field::AgentNotify => Kind::Toggle,
             Field::OpenFile => Kind::Button,
@@ -116,6 +119,7 @@ impl Field {
             Field::CopyOnSelect => S::FieldCopyOnSelect,
             Field::DimInactive => S::FieldDimInactive,
             Field::HistoryMenu => S::FieldHistoryMenu,
+            Field::Autosuggest => S::FieldAutosuggest,
             Field::FilePreview => S::FieldFilePreview,
             Field::Notify => S::FieldNotify,
             Field::AgentNotify => S::FieldAgentNotify,
@@ -140,6 +144,7 @@ impl Field {
             Field::CopyOnSelect => S::HelpCopyOnSelect,
             Field::DimInactive => S::HelpDimInactive,
             Field::HistoryMenu => S::HelpHistoryMenu,
+            Field::Autosuggest => S::HelpAutosuggest,
             Field::FilePreview => S::HelpFilePreview,
             Field::Notify => S::HelpNotify,
             Field::AgentNotify => S::HelpAgentNotify,
@@ -189,6 +194,7 @@ fn toggle(cfg: &mut Config, f: Field) -> &mut bool {
         Field::Blur => &mut cfg.background_blur,
         Field::CopyOnSelect => &mut cfg.copy_on_select,
         Field::HistoryMenu => &mut cfg.history_menu,
+        Field::Autosuggest => &mut cfg.autosuggest,
         Field::FilePreview => &mut cfg.file_preview,
         Field::AgentNotify => &mut cfg.agent_notifications,
         _ => &mut cfg.dim_inactive_panes,
@@ -201,6 +207,7 @@ fn toggle_get(cfg: &Config, f: Field) -> bool {
         Field::Blur => cfg.background_blur,
         Field::CopyOnSelect => cfg.copy_on_select,
         Field::HistoryMenu => cfg.history_menu,
+        Field::Autosuggest => cfg.autosuggest,
         Field::FilePreview => cfg.file_preview,
         Field::AgentNotify => cfg.agent_notifications,
         _ => cfg.dim_inactive_panes,
@@ -280,6 +287,7 @@ fn value_label(cfg: &Config, f: Field) -> String {
         | Field::CopyOnSelect
         | Field::DimInactive
         | Field::HistoryMenu
+        | Field::Autosuggest
         | Field::FilePreview
         | Field::AgentNotify
         | Field::OpenFile => String::new(),
@@ -420,6 +428,7 @@ pub fn changed_keys(old: &Config, new: &Config) -> Vec<(&'static str, String)> {
         ("background_blur", old.background_blur, new.background_blur),
         ("copy_on_select", old.copy_on_select, new.copy_on_select),
         ("history_menu", old.history_menu, new.history_menu),
+        ("autosuggest", old.autosuggest, new.autosuggest),
         ("file_preview", old.file_preview, new.file_preview),
         ("agent_notifications", old.agent_notifications, new.agent_notifications),
         ("dim_inactive_panes", old.dim_inactive_panes, new.dim_inactive_panes),
@@ -1090,11 +1099,12 @@ mod tests {
         new.copy_on_select = true;
         new.dim_inactive_panes = false;
         new.history_menu = false;
+        new.autosuggest = false;
         new.cursor_blink = false;
         new.file_preview = false;
         new.agent_notifications = false;
         let keys = changed_keys(&base, &new);
-        assert_eq!(keys.len(), 17);
+        assert_eq!(keys.len(), 18);
         let mut text = config::DEFAULT_CONFIG.to_string();
         for (k, v) in &keys {
             text = set_root_key(&text, k, v);
