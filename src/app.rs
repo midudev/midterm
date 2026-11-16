@@ -387,7 +387,7 @@ impl App {
         #[allow(unused_mut)]
         let mut attrs = Window::default_attributes()
             .with_title("midterm")
-            .with_inner_size(size.unwrap_or(LogicalSize::new(980.0, 640.0)))
+            .with_inner_size(size.or_else(bench::size).unwrap_or(LogicalSize::new(980.0, 640.0)))
             .with_min_inner_size(LogicalSize::new(360.0, 200.0))
             .with_transparent(self.cfg.background_opacity < 1.0)
             .with_active(!background());
@@ -3100,7 +3100,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             },
             WindowEvent::Occluded(o) => {
-                self.occluded = o;
+                self.occluded = o && !bench::ignore_occlusion();
                 if !o {
                     self.center_window_buttons();
                     self.redraw();
@@ -3213,6 +3213,10 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         let mut wake = self.tab_drag_tick();
+        #[cfg(feature = "bench")]
+        if let Some(t) = self.bench_tick() {
+            wake = Some(wake.map_or(t, |w: Instant| w.min(t)));
+        }
         let home = self.cur_id();
         for id in self.window_ids() {
             self.switch_to(id);
@@ -3343,5 +3347,168 @@ mod tests {
         assert_eq!(compose_label("~/Dev", None, Some("vim notas.md"), None), "~/Dev · vim notas.md");
         // Un comando de varias líneas cabe en una.
         assert_eq!(compose_label("~", Some("for f in *\ndo echo $f\ndone"), None, None), "~ · for f in * do echo $f done");
+    }
+}
+
+/// Ganchos del banco de pruebas (`scripts/bench`), solo con la feature `bench`.
+mod bench {
+    use winit::dpi::LogicalSize;
+
+    /// Tamaño inicial de la ventana, en puntos: `MIDTERM_BENCH_SIZE=1512x950`.
+    pub fn size() -> Option<LogicalSize<f64>> {
+        #[cfg(feature = "bench")]
+        {
+            let v = std::env::var("MIDTERM_BENCH_SIZE").ok()?;
+            let (w, h) = v.split_once('x')?;
+            Some(LogicalSize::new(w.parse().ok()?, h.parse().ok()?))
+        }
+        #[cfg(not(feature = "bench"))]
+        None
+    }
+
+    /// `MIDTERM_BENCH_UNOCCLUDED=1`: la ventana pinta aunque esté tapada (las medidas no dependen
+    /// de lo que tenga delante).
+    pub fn ignore_occlusion() -> bool {
+        cfg!(feature = "bench") && std::env::var_os("MIDTERM_BENCH_UNOCCLUDED").is_some()
+    }
+
+    /// Vuelca a `path` (PPM) la ventana tal como la compone el sistema, con sus capas de Core
+    /// Animation: lo que de verdad se ve. Un proceso puede capturar sus propias ventanas sin
+    /// permiso de grabación de pantalla.
+    #[cfg(feature = "bench")]
+    pub fn window_shot(window: &winit::window::Window, path: &str) {
+        use objc2::msg_send;
+        use objc2::runtime::AnyObject;
+        use std::ffi::c_void;
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        #[repr(C)]
+        struct Rect([f64; 4]);
+        type Create = unsafe extern "C" fn(Rect, u32, u32, u32) -> *mut c_void;
+        #[link(name = "CoreGraphics", kind = "framework")]
+        extern "C" {
+            fn CGImageGetWidth(i: *mut c_void) -> usize;
+            fn CGImageGetHeight(i: *mut c_void) -> usize;
+            fn CGImageGetBytesPerRow(i: *mut c_void) -> usize;
+            fn CGImageGetDataProvider(i: *mut c_void) -> *mut c_void;
+            fn CGDataProviderCopyData(p: *mut c_void) -> *const c_void;
+            fn CFDataGetBytePtr(d: *const c_void) -> *const u8;
+            fn CFDataGetLength(d: *const c_void) -> isize;
+            fn CFRelease(o: *const c_void);
+        }
+        let Ok(handle) = window.window_handle() else { return };
+        let RawWindowHandle::AppKit(h) = handle.as_raw() else { return };
+        // SAFETY: la vista y su ventana están vivas; las funciones de CoreGraphics reciben lo que
+        // ellas mismas han devuelto.
+        unsafe {
+            let view = h.ns_view.as_ptr().cast::<AnyObject>();
+            let win: *mut AnyObject = msg_send![view, window];
+            if win.is_null() {
+                return;
+            }
+            let number: isize = msg_send![win, windowNumber];
+            let sym = libc::dlsym(libc::RTLD_DEFAULT, c"CGWindowListCreateImage".as_ptr());
+            if sym.is_null() {
+                eprintln!("shot: no hay CGWindowListCreateImage");
+                return;
+            }
+            let create: Create = std::mem::transmute(sym);
+            // CGRectNull; kCGWindowListOptionIncludingWindow; kCGWindowImageBoundsIgnoreFraming |
+            // kCGWindowImageBestResolution.
+            let img = create(Rect([f64::INFINITY, f64::INFINITY, 0.0, 0.0]), 1 << 3, number as u32, 1 | (1 << 3));
+            if img.is_null() {
+                eprintln!("shot: sin imagen");
+                return;
+            }
+            let (w, hh, stride) = (CGImageGetWidth(img), CGImageGetHeight(img), CGImageGetBytesPerRow(img));
+            let data = CGDataProviderCopyData(CGImageGetDataProvider(img));
+            let bytes = std::slice::from_raw_parts(CFDataGetBytePtr(data), CFDataGetLength(data) as usize);
+            let mut out = format!("P6\n{w} {hh}\n255\n").into_bytes();
+            for row in bytes.chunks(stride).take(hh) {
+                for px in row[..w * 4].chunks_exact(4) {
+                    out.extend_from_slice(&[px[2], px[1], px[0]]);
+                }
+            }
+            let _ = std::fs::write(path, out);
+            CFRelease(data);
+            CFRelease(img.cast());
+            eprintln!("shot: {w}x{hh}");
+        }
+    }
+}
+
+#[cfg(feature = "bench")]
+thread_local! {
+    /// Redimensionados que quedan y cuándo toca el siguiente.
+    static BENCH_RESIZE: std::cell::Cell<(u32, Option<Instant>)> = const { std::cell::Cell::new((0, None)) };
+}
+
+#[cfg(feature = "bench")]
+impl App {
+    /// Con `BENCH_OUT`, cada 100 ms mira si existe
+    /// `$BENCH_OUT/cmd` y ejecuta sus líneas en la ventana actual: `tab`, `closetab`, `window`,
+    /// `palette`, `do ACCIÓN` (split, prefs, agents, ports, procs, changes, find, theme…),
+    /// `shot RUTA` (la ventana tal como la compone el sistema, a un PPM),
+    /// `resize N` (N cambios de tamaño, uno cada 30 ms). Al acabar deja `$BENCH_OUT/cmd-done`.
+    fn bench_tick(&mut self) -> Option<Instant> {
+        let dir = std::path::PathBuf::from(std::env::var_os("BENCH_OUT")?);
+        let now = Instant::now();
+        let file = dir.join("cmd");
+        if let Ok(text) = std::fs::read_to_string(&file) {
+            let _ = std::fs::remove_file(&file);
+            for line in text.lines() {
+                let mut it = line.split_whitespace();
+                match it.next() {
+                    Some("tab") => self.do_action(Action::NewTab),
+                    Some("closetab") => self.do_action(Action::CloseTab),
+                    Some("window") => self.do_action(Action::NewWindow),
+                    Some("palette") => self.open_palette(),
+                    Some("shot") => {
+                        if let (Some(g), Some(path)) = (&self.gfx, it.next()) {
+                            bench::window_shot(&g.window, path);
+                        }
+                    },
+                    Some("do") => {
+                        let a = match it.next() {
+                            Some("split") => Action::SplitRight,
+                            Some("splitdown") => Action::SplitDown,
+                            Some("prefs") => Action::Preferences,
+                            Some("agents") => Action::Agents,
+                            Some("ports") => Action::Ports,
+                            Some("procs") => Action::Procs,
+                            Some("changes") => Action::Changes,
+                            Some("find") => Action::Find,
+                            Some("theme") => Action::ToggleTheme,
+                            Some("zoomin") => Action::ZoomIn,
+                            Some("selectall") => Action::SelectAll,
+                            _ => continue,
+                        };
+                        self.do_action(a);
+                    },
+                    Some("resize") => {
+                        let n = it.next().and_then(|n| n.parse().ok()).unwrap_or(20);
+                        BENCH_RESIZE.with(|c| c.set((n, Some(now))));
+                    },
+                    _ => {},
+                }
+            }
+            self.redraw();
+            if BENCH_RESIZE.with(|c| c.get()).0 == 0 {
+                let _ = std::fs::write(dir.join("cmd-done"), b"");
+            }
+        }
+        let (left, next) = BENCH_RESIZE.with(|c| c.get());
+        if left > 0 && next.is_none_or(|t| now >= t) {
+            let size = if left % 2 == 0 { LogicalSize::new(1400.0, 880.0) } else { LogicalSize::new(1512.0, 950.0) };
+            if let Some(g) = &self.gfx {
+                let _ = g.window.request_inner_size(size);
+            }
+            let t = now + Duration::from_millis(30);
+            BENCH_RESIZE.with(|c| c.set((left - 1, Some(t))));
+            if left == 1 {
+                let _ = std::fs::write(dir.join("cmd-done"), b"");
+            }
+            return Some(t);
+        }
+        Some(if left > 0 { next.unwrap_or(now) } else { now + Duration::from_millis(100) })
     }
 }
