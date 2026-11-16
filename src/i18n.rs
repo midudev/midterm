@@ -345,7 +345,6 @@ strings! {
     SmartHintSort => "sort", "ordenar";
     SmartNoAgents => "No agents running", "Ningún agente en marcha";
     SmartNoAgentsDetail => "Start Claude Code, Codex, Gemini… in any tab", "Abre Claude Code, Codex, Gemini… en cualquier pestaña";
-    SmartAgo => "{} ago", "hace {}";
     SmartSubagents1 => "1 subagent", "1 subagente";
     SmartSubagentsN => "{} subagents", "{} subagentes";
     SmartPortsLoading => "Looking for servers…", "Buscando servidores…";

@@ -170,17 +170,14 @@ pub fn state_text(st: &Status) -> &'static str {
     }
 }
 
-/// Duración corta: `12 s`, `3 min`, `1 h 5 min`.
+/// Duración lo más corta posible: `52s`, `3m`, `2h`, `4d`.
 pub fn duration(d: Duration) -> String {
     let s = d.as_secs();
-    if s < 60 {
-        format!("{s} s")
-    } else if s < 3600 {
-        format!("{} min", s / 60)
-    } else if s % 3600 < 60 {
-        format!("{} h", s / 3600)
-    } else {
-        format!("{} h {} min", s / 3600, (s % 3600) / 60)
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{}m", s / 60),
+        3600..86400 => format!("{}h", s / 3600),
+        _ => format!("{}d", s / 86400),
     }
 }
 
@@ -199,10 +196,11 @@ mod tests {
 
     #[test]
     fn durations() {
-        assert_eq!(duration(Duration::from_secs(9)), "9 s");
-        assert_eq!(duration(Duration::from_secs(185)), "3 min");
-        assert_eq!(duration(Duration::from_secs(7200)), "2 h");
-        assert_eq!(duration(Duration::from_secs(3900)), "1 h 5 min");
+        assert_eq!(duration(Duration::from_secs(52)), "52s");
+        assert_eq!(duration(Duration::from_secs(60)), "1m");
+        assert_eq!(duration(Duration::from_secs(185)), "3m");
+        assert_eq!(duration(Duration::from_secs(3900)), "1h");
+        assert_eq!(duration(Duration::from_secs(3 * 86400)), "3d");
     }
 
     #[test]
