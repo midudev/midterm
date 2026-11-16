@@ -22,7 +22,7 @@ use crate::i18n::{self, t, tf, S};
 use crate::icons::Icon;
 use crate::layout::Rect;
 use crate::ports::Port;
-use crate::renderer::{L_PANE_UI, L_TERM, L_TOP, L_UI};
+use crate::renderer::{L_DECOR, L_PANE_UI, L_TERM, L_TOP, L_UI};
 
 mod procview;
 pub use procview::ProcRow;
@@ -71,6 +71,20 @@ pub struct PortRow {
     pub pane: Option<usize>,
     /// Carpeta del proceso, abreviada (`~/Dev/app`).
     pub project: String,
+}
+
+/// Ordena los agentes para el panel: juntos los de cada carpeta, primero la del que más te
+/// necesita y, dentro de cada una, lo que te necesita arriba. Los que no tienen carpeta van al
+/// principio (salen sin cabecera).
+pub fn group_agents(rows: &mut [AgentRow]) {
+    rows.sort_by_key(|a| a.status.state.rank());
+    let mut order: Vec<String> = Vec::new();
+    for a in rows.iter() {
+        if !order.contains(&a.project) {
+            order.push(a.project.clone());
+        }
+    }
+    rows.sort_by_key(|a| (!a.project.is_empty(), order.iter().position(|p| *p == a.project)));
 }
 
 pub struct Data<'a> {
@@ -496,17 +510,28 @@ impl SmartPane {
             center_text(ctx, body, t(S::SmartNoAgents), Some(t(S::SmartNoAgentsDetail)));
             return;
         }
-        // Cada fila: el logo, la carpeta en grande (a la derecha, cuánto lleva) y debajo, en letra
-        // pequeña, de qué va, el estado y lo que hace. El nombre del agente ya lo dice su logo.
-        let small = ctx.fonts.cell(font::SMALL);
-        let sub_h = (small.h * 1.25).round();
-        let gap = (ch * 0.15).round();
-        let (pad_top, pad_bottom) = ((ch * 0.6).round(), (ch * 0.45).round());
+        // Agrupados por carpeta (llegan ya juntos, ver `group_agents`): el nombre de la carpeta
+        // en pequeño y debajo sus agentes. Cada fila: el logo, de qué va, cuánto lleva y, al
+        // final, la marca del estado; debajo, en pequeño, lo que hace o lo que necesita (si está
+        // parado no hay nada que contar y la fila es de una línea).
+        let (ui, small) = (ctx.fonts.cell(font::UI), ctx.fonts.cell(font::UI | font::SMALL));
+        let pad_v = (ch * 0.5).round();
+        let sub_gap = (ch * 0.12).round();
+        // La cabecera lleva encima el aire que separa un grupo del anterior; la primera no
+        // tiene grupo encima y se queda con el margen justo bajo la barra.
+        let head_h = (ch * 2.0).round();
+        let head_first = (small.h + ch * 0.95).round();
         // Primero las medidas (para el desplazamiento) y luego el dibujo.
+        let mut headers: Vec<(f32, f32, &str)> = Vec::new();
         let mut top = (ch * 0.3).round();
-        for a in data.agents {
-            let subs = 1 + usize::from(a.topic.is_some()) + usize::from(a.status.msg.is_some());
-            let h = pad_top + ch + gap + subs as f32 * sub_h + pad_bottom;
+        for (i, a) in data.agents.iter().enumerate() {
+            if !a.project.is_empty() && (i == 0 || data.agents[i - 1].project != a.project) {
+                let hh = if headers.is_empty() { head_first } else { head_h };
+                headers.push((top, hh, a.project.as_str()));
+                top += hh;
+            }
+            let sub = if a.status.state == State::Idle { 0.0 } else { sub_gap + small.h };
+            let h = ui.h + 2.0 * pad_v + sub;
             self.rows.push(RowAct {
                 key: RowKey::Pane(a.pane),
                 pane: Some(a.pane),
@@ -518,16 +543,35 @@ impl SmartPane {
             });
             top += h;
         }
-        self.content_h = top + (ch * 0.3).round();
+        self.content_h = top + (ch * 0.4).round();
         self.settle_scroll();
 
         let theme = ctx.theme;
         let pad = (cw * 1.5).round();
-        let logo_px = (ch * 1.15).round();
-        let text_x0 = body.x + pad + logo_px + (cw * 1.0).round();
+        let inset = (cw * 0.6).round();
+        let logo_px = (ch * 1.05).round();
+        let text_x0 = body.x + pad + logo_px + (cw * 1.2).round();
+        let right_edge = body.x + body.w - pad;
         let bs = (ch * 1.45).round();
+        // La marca del estado, como en las pestañas: una insignia en la esquina de arriba a la
+        // derecha del logo, del mismo tamaño respecto a él (allí, 8 y 6 px sobre un logo de 14).
+        let ring_px = (logo_px * 8.0 / 14.0).round();
+        let dot_px = (logo_px * 6.0 / 14.0).round();
+        let line = s.round().max(1.0);
+        let opaque = Color([theme.bg.0[0], theme.bg.0[1], theme.bg.0[2], 1.0]);
         // Lo pequeño de la primera línea, con la base alineada a la del título.
-        let small_dy = (ctx.fonts.baseline - small.baseline).round();
+        let small_dy = (ui.baseline - small.baseline).round();
+
+        for (top, hh, name) in headers {
+            let y = (body.y + top - self.scroll).round();
+            if y + hh <= body.y || y >= body.y + body.h {
+                continue;
+            }
+            let ty = (y + hh - small.h - ch * 0.35).round();
+            let name = ctx.fit(name, right_edge - body.x - pad, font::UI | font::SMALL);
+            ctx.text(L_TERM, body.x + pad, ty, &name, theme.muted, font::UI | font::SMALL);
+        }
+
         for (i, a) in data.agents.iter().enumerate() {
             let RowAct { top, h, here, working, .. } = self.rows[i].clone();
             let y = (body.y + top - self.scroll).round();
@@ -537,30 +581,77 @@ impl SmartPane {
             let r = Rect::new(body.x, y, body.w, h);
             let selected = self.selected == Some(RowKey::Pane(a.pane));
             let hovered = matches!(self.hover, Some(Hit::Row(j) | Hit::Button(j, _)) if j == i);
-            row_background(ctx, r, selected, hovered, focused);
+            let glow = match (selected, focused, hovered) {
+                (true, true, _) => Some((theme.accent, 0.12)),
+                (true, false, _) | (_, _, true) => Some((theme.fg, 0.05)),
+                _ => None,
+            };
+            if let Some((c, a)) = glow {
+                ctx.rounded(L_TERM, Rect::new(r.x + inset, y, r.w - 2.0 * inset, h), (6.0 * s).round(), c.alpha(a));
+            }
+            // Fondo de la fila, para recortar el hueco de la insignia sobre el logo.
+            let row_bg = glow.map_or(opaque, |(c, a)| opaque.mix(c, a));
             self.hits.push((r, Hit::Row(i)));
 
             let st = &a.status;
             let color = state_color(theme, st.state);
-            let line1 = (y + pad_top).round();
-            let topic_y = line1 + ch + gap;
-            let line2 = if a.topic.is_some() { topic_y + sub_h } else { topic_y };
-            let line3 = line2 + sub_h;
-            let right_edge = r.x + r.w - pad;
+            let line1 = y + pad_v;
+            let line2 = line1 + ui.h + sub_gap;
+            let mid = line1 + ui.h / 2.0;
 
-            // Logo del agente (o el estado, si no tiene).
+            // Logo del agente (sin él, un punto: el nombre va junto al título).
             let lx = body.x + pad;
-            let ly = (line1 + (ch - logo_px) / 2.0).round();
+            let ly = (mid - logo_px / 2.0).round();
             let has_logo = draw_logo(ctx, st.agent, lx, ly, logo_px as u32, theme.fg);
-            if !has_logo {
-                let d = (ch * 0.45).round();
-                ctx.rounded(
-                    L_TERM,
-                    Rect::new(lx + ((logo_px - d) / 2.0).round(), ly + ((logo_px - d) / 2.0).round(), d, d),
-                    d / 2.0,
-                    color,
-                );
+
+            // El estado, como en las pestañas: trabajando (anillo que gira), te espera (amarillo)
+            // o ha terminado (verde si fue bien, rojo si no). Parado, nada. Sin logo, ocupa su
+            // sitio.
+            let mark = match st.state {
+                State::Working => Some((ring_px, None)),
+                State::Waiting | State::Done(_) => Some((dot_px, Some(color))),
+                State::Idle => None,
+            };
+            let (mx, my) = if has_logo {
+                ((lx + logo_px - s).round(), (ly + s).round())
+            } else {
+                ((lx + logo_px / 2.0).round(), mid.round())
+            };
+            match mark {
+                Some((size, c)) => {
+                    // En la capa de encima (por debajo de la barra del panel): en la suya, el logo
+                    // taparía la insignia.
+                    if has_logo {
+                        // Un hueco del color de la fila la separa del logo.
+                        let cut = size + 2.0 * (1.5 * s).round().max(1.0);
+                        ctx.rounded(L_DECOR, Rect::new(mx - cut / 2.0, my - cut / 2.0, cut, cut), cut / 2.0, row_bg);
+                        if c.is_none() {
+                            // El anillo gira sobre un disco oscuro (claro en los temas claros), con
+                            // un borde fino, para que no se mezcle con el logo.
+                            let disc = if theme.dark { Color::hex("#000000") } else { Color::hex("#ffffff") };
+                            let edge = cut + 2.0 * line;
+                            let er = Rect::new(mx - edge / 2.0, my - edge / 2.0, edge, edge);
+                            ctx.rounded(L_DECOR, er, edge / 2.0, row_bg.mix(theme.fg, 0.16));
+                            if let Some(disc) = disc {
+                                ctx.rounded(L_DECOR, Rect::new(mx - cut / 2.0, my - cut / 2.0, cut, cut), cut / 2.0, disc);
+                            }
+                        }
+                    }
+                    match c {
+                        None => {
+                            let c = if selected || hovered { theme.fg } else { theme.fg.mix(theme.muted, 0.35) };
+                            crate::draw::draw_ring_spinner(ctx, L_DECOR, mx, my, size, data.spin, c);
+                        },
+                        Some(c) => ctx.rounded(L_DECOR, Rect::new(mx - size / 2.0, my - size / 2.0, size, size), size / 2.0, c),
+                    }
+                },
+                None if !has_logo => {
+                    let d = (ch * 0.4).round();
+                    ctx.rounded(L_TERM, Rect::new(mx - d / 2.0, my - d / 2.0, d, d), d / 2.0, theme.muted.alpha(0.6));
+                },
+                None => {},
             }
+            let info_end = right_edge;
 
             // Botones (con el ratón encima o la fila elegida): detener e ir. Ocupan el sitio de
             // cuánto lleva.
@@ -572,10 +663,10 @@ impl SmartPane {
                 buttons.push((Btn::Interrupt, Icon::Stop));
             }
             let show_buttons = (hovered || (selected && focused)) && !buttons.is_empty();
-            let mut text_end = right_edge;
+            let mut text_end = info_end;
             if show_buttons {
-                let by = (y + (h - bs) / 2.0).round();
-                let mut bx = right_edge - bs;
+                let by = (mid - bs / 2.0).round();
+                let mut bx = info_end - bs;
                 for (b, icon) in buttons {
                     let br = Rect::new(bx, by, bs, bs);
                     let over = self.hover == Some(Hit::Button(i, b));
@@ -587,81 +678,50 @@ impl SmartPane {
                 text_end = bx + bs - cw;
             }
 
-            // Línea 1, a la derecha: cuánto lleva (si cabe y no están los botones).
-            let mut title_end = text_end;
+            // Cuánto lleva (si cabe y no están los botones).
             if let (false, Some(since)) = (show_buttons, st.since) {
-                let d = agentstatus::duration(data.now.saturating_duration_since(since));
-                let when = match st.state {
-                    State::Working | State::Waiting => d,
-                    _ => tf(S::SmartAgo, &[&d]),
-                };
-                let tx = (right_edge - ctx.text_width_in(&when, font::SMALL)).round();
-                if tx - text_x0 >= 12.0 * cw {
-                    ctx.text(L_TERM, tx, line1 + small_dy, &when, theme.muted, font::SMALL);
-                    title_end = tx - cw;
+                let when = agentstatus::duration(data.now.saturating_duration_since(since));
+                let tx = (info_end - ctx.text_width_in(&when, font::UI | font::SMALL)).round();
+                if tx - text_x0 >= 8.0 * cw {
+                    ctx.text(L_TERM, tx, line1 + small_dy, &when, theme.muted, font::UI | font::SMALL);
+                    text_end = tx - cw;
                 }
             }
 
-            // Línea 1: la carpeta y, si no hay logo que lo diga, el nombre del agente.
-            let (title, extra) = match (a.project.is_empty(), has_logo) {
-                (true, _) => (st.name.as_str(), None),
-                (false, true) => (a.project.as_str(), None),
-                (false, false) => (a.project.as_str(), Some(st.name.as_str())),
-            };
-            let room = ((title_end - text_x0) / cw).floor().max(1.0) as usize;
-            let x = ctx.text(L_TERM, text_x0, line1, &truncate(title, room), theme.fg, font::BOLD);
-            if let Some(extra) = extra {
-                let room = ((title_end - x - cw) / small.w).floor();
-                if room >= 4.0 {
-                    let extra = truncate(extra, room as usize);
-                    ctx.text(L_TERM, x + cw, line1 + small_dy, &extra, theme.muted, font::SMALL);
-                }
+            // De qué va (o, si no lo dice, quién es) y, sin logo que lo diga, el nombre del agente.
+            let title = a.topic.as_deref().unwrap_or(st.name.as_str());
+            let title = ctx.fit(title, (text_end - text_x0).max(cw), font::UI);
+            let x = ctx.text(L_TERM, text_x0, line1, &title, theme.fg, font::UI);
+            if a.topic.is_some() && !has_logo && text_end - x - cw >= 4.0 * small.w {
+                let name = ctx.fit(&st.name, text_end - x - cw, font::UI | font::SMALL);
+                ctx.text(L_TERM, x + cw, line1 + small_dy, &name, theme.muted, font::UI | font::SMALL);
             }
 
-            // De qué va, bajo la carpeta.
-            if let Some(topic) = &a.topic {
-                let room = ((text_end - text_x0) / small.w).floor().max(1.0) as usize;
-                ctx.text(L_TERM, text_x0, topic_y, &truncate(topic, room), theme.fg.alpha(0.85), font::SMALL);
+            // Debajo: lo que hace si trabaja (la marca ya dice que trabaja); si no, el estado en
+            // su color y lo que cuente. Al final, los subagentes.
+            if st.state == State::Idle {
+                continue;
             }
-
-            // Línea 2: el estado, en su color (trabajando, más apagado: no te necesita), y los
-            // subagentes.
-            let mark = (small.h * 0.5).round();
-            let mx = text_x0 + mark / 2.0;
-            let my = line2 + small.h / 2.0;
-            match st.state {
-                State::Working => {
-                    crate::draw::draw_spinner(ctx, L_TERM, mx, my, (small.h * 0.75).round(), data.spin, color)
-                },
-                State::Idle => {
-                    let ring = Rect::new((mx - mark / 2.0).round(), (my - mark / 2.0).round(), mark, mark);
-                    ctx.rounded(L_TERM, ring, mark / 2.0, theme.muted.alpha(0.55));
-                },
-                _ => {
-                    let dot = Rect::new((mx - mark / 2.0).round(), (my - mark / 2.0).round(), mark, mark);
-                    ctx.rounded(L_TERM, dot, mark / 2.0, color);
-                },
-            }
-            let sx = (text_x0 + mark + small.w).round();
-            let room = ((text_end - sx) / small.w).floor().max(1.0) as usize;
-            let text_color = match st.state {
-                State::Idle => theme.muted,
-                State::Working => theme.fg.alpha(0.72),
-                _ => color,
+            let msg = st.msg.as_deref().filter(|m| !m.is_empty());
+            let state = agentstatus::state_text(st);
+            let mut parts: Vec<(String, Color)> = match (st.state, msg) {
+                (State::Working, Some(m)) => vec![(m.to_string(), theme.muted)],
+                (State::Working, None) => vec![(state.to_string(), theme.muted)],
+                (_, Some(m)) => vec![(state.to_string(), color), (format!(" · {m}"), theme.muted)],
+                (_, None) => vec![(state.to_string(), color)],
             };
-            let state = truncate(agentstatus::state_text(st), room);
-            let x = ctx.text(L_TERM, sx, line2, &state, text_color, font::SMALL);
             if st.background > 0 {
-                let bg = format!(" · {}", i18n::plural(st.background, S::SmartSubagents1, S::SmartSubagentsN));
-                let room = ((text_end - x) / small.w).floor();
-                if room >= 6.0 {
-                    ctx.text(L_TERM, x, line2, &truncate(&bg, room as usize), theme.muted, font::SMALL);
-                }
+                let n = i18n::plural(st.background, S::SmartSubagents1, S::SmartSubagentsN);
+                parts.push((format!(" · {n}"), theme.muted));
             }
-
-            // Línea 3: lo que dice que hace.
-            if let Some(msg) = st.msg.as_deref().filter(|m| !m.is_empty()) {
-                ctx.text(L_TERM, sx, line3, &truncate(msg, room), theme.muted, font::SMALL);
+            let sub_end = right_edge;
+            let mut x = text_x0;
+            for (text, c) in parts {
+                if sub_end - x < 4.0 * small.w {
+                    break;
+                }
+                let text = ctx.fit(&text, sub_end - x, font::UI | font::SMALL);
+                x = ctx.text(L_TERM, x, line2, &text, c, font::UI | font::SMALL);
             }
         }
     }
@@ -867,7 +927,7 @@ fn port_act(p: &PortRow, top: f32, h: f32) -> RowAct {
 
 fn state_color(theme: &crate::config::Theme, st: State) -> Color {
     match st {
-        State::Waiting => theme.accent,
+        State::Waiting => theme.ansi[3],
         State::Working => theme.fg,
         State::Done(true) => theme.success,
         State::Done(false) => theme.error,
@@ -1342,5 +1402,38 @@ fn draw_hint(ctx: &mut Ctx, keys: &str, right: f32, y: f32, color: Color) {
                 x += ctx.fonts.cell_w;
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(pane: usize, project: &str, state: State) -> AgentRow {
+        let status = Status {
+            name: "Codex".into(),
+            agent: None,
+            state,
+            since: None,
+            msg: None,
+            kind: None,
+            background: 0,
+            precise: false,
+        };
+        AgentRow { pane, status, project: project.into(), topic: None, here: false }
+    }
+
+    #[test]
+    fn agents_grouped_by_folder_most_urgent_first() {
+        let mut rows = vec![
+            row(1, "web", State::Idle),
+            row(2, "core", State::Working),
+            row(3, "", State::Idle),
+            row(4, "web", State::Waiting),
+            row(5, "core", State::Done(true)),
+        ];
+        group_agents(&mut rows);
+        let got: Vec<usize> = rows.iter().map(|a| a.pane).collect();
+        assert_eq!(got, [3, 4, 1, 5, 2]);
     }
 }

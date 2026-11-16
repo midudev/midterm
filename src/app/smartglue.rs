@@ -151,8 +151,8 @@ impl App {
 
     // ───────────────────────── Datos ─────────────────────────
 
-    /// Los agentes de todas las ventanas, lo que te necesita primero, y si alguno ha terminado sin
-    /// que lo vieras.
+    /// Los agentes de todas las ventanas, agrupados por carpeta y lo que te necesita primero, y si
+    /// alguno ha terminado sin que lo vieras.
     pub(super) fn agent_rows(&self) -> (Vec<AgentRow>, bool) {
         let now = Instant::now();
         let mut out = Vec::new();
@@ -176,7 +176,7 @@ impl App {
                 }
             }
         }
-        out.sort_by_key(|a| a.status.state.rank());
+        smart::group_agents(&mut out);
         (out, unseen)
     }
 
