@@ -19,7 +19,7 @@ use objc2_metal::{
     MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLLibrary, MTLLoadAction, MTLOrigin,
     MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
     MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions, MTLSize, MTLStorageMode, MTLStoreAction,
-    MTLTexture, MTLTextureDescriptor, MTLTextureUsage, MTLViewport,
+    MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
 use objc2_foundation::{NSArray, NSNumber, NSPoint, NSRect, NSValue};
 use objc2_quartz_core::{
@@ -33,6 +33,8 @@ use crate::agents::Agent;
 use crate::config::Color;
 use crate::font::Fonts;
 use crate::icons::Icon;
+
+mod soft;
 
 const RECT_STRIDE: usize = 9; // x y w h r g b a radio
 const GLYPH_STRIDE: usize = 14; // x y w h u0 v0 u1 v1 r g b a kind a_derecha
@@ -49,6 +51,27 @@ const SLOTS: usize = 3;
 const SYNC_TAIL: Duration = Duration::from_millis(250);
 /// Sin frames durante este tiempo, la capa suelta los drawables que no se ven (`Renderer::trim`).
 const IDLE_TRIM: Duration = Duration::from_secs(5);
+/// Tras un frame de Metal, los que llegan antes de este tiempo también van por Metal (ver
+/// `Renderer::draw`): una ráfaga pinta a más de 25 frames por segundo.
+const METAL_HOLD: Duration = Duration::from_millis(40);
+/// Con estos frames grandes (más de media ventana) pintados por CPU en `BIG_WINDOW`, es una
+/// ráfaga (salida a tope, desplazamiento): sigue Metal.
+const BIG_FRAMES: u32 = 8;
+const BIG_WINDOW: Duration = Duration::from_millis(250);
+/// Pasado este tiempo desde que salió de pantalla, una superficie deja de contar como memoria
+/// nuestra (`soft::Surface::set_volatile`).
+const SPARE_AFTER: Duration = Duration::from_millis(10);
+/// Tras este tiempo pintando por CPU, la capa de Metal suelta el último frame que enseñó.
+const PARK_AFTER: Duration = Duration::from_secs(1);
+/// Tras este tiempo sin frames después de una ráfaga pintada con Metal, se repinta por CPU
+/// (`Renderer::settle`): así Metal puede soltar toda su memoria.
+const SETTLE_AFTER: Duration = Duration::from_millis(300);
+/// Superficies para pintar por CPU: la que está en pantalla y las de repuesto. El compositor
+/// tarda hasta un refresco en soltar cada una que sale de pantalla; con menos, varios frames
+/// seguidos tendrían que esperarle. Las de repuesto no cuentan como memoria (`SPARE_AFTER`).
+const MAX_SURFACES: usize = 4;
+/// Lo más que se espera a que el compositor suelte la superficie en la que toca pintar.
+const SURFACE_WAIT: Duration = Duration::from_millis(12);
 
 #[derive(Default)]
 pub struct Layer {
@@ -67,6 +90,8 @@ pub struct Frame {
     /// Desde cuándo cuentan los pasos de los dibujos animados (`Frame::begin_sprite`).
     pub sprite_epoch: Option<Instant>,
     sprites: Vec<Sprite>,
+    /// Lleva una imagen (`Frame::image`): se pinta con Metal.
+    has_image: bool,
     /// Inicio y fin, en `sprite_rects`, de los rectángulos de cada paso.
     sprite_steps: Vec<(usize, usize)>,
     sprite_rects: Vec<f32>,
@@ -106,6 +131,7 @@ impl Frame {
             blink: None,
             sprite_epoch: None,
             sprites: Vec::new(),
+            has_image: false,
             sprite_steps: Vec::new(),
             sprite_rects: Vec::new(),
         }
@@ -120,6 +146,7 @@ impl Frame {
         self.blink = None;
         self.sprite_epoch = None;
         self.sprites.clear();
+        self.has_image = false;
         self.sprite_steps.clear();
         self.sprite_rects.clear();
     }
@@ -176,6 +203,7 @@ impl Frame {
         if w <= 0.0 || h <= 0.0 {
             return;
         }
+        self.has_image = true;
         self.layers[layer].glyphs.extend_from_slice(&[x, y, w, h, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, alpha, 2.0, alpha]);
     }
 
@@ -389,6 +417,8 @@ fn write_texture(tex: &ProtocolObject<dyn MTLTexture>, x: usize, y: usize, w: us
 
 struct Atlas {
     tex: Texture,
+    /// Los mismos bytes que la textura, para pintar por CPU (`soft`).
+    px: Vec<u8>,
     size: i32,
     rgba: bool,
     x: i32,
@@ -400,7 +430,8 @@ impl Atlas {
     fn new(gpu: &Gpu, size: i32, rgba: bool) -> Atlas {
         let format = if rgba { MTLPixelFormat::RGBA8Unorm } else { MTLPixelFormat::R8Unorm };
         let tex = gpu.texture(format, size as usize, size as usize, MTLTextureUsage::ShaderRead).expect("textura");
-        Atlas { tex, size, rgba, x: 1, y: 1, row_h: 0 }
+        let px = vec![0; (size * size) as usize * if rgba { 4 } else { 1 }];
+        Atlas { tex, px, size, rgba, x: 1, y: 1, row_h: 0 }
     }
 
     fn insert(&mut self, w: i32, h: i32, data: &[u8]) -> Option<[f32; 4]> {
@@ -421,6 +452,11 @@ impl Atlas {
         // Zona nueva del atlas: ningún frame en vuelo la está leyendo.
         let bpp = if self.rgba { 4 } else { 1 };
         write_texture(&self.tex, x as usize, y as usize, w as usize, h as usize, bpp, data);
+        let row = w as usize * bpp;
+        for (i, line) in data.chunks_exact(row).take(h as usize).enumerate() {
+            let at = ((y as usize + i) * self.size as usize + x as usize) * bpp;
+            self.px[at..at + row].copy_from_slice(line);
+        }
         let s = self.size as f32;
         Some([x as f32 / s, y as f32 / s, (x + w) as f32 / s, (y + h) as f32 / s])
     }
@@ -505,14 +541,56 @@ pub struct Renderer {
     sprite_overlays: Vec<Overlay>,
     /// Último frame pintado (ver `Renderer::trim`).
     last_draw: Option<Instant>,
+    cpu: Cpu,
+    /// Cambia cada vez que los atlas de glifos se rehacen: lo pintado con los de antes no vale.
+    epoch: u64,
 }
 
-/// Una capa Metal pequeña encima de la principal. Se pinta en los frames (lo que hay en su zona,
-/// más lo que se anima) y Core Animation le aplica la animación: el parpadeo (opacidad) o qué
+/// El pintado por CPU (ver `soft` y `Renderer::draw`).
+struct Cpu {
+    /// La capa que enseña lo pintado, encima de la de Metal y debajo de las que se animan.
+    layer: Retained<CALayer>,
+    /// Superficies que se turnan: la que está en pantalla (`front`) y las de repuesto, en las
+    /// que se pinta el frame siguiente (ver `MAX_SURFACES`).
+    bufs: Vec<soft::Surface>,
+    front: usize,
+    /// Tamaño del último frame.
+    size: (u32, u32),
+    /// ¿Lo último se pintó por CPU (y la capa se ve)?
+    shown: bool,
+    /// Frames grandes seguidos: desde cuándo se cuentan y cuántos van.
+    big: (Instant, u32),
+    /// Último frame de Metal.
+    metal_at: Option<Instant>,
+    /// Frames de 1×1 que le faltan a la capa de Metal para soltar los de tamaño completo que
+    /// aún guarda, debajo (ver `Renderer::park_metal`).
+    metal_live: u8,
+    /// Cuándo toca el siguiente.
+    park_at: Instant,
+    /// El último frame, de Metal, podría haberse pintado por CPU (ver `Renderer::settle`).
+    unsettled: bool,
+    /// Fondo del último frame.
+    clear: Color,
+    /// Pruebas (`MIDTERM_RENDER=cpu|metal`): todo por CPU o todo por Metal.
+    force: Option<bool>,
+    /// Pruebas (`MIDTERM_RENDER=verify`): todo por CPU y, tras cada frame, se comprueba que
+    /// repintar solo lo que cambia deja lo mismo que pintarlo entero.
+    verify: bool,
+    /// Pruebas: el frame de las capturas pintado por CPU (BGRA).
+    shot: Vec<u8>,
+    /// Pruebas (`MIDTERM_RENDER=check`): cada frame se pinta de las dos formas, sin enseñarlo, y
+    /// se cuentan los píxeles que no coinciden.
+    check: bool,
+}
+
+/// Una capa pequeña encima de la principal. Se pinta por CPU en los frames (lo que hay en su
+/// zona, más lo que se anima) y Core Animation le aplica la animación: el parpadeo (opacidad) o qué
 /// paso de la tira se ve. Así, lo que solo se mueve no pide frames: con frames periódicos, el
 /// driver de Metal retiene unos 200 MB que suelta a los pocos segundos de dejar de pintar.
 struct Overlay {
-    layer: Retained<CAMetalLayer>,
+    layer: Retained<CALayer>,
+    /// Lo que enseña (se cambia entera cada vez que se repinta).
+    surface: Option<soft::Surface>,
     /// Con qué inicio, paso y número de pasos se le puso la animación.
     anim: Option<(Instant, u64, usize)>,
     /// Resumen de lo último que se pintó en ella (ver `Renderer::region_key`).
@@ -522,6 +600,24 @@ struct Overlay {
 impl Drop for Overlay {
     fn drop(&mut self) {
         self.layer.removeFromSuperlayer();
+    }
+}
+
+/// Una transacción de Core Animation sin animaciones implícitas, que se manda al soltarla (las
+/// de dentro de otra van con ella).
+struct Transaction;
+
+impl Transaction {
+    fn new() -> Transaction {
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        Transaction
+    }
+}
+
+impl Drop for Transaction {
+    fn drop(&mut self) {
+        CATransaction::commit();
     }
 }
 
@@ -571,6 +667,15 @@ impl Renderer {
         let color = Atlas::new(&gpu, 256, true);
         let overlays = CALayer::new();
         layer.addSublayer(&overlays);
+        let cpu_layer = CALayer::new();
+        cpu_layer.setOpaque(true);
+        cpu_layer.setHidden(true);
+        overlays.addSublayer(&cpu_layer);
+        let force = match std::env::var("MIDTERM_RENDER").as_deref() {
+            Ok("cpu" | "verify") => Some(true),
+            Ok("metal") => Some(false),
+            _ => None,
+        };
         Ok(Renderer {
             gpu,
             layer,
@@ -584,13 +689,31 @@ impl Renderer {
             image: None,
             slots: Default::default(),
             next_slot: 0,
-            capture: std::env::var_os("MIDTERM_SCREENSHOT_NOW").is_some(),
+            capture: std::env::var_os("MIDTERM_SCREENSHOT_NOW").is_some() || std::env::var("MIDTERM_RENDER").as_deref() == Ok("check"),
             shot: None,
             synced_at: None,
             overlays,
             cursor_overlay: None,
             sprite_overlays: Vec::new(),
             last_draw: None,
+            cpu: Cpu {
+                layer: cpu_layer,
+                bufs: Vec::new(),
+                front: 0,
+                size: (0, 0),
+                shown: false,
+                big: (Instant::now(), 0),
+                metal_at: None,
+                metal_live: 0,
+                park_at: Instant::now(),
+                unsettled: false,
+                clear: Color([0.0; 4]),
+                force,
+                verify: std::env::var("MIDTERM_RENDER").as_deref() == Ok("verify"),
+                shot: Vec::new(),
+                check: std::env::var("MIDTERM_RENDER").as_deref() == Ok("check"),
+            },
+            epoch: 1,
         })
     }
 
@@ -652,6 +775,7 @@ impl Renderer {
     /// Vacía la caché de glifos (cambio de fuente, tamaño o escala).
     pub fn clear_glyphs(&mut self) {
         self.cache.clear();
+        self.epoch += 1;
         // Texturas nuevas: los frames en vuelo siguen leyendo las de antes.
         self.mask = Atlas::new(&self.gpu, self.mask.size, false);
         self.color = Atlas::new(&self.gpu, self.color.size, true);
@@ -750,6 +874,7 @@ impl Renderer {
             Some(uv) => Some(uv),
             None => {
                 atlas.grow_or_reset(&self.gpu);
+                self.epoch += 1;
                 self.cache.retain(|_, e| e.map(|e| e.color != color).unwrap_or(true));
                 self.atlas_reset = true;
                 atlas.insert(w, h, data)
@@ -760,8 +885,27 @@ impl Renderer {
     /// Dibuja el frame y lo presenta: por su cuenta en el próximo refresco de la pantalla o, con
     /// `sync` (al cambiar de tamaño la ventana), junto con el tamaño nuevo (ver `submit`). False
     /// si no había drawable libre (hay que volver a intentarlo).
+    ///
+    /// Los frames sueltos se pintan por CPU (`draw_cpu`) y Metal queda para las ráfagas: con un
+    /// solo command buffer, su driver reserva unos 200 MB durante varios segundos.
     pub fn draw(&mut self, frame: &Frame, width: u32, height: u32, clear: Color, sync: bool) -> bool {
-        self.last_draw = Some(Instant::now());
+        let now = Instant::now();
+        self.last_draw = Some(now);
+        self.cpu.clear = clear;
+        if self.capture {
+            if self.cpu.force == Some(true) && !frame.has_image {
+                self.shoot_cpu(frame, width, height, clear);
+                return true;
+            }
+        } else if self.use_cpu(frame, sync && self.cpu.size != (width, height) && self.cpu.size != (0, 0)) {
+            self.cpu.size = (width, height);
+            self.draw_cpu(frame, width, height, clear);
+            return true;
+        }
+        self.cpu.size = (width, height);
+        // Al pasar de CPU a Metal, el frame sale en la misma transacción que esconde la capa de
+        // la CPU: si no, un instante se vería el frame viejo que Metal tiene debajo.
+        let sync = sync || self.cpu.shown;
         // Buffer de instancias: uno por frame en vuelo, para no pisar lo que aún lee la GPU.
         let mut slot = std::mem::take(&mut self.slots[self.next_slot]);
         if let Some(cb) = slot.cb.take() {
@@ -777,9 +921,20 @@ impl Renderer {
         if let Some((cb, drawable)) = encoded {
             self.submit(&cb, drawable.as_deref(), sync);
             slot.cb = Some(cb);
+            if !self.capture {
+                self.cpu.metal_at = Some(now);
+                self.cpu.metal_live = SLOTS as u8;
+                self.cpu.park_at = now + PARK_AFTER;
+                self.cpu.unsettled = !frame.has_image && self.layer.isOpaque() && self.cpu.force != Some(false);
+                self.hide_cpu();
+            }
         }
         self.slots[self.next_slot] = slot;
         self.next_slot = (self.next_slot + 1) % SLOTS;
+        bench::metal_frame(now.elapsed());
+        if self.cpu.check && presented && !frame.has_image {
+            self.check(frame, width, height, clear);
+        }
         presented
     }
 
@@ -839,7 +994,10 @@ impl Renderer {
                 self.drawable_size = (width, height);
                 self.layer.setDrawableSize(CGSize::new(width as f64, height as f64));
             }
-            let d = self.layer.nextDrawable()?;
+            let t0 = Instant::now();
+            let d = self.layer.nextDrawable();
+            bench::drawable(t0.elapsed(), d.is_some(), false);
+            let d = d?;
             (d.texture(), Some(d))
         };
         let cb = self.gpu.queue.commandBuffer()?;
@@ -848,7 +1006,7 @@ impl Renderer {
         let clear = if self.capture || self.layer.isOpaque() { clear } else { Color([0.0; 4]) };
         // Lo que se anima va en sus capas; en las capturas, en el frame.
         let (cursor, sprites) =
-            if self.capture { (true, Sprites::Now) } else { (!self.paint_overlays(&cb, slot, frame, offsets, clear), Sprites::None) };
+            if self.capture { (true, Sprites::Now) } else { (!self.paint_overlays(frame, clear), Sprites::None) };
         let enc = cb.renderCommandEncoderWithDescriptor(&pass(&target, clear))?;
         self.draw_layers(&enc, slot, frame, offsets, [width as f32, height as f32, 0.0, 0.0], cursor, sprites);
         enc.endEncoding();
@@ -907,22 +1065,20 @@ impl Renderer {
         }
     }
 
-    /// Pone al día las capas que anima Core Animation (ver `Overlay`) y graba en `cb` lo que
-    /// llevan. Devuelve true si el cursor va en la suya (y entonces no en el frame).
-    fn paint_overlays(&mut self, cb: &CommandBuffer, slot: &Slot, frame: &Frame, offsets: &Offsets, clear: Color) -> bool {
+    /// Pone al día las capas que anima Core Animation (ver `Overlay`), pintándolas por CPU.
+    /// Devuelve true si el cursor va en la suya (y entonces no en el frame).
+    fn paint_overlays(&mut self, frame: &Frame, clear: Color) -> bool {
         let idle = self.cursor_overlay.is_none() && self.sprite_overlays.is_empty();
         if idle && frame.blink.is_none() && frame.sprites.is_empty() {
             return false;
         }
         CATransaction::begin();
         CATransaction::setDisableActions(true);
-        self.overlays.setFrame(self.layer.bounds());
-        // Con la y hacia abajo, como en el frame (AppKit puede haber volteado ya la de la vista).
-        self.overlays.setGeometryFlipped(!self.layer.isGeometryFlipped());
+        self.place_overlays();
         let mut cursor = false;
         if let (Some(epoch), Some(cell)) = (frame.blink, frame.cursor_cell) {
             let mut ov = self.cursor_overlay.take().unwrap_or_else(|| self.new_overlay());
-            if self.paint_overlay(&mut ov, cb, (slot, frame, offsets), clear, cell, 1, |_| (true, Sprites::None)) {
+            if self.paint_overlay(&mut ov, frame, clear, cell, 1, |_| (true, Sprites::None)) {
                 if ov.anim != Some((epoch, 0, 0)) {
                     ov.layer.addAnimation_forKey(&blink_animation(epoch), Some(&NSString::from_str("blink")));
                     ov.anim = Some((epoch, 0, 0));
@@ -946,7 +1102,7 @@ impl Renderer {
             // Un píxel de margen para el antialiasing de los bordes.
             let [x, y, w, h] = s.rect;
             let rect = [x - 1.0, y - 1.0, w + 2.0, h + 2.0];
-            if !self.paint_overlay(&mut ovs[i], cb, (slot, frame, offsets), clear, rect, n, |k| (!cursor, Sprites::One(i, k))) {
+            if !self.paint_overlay(&mut ovs[i], frame, clear, rect, n, |k| (!cursor, Sprites::One(i, k))) {
                 continue;
             }
             let key = (epoch, s.step_ms, n);
@@ -961,25 +1117,26 @@ impl Renderer {
         cursor
     }
 
+    /// Pone la capa que contiene a las demás del tamaño de la ventana y con la y hacia abajo,
+    /// como en el frame (AppKit puede haber volteado ya la de la vista).
+    fn place_overlays(&self) {
+        self.overlays.setFrame(self.layer.bounds());
+        self.overlays.setGeometryFlipped(!self.layer.isGeometryFlipped());
+    }
+
     fn new_overlay(&self) -> Overlay {
-        let layer = CAMetalLayer::new();
-        layer.setDevice(Some(&self.gpu.device));
-        layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
-        layer.setFramebufferOnly(true);
-        layer.setOpaque(false);
+        let layer = CALayer::new();
         self.overlays.addSublayer(&layer);
-        Overlay { layer, anim: None, painted: None }
+        Overlay { layer, surface: None, anim: None, painted: None }
     }
 
     /// Pinta en `ov` la zona `rect` (píxeles) del frame `tiles` veces, una al lado de otra, con lo
     /// que diga `tile` para cada una, y la pone encima de esa zona; si allí no ha cambiado nada,
-    /// no hace falta. False si no tenía drawable.
-    #[allow(clippy::too_many_arguments)]
+    /// no hace falta. False si no se pudo.
     fn paint_overlay(
         &self,
         ov: &mut Overlay,
-        cb: &CommandBuffer,
-        (slot, frame, offsets): (&Slot, &Frame, &Offsets),
+        frame: &Frame,
         clear: Color,
         rect: [f32; 4],
         tiles: usize,
@@ -995,27 +1152,217 @@ impl Renderer {
             return true;
         }
         let scale = self.layer.contentsScale();
-        let size = CGSize::new(w as f64 * tiles as f64, h as f64);
-        if ov.layer.drawableSize() != size {
-            ov.layer.setDrawableSize(size);
-        }
-        if ov.layer.contentsScale() != scale {
-            ov.layer.setContentsScale(scale);
-        }
-        let (px, py, pw, ph) = (x as f64 / scale, y as f64 / scale, w as f64 / scale, h as f64 / scale);
-        ov.layer.setFrame(NSRect::new(NSPoint::new(px, py), CGSize::new(pw, ph)));
-        let Some(d) = ov.layer.nextDrawable() else { return false };
-        let Some(enc) = cb.renderCommandEncoderWithDescriptor(&pass(&d.texture(), clear)) else { return false };
-        for k in 0..tiles {
-            let (cursor, sprites) = tile(k);
-            let (w, h) = (w as f64, h as f64);
-            enc.setViewport(MTLViewport { originX: k as f64 * w, originY: 0.0, width: w, height: h, znear: 0.0, zfar: 1.0 });
-            self.draw_layers(&enc, slot, frame, offsets, [w as f32, h as f32, x, y], cursor, sprites);
-        }
-        enc.endEncoding();
-        cb.presentDrawable(ProtocolObject::from_ref(&*d));
+        let (pw, ph) = (w as usize, h as usize);
+        // Superficie nueva cada vez (es pequeña y cambia poco): la anterior aún puede estar
+        // en pantalla.
+        let Some(mut surface) = soft::Surface::new(pw * tiles, ph) else { return false };
+        let scene = self.scene(frame, clear);
+        surface.with(|t| {
+            for k in 0..tiles {
+                let (cursor, sprites) = tile(k);
+                soft::paint(t, [k * pw, 0, (k + 1) * pw, ph], [x - (k * pw) as f32, y], &scene, cursor, sprites);
+            }
+        });
+        let (px, py, lw, lh) = (x as f64 / scale, y as f64 / scale, w as f64 / scale, h as f64 / scale);
+        ov.layer.setFrame(NSRect::new(NSPoint::new(px, py), CGSize::new(lw, lh)));
+        // SAFETY: una IOSurface vale como contenido de una capa.
+        unsafe { ov.layer.setContents(Some(surface.object())) };
+        ov.surface = Some(surface);
         ov.painted = Some(key);
         true
+    }
+
+    /// El frame y lo que hace falta para pintarlo por CPU. El fondo, premultiplicado.
+    fn scene<'a>(&'a self, frame: &'a Frame, clear: Color) -> soft::Scene<'a> {
+        let a = clear.0[3].clamp(0.0, 1.0);
+        soft::Scene {
+            frame,
+            mask: (&self.mask.px, self.mask.size as usize),
+            color: (&self.color.px, self.color.size as usize),
+            clear: [clear.0[0] * a, clear.0[1] * a, clear.0[2] * a, a],
+        }
+    }
+
+    /// ¿Este frame se pinta por CPU? Por Metal van los que llevan una imagen, los de una ventana
+    /// translúcida (debajo se vería el último de Metal), los que cambian de tamaño (`resizing`)
+    /// y los que siguen de cerca a otro de Metal: las ráfagas.
+    fn use_cpu(&self, frame: &Frame, resizing: bool) -> bool {
+        if frame.has_image || !self.layer.isOpaque() {
+            return false;
+        }
+        if let Some(force) = self.cpu.force {
+            return force;
+        }
+        !resizing && !self.cpu.metal_at.is_some_and(|t| t.elapsed() < METAL_HOLD)
+    }
+
+    /// Pinta el frame por CPU: solo las baldosas que han cambiado respecto a lo que ya tiene la
+    /// superficie en la que toca pintar, que pasa a ser el contenido de la capa.
+    fn draw_cpu(&mut self, frame: &Frame, width: u32, height: u32, clear: Color) {
+        let now = Instant::now();
+        let (w, h) = (width as usize, height as usize);
+        // Todo lo que cambia en las capas va en una sola transacción: mandarla al compositor es
+        // lo que más cuesta de un frame pequeño (medio milisegundo).
+        let txn = Transaction::new();
+        let cursor = !self.paint_overlays(frame, clear);
+        let seed = clear.0.iter().fold(self.epoch, |s, f| (s.rotate_left(7) ^ f.to_bits() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let hashes = soft::tiles(frame, w, h, seed, cursor);
+        let cols = w.div_ceil(soft::TILE);
+        if self.cpu.bufs.iter().any(|b| b.w != w || b.h != h) {
+            self.cpu.bufs.clear();
+            self.cpu.shown = false;
+        }
+        // Se pinta en una superficie que el compositor ya no esté leyendo; de ellas, la que
+        // menos haya que repintar. Si no hay, una nueva (hasta `MAX_SURFACES`) o, como `nextDrawable`,
+        // se espera a que suelte alguna.
+        let front = self.cpu.shown.then_some(self.cpu.front);
+        // Es lo que ya se ve: no hay nada que cambiar. Hay que mirarlo aquí, en la que está en
+        // pantalla: que la de detrás ya tenga el frame (al borrar se vuelve a uno de antes) no
+        // quiere decir que se vea.
+        if front.and_then(|f| self.cpu.bufs.get(f)).is_some_and(|b| b.tiles == hashes) {
+            drop(txn);
+            bench::cpu_frame(now.elapsed(), 0, self.cpu.front, self.cpu.bufs.len());
+            return;
+        }
+        let pick = |bufs: &[soft::Surface]| {
+            let free = bufs.iter().enumerate().filter(|(i, b)| Some(*i) != front && !b.in_use());
+            free.min_by_key(|(_, b)| hashes.iter().enumerate().filter(|(k, h)| b.tiles.get(*k) != Some(*h)).count()).map(|(i, _)| i)
+        };
+        let mut back = pick(&self.cpu.bufs);
+        if back.is_none() && self.cpu.bufs.len() < MAX_SURFACES {
+            let Some(b) = soft::Surface::new(w, h) else { return };
+            self.cpu.bufs.push(b);
+            back = Some(self.cpu.bufs.len() - 1);
+        }
+        while back.is_none() && now.elapsed() < SURFACE_WAIT {
+            std::thread::sleep(Duration::from_micros(250));
+            back = pick(&self.cpu.bufs);
+        }
+        let back = back.unwrap_or_else(|| (0..self.cpu.bufs.len()).find(|i| Some(*i) != front).unwrap_or(0));
+        bench::drawable(now.elapsed(), true, true);
+        let mut buf = self.cpu.bufs.swap_remove(back);
+        // `swap_remove` ha traído la última al sitio de la que se saca: se deshace al devolverla.
+        let restore = |bufs: &mut Vec<soft::Surface>, buf: soft::Surface| {
+            bufs.push(buf);
+            let last = bufs.len() - 1;
+            bufs.swap(back, last);
+        };
+        buf.set_volatile(false);
+        // Solo se repintan las baldosas que han cambiado.
+        let dmg = soft::damage(&buf.tiles, &hashes, cols);
+        let changed = dmg.changed;
+        if changed > 0 {
+            let scene = self.scene(frame, clear);
+            buf.with(|t| {
+                soft::repaint(t, &dmg, &scene, cursor);
+                if self.cpu.verify {
+                    verify(t, &scene, cursor);
+                }
+            });
+        }
+        buf.tiles = hashes;
+        // Aunque no se haya repintado nada en ella, se pone: tiene un frame distinto del que se ve.
+        let scale = self.layer.contentsScale();
+        // La colocación solo cambia con el tamaño, y entonces la capa empieza de cero.
+        if !self.cpu.shown {
+            self.place_overlays();
+            self.cpu.layer.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), CGSize::new(w as f64 / scale, h as f64 / scale)));
+            self.cpu.layer.setHidden(false);
+        }
+        // SAFETY: una IOSurface vale como contenido de una capa.
+        unsafe { self.cpu.layer.setContents(Some(buf.object())) };
+        restore(&mut self.cpu.bufs, buf);
+        if let Some(b) = front.and_then(|f| self.cpu.bufs.get_mut(f)) {
+            b.idle_since = now;
+        }
+        self.cpu.front = back;
+        self.cpu.shown = true;
+        drop(txn);
+        bench::cpu_frame(now.elapsed(), changed.div_ceil(cols.max(1)), back, self.cpu.bufs.len());
+        // Muchos frames grandes seguidos: una ráfaga. El siguiente va por Metal.
+        if changed * 2 > cols * h.div_ceil(soft::BAND) {
+            if now.duration_since(self.cpu.big.0) > BIG_WINDOW {
+                self.cpu.big = (now, 0);
+            }
+            self.cpu.big.1 += 1;
+            if self.cpu.big.1 >= BIG_FRAMES && self.cpu.force.is_none() {
+                self.cpu.big.1 = 0;
+                self.cpu.metal_at = Some(now);
+            }
+        }
+    }
+
+    /// Esconde la capa de la CPU (el frame va por Metal). Sus superficies se guardan sin que
+    /// cuenten como memoria nuestra, para la vuelta.
+    fn hide_cpu(&mut self) {
+        if !self.cpu.shown {
+            return;
+        }
+        self.cpu.shown = false;
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        self.cpu.layer.setHidden(true);
+        // SAFETY: sin contenido.
+        unsafe { self.cpu.layer.setContents(None) };
+        CATransaction::commit();
+        // Dejan de contar como memoria nuestra en `trim`, cuando el compositor las suelte.
+        let now = Instant::now();
+        for b in &mut self.cpu.bufs {
+            b.tiles.clear();
+            b.idle_since = now;
+        }
+    }
+
+    /// Pruebas (`MIDTERM_RENDER=check`): compara el frame que acaba de pintar Metal con el mismo
+    /// pintado por CPU y escribe cuántos píxeles no coinciden y por cuánto.
+    fn check(&mut self, frame: &Frame, width: u32, height: u32, clear: Color) {
+        let metal = self.read_pixels(width, height);
+        self.shoot_cpu(frame, width, height, clear);
+        let (mut n, mut max) = (0u32, 0u8);
+        for (i, (m, c)) in metal.chunks_exact(4).zip(self.cpu.shot.chunks_exact(4)).enumerate() {
+            let d = m[0].abs_diff(c[2]).max(m[1].abs_diff(c[1])).max(m[2].abs_diff(c[0])).max(m[3].abs_diff(c[3]));
+            if d > 0 && n < 4 {
+                eprintln!("  ({}, {}): metal {:?}, cpu {:?}", i % width as usize, i / width as usize, &m[..3], [c[2], c[1], c[0]]);
+            }
+            n += (d > 0) as u32;
+            max = max.max(d);
+        }
+        self.cpu.shot.clear();
+        eprintln!("check: {n} distintos, max {max}");
+    }
+
+    /// Pruebas: el frame de las capturas, pintado por CPU.
+    fn shoot_cpu(&mut self, frame: &Frame, width: u32, height: u32, clear: Color) {
+        let (w, h) = (width as usize, height as usize);
+        let mut shot = std::mem::take(&mut self.cpu.shot);
+        shot.clear();
+        shot.resize(w * h * 4, 0);
+        let t = soft::Target { ptr: shot.as_mut_ptr(), stride: w * 4, w, h };
+        soft::paint(&t, [0, 0, w, h], [0.0, 0.0], &self.scene(frame, clear), true, Sprites::Now);
+        self.cpu.shot = shot;
+    }
+
+    /// Con la CPU pintando, la capa de Metal suelta los frames que guarda (unos 22 MB cada uno a
+    /// pantalla completa; el último sigue debajo de la capa de la CPU): se le presentan frames de
+    /// 1×1, uno por llamada, hasta que ha renovado todos sus drawables.
+    fn park_metal(&mut self) {
+        bench::note("park");
+        self.cpu.metal_live -= 1;
+        // Los command buffers de los últimos frames retienen sus drawables.
+        for slot in &mut self.slots {
+            slot.cb = None;
+        }
+        self.drawable_size = (1, 1);
+        self.layer.setDrawableSize(CGSize::new(1.0, 1.0));
+        if self.layer.presentsWithTransaction() {
+            self.layer.setPresentsWithTransaction(false);
+        }
+        let (Some(d), Some(cb)) = (self.layer.nextDrawable(), self.gpu.queue.commandBuffer()) else { return };
+        if let Some(enc) = cb.renderCommandEncoderWithDescriptor(&pass(&d.texture(), self.cpu.clear)) {
+            enc.endEncoding();
+        }
+        cb.presentDrawable(ProtocolObject::from_ref(&*d));
+        cb.commit();
     }
 
     /// Resumen de todo lo que se pinta en `area` (x, y, ancho, alto) con lo que dice el primer
@@ -1030,7 +1377,7 @@ impl Renderer {
         floats(&mut h, &area);
         floats(&mut h, &clear.0);
         (tiles, cursor, self.layer.contentsScale().to_bits()).hash(&mut h);
-        (Retained::as_ptr(&self.mask.tex), Retained::as_ptr(&self.color.tex), self.image.as_ref().map(|(k, _)| *k)).hash(&mut h);
+        (self.epoch, self.image.as_ref().map(|(k, _)| *k)).hash(&mut h);
         for (i, l) in frame.layers.iter().enumerate() {
             if i == L_CURSOR && !cursor {
                 continue;
@@ -1094,24 +1441,81 @@ impl Renderer {
         }
     }
 
-    /// Tras `IDLE_TRIM` sin pintar, la capa suelta los drawables de repuesto (unos 22 MB cada
-    /// uno a pantalla completa): se queda solo con el que se ve, que no cambia. El frame siguiente
-    /// vuelve a ponerle su tamaño y pide otros. Devuelve cuándo volver a mirar.
+    /// Suelta la memoria que no hace falta cuando se deja de pintar. Devuelve cuándo volver a mirar.
+    ///
+    /// Pintando por CPU: a los `SPARE_AFTER`, la superficie que no está en pantalla deja de
+    /// contar (unos 22 MB a pantalla completa) y, a los `PARK_AFTER` del último frame de Metal,
+    /// su capa suelta el que enseñaba. Con Metal: tras `IDLE_TRIM`, la capa suelta los drawables
+    /// de repuesto y se queda solo con el que se ve; el frame siguiente vuelve a ponerle su
+    /// tamaño y pide otros.
     pub fn trim(&mut self) -> Option<Instant> {
-        let due = self.last_draw? + IDLE_TRIM;
-        if Instant::now() < due {
-            return Some(due);
+        let now = Instant::now();
+        let mut next: Option<Instant> = None;
+        let mut at = |t: Instant| next = Some(next.map_or(t, |n: Instant| n.min(t)));
+        let front = self.cpu.shown.then_some(self.cpu.front);
+        for (_, b) in self.cpu.bufs.iter_mut().enumerate().filter(|(i, b)| Some(*i) != front && !b.is_volatile()) {
+            let due = b.idle_since + SPARE_AFTER;
+            // Con la capa escondida ya no se enseña ninguna, aunque el compositor tarde en soltarlas.
+            let hidden = front.is_none() && now >= due + Duration::from_millis(100);
+            if now >= due && (hidden || !b.in_use()) {
+                b.set_volatile(true);
+                bench::note(if b.is_volatile() { "volátil" } else { "volátil: no se pudo" });
+            }
+            if !b.is_volatile() {
+                at(due.max(now + Duration::from_millis(10)));
+            }
         }
-        self.last_draw = None;
-        self.drawable_size = (1, 1);
-        self.layer.setDrawableSize(CGSize::new(1.0, 1.0));
-        None
+        if self.cpu.shown {
+            if self.cpu.metal_live > 0 {
+                if now >= self.cpu.park_at {
+                    self.park_metal();
+                    // Espaciados, para que cada uno llegue a la pantalla.
+                    self.cpu.park_at = now + Duration::from_millis(100);
+                }
+                if self.cpu.metal_live > 0 {
+                    at(self.cpu.park_at);
+                }
+            }
+            return next;
+        }
+        if self.cpu.unsettled {
+            at(self.cpu.metal_at.unwrap_or(now) + SETTLE_AFTER);
+        }
+        if let Some(last) = self.last_draw {
+            let due = last + IDLE_TRIM;
+            if now < due {
+                at(due);
+            } else {
+                self.last_draw = None;
+                self.drawable_size = (1, 1);
+                self.layer.setDrawableSize(CGSize::new(1.0, 1.0));
+            }
+        }
+        next
+    }
+
+    /// True, una vez, cuando ha pasado `SETTLE_AFTER` desde el último frame de una ráfaga pintada
+    /// con Metal: hay que pedir otro, que irá por CPU.
+    pub fn settle(&mut self) -> bool {
+        let due = self.cpu.unsettled && self.cpu.metal_at.is_some_and(|t| t.elapsed() >= SETTLE_AFTER);
+        if due {
+            self.cpu.unsettled = false;
+            bench::note("settle");
+        }
+        due
     }
 
     /// Lee el último frame (para capturas de prueba): RGBA, fila de arriba primero.
     pub fn read_pixels(&self, width: u32, height: u32) -> Vec<u8> {
         let (w, h) = (width as usize, height as usize);
         let mut buf = vec![0u8; w * h * 4];
+        if self.cpu.shot.len() == buf.len() {
+            buf.copy_from_slice(&self.cpu.shot);
+            for px in buf.chunks_exact_mut(4) {
+                px.swap(0, 2); // BGRA → RGBA
+            }
+            return buf;
+        }
         let Some(tex) = self.shot.as_ref().filter(|t| t.width() == w && t.height() == h) else { return buf };
         let region = MTLRegion { origin: MTLOrigin { x: 0, y: 0, z: 0 }, size: MTLSize { width: w, height: h, depth: 1 } };
         let bytes = NonNull::new(buf.as_mut_ptr().cast::<c_void>()).expect("buffer");
@@ -1121,6 +1525,21 @@ impl Renderer {
         }
         buf
     }
+}
+
+/// Pruebas (`MIDTERM_RENDER=verify`): pinta el frame entero aparte y escribe cuántos píxeles de
+/// `t`, que se ha repintado por zonas, no coinciden.
+fn verify(t: &soft::Target, scene: &soft::Scene, cursor: bool) {
+    let mut full = vec![0u8; t.w * t.h * 4];
+    let whole = soft::Target { ptr: full.as_mut_ptr(), stride: t.w * 4, w: t.w, h: t.h };
+    soft::paint(&whole, [0, 0, t.w, t.h], [0.0, 0.0], scene, cursor, Sprites::None);
+    let mut n = 0usize;
+    for (y, row) in full.chunks_exact(t.w * 4).enumerate() {
+        // SAFETY: la fila `y` está dentro de `t`.
+        let shown = unsafe { std::slice::from_raw_parts(t.ptr.add(y * t.stride), t.w * 4) };
+        n += row.chunks_exact(4).zip(shown.chunks_exact(4)).filter(|(a, b)| a != b).count();
+    }
+    eprintln!("verify: {n} distintos");
 }
 
 /// Pasada que pinta en `target` desde `clear`.
@@ -1183,4 +1602,76 @@ fn strip_animation(n: usize, step_ms: u64, epoch: Instant) -> Retained<CAKeyfram
     a.setRepeatCount(f32::INFINITY);
     a.setBeginTime(media_time(epoch));
     a
+}
+
+/// Medidas para el banco de pruebas (`scripts/bench`), a stderr; solo con la feature `bench`.
+/// Con `MIDTERM_BENCH_FRAMES`, cada segundo con frames: los presentados, la espera máxima y total
+/// para conseguir dónde pintar, las veces que no hubo y cuántos fueron por CPU. Con
+/// `MIDTERM_BENCH_FRAMES=2`, además una línea por frame de CPU (con las baldosas repintadas,
+/// contadas en filas enteras: `bandas`) y las notas del renderer.
+#[cfg(feature = "bench")]
+mod bench {
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+    thread_local! {
+        static ST: Cell<(Option<Instant>, u32, Duration, Duration, u32)> = const { Cell::new((None, 0, Duration::ZERO, Duration::ZERO, 0)) };
+        static LEVEL: u8 = std::env::var("MIDTERM_BENCH_FRAMES").ok().map_or(0, |v| if v == "2" { 2 } else { 1 });
+        static CPU: Cell<u32> = const { Cell::new(0) };
+    }
+    pub fn note(what: &str) {
+        if LEVEL.with(|l| *l) == 2 {
+            eprintln!("nota {what}");
+        }
+    }
+    pub fn metal_frame(took: Duration) {
+        if LEVEL.with(|l| *l) == 2 {
+            eprintln!("metal_frame ms {:.3}", took.as_secs_f64() * 1e3);
+        }
+    }
+    pub fn cpu_frame(took: Duration, bands: usize, buf: usize, bufs: usize) {
+        if LEVEL.with(|l| *l) == 2 {
+            eprintln!("cpu_frame ms {:.3} bandas {bands} buf {buf}/{bufs}", took.as_secs_f64() * 1e3);
+        }
+    }
+    pub fn drawable(wait: Duration, ok: bool, cpu: bool) {
+        if LEVEL.with(|l| *l) == 0 {
+            return;
+        }
+        if cpu {
+            CPU.with(|c| c.set(c.get() + 1));
+        }
+        ST.with(|st| {
+            let (t, mut n, mut max, mut sum, mut none) = st.get();
+            let t = t.unwrap_or_else(Instant::now);
+            n += ok as u32;
+            none += !ok as u32;
+            max = max.max(wait);
+            sum += wait;
+            if t.elapsed() >= Duration::from_secs(1) {
+                eprintln!(
+                    "frames {n} wait_max_ms {:.2} wait_sum_ms {:.1} none {none} dt_ms {:.0} cpu {}",
+                    max.as_secs_f64() * 1e3,
+                    sum.as_secs_f64() * 1e3,
+                    t.elapsed().as_secs_f64() * 1e3,
+                    CPU.with(|c| c.replace(0))
+                );
+                st.set((Some(Instant::now()), 0, Duration::ZERO, Duration::ZERO, 0));
+            } else {
+                st.set((Some(t), n, max, sum, none));
+            }
+        });
+    }
+}
+
+#[cfg(not(feature = "bench"))]
+mod bench {
+    use std::time::Duration;
+    #[inline(always)]
+    pub fn note(_: &str) {}
+    #[inline(always)]
+    pub fn metal_frame(_: Duration) {}
+    #[inline(always)]
+    pub fn cpu_frame(_: Duration, _: usize, _: usize, _: usize) {}
+    #[inline(always)]
+    pub fn drawable(_: Duration, _: bool, _: bool) {}
 }

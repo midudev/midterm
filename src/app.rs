@@ -3280,6 +3280,9 @@ impl App {
             let next = self.blink_epoch + Duration::from_millis(blink::SHOW_MS);
             wake = Some(wake.map_or(next, |w: Instant| w.min(next)));
         }
+        if self.gfx.as_mut().is_some_and(|g| g.renderer.settle()) {
+            self.redraw();
+        }
         if let Some(t) = self.gfx.as_mut().and_then(|g| g.renderer.trim()) {
             wake = Some(wake.map_or(t, |w: Instant| w.min(t)));
         }
