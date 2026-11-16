@@ -421,6 +421,18 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
             continue;
         }
         let col = p.column.0;
+        // Una celda vacía, sin fondo, selección, búsqueda ni cursor encima, no pinta nada: es lo
+        // que más hay en pantalla y así no se le resuelven colores ni estilos.
+        if cell.c == ' '
+            && cell.bg == AnsiColor::Named(NamedColor::Background)
+            && cell.extra.is_none()
+            && cell.flags.difference(Flags::WRAPLINE).is_empty()
+            && !(cursor_visible && p == cursor_pt)
+            && !selection.is_some_and(|s| s.contains(p))
+            && !matches.iter().any(|m| m.contains(&p))
+        {
+            continue;
+        }
         // Lo que queda de un chip partido no se pinta (ni su texto).
         if chips.iter().any(|c| c.split && c.row == row as usize && (c.start..=c.end).contains(&col)) {
             continue;
