@@ -21,8 +21,18 @@ done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/midterm.icns"
 rm -rf "$ICONSET"
 
-# Firma ad-hoc para que Gatekeeper no la bloquee en este Mac
-codesign --force --deep --sign - "$APP" >/dev/null
+# Firma con un certificado (no ad-hoc) para que macOS conserve los permisos
+# (TCC) entre compilaciones. Con firma ad-hoc el requisito designado es el hash
+# del binario, que cambia en cada build; con certificado depende solo del
+# bundle id y del certificado. Se puede forzar con MIDTERM_SIGN_IDENTITY.
+IDENTITY="${MIDTERM_SIGN_IDENTITY:-$(security find-identity -v -p codesigning \
+  | awk -F'"' '/Apple Development|Developer ID Application/ { print $2; exit }')}"
+if [ -n "$IDENTITY" ]; then
+  codesign --force --deep --sign "$IDENTITY" "$APP" >/dev/null
+else
+  echo "⚠ Sin certificado de firma: firma ad-hoc (los permisos se perderán en cada build)" >&2
+  codesign --force --deep --sign - "$APP" >/dev/null
+fi
 
 echo ""
 echo "✓ $APP"
