@@ -1145,9 +1145,13 @@ pub fn draw_tab_bar(
             .rev()
             .find(|&n| n == 0 || p.w - 2.0 * pad - stack_w(n) >= 6.0 * lc.w)
             .unwrap_or(0);
+        // Sin agentes, una terminal pequeña ocupa el sitio del logo (si cabe): se ve de un
+        // vistazo que es un shell.
+        let shell = logos == 0 && p.w - 2.0 * pad - logo_px >= 6.0 * lc.w;
+        let shown = if shell { 1 } else { logos };
         // El estado va como una insignia en la esquina de arriba a la derecha de los logos:
         // trabajando (anillo que gira), esperando al usuario (amarillo) o el aviso de terminado
-        // (verde si fue bien, rojo si no). Sin agente, ocupa el sitio del logo.
+        // (verde si fue bien, rojo si no). Sin logo ni icono, ocupa su sitio.
         let ring = (8.0 * s).round();
         let d = (6.0 * s).round();
         let mark = match t.status {
@@ -1155,10 +1159,10 @@ pub fn draw_tab_bar(
             Activity::Waiting => Some((d, Some(theme.ansi[3]))),
             Activity::Idle => t.activity.map(|ok| (d, Some(if ok { theme.success } else { theme.error }))),
         };
-        let extra = match (logos, mark) {
+        let extra = match (shown, mark) {
             (0, None) => 0.0,
             (0, Some((size, _))) => size + 6.0 * s,
-            _ => stack_w(logos) + 6.0 * s,
+            _ => stack_w(shown) + 6.0 * s,
         };
         let roomy = p.w - 2.0 * side - extra >= 8.0 * lc.w;
         let (mut l, mut r) = if roomy {
@@ -1235,16 +1239,19 @@ pub fn draw_tab_bar(
                 ctx.frame.glyph(L_UI, &g, x, y, theme.fg.alpha(alpha));
             }
         }
+        if let Some(g) = shell.then(|| ctx.renderer.icon(Icon::Terminal, logo_px as u32)).flatten() {
+            ctx.frame.glyph(L_UI, &g, logo_x, y, color);
+        }
         if let Some((size, c)) = mark {
             // En la capa de encima: en la suya, los glifos (el logo) taparían la insignia.
             const L_BADGE: usize = L_TOP;
-            let (mx, my) = if logos > 0 {
-                (logo_x + stack_w(logos) - s.round(), y + s.round())
+            let (mx, my) = if shown > 0 {
+                (logo_x + stack_w(shown) - s.round(), y + s.round())
             } else {
                 (logo_x + size / 2.0, p.y + p.h / 2.0)
             };
             let (mx, my) = (mx.round(), my.round());
-            if logos > 0 {
+            if shown > 0 {
                 // Un hueco del color de la pestaña la separa del logo.
                 let cut = size + 2.0 * (1.5 * s).round().max(1.0);
                 ctx.rounded(L_BADGE, Rect::new(mx - cut / 2.0, my - cut / 2.0, cut, cut), cut / 2.0, bg);
