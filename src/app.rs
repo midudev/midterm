@@ -1200,13 +1200,26 @@ impl App {
     }
 
     fn paste(&mut self) {
-        let text = self.clipboard.get();
-        if text.is_empty() {
-            return;
-        }
+        let text = match self.clipboard.paste() {
+            clipboard::Paste::Text(t) => t,
+            clipboard::Paste::Files(paths) => input::quote_paths(&paths),
+            // Sin texto que pegar: un pegado vacío es la señal con la que Claude Code (y otras
+            // apps de terminal) leen la imagen del portapapeles, como en iTerm2 o Ghostty.
+            clipboard::Paste::Image => String::new(),
+            clipboard::Paste::Empty => return,
+        };
+        self.paste_text(&text);
+    }
+
+    /// Pega texto en el panel enfocado, con bracketed paste si la app lo pide. Si no lo pide,
+    /// el texto vacío no se envía.
+    fn paste_text(&mut self, text: &str) {
         let Some(p) = self.focused_pane() else { return };
         let mode = *p.shared.lock().term.mode();
-        self.write_focused(input::paste_bytes(&text, mode));
+        if text.is_empty() && !mode.contains(TermMode::BRACKETED_PASTE) {
+            return;
+        }
+        self.write_focused(input::paste_bytes(text, mode));
     }
 
     /// Copia la salida (o el comando) del bloque seleccionado o, si no hay, del último.
@@ -3184,10 +3197,8 @@ impl ApplicationHandler<UserEvent> for App {
             },
             WindowEvent::MouseInput { state, button, .. } => self.on_mouse_button(state, button),
             WindowEvent::MouseWheel { delta, .. } => self.on_scroll(delta),
-            WindowEvent::DroppedFile(path) => {
-                let s = input::shell_quote(&path.to_string_lossy());
-                self.write_focused(format!("{s} ").into_bytes());
-            },
+            // Como pegado (no como tecleo) para que Claude Code reconozca la imagen soltada.
+            WindowEvent::DroppedFile(path) => self.paste_text(&format!("{} ", input::quote_paths(&[path]))),
             _ => {},
         }
     }

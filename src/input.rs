@@ -183,6 +183,11 @@ pub fn paste_bytes(text: &str, mode: TermMode) -> Vec<u8> {
     }
 }
 
+/// Rutas escapadas y separadas por espacios (ficheros soltados o copiados en Finder).
+pub fn quote_paths(paths: &[std::path::PathBuf]) -> String {
+    paths.iter().map(|p| shell_quote(&p.to_string_lossy())).collect::<Vec<_>>().join(" ")
+}
+
 /// Escapa una ruta para pegarla en la shell (arrastrar y soltar ficheros).
 pub fn shell_quote(path: &str) -> String {
     if path.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+,:@%".contains(c)) {
@@ -234,6 +239,10 @@ mod tests {
     fn paste() {
         assert_eq!(paste_bytes("a\nb", TermMode::empty()), b"a\rb");
         assert_eq!(paste_bytes("x\x1by", TermMode::BRACKETED_PASTE), b"\x1b[200~xy\x1b[201~");
+        // Pegado vacío: Claude Code lo toma como «hay una imagen en el portapapeles».
+        assert_eq!(paste_bytes("", TermMode::BRACKETED_PASTE), b"\x1b[200~\x1b[201~");
+        let paths = ["/tmp/ok.png".into(), "/tmp/Captura ñ.png".into()];
+        assert_eq!(quote_paths(&paths), "/tmp/ok.png '/tmp/Captura ñ.png'");
         assert_eq!(shell_quote("/tmp/a b"), "'/tmp/a b'");
         assert_eq!(shell_quote("/tmp/ok.txt"), "/tmp/ok.txt");
     }
