@@ -1,8 +1,12 @@
-//! Carga de fuentes y rasterizado nativo (CoreText en macOS, FreeType en Linux).
+//! Carga de fuentes y rasterizado nativo (CoreText).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 use crossfont::{
     FontDesc, FontKey, GlyphKey, Metrics, Rasterize, RasterizedGlyph, Rasterizer, Size, Slant, Style, Weight,
 };
+use unicode_width::UnicodeWidthChar;
 
 pub const REGULAR: u8 = 0;
 pub const BOLD: u8 = 1;
@@ -11,6 +15,15 @@ pub const ITALIC: u8 = 2;
 pub const SMALL: u8 = 4;
 /// Bit de estilo para los números de las insignias (los agentes que esperan). Solo negrita.
 pub const BADGE: u8 = 8;
+
+/// Bit de estilo para la fuente del sistema (San Francisco, proporcional): pestañas, títulos y
+/// textos de los paneles. Sola es la normal; con `BOLD`, la enfatizada; con `SMALL`, la pequeña.
+/// Sus caracteres no miden todos lo mismo: el avance de cada uno lo da `Fonts::advance`.
+pub const UI: u8 = 16;
+
+/// Tamaño de la fuente del sistema respecto a la del terminal: la normal y la pequeña.
+const UI_RATIO: f32 = 0.96;
+const UI_SMALL_RATIO: f32 = 0.86;
 
 /// Tamaño de la fuente pequeña respecto a la del terminal.
 const SMALL_RATIO: f32 = 0.88;
@@ -42,6 +55,10 @@ pub struct Fonts {
     badge_key: FontKey,
     badge_size: Size,
     badge: Cell,
+    /// La fuente del sistema: normal, enfatizada y pequeña.
+    ui: [system::Face; 3],
+    /// Avances ya medidos de la fuente del sistema, por carácter y cara.
+    advances: RefCell<HashMap<(char, u8), f32>>,
     /// Medidas de celda en píxeles físicos.
     pub cell_w: f32,
     pub cell_h: f32,
@@ -143,6 +160,12 @@ impl Fonts {
             badge_key,
             badge_size,
             badge,
+            ui: [
+                system::Face::new(false, (px * UI_RATIO).round().max(1.0)),
+                system::Face::new(true, (px * UI_RATIO).round().max(1.0)),
+                system::Face::new(false, (px * UI_SMALL_RATIO).round().max(1.0)),
+            ],
+            advances: RefCell::new(HashMap::new()),
             cell_w,
             cell_h,
             baseline: baseline.round(),
@@ -154,7 +177,9 @@ impl Fonts {
 
     /// Medidas de la fuente con la que se dibuja `style`.
     pub fn cell(&self, style: u8) -> Cell {
-        if style & BADGE != 0 {
+        if style & UI != 0 {
+            self.ui[ui_face(style)].cell
+        } else if style & BADGE != 0 {
             self.badge
         } else if style & SMALL != 0 {
             self.small
@@ -163,7 +188,27 @@ impl Fonts {
         }
     }
 
+    /// Lo que avanza la pluma tras `c`: en las fuentes del terminal, sus celdas; en la del
+    /// sistema, lo que mida cada carácter (puede no ser un número entero de píxeles).
+    pub fn advance(&self, c: char, style: u8) -> f32 {
+        let cells = c.width().unwrap_or(0) as f32;
+        if style & UI == 0 {
+            return cells * self.cell(style).w;
+        }
+        let face = ui_face(style);
+        *self.advances.borrow_mut().entry((c, face as u8)).or_insert_with(|| {
+            // Lo que no tiene la fuente del sistema (emojis, CJK…) sale con la pequeña del terminal.
+            self.ui[face].advance(c).unwrap_or(cells * self.small.w)
+        })
+    }
+
     pub fn rasterize(&mut self, c: char, style: u8) -> RasterizedGlyph {
+        if style & UI != 0 {
+            return match self.ui[ui_face(style)].rasterize(c) {
+                Some(g) => g,
+                None => self.rasterize(c, SMALL),
+            };
+        }
         let key = if style & BADGE != 0 {
             GlyphKey { character: c, font_key: self.badge_key, size: self.badge_size }
         } else if style & SMALL != 0 {
@@ -176,6 +221,115 @@ impl Fonts {
             // Glifo ausente en todas las fuentes de reserva: dibuja el "tofu" que devuelve la fuente.
             Err(crossfont::Error::MissingGlyph(g)) => g,
             Err(_) => RasterizedGlyph::default(),
+        }
+    }
+}
+
+/// Cara de la fuente del sistema con la que se dibuja `style`.
+fn ui_face(style: u8) -> usize {
+    if style & SMALL != 0 {
+        2
+    } else {
+        (style & BOLD) as usize
+    }
+}
+
+/// La fuente del sistema, que no tiene nombre de familia que pedirle a crossfont: se le pide a
+/// CoreText y se rasteriza aquí, igual que hace crossfont con las demás.
+mod system {
+    use core_graphics::base::{kCGBitmapByteOrder32Host, kCGImageAlphaPremultipliedFirst, CGGlyph};
+    use core_graphics::color_space::CGColorSpace;
+    use core_graphics::context::CGContext;
+    use core_graphics::geometry::{CGPoint, CGRect, CGSize};
+    use core_text::font::{kCTFontEmphasizedSystemFontType, kCTFontSystemFontType, new_ui_font_for_language, CTFont};
+    use core_text::font_descriptor::kCTFontDefaultOrientation;
+    use crossfont::{BitmapBuffer, RasterizedGlyph};
+
+    use super::Cell;
+
+    pub struct Face {
+        font: CTFont,
+        pub cell: Cell,
+    }
+
+    impl Face {
+        /// `px`: tamaño en píxeles físicos.
+        pub fn new(emphasized: bool, px: f32) -> Face {
+            let kind = if emphasized { kCTFontEmphasizedSystemFontType } else { kCTFontSystemFontType };
+            let font = new_ui_font_for_language(kind, px as f64, None);
+            let (ascent, descent) = (font.ascent().round() as f32, font.descent().round() as f32);
+            let h = ascent + descent + font.leading().round() as f32;
+            let mut face = Face { font, cell: Cell { w: 1.0, h: h.max(1.0), baseline: h - descent } };
+            face.cell.w = face.advance('0').unwrap_or(px * 0.6).round().max(1.0);
+            face
+        }
+
+        /// Glifo de `c`, si la fuente lo tiene (los de fuera del plano básico, no).
+        fn index(&self, c: char) -> Option<CGGlyph> {
+            let mut units = [0u16; 2];
+            let units = c.encode_utf16(&mut units);
+            if units.len() != 1 {
+                return None;
+            }
+            let mut glyph: CGGlyph = 0;
+            // SAFETY: un carácter y sitio para un glifo.
+            let found = unsafe { self.font.get_glyphs_for_characters(units.as_ptr(), &mut glyph, 1) };
+            (found && glyph != 0).then_some(glyph)
+        }
+
+        pub fn advance(&self, c: char) -> Option<f32> {
+            let glyph = self.index(c)?;
+            // SAFETY: un glifo; no se piden los avances uno a uno.
+            let w = unsafe {
+                self.font.get_advances_for_glyphs(kCTFontDefaultOrientation, &glyph, std::ptr::null_mut(), 1)
+            };
+            Some(w as f32)
+        }
+
+        /// Blanco sobre negro, como crossfont: el renderer se queda con la cobertura.
+        pub fn rasterize(&self, c: char) -> Option<RasterizedGlyph> {
+            let glyph = self.index(c)?;
+            let b = self.font.get_bounding_rects_for_glyphs(kCTFontDefaultOrientation, &[glyph]);
+            let left = b.origin.x.floor() as i32;
+            let width = (b.origin.x - f64::from(left) + b.size.width).ceil() as i32;
+            let descent = (-b.origin.y).ceil() as i32;
+            let top = (b.size.height + b.origin.y).ceil() as i32;
+            let height = descent + top;
+            let empty = |buffer| RasterizedGlyph { character: c, width: 0, height: 0, top: 0, left: 0, advance: (0, 0), buffer };
+            if width <= 0 || height <= 0 {
+                return Some(empty(BitmapBuffer::Rgb(Vec::new())));
+            }
+            let (w, h) = (width as usize, height as usize);
+            let cg = CGContext::create_bitmap_context(
+                None,
+                w,
+                h,
+                8,
+                w * 4,
+                &CGColorSpace::create_device_rgb(),
+                kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host,
+            );
+            cg.set_rgb_fill_color(0.0, 0.0, 0.0, 1.0);
+            cg.fill_rect(CGRect::new(&CGPoint::new(0.0, 0.0), &CGSize::new(w as f64, h as f64)));
+            cg.set_allows_font_smoothing(true);
+            cg.set_should_smooth_fonts(true);
+            cg.set_allows_antialiasing(true);
+            cg.set_should_antialias(true);
+            cg.set_rgb_fill_color(1.0, 1.0, 1.0, 1.0);
+            let origin = CGPoint::new(f64::from(-left), f64::from(descent));
+            self.font.draw_glyphs(&[glyph], &[origin], cg.clone());
+            // BGRA en memoria (orden del host, alfa primero).
+            let mut cg = cg;
+            let buffer = cg.data().as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0]]).collect();
+            Some(RasterizedGlyph {
+                character: c,
+                width,
+                height,
+                top,
+                left,
+                advance: (0, 0),
+                buffer: BitmapBuffer::Rgb(buffer),
+            })
         }
     }
 }

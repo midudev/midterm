@@ -356,7 +356,6 @@ impl SmartPane {
         ctx.rect(L_PANE_UI, bar, bg);
         let edge = if focused { theme.accent.alpha(0.7) } else { theme.border };
         ctx.frame.rect(L_PANE_UI, bar.x, bar.y + bar.h - line, bar.w, line, edge);
-        let ty = (bar.y + (bar.h - ch) / 2.0).round();
         let dim = |c: Color| if focused { c } else { c.mix(bg, 0.25) };
 
         // Botones a la derecha: cerrar y, en el de puertos, recargar.
@@ -390,7 +389,11 @@ impl SmartPane {
             ctx.frame.glyph(L_PANE_UI, &g, x, iy, dim(theme.accent));
             x += icon_px as f32 + (cw * 0.7).round();
         }
-        x = ctx.text(L_PANE_UI, x, ty, self.kind.title(), dim(theme.fg), font::BOLD) + cw * 1.5;
+        // Título y resumen, con la fuente del sistema: el resumen, más pequeño y sobre la misma base.
+        let (ui, small) = (ctx.fonts.cell(font::UI), ctx.fonts.cell(font::UI | font::SMALL));
+        let ty = (bar.y + (bar.h - ui.h) / 2.0).round();
+        let sy = ty + (ui.baseline - small.baseline).round();
+        x = ctx.text(L_PANE_UI, x, ty, self.kind.title(), dim(theme.fg), font::UI | font::BOLD) + cw * 1.5;
 
         // Resumen: qué te espera, qué trabaja / cuántos servidores hay.
         let parts: Vec<(String, Color)> = match self.kind {
@@ -418,22 +421,22 @@ impl SmartPane {
             Kind::Procs => procview::summary(theme, data),
         };
         for (text, color) in parts {
-            let room = ((right - x) / cw).floor() as usize;
-            if room < 4 {
+            if right - x < 4.0 * cw {
                 break;
             }
-            let t = truncate(&text, room);
-            x = ctx.text(L_PANE_UI, x, ty, &t, dim(color), font::REGULAR) + cw * 1.5;
+            let t = ctx.fit(&text, right - x, font::UI | font::SMALL);
+            x = ctx.text(L_PANE_UI, x, sy, &t, dim(color), font::UI | font::SMALL) + cw * 1.5;
         }
     }
 
     fn draw_footer(&self, ctx: &mut Ctx, r: Rect, bg: Color) {
         let theme = ctx.theme;
-        let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
+        let (cw, s) = (ctx.fonts.cell_w, ctx.scale);
         let line = s.round().max(1.0);
         ctx.rect(L_PANE_UI, r, bg);
         ctx.frame.rect(L_PANE_UI, r.x, r.y, r.w, line, theme.border);
-        let ty = (r.y + (r.h - ch) / 2.0).round();
+        const HINT: u8 = font::UI | font::SMALL;
+        let ty = (r.y + (r.h - ctx.fonts.cell(HINT).h) / 2.0).round();
         let hints: Vec<(&str, &str)> = match self.kind {
             Kind::Agents => vec![
                 ("↑↓", t(S::SmartHintSelect)),
@@ -461,12 +464,12 @@ impl SmartPane {
         let mut x = r.x + (cw * 1.5).round();
         let end = r.x + r.w - cw;
         for (k, v) in hints {
-            let w = ctx.text_width(k) + cw * 0.6 + ctx.text_width(v);
+            let w = ctx.text_width_in(k, HINT) + cw * 0.6 + ctx.text_width_in(v, HINT);
             if x + w > end {
                 break;
             }
-            let x2 = ctx.text(L_PANE_UI, x, ty, k, theme.fg.alpha(0.85), font::REGULAR);
-            x = ctx.text(L_PANE_UI, x2 + cw * 0.6, ty, v, theme.muted, font::REGULAR) + cw * 2.0;
+            let x2 = ctx.text(L_PANE_UI, x, ty, k, theme.fg.alpha(0.85), HINT);
+            x = ctx.text(L_PANE_UI, x2 + cw * 0.6, ty, v, theme.muted, HINT) + cw * 2.0;
         }
     }
 
@@ -674,7 +677,15 @@ impl SmartPane {
         }
         let web: Vec<&PortRow> = data.ports.iter().filter(|p| p.port.is_web()).collect();
         let others: Vec<&PortRow> = data.ports.iter().filter(|p| !p.port.is_web()).collect();
-        let row_h = (3.1 * ch).round();
+        // Textos con la fuente del sistema, como en los agentes: el título y, debajo y en pequeño,
+        // el proceso y su carpeta. El puerto sigue en la del terminal: es un número que se teclea
+        // y así quedan todos en columna.
+        let (ui, small) = (ctx.fonts.cell(font::UI), ctx.fonts.cell(font::UI | font::SMALL));
+        let small_dy = (ui.baseline - small.baseline).round();
+        let num_dy = (ui.baseline - ctx.fonts.cell(font::BOLD).baseline).round();
+        let pad_v = (ch * 0.5).round();
+        let sub_gap = (ch * 0.12).round();
+        let row_h = (ui.h + 2.0 * pad_v + sub_gap + small.h).round();
         let toggle_h = (2.0 * ch).round();
         let empty_h = if web.is_empty() { (4.0 * ch).round() } else { 0.0 };
 
@@ -721,8 +732,8 @@ impl SmartPane {
             let hovered = matches!(self.hover, Some(Hit::Row(j) | Hit::Button(j, _)) if j == i);
             row_background(ctx, r, selected, hovered, focused);
             self.hits.push((r, Hit::Row(i)));
-            let line1 = (y + ch * 0.55).round();
-            let line2 = line1 + ch;
+            let line1 = y + pad_v;
+            let line2 = line1 + ui.h + sub_gap;
             let right_edge = r.x + r.w - pad;
             // Mientras se para, la fila se apaga y en lugar de los botones sale «Parando…».
             let stopping = data.stopping.contains(&p.port.pid);
@@ -732,7 +743,7 @@ impl SmartPane {
             // Puerto.
             let num = format!(":{}", p.port.port);
             let num_color = if *is_web && !stopping { theme.accent } else { theme.muted };
-            ctx.text(L_TERM, r.x + pad, line1, &num, num_color, font::BOLD);
+            ctx.text(L_TERM, r.x + pad, line1 + num_dy, &num, num_color, font::BOLD);
             let tx = r.x + pad + num_w;
 
             // Botones, centrados en la fila: ir a la pestaña que lo lanzó, abrir, copiar y parar.
@@ -742,8 +753,8 @@ impl SmartPane {
             let mut right = right_edge;
             if stopping {
                 let label = t(S::SmartStopping);
-                let lx = (right_edge - ctx.text_width(label)).round();
-                ctx.text(L_TERM, lx, (y + (h - ch) / 2.0).round(), label, theme.error, font::REGULAR);
+                let lx = (right_edge - ctx.text_width_in(label, font::UI)).round();
+                ctx.text(L_TERM, lx, (y + (h - ui.h) / 2.0).round(), label, theme.error, font::UI);
                 let size = (ch * 0.62).round();
                 let sx = lx - cw * 0.7 - size / 2.0;
                 crate::draw::draw_spinner(ctx, L_TERM, sx, y + h / 2.0, size, data.spin, theme.error);
@@ -779,24 +790,25 @@ impl SmartPane {
             let mut l1_right = right;
             if let (Some(tag), false) = (tag.as_ref(), busy_right) {
                 let tag = truncate(tag, 16);
-                let w = ctx.text_width(&tag);
+                let w = ctx.text_width_in(&tag, font::UI | font::SMALL);
                 if tx + w + 8.0 * cw < right {
-                    ctx.text(L_TERM, (right - w).round(), line1, &tag, faded(theme.muted), font::REGULAR);
+                    let tag_x = (right - w).round();
+                    ctx.text(L_TERM, tag_x, line1 + small_dy, &tag, faded(theme.muted), font::UI | font::SMALL);
                     l1_right = right - w - cw;
                 }
             }
             let title = http.and_then(|h| h.title.clone()).unwrap_or_else(|| p.port.command.clone());
-            let room = ((l1_right - tx) / cw).floor().max(1.0) as usize;
-            ctx.text(L_TERM, tx, line1, &truncate(&title, room), faded(theme.fg), font::REGULAR);
+            let title = ctx.fit(&title, (l1_right - tx).max(cw), font::UI);
+            ctx.text(L_TERM, tx, line1, &title, faded(theme.fg), font::UI);
 
             // Línea 2: proceso y carpeta; a la derecha (sin botones), si se ve en la red. La pestaña
             // que lo lanzó no se nombra: se va a ella con la flecha.
             let mut l2_right = right;
             if p.port.public && !busy_right {
                 let lan = t(S::SmartOnNetwork);
-                let w = ctx.text_width(lan);
+                let w = ctx.text_width_in(lan, font::UI | font::SMALL);
                 if tx + w + 10.0 * cw < l2_right {
-                    ctx.text(L_TERM, (l2_right - w).round(), line2, lan, faded(theme.ansi[3]), font::REGULAR);
+                    ctx.text(L_TERM, (l2_right - w).round(), line2, lan, faded(theme.ansi[3]), font::UI | font::SMALL);
                     l2_right -= w + cw * 2.0;
                 }
             }
@@ -806,8 +818,8 @@ impl SmartPane {
                 p.port.process.as_str()
             };
             let detail = if p.project.is_empty() { what.to_string() } else { format!("{what} · {}", p.project) };
-            let room = ((l2_right - tx) / cw).floor().max(1.0) as usize;
-            ctx.text(L_TERM, tx, line2, &truncate(&detail, room), faded(theme.muted), font::REGULAR);
+            let detail = ctx.fit(&detail, (l2_right - tx).max(cw), font::UI | font::SMALL);
+            ctx.text(L_TERM, tx, line2, &detail, faded(theme.muted), font::UI | font::SMALL);
         }
 
         // Desplegable de los puertos que no son web.
@@ -821,7 +833,7 @@ impl SmartPane {
                 }
                 let icon = if self.show_others { Icon::ChevronDown } else { Icon::ChevronRight };
                 let px = (ch * 0.8).round() as u32;
-                let ty = (y + (toggle_h - ch) / 2.0).round();
+                let ty = (y + (toggle_h - ui.h) / 2.0).round();
                 if let Some(g) = ctx.renderer.icon(icon, px) {
                     let iy = (y + (toggle_h - px as f32) / 2.0).round();
                     ctx.frame.glyph(L_TERM, &g, r.x + pad, iy, theme.muted);
@@ -833,7 +845,7 @@ impl SmartPane {
                     ty,
                     &label,
                     if over { theme.fg } else { theme.muted },
-                    font::REGULAR,
+                    font::UI,
                 );
                 self.hits.push((r, Hit::Others));
             }
@@ -915,17 +927,17 @@ fn draw_logo(ctx: &mut Ctx, agent: Option<Agent>, x: f32, y: f32, size: u32, ink
 fn center_text(ctx: &mut Ctx, r: Rect, title: &str, sub: Option<&str>) {
     let theme = ctx.theme;
     let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
-    let max = ((r.w - 4.0 * cw) / cw).floor().max(4.0) as usize;
+    let max = (r.w - 4.0 * cw).max(4.0 * cw);
     let lines = if sub.is_some() { 2.6 } else { 1.0 };
     let mut y = (r.y + (r.h - lines * ch) / 2.0).round();
-    let title = truncate(title, max);
-    let x = (r.x + (r.w - ctx.text_width(&title)) / 2.0).round();
-    ctx.text(L_TERM, x, y, &title, theme.fg, font::REGULAR);
+    let title = ctx.fit(title, max, font::UI);
+    let x = (r.x + (r.w - ctx.text_width_in(&title, font::UI)) / 2.0).round();
+    ctx.text(L_TERM, x, y, &title, theme.fg, font::UI);
     if let Some(sub) = sub {
         y += (1.6 * ch).round();
-        let sub = truncate(sub, max);
-        let x = (r.x + (r.w - ctx.text_width(&sub)) / 2.0).round();
-        ctx.text(L_TERM, x, y, &sub, theme.muted, font::REGULAR);
+        let sub = ctx.fit(sub, max, font::UI | font::SMALL);
+        let x = (r.x + (r.w - ctx.text_width_in(&sub, font::UI | font::SMALL)) / 2.0).round();
+        ctx.text(L_TERM, x, y, &sub, theme.muted, font::UI | font::SMALL);
     }
 }
 

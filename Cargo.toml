@@ -39,6 +39,10 @@ objc2-quartz-core = { version = "0.3", features = ["CALayer", "CAMetalLayer", "o
 # Tipos de CoreFoundation para las pocas llamadas directas a CoreText, Quick Look y las
 # preferencias del sistema. Ya viene con crossfont, en esta misma versión.
 core-foundation = "0.10"
+# La fuente del sistema de la interfaz (pestañas, títulos), que crossfont no sabe cargar. También
+# vienen ya con crossfont, en estas versiones.
+core-text = "21"
+core-graphics = "0.24"
 
 [profile.release]
 opt-level = 3

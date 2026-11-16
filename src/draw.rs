@@ -35,17 +35,36 @@ impl Ctx<'_> {
         }
     }
 
-    /// Dibuja texto monoespaciado; devuelve la x final.
+    /// Dibuja una línea de texto; devuelve la x final. Con la fuente del sistema (`font::UI`)
+    /// cada glifo cae en un píxel entero aunque los avances no lo sean.
     pub fn text(&mut self, layer: usize, mut x: f32, y_top: f32, s: &str, color: Color, style: u8) -> f32 {
-        let cw = self.fonts.cell(style).w;
         for c in s.chars() {
-            let w = c.width().unwrap_or(0) as f32;
             if c != ' ' {
-                self.glyph(layer, c, style, x, y_top, color);
+                self.glyph(layer, c, style, x.round(), y_top, color);
             }
-            x += w * cw;
+            x += self.fonts.advance(c, style);
         }
         x
+    }
+
+    /// `s` recortado con «…» para que no pase de `max` píxeles con la fuente de `style`.
+    pub fn fit(&self, s: &str, max: f32, style: u8) -> String {
+        if self.text_width_in(s, style) <= max {
+            return s.to_string();
+        }
+        let room = max - self.fonts.advance('…', style);
+        let mut out = String::new();
+        let mut w = 0.0;
+        for c in s.chars() {
+            w += self.fonts.advance(c, style);
+            if w > room {
+                break;
+            }
+            out.push(c);
+        }
+        out.truncate(out.trim_end().len());
+        out.push('…');
+        out
     }
 
     /// Lo que le falta a `s` para caber entre `l` y `r` (0 si cabe).
@@ -86,10 +105,10 @@ impl Ctx<'_> {
         let baseline = y_top + cell.baseline;
         let mut x = (l - shift).round();
         for c in s.chars() {
-            let adv = c.width().unwrap_or(0) as f32 * cell.w;
+            let adv = self.fonts.advance(c, style);
             if c != ' ' && x + adv > l && x < r {
                 if let Some(g) = self.renderer.glyph(self.fonts, c, style) {
-                    self.frame.glyph_fade(layer, &g, x, baseline, color, fade);
+                    self.frame.glyph_fade(layer, &g, x.round(), baseline, color, fade);
                 }
             }
             x += adv;
@@ -117,9 +136,10 @@ impl Ctx<'_> {
         self.text_width_in(s, font::REGULAR)
     }
 
-    /// Ancho de `s` con la fuente de `style` (la pequeña con `font::SMALL`).
+    /// Ancho de `s` con la fuente de `style` (la pequeña con `font::SMALL`, la del sistema con
+    /// `font::UI`).
     pub fn text_width_in(&self, s: &str, style: u8) -> f32 {
-        s.chars().map(|c| c.width().unwrap_or(0) as f32).sum::<f32>() * self.fonts.cell(style).w
+        s.chars().map(|c| self.fonts.advance(c, style)).sum()
     }
 
     pub fn rect(&mut self, layer: usize, r: Rect, c: Color) {
@@ -1021,8 +1041,8 @@ pub fn tab_bar_layout(fonts: &Fonts, scale: f32, width: f32, inset: f32, tabs: &
     TabBar { height, tabs: hits, plus, agents, ports, procs }
 }
 
-/// Fuente de los títulos de las pestañas: un poco más pequeña que la del terminal.
-pub const TAB_FONT: u8 = font::SMALL;
+/// Fuente de los títulos de las pestañas: la del sistema.
+pub const TAB_FONT: u8 = font::UI;
 
 /// Logos de agentes que caben como mucho en una pestaña.
 const MAX_TAB_LOGOS: usize = 3;
