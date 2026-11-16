@@ -912,6 +912,33 @@ pub fn draw_spinner(ctx: &mut Ctx, layer: usize, cx: f32, cy: f32, size: f32, st
     }
 }
 
+/// Puntos del indicador en anillo de las pestañas.
+const RING_DOTS: usize = 8;
+
+/// Indicador de trabajo pequeño, para la insignia de una pestaña: un anillo de puntos de `size`
+/// de diámetro por el que gira una estela que se apaga. Como `draw_spinner`, lo anima Core
+/// Animation sin frames.
+pub fn draw_ring_spinner(ctx: &mut Ctx, layer: usize, cx: f32, cy: f32, size: f32, step: u64, color: Color) {
+    let dot = (size * 0.24).max(1.5);
+    let radius = (size - dot) / 2.0;
+    let steps = RING_DOTS as u64 * SPINNER_STEPS_PER_DOT;
+    let (x0, y0) = ((cx - size / 2.0).floor(), (cy - size / 2.0).floor());
+    ctx.frame.begin_sprite(layer, [x0, y0, size.ceil() + 1.0, size.ceil() + 1.0], SPINNER_STEP_MS, (step % steps) as usize);
+    for step in 0..steps {
+        ctx.frame.sprite_step();
+        let head = (step / SPINNER_STEPS_PER_DOT) as usize;
+        let t = (step % SPINNER_STEPS_PER_DOT) as f32 / SPINNER_STEPS_PER_DOT as f32;
+        for i in 0..RING_DOTS {
+            // Lo lejos que queda detrás de la cabeza, de 0 a 1: la estela se apaga con ello.
+            let d = ((head + RING_DOTS - i) % RING_DOTS) as f32 + t;
+            let a = 0.14 + 0.86 * (1.0 - d / RING_DOTS as f32).powf(1.5);
+            let angle = std::f32::consts::TAU * i as f32 / RING_DOTS as f32 - std::f32::consts::FRAC_PI_2;
+            let (x, y) = (cx + radius * angle.cos() - dot / 2.0, cy + radius * angle.sin() - dot / 2.0);
+            ctx.frame.sprite_rounded(x, y, dot, dot, dot / 2.0, color.alpha(a));
+        }
+    }
+}
+
 /// Título de una pestaña que no cabe y se desliza para leerlo entero: con el ratón encima va
 /// hasta el final, espera y vuelve (y así mientras siga encima); al salir regresa al principio.
 #[derive(Clone, Copy, Debug)]
@@ -1010,7 +1037,8 @@ pub fn bar_height(fonts: &Fonts, scale: f32) -> f32 {
     (fonts.cell_h + 22.0 * scale).max(38.0 * scale).round()
 }
 
-/// Pestañas de todo el alto y mismo ancho, título centrado y botón de cerrar al pasar el ratón.
+/// Pestañas de todo el alto y mismo ancho: logo del agente (con el estado como insignia) y
+/// título centrados, y botón de cerrar al pasar el ratón.
 pub fn tab_bar_layout(fonts: &Fonts, scale: f32, width: f32, inset: f32, tabs: &[TabInfo]) -> TabBar {
     let cw = fonts.cell_w;
     let height = bar_height(fonts, scale);
@@ -1102,16 +1130,14 @@ pub fn draw_tab_bar(
             ctx.rect(L_UI, Rect::new(p.x, p.y, p.w, p.h - line), tint(0.08));
         }
 
-        // Título centrado. Si hay sitio se reserva el hueco del botón de cerrar a ambos lados para
-        // que no se mueva al pasar el ratón; en pestañas estrechas solo se aparta cuando aparece.
+        // Logos de los agentes y título, juntos y centrados: primero los logos. Si hay sitio se
+        // reserva el hueco del botón de cerrar a ambos lados para que nada se mueva al pasar el
+        // ratón; en pestañas estrechas solo se aparta cuando aparece.
         let pad = (8.0 * s).round();
-        let d = (6.0 * s).round();
-        let spinner = (12.0 * s).round();
         let side = hit.close.w + 6.0 * s;
-        // Los logos de los agentes van justo antes del botón de cerrar (o de donde sale) y se
-        // reserva su sitio como el del botón. Con varios se apilan hacia la izquierda, cada uno
-        // medio tapado por el siguiente; el del panel con el foco, delante. Salen los que caben
-        // dejando algo de título.
+        // Con varios agentes los logos se apilan hacia la derecha, cada uno medio tapado por el
+        // anterior; el del panel con el foco, el primero y delante. Salen los que caben dejando
+        // algo de título.
         let logo_px = (14.0 * s).round();
         let logo_step = (logo_px * 0.6).round();
         let stack_w = |n: usize| logo_px + n.saturating_sub(1) as f32 * logo_step;
@@ -1119,36 +1145,40 @@ pub fn draw_tab_bar(
             .rev()
             .find(|&n| n == 0 || p.w - 2.0 * pad - stack_w(n) >= 6.0 * lc.w)
             .unwrap_or(0);
-        let extra = if logos > 0 { stack_w(logos) + 6.0 * s } else { 0.0 };
-        let roomy = p.w - 2.0 * (side + extra) >= 8.0 * lc.w;
-        let (mut l, r) = if roomy {
-            (p.x + side + extra, p.x + p.w - side - extra)
-        } else if is_hovered {
-            (p.x + pad, hit.close.x - extra)
-        } else {
-            (p.x + pad, p.x + p.w - pad - extra)
-        };
-        let logo_x = if roomy || is_hovered { hit.close.x - 2.0 * s - logo_px } else { p.x + p.w - pad - logo_px };
-        // En el borde izquierdo, como el botón de cerrar en el derecho: trabajando, esperando al
-        // usuario o el aviso de terminado.
+        // El estado va como una insignia en la esquina de arriba a la derecha de los logos:
+        // trabajando (anillo que gira), esperando al usuario (amarillo) o el aviso de terminado
+        // (verde si fue bien, rojo si no). Sin agente, ocupa el sitio del logo.
+        let ring = (8.0 * s).round();
+        let d = (6.0 * s).round();
         let mark = match t.status {
-            Activity::Busy => Some((spinner, None)),
-            Activity::Waiting => Some((d, Some(theme.accent))),
+            Activity::Busy => Some((ring, None)),
+            Activity::Waiting => Some((d, Some(theme.ansi[3]))),
             Activity::Idle => t.activity.map(|ok| (d, Some(if ok { theme.success } else { theme.error }))),
         };
-        let mark_cx = (2.0 * p.x + p.w - (hit.close.x + hit.close.w / 2.0)).round();
+        let extra = match (logos, mark) {
+            (0, None) => 0.0,
+            (0, Some((size, _))) => size + 6.0 * s,
+            _ => stack_w(logos) + 6.0 * s,
+        };
+        let roomy = p.w - 2.0 * side - extra >= 8.0 * lc.w;
+        let (mut l, mut r) = if roomy {
+            (p.x + side, p.x + p.w - side)
+        } else if is_hovered {
+            (p.x + pad, hit.close.x - 2.0 * s)
+        } else {
+            (p.x + pad, p.x + p.w - pad)
+        };
         let w = ctx.text_width_in(&t.label, TAB_FONT);
-        if let Some((size, _)) = mark {
-            // El título sigue centrado sin acercarse a la marca; si no cabe, ocupa todo el hueco
-            // que va de la marca hasta la derecha.
-            let min_l = mark_cx + size / 2.0 + (6.0 * s).round();
-            if w > r - l || l < min_l {
-                l = min_l;
-            }
-        } else if roomy && w > r - l {
-            // Si el título no cabe centrado y no hay nada a su izquierda, aprovecha ese hueco.
+        if extra + w <= r - l {
+            l += ((r - l - extra - w) / 2.0).round();
+            // `label_fade` centra lo que cabe en su hueco: se lo deja justo, pegado al icono.
+            r = l + extra + w;
+        } else if roomy {
+            // Si no cabe centrado, aprovecha el hueco reservado a la izquierda.
             l = p.x + pad;
         }
+        let logo_x = l;
+        l += extra;
         let ty = (p.y + (p.h - lc.h) / 2.0).round();
         let color = if t.dragged {
             theme.muted.alpha(0.5)
@@ -1170,15 +1200,6 @@ pub fn draw_tab_bar(
         }
         ctx.label_fade(L_UI, l, r, ty, &t.label, color, TAB_FONT, shift);
 
-        match mark {
-            Some((size, None)) => draw_spinner(ctx, L_UI, mark_cx, p.y + p.h / 2.0, size, spin, color),
-            Some((size, Some(c))) => {
-                let dot = Rect::new((mark_cx - size / 2.0).round(), (p.y + (p.h - size) / 2.0).round(), size, size);
-                ctx.rounded(L_UI, dot, size / 2.0, c);
-            },
-            None => {},
-        }
-
         // Los logos con color propio se apagan un poco en las pestañas de fondo, como el título.
         let alpha = if t.dragged {
             0.5
@@ -1198,9 +1219,9 @@ pub fn draw_tab_bar(
             tint(0.04)
         };
         let y = (p.y + (p.h - logo_px) / 2.0).round();
-        // De atrás (izquierda) adelante (derecha, el del foco).
+        // De atrás (derecha) adelante (izquierda, el del foco).
         for (i, &agent) in t.agents.iter().take(logos).enumerate().rev() {
-            let x = (logo_x - i as f32 * logo_step).round();
+            let x = (logo_x + i as f32 * logo_step).round();
             if i + 1 < logos {
                 let ring = (1.5 * s).round().max(1.0);
                 let cut = Rect::new(x - ring, y - ring, logo_px + 2.0 * ring, logo_px + 2.0 * ring);
@@ -1214,6 +1235,38 @@ pub fn draw_tab_bar(
                 ctx.frame.glyph(L_UI, &g, x, y, theme.fg.alpha(alpha));
             }
         }
+        if let Some((size, c)) = mark {
+            // En la capa de encima: en la suya, los glifos (el logo) taparían la insignia.
+            const L_BADGE: usize = L_TOP;
+            let (mx, my) = if logos > 0 {
+                (logo_x + stack_w(logos) - s.round(), y + s.round())
+            } else {
+                (logo_x + size / 2.0, p.y + p.h / 2.0)
+            };
+            let (mx, my) = (mx.round(), my.round());
+            if logos > 0 {
+                // Un hueco del color de la pestaña la separa del logo.
+                let cut = size + 2.0 * (1.5 * s).round().max(1.0);
+                ctx.rounded(L_BADGE, Rect::new(mx - cut / 2.0, my - cut / 2.0, cut, cut), cut / 2.0, bg);
+                if c.is_none() {
+                    // El anillo gira sobre un disco oscuro (claro en los temas claros), con un
+                    // borde fino, para que no se mezcle con el logo.
+                    let disc = if theme.dark { Color::hex("#000000") } else { Color::hex("#ffffff") };
+                    let edge = cut + 2.0 * line;
+                    ctx.rounded(L_BADGE, Rect::new(mx - edge / 2.0, my - edge / 2.0, edge, edge), edge / 2.0, tint(0.16));
+                    if let Some(disc) = disc {
+                        ctx.rounded(L_BADGE, Rect::new(mx - cut / 2.0, my - cut / 2.0, cut, cut), cut / 2.0, disc);
+                    }
+                }
+            }
+            match c {
+                None => {
+                    let c = if t.active || is_hovered { theme.fg } else { theme.fg.mix(theme.muted, 0.35) };
+                    draw_ring_spinner(ctx, L_BADGE, mx, my, size, spin, c);
+                },
+                Some(c) => ctx.rounded(L_BADGE, Rect::new(mx - size / 2.0, my - size / 2.0, size, size), size / 2.0, c),
+            }
+        }
 
         if is_hovered {
             let over = inside(&hit.close);
@@ -1225,6 +1278,7 @@ pub fn draw_tab_bar(
             let y = (c.y + (c.h - ch) / 2.0).round();
             ctx.text(L_UI, x, y, "×", if over { theme.fg } else { theme.muted }, font::REGULAR);
         }
+
     }
 
     let over = inside(&bar.plus);
@@ -1276,7 +1330,7 @@ pub fn draw_folded(ctx: &mut Ctx, f: &Folded, spin: u64) {
     let dot = (6.0 * s).round();
     let mark = match f.status {
         Activity::Busy => Some((spinner, None)),
-        Activity::Waiting => Some((dot, Some(theme.accent))),
+        Activity::Waiting => Some((dot, Some(theme.ansi[3]))),
         Activity::Idle => f.done.map(|ok| (dot, Some(if ok { theme.success } else { theme.error }))),
     };
     if let Some((size, c)) = mark {
