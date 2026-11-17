@@ -596,16 +596,29 @@ impl App {
         let cell = (g.fonts.cell_w, g.fonts.cell_h);
         let pad = (pad_pt * g.scale).round();
         let mut active_layout = (Vec::new(), Vec::new(), Vec::new());
-        for (i, tab) in self.tabs.iter().enumerate() {
+        let mut focus_moved = false;
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            // Una columna que se queda sin sitio para leerse (la ventana encoge, se abre otra al
+            // lado…) se pliega, como al arrastrar el divisor, y el foco pasa a la abierta más cercana.
+            tab.root.fit(content, &sizes, tab.focused);
+            if tab.root.is_folded(tab.focused) {
+                if let Some(id) = tab.root.nearest_open(content, &sizes, tab.focused) {
+                    tab.focused = id;
+                    focus_moved |= i == self.active;
+                }
+            }
             let mut rects = Vec::new();
             let mut divs = Vec::new();
             tab.root.layout(content, &sizes, &mut rects, &mut divs);
             let mut folded = Vec::new();
             for (id, r) in &rects {
+                // Los paneles inteligentes también se pliegan, aunque no tengan programa.
+                if tab.root.is_folded(*id) {
+                    folded.push(*id);
+                }
                 let Some(p) = self.panes.get_mut(id) else { continue };
                 // Plegado, el programa sigue con su tamaño: a 2 columnas reflotaría toda la salida.
                 if tab.root.is_folded(*id) {
-                    folded.push(*id);
                     continue;
                 }
                 p.done_folded = None;
@@ -619,6 +632,17 @@ impl App {
         }
         let (panes, dividers, folded) = active_layout;
         self.layout = Layout { content, sizes, panes, folded, dividers, bar: Some(bar) };
+        // Lo que flota sobre un panel (buscador, historial) no se queda en uno plegado.
+        let folded = &self.layout.folded;
+        if self.search.as_ref().is_some_and(|s| folded.contains(&s.pane)) {
+            self.search = None;
+        }
+        if self.history.as_ref().is_some_and(|h| folded.contains(&h.pane)) {
+            self.history = None;
+        }
+        if focus_moved {
+            self.diff_follow_focus();
+        }
     }
 
     /// Medidas para repartir los paneles, en píxeles: divisores, ancho de un panel plegado y
@@ -677,37 +701,11 @@ impl App {
         }
     }
 
-    /// Tras mover un divisor, que puede haber plegado o abierto paneles: el foco y lo que
-    /// flota sobre un panel (buscador, historial) no se quedan en uno plegado.
+    /// Tras mover un divisor, que puede haber plegado o abierto paneles (`relayout` se ocupa
+    /// de que el foco y lo que flota sobre un panel no se queden en uno plegado).
     fn folds_changed(&mut self) {
         self.relayout();
         self.redraw();
-        let folded = &self.layout.folded;
-        if self.search.as_ref().is_some_and(|s| folded.contains(&s.pane)) {
-            self.search = None;
-        }
-        if self.history.as_ref().is_some_and(|h| folded.contains(&h.pane)) {
-            self.history = None;
-        }
-        let Some(cur) = self.focused_id().filter(|id| folded.contains(id)) else { return };
-        let center = |r: &Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
-        let Some(from) = self.layout.panes.iter().find(|(id, _)| *id == cur).map(|(_, r)| center(r)) else { return };
-        let next = self
-            .layout
-            .panes
-            .iter()
-            .filter(|(id, _)| !folded.contains(id))
-            .min_by(|(_, a), (_, b)| {
-                let d = |r: &Rect| {
-                    let (x, y) = center(r);
-                    (x - from.0).powi(2) + (y - from.1).powi(2)
-                };
-                d(a).total_cmp(&d(b))
-            })
-            .map(|(id, _)| *id);
-        if let Some(id) = next {
-            self.focus_pane(id);
-        }
     }
 
     /// Abre el panel si está plegado, a un tamaño legible repartido con el resto de su fila.
@@ -893,16 +891,19 @@ impl App {
 
     /// Si está plegado, además lo abre.
     fn focus_pane(&mut self, id: usize) {
+        // El foco antes de abrirlo: si al abrirlo no cabe todo, se pliega otra columna, no esta.
+        let prev = self
+            .tabs
+            .get_mut(self.active)
+            .filter(|t| t.root.contains(id))
+            .map(|t| std::mem::replace(&mut t.focused, id));
         self.unfold_pane(id);
-        if let Some(t) = self.tabs.get_mut(self.active) {
-            if t.root.contains(id) && t.focused != id {
-                t.focused = id;
-                if self.search.as_ref().is_some_and(|s| s.pane != id) {
-                    self.search = None;
-                }
-                self.diff_follow_focus();
-                self.redraw();
+        if prev.is_some_and(|p| p != id) {
+            if self.search.as_ref().is_some_and(|s| s.pane != id) {
+                self.search = None;
             }
+            self.diff_follow_focus();
+            self.redraw();
         }
     }
 

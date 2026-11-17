@@ -1,7 +1,8 @@
 //! Pestañas y paneles divididos (árbol binario).
 //!
-//! Una columna que se queda sin sitio para leer nada se pliega: pasa a ser una pestaña vertical
-//! estrecha (`Sizes::fold`) y el ancho que deja lo reparten las columnas abiertas.
+//! Una columna que se queda sin sitio para leer nada (al arrastrar un divisor, encoger la ventana
+//! o abrir otra al lado) se pliega: pasa a ser una pestaña vertical estrecha (`Sizes::fold`) y el
+//! ancho que deja lo reparten las columnas abiertas. Un clic en la pestaña la vuelve a abrir.
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
@@ -359,6 +360,70 @@ impl Node {
         }
         self.equalize_row(target);
         true
+    }
+
+    /// Pliega las columnas que se han quedado sin sitio para leerse (la ventana ha encogido, se
+    /// ha abierto otra al lado…), de la más estrecha a la más ancha y, a igual ancho, la de más a
+    /// la derecha, hasta que las abiertas quepan. La de `keep` (el panel enfocado o el que se
+    /// acaba de abrir), solo si no queda otra. Devuelve si ha plegado alguna.
+    pub fn fit(&mut self, r: Rect, s: &Sizes, keep: usize) -> bool {
+        let mut changed = false;
+        for _ in 0..64 {
+            let mut panes = Vec::new();
+            self.layout(r, s, &mut panes, &mut Vec::new());
+            let mut narrow: Vec<(usize, Rect)> =
+                panes.into_iter().filter(|(id, p)| p.w < s.min.0 - 0.5 && !self.is_folded(*id)).collect();
+            narrow.sort_by(|a, b| a.1.w.total_cmp(&b.1.w).then(b.1.x.total_cmp(&a.1.x)));
+            let next = [false, true].into_iter().find_map(|fold_keep| {
+                narrow.iter().find_map(|(id, _)| {
+                    let mut t = self.clone();
+                    (t.fold_column(*id) && t.valid() && (fold_keep || !t.is_folded(keep))).then_some(t)
+                })
+            });
+            let Some(t) = next else { break };
+            *self = t;
+            changed = true;
+        }
+        changed
+    }
+
+    /// Pliega el panel y, si está en una columna partida en vertical, la columna entera (todos
+    /// sus paneles miden lo mismo de ancho).
+    fn fold_column(&mut self, target: usize) -> bool {
+        match self {
+            Node::Leaf { id, folded } if *id == target => {
+                *folded = true;
+                true
+            },
+            Node::Leaf { .. } => false,
+            Node::Split { horizontal, a, b, .. } => {
+                let horizontal = *horizontal;
+                let found = a.fold_column(target) || b.fold_column(target);
+                if found && !horizontal && a.all_folded() != b.all_folded() {
+                    self.set_all_folded(true);
+                }
+                found
+            },
+        }
+    }
+
+    /// El panel abierto más cercano a `from` (de centro a centro): el que se queda el foco
+    /// cuando `from` se pliega.
+    pub fn nearest_open(&self, r: Rect, s: &Sizes, from: usize) -> Option<usize> {
+        let mut panes = Vec::new();
+        self.layout(r, s, &mut panes, &mut Vec::new());
+        let (fx, fy) = panes.iter().find(|(id, _)| *id == from)?.1.center();
+        panes
+            .iter()
+            .filter(|(id, _)| *id != from && !self.is_folded(*id))
+            .min_by(|(_, a), (_, b)| {
+                let d = |r: &Rect| {
+                    let (x, y) = r.center();
+                    (x - fx).powi(2) + (y - fy).powi(2)
+                };
+                d(a).total_cmp(&d(b))
+            })
+            .map(|(id, _)| *id)
     }
 
     /// Si cada lado de cada split (en orden in-order) está plegado entero.
@@ -813,6 +878,40 @@ mod tests {
         n.unfold(3);
         assert!(folded(&n).is_empty());
         assert!(widths(&n, r).iter().all(|w| (w - 100.0).abs() <= 1.0), "{:?}", widths(&n, r));
+    }
+
+    #[test]
+    fn fit_folds_when_the_window_shrinks() {
+        // [1 | [2 / 3]], la columna 2/3 a un tercio: al encoger la ventana baja del mínimo y se
+        // pliega entera; el 1 se queda con todo.
+        let mut n = Node::leaf(1);
+        n.split(1, 2, true);
+        n.split(2, 3, false);
+        n.drag(0, Rect::new(0.0, 0.0, 301.0, 100.0), &S, 200.0);
+        let wide = Rect::new(0.0, 0.0, 301.0, 100.0);
+        assert!(!n.fit(wide, &S, 1));
+        let r = Rect::new(0.0, 0.0, 35.0, 100.0);
+        assert!(n.fit(r, &S, 1));
+        assert_eq!(folded(&n), vec![2, 3]);
+        assert_eq!(widths(&n, r), vec![26.0, 8.0, 8.0]);
+        // Aunque el foco esté en la columna: es la única sin sitio.
+        let mut m = Node::leaf(1);
+        m.split(1, 2, true);
+        m.split(2, 3, false);
+        m.drag(0, wide, &S, 200.0);
+        assert!(m.fit(r, &S, 3));
+        assert_eq!(folded(&m), vec![2, 3]);
+        assert_eq!(m.nearest_open(r, &S, 3), Some(1));
+
+        // Al abrirla con un clic, si no caben las dos, se pliega la otra.
+        assert!(n.unfold(2));
+        assert!(n.fit(r, &S, 2));
+        assert_eq!(folded(&n), vec![1]);
+        assert_eq!(widths(&n, r), vec![8.0, 26.0, 26.0]);
+        // Nunca se pliega todo, aunque no quepa ni una.
+        let tiny = Rect::new(0.0, 0.0, 15.0, 100.0);
+        n.fit(tiny, &S, 2);
+        assert_eq!(folded(&n), vec![1]);
     }
 
     #[test]
