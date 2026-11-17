@@ -1214,6 +1214,21 @@ impl App {
 
     /// Pega texto en el panel enfocado, con bracketed paste si la app lo pide. Si no lo pide,
     /// el texto vacío no se envía.
+    /// Archivo soltado en la ventana: va al panel de debajo del ratón, que pasa a tener el foco
+    /// (aunque no lo tuviera, o estuviera plegado). Como pegado (no como tecleo) para que Claude
+    /// Code reconozca la imagen soltada.
+    fn drop_file(&mut self, path: PathBuf) {
+        let at = self.gfx.as_ref().and_then(|g| windows::mouse_in_window(&g.window));
+        if let Some(id) = at.and_then(|(x, y)| self.pane_at(x, y).map(|(id, _)| id).or_else(|| self.folded_at(x, y))) {
+            if let Some(d) = self.diff.as_mut().filter(|d| d.focused) {
+                d.focused = false;
+                self.redraw();
+            }
+            self.focus_pane(id);
+        }
+        self.paste_text(&format!("{} ", input::quote_paths(&[path])));
+    }
+
     fn paste_text(&mut self, text: &str) {
         let Some(p) = self.focused_pane() else { return };
         let mode = *p.shared.lock().term.mode();
@@ -3198,8 +3213,7 @@ impl ApplicationHandler<UserEvent> for App {
             },
             WindowEvent::MouseInput { state, button, .. } => self.on_mouse_button(state, button),
             WindowEvent::MouseWheel { delta, .. } => self.on_scroll(delta),
-            // Como pegado (no como tecleo) para que Claude Code reconozca la imagen soltada.
-            WindowEvent::DroppedFile(path) => self.paste_text(&format!("{} ", input::quote_paths(&[path]))),
+            WindowEvent::DroppedFile(path) => self.drop_file(path),
             _ => {},
         }
     }

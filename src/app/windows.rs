@@ -201,6 +201,38 @@ pub(super) fn native_titlebar_height(_window: &Window) -> f64 {
     0.0
 }
 
+/// Dónde está ahora el ratón dentro de la ventana, en píxeles físicos y con el origen arriba a
+/// la izquierda (como `CursorMoved`). Mientras se arrastra un archivo desde otra app macOS no
+/// manda movimientos del ratón, así que al soltarlo hay que preguntarlo.
+#[cfg(target_os = "macos")]
+pub(super) fn mouse_in_window(window: &Window) -> Option<(f32, f32)> {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::NSPoint;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let handle = window.window_handle().ok()?;
+    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return None };
+    let view = h.ns_view.as_ptr().cast::<AnyObject>();
+    let scale = window.scale_factor();
+    // SAFETY: la vista y su ventana viven mientras exista `window`, y esto corre en el hilo
+    // principal (el de los eventos).
+    unsafe {
+        let ns_window: *mut AnyObject = msg_send![&*view, window];
+        let ns_window = ns_window.as_ref()?;
+        let in_window: NSPoint = msg_send![ns_window, mouseLocationOutsideOfEventStream];
+        // La vista de winit está volteada (`isFlipped`): convertida, la y ya crece hacia abajo.
+        let none: *const AnyObject = std::ptr::null();
+        let p: NSPoint = msg_send![&*view, convertPoint: in_window, fromView: none];
+        Some(((p.x * scale) as f32, (p.y * scale) as f32))
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn mouse_in_window(_window: &Window) -> Option<(f32, f32)> {
+    None
+}
+
 /// Pruebas (`MIDTERM_BACKGROUND=1`): las ventanas se abren sin quitarle el foco a la app que
 /// se está usando.
 pub fn background() -> bool {
