@@ -81,7 +81,7 @@ pub struct Layer {
 
 /// Una lista de capas que se dibujan en orden: en cada capa, primero rectángulos y luego texto.
 pub struct Frame {
-    pub layers: [Layer; 6],
+    pub layers: [Layer; LAYERS],
     /// Celda (x, y, ancho, alto en píxeles) del cursor que hay en `L_CURSOR`.
     pub cursor_cell: Option<[f32; 4]>,
     /// Desde cuándo cuenta el ciclo de parpadeo del cursor, si ya lo lleva Core Animation (ver
@@ -122,6 +122,12 @@ pub const L_PANE_UI: usize = 3;
 pub const L_UI: usize = 4;
 /// Paleta y avisos.
 pub const L_TOP: usize = 5;
+/// La pestaña que se arrastra, por encima de todo.
+pub const L_DRAG: usize = 6;
+/// La insignia de estado de la pestaña que se arrastra, sobre sus logos (como `L_TOP` en la barra).
+pub const L_DRAG_BADGE: usize = 7;
+/// Cuántas capas hay.
+pub const LAYERS: usize = 8;
 
 impl Frame {
     pub fn new() -> Frame {
@@ -624,7 +630,7 @@ impl Drop for Transaction {
 /// Dónde empieza cada lista en el buffer de instancias: rectángulos y glifos de cada capa y
 /// los rectángulos de los dibujos animados.
 struct Offsets {
-    layers: [(usize, usize); 6],
+    layers: [(usize, usize); LAYERS],
     sprites: usize,
 }
 
@@ -942,7 +948,7 @@ impl Renderer {
     /// lista.
     fn fill(&self, slot: &mut Slot, frame: &Frame) -> Offsets {
         let align = |n: usize| n.next_multiple_of(256);
-        let mut offsets = Offsets { layers: [(0, 0); 6], sprites: 0 };
+        let mut offsets = Offsets { layers: [(0, 0); LAYERS], sprites: 0 };
         let mut total = 0;
         for (l, o) in frame.layers.iter().zip(&mut offsets.layers) {
             let r = total;

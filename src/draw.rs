@@ -925,6 +925,7 @@ pub struct TabBar {
     pub procs: Rect,
 }
 
+#[derive(Clone)]
 pub struct TabInfo {
     pub label: String,
     pub active: bool,
@@ -1154,7 +1155,6 @@ pub fn draw_tab_bar(
 ) -> Option<f32> {
     let theme = ctx.theme;
     let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
-    let lc = ctx.fonts.cell(TAB_FONT);
     let mut wake: Option<f32> = None;
     let s = ctx.scale;
     let line = s.round().max(1.0);
@@ -1180,148 +1180,11 @@ pub fn draw_tab_bar(
     }
 
     for (hit, t) in bar.tabs.iter().zip(tabs) {
-        let p = hit.pill;
         let is_hovered = hovered == Some(hit.index) && !t.dragged;
-        if t.dragged {
-            ctx.rect(L_UI, p, tint(0.02));
-        } else if t.active {
-            // Tapa la línea de abajo para seguir en el terminal; los lados la separan del resto.
-            ctx.rect(L_UI, p, theme.chrome);
-            ctx.frame.rect(L_UI, p.x, p.y, line, p.h, theme.border);
-            ctx.frame.rect(L_UI, p.x + p.w - line, p.y, line, p.h, theme.border);
-        } else if is_hovered {
-            ctx.rect(L_UI, Rect::new(p.x, p.y, p.w, p.h - line), tint(0.08));
+        let marquee = marquees.iter_mut().find(|m| m.tab == hit.index);
+        if let Some(n) = draw_tab(ctx, (L_UI, L_TOP), hit, t, is_hovered, hover, spin, marquee, now) {
+            wake = Some(wake.map_or(n, |w| w.min(n)));
         }
-
-        // Logos de los agentes y título, juntos y centrados: primero los logos. Si hay sitio se
-        // reserva el hueco del botón de cerrar a ambos lados para que nada se mueva al pasar el
-        // ratón; en pestañas estrechas solo se aparta cuando aparece.
-        let pad = (8.0 * s).round();
-        let side = hit.close.w + 6.0 * s;
-        // Con varios agentes los logos se apilan hacia la derecha, cada uno medio tapado por el
-        // anterior; el del panel con el foco, el primero y delante. Salen los que caben dejando
-        // algo de título.
-        let logo_px = (14.0 * s).round();
-        let logo_step = (logo_px * 0.6).round();
-        let stack_w = |n: usize| logo_px + n.saturating_sub(1) as f32 * logo_step;
-        let logos = (0..=t.agents.len().min(MAX_TAB_LOGOS))
-            .rev()
-            .find(|&n| n == 0 || p.w - 2.0 * pad - stack_w(n) >= 6.0 * lc.w)
-            .unwrap_or(0);
-        // Sin agentes, una terminal pequeña ocupa el sitio del logo (si cabe): se ve de un
-        // vistazo que es un shell.
-        let shell = logos == 0 && p.w - 2.0 * pad - logo_px >= 6.0 * lc.w;
-        let shown = if shell { 1 } else { logos };
-        // El estado va como una insignia en la esquina de arriba a la derecha de los logos:
-        // trabajando (anillo que gira), esperando al usuario (amarillo) o el aviso de terminado
-        // (verde si fue bien, rojo si no). Sin logo ni icono, ocupa su sitio.
-        let ring = (8.0 * s).round();
-        let d = (6.0 * s).round();
-        let mark = match t.status {
-            Activity::Busy => Some((ring, None)),
-            Activity::Waiting => Some((d, Some(theme.ansi[3]))),
-            Activity::Idle => t.activity.map(|ok| (d, Some(if ok { theme.success } else { theme.error }))),
-        };
-        let extra = match (shown, mark) {
-            (0, None) => 0.0,
-            (0, Some((size, _))) => size + 6.0 * s,
-            _ => stack_w(shown) + 6.0 * s,
-        };
-        let roomy = p.w - 2.0 * side - extra >= 8.0 * lc.w;
-        let (mut l, mut r) = if roomy {
-            (p.x + side, p.x + p.w - side)
-        } else if is_hovered {
-            (p.x + pad, hit.close.x - 2.0 * s)
-        } else {
-            (p.x + pad, p.x + p.w - pad)
-        };
-        let w = ctx.text_width_in(&t.label, TAB_FONT);
-        if extra + w <= r - l {
-            l += ((r - l - extra - w) / 2.0).round();
-            // `label_fade` centra lo que cabe en su hueco: se lo deja justo, pegado al icono.
-            r = l + extra + w;
-        } else if roomy {
-            // Si no cabe centrado, aprovecha el hueco reservado a la izquierda.
-            l = p.x + pad;
-        }
-        let logo_x = l;
-        l += extra;
-        let ty = (p.y + (p.h - lc.h) / 2.0).round();
-        let color = if t.dragged {
-            theme.muted.alpha(0.5)
-        } else if t.active {
-            theme.fg
-        } else if is_hovered {
-            theme.fg.mix(theme.muted, 0.35)
-        } else {
-            theme.muted
-        };
-        let mut shift = 0.0;
-        if let Some(m) = marquees.iter_mut().find(|m| m.tab == hit.index) {
-            let (sh, next) = m.at(ctx.label_overflow(l, r, &t.label, TAB_FONT), s, now);
-            m.shift = sh;
-            shift = sh;
-            if let Some(n) = next {
-                wake = Some(wake.map_or(n, |w| w.min(n)));
-            }
-        }
-        ctx.label_fade(L_UI, l, r, ty, &t.label, color, TAB_FONT, shift);
-
-        // Los logos con color propio se apagan un poco en las pestañas de fondo, como el título.
-        let alpha = if t.dragged {
-            0.5
-        } else if t.active || is_hovered {
-            1.0
-        } else {
-            0.8
-        };
-        // Fondo de la pestaña, para recortar un hueco alrededor de cada logo que tapa a otro.
-        let bg = if t.dragged {
-            tint(0.02)
-        } else if t.active {
-            theme.chrome
-        } else if is_hovered {
-            tint(0.08)
-        } else {
-            tint(0.04)
-        };
-        let y = (p.y + (p.h - logo_px) / 2.0).round();
-        // De atrás (derecha) adelante (izquierda, el del foco).
-        for (i, &agent) in t.agents.iter().take(logos).enumerate().rev() {
-            let x = (logo_x + i as f32 * logo_step).round();
-            if i + 1 < logos {
-                let ring = (1.5 * s).round().max(1.0);
-                let cut = Rect::new(x - ring, y - ring, logo_px + 2.0 * ring, logo_px + 2.0 * ring);
-                ctx.rounded(L_UI, cut, cut.w / 2.0, bg);
-            }
-            draw_logo(ctx, L_UI, agent, x, y, logo_px, color, alpha);
-        }
-        if let Some(g) = shell.then(|| ctx.renderer.icon(Icon::Terminal, logo_px as u32)).flatten() {
-            ctx.frame.glyph(L_UI, &g, logo_x, y, color);
-        }
-        if let Some((size, c)) = mark {
-            // En la capa de encima: en la suya, los glifos (el logo) taparían la insignia.
-            const L_BADGE: usize = L_TOP;
-            let (mx, my) = if shown > 0 {
-                (logo_x + stack_w(shown) - s.round(), y + s.round())
-            } else {
-                (logo_x + size / 2.0, p.y + p.h / 2.0)
-            };
-            let (mx, my) = (mx.round(), my.round());
-            draw_badge(ctx, L_BADGE, mx, my, size, c, (shown > 0).then_some(bg), t.active || is_hovered, spin);
-        }
-
-        if is_hovered {
-            let over = inside(&hit.close);
-            if over {
-                ctx.rounded(L_UI, hit.close, (4.0 * s).round(), tint(0.14));
-            }
-            let c = hit.close;
-            let x = (c.x + (c.w - cw) / 2.0).round();
-            let y = (c.y + (c.h - ch) / 2.0).round();
-            ctx.text(L_UI, x, y, "×", if over { theme.fg } else { theme.muted }, font::REGULAR);
-        }
-
     }
 
     let over = inside(&bar.plus);
@@ -1331,6 +1194,172 @@ pub fn draw_tab_bar(
     let x = (bar.plus.x + (bar.plus.w - cw) / 2.0).round();
     let y = (bar.plus.y + (bar.plus.h - ch) / 2.0).round();
     ctx.text(L_UI, x, y, "+", if over { theme.fg } else { theme.muted }, font::REGULAR);
+    wake
+}
+
+/// Una pestaña en `hit`: fondo, logos de los agentes (o el icono de terminal), insignia de
+/// estado, título y, con el ratón encima (`is_hovered`), el botón de cerrar. `layers`: la del
+/// cuerpo y la de la insignia, encima para que no la tapen los logos. `marquee`: el del título
+/// si se desliza. Devuelve en cuántos segundos volver a dibujar para seguir deslizándolo.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_tab(
+    ctx: &mut Ctx,
+    (layer, badge_layer): (usize, usize),
+    hit: &TabHit,
+    t: &TabInfo,
+    is_hovered: bool,
+    hover: Option<(f32, f32)>,
+    spin: u64,
+    marquee: Option<&mut Marquee>,
+    now: std::time::Instant,
+) -> Option<f32> {
+    let theme = ctx.theme;
+    let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
+    let lc = ctx.fonts.cell(TAB_FONT);
+    let mut wake: Option<f32> = None;
+    let s = ctx.scale;
+    let line = s.round().max(1.0);
+    let tint = |t: f32| theme.chrome.mix(theme.fg, t);
+    let inside = |r: &Rect| hover.is_some_and(|(x, y)| r.contains(x, y));
+    let p = hit.pill;
+    if t.dragged {
+        ctx.rect(layer, p, tint(0.02));
+    } else if t.active {
+        // Tapa la línea de abajo para seguir en el terminal; los lados la separan del resto.
+        ctx.rect(layer, p, theme.chrome);
+        ctx.frame.rect(layer, p.x, p.y, line, p.h, theme.border);
+        ctx.frame.rect(layer, p.x + p.w - line, p.y, line, p.h, theme.border);
+    } else if is_hovered {
+        ctx.rect(layer, Rect::new(p.x, p.y, p.w, p.h - line), tint(0.08));
+    }
+
+    // Logos de los agentes y título, juntos y centrados: primero los logos. Si hay sitio se
+    // reserva el hueco del botón de cerrar a ambos lados para que nada se mueva al pasar el
+    // ratón; en pestañas estrechas solo se aparta cuando aparece.
+    let pad = (8.0 * s).round();
+    let side = hit.close.w + 6.0 * s;
+    // Con varios agentes los logos se apilan hacia la derecha, cada uno medio tapado por el
+    // anterior; el del panel con el foco, el primero y delante. Salen los que caben dejando
+    // algo de título.
+    let logo_px = (14.0 * s).round();
+    let logo_step = (logo_px * 0.6).round();
+    let stack_w = |n: usize| logo_px + n.saturating_sub(1) as f32 * logo_step;
+    let logos = (0..=t.agents.len().min(MAX_TAB_LOGOS))
+        .rev()
+        .find(|&n| n == 0 || p.w - 2.0 * pad - stack_w(n) >= 6.0 * lc.w)
+        .unwrap_or(0);
+    // Sin agentes, una terminal pequeña ocupa el sitio del logo (si cabe): se ve de un
+    // vistazo que es un shell.
+    let shell = logos == 0 && p.w - 2.0 * pad - logo_px >= 6.0 * lc.w;
+    let shown = if shell { 1 } else { logos };
+    // El estado va como una insignia en la esquina de arriba a la derecha de los logos:
+    // trabajando (anillo que gira), esperando al usuario (amarillo) o el aviso de terminado
+    // (verde si fue bien, rojo si no). Sin logo ni icono, ocupa su sitio.
+    let ring = (8.0 * s).round();
+    let d = (6.0 * s).round();
+    let mark = match t.status {
+        Activity::Busy => Some((ring, None)),
+        Activity::Waiting => Some((d, Some(theme.ansi[3]))),
+        Activity::Idle => t.activity.map(|ok| (d, Some(if ok { theme.success } else { theme.error }))),
+    };
+    let extra = match (shown, mark) {
+        (0, None) => 0.0,
+        (0, Some((size, _))) => size + 6.0 * s,
+        _ => stack_w(shown) + 6.0 * s,
+    };
+    let roomy = p.w - 2.0 * side - extra >= 8.0 * lc.w;
+    let (mut l, mut r) = if roomy {
+        (p.x + side, p.x + p.w - side)
+    } else if is_hovered {
+        (p.x + pad, hit.close.x - 2.0 * s)
+    } else {
+        (p.x + pad, p.x + p.w - pad)
+    };
+    let w = ctx.text_width_in(&t.label, TAB_FONT);
+    if extra + w <= r - l {
+        l += ((r - l - extra - w) / 2.0).round();
+        // `label_fade` centra lo que cabe en su hueco: se lo deja justo, pegado al icono.
+        r = l + extra + w;
+    } else if roomy {
+        // Si no cabe centrado, aprovecha el hueco reservado a la izquierda.
+        l = p.x + pad;
+    }
+    let logo_x = l;
+    l += extra;
+    let ty = (p.y + (p.h - lc.h) / 2.0).round();
+    let color = if t.dragged {
+        theme.muted.alpha(0.5)
+    } else if t.active {
+        theme.fg
+    } else if is_hovered {
+        theme.fg.mix(theme.muted, 0.35)
+    } else {
+        theme.muted
+    };
+    let mut shift = 0.0;
+    if let Some(m) = marquee {
+        let (sh, next) = m.at(ctx.label_overflow(l, r, &t.label, TAB_FONT), s, now);
+        m.shift = sh;
+        shift = sh;
+        if let Some(n) = next {
+            wake = Some(wake.map_or(n, |w| w.min(n)));
+        }
+    }
+    ctx.label_fade(layer, l, r, ty, &t.label, color, TAB_FONT, shift);
+
+    // Los logos con color propio se apagan un poco en las pestañas de fondo, como el título.
+    let alpha = if t.dragged {
+        0.5
+    } else if t.active || is_hovered {
+        1.0
+    } else {
+        0.8
+    };
+    // Fondo de la pestaña, para recortar un hueco alrededor de cada logo que tapa a otro.
+    let bg = if t.dragged {
+        tint(0.02)
+    } else if t.active {
+        theme.chrome
+    } else if is_hovered {
+        tint(0.08)
+    } else {
+        tint(0.04)
+    };
+    let y = (p.y + (p.h - logo_px) / 2.0).round();
+    // De atrás (derecha) adelante (izquierda, el del foco).
+    for (i, &agent) in t.agents.iter().take(logos).enumerate().rev() {
+        let x = (logo_x + i as f32 * logo_step).round();
+        if i + 1 < logos {
+            let ring = (1.5 * s).round().max(1.0);
+            let cut = Rect::new(x - ring, y - ring, logo_px + 2.0 * ring, logo_px + 2.0 * ring);
+            ctx.rounded(layer, cut, cut.w / 2.0, bg);
+        }
+        draw_logo(ctx, layer, agent, x, y, logo_px, color, alpha);
+    }
+    if let Some(g) = shell.then(|| ctx.renderer.icon(Icon::Terminal, logo_px as u32)).flatten() {
+        ctx.frame.glyph(layer, &g, logo_x, y, color);
+    }
+    if let Some((size, c)) = mark {
+        // En la capa de encima (`badge_layer`): en la suya, los glifos (el logo) la taparían.
+        let (mx, my) = if shown > 0 {
+            (logo_x + stack_w(shown) - s.round(), y + s.round())
+        } else {
+            (logo_x + size / 2.0, p.y + p.h / 2.0)
+        };
+        let (mx, my) = (mx.round(), my.round());
+        draw_badge(ctx, badge_layer, mx, my, size, c, (shown > 0).then_some(bg), t.active || is_hovered, spin);
+    }
+
+    if is_hovered {
+        let over = inside(&hit.close);
+        if over {
+            ctx.rounded(layer, hit.close, (4.0 * s).round(), tint(0.14));
+        }
+        let c = hit.close;
+        let x = (c.x + (c.w - cw) / 2.0).round();
+        let y = (c.y + (c.h - ch) / 2.0).round();
+        ctx.text(layer, x, y, "×", if over { theme.fg } else { theme.muted }, font::REGULAR);
+    }
     wake
 }
 

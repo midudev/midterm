@@ -6,7 +6,7 @@
 use super::windows::NewWindow;
 use super::*;
 use crate::draw::TabBar;
-use crate::renderer::L_TOP;
+use crate::renderer::{L_DRAG, L_DRAG_BADGE, L_TOP};
 use winit::dpi::LogicalPosition;
 
 /// Lo que tarda en abrirse la pestaña bajo el ratón mientras se arrastra otra.
@@ -23,7 +23,8 @@ pub(super) struct TabDrag {
     grab: f64,
     /// Ya se ha movido lo bastante para ser un arrastre y no un clic.
     started: bool,
-    label: String,
+    /// Cómo se ve la pestaña (título, logos, estado): se dibuja igual mientras se arrastra.
+    info: crate::draw::TabInfo,
     target: Target,
     /// Última posición del ratón en pantalla, en puntos.
     last: (f64, f64),
@@ -83,14 +84,14 @@ impl App {
         let bar = self.layout.bar.as_ref();
         let Some(pill) = bar.and_then(|b| b.tabs.iter().find(|h| h.index == tab)).map(|h| h.pill) else { return };
         let grab = ((x - pill.x) / g.scale) as f64;
-        let label = self.tabs.get(tab).map(|t| self.tab_label(t)).unwrap_or_default();
+        let Some(info) = self.tab_info(tab) else { return };
         self.tab_drag = Some(TabDrag {
             src,
             tab,
             press: (x, y),
             grab,
             started: false,
-            label,
+            info,
             target: Target::None,
             last: (0.0, 0.0),
             dwell: None,
@@ -112,6 +113,14 @@ impl App {
             }
             self.peek.clear();
             self.set_cursor_icon(CursorIcon::Grabbing);
+        }
+        // Lo que muestra (estado, agentes) puede cambiar mientras se arrastra.
+        if let Some(d) = self.tab_drag.as_ref().filter(|d| self.cur_id() == Some(d.src)) {
+            if let Some(info) = self.tab_info(d.tab) {
+                if let Some(d) = self.tab_drag.as_mut() {
+                    d.info = info;
+                }
+            }
         }
         let Some((pos, _)) = self.screen_frame() else { return true };
         let s = scale as f64;
@@ -387,7 +396,7 @@ impl App {
 }
 
 /// Dibuja lo del arrastre en la ventana actual: dónde caería la pestaña y la pestaña misma.
-pub(super) fn draw(ctx: &mut Ctx, bar: &TabBar, hint: Option<&DragHint>, drag: Option<&TabDrag>) {
+pub(super) fn draw(ctx: &mut Ctx, bar: &TabBar, hint: Option<&DragHint>, drag: Option<&TabDrag>, spin: u64) {
     let Some(hint) = hint else { return };
     let theme = ctx.theme;
     let s = ctx.scale;
@@ -409,17 +418,19 @@ pub(super) fn draw(ctx: &mut Ctx, bar: &TabBar, hint: Option<&DragHint>, drag: O
         ctx.rounded(L_TOP, Rect::new((x - w / 2.0).round(), pill_y, w, pill_h), line, theme.accent);
     }
     let (Some((mx, my)), Some(d)) = (hint.ghost, drag) else { return };
+    // La pestaña misma, dibujada como en la barra (activa y bajo el ratón, como cuando se
+    // agarró), por encima de todo.
     let x = (mx - d.grab as f32 * s).round();
     let y = if my < bar.height { pill_y } else { (my - pill_h / 2.0).round() };
-    let radius = (6.0 * s).round();
-    let mut bg = theme.chrome.mix(theme.fg, 0.14);
-    bg.0[3] = 1.0;
-    let outline = Rect::new(x - line, y - line, pill_w + 2.0 * line, pill_h + 2.0 * line);
-    ctx.rounded(L_TOP, outline, radius + line, theme.accent);
-    ctx.rounded(L_TOP, Rect::new(x, y, pill_w, pill_h), radius, bg);
-    let font = crate::draw::TAB_FONT;
-    let ch = ctx.fonts.cell(font).h;
-    let pad = (10.0 * s).round();
-    let ty = (y + (pill_h - ch) / 2.0).round();
-    ctx.label_fade(L_TOP, x + pad, x + pill_w - pad, ty, &d.label, theme.fg, font, 0.0);
+    let pill = Rect::new(x, y, pill_w, pill_h);
+    let c = first.close;
+    let close = Rect::new(x + c.x - first.pill.x, y + c.y - first.pill.y, c.w, c.h);
+    let hit = crate::draw::TabHit { index: d.tab, rect: pill, pill, close };
+    let info = crate::draw::TabInfo { active: true, dragged: false, ..d.info.clone() };
+    crate::draw::draw_tab(ctx, (L_DRAG, L_DRAG_BADGE), &hit, &info, true, Some((mx, my)), spin, None, Instant::now());
+    // Fuera de la barra no hay terminal debajo con el que unirse: se cierra por arriba y abajo.
+    if my >= bar.height {
+        ctx.rect(L_DRAG, Rect::new(x, y, pill_w, line), theme.border);
+        ctx.rect(L_DRAG, Rect::new(x, y + pill_h - line, pill_w, line), theme.border);
+    }
 }

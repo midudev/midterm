@@ -497,18 +497,19 @@ impl App {
     }
 
     fn tab_infos(&self) -> Vec<TabInfo> {
-        self.tabs
-            .iter()
-            .enumerate()
-            .map(|(i, t)| TabInfo {
-                label: self.tab_label(t),
-                active: i == self.active,
-                activity: t.activity,
-                status: self.tab_status(t),
-                dragged: self.drag_hint.as_ref().and_then(|h| h.source) == Some(i),
-                agents: self.tab_agents(t),
-            })
-            .collect()
+        (0..self.tabs.len()).filter_map(|i| self.tab_info(i)).collect()
+    }
+
+    fn tab_info(&self, i: usize) -> Option<TabInfo> {
+        let t = self.tabs.get(i)?;
+        Some(TabInfo {
+            label: self.tab_label(t),
+            active: i == self.active,
+            activity: t.activity,
+            status: self.tab_status(t),
+            dragged: self.drag_hint.as_ref().and_then(|h| h.source) == Some(i),
+            agents: self.tab_agents(t),
+        })
     }
 
     /// Agentes de los paneles de la pestaña, sin repetir: primero el del panel con el foco y
@@ -2860,7 +2861,7 @@ impl App {
             marquee_wake = draw::draw_tab_bar(&mut ctx, &bar, &infos, w, hover, spin, &mut self.marquees, now);
             self.marquees.retain(|m| m.tab < infos.len() && (m.hovered || m.shift > 0.0));
             crate::smart::draw_bar_buttons(&mut ctx, [bar.agents, bar.ports, bar.procs], &bar_state, hover);
-            tabdrag::draw(&mut ctx, &bar, self.drag_hint.as_ref(), self.tab_drag.as_ref());
+            tabdrag::draw(&mut ctx, &bar, self.drag_hint.as_ref(), self.tab_drag.as_ref(), spin);
             // Con el panel de cambios a pantalla completa no se ve ningún panel del terminal.
             if let Some(s) = self.search.as_ref().filter(|_| !diff_covers) {
                 if let Some((_, r)) = self.layout.panes.iter().find(|(p, _)| *p == s.pane) {
