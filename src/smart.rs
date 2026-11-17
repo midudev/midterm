@@ -1221,7 +1221,7 @@ impl Notice {
 /// deslizándose desde el borde. A la izquierda el logo del agente en su icono, con un punto del
 /// color del estado; arriba quién (en negrita) y desde dónde, y en el primero el atajo que lleva
 /// a él; debajo, qué ha pasado. La X solo asoma, por la esquina, con el ratón encima. Todos con
-/// el mismo ancho, el de lo que haya que leer.
+/// el mismo ancho, el de lo que haya que leer. Con la fuente del sistema, como las de macOS.
 pub fn draw_notices(
     ctx: &mut Ctx,
     notices: &mut [Notice],
@@ -1232,6 +1232,9 @@ pub fn draw_notices(
 ) -> Vec<NoticeHit> {
     let theme = ctx.theme;
     let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
+    const BODY: u8 = font::UI;
+    const HEAD: u8 = font::UI | font::BOLD;
+    let (head_h, body_h) = (ctx.fonts.cell(HEAD).h, ctx.fonts.cell(BODY).h);
     let count = notices.len().min(3);
     let notices = &mut notices[..count];
     let line = s.round().max(1.0);
@@ -1248,9 +1251,9 @@ pub fn draw_notices(
         .iter()
         .enumerate()
         .map(|(i, n)| {
-            let place = if n.place.is_empty() { 0.0 } else { ctx.text_width(&format!(" · {}", n.place)) };
+            let place = if n.place.is_empty() { 0.0 } else { ctx.text_width_in(&format!(" · {}", n.place), BODY) };
             let keys = if i == 0 { keys_w + gap_x } else { 0.0 };
-            (ctx.text_width_in(&n.name, font::BOLD) + place + keys).max(ctx.text_width(&n.text))
+            (ctx.text_width_in(&n.name, HEAD) + place + keys).max(ctx.text_width_in(&n.text, BODY))
         })
         .fold(0.0, f32::max);
     let w = (text_x + content + pad).clamp(cw * 30.0, cw * 46.0).round();
@@ -1328,26 +1331,30 @@ pub fn draw_notices(
             ctx.rounded(L_TOP, dot, d / 2.0, state_color(theme, n.state));
         }
 
+        // Las dos líneas, centradas a la altura del icono.
         let tx = r.x + text_x;
-        let l1 = r.y + pad_y;
-        let l2 = l1 + ch + lead;
+        let l1 = (t.y + (tile - head_h - lead - body_h) / 2.0).round();
+        let l2 = l1 + head_h + lead;
         let end = r.x + r.w - pad;
-        let room = |from: f32, to: f32| ((to - from) / cw).floor().max(1.0) as usize;
 
         // Arriba: quién y desde dónde; a la derecha, donde iría la hora, el atajo.
         let keys = i == 0;
         if keys {
-            draw_hint(ctx, NOTICE_KEYS, end, l1, theme.muted);
+            draw_hint(ctx, NOTICE_KEYS, end, l1 + ctx.fonts.cell(HEAD).baseline, theme.muted);
         }
         let head_end = if keys { end - keys_w - gap_x } else { end };
-        let x = ctx.text(L_TOP, tx, l1, &truncate(&n.name, room(tx, head_end)), theme.fg, font::BOLD);
+        let name = ctx.fit(&n.name, head_end - tx, HEAD);
+        let x = ctx.text(L_TOP, tx, l1, &name, theme.fg, HEAD);
         if !n.place.is_empty() && x < head_end - cw {
-            let place = format!(" · {}", n.place);
-            ctx.text(L_TOP, x, l1, &truncate(&place, room(x, head_end)), theme.muted, font::REGULAR);
+            // Con su propia línea base: la cara normal no mide lo mismo que la negrita.
+            let y = l1 + ctx.fonts.cell(HEAD).baseline - ctx.fonts.cell(BODY).baseline;
+            let place = ctx.fit(&format!(" · {}", n.place), head_end - x, BODY);
+            ctx.text(L_TOP, x, y.round(), &place, theme.muted, BODY);
         }
         // Debajo, lo que ha pasado: un punto más bajo que el título.
         let color = if n.state == State::Done(false) { theme.error } else { theme.fg.mix(theme.muted, 0.45) };
-        ctx.text(L_TOP, tx, l2, &truncate(&n.text, room(tx, end)), color, font::REGULAR);
+        let text = ctx.fit(&n.text, end - tx, BODY);
+        ctx.text(L_TOP, tx, l2, &text, color, BODY);
 
         // La X, solo con el ratón encima.
         let cr = Rect::new(home_knob.x + dx, home_knob.y, home_knob.w, home_knob.h);
@@ -1370,24 +1377,27 @@ pub fn draw_notices(
     out
 }
 
+/// Fuente de las letras de `draw_hint`: la del sistema, como el resto del aviso.
+const HINT_FONT: u8 = font::UI;
+
 /// Tamaño de los iconos de `draw_hint`: un poco más que una mayúscula.
 fn hint_icon(ctx: &mut Ctx) -> (f32, f32) {
     let ch = ctx.fonts.cell_h;
-    let cap = ctx.renderer.glyph(ctx.fonts, 'H', font::REGULAR).map(|g| g.top).unwrap_or((ch * 0.6).round());
+    let cap = ctx.renderer.glyph(ctx.fonts, 'H', HINT_FONT).map(|g| g.top).unwrap_or((ch * 0.6).round());
     (cap, (cap * 1.4).round())
 }
 
 /// Ancho de un atajo dibujado con `draw_hint`.
 fn hint_width(ctx: &mut Ctx, keys: &str) -> f32 {
     let (_, size) = hint_icon(ctx);
-    keys.chars().map(|c| if Icon::for_key(c).is_some() { size } else { ctx.fonts.cell_w }).sum()
+    keys.chars().map(|c| if Icon::for_key(c).is_some() { size } else { ctx.fonts.advance(c, HINT_FONT) }).sum()
 }
 
-/// Un atajo ("⌘J") como texto apagado, sin teclas alrededor: acaba en `right`, en la línea de
-/// texto que empieza en `y`.
-fn draw_hint(ctx: &mut Ctx, keys: &str, right: f32, y: f32, color: Color) {
+/// Un atajo ("⌘J") como texto apagado, sin teclas alrededor: acaba en `right`, sobre la línea
+/// base `baseline`.
+fn draw_hint(ctx: &mut Ctx, keys: &str, right: f32, baseline: f32, color: Color) {
     let (cap, size) = hint_icon(ctx);
-    let baseline = y + ctx.fonts.cell(font::REGULAR).baseline;
+    let y = (baseline - ctx.fonts.cell(HINT_FONT).baseline).round();
     let icon_y = (baseline - cap / 2.0 - size / 2.0).round();
     let mut x = (right - hint_width(ctx, keys)).round();
     for c in keys.chars() {
@@ -1399,8 +1409,8 @@ fn draw_hint(ctx: &mut Ctx, keys: &str, right: f32, y: f32, color: Color) {
                 x += size;
             },
             None => {
-                ctx.glyph(L_TOP, c, font::REGULAR, x, y, color);
-                x += ctx.fonts.cell_w;
+                ctx.glyph(L_TOP, c, HINT_FONT, x.round(), y, color);
+                x += ctx.fonts.advance(c, HINT_FONT);
             },
         }
     }

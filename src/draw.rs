@@ -1737,7 +1737,9 @@ pub fn draw_toast(ctx: &mut Ctx, text: &str, win: (f32, f32)) {
     let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
     let s = ctx.scale;
     let pad = (2.0 * cw).round();
-    let w = (ctx.text_width(text) + 2.0 * pad).round();
+    // Con la fuente del sistema, como los avisos de los agentes.
+    let ui = ctx.fonts.cell(font::UI);
+    let w = (ctx.text_width_in(text, font::UI) + 2.0 * pad).round();
     let h = (ch * 2.2).round();
     let r = Rect::new(((win.0 - w) / 2.0).round(), (win.1 - h - 20.0 * s).round(), w, h);
     let radius = (h / 2.0).round();
@@ -1749,7 +1751,7 @@ pub fn draw_toast(ctx: &mut Ctx, text: &str, win: (f32, f32)) {
     }
     ctx.rounded(L_TOP, r, radius, Color::hex(if theme.dark { "#161616" } else { "#171717" }).unwrap());
     let tc = if theme.dark { theme.fg } else { Color::hex("#ffffff").unwrap() };
-    ctx.text(L_TOP, r.x + pad, (r.y + (h - ch) / 2.0).round(), text, tc, font::REGULAR);
+    ctx.text(L_TOP, r.x + pad, (r.y + (h - ui.h) / 2.0).round(), text, tc, font::UI);
 }
 
 #[cfg(test)]
