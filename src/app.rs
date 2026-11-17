@@ -8,7 +8,7 @@ use alacritty_terminal::event::{Event as TermEvent, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Boundary, Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
-use alacritty_terminal::term::search::{RegexIter, RegexSearch};
+use alacritty_terminal::term::search::RegexSearch;
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::{ClearMode, CursorShape, Handler};
 use winit::application::ApplicationHandler;
@@ -23,7 +23,7 @@ use crate::blink;
 use crate::blocks::{self, LinkHit};
 use crate::clipboard::{self, Clipboard};
 use crate::config::{self, Config, Theme};
-use crate::draw::{self, Ctx, PaneDraw, Search, TabBar, TabInfo};
+use crate::draw::{self, Ctx, PaneDraw, Search, SearchButton, TabBar, TabInfo};
 use crate::font::Fonts;
 use crate::history::{self, HistoryMenu};
 use crate::i18n::{self, S};
@@ -1382,7 +1382,7 @@ impl App {
     fn open_search(&mut self) {
         if let Some(id) = self.focused_id().filter(|id| self.panes.contains_key(id)) {
             if self.search.as_ref().is_none_or(|s| s.pane != id) {
-                self.search = Some(Search { pane: id, query: String::new(), regex: None, current: None, count: 0 });
+                self.search = Some(Search::new(id));
             }
             self.redraw();
         }
@@ -1395,15 +1395,13 @@ impl App {
             s.regex = None;
             s.current = None;
             s.count = 0;
+            s.index = None;
             self.redraw();
             return;
         }
         s.regex = RegexSearch::new(&regex_escape(&s.query)).ok();
         let mut t = p.shared.lock();
         if let Some(re) = s.regex.as_mut() {
-            let start = Point::new(t.term.topmost_line(), Column(0));
-            let end = Point::new(t.term.bottommost_line(), t.term.last_column());
-            s.count = RegexIter::new(start, end, Direction::Right, &t.term, re).take(10_000).count();
             let origin = Point::new(t.term.bottommost_line(), t.term.last_column());
             s.current = t.term.search_next(re, origin, Direction::Left, Side::Left, None);
             if let Some(m) = &s.current {
@@ -1411,6 +1409,7 @@ impl App {
                 t.term.scroll_to_point(pt);
             }
         }
+        s.recount(&t.term);
         drop(t);
         self.redraw();
     }
@@ -1430,8 +1429,33 @@ impl App {
             let pt = *m.start();
             t.term.scroll_to_point(pt);
         }
+        // Se vuelve a contar: puede haber salido texto nuevo desde la última vez.
+        s.recount(&t.term);
         drop(t);
         self.redraw();
+    }
+
+    /// Dónde está el buscador, si se ve.
+    fn search_layout(&self) -> Option<draw::SearchLayout> {
+        let (g, s) = (self.gfx.as_ref()?, self.search.as_ref()?);
+        if self.diff_covers() {
+            return None;
+        }
+        let (_, r) = self.layout.panes.iter().find(|(p, _)| *p == s.pane)?;
+        Some(draw::search_layout(&g.fonts, g.scale, *r))
+    }
+
+    /// El botón del buscador bajo (x, y), si se puede pulsar: ↑ y ↓ solo con coincidencias.
+    fn search_button_at(&self, x: f32, y: f32) -> Option<SearchButton> {
+        let has = self.search.as_ref().is_some_and(|s| s.count > 0);
+        self.search_layout()?.button_at(x, y).filter(|b| *b == SearchButton::Close || has)
+    }
+
+    fn set_search_hover(&mut self, b: Option<SearchButton>) {
+        if let Some(s) = self.search.as_mut().filter(|s| s.hover != b) {
+            s.hover = b;
+            self.redraw();
+        }
     }
 
     /// Devuelve true si la tecla la ha consumido el buscador.
@@ -1999,6 +2023,22 @@ impl App {
             return;
         }
 
+        // Buscador: ↑ ↓ y ×. El resto de la tarjeta no deja pasar el clic al terminal.
+        if pressed && self.search_layout().is_some_and(|l| l.rect.contains(x, y)) {
+            if button == MouseButton::Left {
+                match self.search_button_at(x, y) {
+                    Some(SearchButton::Prev) => self.search_step(Direction::Left),
+                    Some(SearchButton::Next) => self.search_step(Direction::Right),
+                    Some(SearchButton::Close) => {
+                        self.search = None;
+                        self.redraw();
+                    },
+                    None => {},
+                }
+            }
+            return;
+        }
+
         // Barra de pestañas
         let bar_h = self.layout.bar.as_ref().map(|b| b.height).unwrap_or(0.0);
         if y < bar_h && pressed {
@@ -2526,6 +2566,18 @@ impl App {
             return;
         }
 
+        // Sobre el buscador, sus botones; al terminal no le llega nada.
+        if self.search_layout().is_some_and(|l| l.rect.contains(x, y)) {
+            let b = self.search_button_at(x, y);
+            self.set_search_hover(b);
+            self.set_cursor_icon(if b.is_some() { CursorIcon::Pointer } else { CursorIcon::Default });
+            if self.hovered_block.take().is_some() | self.hovered_link.take().is_some() {
+                self.redraw();
+            }
+            return;
+        }
+        self.set_search_hover(None);
+
         let fold = self.folded_at(x, y).filter(|_| self.palette.is_none());
         if fold != self.mouse.folded {
             self.mouse.folded = fold;
@@ -2814,7 +2866,8 @@ impl App {
             // Con el panel de cambios a pantalla completa no se ve ningún panel del terminal.
             if let Some(s) = self.search.as_ref().filter(|_| !diff_covers) {
                 if let Some((_, r)) = self.layout.panes.iter().find(|(p, _)| *p == s.pane) {
-                    draw::draw_search(&mut ctx, *r, s);
+                    let lay = draw::search_layout(ctx.fonts, ctx.scale, *r);
+                    draw::draw_search(&mut ctx, &lay, s);
                 }
             }
             history_drawn = None;
@@ -3212,7 +3265,8 @@ impl ApplicationHandler<UserEvent> for App {
                 let peek = self.peek.clear();
                 let fold = self.mouse.folded.take().is_some();
                 let palette = self.palette_hover.take().is_some();
-                if self.hovered_block.take().is_some() || divider || peek || fold || palette || over_bar {
+                let search = self.search.as_mut().is_some_and(|s| s.hover.take().is_some());
+                if self.hovered_block.take().is_some() || divider || peek || fold || palette || search || over_bar {
                     self.redraw();
                 }
             },

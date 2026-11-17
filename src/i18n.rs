@@ -139,7 +139,11 @@ strings! {
     ActQuit => "Quit", "Salir";
     PaletteHistoryHint => "history", "historial";
     PalettePlaceholder => "Type a command or search history…", "Escribe un comando o busca en el historial…";
-    PaletteNoResults => "no results", "sin resultados";
+
+    // ── Find in output ──
+    SearchPlaceholder => "Find in output", "Buscar en la salida";
+    SearchPosition => "{} of {}", "{} de {}";
+    SearchNoResults => "No results", "Sin resultados";
 
     // ── Preferences ──
     PrefsTitle => "Preferences", "Preferencias";

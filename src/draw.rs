@@ -67,6 +67,21 @@ impl Ctx<'_> {
         out
     }
 
+    /// Como `fit`, pero se queda con el final: lo que se está escribiendo.
+    pub fn fit_tail(&self, s: &str, max: f32, style: u8) -> String {
+        if self.text_width_in(s, style) <= max {
+            return s.to_string();
+        }
+        let room = max - self.fonts.advance('…', style);
+        let chars: Vec<char> = s.chars().collect();
+        let (mut start, mut w) = (chars.len(), 0.0);
+        while start > 0 && w + self.fonts.advance(chars[start - 1], style) <= room {
+            start -= 1;
+            w += self.fonts.advance(chars[start], style);
+        }
+        std::iter::once('…').chain(chars[start..].iter().copied()).collect()
+    }
+
     /// Lo que le falta a `s` para caber entre `l` y `r` (0 si cabe).
     pub fn label_overflow(&self, l: f32, r: f32, s: &str, style: u8) -> f32 {
         (self.text_width_in(s, style) - (r - l)).max(0.0)
@@ -303,7 +318,46 @@ pub struct Search {
     pub query: String,
     pub regex: Option<RegexSearch>,
     pub current: Option<Match>,
+    /// Coincidencias en todo el panel (hasta `SEARCH_CAP`).
     pub count: usize,
+    /// Posición de `current` entre ellas, de arriba abajo y desde 1.
+    pub index: Option<usize>,
+    /// Botón bajo el ratón.
+    pub hover: Option<SearchButton>,
+}
+
+/// Hasta cuántas coincidencias cuenta el buscador.
+pub const SEARCH_CAP: usize = 10_000;
+
+impl Search {
+    pub fn new(pane: usize) -> Search {
+        Search { pane, query: String::new(), regex: None, current: None, count: 0, index: None, hover: None }
+    }
+
+    /// Cuenta las coincidencias de todo el panel y dónde cae entre ellas la actual.
+    pub fn recount<T>(&mut self, term: &Term<T>) {
+        self.count = 0;
+        self.index = None;
+        let Some(re) = self.regex.as_mut() else { return };
+        let start = Point::new(term.topmost_line(), Column(0));
+        let end = Point::new(term.bottommost_line(), term.last_column());
+        let current = self.current.as_ref().map(|m| *m.start());
+        for (i, m) in RegexIter::new(start, end, Direction::Right, term, re).take(SEARCH_CAP).enumerate() {
+            if Some(*m.start()) == current {
+                self.index = Some(i + 1);
+            }
+            self.count = i + 1;
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SearchButton {
+    /// La coincidencia de encima.
+    Prev,
+    /// La de debajo.
+    Next,
+    Close,
 }
 
 pub struct PaneDraw<'a> {
@@ -1422,35 +1476,137 @@ pub fn draw_dividers(ctx: &mut Ctx, dividers: &[Divider], active: Option<usize>)
     }
 }
 
-pub fn draw_search(ctx: &mut Ctx, pane_rect: Rect, s: &Search) {
+pub struct SearchLayout {
+    pub rect: Rect,
+    pub buttons: [(SearchButton, Rect); 3],
+}
+
+impl SearchLayout {
+    pub fn button_at(&self, x: f32, y: f32) -> Option<SearchButton> {
+        self.buttons.iter().find(|(_, r)| r.contains(x, y)).map(|(b, _)| *b)
+    }
+}
+
+/// El buscador es una tarjeta arriba a la derecha del panel; a su derecha, ↑ ↓ y ×.
+pub fn search_layout(fonts: &Fonts, scale: f32, pane: Rect) -> SearchLayout {
+    let (cw, ch) = (fonts.cell_w, fonts.cell_h);
+    let m = (8.0 * scale).round();
+    let h = (ch * 1.9).round();
+    let w = (cw * 46.0).min(pane.w - 2.0 * m).max(0.0).round();
+    let rect = Rect::new((pane.x + pane.w - m - w).round(), (pane.y + m).round(), w, h);
+    let inset = (5.0 * scale).round();
+    let side = h - 2.0 * inset;
+    let gap = (2.0 * scale).round();
+    let close = Rect::new(rect.x + rect.w - inset - side, rect.y + inset, side, side);
+    let next = Rect::new(close.x - gap - side, close.y, side, side);
+    let prev = Rect::new(next.x - gap - side, close.y, side, side);
+    SearchLayout { rect, buttons: [(SearchButton::Prev, prev), (SearchButton::Next, next), (SearchButton::Close, close)] }
+}
+
+/// La lupa, lo escrito, «3 de 12» y los botones, con la fuente del sistema. Sin resultados, el
+/// borde, la lupa y el aviso se ponen del color de error.
+pub fn draw_search(ctx: &mut Ctx, lay: &SearchLayout, s: &Search) {
+    use crate::i18n::{t, tf, S};
+    const UI: u8 = font::UI;
     let theme = ctx.theme;
-    let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
-    let p = (6.0 * ctx.scale).round();
-    let w = (cw * 44.0).min(pane_rect.w - 2.0 * p);
-    let r = Rect::new(pane_rect.x + pane_rect.w - w - p, pane_rect.y + p, w, ch + 2.0 * p);
-    ctx.rect(L_UI, r, theme.chrome_hover);
-    ctx.border(L_UI, r, ctx.scale.round().max(1.0), theme.border);
-    let status = if s.query.is_empty() {
-        String::new()
-    } else if s.count == 0 {
-        crate::i18n::t(crate::i18n::S::PaletteNoResults).to_string()
-    } else if s.count >= 10_000 {
-        "10000+".to_string()
-    } else {
-        format!("{}", s.count)
+    let (cw, ch, sc) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
+    let r = lay.rect;
+    if r.w < 12.0 * cw {
+        return;
+    }
+    let line = sc.round().max(1.0);
+    let radius = (8.0 * sc).round();
+    let none = !s.query.is_empty() && s.count == 0;
+
+    // Sombra suave, borde y fondo opaco, como las vistas previas de ficheros.
+    let shadow = if theme.dark { 0.28 } else { 0.10 };
+    for (i, a) in [(3.0, 0.25), (2.0, 0.45), (1.0, 0.7)] {
+        let e = (i * 2.0 * sc).round();
+        let sr = Rect::new(r.x - e, r.y - e + 2.0 * sc, r.w + 2.0 * e, r.h + 2.0 * e);
+        ctx.rounded(L_UI, sr, radius + e, Color([0.0, 0.0, 0.0, shadow * a / 3.0]));
+    }
+    let base = if theme.dark { theme.bg.mix(theme.fg, 0.06) } else { theme.bg };
+    let bg = Color([base.0[0], base.0[1], base.0[2], 1.0]);
+    ctx.rounded(L_UI, r, radius, if none { theme.error.alpha(0.8) } else { theme.border });
+    ctx.rounded(L_UI, Rect::new(r.x + line, r.y + line, r.w - 2.0 * line, r.h - 2.0 * line), radius - line, bg);
+
+    // Botones: ↑ y ↓ solo se pueden pulsar si hay coincidencias.
+    for (b, br) in lay.buttons {
+        let enabled = b == SearchButton::Close || s.count > 0;
+        let hovered = enabled && s.hover == Some(b);
+        if hovered {
+            ctx.rounded(L_UI, br, (5.0 * sc).round(), theme.fg.alpha(if theme.dark { 0.10 } else { 0.07 }));
+        }
+        let icon = match b {
+            SearchButton::Prev => Icon::ArrowUp,
+            SearchButton::Next => Icon::ArrowDown,
+            SearchButton::Close => Icon::Close,
+        };
+        // Con la misma paridad que el botón, el icono queda centrado en píxeles enteros.
+        let mut px = (br.h * 0.55).round();
+        if (br.h - px) % 2.0 != 0.0 {
+            px += 1.0;
+        }
+        if let Some(g) = ctx.renderer.icon(icon, px as u32) {
+            let c = if !enabled {
+                theme.muted.alpha(0.35)
+            } else if hovered {
+                theme.fg
+            } else {
+                theme.muted
+            };
+            ctx.frame.glyph(L_UI, &g, br.x + (br.w - px) / 2.0, br.y + (br.h - px) / 2.0, c);
+        }
+    }
+    let first = lay.buttons[0].1;
+    let sep_x = (first.x - (0.6 * cw).round()).round();
+    let sep_h = (r.h * 0.45).round();
+    ctx.frame.rect(L_UI, sep_x, (r.y + (r.h - sep_h) / 2.0).round(), line, sep_h, theme.border);
+
+    // La lupa.
+    let ui = ctx.fonts.cell(UI);
+    let ty = (r.y + (r.h - ui.h) / 2.0).round();
+    let mut x = r.x + (0.9 * cw).round();
+    let icon_px = (ch * 0.72).round() as u32;
+    if let Some(g) = ctx.renderer.icon(Icon::Search, icon_px) {
+        let c = if none {
+            theme.error
+        } else if s.query.is_empty() {
+            theme.muted
+        } else {
+            theme.fg
+        };
+        ctx.frame.glyph(L_UI, &g, x, (r.y + (r.h - icon_px as f32) / 2.0).round(), c);
+        x += icon_px as f32 + (0.6 * cw).round();
+    }
+
+    // Dónde está: «3 de 12», o «Sin resultados».
+    let total = if s.count >= SEARCH_CAP { format!("{SEARCH_CAP}+") } else { s.count.to_string() };
+    let status = match (s.query.is_empty(), s.count, s.index) {
+        (true, _, _) => String::new(),
+        (false, 0, _) => t(S::SearchNoResults).to_string(),
+        (false, _, Some(i)) => tf(S::SearchPosition, &[&i, &total]),
+        (false, _, None) => total,
     };
-    let sw = ctx.text_width(&status);
-    let max_q = (((w - sw - 4.0 * cw) / cw) as usize).max(4);
-    let q = if s.query.chars().count() > max_q {
-        let skip = s.query.chars().count() - max_q;
-        format!("…{}", s.query.chars().skip(skip + 1).collect::<String>())
+    let sw = ctx.text_width_in(&status, UI);
+    let status_x = (sep_x - (0.8 * cw).round() - sw).round();
+    if !status.is_empty() && status_x > x + 4.0 * cw {
+        ctx.text(L_UI, status_x, ty, &status, if none { theme.error } else { theme.muted }, UI);
+    }
+
+    // Lo escrito (si no cabe, se ve el final) y el cursor; sin nada, qué hace.
+    let room = (if status.is_empty() { sep_x } else { status_x } - cw - x).max(cw);
+    let caret_w = (1.5 * sc).round().max(1.0);
+    let caret_x = if s.query.is_empty() {
+        let hint = ctx.fit(t(S::SearchPlaceholder), room, UI);
+        ctx.text(L_UI, x + caret_w + line, ty, &hint, theme.muted, UI);
+        x
     } else {
-        s.query.clone()
+        let q = ctx.fit_tail(&s.query, room, UI);
+        ctx.text(L_UI, x, ty, &q, theme.fg, UI) + line
     };
-    let x = ctx.text(L_UI, r.x + cw, r.y + p, "⌕ ", theme.muted, font::REGULAR);
-    let x = ctx.text(L_UI, x, r.y + p, &q, theme.fg, font::REGULAR);
-    ctx.frame.rect(L_UI, x + 1.0, r.y + p, (1.5 * ctx.scale).round(), ch, theme.accent);
-    ctx.text(L_UI, r.x + r.w - sw - cw, r.y + p, &status, theme.muted, font::REGULAR);
+    let caret = Rect::new(caret_x.round(), ty + (ui.h * 0.1).round(), caret_w, (ui.h * 0.8).round());
+    ctx.rect(L_UI, caret, theme.accent);
 }
 
 pub struct PaletteLayout {
