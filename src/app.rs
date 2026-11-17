@@ -224,7 +224,8 @@ fn cursor_shape(cfg: &Config) -> CursorShape {
 }
 
 /// Nombre del panel: su carpeta («~/Dev»), el comando en marcha y, si lo ha puesto, el título del
-/// programa (Claude Code pone el tema de lo que le has pedido): «~/Dev · claude · Arreglar tests».
+/// programa: «~/Dev · vim notas.md». Con un agente, solo el tema de lo que le has pedido
+/// («Arreglar tests») o, antes de tenerlo, su nombre («Claude Code»).
 fn pane_label(p: &Pane) -> String {
     let (path, cmd, title, agent) = label_parts(p);
     compose_label(path, cmd.as_deref(), title, agent.as_deref())
@@ -262,8 +263,13 @@ fn one_line(c: &str) -> String {
 }
 
 /// Une carpeta, comando y título con « · », sin el título si no añade nada (`useful_title`).
+/// Con un agente (su logo y su estado ya se ven al lado), solo lo que hace: el resumen que ha
+/// puesto de título o, mientras no lo tiene, su nombre.
 fn compose_label(path: &str, cmd: Option<&str>, title: Option<&str>, agent: Option<&str>) -> String {
     let cmd = cmd.map(one_line).filter(|c| !c.is_empty());
+    if let Some(a) = agent {
+        return useful_title(path, cmd.as_deref(), title, agent).unwrap_or(a).to_string();
+    }
     let mut label = path.to_string();
     if let Some(c) = &cmd {
         label.push_str(" · ");
@@ -3353,12 +3359,15 @@ mod tests {
     fn tab_label_is_path_command_and_agent_topic() {
         assert_eq!(compose_label("~/Dev", None, None, None), "~/Dev");
         assert_eq!(compose_label("~/Dev", Some("npm run dev"), None, None), "~/Dev · npm run dev");
+        // Con un agente, solo lo que hace: ni la carpeta ni el comando.
         assert_eq!(
             compose_label("~/Dev/midterm", Some("claude"), Some("Arreglar tests"), Some("Claude Code")),
-            "~/Dev/midterm · claude · Arreglar tests"
+            "Arreglar tests"
         );
-        // Antes del primer mensaje Claude Code se titula con su nombre: no se repite.
-        assert_eq!(compose_label("~/Dev", Some("claude"), Some("Claude Code"), Some("Claude Code")), "~/Dev · claude");
+        // Antes del primer mensaje (se titula con su nombre, o con nada), el nombre del agente.
+        assert_eq!(compose_label("~/Dev", Some("claude"), Some("Claude Code"), Some("Claude Code")), "Claude Code");
+        assert_eq!(compose_label("~/Dev", Some("claude"), None, Some("Claude Code")), "Claude Code");
+        assert_eq!(compose_label("~/Dev", Some("codex --yolo"), Some("~/Dev"), Some("Codex")), "Codex");
         // Ni el programa, ni la carpeta, ni el título de la shell con la carpeta.
         assert_eq!(compose_label("~", Some("/usr/bin/htop -d 5"), Some("htop"), None), "~ · /usr/bin/htop -d 5");
         assert_eq!(compose_label("~/Dev", None, Some("midu@mac: ~/Dev"), None), "~/Dev");
