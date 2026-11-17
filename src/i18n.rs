@@ -365,7 +365,6 @@ strings! {
     SmartProcsCpu => "CPU {}", "CPU {}";
     SmartProcsMem => "RAM {}/{} GB", "RAM {}/{} GB";
     SmartProcSuspended => "suspended", "detenido";
-    SmartPid => "pid {}", "pid {}";
     SmartProcStopped => "Stopped {} ({})", "Parado {} ({})";
     SmartProcStopFailed => "Couldn't stop {}", "No se ha podido parar {}";
     SmartProcProtected => "{} can't be stopped from here", "{} no se puede parar desde aquí";

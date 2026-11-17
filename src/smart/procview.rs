@@ -178,11 +178,9 @@ impl SmartPane {
             }
         }
 
-        // Como en los agentes y los puertos: el nombre con la fuente del sistema y, debajo y en
-        // pequeño, de qué es. Las cifras de las columnas siguen en la del terminal para que se
-        // alineen unas con otras.
+        // Como en los agentes y los puertos, con la fuente del sistema: el nombre y, debajo y en
+        // pequeño, de qué es; las cifras, centradas en la fila.
         let (ui, small) = (ctx.fonts.cell(font::UI), ctx.fonts.cell(font::UI | font::SMALL));
-        let num_dy = (ui.baseline - ctx.fonts.cell(font::REGULAR).baseline).round();
         let pad_v = (ch * 0.5).round();
         let sub_gap = (ch * 0.12).round();
         let pad = (cw * 1.5).round();
@@ -236,48 +234,18 @@ impl SmartPane {
             };
             let faded = |c: Color| c.mix(theme.bg, fade);
 
-            // Línea 1, a la derecha: CPU, memoria y tiempo.
-            let num_y = line1 + num_dy;
-            right_text(ctx, cols.cpu, num_y, &cpu_text(pr.cpu), faded(cpu_color(theme, pr.cpu)));
-            if let Some(x) = cols.mem {
-                right_text(ctx, x, num_y, &bytes_text(pr.mem), faded(theme.fg));
-            }
-            if let Some(x) = cols.time {
-                let age = now.duration_since(pr.started).unwrap_or_default();
-                right_text(ctx, x, num_y, &age_text(age.as_secs()), faded(theme.muted));
-            }
-
-            // Línea 1: nombre, si está detenido y los puertos en que escucha (estos, en la fuente
-            // del terminal, como en el panel de puertos).
-            let name = ctx.fit(&pr.name, (cols.text_end - tx).max(cw), font::UI | font::BOLD);
-            let mut x = ctx.text(L_TERM, tx, line1, &name, faded(theme.fg), font::UI | font::BOLD);
-            let mut tags: Vec<(String, Color, u8)> = Vec::new();
-            if pr.suspended {
-                tags.push((t(S::SmartProcSuspended).to_string(), theme.ansi[3], font::UI));
-            }
-            tags.extend(pr.ports.iter().take(2).map(|port| (format!(":{port}"), theme.accent, font::REGULAR)));
-            if pr.ports.len() > 2 {
-                tags.push((format!("+{}", pr.ports.len() - 2), theme.muted, font::UI));
-            }
-            for (tag, color, style) in tags {
-                if x + cw + ctx.text_width_in(&tag, style) > cols.text_end {
-                    break;
-                }
-                let ty = if style & font::UI != 0 { line1 } else { num_y };
-                x = ctx.text(L_TERM, x + cw, ty, &tag, faded(color), style);
-            }
-
-            // Línea 2, a la derecha: «Parando…», los botones (ratón encima o fila elegida) o el pid.
-            // La pestaña que lo lanzó no se nombra: se va a ella con la flecha.
-            let l2_right;
+            // A la derecha y centrado en la fila: «Parando…» o, con el ratón encima o la fila
+            // elegida, los botones. Ocupan el sitio de las columnas que tapen.
+            let mid = y + h / 2.0;
+            let mut actions: Option<f32> = None;
             if stopping {
                 let label = t(S::SmartStopping);
                 let lx = (right_edge - ctx.text_width_in(label, font::UI | font::SMALL)).round();
-                ctx.text(L_TERM, lx, line2, label, theme.error, font::UI | font::SMALL);
+                ctx.text(L_TERM, lx, (mid - small.h / 2.0).round(), label, theme.error, font::UI | font::SMALL);
                 let size = (ch * 0.62).round();
                 let sx = lx - cw * 0.7 - size / 2.0;
-                crate::draw::draw_spinner(ctx, L_TERM, sx, line2 + small.h / 2.0, size, data.spin, theme.error);
-                l2_right = sx - size / 2.0 - cw;
+                crate::draw::draw_spinner(ctx, L_TERM, sx, mid, size, data.spin, theme.error);
+                actions = Some(sx - size / 2.0);
             } else if hovered || (selected && focused) {
                 let mut buttons: Vec<(Btn, Icon)> = Vec::new();
                 if !procs::protected(pr) {
@@ -286,7 +254,7 @@ impl SmartPane {
                 if p.pane.is_some() {
                     buttons.push((Btn::Go, Icon::ArrowRight));
                 }
-                let by = (line2 + (small.h - bs) / 2.0).round();
+                let by = (mid - bs / 2.0).round();
                 let mut bx = right_edge;
                 for (b, icon) in buttons {
                     bx -= bs;
@@ -295,19 +263,48 @@ impl SmartPane {
                     let tint = (b == Btn::Kill).then_some(theme.error);
                     icon_button(ctx, L_TERM, br, icon, over, tint, 0.55);
                     self.hits.push((clip(br, list), Hit::Button(i, b)));
+                    actions = Some(bx);
                     bx -= (3.0 * s).round();
                 }
-                l2_right = bx - cw;
-            } else {
-                let pid = tf(S::SmartPid, &[&pr.pid]);
-                let px = (right_edge - ctx.text_width_in(&pid, font::UI | font::SMALL)).round();
-                ctx.text(L_TERM, px, line2, &pid, faded(theme.muted).alpha(0.8), font::UI | font::SMALL);
-                l2_right = px - cw * 2.0;
+            }
+            let free = |right: f32| actions.is_none_or(|ax| right + cw * 0.5 <= ax);
+            let text_end = actions.map_or(cols.text_end, |ax| cols.text_end.min(ax - cw));
+
+            // CPU, memoria y tiempo, centrados en la fila.
+            let vy = (mid - ui.h / 2.0).round();
+            if free(cols.cpu) {
+                right_text(ctx, cols.cpu, vy, &cpu_text(pr.cpu), faded(cpu_color(theme, pr.cpu)));
+            }
+            if let Some(x) = cols.mem.filter(|&x| free(x)) {
+                right_text(ctx, x, vy, &bytes_text(pr.mem), faded(theme.fg));
+            }
+            if let Some(x) = cols.time.filter(|&x| free(x)) {
+                let age = now.duration_since(pr.started).unwrap_or_default();
+                right_text(ctx, x, vy, &agentstatus::duration(age), faded(theme.muted));
             }
 
-            // Línea 2: la app o lo que ejecuta, y su carpeta.
-            let detail = ctx.fit(&detail(p), (l2_right - tx).max(cw), font::UI | font::SMALL);
-            ctx.text(L_TERM, tx, line2, &detail, faded(theme.muted), font::UI | font::SMALL);
+            // Línea 1: nombre, si está detenido y los puertos en que escucha.
+            let name = ctx.fit(&pr.name, (text_end - tx).max(cw), font::UI | font::BOLD);
+            let mut x = ctx.text(L_TERM, tx, line1, &name, faded(theme.fg), font::UI | font::BOLD);
+            let mut tags: Vec<(String, Color)> = Vec::new();
+            if pr.suspended {
+                tags.push((t(S::SmartProcSuspended).to_string(), theme.ansi[3]));
+            }
+            tags.extend(pr.ports.iter().take(2).map(|port| (format!(":{port}"), theme.accent)));
+            if pr.ports.len() > 2 {
+                tags.push((format!("+{}", pr.ports.len() - 2), theme.muted));
+            }
+            for (tag, color) in tags {
+                if x + cw + ctx.text_width_in(&tag, font::UI) > text_end {
+                    break;
+                }
+                x = ctx.text(L_TERM, x + cw, line1, &tag, faded(color), font::UI);
+            }
+
+            // Línea 2: la app o lo que ejecuta, y su carpeta. Si no cabe, se desvanece antes de
+            // las columnas. La pestaña que lo lanzó no se nombra: se va a ella con la flecha.
+            let detail = detail(p);
+            ctx.text_fade(L_TERM, tx, text_end.max(tx + cw), line2, &detail, faded(theme.muted), font::UI | font::SMALL);
         }
 
         self.draw_procs_head(
@@ -473,8 +470,8 @@ fn detail(p: &ProcRow) -> String {
 }
 
 fn right_text(ctx: &mut Ctx, right: f32, y: f32, text: &str, color: Color) {
-    let x = (right - ctx.text_width(text)).round();
-    ctx.text(L_TERM, x, y, text, color, font::REGULAR);
+    let x = (right - ctx.text_width_in(text, font::UI)).round();
+    ctx.text(L_TERM, x, y, text, color, font::UI);
 }
 
 /// La parte de `r` que cae dentro de `area` (en vertical): una fila medio tapada por la cabecera
@@ -536,16 +533,6 @@ fn decimal(v: f64, places: usize) -> String {
     s.replace('.', t(S::DecimalPoint))
 }
 
-/// Cuánto lleva en marcha, corto para que quepa en su columna.
-fn age_text(secs: u64) -> String {
-    match secs {
-        0..60 => format!("{secs} s"),
-        60..3600 => format!("{} min", secs / 60),
-        3600..86400 => format!("{} h", secs / 3600),
-        _ => format!("{} d", secs / 86400),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -561,10 +548,6 @@ mod tests {
         assert_eq!(bytes_text(845 * 1024 * 1024), "845 MB");
         assert_eq!(bytes_text(1288 * 1024 * 1024), format!("1{dp}3 GB"));
         assert_eq!(bytes_text(36 * 1024 * 1024 * 1024), "36 GB");
-        assert_eq!(age_text(42), "42 s");
-        assert_eq!(age_text(125), "2 min");
-        assert_eq!(age_text(3 * 3600 + 59), "3 h");
-        assert_eq!(age_text(5 * 86400), "5 d");
         const G: u64 = 1024 * 1024 * 1024;
         assert_eq!(ram_text(18 * G + G / 5, 36 * G), "RAM 18/36 GB");
         assert_eq!(ram_text(G / 2, 8 * G), format!("RAM 0{dp}5/8 GB"));

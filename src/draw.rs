@@ -115,19 +115,28 @@ impl Ctx<'_> {
         }
     }
 
+    /// Una línea desde `l`: si no cabe hasta `r`, el final se desvanece contra `r`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_fade(&mut self, layer: usize, l: f32, r: f32, y_top: f32, s: &str, color: Color, style: u8) {
+        if self.label_overflow(l, r, s, style) <= 0.0 {
+            self.text(layer, l, y_top, s, color, style);
+        } else {
+            self.label_fade(layer, l, r, y_top, s, color, style, 0.0);
+        }
+    }
+
     /// Texto girado que se lee de arriba abajo (la parte de arriba de las letras, a la derecha).
-    /// La línea ocupa de `x` a `x + cell_h`; devuelve la y final.
+    /// La línea ocupa de `x` a `x` más el alto de la fuente de `style`; devuelve la y final.
     pub fn text_down(&mut self, layer: usize, x: f32, mut y: f32, s: &str, color: Color, style: u8) -> f32 {
-        let cw = self.fonts.cell_w;
-        let baseline_x = (x + self.fonts.cell_h - self.fonts.baseline).round();
+        let cell = self.fonts.cell(style);
+        let baseline_x = (x + cell.h - cell.baseline).round();
         for c in s.chars() {
-            let w = c.width().unwrap_or(0) as f32;
             if c != ' ' {
                 if let Some(g) = self.renderer.glyph(self.fonts, c, style) {
                     self.frame.glyph_rotated(layer, &g, baseline_x, y.round(), color);
                 }
             }
-            y += w * cw;
+            y += self.fonts.advance(c, style);
         }
         y
     }

@@ -417,7 +417,7 @@ impl SmartPane {
                 let working = count(|s| s == State::Working);
                 let mut v = Vec::new();
                 if waiting > 0 {
-                    v.push((i18n::plural(waiting, S::SmartWaiting1, S::SmartWaitingN), theme.accent));
+                    v.push((i18n::plural(waiting, S::SmartWaiting1, S::SmartWaitingN), theme.ansi[3]));
                 }
                 if working > 0 {
                     v.push((i18n::plural(working, S::SmartWorking1, S::SmartWorkingN), theme.muted));
@@ -737,12 +737,10 @@ impl SmartPane {
         }
         let web: Vec<&PortRow> = data.ports.iter().filter(|p| p.port.is_web()).collect();
         let others: Vec<&PortRow> = data.ports.iter().filter(|p| !p.port.is_web()).collect();
-        // Textos con la fuente del sistema, como en los agentes: el título y, debajo y en pequeño,
-        // el proceso y su carpeta. El puerto sigue en la del terminal: es un número que se teclea
-        // y así quedan todos en columna.
+        // Con la fuente del sistema, como en los agentes: el puerto y el título y, debajo y en
+        // pequeño, el proceso y su carpeta.
         let (ui, small) = (ctx.fonts.cell(font::UI), ctx.fonts.cell(font::UI | font::SMALL));
         let small_dy = (ui.baseline - small.baseline).round();
-        let num_dy = (ui.baseline - ctx.fonts.cell(font::BOLD).baseline).round();
         let pad_v = (ch * 0.5).round();
         let sub_gap = (ch * 0.12).round();
         let row_h = (ui.h + 2.0 * pad_v + sub_gap + small.h).round();
@@ -778,7 +776,8 @@ impl SmartPane {
         }
 
         let pad = (cw * 1.5).round();
-        let num_w = 7.0 * cw;
+        // La columna del puerto, lo que mide el más ancho posible: no se mueve al cambiar la lista.
+        let num_w = (ctx.text_width_in(":00000", font::UI | font::BOLD) + cw * 1.2).round();
         let bs = (ch * 1.45).round();
         for (i, (p, is_web)) in list.iter().enumerate() {
             let RowAct { top, h, .. } = self.rows[i].clone();
@@ -803,7 +802,7 @@ impl SmartPane {
             // Puerto.
             let num = format!(":{}", p.port.port);
             let num_color = if *is_web && !stopping { theme.accent } else { theme.muted };
-            ctx.text(L_TERM, r.x + pad, line1 + num_dy, &num, num_color, font::BOLD);
+            ctx.text(L_TERM, r.x + pad, line1, &num, num_color, font::UI | font::BOLD);
             let tx = r.x + pad + num_w;
 
             // Botones, centrados en la fila: ir a la pestaña que lo lanzó, abrir, copiar y parar.
@@ -1115,7 +1114,9 @@ pub fn draw_tooltip(ctx: &mut Ctx, anchor: Rect, label: &str, keys: &str, win_w:
     let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
     let pad = (cw * 1.0).round();
     let keys_w = if keys.is_empty() { 0.0 } else { ctx.keys_width(keys) + cw };
-    let w = (ctx.text_width(label) + keys_w + 2.0 * pad).round();
+    // La etiqueta, con la fuente del sistema, como en los tooltips de macOS.
+    let lc = ctx.fonts.cell(font::UI);
+    let w = (ctx.text_width_in(label, font::UI) + keys_w + 2.0 * pad).round();
     let h = (ch * 1.8).round();
     let x = (anchor.x + anchor.w / 2.0 - w / 2.0).min(win_w - w - 6.0 * s).max(6.0 * s).round();
     let y = (anchor.y + anchor.h + 6.0 * s).round();
@@ -1123,8 +1124,8 @@ pub fn draw_tooltip(ctx: &mut Ctx, anchor: Rect, label: &str, keys: &str, win_w:
     let bg = if theme.dark { Color::hex("#1f1f1f").unwrap() } else { Color::hex("#171717").unwrap() };
     let fg = if theme.dark { theme.fg } else { Color::hex("#ffffff").unwrap() };
     ctx.rounded(L_TOP, r, (5.0 * s).round(), bg);
-    let ty = (y + (h - ch) / 2.0).round();
-    ctx.text(L_TOP, x + pad, ty, label, fg, font::REGULAR);
+    let ty = (y + (h - lc.h) / 2.0).round();
+    ctx.text(L_TOP, x + pad, ty, label, fg, font::UI);
     if !keys.is_empty() {
         ctx.keys(L_TOP, keys, x + w - pad, y + h / 2.0, bg, fg.alpha(0.75));
     }
