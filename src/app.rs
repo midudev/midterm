@@ -3532,8 +3532,10 @@ impl App {
     /// Con `BENCH_OUT`, cada 100 ms mira si existe
     /// `$BENCH_OUT/cmd` y ejecuta sus líneas en la ventana actual: `tab`, `closetab`, `window`,
     /// `palette`, `do ACCIÓN` (split, prefs, agents, ports, procs, changes, find, theme…),
+    /// `search TEXTO` (abre el buscador con ese texto), `searchstep` (la coincidencia de encima),
     /// `shot RUTA` (la ventana tal como la compone el sistema, a un PPM),
-    /// `resize N` (N cambios de tamaño, uno cada 30 ms). Al acabar deja `$BENCH_OUT/cmd-done`.
+    /// `resize N` (N cambios de tamaño, uno cada 30 ms), `size ANCHO ALTO` (en puntos). Al acabar
+    /// deja `$BENCH_OUT/cmd-done`.
     fn bench_tick(&mut self) -> Option<Instant> {
         let dir = std::path::PathBuf::from(std::env::var_os("BENCH_OUT")?);
         let now = Instant::now();
@@ -3547,6 +3549,14 @@ impl App {
                     Some("closetab") => self.do_action(Action::CloseTab),
                     Some("window") => self.do_action(Action::NewWindow),
                     Some("palette") => self.open_palette(),
+                    Some("search") => {
+                        self.open_search();
+                        if let Some(s) = self.search.as_mut() {
+                            s.query = it.collect::<Vec<_>>().join(" ");
+                        }
+                        self.update_search();
+                    },
+                    Some("searchstep") => self.search_step(Direction::Left),
                     Some("shot") => {
                         if let (Some(g), Some(path)) = (&self.gfx, it.next()) {
                             bench::window_shot(&g.window, path);
@@ -3572,6 +3582,12 @@ impl App {
                     Some("resize") => {
                         let n = it.next().and_then(|n| n.parse().ok()).unwrap_or(20);
                         BENCH_RESIZE.with(|c| c.set((n, Some(now))));
+                    },
+                    Some("size") => {
+                        let mut n = || it.next().and_then(|n| n.parse::<f64>().ok());
+                        if let (Some(g), Some(w), Some(h)) = (&self.gfx, n(), n()) {
+                            let _ = g.window.request_inner_size(LogicalSize::new(w, h));
+                        }
                     },
                     _ => {},
                 }
