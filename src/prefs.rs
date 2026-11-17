@@ -4,7 +4,7 @@
 //! de esa opción: se conservan los comentarios y el resto del fichero.
 
 use crate::config::{self, Color, Config};
-use crate::draw::{truncate, Ctx};
+use crate::draw::Ctx;
 use crate::font;
 use crate::i18n::{t, tf, Lang, S};
 use crate::layout::Rect;
@@ -936,77 +936,77 @@ pub fn draw(ctx: &mut Ctx, p: &mut Prefs, cfg: &Config, win: (f32, f32), top: f3
     ctx.frame.rect(L_TOP, rect.x, rect.y + head_h, rect.w, line, theme.border);
     ctx.frame.rect(L_TOP, rect.x, rect.y + rect.h - foot_h, rect.w, line, theme.border);
 
+    // Los textos, con la fuente del sistema, como los ajustes de macOS.
+    const UI: u8 = font::UI;
+    const UI_BOLD: u8 = font::UI | font::BOLD;
+    let ui = ctx.fonts.cell(UI);
     let body = Rect::new(rect.x, rect.y + head_h + inner, rect.w, n as f32 * row_h);
-    let head_ty = rect.y + ((head_h - ch) / 2.0).round();
-    let foot_ty = rect.y + rect.h - foot_h + ((foot_h - ch) / 2.0).round();
-    let max_chars = |px: f32| ((px / cw).floor() as usize).max(1);
+    let head_ty = rect.y + ((head_h - ui.h) / 2.0).round();
+    let foot_ty = rect.y + rect.h - foot_h + ((foot_h - ui.h) / 2.0).round();
+    let row_ty = |row: Rect| row.y + ((row_h - ui.h) / 2.0).round();
 
     let mut rows = Vec::new();
     let mut picker_rows = Vec::new();
     if let Some(pk) = &p.picker {
         // Cabecera: nombre del campo y buscador.
-        let x0 = ctx.text(L_TOP, rect.x + 2.0 * cw, head_ty, pk.field.label(), theme.fg, font::BOLD);
-        let x1 = ctx.text(L_TOP, x0 + cw, head_ty, "› ", theme.accent, font::REGULAR);
+        let x0 = ctx.text(L_TOP, rect.x + 2.0 * cw, head_ty, pk.field.label(), theme.fg, UI_BOLD);
+        let x1 = ctx.text(L_TOP, x0 + cw, head_ty, "› ", theme.accent, UI);
         let count = tf(S::PickerCount, &[&pk.results.len(), &pk.options.len()]);
-        let count_w = ctx.text_width(&count);
-        let room = max_chars(rect.x + rect.w - x1 - count_w - 4.0 * cw);
+        let count_w = ctx.text_width_in(&count, UI);
+        let room = (rect.x + rect.w - x1 - count_w - 4.0 * cw).max(cw);
         let (shown, color) = if pk.query.is_empty() {
-            (t(S::PickerFilter).to_string(), theme.muted)
+            (ctx.fit(t(S::PickerFilter), room, UI), theme.muted)
         } else {
-            let q: Vec<char> = pk.query.chars().collect();
-            let skip = q.len().saturating_sub(room);
-            (q[skip..].iter().collect(), theme.fg)
+            // Si no cabe, se ve el final, que es donde se escribe.
+            (ctx.fit_tail(&pk.query, room, UI), theme.fg)
         };
-        let shown = truncate(&shown, room);
-        let end = ctx.text(L_TOP, x1, head_ty, &shown, color, font::REGULAR);
+        let end = ctx.text(L_TOP, x1, head_ty, &shown, color, UI);
         let caret = if pk.query.is_empty() { x1 } else { end };
-        ctx.frame.rect(L_TOP, caret + 1.0, head_ty, (1.5 * s).round(), ch, theme.accent);
-        ctx.text(L_TOP, rect.x + rect.w - 2.0 * cw - count_w, head_ty, &count, theme.muted, font::REGULAR);
+        ctx.frame.rect(L_TOP, caret.round() + 1.0, head_ty, (1.5 * s).round(), ui.h, theme.accent);
+        ctx.text(L_TOP, (rect.x + rect.w - 2.0 * cw - count_w).round(), head_ty, &count, theme.muted, UI);
 
         if pk.results.is_empty() {
-            let ty = body.y + ((row_h - ch) / 2.0).round();
-            ctx.text(L_TOP, rect.x + 3.0 * cw, ty, t(S::PickerEmpty), theme.muted, font::REGULAR);
+            let ty = row_ty(body);
+            ctx.text(L_TOP, rect.x + 3.0 * cw, ty, t(S::PickerEmpty), theme.muted, UI);
         }
         for i in 0..n {
             let idx = pk.scroll + i;
             let Some(&opt) = pk.results.get(idx) else { break };
             let (value, label) = &pk.options[opt];
             let row = Rect::new(rect.x, body.y + i as f32 * row_h, rect.w, row_h);
-            let ty = row.y + ((row_h - ch) / 2.0).round();
+            let ty = row_ty(row);
             let selected = idx == pk.selected;
             if selected {
                 ctx.rect(L_TOP, Rect::new(row.x + 4.0 * s, row.y, row.w - 8.0 * s, row.h), theme.accent.alpha(0.16));
             }
             let current = list_is_current(&pk.original, pk.field, value);
             let tag = if current { t(S::PickerCurrent) } else { "" };
-            let tag_w = ctx.text_width(tag);
-            let label = truncate(label, max_chars(row.w - tag_w - 7.0 * cw));
+            let tag_w = ctx.text_width_in(tag, UI);
+            let label = ctx.fit(label, (row.w - tag_w - 7.0 * cw).max(cw), UI);
             let lc = if selected { theme.fg } else { theme.fg.alpha(0.85) };
-            ctx.text(L_TOP, row.x + 3.0 * cw, ty, &label, lc, font::REGULAR);
+            ctx.text(L_TOP, row.x + 3.0 * cw, ty, &label, lc, UI);
             if current {
-                ctx.text(L_TOP, row.x + row.w - 2.0 * cw - tag_w, ty, tag, theme.muted, font::REGULAR);
+                ctx.text(L_TOP, (row.x + row.w - 2.0 * cw - tag_w).round(), ty, tag, theme.muted, UI);
             }
             picker_rows.push((idx, row));
         }
-        let hint = t(S::PickerHint);
-        ctx.text(L_TOP, rect.x + 2.0 * cw, foot_ty, &truncate(hint, max_chars(rect.w - 4.0 * cw)), theme.muted, 0);
+        let hint = ctx.fit(t(S::PickerHint), rect.w - 4.0 * cw, UI);
+        ctx.text(L_TOP, rect.x + 2.0 * cw, foot_ty, &hint, theme.muted, UI);
     } else {
-        ctx.text(L_TOP, rect.x + 2.0 * cw, head_ty, t(S::PrefsTitle), theme.fg, font::BOLD);
-        let title_w = ctx.text_width(t(S::PrefsTitle));
-        let path = config_path_label();
-        let path = truncate(&path, max_chars(rect.w - title_w - 7.0 * cw));
-        let pw = ctx.text_width(&path);
-        ctx.text(L_TOP, rect.x + rect.w - 2.0 * cw - pw, head_ty, &path, theme.muted, font::REGULAR);
+        let title_end = ctx.text(L_TOP, rect.x + 2.0 * cw, head_ty, t(S::PrefsTitle), theme.fg, UI_BOLD);
+        let path = ctx.fit(&config_path_label(), (rect.x + rect.w - title_end - 5.0 * cw).max(cw), UI);
+        let pw = ctx.text_width_in(&path, UI);
+        ctx.text(L_TOP, (rect.x + rect.w - 2.0 * cw - pw).round(), head_ty, &path, theme.muted, UI);
 
         let xr = rect.x + rect.w - 2.0 * cw;
         for i in 0..n {
             let entry = p.scroll + i;
             let Some(e) = ENTRIES.get(entry) else { break };
             let row = Rect::new(rect.x, body.y + i as f32 * row_h, rect.w, row_h);
-            let ty = row.y + ((row_h - ch) / 2.0).round();
+            let ty = row_ty(row);
             let f = match e {
                 Entry::Section(name) => {
-                    ctx.text(L_TOP, row.x + 2.0 * cw, ty, &t(*name).to_uppercase(), theme.muted, font::BOLD);
+                    ctx.text(L_TOP, row.x + 2.0 * cw, ty, &t(*name).to_uppercase(), theme.muted, UI_BOLD);
                     continue;
                 },
                 Entry::Field(f) => *f,
@@ -1016,8 +1016,7 @@ pub fn draw(ctx: &mut Ctx, p: &mut Prefs, cfg: &Config, win: (f32, f32), top: f3
                 ctx.rect(L_TOP, Rect::new(row.x + 4.0 * s, row.y, row.w - 8.0 * s, row.h), theme.accent.alpha(0.16));
             }
             let lc = if selected { theme.fg } else { theme.fg.alpha(0.85) };
-            ctx.text(L_TOP, row.x + 3.0 * cw, ty, f.label(), lc, font::REGULAR);
-            let label_end = row.x + 3.0 * cw + ctx.text_width(f.label());
+            let label_end = ctx.text(L_TOP, row.x + 3.0 * cw, ty, f.label(), lc, UI);
 
             let mut hit = RowHit { entry, rect: row, minus: Rect::default(), plus: Rect::default() };
             match f.kind() {
@@ -1053,15 +1052,19 @@ pub fn draw(ctx: &mut Ctx, p: &mut Prefs, cfg: &Config, win: (f32, f32), top: f3
                     let sw = (ch * 0.5).round();
                     let gap = (3.0 * s).round();
                     let sw_total = if swatches.is_empty() { 0.0 } else { swatches.len() as f32 * (sw + gap) + cw };
-                    let room = xr - label_end - 6.0 * cw - sw_total;
-                    let value = truncate(&value_label(cfg, f), max_chars(room));
-                    let vw = ctx.text_width(&value);
+                    let room = (xr - label_end - 6.0 * cw - sw_total).max(cw);
+                    let value = ctx.fit(&value_label(cfg, f), room, UI);
+                    let vw = ctx.text_width_in(&value, UI);
+                    // Las flechas, centradas en su hueco de una celda: la fuente es proporcional.
+                    let centered = |cell_x: f32, w: f32| (cell_x + (cw - w) / 2.0).round();
                     let plus_x = xr - cw;
-                    let vx = plus_x - cw - vw;
+                    let vx = (plus_x - cw - vw).round();
                     let minus_x = vx - 2.0 * cw;
-                    ctx.text(L_TOP, plus_x, ty, "›", arrows, font::REGULAR);
-                    ctx.text(L_TOP, vx, ty, &value, vc, font::REGULAR);
-                    ctx.text(L_TOP, minus_x, ty, "‹", arrows, font::REGULAR);
+                    let px = centered(plus_x, ctx.text_width_in("›", UI));
+                    let mx = centered(minus_x, ctx.text_width_in("‹", UI));
+                    ctx.text(L_TOP, px, ty, "›", arrows, UI);
+                    ctx.text(L_TOP, vx, ty, &value, vc, UI);
+                    ctx.text(L_TOP, mx, ty, "‹", arrows, UI);
                     hit.minus = Rect::new(minus_x - 0.75 * cw, row.y, 2.5 * cw, row_h);
                     hit.plus = Rect::new(plus_x - 0.75 * cw, row.y, 2.5 * cw, row_h);
                     if !swatches.is_empty() {
@@ -1085,10 +1088,10 @@ pub fn draw(ctx: &mut Ctx, p: &mut Prefs, cfg: &Config, win: (f32, f32), top: f3
             Kind::List => t(S::HintList),
             Kind::Button => t(S::HintOpen),
         };
-        let kw = ctx.text_width(keys);
-        let help = truncate(f.help(), max_chars(rect.w - kw - 6.0 * cw));
-        ctx.text(L_TOP, rect.x + 2.0 * cw, foot_ty, &help, theme.muted, font::REGULAR);
-        ctx.text(L_TOP, rect.x + rect.w - 2.0 * cw - kw, foot_ty, keys, theme.muted.alpha(0.8), font::REGULAR);
+        let kw = ctx.text_width_in(keys, UI);
+        let help = ctx.fit(f.help(), (rect.w - kw - 6.0 * cw).max(cw), UI);
+        ctx.text(L_TOP, rect.x + 2.0 * cw, foot_ty, &help, theme.muted, UI);
+        ctx.text(L_TOP, (rect.x + rect.w - 2.0 * cw - kw).round(), foot_ty, keys, theme.muted.alpha(0.8), UI);
     }
 
     p.last = Some(PrefsLayout { rect, cap, rows, picker_rows });

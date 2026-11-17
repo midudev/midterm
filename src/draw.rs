@@ -1630,6 +1630,7 @@ pub fn palette_layout(fonts: &Fonts, scale: f32, win_w: f32, top: f32, results: 
 }
 
 /// `hover` es la fila (en pantalla) bajo el ratón: se tiñe más flojo que la seleccionada.
+/// Con la fuente del sistema, como las paletas de macOS; los atajos, con sus teclas.
 pub fn draw_palette(
     ctx: &mut Ctx,
     layout: &PaletteLayout,
@@ -1638,22 +1639,30 @@ pub fn draw_palette(
     hover: Option<usize>,
     win: (f32, f32),
 ) {
+    const UI: u8 = font::UI;
     let theme = ctx.theme;
     let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
+    let ui = ctx.fonts.cell(UI);
     ctx.frame.rect(L_TOP, 0.0, 0.0, win.0, win.1, Color([0.0, 0.0, 0.0, if theme.dark { 0.35 } else { 0.12 }]));
     let r = layout.rect;
     let bg = if theme.dark { Color::hex("#0a0a0a").unwrap() } else { theme.bg };
     ctx.rect(L_TOP, r, bg);
     ctx.border(L_TOP, r, ctx.scale.round().max(1.0), theme.border);
+    // Las marcas de delante («›», «$») van en una columna fija: con una fuente proporcional, el
+    // texto que las sigue queda alineado en todas las filas.
+    let mark_x = r.x + 1.5 * cw;
+    let text_x = (mark_x + ctx.text_width_in("$ ", UI).max(ctx.text_width_in("› ", UI))).round();
+    let right = r.x + r.w - 1.5 * cw;
     let input_h = (ch * 2.2).round();
-    let ty = r.y + ((input_h - ch) / 2.0).round();
-    let x = ctx.text(L_TOP, r.x + 1.5 * cw, ty, "› ", theme.accent, font::REGULAR);
+    let ty = r.y + ((input_h - ui.h) / 2.0).round();
+    ctx.text(L_TOP, mark_x, ty, "›", theme.accent, UI);
     let shown =
         if pal.query.is_empty() { crate::i18n::t(crate::i18n::S::PalettePlaceholder) } else { pal.query.as_str() };
     let color = if pal.query.is_empty() { theme.muted } else { theme.fg };
-    let end = ctx.text(L_TOP, x, ty, &truncate(shown, ((r.w / cw) as usize).saturating_sub(6)), color, font::REGULAR);
-    let caret_x = if pal.query.is_empty() { x } else { end };
-    ctx.frame.rect(L_TOP, caret_x + 1.0, ty, (1.5 * ctx.scale).round(), ch, theme.accent);
+    let shown = ctx.fit(shown, right - text_x, UI);
+    let end = ctx.text(L_TOP, text_x, ty, &shown, color, UI);
+    let caret_x = if pal.query.is_empty() { text_x } else { end };
+    ctx.frame.rect(L_TOP, caret_x.round() + 1.0, ty, (1.5 * ctx.scale).round(), ui.h, theme.accent);
     if !layout.rows.is_empty() {
         let sep = ctx.scale.round().max(1.0);
         ctx.frame.rect(L_TOP, r.x, r.y + input_h, r.w, sep, theme.border);
@@ -1676,30 +1685,20 @@ pub fn draw_palette(
                 theme.accent.alpha(tint),
             );
         }
-        let ty = row.y + ((row.h - ch) / 2.0).round();
+        let ty = row.y + ((row.h - ui.h) / 2.0).round();
         let keys = matches!(item.kind, ItemKind::Action(_));
-        let hint_w = if keys { ctx.keys_width(&item.hint) } else { ctx.text_width(&item.hint) };
-        let max_label = (((row.w - hint_w) / cw) as usize).saturating_sub(6).max(4);
-        let (prefix, pcolor) = match item.kind {
-            ItemKind::Action(_) => ("  ", theme.muted),
-            ItemKind::History(_) => ("$ ", theme.muted),
-        };
-        let x = ctx.text(L_TOP, row.x + 1.5 * cw, ty, prefix, pcolor, font::REGULAR);
-        ctx.text(
-            L_TOP,
-            x,
-            ty,
-            &truncate(&item.label, max_label),
-            if tint > 0.0 { theme.fg } else { theme.fg.alpha(0.85) },
-            font::REGULAR,
-        );
-        let right = row.x + row.w - 1.5 * cw;
+        let hint_w = if keys { ctx.keys_width(&item.hint) } else { ctx.text_width_in(&item.hint, UI) };
+        if matches!(item.kind, ItemKind::History(_)) {
+            ctx.text(L_TOP, mark_x, ty, "$", theme.muted, UI);
+        }
+        let label = ctx.fit(&item.label, (right - hint_w - 2.0 * cw - text_x).max(cw), UI);
+        ctx.text(L_TOP, text_x, ty, &label, if tint > 0.0 { theme.fg } else { theme.fg.alpha(0.85) }, UI);
         if keys {
             let under = bg.mix(theme.accent, tint);
             let fg = if tint > 0.0 { theme.fg.mix(theme.muted, 0.3) } else { theme.muted };
             ctx.keys(L_TOP, &item.hint, right, row.y + row.h / 2.0, under, fg);
         } else {
-            ctx.text(L_TOP, right - hint_w, ty, &item.hint, theme.muted, font::REGULAR);
+            ctx.text(L_TOP, (right - hint_w).round(), ty, &item.hint, theme.muted, UI);
         }
     }
 }
