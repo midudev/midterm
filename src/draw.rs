@@ -1240,13 +1240,7 @@ pub fn draw_tab_bar(
                 let cut = Rect::new(x - ring, y - ring, logo_px + 2.0 * ring, logo_px + 2.0 * ring);
                 ctx.rounded(L_UI, cut, cut.w / 2.0, bg);
             }
-            let (ink, own) = ctx.renderer.logo(agent, logo_px as u32);
-            if let Some(g) = ink {
-                ctx.frame.glyph(L_UI, &g, x, y, color);
-            }
-            if let Some(g) = own {
-                ctx.frame.glyph(L_UI, &g, x, y, theme.fg.alpha(alpha));
-            }
+            draw_logo(ctx, L_UI, agent, x, y, logo_px, color, alpha);
         }
         if let Some(g) = shell.then(|| ctx.renderer.icon(Icon::Terminal, logo_px as u32)).flatten() {
             ctx.frame.glyph(L_UI, &g, logo_x, y, color);
@@ -1260,28 +1254,7 @@ pub fn draw_tab_bar(
                 (logo_x + size / 2.0, p.y + p.h / 2.0)
             };
             let (mx, my) = (mx.round(), my.round());
-            if shown > 0 {
-                // Un hueco del color de la pestaña la separa del logo.
-                let cut = size + 2.0 * (1.5 * s).round().max(1.0);
-                ctx.rounded(L_BADGE, Rect::new(mx - cut / 2.0, my - cut / 2.0, cut, cut), cut / 2.0, bg);
-                if c.is_none() {
-                    // El anillo gira sobre un disco oscuro (claro en los temas claros), con un
-                    // borde fino, para que no se mezcle con el logo.
-                    let disc = if theme.dark { Color::hex("#000000") } else { Color::hex("#ffffff") };
-                    let edge = cut + 2.0 * line;
-                    ctx.rounded(L_BADGE, Rect::new(mx - edge / 2.0, my - edge / 2.0, edge, edge), edge / 2.0, tint(0.16));
-                    if let Some(disc) = disc {
-                        ctx.rounded(L_BADGE, Rect::new(mx - cut / 2.0, my - cut / 2.0, cut, cut), cut / 2.0, disc);
-                    }
-                }
-            }
-            match c {
-                None => {
-                    let c = if t.active || is_hovered { theme.fg } else { theme.fg.mix(theme.muted, 0.35) };
-                    draw_ring_spinner(ctx, L_BADGE, mx, my, size, spin, c);
-                },
-                Some(c) => ctx.rounded(L_BADGE, Rect::new(mx - size / 2.0, my - size / 2.0, size, size), size / 2.0, c),
-            }
+            draw_badge(ctx, L_BADGE, mx, my, size, c, (shown > 0).then_some(bg), t.active || is_hovered, spin);
         }
 
         if is_hovered {
@@ -1316,54 +1289,118 @@ pub struct Folded<'a> {
     pub rect: Rect,
     /// Lo que ejecuta (o la carpeta), como el título de una pestaña.
     pub label: &'a str,
+    /// El agente que se ejecuta en él: su logo va arriba. Sin agente, `icon` (la terminal, o el
+    /// del panel inteligente).
+    pub agent: Option<Agent>,
+    pub icon: Icon,
     pub status: Activity,
     /// Terminó un comando mientras estaba plegado: `true` si fue bien.
     pub done: Option<bool>,
     pub hovered: bool,
 }
 
-/// Panel plegado: una pestaña vertical, como las de la barra pero de lado, con el nombre de lo
-/// que ejecuta leído de arriba abajo y encima el indicador de actividad.
+/// Panel plegado: una pestaña vertical, con el diseño de las de la barra pero de lado. Arriba,
+/// el logo del agente (o un icono) con el estado como insignia; debajo, el título con la fuente
+/// del sistema, leído de arriba abajo.
 pub fn draw_folded(ctx: &mut Ctx, f: &Folded, spin: u64) {
     let theme = ctx.theme;
-    let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
     let s = ctx.scale;
     let tint = |t: f32| theme.chrome.mix(theme.fg, t);
     let r = f.rect;
-    ctx.rect(L_TERM, r, theme.chrome);
-    let margin = (4.0 * s).round();
-    let pill = Rect::new(r.x + margin, r.y + margin, r.w - 2.0 * margin, r.h - 2.0 * margin);
-    if pill.w <= 0.0 || pill.h <= 0.0 {
+    if r.w <= 0.0 || r.h <= 0.0 {
         return;
     }
-    if f.hovered {
-        ctx.rounded(L_DECOR, pill, (6.0 * s).round(), tint(0.06));
-    }
+    // El fondo de la barra, un poco hundido; bajo el ratón, el de una pestaña bajo el ratón.
+    let bg = if f.hovered { tint(0.08) } else { tint(0.04) };
+    ctx.rect(L_TERM, r, bg);
     let color = if f.hovered { theme.fg.mix(theme.muted, 0.35) } else { theme.muted };
-    let cx = pill.x + pill.w / 2.0;
-    let mut y = pill.y + (10.0 * s).round();
-    let spinner = (12.0 * s).round();
-    let dot = (6.0 * s).round();
+
+    // El logo, centrado en el cuadrado de arriba (de lado a lado de la pestaña).
+    let logo_px = (14.0 * s).round();
+    let x = (r.x + (r.w - logo_px) / 2.0).round();
+    let y = (r.y + (r.w - logo_px) / 2.0).round();
+    match f.agent {
+        Some(agent) => draw_logo(ctx, L_DECOR, agent, x, y, logo_px, color, if f.hovered { 1.0 } else { 0.8 }),
+        None => {
+            if let Some(g) = ctx.renderer.icon(f.icon, logo_px as u32) {
+                ctx.frame.glyph(L_DECOR, &g, x, y, color);
+            }
+        },
+    }
+    let ring = (8.0 * s).round();
+    let d = (6.0 * s).round();
     let mark = match f.status {
-        Activity::Busy => Some((spinner, None)),
-        Activity::Waiting => Some((dot, Some(theme.ansi[3]))),
-        Activity::Idle => f.done.map(|ok| (dot, Some(if ok { theme.success } else { theme.error }))),
+        Activity::Busy => Some((ring, None)),
+        Activity::Waiting => Some((d, Some(theme.ansi[3]))),
+        Activity::Idle => f.done.map(|ok| (d, Some(if ok { theme.success } else { theme.error }))),
     };
     if let Some((size, c)) = mark {
-        match c {
-            None => draw_spinner(ctx, L_DECOR, cx, y + size / 2.0, size, spin, color),
-            Some(c) => {
-                let d = Rect::new((cx - size / 2.0).round(), y.round(), size, size);
-                ctx.rounded(L_DECOR, d, size / 2.0, c);
-            },
-        }
-        y += size + (8.0 * s).round();
+        // Encima de los glifos (el logo), que en su capa taparían la insignia.
+        let (mx, my) = ((x + logo_px - s.round()).round(), (y + s.round()).round());
+        draw_badge(ctx, L_PANE_UI, mx, my, size, c, Some(bg), f.hovered, spin);
     }
-    let room = pill.y + pill.h - (10.0 * s).round() - y;
-    let max_chars = (room / cw).floor();
-    if max_chars >= 1.0 {
-        let label = truncate(f.label, max_chars as usize);
-        ctx.text_down(L_DECOR, (cx - ch / 2.0).round(), y, &label, color, font::REGULAR);
+
+    let lc = ctx.fonts.cell(TAB_FONT);
+    let top = y + logo_px + (6.0 * s).round();
+    let room = r.y + r.h - top - (8.0 * s).round();
+    if room >= lc.w {
+        let label = ctx.fit(f.label, room, TAB_FONT);
+        ctx.text_down(L_DECOR, (r.x + (r.w - lc.h) / 2.0).round(), top, &label, color, TAB_FONT);
+    }
+}
+
+/// Logo de `agent`, de `px` de lado, en (`x`, `y`): la tinta, de `color`; lo que tiene color
+/// propio, con opacidad `alpha` (se apaga un poco en las pestañas de fondo, como el título).
+#[allow(clippy::too_many_arguments)]
+fn draw_logo(ctx: &mut Ctx, layer: usize, agent: Agent, x: f32, y: f32, px: f32, color: Color, alpha: f32) {
+    let (ink, own) = ctx.renderer.logo(agent, px as u32);
+    if let Some(g) = ink {
+        ctx.frame.glyph(layer, &g, x, y, color);
+    }
+    if let Some(g) = own {
+        ctx.frame.glyph(layer, &g, x, y, ctx.theme.fg.alpha(alpha));
+    }
+}
+
+/// Insignia de estado de una pestaña, centrada en (`mx`, `my`): el anillo que gira (`c` vacío)
+/// o un punto de color `c`. Sobre un logo, `bg` (el fondo de la pestaña) abre un hueco que la
+/// separa de él. `lit`: pestaña activa o bajo el ratón.
+#[allow(clippy::too_many_arguments)]
+fn draw_badge(
+    ctx: &mut Ctx,
+    layer: usize,
+    mx: f32,
+    my: f32,
+    size: f32,
+    c: Option<Color>,
+    bg: Option<Color>,
+    lit: bool,
+    spin: u64,
+) {
+    let theme = ctx.theme;
+    let s = ctx.scale;
+    let line = s.round().max(1.0);
+    if let Some(bg) = bg {
+        let cut = size + 2.0 * (1.5 * s).round().max(1.0);
+        ctx.rounded(layer, Rect::new(mx - cut / 2.0, my - cut / 2.0, cut, cut), cut / 2.0, bg);
+        if c.is_none() {
+            // El anillo gira sobre un disco oscuro (claro en los temas claros), con un borde
+            // fino, para que no se mezcle con el logo.
+            let disc = if theme.dark { Color::hex("#000000") } else { Color::hex("#ffffff") };
+            let edge = cut + 2.0 * line;
+            let rim = theme.chrome.mix(theme.fg, 0.16);
+            ctx.rounded(layer, Rect::new(mx - edge / 2.0, my - edge / 2.0, edge, edge), edge / 2.0, rim);
+            if let Some(disc) = disc {
+                ctx.rounded(layer, Rect::new(mx - cut / 2.0, my - cut / 2.0, cut, cut), cut / 2.0, disc);
+            }
+        }
+    }
+    match c {
+        None => {
+            let c = if lit { theme.fg } else { theme.fg.mix(theme.muted, 0.35) };
+            draw_ring_spinner(ctx, layer, mx, my, size, spin, c);
+        },
+        Some(c) => ctx.rounded(layer, Rect::new(mx - size / 2.0, my - size / 2.0, size, size), size / 2.0, c),
     }
 }
 

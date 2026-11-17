@@ -2729,6 +2729,8 @@ impl App {
                         let f = draw::Folded {
                             rect: *rect,
                             label: sp.kind.title(),
+                            agent: None,
+                            icon: sp.kind.icon(),
                             status: Self::smart_folded_status(sp.kind, &agent_rows),
                             done: None,
                             hovered: self.mouse.folded == Some(*pid),
@@ -2746,6 +2748,8 @@ impl App {
                     let f = draw::Folded {
                         rect: *rect,
                         label: &label,
+                        agent: pane.agent,
+                        icon: crate::icons::Icon::Terminal,
                         status: pane.activity(),
                         done: pane.done_folded,
                         hovered: self.mouse.folded == Some(*pid),
