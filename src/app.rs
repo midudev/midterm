@@ -417,6 +417,7 @@ impl App {
         }
 
         let window = el.create_window(attrs).map_err(|_| i18n::t(S::WindowFailed))?;
+        windows::keep_window_still(&window);
         let renderer = Renderer::new(&window).map_err(|e| i18n::tf(S::MetalFailed, &[&e]))?;
         let scale = window.scale_factor() as f32;
         let fonts = Fonts::load(self.cfg.font_family.as_deref(), self.font_size(), scale, self.cfg.line_height)?;
@@ -2353,14 +2354,11 @@ impl App {
         if button == MouseButton::Left {
             let now = Instant::now();
             let double = self.mouse.last_bar_click.is_some_and(|t| now.duration_since(t) < Duration::from_millis(400));
-            self.mouse.last_bar_click = Some(now);
+            // Tras un doble clic el siguiente vuelve a ser el primero: un triple no deshace el zoom.
+            self.mouse.last_bar_click = if double { None } else { Some(now) };
             if let Some(g) = &self.gfx {
                 if double {
-                    // En la franja de la barra de título nativa macOS ya amplía (o restaura) la
-                    // ventana: hacerlo también aquí la devolvía enseguida a su tamaño.
-                    if f64::from(y / g.scale) >= windows::native_titlebar_height(&g.window) {
-                        windows::toggle_zoom(&g.window);
-                    }
+                    windows::titlebar_double_click(&g.window);
                 } else {
                     let _ = g.window.drag_window();
                 }

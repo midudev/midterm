@@ -172,33 +172,69 @@ pub(super) fn toggle_zoom(window: &Window) {
     window.set_maximized(!window.is_maximized());
 }
 
-/// Alto, en puntos, de la franja de arriba que macOS trata como barra de título (32 pt en macOS
-/// 27): ahí el doble clic ya lo atiende él, con la acción de Ajustes del Sistema, aunque también
-/// nos llegue. La barra de pestañas es más alta, así que solo su parte de abajo es nuestra.
+/// Que macOS no mueva la ventana por su cuenta al pulsar en nuestra vista. Con el contenido
+/// bajo la barra de título, que `center_window_buttons` estira a todo el alto de la de pestañas,
+/// AppKit pregunta a la vista si un clic ahí puede mover la ventana; `NSView` dice que sí
+/// mientras no sea opaca, y entonces es el servidor de ventanas quien la arrastra (aunque se
+/// pulse en una pestaña) y quien atiende el doble clic, que chocaba con el nuestro. Así toda la
+/// barra es nuestra: `tab_bar_click` mueve la ventana desde los huecos y hace el doble clic.
 #[cfg(target_os = "macos")]
-pub(super) fn native_titlebar_height(window: &Window) -> f64 {
-    use objc2::msg_send;
-    use objc2::runtime::AnyObject;
-    use objc2_foundation::NSRect;
+pub(super) fn keep_window_still(window: &Window) {
+    use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
+    use objc2::{ffi, msg_send, sel};
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-    let Ok(handle) = window.window_handle() else { return 0.0 };
-    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return 0.0 };
+    unsafe extern "C-unwind" fn no(_this: *mut AnyObject, _cmd: Sel) -> Bool {
+        Bool::NO
+    }
+
+    let Ok(handle) = window.window_handle() else { return };
+    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return };
     let view = h.ns_view.as_ptr().cast::<AnyObject>();
-    // SAFETY: la vista y su ventana viven mientras exista `window`, y esto corre en el hilo
-    // principal (el de los eventos).
+    // SAFETY: la vista vive mientras exista `window` y esto corre en el hilo principal. La
+    // función tiene la firma de `-(BOOL)mouseDownCanMoveWindow` ("B@:" en Apple Silicon) y
+    // vale para todas las vistas de winit, que son de la misma clase.
     unsafe {
-        let ns_window: *mut AnyObject = msg_send![&*view, window];
-        let Some(ns_window) = ns_window.as_ref() else { return 0.0 };
-        let frame: NSRect = msg_send![ns_window, frame];
-        let layout: NSRect = msg_send![ns_window, contentLayoutRect];
-        (frame.size.height - layout.size.height).max(0.0)
+        let class: *const AnyClass = msg_send![&*view, class];
+        let imp = std::mem::transmute::<unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool, Imp>(no);
+        ffi::class_replaceMethod(class.cast_mut(), sel!(mouseDownCanMoveWindow), imp, c"B@:".as_ptr());
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(super) fn native_titlebar_height(_window: &Window) -> f64 {
-    0.0
+pub(super) fn keep_window_still(_window: &Window) {}
+
+/// El doble clic en la barra de pestañas: lo que pida Ajustes del Sistema (Escritorio y Dock,
+/// "Doble clic en la barra de título de una ventana para"). Minimizar, no hacer nada o, si no,
+/// ampliar con `toggle_zoom`.
+#[cfg(target_os = "macos")]
+pub(super) fn titlebar_double_click(window: &Window) {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2_foundation::NSString;
+
+    // SAFETY: `standardUserDefaults` y `stringForKey:` devuelven objetos autoliberados (o nil)
+    // que solo se leen aquí, en el hilo principal.
+    let action = unsafe {
+        let Some(class) = AnyClass::get(c"NSUserDefaults") else { return toggle_zoom(window) };
+        let defaults: *mut AnyObject = msg_send![class, standardUserDefaults];
+        let key = NSString::from_str("AppleActionOnDoubleClick");
+        let value: *const NSString = match defaults.as_ref() {
+            Some(d) => msg_send![d, stringForKey: &*key],
+            None => std::ptr::null(),
+        };
+        value.as_ref().map(|s| s.to_string())
+    };
+    match action.as_deref() {
+        Some("Minimize") => window.set_minimized(true),
+        Some("None") => {},
+        _ => toggle_zoom(window),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn titlebar_double_click(window: &Window) {
+    toggle_zoom(window);
 }
 
 /// Dónde está ahora el ratón dentro de la ventana, en píxeles físicos y con el origen arriba a
