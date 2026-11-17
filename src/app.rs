@@ -3532,6 +3532,7 @@ impl App {
     /// `$BENCH_OUT/cmd` y ejecuta sus líneas en la ventana actual: `tab`, `closetab`, `window`,
     /// `palette`, `do ACCIÓN` (split, prefs, agents, ports, procs, changes, find, theme…),
     /// `search TEXTO` (abre el buscador con ese texto), `searchstep` (la coincidencia de encima),
+    /// `tabdrag I X Y` (agarra la pestaña I y la lleva a X, Y en puntos), `tabcancel`,
     /// `shot RUTA` (la ventana tal como la compone el sistema, a un PPM),
     /// `resize N` (N cambios de tamaño, uno cada 30 ms), `size ANCHO ALTO` (en puntos). Al acabar
     /// deja `$BENCH_OUT/cmd-done`.
@@ -3556,6 +3557,19 @@ impl App {
                         self.update_search();
                     },
                     Some("searchstep") => self.search_step(Direction::Left),
+                    Some("tabdrag") => {
+                        // Agarra la pestaña I por el centro y la lleva a (X, Y), en puntos.
+                        let mut n = || it.next().and_then(|n| n.parse::<f32>().ok());
+                        let (Some(i), Some(x), Some(y)) = (n(), n(), n()) else { continue };
+                        let (i, s) = (i as usize, self.gfx.as_ref().map_or(1.0, |g| g.scale));
+                        let pill = self.layout.bar.as_ref().and_then(|b| b.tabs.get(i)).map(|h| h.pill);
+                        if let Some(p) = pill {
+                            self.select_tab(i);
+                            self.begin_tab_drag(i, p.x + p.w / 2.0, p.y + p.h / 2.0);
+                            self.tab_drag_move(x * s, y * s);
+                        }
+                    },
+                    Some("tabcancel") => self.cancel_tab_drag(),
                     Some("shot") => {
                         if let (Some(g), Some(path)) = (&self.gfx, it.next()) {
                             bench::window_shot(&g.window, path);

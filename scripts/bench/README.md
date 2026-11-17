@@ -73,6 +73,7 @@ las líneas `cpu_frame` de `$O/stderr`).
   renderer (`settle`, `park`, `volátil`).
 - `$BENCH_OUT/cmd`: órdenes para la ventana (`tab`, `closetab`, `window`, `palette`, `resize N`,
   `shot RUTA` (vuelca a un PPM la ventana tal como la compone el sistema: lo que se ve),
+  `tabdrag I X Y` (agarra la pestaña I por el centro y la lleva a X, Y en puntos), `tabcancel`,
   `do split|prefs|agents|ports|procs|changes|find|theme|zoomin|selectall`); al acabar aparece
   `$BENCH_OUT/cmd-done`.
 
