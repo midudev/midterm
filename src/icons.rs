@@ -87,10 +87,11 @@ impl Icon {
         }
     }
 
-    /// Clave para la caché de glifos: un carácter del plano privado por icono y tamaño.
+    /// Clave para la caché de glifos: un carácter de los planos privados (15 y 16) por icono y
+    /// tamaño. Con 0x800 tamaños por icono caben 63 iconos antes del último carácter de Unicode.
     pub fn cache_key(self, size: u32) -> char {
-        let base = 0xF0000 + (self as u32) * 0x1000;
-        char::from_u32(base + size.min(0xFFF)).unwrap_or('\u{F0000}')
+        let base = 0xF0000 + (self as u32) * 0x800;
+        char::from_u32(base + size.min(0x7FF)).unwrap_or('\u{F0000}')
     }
 
     fn shape(self) -> Shape {
@@ -339,6 +340,27 @@ impl Icon {
     }
 }
 
+/// Contorno de un escudo (el de Lucide), cerrado.
+fn shield() -> Vec<(f32, f32)> {
+    let mut right = vec![(12.0, 2.3)];
+    quad(&mut right, (12.0, 2.3), (15.0, 5.0), (20.0, 5.3));
+    right.push((20.0, 13.0));
+    quad(&mut right, (20.0, 13.0), (20.0, 19.5), (12.0, 21.9));
+    // El lado izquierdo es el reflejo del derecho.
+    let left: Vec<(f32, f32)> = right.iter().rev().skip(1).map(|&(x, y)| (24.0 - x, y)).collect();
+    right.extend(left);
+    right
+}
+
+/// Añade los puntos de una curva de Bézier cuadrática (sin el primero).
+fn quad(out: &mut Vec<(f32, f32)>, a: (f32, f32), c: (f32, f32), b: (f32, f32)) {
+    for i in 1..=12 {
+        let t = i as f32 / 12.0;
+        let u = 1.0 - t;
+        out.push((u * u * a.0 + 2.0 * u * t * c.0 + t * t * b.0, u * u * a.1 + 2.0 * u * t * c.1 + t * t * b.1));
+    }
+}
+
 /// Rectángulo de esquinas redondeadas, cerrado.
 fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Vec<(f32, f32)> {
     let mut p = Vec::new();
@@ -453,6 +475,9 @@ mod tests {
             assert!(ink > 25 && ink < 32 * 32 / 2, "{c}: {ink}");
         }
         assert_eq!(Icon::for_key('A'), None);
+        // Cada icono tiene su clave en la caché (antes, a partir del 32 se repetían).
+        let keys = [Icon::Folder, Icon::Check, Icon::PanelLeftClose, Icon::Filter, Icon::SquarePen].map(|i| i.cache_key(40));
+        assert!(keys.iter().enumerate().all(|(i, k)| !keys[..i].contains(k)), "{keys:?}");
         // El centro de ⌘ es el hueco del cuadrado, no trazo.
         assert_eq!(rasterize(Icon::Command, 24)[12 * 24 + 12], 0);
         // Centro de la carpeta vacío; centro del círculo de la rama también.

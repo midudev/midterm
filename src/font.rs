@@ -21,9 +21,15 @@ pub const BADGE: u8 = 8;
 /// Sus caracteres no miden todos lo mismo: el avance de cada uno lo da `Fonts::advance`.
 pub const UI: u8 = 16;
 
+/// Con `UI`, la fuente del sistema en grande: el título de la pantalla de inicio. Sola es la
+/// normal; con `BOLD`, la enfatizada.
+pub const HERO: u8 = 32;
+
 /// Tamaño de la fuente del sistema respecto a la del terminal: la normal y la pequeña.
 const UI_RATIO: f32 = 0.96;
 const UI_SMALL_RATIO: f32 = 0.86;
+/// Tamaño del título de la pantalla de inicio respecto a la del terminal.
+const HERO_RATIO: f32 = 2.15;
 
 /// Tamaño de la fuente pequeña respecto a la del terminal.
 const SMALL_RATIO: f32 = 0.88;
@@ -55,8 +61,8 @@ pub struct Fonts {
     badge_key: FontKey,
     badge_size: Size,
     badge: Cell,
-    /// La fuente del sistema: normal, enfatizada y pequeña.
-    ui: [system::Face; 3],
+    /// La fuente del sistema: normal, enfatizada, pequeña y la grande (normal y enfatizada).
+    ui: [system::Face; 5],
     /// Avances ya medidos de la fuente del sistema, por carácter y cara.
     advances: RefCell<HashMap<(char, u8), f32>>,
     /// Medidas de celda en píxeles físicos.
@@ -164,6 +170,8 @@ impl Fonts {
                 system::Face::new(false, (px * UI_RATIO).round().max(1.0)),
                 system::Face::new(true, (px * UI_RATIO).round().max(1.0)),
                 system::Face::new(false, (px * UI_SMALL_RATIO).round().max(1.0)),
+                system::Face::new(false, (px * HERO_RATIO).round().max(1.0)),
+                system::Face::new(true, (px * HERO_RATIO).round().max(1.0)),
             ],
             advances: RefCell::new(HashMap::new()),
             cell_w,
@@ -227,7 +235,9 @@ impl Fonts {
 
 /// Cara de la fuente del sistema con la que se dibuja `style`.
 fn ui_face(style: u8) -> usize {
-    if style & SMALL != 0 {
+    if style & HERO != 0 {
+        3 + (style & BOLD) as usize
+    } else if style & SMALL != 0 {
         2
     } else {
         (style & BOLD) as usize

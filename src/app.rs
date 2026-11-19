@@ -28,16 +28,21 @@ use crate::history::{self, HistoryMenu};
 use crate::i18n::{self, S};
 use crate::input::{self, KeyMods};
 use crate::layout::{self, Dir, Divider, Node, Rect};
-use crate::palette::{Action, ItemKind, Palette};
+use crate::palette::{Action, Item, Palette};
 use crate::pane::{self, Activity, Dims, Pane, SpawnOptions, UserEvent};
 use crate::prefs::{self, Prefs};
 use crate::renderer::{Frame, Renderer};
 use crate::themes;
 
+mod archiveglue;
 mod diffglue;
+mod homeglue;
 mod procglue;
+mod sessionglue;
+mod sideglue;
 mod smartglue;
 mod tabdrag;
+mod webglue;
 mod windows;
 
 pub use windows::background;
@@ -112,11 +117,29 @@ struct Layout {
     bar: Option<TabBar>,
 }
 
+impl Layout {
+    /// Dónde está el panel `id`, si se ve en esta pestaña.
+    fn rect_of(&self, id: usize) -> Option<Rect> {
+        self.panes.iter().find(|(p, _)| *p == id).map(|(_, r)| *r)
+    }
+}
+
 /// Tamaño mínimo de un panel al redimensionar (columnas, filas). Una columna más estrecha
 /// no se puede leer: se pliega en una pestaña vertical.
 const MIN_PANE: (f32, f32) = (12.0, 3.0);
 /// Cada cuánto se repinta un título de pestaña mientras se desliza.
 const MARQUEE_FRAME: Duration = Duration::from_millis(16);
+
+/// El cursor que parpadea: si cambia o se mueve, el ciclo vuelve a empezar visible.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Caret {
+    /// El de un panel del terminal, en esa celda.
+    Pane(usize, Point),
+    /// El del buscador de la barra lateral, tras tantos bytes de lo buscado.
+    Sidebar(usize),
+    /// El del mensaje de una pantalla de inicio: en qué byte y cuánto texto hay.
+    Home(usize, usize, usize),
+}
 
 pub struct App {
     cfg: Config,
@@ -213,6 +236,20 @@ pub struct App {
     smart_tick: Option<Instant>,
     /// Destello del panel al que se acaba de ir (desde el panel de agentes, un aviso o ⌘J).
     flash: Option<(usize, Instant)>,
+    /// Barra lateral de agentes (ver `crate::sidebar`).
+    sidebar: crate::sidebar::Sidebar,
+    /// Conversaciones archivadas desde la barra lateral (de todas las ventanas).
+    archive: crate::archive::Archive,
+    /// Pantallas de inicio (ver `crate::home`), por el terminal que tapan, de todas las ventanas.
+    homes: HashMap<usize, crate::home::Home>,
+    /// Órdenes de agentes que esperan al primer prompt de su shell (ver `homeglue`).
+    home_pending: HashMap<usize, (Vec<u8>, Instant)>,
+    /// Paneles de navegador (ver `webglue`), de todas las ventanas.
+    webs: HashMap<usize, crate::webpane::WebPane>,
+    /// Servidores de los terminales que se abren solos en un navegador.
+    web_auto: webglue::AutoState,
+    /// Navegador bajo el ratón.
+    web_hover: Option<usize>,
 }
 
 fn option_as_alt_mode(cfg: &Config) -> &str {
@@ -374,6 +411,13 @@ impl App {
             smart_hover: None,
             smart_tick: None,
             flash: None,
+            homes: HashMap::new(),
+            home_pending: HashMap::new(),
+            webs: HashMap::new(),
+            web_auto: Default::default(),
+            web_hover: None,
+            sidebar: crate::sidebar::Sidebar::new(),
+            archive: crate::archive::Archive::load(),
         }
     }
 
@@ -492,10 +536,17 @@ impl App {
     }
 
     fn tab_label(&self, tab: &Tab) -> String {
+        if self.homes.contains_key(&tab.focused) {
+            return i18n::t(S::HomeTab).into();
+        }
         // Con un panel inteligente enfocado, la pestaña sigue llamándose como su terminal.
-        let mut ids = vec![tab.focused];
-        tab.root.panes(&mut ids);
-        ids.iter().find_map(|id| self.panes.get(id)).map_or_else(|| "midterm".into(), pane_label)
+        self.panes
+            .get(&tab.focused)
+            .or_else(|| {
+                let id = tab.root.find_pane(&|id| self.panes.contains_key(&id))?;
+                self.panes.get(&id)
+            })
+            .map_or_else(|| "midterm".into(), pane_label)
     }
 
     fn tab_infos(&self) -> Vec<TabInfo> {
@@ -504,60 +555,59 @@ impl App {
 
     fn tab_info(&self, i: usize) -> Option<TabInfo> {
         let t = self.tabs.get(i)?;
+        // El agente enfocado sale primero. Los demás y la actividad más urgente se recogen
+        // en una sola pasada por los paneles de la pestaña.
+        let mut agents: Vec<_> = self.panes.get(&t.focused).and_then(|p| p.agent).into_iter().collect();
+        let mut status = Activity::default();
+        t.root.visit_panes(&mut |id| {
+            if let Some(p) = self.panes.get(&id) {
+                status = status.max(p.activity());
+                if let Some(a) = p.agent.filter(|a| !agents.contains(a)) {
+                    agents.push(a);
+                }
+            }
+        });
         Some(TabInfo {
             label: self.tab_label(t),
             active: i == self.active,
             activity: t.activity,
-            status: self.tab_status(t),
+            status,
             dragged: self.drag_hint.as_ref().and_then(|h| h.source) == Some(i),
-            agents: self.tab_agents(t),
+            agents,
         })
-    }
-
-    /// Agentes de los paneles de la pestaña, sin repetir: primero el del panel con el foco y
-    /// luego los demás en el orden de los paneles.
-    fn tab_agents(&self, tab: &Tab) -> Vec<crate::agents::Agent> {
-        let mut ids = vec![tab.focused];
-        tab.root.panes(&mut ids);
-        let mut agents = Vec::new();
-        for a in ids.iter().filter_map(|id| self.panes.get(id)?.agent) {
-            if !agents.contains(&a) {
-                agents.push(a);
-            }
-        }
-        agents
-    }
-
-    /// Lo que hacen los paneles de la pestaña; manda lo más urgente.
-    fn tab_status(&self, tab: &Tab) -> Activity {
-        let mut ids = Vec::new();
-        tab.root.panes(&mut ids);
-        ids.iter().filter_map(|id| self.panes.get(id)).map(|p| p.activity()).max().unwrap_or_default()
     }
 
     fn spin_step(&self) -> u64 {
         self.spin_epoch.elapsed().as_millis() as u64 / draw::SPINNER_STEP_MS
     }
 
-    /// Panel y posición del cursor si ahora debe parpadear: el del panel con el foco, visible
-    /// en pantalla y recibiendo el teclado (sin buscador ni paleta delante y sin componer con el
-    /// IME). Con Preferencias abiertas sí parpadea, para ver el cambio al momento.
-    fn blinking_cursor(&self) -> Option<(usize, Point)> {
+    /// El cursor que ahora debe parpadear: el del panel con el foco, visible en pantalla y
+    /// recibiendo el teclado (sin buscador ni paleta delante y sin componer con el IME), el del
+    /// mensaje si el panel es una pantalla de inicio, o el del buscador de la barra lateral si
+    /// es ella quien lo recibe. Con Preferencias abiertas sí
+    /// parpadea, para ver el cambio al momento.
+    fn blinking_cursor(&self) -> Option<Caret> {
         let overlay = self.search.is_some() || self.palette.is_some() || self.preedit.is_some();
         if !self.cfg.cursor_blink || !self.focused || self.occluded || overlay {
             return None;
+        }
+        if self.sidebar.focused {
+            return self.sidebar.caret().filter(|_| self.sidebar_width() > 0.0).map(Caret::Sidebar);
         }
         if self.diff_focused() || self.diff_covers() {
             return None;
         }
         let id = self.focused_id()?;
+        if let Some(home) = self.homes.get(&id) {
+            return home.caret().map(|(at, len)| Caret::Home(id, at, len));
+        }
         let s = self.panes.get(&id)?.shared.lock();
         let term = &s.term;
         let point = term.grid().cursor.point;
         let row = point.line.0 + term.grid().display_offset() as i32;
         let on_screen = row >= 0 && (row as usize) < term.screen_lines();
         let blinks = term.cursor_style().blinking && term.mode().contains(TermMode::SHOW_CURSOR);
-        (blinks && on_screen).then_some((id, point))
+        (blinks && on_screen).then_some(Caret::Pane(id, point))
     }
 
     /// Milisegundos de parpadeo del cursor, o `None` si ahora no parpadea. Si el cursor se ha
@@ -1263,6 +1313,24 @@ impl App {
     }
 
     fn paste(&mut self) {
+        if self.sidebar.focused {
+            if let clipboard::Paste::Text(t) = self.clipboard.paste() {
+                self.sidebar_text(&t);
+            }
+            return;
+        }
+        if self.home_focused().is_some() {
+            match self.clipboard.paste() {
+                clipboard::Paste::Text(t) => {
+                    self.home_text(&t);
+                },
+                clipboard::Paste::Files(paths) => {
+                    self.home_paths(&paths);
+                },
+                clipboard::Paste::Image | clipboard::Paste::Empty => {},
+            }
+            return;
+        }
         let text = match self.clipboard.paste() {
             clipboard::Paste::Text(t) => t,
             clipboard::Paste::Files(paths) => input::quote_paths(&paths),
@@ -1287,6 +1355,9 @@ impl App {
                 self.redraw();
             }
             self.focus_pane(id);
+        }
+        if self.home_paths(std::slice::from_ref(&path)) {
+            return;
         }
         self.paste_text(&format!("{} ", input::quote_paths(&[path])));
     }
@@ -1825,7 +1896,7 @@ impl App {
             return;
         }
         if self.cmd_held() {
-            if !self.smart_cmd_key(&ev) {
+            if !self.sidebar_cmd(&ev) && !self.home_cmd(&ev) && !self.smart_cmd_key(&ev) && !self.web_cmd_key(&ev) {
                 self.cmd_shortcut(&ev);
             }
             return;
@@ -1835,7 +1906,7 @@ impl App {
             self.do_action(if m.shift_key() { Action::PrevTab } else { Action::NextTab });
             return;
         }
-        if self.smart_key(&ev) {
+        if self.home_key(&ev) || self.smart_key(&ev) || self.web_key(&ev) {
             return;
         }
         let Some(pid) = self.focused_id() else { return };
@@ -2081,7 +2152,10 @@ impl App {
             self.redraw();
         }
 
-        if self.diff_mouse_button(state, button) {
+        if self.sidebar_mouse_button(state, button) || self.diff_mouse_button(state, button) {
+            return;
+        }
+        if self.home_mouse_button(state, button) {
             return;
         }
 
@@ -2505,6 +2579,12 @@ impl App {
         if self.tab_drag_move(x, y) {
             return;
         }
+        if self.sidebar_mouse_move(x, y) || self.home_mouse_move(x, y) {
+            if self.peek.clear() {
+                self.redraw();
+            }
+            return;
+        }
         self.update_peek(x, y, false);
         if self.diff_mouse_move(x, y) {
             return;
@@ -2717,6 +2797,9 @@ impl App {
         if self.palette.is_none() && self.diff_scroll(delta) {
             return;
         }
+        if self.palette.is_none() && (self.sidebar_scroll(delta) || self.home_scroll(delta)) {
+            return;
+        }
         let (x, y) = self.mouse.pos;
         // Sobre el menú de historial, la rueda recorre los comandos; fuera de él, lo cierra.
         if let Some(h) = self.history.as_mut() {
@@ -2778,14 +2861,11 @@ impl App {
     /// Pinta la ventana actual. `sync`: al cambiar de tamaño, el frame sale junto con el tamaño
     /// nuevo de la ventana (ver `Renderer::submit`).
     fn render(&mut self, sync: bool) {
+        self.prune_homes();
         self.check_history();
         self.prune_notices();
         // Datos de los paneles inteligentes (de todas las ventanas) y de los botones de la barra.
         let (agent_rows, unseen) = self.agent_rows();
-        let port_rows =
-            if self.smart_here(crate::smart::Kind::Ports).is_some() { self.port_rows() } else { Vec::new() };
-        let proc_rows =
-            if self.smart_here(crate::smart::Kind::Procs).is_some() { self.proc_rows() } else { Vec::new() };
         let bar_state = self.bar_state(&agent_rows, unseen);
         // El permiso para los avisos de macOS se pide al ver el primer agente (el sistema pregunta
         // una sola vez), no al primer aviso, que si no se perdería.
@@ -2890,6 +2970,28 @@ impl App {
                     } else {
                         let focused = Some(*pid) == focused_id && !diff_focus;
                         sp.draw(&mut ctx, *rect, focused, &smart_data);
+                    }
+                    continue;
+                }
+                if let Some(home) = self.homes.get_mut(pid) {
+                    if self.layout.folded.contains(pid) {
+                        let f = draw::Folded {
+                            rect: *rect,
+                            label: i18n::t(S::HomeTab),
+                            agent: None,
+                            icon: crate::icons::Icon::Bot,
+                            status: Activity::default(),
+                            done: None,
+                            hovered: self.mouse.folded == Some(*pid),
+                        };
+                        draw::draw_folded(&mut ctx, &f, spin);
+                    } else {
+                        let focused = Some(*pid) == focused_id && !diff_focus && window_focused;
+                        let preedit = if focused { self.preedit.as_deref() } else { None };
+                        let caret = home.draw(&mut ctx, *rect, focused, preedit);
+                        if focused {
+                            cursor_px = caret;
+                        }
                     }
                     continue;
                 }
@@ -3127,9 +3229,23 @@ impl ApplicationHandler<UserEvent> for App {
         self.theme = self.build_theme();
         self.apply_window_opacity();
         self.init_notifications();
-        self.new_tab(self.initial_cwd.clone());
+        let restored = session.is_some_and(|s| self.restore_windows(el, s));
+        // Se entra por la pantalla de inicio: con la sesión recuperada, en una pestaña más de la
+        // ventana de delante (en la carpeta de la pestaña que estaba delante, o en la de `--cwd`).
+        if homeglue::at_start() {
+            self.new_home_tab(self.initial_cwd.clone());
+        } else if !restored || self.initial_cwd.is_some() {
+            // `--cwd` con la sesión recuperada: una pestaña más en la ventana de delante.
+            self.new_tab(self.initial_cwd.clone());
+        }
         for kind in std::mem::take(&mut self.initial_panels) {
-            self.smart_shortcut(kind);
+            // `--agents`: los agentes están en la barra lateral.
+            if kind == crate::smart::Kind::Agents {
+                self.sidebar.open = true;
+                self.relayout();
+            } else {
+                self.smart_shortcut(kind);
+            }
         }
         if let Some(e) = self.startup_error.take() {
             self.toast(e);
@@ -3143,6 +3259,7 @@ impl ApplicationHandler<UserEvent> for App {
                     p.dirty.store(false, std::sync::atomic::Ordering::Release);
                     self.redraw_pane(pid);
                 }
+                self.home_flush(pid);
                 // El texto bajo el ratón puede haberse movido.
                 if self.peek.on(pid).is_some() {
                     let (x, y) = self.mouse.pos;
@@ -3165,6 +3282,7 @@ impl ApplicationHandler<UserEvent> for App {
                     p.prompt_arrived();
                     p.refresh_cwd_label();
                 }
+                self.home_flush(pid);
                 // Un comando puede haber cambiado ficheros (o de repositorio): se recarga el panel.
                 if self.diff.is_some() {
                     self.reload_diff();
@@ -3186,6 +3304,18 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Ports(list) => self.ports_loaded(list),
             UserEvent::Procs(snap) => self.procs_loaded(*snap),
             UserEvent::FocusPane(pane) => self.go_to_pane(pane),
+            UserEvent::Picked { pane: Some(pane), folder, paths } => {
+                self.switch_to_pane(pane);
+                self.home_picked(pane, folder, paths);
+            },
+            UserEvent::Picked { pane: None, paths, .. } => {
+                if let Some(dir) = paths.into_iter().next() {
+                    self.new_home_tab(Some(dir));
+                    self.focus_window();
+                }
+            },
+            UserEvent::Web(pane, ev) => self.web_event(pane, ev),
+            UserEvent::WebPorts(list) => self.web_ports_loaded(list),
             UserEvent::AgentWaiting(pane) => self.agent_event(pane, None),
             UserEvent::AgentDone { pane, ok, secs } => self.agent_event(pane, Some((ok, secs))),
             UserEvent::CommandDone { pane, exit, secs } => {
@@ -3368,8 +3498,8 @@ impl ApplicationHandler<UserEvent> for App {
                     } else if let Some(s) = self.search.as_mut() {
                         s.query.push_str(&text);
                         self.update_search();
-                    } else if self.diff_focused() {
-                        // El panel de cambios no recibe texto.
+                    } else if self.diff_focused() || self.sidebar_text(&text) || self.home_text(&text) || self.web_text(&text) {
+                        // El panel de cambios no recibe texto; la pantalla de inicio se lo queda.
                     } else {
                         self.write_focused(text.into_bytes());
                     }
@@ -3557,7 +3687,11 @@ impl App {
         if self.occluded {
             return None;
         }
-        let bars = self.layout.panes.iter().filter_map(|(id, _)| self.panes.get(id)?.scrollbar());
+        // Las de las pantallas de inicio (y su deslizamiento), en vez de las de sus terminales.
+        let bars = self.layout.panes.iter().filter_map(|(id, _)| match self.homes.get(id) {
+            Some(h) => h.scroll_wake(),
+            None => self.panes.get(id)?.scrollbar(),
+        });
         bars.reduce(|(a, t), (b, u)| (a + b, t.min(u)))
     }
 
@@ -3754,6 +3888,102 @@ impl App {
                         }
                     },
                     Some("tabcancel") => self.cancel_tab_drag(),
+                    Some("notices") => {
+                        // Avisos de muestra, ya entrados y sin caducar, para capturarlos: uno
+                        // terminado, uno que espera y uno que ha fallado. Se pintan como en la
+                        // ventana enfocada.
+                        use crate::agents::Agent;
+                        use crate::agentstatus::State;
+                        self.focused = true;
+                        let now = Instant::now();
+                        let born = now.checked_sub(Duration::from_secs(2)).unwrap_or(now);
+                        let until = now + Duration::from_secs(600);
+                        let samples = [
+                            (Agent::Claude, "Claude Code", "~/Dev/midterm", "Done in 57s", State::Done(true)),
+                            (Agent::Codex, "Codex", "~/Dev/web", "Waiting for permission · Bash", State::Waiting),
+                            (Agent::Gemini, "Gemini CLI", "~/Dev/api", "Failed after 1m 12s", State::Done(false)),
+                        ];
+                        self.notices = samples
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (agent, name, place, text, state))| crate::smart::Notice {
+                                pane: 9001 + i,
+                                agent: Some(agent),
+                                name: name.into(),
+                                place: place.into(),
+                                text: text.into(),
+                                state,
+                                until,
+                                born,
+                                slot: None,
+                            })
+                            .collect();
+                    },
+                    Some("mouse") => {
+                        // Pone el ratón en (X, Y), en puntos.
+                        let mut n = || it.next().and_then(|n| n.parse::<f32>().ok());
+                        let (Some(x), Some(y)) = (n(), n()) else { continue };
+                        let s = self.gfx.as_ref().map_or(1.0, |g| g.scale);
+                        self.mouse.pos = (x * s, y * s);
+                        self.mouse.outside = false;
+                    },
+                    Some("quit") => self.exit = true,
+                    Some("hover") => {
+                        let mut n = || it.next().and_then(|n| n.parse::<f32>().ok());
+                        let (Some(x), Some(y)) = (n(), n()) else { continue };
+                        let s = self.gfx.as_ref().map_or(1.0, |g| g.scale);
+                        self.mouse.outside = false;
+                        self.on_mouse_move(x * s, y * s);
+                    },
+                    Some("click") => {
+                        // Clic izquierdo en (X, Y), en puntos (sin mover el ratón de verdad).
+                        let mut n = || it.next().and_then(|n| n.parse::<f32>().ok());
+                        let (Some(x), Some(y)) = (n(), n()) else { continue };
+                        let s = self.gfx.as_ref().map_or(1.0, |g| g.scale);
+                        self.mouse.outside = false;
+                        self.on_mouse_move(x * s, y * s);
+                        self.on_mouse_button(ElementState::Pressed, MouseButton::Left);
+                        self.on_mouse_button(ElementState::Released, MouseButton::Left);
+                    },
+                    // Rueda donde esté el ratón: `wheel DY` (puntos, como el trackpad) o
+                    // `wheel DY lines` (muescas de un ratón).
+                    Some("wheel") => {
+                        let Some(dy) = it.next().and_then(|n| n.parse::<f32>().ok()) else { continue };
+                        let s = self.gfx.as_ref().map_or(1.0, |g| g.scale);
+                        let delta = if it.next() == Some("lines") {
+                            MouseScrollDelta::LineDelta(0.0, dy)
+                        } else {
+                            MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(0.0, f64::from(dy * s)))
+                        };
+                        self.on_scroll(delta);
+                    },
+                    // Texto para la pantalla de inicio enfocada («\\n», salto de línea).
+                    Some("hometext") => {
+                        let t = it.collect::<Vec<_>>().join(" ").replace("\\n", "\n");
+                        if !self.sidebar_text(&t) {
+                            self.home_text(&t);
+                        }
+                    },
+                    // Pestaña nueva con la pantalla de inicio, en DIR si se da.
+                    Some("session") => self.new_home_tab(it.next().map(PathBuf::from)),
+                    Some("homesend") => {
+                        if let Some(id) = self.home_focused() {
+                            let cmd = self.homes.get_mut(&id).map(|h| h.launch_command());
+                            if let Some(cmd) = cmd {
+                                self.home_launch(id, cmd);
+                            }
+                        }
+                    },
+                    Some("cast") => {
+                        use crate::keycast::Cast;
+                        let cast = match (it.next(), it.next()) {
+                            (Some("text"), Some(t)) => Cast::Text([t].into_iter().chain(it).collect::<Vec<_>>().join(" ")),
+                            (Some(k), None) => Cast::Keys(String::new(), k.into()),
+                            (Some(m), Some(k)) => Cast::Keys(m.into(), k.into()),
+                            _ => continue,
+                        };
+                        self.keycast.push(cast);
+                    },
                     Some("shot") => {
                         if let (Some(g), Some(path)) = (&self.gfx, it.next()) {
                             bench::window_shot(&g.window, path);

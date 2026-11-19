@@ -1,0 +1,362 @@
+//! La pantalla de inicio dentro de la App (la vista está en `crate::home`): qué paneles la
+//! enseñan, repartirle el teclado y el ratón, y abrir el agente cuando se envía el mensaje.
+//!
+//! La pantalla tapa un terminal normal, con su shell ya arrancada: al enviar, la orden del
+//! agente se pega en esa shell (en cuanto está lista para editar la línea) y la pantalla se quita.
+
+use super::*;
+use crate::home::{Home, Intent as HomeIntent};
+
+/// Lo más que se espera al primer prompt de la shell para escribirle la orden del agente; luego
+/// se escribe igual (la leerá al llegar).
+const PROMPT_WAIT: Duration = Duration::from_secs(4);
+
+/// Se entra por la pantalla de inicio, salvo en las medidas del banco de pruebas y con una orden
+/// que ejecutar al abrir (`MIDTERM_RUN`), que quieren la shell. `MIDTERM_HOME=1` la fuerza.
+pub(super) fn at_start() -> bool {
+    let set = |k: &str| std::env::var_os(k).is_some();
+    std::env::var("MIDTERM_HOME").map_or(!set("MIDTERM_BENCH_SIZE") && !set("MIDTERM_RUN"), |v| v == "1")
+}
+
+/// zsh ya edita la línea (ha llegado `133;B`): el terminal está en modo crudo. Con el prompt
+/// recién pintado (`133;A`) aún no, y lo que llegue entonces lo repite el sistema en pantalla y
+/// lo corta pasado 1 KB.
+fn editing(p: &Pane) -> bool {
+    let s = p.shared.lock();
+    s.at_prompt && s.input_at.is_some()
+}
+
+impl App {
+    /// El panel enfocado enseña la pantalla de inicio (y el teclado es suyo).
+    pub(super) fn home_focused(&self) -> Option<usize> {
+        if self.diff_focused() || self.sidebar.focused {
+            return None;
+        }
+        self.focused_id().filter(|id| self.homes.contains_key(id))
+    }
+
+    /// La pantalla de inicio bajo el ratón (las de los paneles que se ven).
+    fn home_at(&self, x: f32, y: f32) -> Option<usize> {
+        if self.diff_covers() || self.palette.is_some() || self.prefs.is_some() {
+            return None;
+        }
+        self.pane_at(x, y).map(|(id, _)| id).filter(|id| self.homes.contains_key(id))
+    }
+
+    /// Pestaña nueva con la pantalla de inicio, en `cwd` (o en la carpeta del panel actual).
+    pub(super) fn new_home_tab(&mut self, cwd: Option<PathBuf>) {
+        let before = self.tabs.len();
+        self.new_tab(cwd);
+        if self.tabs.len() == before {
+            return;
+        }
+        let id = self.tabs[self.active].focused;
+        let cwd = self.panes.get(&id).and_then(|p| p.cwd()).unwrap_or_else(config::home_dir);
+        self.homes.insert(id, Home::new(cwd));
+        self.redraw();
+    }
+
+    /// Quita las pantallas (y las órdenes pendientes) de los paneles que ya no están.
+    pub(super) fn prune_homes(&mut self) {
+        let panes = &self.panes;
+        self.homes.retain(|id, _| panes.contains_key(id));
+        self.home_pending.retain(|id, _| panes.contains_key(id));
+    }
+
+    /// La pestaña solo tiene pantallas de inicio: no se guarda en la sesión.
+    pub(super) fn home_only_tab(&self, i: usize) -> bool {
+        self.tabs.get(i).is_some_and(|t| t.root.find_pane(&|id| !self.homes.contains_key(&id)).is_none())
+    }
+
+    // ───────────────────────── Lo que pide la pantalla ─────────────────────────
+
+    fn home_intent(&mut self, id: usize, i: HomeIntent) {
+        match i {
+            HomeIntent::None => {},
+            HomeIntent::Redraw => self.redraw(),
+            HomeIntent::Launch(cmd) => self.home_launch(id, cmd),
+            HomeIntent::Terminal => {
+                self.homes.remove(&id);
+                self.set_cursor_icon(CursorIcon::Default);
+                self.blink_epoch = Instant::now();
+                self.redraw();
+            },
+            HomeIntent::Attach => self.home_pick(id, false),
+            HomeIntent::ChooseFolder => self.home_pick(id, true),
+            HomeIntent::Dictate => self.home_dictate(),
+            HomeIntent::FolderMenu => {
+                let list = self.home_projects(id);
+                if let Some(h) = self.homes.get_mut(&id) {
+                    h.set_projects(list);
+                }
+                self.redraw();
+            },
+            HomeIntent::Cd(dir) => self.home_cd(id, dir),
+            HomeIntent::Copy(text) => {
+                self.clipboard.set(&text);
+                self.redraw();
+            },
+        }
+    }
+
+    /// Escribe la orden del agente en la shell del panel y quita la pantalla. Si la shell aún
+    /// no está editando la línea, espera a que lo esté (`home_flush`).
+    pub(super) fn home_launch(&mut self, id: usize, cmd: String) {
+        self.homes.remove(&id);
+        let Some(p) = self.panes.get(&id) else { return };
+        // Sin la integración de zsh no llegan las marcas del prompt: se escribe ya.
+        let marks = self.cfg.shell_integration && p.shell_name == "zsh";
+        // Como un pegado, la orden llega entera de una vez. Tecleada, zsh redibuja y resalta la
+        // línea tras cada carácter y un mensaje largo tarda en aparecer (3000 caracteres, ~1 s).
+        // zsh entiende el pegado aunque aún no lo haya activado (lo hace justo tras la marca).
+        let mode = if marks { TermMode::BRACKETED_PASTE } else { *p.shared.lock().term.mode() };
+        // ⌃U antes, por si la shell tuviera algo escrito.
+        let mut bytes = vec![0x15];
+        bytes.extend(input::paste_bytes(&cmd, mode));
+        bytes.push(b'\r');
+        // Con las marcas se sabe cuándo empieza: hasta entonces el panel no enseña la shell, y
+        // entonces se borra lo que ha pintado (el prompt y la orden). Solo se ve el agente.
+        if marks {
+            p.shared.lock().veil = Some(Instant::now());
+        }
+        if !marks || editing(p) {
+            p.write(bytes);
+        } else {
+            self.home_pending.insert(id, (bytes, Instant::now()));
+        }
+        self.set_cursor_icon(CursorIcon::Default);
+        self.blink_epoch = Instant::now();
+        self.redraw();
+    }
+
+    /// La shell del panel ha escrito algo: si esperaba la orden de un agente y ya está editando
+    /// la línea (o se ha cansado de esperar), se la escribe.
+    pub(super) fn home_flush(&mut self, id: usize) {
+        let Some((_, since)) = self.home_pending.get(&id) else { return };
+        if since.elapsed() < PROMPT_WAIT && !self.panes.get(&id).is_some_and(editing) {
+            return;
+        }
+        if let (Some((bytes, _)), Some(p)) = (self.home_pending.remove(&id), self.panes.get(&id)) {
+            p.write(bytes);
+        }
+    }
+
+    /// Otra carpeta: la shell de debajo se vuelve a abrir allí (en el mismo sitio de la pestaña),
+    /// así el agente arranca en ella sin un `cd` a la vista.
+    fn home_cd(&mut self, id: usize, dir: PathBuf) {
+        let Some(mut home) = self.homes.remove(&id) else { return };
+        let dims = self.panes.get(&id).map_or(Dims { cols: 80, rows: 24 }, |p| p.dims);
+        let new = self.next_id;
+        self.next_id += 1;
+        if !self.spawn_pane_as(new, Some(dir.clone()), dims, None) {
+            self.homes.insert(id, home);
+            return;
+        }
+        for tab in &mut self.tabs {
+            if tab.root.replace(id, new) && tab.focused == id {
+                tab.focused = new;
+            }
+        }
+        self.panes.remove(&id);
+        home.set_cwd(dir);
+        self.homes.insert(new, home);
+        self.structure_changed();
+        self.redraw();
+    }
+
+    /// Carpetas para el menú: la de la pantalla, las de los terminales abiertos (de todas las
+    /// ventanas) y la home, para empezar sin proyecto.
+    fn home_projects(&self, id: usize) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = self.homes.get(&id).map(|h| h.cwd().to_path_buf()).into_iter().collect();
+        for win in self.windows() {
+            for tab in win.tabs {
+                tab.root.visit_panes(&mut |pid| {
+                    if self.homes.contains_key(&pid) || out.len() >= 12 {
+                        return;
+                    }
+                    if let Some(c) = self.panes.get(&pid).and_then(|p| p.cwd()) {
+                        if !out.contains(&c) {
+                            out.push(c);
+                        }
+                    }
+                });
+            }
+        }
+        let home = config::home_dir();
+        if !out.contains(&home) {
+            out.push(home);
+        }
+        out
+    }
+
+    /// Diálogo de macOS para elegir ficheros (o una carpeta), en otro hilo: lo elegido vuelve
+    /// como `UserEvent::Picked`.
+    fn home_pick(&self, id: usize, folder: bool) {
+        self.pick(Some(id), folder);
+    }
+
+    /// Proyecto nuevo (botón de la barra lateral): elegir su carpeta y abrir allí una sesión.
+    pub(super) fn pick_project(&self) {
+        self.pick(None, true);
+    }
+
+    /// Diálogo de macOS para elegir ficheros o una carpeta, para la pantalla de inicio `pane`
+    /// (o, sin pantalla, para abrir una sesión en la carpeta).
+    fn pick(&self, pane: Option<usize>, folder: bool) {
+        let script: &[&str] = if folder {
+            &["activate", "POSIX path of (choose folder)"]
+        } else {
+            &[
+                "activate",
+                "set out to \"\"",
+                "repeat with f in (choose file with multiple selections allowed)",
+                "set out to out & POSIX path of f & linefeed",
+                "end repeat",
+                "out",
+            ]
+        };
+        let proxy = self.proxy.clone();
+        let _ = std::thread::Builder::new().name("picker".into()).spawn(move || {
+            let mut cmd = std::process::Command::new("/usr/bin/osascript");
+            for line in script {
+                cmd.arg("-e").arg(line);
+            }
+            // Cancelar es un error (-128): no hay nada que hacer.
+            let Ok(out) = cmd.output() else { return };
+            if !out.status.success() {
+                return;
+            }
+            let paths: Vec<PathBuf> = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                // Sin la barra final que pone a las carpetas.
+                .map(|l| std::path::Path::new(l.trim_end()).components().collect())
+                .collect();
+            if !paths.is_empty() {
+                let _ = proxy.send_event(UserEvent::Picked { pane, folder, paths });
+            }
+        });
+    }
+
+    /// Lo elegido en el diálogo: la carpeta de trabajo o ficheros para el mensaje.
+    pub(super) fn home_picked(&mut self, id: usize, folder: bool, paths: Vec<PathBuf>) {
+        if let Some(g) = &self.gfx {
+            g.window.focus_window();
+        }
+        if folder {
+            if let Some(dir) = paths.into_iter().next() {
+                self.home_cd(id, dir);
+            }
+        } else if let Some(h) = self.homes.get_mut(&id) {
+            h.add_paths(&paths);
+            self.redraw();
+        }
+    }
+
+    /// El dictado de macOS (como Edición › Iniciar dictado): lo dictado llega como el texto de
+    /// un método de entrada.
+    fn home_dictate(&mut self) {
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send, sel};
+        let none: *mut AnyObject = std::ptr::null_mut();
+        // SAFETY: mensajes de AppKit en el hilo principal; `sendAction:to:from:` con destino nulo
+        // recorre la cadena de respondedores.
+        let ok: bool = unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            msg_send![app, sendAction: sel!(startDictation:), to: none, from: none]
+        };
+        if !ok {
+            self.toast(i18n::t(S::HomeNoDictation));
+        }
+    }
+
+    // ───────────────────────── Teclado y ratón ─────────────────────────
+
+    /// Teclas sin ⌘ con la pantalla enfocada. true si se las queda.
+    pub(super) fn home_key(&mut self, ev: &KeyEvent) -> bool {
+        let Some(id) = self.home_focused() else { return false };
+        let mods = self.mods;
+        let Some(h) = self.homes.get_mut(&id) else { return false };
+        let i = h.key(ev, mods);
+        self.home_intent(id, i);
+        true
+    }
+
+    /// Atajos con ⌘ de la edición del mensaje. true si se ha encargado.
+    pub(super) fn home_cmd(&mut self, ev: &KeyEvent) -> bool {
+        let Some(id) = self.home_focused() else { return false };
+        let mods = self.mods;
+        let Some(i) = self.homes.get_mut(&id).and_then(|h| h.cmd_key(ev, mods)) else { return false };
+        self.home_intent(id, i);
+        true
+    }
+
+    /// Texto (método de entrada, dictado, pegado) para la pantalla enfocada. true si era suyo.
+    pub(super) fn home_text(&mut self, text: &str) -> bool {
+        let Some(h) = self.home_focused().and_then(|id| self.homes.get_mut(&id)) else { return false };
+        h.insert(text);
+        self.redraw();
+        true
+    }
+
+    /// Ficheros (pegados o soltados) para la pantalla enfocada. true si era suya.
+    pub(super) fn home_paths(&mut self, paths: &[PathBuf]) -> bool {
+        let Some(h) = self.home_focused().and_then(|id| self.homes.get_mut(&id)) else { return false };
+        h.add_paths(paths);
+        self.redraw();
+        true
+    }
+
+    pub(super) fn home_mouse_button(&mut self, state: ElementState, button: MouseButton) -> bool {
+        let (x, y) = self.mouse.pos;
+        let Some(id) = self.home_at(x, y) else { return false };
+        if state == ElementState::Pressed && button == MouseButton::Left {
+            if let Some(d) = self.diff.as_mut().filter(|d| d.focused) {
+                d.focused = false;
+            }
+            self.focus_pane(id);
+            let i = self.homes.get_mut(&id).map_or(HomeIntent::None, |h| h.press(x, y));
+            self.home_intent(id, i);
+            self.redraw();
+        }
+        true
+    }
+
+    /// Ratón encima: sus botones se iluminan. true si está sobre una pantalla de inicio.
+    pub(super) fn home_mouse_move(&mut self, x: f32, y: f32) -> bool {
+        if self.mouse.divider.is_some() || self.mouse.left_down && self.mouse.selecting.is_some() {
+            return false;
+        }
+        let over = self.home_at(x, y);
+        let mut redraw = false;
+        for (id, h) in self.homes.iter_mut() {
+            if Some(*id) != over && h.leave() {
+                redraw = true;
+            }
+        }
+        let Some(id) = over else {
+            if redraw {
+                self.redraw();
+            }
+            return false;
+        };
+        let (changed, icon) = self.homes.get_mut(&id).map_or((false, CursorIcon::Default), |h| h.mouse_move(x, y));
+        self.set_cursor_icon(icon);
+        self.hovered_divider = None;
+        if changed || redraw {
+            self.redraw();
+        }
+        true
+    }
+
+    /// La rueda sobre una pantalla de inicio desplaza su mensaje (y no el terminal de debajo).
+    /// true si estaba sobre una.
+    pub(super) fn home_scroll(&mut self, delta: MouseScrollDelta) -> bool {
+        let (x, y) = self.mouse.pos;
+        let Some(id) = self.home_at(x, y) else { return false };
+        if self.homes.get_mut(&id).is_some_and(|h| h.wheel(delta)) {
+            self.redraw();
+        }
+        true
+    }
+}

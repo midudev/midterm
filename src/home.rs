@@ -1,0 +1,1423 @@
+//! Pantalla de inicio: lo primero que se ve al abrir midterm. En vez del prompt de la shell, una
+//! caja para pedirle algo a un agente (Claude Code, Codex, Grok…) en la carpeta del proyecto.
+//! Al enviarlo, el panel pasa a ser el terminal con el agente en marcha; «o abre una terminal»
+//! enseña la shell que ya esperaba debajo.
+//!
+//! Como los paneles inteligentes, este módulo es solo la vista y la edición del texto: lo que
+//! hay que hacer vuelve como `Intent` y lo hace la App (`app/homeglue.rs`).
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use winit::event::{KeyEvent, MouseScrollDelta};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+use winit::window::CursorIcon;
+
+use crate::agents::Agent;
+use crate::config::{self, Color};
+use crate::draw::Ctx;
+use crate::font::{self, Fonts};
+use crate::i18n::{t, S};
+use crate::icons::Icon;
+use crate::layout::Rect;
+use crate::renderer::{L_CURSOR, L_TERM, L_TOP};
+
+/// Cómo recibe cada agente el primer mensaje de una sesión interactiva.
+#[derive(Clone, Copy)]
+enum PromptArg {
+    /// `claude 'mensaje'`
+    Positional,
+    /// `gemini -i 'mensaje'`
+    Flag(&'static str),
+}
+
+/// Cómo se abre cada agente (comprobado con el `--help` de cada uno).
+struct Launcher {
+    agent: Agent,
+    bin: &'static str,
+    prompt: PromptArg,
+    /// Opción para que actúe sin pedir permiso.
+    full: &'static str,
+}
+
+const LAUNCHERS: &[Launcher] = &[
+    Launcher {
+        agent: Agent::Claude,
+        bin: "claude",
+        prompt: PromptArg::Positional,
+        full: "--dangerously-skip-permissions",
+    },
+    Launcher {
+        agent: Agent::Codex,
+        bin: "codex",
+        prompt: PromptArg::Positional,
+        full: "--dangerously-bypass-approvals-and-sandbox",
+    },
+    Launcher { agent: Agent::Gemini, bin: "gemini", prompt: PromptArg::Flag("-i"), full: "--yolo" },
+    Launcher { agent: Agent::Grok, bin: "grok", prompt: PromptArg::Positional, full: "--always-approve" },
+    Launcher {
+        agent: Agent::Antigravity,
+        bin: "agy",
+        prompt: PromptArg::Flag("-i"),
+        full: "--dangerously-skip-permissions",
+    },
+    Launcher { agent: Agent::Cursor, bin: "cursor-agent", prompt: PromptArg::Positional, full: "--force" },
+    Launcher { agent: Agent::Copilot, bin: "copilot", prompt: PromptArg::Flag("-i"), full: "--allow-all" },
+    Launcher { agent: Agent::OpenCode, bin: "opencode", prompt: PromptArg::Flag("--prompt"), full: "--auto" },
+    Launcher { agent: Agent::Junie, bin: "junie", prompt: PromptArg::Flag("--prompt"), full: "--brave" },
+];
+
+impl Launcher {
+    /// La orden para la shell: el agente, sus opciones y el mensaje (si hay).
+    fn command(&self, prompt: &str, full: bool) -> String {
+        let mut cmd = self.bin.to_string();
+        if full {
+            cmd.push(' ');
+            cmd.push_str(self.full);
+        }
+        if !prompt.is_empty() {
+            if let PromptArg::Flag(f) = self.prompt {
+                cmd.push(' ');
+                cmd.push_str(f);
+            }
+            cmd.push(' ');
+            cmd.push_str(&quote(prompt));
+        }
+        cmd
+    }
+}
+
+/// El mensaje como un solo argumento de la shell. Con saltos de línea (o tabuladores) va como
+/// `$'…'`: así la orden entera es una sola línea y la shell no se queda esperando el resto.
+fn quote(s: &str) -> String {
+    if s.chars().any(|c| c.is_control()) {
+        let mut out = String::from("$'");
+        for c in s.chars() {
+            match c {
+                '\\' => out.push_str("\\\\"),
+                '\'' => out.push_str("\\'"),
+                '\n' => out.push_str("\\n"),
+                '\t' => out.push_str("\\t"),
+                c if c.is_control() => {},
+                c => out.push(c),
+            }
+        }
+        out.push('\'');
+        out
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+/// Carpetas donde suelen estar los agentes. La app abierta desde el Dock no tiene el `PATH` de
+/// la shell, así que además del suyo se miran las de los instaladores habituales.
+fn bin_dirs() -> Vec<PathBuf> {
+    let home = config::home_dir();
+    let mut dirs: Vec<PathBuf> =
+        std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    for d in [
+        ".local/bin",
+        ".bun/bin",
+        ".npm-global/bin",
+        ".volta/bin",
+        ".cargo/bin",
+        ".grok/bin",
+        ".opencode/bin",
+        "Library/pnpm",
+    ] {
+        dirs.push(home.join(d));
+    }
+    dirs.push("/opt/homebrew/bin".into());
+    dirs.push("/usr/local/bin".into());
+    if let Ok(rd) = std::fs::read_dir(home.join(".nvm/versions/node")) {
+        dirs.extend(rd.flatten().map(|e| e.path().join("bin")));
+    }
+    dirs
+}
+
+fn is_exec(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// La rama de git de la carpeta (o el commit, abreviado, si no hay rama), leyendo `.git/HEAD`:
+/// sin lanzar git, que la pantalla se dibuja ya.
+fn git_branch(dir: &Path) -> Option<String> {
+    for p in dir.ancestors() {
+        let git = p.join(".git");
+        let head = if git.is_dir() {
+            git.join("HEAD")
+        } else if git.is_file() {
+            // Un worktree: `.git` es un fichero que dice dónde está su carpeta de git.
+            let s = std::fs::read_to_string(&git).ok()?;
+            let gd = PathBuf::from(s.trim().strip_prefix("gitdir:")?.trim());
+            if gd.is_absolute() { gd } else { p.join(gd) }.join("HEAD")
+        } else {
+            continue;
+        };
+        let h = std::fs::read_to_string(head).ok()?;
+        let h = h.trim();
+        return Some(match h.strip_prefix("ref: ") {
+            Some(r) => r.strip_prefix("refs/heads/").unwrap_or(r).to_string(),
+            None => h.chars().take(7).collect(),
+        });
+    }
+    None
+}
+
+/// Lo que se recuerda entre sesiones: el agente elegido y si actúa sin pedir permiso.
+fn prefs_path() -> PathBuf {
+    config::data_dir().join("home")
+}
+
+fn load_prefs() -> (Option<String>, bool) {
+    let s = std::fs::read_to_string(prefs_path()).unwrap_or_default();
+    let get = |k: &str| s.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).map(str::trim);
+    (get("agent").map(str::to_string), get("full") == Some("1"))
+}
+
+/// Si el texto lleva un salto de línea o no cabe en una línea, ¿por dónde se parte? Devuelve el
+/// principio y el fin (sin el salto) de cada línea. Se parte por el último espacio que quepa; una
+/// palabra más larga que la línea, por donde llegue.
+fn wrap(fonts: &Fonts, s: &str, width: f32, style: u8) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut para = 0;
+    loop {
+        let end = s[para..].find('\n').map_or(s.len(), |i| para + i);
+        let mut start = para;
+        let mut x = 0.0;
+        let mut space = None;
+        for (i, c) in s[para..end].char_indices() {
+            let i = para + i;
+            let w = fonts.advance(c, style);
+            if x + w > width && i > start && c != ' ' {
+                let br = space.filter(|&b| b > start).unwrap_or(i);
+                out.push((start, br));
+                start = br;
+                x = s[start..i].chars().map(|c| fonts.advance(c, style)).sum();
+                space = None;
+            }
+            x += w;
+            if c == ' ' {
+                space = Some(i + 1);
+            }
+        }
+        out.push((start, end));
+        if end >= s.len() {
+            return out;
+        }
+        para = end + 1;
+    }
+}
+
+/// Línea (de `wrap`) en la que está la posición `i`: al partir por un espacio, la posición del
+/// corte es el principio de la siguiente.
+fn line_of(lines: &[(usize, usize)], i: usize) -> usize {
+    lines.iter().rposition(|&(s, _)| s <= i).unwrap_or(0)
+}
+
+fn prev_char(s: &str, i: usize) -> usize {
+    s[..i].char_indices().next_back().map_or(0, |(j, _)| j)
+}
+
+fn next_char(s: &str, i: usize) -> usize {
+    s[i..].chars().next().map_or(i, |c| i + c.len_utf8())
+}
+
+fn word_left(s: &str, mut i: usize) -> usize {
+    while i > 0 && s[..i].chars().next_back().is_some_and(char::is_whitespace) {
+        i = prev_char(s, i);
+    }
+    while i > 0 && s[..i].chars().next_back().is_some_and(|c| !c.is_whitespace()) {
+        i = prev_char(s, i);
+    }
+    i
+}
+
+fn word_right(s: &str, mut i: usize) -> usize {
+    while i < s.len() && s[i..].chars().next().is_some_and(char::is_whitespace) {
+        i = next_char(s, i);
+    }
+    while i < s.len() && s[i..].chars().next().is_some_and(|c| !c.is_whitespace()) {
+        i = next_char(s, i);
+    }
+    i
+}
+
+/// Lo que la App tiene que hacer tras un evento de la pantalla.
+#[derive(Debug, PartialEq)]
+pub enum Intent {
+    None,
+    Redraw,
+    /// Abrir el agente: la orden para la shell, en la carpeta de la pantalla.
+    Launch(String),
+    /// Quitar la pantalla y dejar la shell que hay debajo.
+    Terminal,
+    /// Elegir ficheros: sus rutas se añaden al mensaje (`add_paths`).
+    Attach,
+    /// Empezar el dictado de macOS (el texto llega como el de un método de entrada).
+    Dictate,
+    /// Ha abierto el menú de carpetas: hay que darle las de los paneles abiertos (`set_projects`).
+    FolderMenu,
+    /// Elegir otra carpeta en el diálogo de macOS.
+    ChooseFolder,
+    /// Trabajar en otra carpeta: la shell de debajo se abre de nuevo allí (`set_cwd`).
+    Cd(PathBuf),
+    Copy(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hit {
+    Terminal,
+    Input,
+    Attach,
+    Mic,
+    Agent,
+    Send,
+    Folder,
+    Access,
+    /// El fondo de un menú abierto (no deja pasar el clic) y cada opción.
+    Menu,
+    Item(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Menu {
+    Agent,
+    Folder,
+}
+
+/// Una línea del texto tal como se dibujó: su principio, su fin, su arriba en pantalla y la x de
+/// cada posición (para el ratón y ↑ ↓).
+struct Line {
+    start: usize,
+    end: usize,
+    y: f32,
+    xs: Vec<(usize, f32)>,
+}
+
+/// Líneas que se ven del mensaje, como poco y como mucho (luego se desplaza).
+const MIN_LINES: usize = 2;
+const MAX_LINES: usize = 10;
+
+/// Lo que tarda la vista en deslizarse hasta el cursor (o lo que pide la rueda de un ratón).
+const GLIDE_MS: u64 = 160;
+/// Un paso de las animaciones (120 Hz).
+const FRAME_MS: u64 = 8;
+/// La barra de desplazamiento se ve un momento tras moverse y luego se desvanece (como la de
+/// los terminales).
+const BAR_HOLD_MS: u64 = 700;
+const BAR_FADE_MS: u64 = 220;
+
+/// La vista deslizándose sola de `from` a `to` (en píxeles), desde `start`.
+#[derive(Clone, Copy)]
+struct Glide {
+    from: f32,
+    to: f32,
+    start: Instant,
+}
+
+pub struct Home {
+    text: String,
+    /// Posición del cursor (en bytes, siempre en el límite de un carácter).
+    cursor: usize,
+    /// Todo el texto seleccionado (⌘A): lo siguiente que se escriba lo sustituye.
+    all: bool,
+    cwd: PathBuf,
+    branch: Option<String>,
+    /// Agentes instalados (índices de `LAUNCHERS`) y el elegido.
+    agents: Vec<usize>,
+    agent: usize,
+    full: bool,
+    menu: Option<Menu>,
+    menu_sel: usize,
+    projects: Vec<PathBuf>,
+    hits: Vec<(Rect, Hit)>,
+    hover: Option<Hit>,
+    lines: Vec<Line>,
+    /// Cuánto se ha subido el mensaje, en píxeles, y la animación que lo mueve, si la hay.
+    scroll: f32,
+    glide: Option<Glide>,
+    /// Lo que mide el mensaje entero, lo que se ve de él y una línea, del último dibujo.
+    content_h: f32,
+    view_h: f32,
+    line_h: f32,
+    /// El cursor y el largo del texto del último dibujo: si cambian, la vista va al cursor; si
+    /// no, se queda donde la deje la rueda.
+    seen: (usize, usize),
+    /// Cuándo se movió con la rueda (o entró el ratón): la barra se ve un momento.
+    scrolled_at: Option<Instant>,
+    /// Columna (x) que se mantiene al subir y bajar de línea.
+    goal_x: Option<f32>,
+    /// Botones de los menús, para colgarlos de ellos.
+    agent_chip: Rect,
+    folder_chip: Rect,
+}
+
+impl Home {
+    pub fn new(cwd: PathBuf) -> Home {
+        let dirs = bin_dirs();
+        let mut agents: Vec<usize> =
+            (0..LAUNCHERS.len()).filter(|&i| dirs.iter().any(|d| is_exec(&d.join(LAUNCHERS[i].bin)))).collect();
+        // Si no se encuentra ninguno (instalado en otro sitio), se ofrecen todos: la shell sabrá.
+        if agents.is_empty() {
+            agents = (0..LAUNCHERS.len()).collect();
+        }
+        let (saved, full) = load_prefs();
+        let agent = saved.and_then(|b| agents.iter().copied().find(|&i| LAUNCHERS[i].bin == b)).unwrap_or(agents[0]);
+        let branch = git_branch(&cwd);
+        Home {
+            text: String::new(),
+            cursor: 0,
+            all: false,
+            cwd,
+            branch,
+            agents,
+            agent,
+            full,
+            menu: None,
+            menu_sel: 0,
+            projects: Vec::new(),
+            hits: Vec::new(),
+            hover: None,
+            lines: Vec::new(),
+            scroll: 0.0,
+            glide: None,
+            content_h: 0.0,
+            view_h: 0.0,
+            line_h: 0.0,
+            seen: (0, 0),
+            scrolled_at: None,
+            goal_x: None,
+            agent_chip: Rect::default(),
+            folder_chip: Rect::default(),
+        }
+    }
+
+    fn save_prefs(&self) {
+        let body = format!("agent={}\nfull={}\n", LAUNCHERS[self.agent].bin, u8::from(self.full));
+        let _ = std::fs::create_dir_all(config::data_dir());
+        let _ = std::fs::write(prefs_path(), body);
+    }
+
+    pub fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
+    pub fn set_cwd(&mut self, cwd: PathBuf) {
+        self.branch = git_branch(&cwd);
+        self.cwd = cwd;
+    }
+
+    pub fn set_projects(&mut self, projects: Vec<PathBuf>) {
+        self.projects = projects;
+        if self.menu == Some(Menu::Folder) {
+            self.menu_sel = self.projects.iter().position(|p| *p == self.cwd).unwrap_or(0);
+        }
+    }
+
+    /// Nombre del proyecto para el título: la carpeta, salvo que sea la home (o la raíz).
+    fn project(&self) -> Option<String> {
+        if self.cwd == config::home_dir() || self.cwd.parent().is_none() {
+            return None;
+        }
+        self.cwd.file_name().map(|n| n.to_string_lossy().into_owned())
+    }
+
+    /// La orden que abre el agente elegido con lo escrito.
+    pub fn launch_command(&self) -> String {
+        LAUNCHERS[self.agent].command(self.text.trim(), self.full)
+    }
+
+    fn submit(&mut self) -> Intent {
+        Intent::Launch(self.launch_command())
+    }
+
+    /// Dónde está el cursor del mensaje (y cuánto texto hay), si se ve: con todo seleccionado
+    /// no hay. Si cambia, el parpadeo vuelve a empezar visible.
+    pub fn caret(&self) -> Option<(usize, usize)> {
+        (!self.all).then_some((self.cursor, self.text.len()))
+    }
+
+    // ───────────────────────── Edición ─────────────────────────
+
+    /// Texto escrito, pegado o dictado.
+    pub fn insert(&mut self, s: &str) {
+        let s: String = s.chars().filter(|c| !c.is_control() || *c == '\n' || *c == '\t').collect();
+        let s = s.replace('\t', "    ");
+        if self.all {
+            self.text.clear();
+            self.cursor = 0;
+            self.all = false;
+        }
+        self.text.insert_str(self.cursor, &s);
+        self.cursor += s.len();
+        self.goal_x = None;
+    }
+
+    /// Ficheros adjuntos: sus rutas con `@` (relativas a la carpeta si están dentro), como las
+    /// menciona Claude Code.
+    pub fn add_paths(&mut self, paths: &[PathBuf]) {
+        let mut s = String::new();
+        if self.cursor > 0 && !self.text[..self.cursor].ends_with([' ', '\n']) {
+            s.push(' ');
+        }
+        for p in paths {
+            let rel = p.strip_prefix(&self.cwd).ok().filter(|r| !r.as_os_str().is_empty()).unwrap_or(p);
+            let rel = rel.to_string_lossy();
+            if rel.contains(' ') {
+                s.push_str(&format!("@\"{rel}\" "));
+            } else {
+                s.push_str(&format!("@{rel} "));
+            }
+        }
+        self.insert(&s);
+    }
+
+    /// Con todo seleccionado, borra todo: true si lo ha hecho.
+    fn take_all(&mut self) -> bool {
+        if !std::mem::take(&mut self.all) {
+            return false;
+        }
+        self.text.clear();
+        self.cursor = 0;
+        true
+    }
+
+    fn delete(&mut self, from: usize, to: usize) {
+        let (a, b) = (from.min(to), from.max(to));
+        self.text.replace_range(a..b, "");
+        self.cursor = a;
+        self.goal_x = None;
+    }
+
+    fn move_to(&mut self, i: usize) -> Intent {
+        self.cursor = i.min(self.text.len());
+        self.all = false;
+        self.goal_x = None;
+        Intent::Redraw
+    }
+
+    /// Las líneas dibujadas, si siguen valiendo para el texto de ahora.
+    fn laid(&self) -> Option<&[Line]> {
+        let last = self.lines.last()?;
+        (last.end <= self.text.len() && self.lines.iter().all(|l| self.text.is_char_boundary(l.start)))
+            .then_some(&self.lines[..])
+    }
+
+    fn line_index(&self, i: usize) -> Option<usize> {
+        let lines = self.laid()?;
+        lines.iter().rposition(|l| l.start <= i)
+    }
+
+    fn x_in(line: &Line, i: usize) -> f32 {
+        line.xs.iter().find(|(p, _)| *p >= i).or(line.xs.last()).map_or(0.0, |(_, x)| *x)
+    }
+
+    fn nearest_in(line: &Line, x: f32) -> usize {
+        line.xs.iter().min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs())).map_or(line.start, |(p, _)| *p)
+    }
+
+    /// Principio o fin de la línea (la que se ve) del cursor.
+    fn line_edge(&self, end: bool) -> usize {
+        match self.line_index(self.cursor).and_then(|i| self.laid().map(|l| &l[i])) {
+            Some(l) if end => l.end,
+            Some(l) => l.start,
+            None if end => self.text[self.cursor..].find('\n').map_or(self.text.len(), |j| self.cursor + j),
+            None => self.text[..self.cursor].rfind('\n').map_or(0, |j| j + 1),
+        }
+    }
+
+    fn vertical(&mut self, down: bool) -> Intent {
+        let Some(li) = self.line_index(self.cursor) else { return Intent::None };
+        let lines = self.laid().unwrap_or_default();
+        let x = self.goal_x.unwrap_or_else(|| Self::x_in(&lines[li], self.cursor));
+        let to = match (down, li) {
+            (true, li) if li + 1 < lines.len() => Self::nearest_in(&lines[li + 1], x),
+            (true, _) => self.text.len(),
+            (false, 0) => 0,
+            (false, li) => Self::nearest_in(&lines[li - 1], x),
+        };
+        self.cursor = to;
+        self.all = false;
+        self.goal_x = Some(x);
+        Intent::Redraw
+    }
+
+    // ───────────────────────── Teclado ─────────────────────────
+
+    pub fn key(&mut self, ev: &KeyEvent, mods: ModifiersState) -> Intent {
+        if self.menu.is_some() {
+            return self.menu_key(ev);
+        }
+        let (ctrl, alt, shift) = (mods.control_key(), mods.alt_key(), mods.shift_key());
+        let named = match &ev.logical_key {
+            Key::Named(n) => Some(*n),
+            _ => None,
+        };
+        match named {
+            Some(NamedKey::Enter) if shift || alt => {
+                self.insert("\n");
+                return Intent::Redraw;
+            },
+            Some(NamedKey::Enter) => return self.submit(),
+            Some(NamedKey::Escape) => {
+                return if self.all {
+                    self.all = false;
+                    Intent::Redraw
+                } else if self.text.is_empty() {
+                    Intent::Terminal
+                } else {
+                    Intent::None
+                };
+            },
+            Some(NamedKey::Backspace) => {
+                if !self.take_all() && self.cursor > 0 {
+                    let from = if alt || ctrl {
+                        word_left(&self.text, self.cursor)
+                    } else {
+                        prev_char(&self.text, self.cursor)
+                    };
+                    self.delete(from, self.cursor);
+                }
+                return Intent::Redraw;
+            },
+            Some(NamedKey::Delete) => {
+                if !self.take_all() && self.cursor < self.text.len() {
+                    let to = if alt { word_right(&self.text, self.cursor) } else { next_char(&self.text, self.cursor) };
+                    self.delete(self.cursor, to);
+                }
+                return Intent::Redraw;
+            },
+            Some(NamedKey::ArrowLeft) => {
+                let to = if alt { word_left(&self.text, self.cursor) } else { prev_char(&self.text, self.cursor) };
+                return self.move_to(if self.all { 0 } else { to });
+            },
+            Some(NamedKey::ArrowRight) => {
+                let to = if alt { word_right(&self.text, self.cursor) } else { next_char(&self.text, self.cursor) };
+                return self.move_to(if self.all { self.text.len() } else { to });
+            },
+            Some(NamedKey::ArrowUp) => return self.vertical(false),
+            Some(NamedKey::ArrowDown) => return self.vertical(true),
+            Some(NamedKey::Home) => return self.move_to(self.line_edge(false)),
+            Some(NamedKey::End) => return self.move_to(self.line_edge(true)),
+            // ⇥ cambia de agente (⇧⇥, hacia atrás).
+            Some(NamedKey::Tab) => {
+                let n = self.agents.len();
+                let i = self.agents.iter().position(|&a| a == self.agent).unwrap_or(0);
+                self.agent = self.agents[if shift { (i + n - 1) % n } else { (i + 1) % n }];
+                self.save_prefs();
+                return Intent::Redraw;
+            },
+            Some(NamedKey::Space) if !ctrl => {
+                self.insert(" ");
+                return Intent::Redraw;
+            },
+            _ => {},
+        }
+        if ctrl {
+            // Los atajos de edición de la shell (emacs).
+            let c = match ev.key_without_modifiers().as_ref() {
+                Key::Character(c) => c.to_lowercase(),
+                _ => return Intent::None,
+            };
+            let line_start = self.text[..self.cursor].rfind('\n').map_or(0, |j| j + 1);
+            let line_end = self.text[self.cursor..].find('\n').map_or(self.text.len(), |j| self.cursor + j);
+            match c.as_str() {
+                "a" => return self.move_to(line_start),
+                "e" => return self.move_to(line_end),
+                "b" => return self.move_to(prev_char(&self.text, self.cursor)),
+                "f" => return self.move_to(next_char(&self.text, self.cursor)),
+                "u" => self.delete(line_start, self.cursor),
+                "k" => self.delete(self.cursor, line_end),
+                "w" => self.delete(word_left(&self.text, self.cursor), self.cursor),
+                "j" => self.insert("\n"),
+                _ => return Intent::None,
+            }
+            self.all = false;
+            return Intent::Redraw;
+        }
+        match ev.text.as_deref() {
+            Some(s) if !s.is_empty() && !s.chars().all(char::is_control) => {
+                self.insert(s);
+                Intent::Redraw
+            },
+            _ => Intent::None,
+        }
+    }
+
+    /// Atajos con ⌘ de la edición: `None` si no son suyos (⌘T, ⌘W… siguen siendo de la App).
+    pub fn cmd_key(&mut self, ev: &KeyEvent, mods: ModifiersState) -> Option<Intent> {
+        if mods.control_key() || mods.alt_key() || self.menu.is_some() {
+            return None;
+        }
+        let shift = mods.shift_key();
+        if let Key::Named(n) = &ev.logical_key {
+            return match n {
+                NamedKey::Backspace => {
+                    if !self.take_all() {
+                        let start = self.line_edge(false);
+                        self.delete(start, self.cursor);
+                    }
+                    Some(Intent::Redraw)
+                },
+                NamedKey::ArrowLeft if !shift => Some(self.move_to(self.line_edge(false))),
+                NamedKey::ArrowRight if !shift => Some(self.move_to(self.line_edge(true))),
+                NamedKey::ArrowUp if !shift => Some(self.move_to(0)),
+                NamedKey::ArrowDown if !shift => Some(self.move_to(self.text.len())),
+                NamedKey::Enter => Some(self.submit()),
+                _ => None,
+            };
+        }
+        let key = match ev.key_without_modifiers().as_ref() {
+            Key::Character(c) => c.to_lowercase(),
+            _ => return None,
+        };
+        match key.as_str() {
+            "a" if !shift => {
+                self.all = !self.text.is_empty();
+                Some(Intent::Redraw)
+            },
+            "c" if !shift && self.all => Some(Intent::Copy(self.text.clone())),
+            "x" if !shift && self.all => {
+                let t = std::mem::take(&mut self.text);
+                self.cursor = 0;
+                self.all = false;
+                Some(Intent::Copy(t))
+            },
+            // Lo del terminal de debajo, que no se ve: copiar su selección, buscar, limpiar…
+            "c" | "x" | "f" | "g" | "k" => Some(Intent::None),
+            _ => None,
+        }
+    }
+
+    fn menu_len(&self) -> usize {
+        match self.menu {
+            Some(Menu::Agent) => self.agents.len(),
+            Some(Menu::Folder) => self.projects.len() + 1,
+            None => 0,
+        }
+    }
+
+    fn menu_key(&mut self, ev: &KeyEvent) -> Intent {
+        let n = self.menu_len().max(1);
+        match &ev.logical_key {
+            Key::Named(NamedKey::Escape | NamedKey::Tab) => self.menu = None,
+            Key::Named(NamedKey::ArrowDown) => self.menu_sel = (self.menu_sel + 1) % n,
+            Key::Named(NamedKey::ArrowUp) => self.menu_sel = (self.menu_sel + n - 1) % n,
+            Key::Named(NamedKey::Enter | NamedKey::Space) => return self.pick(self.menu_sel),
+            _ => return Intent::None,
+        }
+        Intent::Redraw
+    }
+
+    fn open_menu(&mut self, m: Menu) {
+        self.menu = Some(m);
+        self.menu_sel = match m {
+            Menu::Agent => self.agents.iter().position(|&a| a == self.agent).unwrap_or(0),
+            Menu::Folder => self.projects.iter().position(|p| *p == self.cwd).unwrap_or(0),
+        };
+    }
+
+    fn pick(&mut self, i: usize) -> Intent {
+        let menu = self.menu.take();
+        match menu {
+            Some(Menu::Agent) => {
+                if let Some(&a) = self.agents.get(i) {
+                    self.agent = a;
+                    self.save_prefs();
+                }
+                Intent::Redraw
+            },
+            Some(Menu::Folder) => match self.projects.get(i) {
+                Some(p) if *p == self.cwd => Intent::Redraw,
+                Some(p) => Intent::Cd(p.clone()),
+                None => Intent::ChooseFolder,
+            },
+            None => Intent::None,
+        }
+    }
+
+    // ───────────────────────── Ratón ─────────────────────────
+
+    fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
+        self.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, h)| *h)
+    }
+
+    /// Ratón encima: devuelve si hay que repintar y el cursor.
+    pub fn mouse_move(&mut self, x: f32, y: f32) -> (bool, CursorIcon) {
+        let hit = self.hit_at(x, y);
+        let changed = hit != self.hover;
+        // Al entrar en el mensaje, si no cabe, la barra se asoma (como en macOS).
+        if changed && hit == Some(Hit::Input) && self.max_scroll() > 0.0 {
+            self.scrolled_at = Some(Instant::now());
+        }
+        self.hover = hit;
+        let icon = match hit {
+            Some(Hit::Input) => CursorIcon::Text,
+            Some(Hit::Menu) | None => CursorIcon::Default,
+            Some(_) => CursorIcon::Pointer,
+        };
+        (changed, icon)
+    }
+
+    pub fn leave(&mut self) -> bool {
+        self.hover.take().is_some()
+    }
+
+    pub fn press(&mut self, x: f32, y: f32) -> Intent {
+        let hit = self.hit_at(x, y);
+        if self.menu.is_some() {
+            return match hit {
+                Some(Hit::Item(i)) => self.pick(i),
+                Some(Hit::Menu) => Intent::None,
+                _ => {
+                    self.menu = None;
+                    Intent::Redraw
+                },
+            };
+        }
+        match hit {
+            None | Some(Hit::Menu | Hit::Item(_)) => Intent::None,
+            Some(Hit::Terminal) => Intent::Terminal,
+            Some(Hit::Input) => {
+                let at = self.laid().and_then(|lines| {
+                    let line = lines.iter().rev().find(|l| y >= l.y).or(lines.first())?;
+                    Some(Self::nearest_in(line, x))
+                });
+                if let Some(i) = at {
+                    self.move_to(i);
+                }
+                Intent::Redraw
+            },
+            Some(Hit::Attach) => Intent::Attach,
+            Some(Hit::Mic) => Intent::Dictate,
+            Some(Hit::Send) => self.submit(),
+            Some(Hit::Agent) => {
+                self.open_menu(Menu::Agent);
+                Intent::Redraw
+            },
+            Some(Hit::Folder) => {
+                self.open_menu(Menu::Folder);
+                Intent::FolderMenu
+            },
+            Some(Hit::Access) => {
+                self.full = !self.full;
+                self.save_prefs();
+                Intent::Redraw
+            },
+        }
+    }
+
+    // ───────────────────────── Desplazamiento ─────────────────────────
+
+    fn max_scroll(&self) -> f32 {
+        (self.content_h - self.view_h).max(0.0)
+    }
+
+    /// Dónde está la vista ahora (a mitad de la animación, si la hay).
+    fn scroll_now(&mut self, now: Instant) -> f32 {
+        if let Some(g) = self.glide {
+            let t = now.saturating_duration_since(g.start).as_secs_f32() * 1000.0 / GLIDE_MS as f32;
+            if t >= 1.0 {
+                self.scroll = g.to;
+                self.glide = None;
+            } else {
+                // Sale rápido y frena al llegar.
+                let e = 1.0 - (1.0 - t).powi(3);
+                self.scroll = g.from + (g.to - g.from) * e;
+            }
+        }
+        self.scroll
+    }
+
+    /// Adónde va la vista (donde está, si no se mueve).
+    fn scroll_target(&self) -> f32 {
+        self.glide.map_or(self.scroll, |g| g.to)
+    }
+
+    /// Lleva la vista a `to` deslizándose.
+    fn glide_to(&mut self, to: f32, now: Instant) {
+        let to = to.clamp(0.0, self.max_scroll());
+        let from = self.scroll_now(now);
+        self.glide = ((to - from).abs() >= 0.5).then_some(Glide { from, to, start: now });
+        if self.glide.is_none() {
+            self.scroll = to;
+        }
+    }
+
+    /// Rueda o trackpad sobre la pantalla: mueve el mensaje si no cabe. true si hay que repintar.
+    pub fn wheel(&mut self, delta: MouseScrollDelta) -> bool {
+        if self.menu.is_some() || self.max_scroll() <= 0.0 {
+            return false;
+        }
+        let now = Instant::now();
+        match delta {
+            // Un ratón de los de muescas: tres líneas, deslizándose.
+            MouseScrollDelta::LineDelta(_, dy) => self.glide_to(self.scroll_target() - dy * 3.0 * self.line_h, now),
+            // El trackpad ya llega suave (con la inercia de macOS): se sigue tal cual.
+            MouseScrollDelta::PixelDelta(p) => {
+                let from = self.scroll_now(now);
+                self.glide = None;
+                self.scroll = (from - p.y as f32).clamp(0.0, self.max_scroll());
+            },
+        }
+        self.scrolled_at = Some(now);
+        true
+    }
+
+    /// Opacidad de la barra de desplazamiento (0 = no se ve), con una curva que frena al final.
+    fn bar_alpha(&self, now: Instant) -> f32 {
+        let Some(since) = self.scrolled_at else { return 0.0 };
+        let ms = now.saturating_duration_since(since).as_millis() as u64;
+        match ms.checked_sub(BAR_HOLD_MS) {
+            None => 1.0,
+            Some(f) => (1.0 - (f as f32 / BAR_FADE_MS as f32).min(1.0)).powi(2),
+        }
+    }
+
+    /// La vista deslizándose o la barra desvaneciéndose: un número que cambia con cada paso y
+    /// cuándo toca el siguiente (como `Pane::scrollbar`). `None` si está quieta.
+    pub fn scroll_wake(&self) -> Option<(u64, Instant)> {
+        let now = Instant::now();
+        if let Some(g) = self.glide {
+            let step = now.saturating_duration_since(g.start).as_millis() as u64 / FRAME_MS + 1;
+            return Some((step << 16, g.start + Duration::from_millis(step * FRAME_MS)));
+        }
+        let since = self.scrolled_at?;
+        let ms = now.saturating_duration_since(since).as_millis() as u64;
+        match ms.checked_sub(BAR_HOLD_MS) {
+            None => Some((1, since + Duration::from_millis(BAR_HOLD_MS))),
+            Some(f) if f < BAR_FADE_MS => {
+                let step = f / FRAME_MS + 1;
+                Some((step + 1, since + Duration::from_millis(BAR_HOLD_MS + step * FRAME_MS)))
+            },
+            Some(_) => None,
+        }
+    }
+
+    // ───────────────────────── Dibujo ─────────────────────────
+
+    /// Dibuja la pantalla en `rect`. Devuelve dónde está el cursor (para el método de entrada).
+    pub fn draw(&mut self, ctx: &mut Ctx, rect: Rect, focused: bool, preedit: Option<&str>) -> Option<(f32, f32)> {
+        self.hits.clear();
+        let theme = ctx.theme;
+        let bg = Color([theme.bg.0[0], theme.bg.0[1], theme.bg.0[2], 1.0]);
+        ctx.rect(L_TERM, rect, bg);
+        let (cw, s) = (ctx.fonts.cell_w, ctx.scale);
+        if rect.w < cw * 16.0 || rect.h < ctx.fonts.cell_h * 6.0 {
+            return None;
+        }
+        const BODY: u8 = font::UI;
+        const HERO: u8 = font::UI | font::HERO;
+        let ui = ctx.fonts.cell(BODY);
+        let u = ui.h;
+        let line = (s * 0.5).round().max(1.0);
+
+        let margin = (cw * 3.0).round();
+        let col_w = (cw * 92.0).min(rect.w - 2.0 * margin).round();
+        let x0 = (rect.x + (rect.w - col_w) / 2.0).round();
+        let pad_x = u.round();
+        let pad_top = (u * 0.8).round();
+        let line_h = (u * 1.2).round();
+        let bar_h = (u * 2.0).round();
+        let pad_bottom = (u * 0.5).round();
+
+        // El mensaje, con lo que se esté componiendo (acentos, el dictado…) en su sitio.
+        let pre = preedit.filter(|p| !p.is_empty());
+        let shown = match pre {
+            Some(p) => format!("{}{}{}", &self.text[..self.cursor], p, &self.text[self.cursor..]),
+            None => self.text.clone(),
+        };
+        let caret = self.cursor + pre.map_or(0, str::len);
+        let text_w = col_w - 2.0 * pad_x;
+        let wrapped = wrap(ctx.fonts, &shown, text_w, BODY);
+        let n = wrapped.len().clamp(MIN_LINES, MAX_LINES);
+        let box_h = pad_top + n as f32 * line_h + (u * 0.3).round() + bar_h + pad_bottom;
+
+        let hero_h = ctx.fonts.cell(HERO).h;
+        let (gap1, gap2, gap3) = ((u * 0.45).round(), (u * 1.5).round(), (u * 0.5).round());
+        let foot_h = (u * 1.5).round();
+        let below = gap3 + foot_h;
+        let heading = hero_h + gap1 + u + gap2;
+        let show_heading = heading + box_h + below + 2.0 * u <= rect.h;
+        let group = box_h + below + if show_heading { heading } else { 0.0 };
+        let mut y = (rect.y + ((rect.h - group) * 0.42).max(u * 0.5)).round();
+
+        if show_heading {
+            self.draw_heading(ctx, rect, y, col_w);
+            y += hero_h + gap1;
+            // «o abre una terminal»
+            let sub = t(S::HomeOpenTerminal);
+            let sw = ctx.text_width_in(sub, BODY);
+            let sx = (rect.x + (rect.w - sw) / 2.0).round();
+            let over = self.hover == Some(Hit::Terminal);
+            ctx.text(L_TERM, sx, y, sub, if over { theme.fg } else { theme.muted }, BODY);
+            if over {
+                ctx.frame.rect(L_TERM, sx, y + ui.baseline + (2.0 * s).round(), sw, line, theme.fg.alpha(0.6));
+            }
+            let pad = (u * 0.3).round();
+            self.hits.push((Rect::new(sx - pad, y - pad, sw + 2.0 * pad, u + 2.0 * pad), Hit::Terminal));
+            y += u + gap2;
+        }
+
+        // La caja del mensaje.
+        let boxr = Rect::new(x0, y, col_w, box_h);
+        let radius = (u * 0.85).round();
+        let (fill, edge) = if theme.dark {
+            (bg.mix(theme.fg, 0.05), bg.mix(theme.fg, if focused { 0.17 } else { 0.11 }))
+        } else {
+            (bg.mix(theme.fg, 0.015), bg.mix(theme.fg, if focused { 0.24 } else { 0.15 }))
+        };
+        ctx.rounded(L_TERM, boxr, radius, edge);
+        ctx.rounded(
+            L_TERM,
+            Rect::new(boxr.x + line, boxr.y + line, boxr.w - 2.0 * line, boxr.h - 2.0 * line),
+            radius - line,
+            fill,
+        );
+        let input_h = pad_top + n as f32 * line_h + (u * 0.3).round();
+        self.hits.push((Rect::new(boxr.x, boxr.y, boxr.w, input_h), Hit::Input));
+
+        // El texto, desplazado por píxeles. Si el cursor o el texto han cambiado, la vista se
+        // desliza hasta la línea del cursor; si no, se queda donde la deje la rueda.
+        let now = Instant::now();
+        self.content_h = wrapped.len() as f32 * line_h;
+        self.view_h = n as f32 * line_h;
+        self.line_h = line_h;
+        let cl = line_of(&wrapped, caret);
+        if (caret, shown.len()) != self.seen {
+            self.seen = (caret, shown.len());
+            let (top, bottom) = (cl as f32 * line_h, (cl + 1) as f32 * line_h);
+            let at = self.scroll_target();
+            let to = if top < at {
+                top
+            } else if bottom > at + self.view_h {
+                bottom - self.view_h
+            } else {
+                at
+            };
+            if (to - at).abs() >= 0.5 {
+                self.glide_to(to, now);
+            }
+        }
+        let max = self.max_scroll();
+        if let Some(g) = self.glide.as_mut() {
+            g.to = g.to.min(max);
+        }
+        let scroll = self.scroll_now(now).clamp(0.0, max);
+        self.scroll = scroll;
+
+        let tx = boxr.x + pad_x;
+        let ty0 = boxr.y + pad_top;
+        let dy = ((line_h - u) / 2.0).round();
+        // Lo que se ve del texto: entra en los márgenes de la caja y, por el lado en el que queda
+        // texto escondido, se desvanece contra el borde (más cuanto más queda, hasta una línea).
+        let band = ((boxr.y + u * 0.2).round(), (ty0 + self.view_h + u * 0.2).round());
+        let (ft, fb) = (line_h.min(scroll), line_h.min(max - scroll));
+        let ease = |d: f32, w: f32| {
+            if w < 0.5 {
+                return 1.0;
+            }
+            let t = (d / w).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let fade = move |y: f32| ease(y - band.0, ft).min(ease(band.1 - y, fb));
+        let faded = |c: Color, y: f32| Color([c.0[0], c.0[1], c.0[2], c.0[3] * fade(y)]);
+        let clip = |y: f32, h: f32| {
+            let (a, b) = (y.max(band.0), (y + h).min(band.1));
+            (b > a).then_some((a, b - a))
+        };
+        let mut lines = Vec::with_capacity(wrapped.len());
+        let mut caret_at = None;
+        for (i, &(a, b)) in wrapped.iter().enumerate() {
+            let ly = (ty0 + i as f32 * line_h - scroll).round();
+            let visible = ly + line_h > band.0 && ly < band.1;
+            let mut xs = Vec::with_capacity(b - a + 1);
+            let mut x = tx;
+            for (j, c) in shown[a..b].char_indices() {
+                xs.push((a + j, x));
+                x += ctx.fonts.advance(c, BODY);
+            }
+            xs.push((b, x));
+            if visible {
+                if self.all && !self.text.is_empty() {
+                    if let Some((y, h)) = clip(ly, line_h) {
+                        let w = (x - tx).max(cw * 0.5);
+                        ctx.frame.rect(L_TERM, tx, y, w, h, faded(theme.selection, y + h / 2.0));
+                    }
+                }
+                ctx.text_band(L_TERM, tx, ly + dy, &shown[a..b], theme.fg, BODY, band, fade);
+                // Lo que se compone, subrayado.
+                if let Some(p) = pre {
+                    let (pa, pb) = (self.cursor.max(a), (self.cursor + p.len()).min(b));
+                    let uy = ly + dy + ui.baseline + line;
+                    if let (true, Some((y, h))) = (pa < pb, clip(uy, line)) {
+                        let xa = Self::x_in(&Line { start: a, end: b, y: ly, xs: xs.clone() }, pa);
+                        let xb = Self::x_in(&Line { start: a, end: b, y: ly, xs: xs.clone() }, pb);
+                        ctx.frame.rect(L_TERM, xa, y, xb - xa, h, faded(theme.fg, y));
+                    }
+                }
+                if i == cl {
+                    let l = Line { start: a, end: b, y: ly, xs };
+                    caret_at = Some((Self::x_in(&l, caret), ly));
+                    lines.push(l);
+                    continue;
+                }
+            }
+            lines.push(Line { start: a, end: b, y: ly, xs });
+        }
+        if pre.is_none() {
+            self.lines = lines;
+        }
+        if shown.is_empty() {
+            let ph = ctx.fit(t(S::HomePlaceholder), text_w, BODY);
+            ctx.text(L_TERM, tx, ty0 + dy, &ph, theme.muted, BODY);
+        }
+        if let (true, Some((cx, cy))) = (focused && !self.all, caret_at) {
+            let ch = (u * 1.05).round();
+            if let Some((y, h)) = clip(cy + ((line_h - ch) / 2.0).round(), ch) {
+                let (x, w) = (cx.round(), s.round().max(1.0));
+                ctx.frame.rect(L_CURSOR, x, y, w, h, faded(theme.fg, y + h / 2.0));
+                ctx.frame.cursor_cell = Some([x, y, w, h]);
+            }
+        }
+
+        // La barra de desplazamiento: fina, en el margen derecho y solo un momento tras moverse.
+        let alpha = self.bar_alpha(now);
+        if max > 0.0 && alpha > 0.0 {
+            let (w, edge) = ((4.0 * s).round(), (6.0 * s).round());
+            let track_h = self.view_h;
+            let thumb_h = (track_h * self.view_h / self.content_h).max(20.0 * s).min(track_h);
+            let y = (ty0 + (track_h - thumb_h) * (scroll / max)).round();
+            let thumb = Rect::new(boxr.x + boxr.w - edge - w, y, w, thumb_h.round());
+            ctx.rounded(L_TERM, thumb, w / 2.0, theme.fg.alpha(0.3 * alpha));
+        }
+
+        self.draw_toolbar(ctx, boxr, bar_h, pad_bottom, bg);
+        self.draw_footer(ctx, boxr, gap3, foot_h, pad_x);
+        if let Some(m) = self.menu {
+            self.draw_menu(ctx, rect, m, bg);
+        }
+        caret_at.map(|(x, y)| (x, y + dy))
+    }
+
+    /// «¿Qué construimos en **proyecto**?», centrado y con el nombre recortado si no cabe.
+    fn draw_heading(&self, ctx: &mut Ctx, rect: Rect, y: f32, col_w: f32) {
+        const HERO: u8 = font::UI | font::HERO;
+        const HERO_B: u8 = HERO | font::BOLD;
+        let theme = ctx.theme;
+        let alone = || vec![(ctx.fit(t(S::HomeTitleAlone), col_w, HERO), HERO)];
+        let parts = match self.project() {
+            Some(name) => {
+                let (before, after) = (t(S::HomeTitleBefore), t(S::HomeTitleAfter));
+                let room = col_w - ctx.text_width_in(before, HERO) - ctx.text_width_in(after, HERO);
+                if room < ctx.fonts.cell_w * 12.0 {
+                    alone()
+                } else {
+                    vec![(before.to_string(), HERO), (ctx.fit(&name, room, HERO_B), HERO_B), (after.to_string(), HERO)]
+                }
+            },
+            None => alone(),
+        };
+        let total: f32 = parts.iter().map(|(p, st)| ctx.text_width_in(p, *st)).sum();
+        let mut x = (rect.x + (rect.w - total) / 2.0).round();
+        for (p, st) in &parts {
+            x = ctx.text(L_TERM, x, y, p, theme.fg, *st);
+        }
+    }
+
+    /// Fondo de un botón bajo el ratón.
+    fn hover_bg(&self, ctx: &mut Ctx, r: Rect, hit: Hit) -> bool {
+        let over = self.hover == Some(hit) && self.menu.is_none();
+        if over {
+            ctx.rounded(L_TERM, r, (r.h * 0.3).round(), ctx.theme.fg.alpha(0.08));
+        }
+        over
+    }
+
+    fn icon_button(&mut self, ctx: &mut Ctx, r: Rect, icon: Icon, hit: Hit) {
+        let over = self.hover_bg(ctx, r, hit);
+        let px = (r.h * 0.56).round() as u32;
+        if let Some(g) = ctx.renderer.icon(icon, px) {
+            let ix = (r.x + (r.w - px as f32) / 2.0).round();
+            let iy = (r.y + (r.h - px as f32) / 2.0).round();
+            let theme = ctx.theme;
+            ctx.frame.glyph(L_TERM, &g, ix, iy, if over { theme.fg } else { theme.fg.alpha(0.72) });
+        }
+        self.hits.push((r, hit));
+    }
+
+    /// Abajo, dentro de la caja: adjuntar, a la izquierda; el agente, el dictado y enviar, a la derecha.
+    fn draw_toolbar(&mut self, ctx: &mut Ctx, boxr: Rect, bar_h: f32, pad_bottom: f32, bg: Color) {
+        let theme = ctx.theme;
+        let u = ctx.fonts.cell(font::UI).h;
+        let bar_y = boxr.y + boxr.h - pad_bottom - bar_h;
+        let ib = (bar_h * 0.9).round();
+        let iy = (bar_y + (bar_h - ib) / 2.0).round();
+        let edge = (u * 0.45).round();
+
+        self.icon_button(ctx, Rect::new(boxr.x + edge, iy, ib, ib), Icon::Paperclip, Hit::Attach);
+
+        // Enviar: el círculo se enciende cuando hay algo escrito.
+        let send = Rect::new(boxr.x + boxr.w - edge - bar_h, bar_y, bar_h, bar_h);
+        let ready = !self.text.trim().is_empty();
+        let over = self.hover == Some(Hit::Send) && self.menu.is_none();
+        let (fill, ink) = if ready {
+            (if over { theme.fg.mix(bg, 0.12) } else { theme.fg }, bg)
+        } else {
+            (bg.mix(theme.fg, if over { 0.24 } else { 0.16 }), theme.fg.alpha(0.8))
+        };
+        ctx.rounded(L_TERM, send, bar_h / 2.0, fill);
+        let px = (bar_h * 0.5).round() as u32;
+        if let Some(g) = ctx.renderer.icon(Icon::ArrowUp, px) {
+            let o = ((bar_h - px as f32) / 2.0).round();
+            ctx.frame.glyph(L_TERM, &g, send.x + o, send.y + o, ink);
+        }
+        self.hits.push((send, Hit::Send));
+
+        let mic = Rect::new(send.x - (u * 0.35).round() - ib, iy, ib, ib);
+        self.icon_button(ctx, mic, Icon::Mic, Hit::Mic);
+
+        // El agente: su logo, su nombre y la flecha del menú.
+        let agent = LAUNCHERS[self.agent].agent;
+        let name = crate::agentstatus::agent_name(agent);
+        let logo = (u * 0.95).round();
+        let chev = (u * 0.75).round();
+        let (cp, gap) = ((u * 0.45).round(), (u * 0.35).round());
+        let left_edge = boxr.x + edge + ib + u;
+        let room = (mic.x - (u * 0.25).round() - left_edge - 2.0 * cp - logo - chev - 2.0 * gap).max(0.0);
+        let name = ctx.fit(&name, room, font::UI);
+        let chip_w = 2.0 * cp + logo + gap + ctx.text_width_in(&name, font::UI) + gap + chev;
+        let chip = Rect::new((mic.x - (u * 0.25).round() - chip_w).round(), iy, chip_w.round(), ib);
+        let open = self.menu == Some(Menu::Agent);
+        if !self.hover_bg(ctx, chip, Hit::Agent) && open {
+            ctx.rounded(L_TERM, chip, (chip.h * 0.3).round(), theme.fg.alpha(0.08));
+        }
+        let mut x = chip.x + cp;
+        let ly = (chip.y + (chip.h - logo) / 2.0).round();
+        let (ink, own) = ctx.renderer.logo(agent, logo as u32);
+        if let Some(g) = ink {
+            ctx.frame.glyph(L_TERM, &g, x, ly, theme.fg);
+        }
+        if let Some(g) = own {
+            ctx.frame.glyph(L_TERM, &g, x, ly, theme.fg);
+        }
+        x += logo + gap;
+        let ty = (chip.y + (chip.h - u) / 2.0).round();
+        x = ctx.text(L_TERM, x, ty, &name, theme.fg, font::UI) + gap;
+        if let Some(g) = ctx.renderer.icon(Icon::ChevronDown, chev as u32) {
+            ctx.frame.glyph(L_TERM, &g, x.round(), (chip.y + (chip.h - chev) / 2.0).round(), theme.muted);
+        }
+        self.agent_chip = chip;
+        self.hits.push((chip, Hit::Agent));
+    }
+
+    /// Debajo de la caja: la carpeta, a la izquierda; la rama y los permisos, a la derecha.
+    fn draw_footer(&mut self, ctx: &mut Ctx, boxr: Rect, gap: f32, foot_h: f32, pad_x: f32) {
+        let theme = ctx.theme;
+        let u = ctx.fonts.cell(font::UI).h;
+        let y = boxr.y + boxr.h + gap;
+        let cp = (u * 0.4).round();
+        let icon = (u * 0.85).round();
+        let igap = (u * 0.35).round();
+        let left = boxr.x + (pad_x * 0.55).round() - cp;
+        let right = boxr.x + boxr.w - (pad_x * 0.55).round() + cp;
+
+        // Ancho de una etiqueta con su icono.
+        let chip_w = |ctx: &Ctx, text: &str| 2.0 * cp + icon + igap + ctx.text_width_in(text, font::UI);
+        let chip = |me: &mut Home, ctx: &mut Ctx, x: f32, ic: Icon, text: &str, hit: Option<Hit>| -> Rect {
+            let r = Rect::new(x.round(), y, chip_w(ctx, text).round(), foot_h);
+            let over = hit.is_some_and(|h| me.hover_bg(ctx, r, h));
+            let color = if over { theme.fg } else { theme.muted };
+            if let Some(g) = ctx.renderer.icon(ic, icon as u32) {
+                ctx.frame.glyph(L_TERM, &g, r.x + cp, (y + (foot_h - icon) / 2.0).round(), color);
+            }
+            ctx.text(L_TERM, r.x + cp + icon + igap, (y + (foot_h - u) / 2.0).round(), text, color, font::UI);
+            if let Some(h) = hit {
+                me.hits.push((r, h));
+            }
+            r
+        };
+
+        // Derecha: permisos y, antes, la rama.
+        let access = t(if self.full { S::HomeFullAccess } else { S::HomeAskFirst });
+        let ai = if self.full { Icon::ShieldOff } else { Icon::Shield };
+        let aw = chip_w(ctx, access);
+        let ar = chip(self, ctx, right - aw, ai, access, Some(Hit::Access));
+        let mut right_end = ar.x;
+        if let Some(b) = self.branch.clone() {
+            let room = (right_end - left) * 0.4 - 2.0 * cp - icon - igap;
+            let b = ctx.fit(&b, room.max(u), font::UI);
+            let bw = chip_w(ctx, &b);
+            let br = chip(self, ctx, right_end - bw, Icon::Branch, &b, None);
+            right_end = br.x;
+        }
+        // Izquierda: la carpeta, recortada por delante (lo que importa es el final).
+        let home = config::home_dir();
+        let path = crate::pane::tilde_path(&self.cwd, &home);
+        let room = right_end - left - u - 2.0 * cp - icon - igap;
+        let path = ctx.fit_tail(&path, room.max(u), font::UI);
+        self.folder_chip = chip(self, ctx, left, Icon::Folder, &path, Some(Hit::Folder));
+        if self.menu == Some(Menu::Folder) && self.hover != Some(Hit::Folder) {
+            let r = self.folder_chip;
+            ctx.rounded(L_TERM, r, (r.h * 0.3).round(), theme.fg.alpha(0.08));
+        }
+    }
+
+    /// El menú abierto (agentes o carpetas), colgado de su botón: debajo si cabe, si no encima.
+    fn draw_menu(&mut self, ctx: &mut Ctx, area: Rect, m: Menu, bg: Color) {
+        let theme = ctx.theme;
+        let (u, s) = (ctx.fonts.cell(font::UI).h, ctx.scale);
+        let home = config::home_dir();
+        // (icono o logo, texto, es el elegido)
+        let items: Vec<(Option<Agent>, Icon, String, bool)> = match m {
+            Menu::Agent => self
+                .agents
+                .iter()
+                .map(|&i| {
+                    let a = LAUNCHERS[i].agent;
+                    (Some(a), Icon::Bot, crate::agentstatus::agent_name(a), i == self.agent)
+                })
+                .collect(),
+            Menu::Folder => self
+                .projects
+                .iter()
+                .map(|p| (None, Icon::Folder, crate::pane::tilde_path(p, &home), *p == self.cwd))
+                .chain(std::iter::once((None, Icon::Search, t(S::HomeChooseFolder).to_string(), false)))
+                .collect(),
+        };
+        let row_h = (u * 1.75).round();
+        let pad = (u * 0.35).round();
+        let icon = (u * 0.95).round();
+        let (ip, igap) = ((u * 0.55).round(), (u * 0.5).round());
+        let check = (u * 0.8).round();
+        let sep = if m == Menu::Folder { (u * 0.6).round() } else { 0.0 };
+        let text_max = items.iter().map(|(_, _, l, _)| ctx.text_width_in(l, font::UI)).fold(0.0, f32::max);
+        let w =
+            (2.0 * pad + ip + icon + igap + text_max + igap + check + ip).max(u * 9.0).min(area.w - 2.0 * u).round();
+        let h = 2.0 * pad + items.len() as f32 * row_h + sep;
+        let anchor = if m == Menu::Agent { self.agent_chip } else { self.folder_chip };
+        let gap = (u * 0.3).round();
+        let x = if m == Menu::Agent { anchor.x + anchor.w - w } else { anchor.x };
+        let x = x.clamp(area.x + u, (area.x + area.w - u - w).max(area.x)).round();
+        let y = if anchor.y + anchor.h + gap + h <= area.y + area.h {
+            anchor.y + anchor.h + gap
+        } else {
+            (anchor.y - gap - h).max(area.y)
+        };
+        let r = Rect::new(x, y.round(), w, h);
+        let radius = (u * 0.6).round();
+        let line = (s * 0.5).round().max(1.0);
+        // Sombra, borde y fondo.
+        let shadow = Rect::new(r.x - line, r.y + (2.0 * s).round() - line, r.w + 2.0 * line, r.h + 2.0 * line);
+        ctx.rounded(L_TOP, shadow, radius + line, Color([0.0, 0.0, 0.0, if theme.dark { 0.35 } else { 0.12 }]));
+        ctx.rounded(L_TOP, r, radius, bg.mix(theme.fg, if theme.dark { 0.16 } else { 0.18 }));
+        let fill = if theme.dark { bg.mix(theme.fg, 0.07) } else { bg };
+        ctx.rounded(L_TOP, Rect::new(r.x + line, r.y + line, r.w - 2.0 * line, r.h - 2.0 * line), radius - line, fill);
+        self.hits.push((r, Hit::Menu));
+
+        let mut ry = r.y + pad;
+        let n = items.len();
+        for (i, (agent, ic, label, chosen)) in items.into_iter().enumerate() {
+            if m == Menu::Folder && i + 1 == n {
+                ctx.frame.rect(
+                    L_TOP,
+                    r.x + pad + ip,
+                    (ry + sep / 2.0).round(),
+                    r.w - 2.0 * (pad + ip),
+                    line,
+                    theme.border,
+                );
+                ry += sep;
+            }
+            let row = Rect::new(r.x + pad, ry, r.w - 2.0 * pad, row_h);
+            let hot = self.hover == Some(Hit::Item(i))
+                || (self.hover.is_none_or(|h| !matches!(h, Hit::Item(_))) && self.menu_sel == i);
+            if hot {
+                ctx.rounded(L_TOP, row, (u * 0.4).round(), theme.fg.alpha(0.09));
+            }
+            let iy = (ry + (row_h - icon) / 2.0).round();
+            let ix = row.x + ip;
+            match agent.map(|a| ctx.renderer.logo(a, icon as u32)) {
+                Some((ink, own)) => {
+                    if let Some(g) = ink {
+                        ctx.frame.glyph(L_TOP, &g, ix, iy, theme.fg);
+                    }
+                    if let Some(g) = own {
+                        ctx.frame.glyph(L_TOP, &g, ix, iy, theme.fg);
+                    }
+                },
+                None => {
+                    let px = (icon * 0.85).round();
+                    if let Some(g) = ctx.renderer.icon(ic, px as u32) {
+                        let o = ((icon - px) / 2.0).round();
+                        ctx.frame.glyph(L_TOP, &g, ix + o, iy + o, theme.muted);
+                    }
+                },
+            }
+            let tx = ix + icon + igap;
+            let room = row.x + row.w - ip - check - igap - tx;
+            let label =
+                if m == Menu::Folder { ctx.fit_tail(&label, room, font::UI) } else { ctx.fit(&label, room, font::UI) };
+            ctx.text(L_TOP, tx, (ry + (row_h - u) / 2.0).round(), &label, theme.fg, font::UI);
+            if chosen {
+                if let Some(g) = ctx.renderer.icon(Icon::Check, check as u32) {
+                    ctx.frame.glyph(
+                        L_TOP,
+                        &g,
+                        row.x + row.w - ip - check,
+                        (ry + (row_h - check) / 2.0).round(),
+                        theme.fg,
+                    );
+                }
+            }
+            self.hits.push((row, Hit::Item(i)));
+            ry += row_h;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands() {
+        let claude = &LAUNCHERS[0];
+        assert_eq!(claude.command("", false), "claude");
+        assert_eq!(claude.command("fix it", true), "claude --dangerously-skip-permissions 'fix it'");
+        assert_eq!(claude.command("it's", false), "claude 'it'\\''s'");
+        let gemini = LAUNCHERS.iter().find(|l| l.agent == Agent::Gemini).unwrap();
+        assert_eq!(gemini.command("hola", false), "gemini -i 'hola'");
+    }
+
+    #[test]
+    fn multiline_prompt_stays_on_one_line() {
+        assert_eq!(quote("a\nb's\\"), "$'a\\nb\\'s\\\\'");
+        assert!(!quote("uno\ndos").contains('\n'));
+    }
+
+    #[test]
+    fn words() {
+        let s = "hola  qué tal";
+        assert_eq!(word_left(s, s.len()), 11);
+        assert_eq!(word_left(s, 11), 6);
+        assert_eq!(word_right(s, 0), 4);
+        assert_eq!(word_right(s, 4), 10);
+        // «é» ocupa dos bytes (8 y 9).
+        assert_eq!(prev_char(s, 10), 8);
+        assert_eq!(next_char(s, 8), 10);
+    }
+
+    #[test]
+    fn line_of_soft_and_hard_breaks() {
+        // «ab cd» partido tras el espacio y luego un salto de línea.
+        let lines = [(0, 3), (3, 5), (6, 8)];
+        assert_eq!(line_of(&lines, 2), 0);
+        assert_eq!(line_of(&lines, 3), 1);
+        assert_eq!(line_of(&lines, 5), 1);
+        assert_eq!(line_of(&lines, 6), 2);
+    }
+}

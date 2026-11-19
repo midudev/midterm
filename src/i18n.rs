@@ -394,12 +394,54 @@ strings! {
     SmartFailedIn => "Failed after {}", "Ha fallado tras {}";
     AgentNeedsPermission => "Needs your permission", "Necesita tu permiso";
     AgentNeedsAnswer => "Waiting for your answer", "Espera tu respuesta";
+    AgentNeedsLogin => "Needs you to sign in", "Necesita que inicies sesión";
     AgentWorking => "Working", "Trabajando";
     AgentActive => "Active", "Activo";
     AgentDone => "Done", "Ha terminado";
     AgentFailed => "Failed", "Ha fallado";
     AgentIdle => "Waiting for your message", "Espera tu mensaje";
     AgentQuiet => "Idle", "En reposo";
+    HomeTab => "New session", "Nueva sesión";
+    SideSearch => "Search", "Buscar";
+    SideNoMatches => "No agents match", "Ningún agente coincide";
+    SideFilter => "Filter", "Filtrar";
+    SideFilterAll => "All agents", "Todos los agentes";
+    SideFilterWaiting => "Need you", "Te necesitan";
+    SideFilterWorking => "Working", "Trabajando";
+    SideHide => "Hide agents", "Ocultar agentes";
+    SideShow => "Show agents", "Mostrar agentes";
+    SideNewSession => "New session", "Nueva sesión";
+    SideNewProject => "New project…", "Proyecto nuevo…";
+    SideArchived => "Archived", "Archivadas";
+    SideShowArchived => "Archived conversations", "Conversaciones archivadas";
+    SideBackToAgents => "Back to agents", "Volver a los agentes";
+    SideSearchArchived => "Search archived", "Buscar en archivadas";
+    SideNoArchived => "No archived conversations", "No hay conversaciones archivadas";
+    SideNoArchivedDetail => "Hover an agent and click the box to archive it", "Pasa el ratón por un agente y pulsa la caja para archivarlo";
+    SideNoArchivedMatches => "No archived conversation matches", "Ninguna conversación archivada coincide";
+    SideRestore => "Restore", "Recuperar";
+    SideDelete => "Delete permanently", "Borrar definitivamente";
+    SideEmptyArchive => "Delete all permanently", "Borrar todas definitivamente";
+    SideEmptyConfirm => "Click again to delete them all", "Pulsa otra vez para borrarlas todas";
+    ArchiveRestored => "Archived conversation · {}", "Conversación archivada · {}";
+    ArchiveFailed => "Couldn't archive: {}", "No se ha podido archivar: {}";
+    HomeTitleBefore => "What should we build in ", "¿Qué construimos en ";
+    HomeTitleAfter => "?", "?";
+    HomeTitleAlone => "What should we build?", "¿Qué construimos?";
+    HomeOpenTerminal => "or open a terminal", "o abre una terminal";
+    HomePlaceholder => "Ask anything. @ files, / commands", "Pide lo que quieras. @ ficheros, / comandos";
+    HomeFullAccess => "Full access", "Acceso total";
+    HomeAskFirst => "Ask before acting", "Pregunta antes";
+    HomeChooseFolder => "Choose folder…", "Elegir carpeta…";
+    HomeNoDictation => "Turn on Dictation in System Settings › Keyboard", "Activa el dictado en Ajustes del Sistema › Teclado";
+    // ── Browser ──
+    WebTab => "Browser", "Navegador";
+    WebAddress => "Enter an address or a port", "Escribe una dirección o un puerto";
+    WebCantOpen => "Can't open {}", "No se puede abrir {}";
+    WebRetry => "Try again", "Reintentar";
+    WebNoWebKit => "Couldn't load WebKit", "No se ha podido cargar WebKit";
+    WebNoInspector => "This version of WebKit has no inspector", "Esta versión de WebKit no tiene inspector";
+    WebZoom => "Page zoom {}%", "Zoom de la página {} %";
 }
 
 #[cfg(test)]

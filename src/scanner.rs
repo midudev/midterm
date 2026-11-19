@@ -53,9 +53,11 @@ pub enum ScanEvent {
         id: u64,
         at: usize,
     },
+    // `133;C`: empieza el comando. `at`, como en `InputStart`: lo anterior es de la shell.
     CommandStart {
         id: u64,
         command: Option<String>,
+        at: usize,
     },
     // El comando empieza por espacio: con HIST_IGNORE_SPACE no va al historial (ni al menú de ↑).
     Private(u64),
@@ -410,7 +412,7 @@ impl Scanner {
                         break;
                     }
                 }
-                events.push(ScanEvent::CommandStart { id: self.current, command });
+                events.push(ScanEvent::CommandStart { id: self.current, command, at: out.len() });
                 if private {
                     events.push(ScanEvent::Private(self.current));
                 }
@@ -715,13 +717,14 @@ mod tests {
     #[test]
     fn prompt_and_command() {
         let (out, ev) = run(&[b"\x1b]133;A\x07$ ls\r\n\x1b]133;C;cmd=ls -la; echo hi\x07files\r\n\x1b]133;D;2\x07"]);
+        let command_at = "\x1b]8;id=mt1;midterm:1\x1b\\$ ls\r\n\x1b]8;;\x1b\\".len();
         let s = String::from_utf8(out).unwrap();
         assert_eq!(s, "\x1b]8;id=mt1;midterm:1\x1b\\$ ls\r\n\x1b]8;;\x1b\\files\r\n");
         assert_eq!(
             ev,
             vec![
                 ScanEvent::PromptStart(1),
-                ScanEvent::CommandStart { id: 1, command: Some("ls -la; echo hi".into()) },
+                ScanEvent::CommandStart { id: 1, command: Some("ls -la; echo hi".into()), at: command_at },
                 ScanEvent::CommandEnd { id: 1, exit: Some(2) },
             ]
         );
@@ -747,13 +750,14 @@ mod tests {
         // B fuera de un prompt no cuenta; dentro, apunta al final de lo emitido hasta ahí.
         let (out, ev) = run(&[b"\x1b]133;B\x07\x1b]133;A\x07$ \x1b]133;B\x07ls\x1b]133;C;cmd= secreto\x07"]);
         let prompt_end = "\x1b]8;id=mt1;midterm:1\x1b\\$ ".len();
+        let command_at = "\x1b]8;id=mt1;midterm:1\x1b\\$ ls\x1b]8;;\x1b\\".len();
         assert_eq!(String::from_utf8(out).unwrap(), "\x1b]8;id=mt1;midterm:1\x1b\\$ ls\x1b]8;;\x1b\\");
         assert_eq!(
             ev,
             vec![
                 ScanEvent::PromptStart(1),
                 ScanEvent::InputStart { id: 1, at: prompt_end },
-                ScanEvent::CommandStart { id: 1, command: Some("secreto".into()) },
+                ScanEvent::CommandStart { id: 1, command: Some("secreto".into()), at: command_at },
                 ScanEvent::Private(1),
             ]
         );

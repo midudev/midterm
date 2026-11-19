@@ -425,12 +425,27 @@ impl App {
         }
         self.stamp = self.next_stamp();
         self.apply_window_opacity();
+        true
+    }
+
+    /// Abre una ventana y la deja como actual. Devuelve false si no se ha podido (la pestaña,
+    /// si la había, vuelve a la ventana de antes).
+    pub(super) fn open_window(&mut self, el: &ActiveEventLoop, req: NewWindow) -> bool {
+        if !self.open_bare_window(el, req.pos, req.size, req.zoom) {
+            if let Some(tab) = req.tab {
+                self.tabs.push(tab);
+                self.active = self.tabs.len() - 1;
+                self.structure_changed();
+            }
+            return false;
+        }
         match req.tab {
             Some(tab) => {
                 self.tabs.push(tab);
                 self.active = 0;
                 self.structure_changed();
             },
+            None if homeglue::at_start() => self.new_home_tab(req.cwd),
             None => self.new_tab(req.cwd),
         }
         true

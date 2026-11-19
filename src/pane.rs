@@ -124,6 +124,9 @@ pub struct BlockInfo {
     pub exit: Option<i32>,
     /// Empezaba por espacio: no se ofrece en el menú de historial.
     pub private: bool,
+    /// Lo lanzó la pantalla de inicio: su prompt y su orden se borraron al empezar, así que
+    /// no tiene marca y lo que hay en el terminal es todo suyo.
+    pub bare: bool,
 }
 
 impl BlockInfo {
@@ -207,9 +210,27 @@ pub struct Shared {
     pub reserve_prompt: bool,
     /// Hasta dónde se sabe que no hay marcas de bloque (ver `blocks::AboveHint`).
     pub above_hint: crate::blocks::HintCell,
+    /// Bloque del aviso «Sesión recuperada», si el panel vuelve de la sesión anterior.
+    pub restored_banner: Option<u64>,
+    /// La pantalla de inicio ha lanzado un agente en esta shell (desde cuándo): hasta que
+    /// empiece no se pinta el terminal y al empezar se borra lo que escribió la shell (el
+    /// prompt y la orden), así solo se ve el agente. Ver `veiled`.
+    pub veil: Option<Instant>,
+    /// El panel tiene el foco: su ventana lo tiene y es el panel enfocado de la pestaña activa
+    /// (ver `Pane::set_focus`).
+    pub focused: bool,
 }
 
+/// Lo más que se tapa el panel esperando a que empiece el agente (la shell puede tardar en
+/// estar lista, ver `PROMPT_WAIT` en `app/homeglue.rs`); luego se enseña lo que haya.
+const VEIL_MAX: Duration = Duration::from_secs(6);
+
 impl Shared {
+    /// El panel no se pinta: espera a que empiece el agente lanzado desde la pantalla de inicio.
+    pub fn veiled(&self) -> bool {
+        self.veil.is_some_and(|t| t.elapsed() < VEIL_MAX)
+    }
+
     pub fn block(&self, id: u64) -> Option<&BlockInfo> {
         let i = self.blocks.binary_search_by_key(&id, |b| b.id).ok()?;
         self.blocks.get(i)
@@ -219,7 +240,15 @@ impl Shared {
         match self.blocks.binary_search_by_key(&id, |b| b.id) {
             Ok(i) => &mut self.blocks[i],
             Err(i) => {
-                let b = BlockInfo { id, command: None, started: None, finished: None, exit: None, private: false };
+                let b = BlockInfo {
+                    id,
+                    command: None,
+                    started: None,
+                    finished: None,
+                    exit: None,
+                    private: false,
+                    bare: false,
+                };
                 self.blocks.insert(i, b);
                 &mut self.blocks[i]
             },
@@ -403,6 +432,9 @@ impl Pane {
             last_output: None,
             reserve_prompt: false,
             above_hint: Default::default(),
+            restored_banner: opts.restore.as_ref().and_then(|r| r.banner),
+            veil: None,
+            focused: false,
         }));
 
         let shell = opts.shell.clone().unwrap_or_else(default_shell);
@@ -892,17 +924,28 @@ fn reader_loop(
                 ScanEvent::InputStart { id, at } => Some((*id, *at)),
                 _ => None,
             });
+            // El agente que lanzó la pantalla de inicio empieza: lo de antes (prompt y orden) se borra.
+            let wipe = events.iter().find_map(|e| match e {
+                ScanEvent::CommandStart { id, at, .. } if s.veiled() => Some((*id, *at)),
+                _ => None,
+            });
             let mut input_at = None;
-            match input {
-                Some((bid, at)) if at <= out.len() => {
-                    parser.advance(&mut s.term, &out[..at]);
+            let mut from = 0;
+            let mut cuts = [input.map(|(_, at)| (at, false)), wipe.map(|(_, at)| (at, true))];
+            crate::sort::by_key(&mut cuts, |c| c.map(|(at, _)| at));
+            for (at, wipe) in cuts.into_iter().flatten().filter(|(at, _)| *at <= out.len()) {
+                parser.advance(&mut s.term, &out[from..at]);
+                from = at;
+                if wipe {
+                    wipe_all(&mut s.term);
+                } else if let Some((bid, _)) = input {
                     input_at = crate::history::input_offset(&s, bid);
-                    parser.advance(&mut s.term, &out[at..]);
-                },
-                _ => parser.advance(&mut s.term, &out),
+                }
             }
+            parser.advance(&mut s.term, &out[from..]);
             let buffered = parser.sync_timeout().sync_timeout().is_some();
             marks.output(&s.term, &s.above_hint, scanner.take_marked(), buffered);
+            report_blur(&s, &mut focus_mode, &reply);
             // Todo lo que entra en la etiqueta de la pestaña cambia aquí, con algún evento.
             if !events.is_empty() {
                 meta_stamp.fetch_add(1, Ordering::Release);
@@ -925,13 +968,18 @@ fn reader_loop(
                             s.input_at = input_at;
                         }
                     },
-                    ScanEvent::CommandStart { id: bid, command } => {
+                    ScanEvent::CommandStart { id: bid, command, .. } => {
                         s.at_prompt = false;
                         s.input_at = None;
                         s.forget_program();
+                        let bare = wipe.is_some_and(|(id, _)| id == bid);
+                        if bare {
+                            s.veil = None;
+                        }
                         let b = s.block_mut(bid);
                         b.command = command;
                         b.started = Some(Instant::now());
+                        b.bare = bare;
                     },
                     ScanEvent::Private(bid) => s.block_mut(bid).private = true,
                     ScanEvent::CommandEnd { id: bid, exit } => {
@@ -1006,6 +1054,16 @@ fn reader_loop(
         notify(&dirty);
     }
     let _ = proxy.send_event(UserEvent::Exited(id));
+}
+
+/// Borra el terminal entero, pantalla e historial, y deja el cursor arriba (como `clear`).
+fn wipe_all<T: EventListener>(term: &mut Term<T>) {
+    use alacritty_terminal::vte::ansi::{ClearMode, Handler};
+    term.selection = None;
+    // En la pantalla principal lo borrado pasa al historial: por eso se vacía después.
+    term.clear_screen(ClearMode::All);
+    term.grid_mut().clear_history();
+    term.goto(0, 0);
 }
 
 /// Con la pantalla recién abierta o limpia, sube el prompt hasta la primera fila.

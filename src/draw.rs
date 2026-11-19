@@ -454,6 +454,10 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
     let theme = ctx.theme;
     let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
     let shared = pane.shared.lock();
+    // Un agente lanzado desde la pantalla de inicio: hasta que empiece no se ve la shell.
+    if shared.veiled() {
+        return PaneDrawn { cursor: None };
+    }
     let term = &shared.term;
     let (ox, oy) = grid_origin(term, d.rect, d.pad, ch);
     let rows = term.screen_lines();

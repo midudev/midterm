@@ -216,20 +216,40 @@ impl Node {
     }
 
     pub fn panes(&self, out: &mut Vec<usize>) {
+        self.visit_panes(&mut |id| out.push(id));
+    }
+
+    /// Pone el panel `new` en el sitio del panel `old` (con su tamaño y su pliegue).
+    pub fn replace(&mut self, old: usize, new: usize) -> bool {
         match self {
-            Node::Leaf { id, .. } => out.push(*id),
+            Node::Leaf { id, .. } if *id == old => {
+                *id = new;
+                true
+            },
+            Node::Leaf { .. } => false,
+            Node::Split { a, b, .. } => a.replace(old, new) || b.replace(old, new),
+        }
+    }
+
+    pub fn visit_panes(&self, visit: &mut dyn FnMut(usize)) {
+        match self {
+            Node::Leaf { id, .. } => visit(*id),
             Node::Split { a, b, .. } => {
-                a.panes(out);
-                b.panes(out);
+                a.visit_panes(visit);
+                b.visit_panes(visit);
             },
         }
     }
 
-    pub fn contains(&self, id: usize) -> bool {
+    pub fn find_pane(&self, test: &impl Fn(usize) -> bool) -> Option<usize> {
         match self {
-            Node::Leaf { id: x, .. } => *x == id,
-            Node::Split { a, b, .. } => a.contains(id) || b.contains(id),
+            Node::Leaf { id, .. } => test(*id).then_some(*id),
+            Node::Split { a, b, .. } => a.find_pane(test).or_else(|| b.find_pane(test)),
         }
+    }
+
+    pub fn contains(&self, id: usize) -> bool {
+        self.find_pane(&|p| p == id).is_some()
     }
 
     /// El panel está plegado en una pestaña vertical.
