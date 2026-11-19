@@ -1,0 +1,290 @@
+//! Guarda la sesión al salir y la recupera al abrir: ventanas (y su sitio en la pantalla),
+//! pestañas, paneles y lo que se veía en cada terminal. El formato y el texto de los terminales
+//! están en `crate::restore`.
+
+use super::*;
+use crate::restore::{self, Frame, NodeState, Restored, Session, TabState, WinState};
+use crate::smart::{Kind, SmartPane};
+use winit::dpi::LogicalPosition;
+
+fn kind_name(k: Kind) -> &'static str {
+    match k {
+        Kind::Agents => "agents",
+        Kind::Ports => "ports",
+        Kind::Procs => "procs",
+    }
+}
+
+fn kind_of(name: &str) -> Option<Kind> {
+    match name {
+        "agents" => Some(Kind::Agents),
+        "ports" => Some(Kind::Ports),
+        "procs" => Some(Kind::Procs),
+        _ => None,
+    }
+}
+
+/// Ni se recupera ni se guarda en las medidas del banco de pruebas (cada ejecución tiene que
+/// empezar igual; `scripts/bench/lib.sh` siempre fija el tamaño), ni en una segunda midterm
+/// (`restore::owned`).
+fn enabled() -> bool {
+    std::env::var_os("MIDTERM_BENCH_SIZE").is_none() && restore::owned()
+}
+
+/// Tamaño y posición para abrir una ventana donde estaba. La posición solo si la franja de arriba
+/// (la barra de pestañas) cae en alguna pantalla: si se desconectó la suya, se abre donde diga macOS.
+/// Con las pantallas dormidas macOS no lista ninguna: entonces se fía de lo guardado.
+pub(super) fn place(
+    el: &ActiveEventLoop,
+    f: Option<Frame>,
+) -> (Option<LogicalSize<f64>>, Option<LogicalPosition<f64>>) {
+    let ok = |v: f64| v.is_finite() && v.abs() < 1e6;
+    let Some(f) = f.filter(|f| ok(f.x) && ok(f.y) && ok(f.w) && ok(f.h) && f.w >= 100.0 && f.h >= 100.0) else {
+        return (None, None);
+    };
+    let monitors: Vec<_> = el.available_monitors().collect();
+    let reachable = monitors.is_empty()
+        || monitors.iter().any(|m| {
+            let s = m.scale_factor();
+            let (p, z) = (m.position().to_logical::<f64>(s), m.size().to_logical::<f64>(s));
+            let w = (f.x + f.w).min(p.x + z.width) - f.x.max(p.x);
+            let h = (f.y + 40.0).min(p.y + z.height) - f.y.max(p.y);
+            w >= 80.0 && h >= 20.0
+        });
+    (Some(LogicalSize::new(f.w, f.h)), reachable.then(|| LogicalPosition::new(f.x, f.y)))
+}
+
+impl App {
+    /// La sesión que hay que recuperar al abrir, si toca.
+    pub(super) fn session_to_restore(&self) -> Option<Session> {
+        (self.cfg.restore_session && enabled()).then(restore::load).flatten()
+    }
+
+    /// Sitio y tamaño de la ventana actual en pantalla.
+    fn window_frame(&self) -> Option<Frame> {
+        let g = self.gfx.as_ref()?;
+        let s = g.window.scale_factor();
+        let pos = g.window.outer_position().ok()?.to_logical::<f64>(s);
+        let size = g.window.inner_size().to_logical::<f64>(s);
+        let fullscreen = g.window.fullscreen().is_some();
+        Some(Frame { x: pos.x, y: pos.y, w: size.width, h: size.height, fullscreen })
+    }
+
+    /// Guarda la sesión (al salir). Las ventanas sin pestañas (la última que se ha cerrado) solo
+    /// dejan su sitio, para que la próxima se abra ahí.
+    pub(super) fn save_session(&mut self) {
+        // Sin ninguna ventana no se llegó a arrancar: la sesión guardada se queda como estaba.
+        if self.gfx.is_none() && self.others.is_empty() || !enabled() {
+            return;
+        }
+        let mut session = Session::new();
+        let mut screens = Vec::new();
+        if self.cfg.restore_session {
+            let mut wins: Vec<(u64, WinState)> = Vec::new();
+            let mut last: Option<(u64, Frame)> = None;
+            let home = self.cur_id();
+            for id in self.window_ids() {
+                self.switch_to(id);
+                let frame = self.window_frame();
+                if let Some(f) = frame.filter(|_| last.is_none_or(|(s, _)| self.stamp > s)) {
+                    last = Some((self.stamp, f));
+                }
+                if self.tabs.is_empty() {
+                    continue;
+                }
+                // Las pestañas que aún enseñan la pantalla de inicio no tienen nada que recuperar.
+                let keep: Vec<usize> = (0..self.tabs.len()).filter(|&i| !self.home_only_tab(i)).collect();
+                if keep.is_empty() {
+                    continue;
+                }
+                let active = keep.iter().rposition(|&i| i <= self.active).unwrap_or(0);
+                let tabs = keep.iter().map(|&i| self.save_tab(i, &mut screens)).collect();
+                wins.push((self.stamp, WinState { frame, zoom: self.zoom, active, tabs }));
+            }
+            if let Some(h) = home {
+                self.switch_to(h);
+            }
+            crate::sort::by_key(&mut wins, |(stamp, _)| *stamp);
+            session.windows = wins.into_iter().map(|(_, w)| w).collect();
+            session.last = last.map(|(_, f)| f);
+        }
+        if let Err(e) = restore::save(&session, &screens) {
+            eprintln!("midterm: session: {e}");
+        }
+    }
+
+    fn save_tab(&self, i: usize, screens: &mut Vec<(String, Vec<u8>)>) -> TabState {
+        let tab = &self.tabs[i];
+        let mut nodes = Vec::new();
+        let mut leaves = Vec::new();
+        self.save_node(&tab.root, &mut nodes, &mut leaves, screens);
+        TabState { focused: leaves.iter().position(|id| *id == tab.focused).unwrap_or(0), nodes }
+    }
+
+    fn save_node(
+        &self,
+        n: &Node,
+        nodes: &mut Vec<NodeState>,
+        leaves: &mut Vec<usize>,
+        screens: &mut Vec<(String, Vec<u8>)>,
+    ) {
+        match n {
+            Node::Split { horizontal, ratio, a, b } => {
+                nodes.push(NodeState {
+                    kind: "split".into(),
+                    horizontal: *horizontal,
+                    ratio: *ratio,
+                    ..Default::default()
+                });
+                self.save_node(a, nodes, leaves, screens);
+                self.save_node(b, nodes, leaves, screens);
+            },
+            Node::Leaf { id, folded } => {
+                leaves.push(*id);
+                let mut st = NodeState { kind: "term".into(), folded: *folded, ..Default::default() };
+                if let Some(s) = self.smart.get(id) {
+                    st.kind = kind_name(s.kind).into();
+                } else if let Some(w) = self.webs.get(id) {
+                    st.kind = "web".into();
+                    st.url = Some(w.view.as_ref().and_then(|v| v.url()).unwrap_or_else(|| w.url.clone()));
+                } else if let Some(p) = self.panes.get(id) {
+                    st.cwd = p.cwd().map(|c| c.to_string_lossy().into_owned());
+                    st.claude = restore::claude_session(&p.foreground_pids());
+                    let (screen, blocks) = restore::capture(&mut p.shared.lock(), st.claude.is_some());
+                    if !screen.is_empty() {
+                        let name = format!("{}.ans", screens.len());
+                        screens.push((name.clone(), screen));
+                        st.screen = Some(name);
+                        st.blocks = blocks;
+                    }
+                }
+                nodes.push(st);
+            },
+        }
+    }
+
+    /// Abre las ventanas de la sesión, de la más antigua a la que estaba delante (que queda
+    /// delante y como actual). La primera ya está abierta, en su sitio (ver `resumed`). Devuelve
+    /// false si no ha vuelto ninguna pestaña.
+    pub(super) fn restore_windows(&mut self, el: &ActiveEventLoop, s: Session) -> bool {
+        let mut any = false;
+        for (i, w) in s.windows.iter().enumerate() {
+            if i > 0 {
+                let (size, pos) = place(el, w.frame);
+                if !self.open_bare_window(el, pos, size, w.zoom) {
+                    continue;
+                }
+            }
+            for t in &w.tabs {
+                self.restore_tab(t, s.saved);
+            }
+            if self.tabs.is_empty() {
+                // Una ventana sin nada se suelta en `reap_windows` (la primera, si no vuelve nada
+                // en ninguna, se queda para la pestaña nueva de siempre).
+                continue;
+            }
+            any = true;
+            self.active = w.active.min(self.tabs.len() - 1);
+            self.structure_changed();
+            if w.frame.is_some_and(|f| f.fullscreen) {
+                if let Some(g) = &self.gfx {
+                    g.window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                }
+            }
+        }
+        any
+    }
+
+    /// Vuelve a montar una pestaña: el árbol con ids nuevos y cada terminal abierto ya con el
+    /// tamaño que tendrá, con lo que se veía en él.
+    fn restore_tab(&mut self, t: &TabState, saved: u64) {
+        let mut leaves = Vec::new();
+        let Some(mut root) = self.build_node(&mut t.nodes.iter(), &mut leaves) else { return };
+        let mut rects = Vec::new();
+        if let Some(content) = self.content_rect() {
+            root.layout(content, &self.sizes(), &mut rects, &mut Vec::new());
+        }
+        let mut terms = 0;
+        for &(id, n) in &leaves {
+            let ok = match kind_of(&n.kind) {
+                // La página no se carga (ni WebKit) hasta que el panel se vea.
+                None if n.kind == "web" => {
+                    let url = n.url.clone().unwrap_or_else(|| "about:blank".into());
+                    self.webs.insert(id, crate::webpane::WebPane::new(url, None));
+                    true
+                },
+                Some(k) => {
+                    self.smart.insert(id, SmartPane::new(k));
+                    true
+                },
+                None => {
+                    let dims = rects
+                        .iter()
+                        .find(|(i, _)| *i == id)
+                        .map_or(Dims { cols: 80, rows: 24 }, |(_, r)| self.dims_for(*r));
+                    let cwd = n.cwd.as_ref().map(PathBuf::from);
+                    let ok = self.spawn_pane_as(id, cwd, dims, Some(Self::restored(n, saved)));
+                    terms += ok as usize;
+                    ok
+                },
+            };
+            if !ok {
+                match root.remove(id) {
+                    Some(r) => root = r,
+                    None => return,
+                }
+            }
+        }
+        let mut ids = Vec::new();
+        root.panes(&mut ids);
+        // Sin terminales, los paneles inteligentes no se quedan solos (como `close_orphan_tab`).
+        if terms == 0 {
+            for id in ids {
+                self.smart.remove(&id);
+                self.webs.remove(&id);
+            }
+            return;
+        }
+        let focused = leaves.get(t.focused).map(|(id, _)| *id).filter(|id| ids.contains(id)).unwrap_or(ids[0]);
+        self.tabs.push(Tab { root, focused, activity: None });
+    }
+
+    /// Un nodo del árbol guardado (en preorden) con ids nuevos; apunta cada hoja en `leaves`.
+    fn build_node<'a>(
+        &mut self,
+        it: &mut std::slice::Iter<'a, NodeState>,
+        leaves: &mut Vec<(usize, &'a NodeState)>,
+    ) -> Option<Node> {
+        let n = it.next()?;
+        if n.kind == "split" {
+            let a = self.build_node(it, leaves)?;
+            let b = self.build_node(it, leaves)?;
+            let ratio = if n.ratio.is_finite() { n.ratio.clamp(0.02, 0.98) } else { 0.5 };
+            return Some(Node::Split { horizontal: n.horizontal, ratio, a: Box::new(a), b: Box::new(b) });
+        }
+        // El panel de agentes de sesiones anteriores: ahora están en la barra lateral.
+        if n.kind != "term" && kind_of(&n.kind).is_none() || n.kind == "agents" {
+            return None;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        leaves.push((id, n));
+        Some(Node::Leaf { id, folded: n.folded })
+    }
+
+    /// Lo que recibe el terminal nuevo: lo que se veía, con un aviso tenue debajo de cuándo es, y
+    /// la conversación de Claude Code que hay que reanudar (empieza por espacio: no va al historial).
+    /// El aviso va en un bloque propio, sin comando: si no, contaría como salida del último.
+    fn restored(n: &NodeState, saved: u64) -> Restored {
+        let mut screen = n.screen.as_deref().map(restore::read_screen).unwrap_or_default();
+        let mut blocks = n.blocks.clone();
+        let mut banner = None;
+        if !screen.is_empty() {
+            let when = restore::local_time(saved, i18n::t(S::SessionDate));
+            let text = i18n::tf(S::SessionRestored, &[&when]);
+            banner = Some(restore::add_banner(&mut screen, &mut blocks, &text));
+        }
+        let run = n.claude.as_ref().map(|id| format!(" claude --resume {id}"));
+        Restored { screen, blocks, run, banner }
+    }
+}

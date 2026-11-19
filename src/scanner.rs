@@ -135,21 +135,62 @@ impl Scanner {
             next_id: 1,
             current: 0,
             chips: 0,
+            csi: [0; 3],
+            csi_len: 0,
         }
+    }
+
+    fn csi_push(&mut self, bytes: &[u8]) {
+        let at = self.csi_len.min(self.csi.len());
+        let n = bytes.len().min(self.csi.len() - at);
+        self.csi[at..at + n].copy_from_slice(&bytes[..n]);
+        self.csi_len = self.csi_len.saturating_add(bytes.len());
+    }
+
+    /// Ha terminado una CSI con `final`: ¿era XTVERSION?
+    fn csi_end(&mut self, params: &[u8], final_byte: u8, events: &mut Vec<ScanEvent>) {
+        if final_byte != b'q' {
+            return;
+        }
+        self.csi_push(params);
+        let params = &self.csi[..self.csi_len.min(self.csi.len())];
+        if self.csi_len <= 2 && matches!(params, b">" | b">0") {
+            events.push(ScanEvent::VersionQuery);
+        }
+    }
+
+    /// El primer bloque será `id` (los anteriores vuelven de la sesión guardada con sus marcas).
+    pub fn start_at(&mut self, id: u64) {
+        self.next_id = id.max(1);
+    }
+
+    /// El lote para el parser del PTY. El texto ordinario se lee directamente de la entrada.
+    /// Una secuencia partida en dos lotes sigue pasando siempre por el autómata.
+    pub fn filtered<'a>(&mut self, input: &'a [u8], out: &'a mut Vec<u8>, events: &mut Vec<ScanEvent>) -> &'a [u8] {
+        out.clear();
+        if self.state == State::Ground {
+            let Some(esc) = memchr::memchr(0x1b, input) else { return input };
+            out.extend_from_slice(&input[..esc]);
+            self.state = State::Esc;
+            self.feed(&input[esc + 1..], out, events);
+        } else {
+            self.feed(input, out, events);
+        }
+        out
     }
 
     /// Procesa `input`, escribe en `out` los bytes que deben llegar al parser y en `events`
     /// los eventos de integración encontrados.
     ///
     /// Va por tramos, no byte a byte: el PTY entrega trozos de ~1 KB y este bucle se ejecuta para
-    /// cada uno, así que cada tramo se busca de golpe (`find2`) y se copia de una vez.
+    /// cada uno, así que cada tramo se busca de golpe (`memchr`) y se copia de una vez.
     pub fn feed(&mut self, input: &[u8], out: &mut Vec<u8>, events: &mut Vec<ScanEvent>) {
         let mut i = 0;
         while i < input.len() {
             let rest = &input[i..];
             match self.state {
                 // Texto: todo lo que no sea ESC pasa tal cual.
-                State::Ground => match find2(rest, 0x1b, 0x1b) {
+                State::Ground => match memchr::memchr(0x1b, rest) {
                     Some(n) => {
                         out.extend_from_slice(&rest[..n]);
                         self.state = State::Esc; // ESC retenido hasta saber qué viene

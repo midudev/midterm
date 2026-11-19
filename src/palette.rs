@@ -5,6 +5,7 @@ use crate::i18n::{t, S};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
     NewTab,
+    NewSession,
     NewWindow,
     MoveTabToWindow,
     CloseTab,
@@ -40,6 +41,7 @@ pub enum Action {
 }
 
 pub const ACTIONS: &[(Action, S, &str)] = &[
+    (Action::NewSession, S::ActNewSession, "⇧⌘T"),
     (Action::NewTab, S::ActNewTab, "⌘T"),
     (Action::SplitRight, S::ActSplitRight, "⌘D"),
     (Action::SplitDown, S::ActSplitDown, "⇧⌘D"),

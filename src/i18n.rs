@@ -105,6 +105,7 @@ macro_rules! strings {
 strings! {
     // ── Command palette ──
     ActNewTab => "New tab", "Nueva pestaña";
+    ActNewSession => "New agent session", "Nueva sesión con un agente";
     ActSplitRight => "Split right", "Dividir a la derecha";
     ActSplitDown => "Split down", "Dividir hacia abajo";
     ActFind => "Find in output", "Buscar en la salida";
@@ -234,6 +235,8 @@ strings! {
 
     // ── Toasts and errors ──
     ShellFailed => "Couldn't start the shell: {}", "No se pudo abrir la shell: {}";
+    SessionRestored => "Restored session · {}", "Sesión recuperada · {}";
+    SessionDate => "%Y-%m-%d %H:%M", "%d/%m/%Y %H:%M";
     ConfigReloaded => "Configuration reloaded", "Configuración recargada";
     ConfigApplied => "Configuration applied", "Configuración aplicada";
     BlocksNeedZsh => "Blocks need the zsh integration", "Los bloques necesitan la integración con zsh";

@@ -408,6 +408,12 @@ impl App {
         }
 
         let window = el.create_window(attrs).map_err(|_| i18n::t(S::WindowFailed))?;
+        // Con «Las pantallas tienen espacios independientes», macOS abre la ventana en el
+        // escritorio de la pantalla activa (la del ratón) y la mueve a esa pantalla aunque se haya
+        // pedido otra. Ya abierta, se vuelve a poner donde tocaba (y pasa al escritorio de allí).
+        if let Some(p) = pos {
+            window.set_outer_position(p);
+        }
         windows::keep_window_still(&window);
         let renderer = Renderer::new(&window).map_err(|e| i18n::tf(S::MetalFailed, &[&e]))?;
         let scale = window.scale_factor() as f32;
@@ -761,10 +767,22 @@ impl App {
     }
 
     fn spawn_pane(&mut self, cwd: Option<PathBuf>, dims: Dims) -> Option<usize> {
-        let g = self.gfx.as_ref()?;
-        let cell = (g.fonts.cell_w, g.fonts.cell_h);
+        self.gfx.as_ref()?;
         let id = self.next_id;
         self.next_id += 1;
+        self.spawn_pane_as(id, cwd, dims, None).then_some(id)
+    }
+
+    /// Abre el terminal `id`; `restore`: lo que tenía en la sesión anterior (ver `sessionglue`).
+    fn spawn_pane_as(
+        &mut self,
+        id: usize,
+        cwd: Option<PathBuf>,
+        dims: Dims,
+        restore: Option<crate::restore::Restored>,
+    ) -> bool {
+        let Some(g) = self.gfx.as_ref() else { return false };
+        let cell = (g.fonts.cell_w, g.fonts.cell_h);
         let opts = SpawnOptions {
             cwd,
             shell: self.cfg.shell.clone(),
@@ -775,16 +793,17 @@ impl App {
             cursor: cursor_shape(&self.cfg),
             cursor_blink: self.cfg.cursor_blink,
             dark: self.theme.dark,
+            restore,
         };
         match Pane::spawn(id, opts, dims, cell, self.proxy.clone()) {
             Ok(mut p) => {
                 p.refresh_cwd_label();
                 self.panes.insert(id, p);
-                Some(id)
+                true
             },
             Err(e) => {
                 self.toast(i18n::tf(S::ShellFailed, &[&e]));
-                None
+                false
             },
         }
     }
@@ -932,6 +951,7 @@ impl App {
     fn do_action(&mut self, a: Action) {
         match a {
             Action::NewTab => self.new_tab(None),
+            Action::NewSession => self.new_home_tab(None),
             Action::NewWindow => {
                 let cwd = self.term_pane().and_then(|p| p.cwd()).unwrap_or_else(config::home_dir);
                 let pos = self.cascade();
@@ -1847,6 +1867,7 @@ impl App {
             _ => String::new(),
         };
         match key.as_str() {
+            "t" if shift => self.do_action(Action::NewSession),
             "t" => self.do_action(Action::NewTab),
             "n" => self.do_action(Action::NewWindow),
             "w" => self.do_action(if shift { Action::CloseTab } else { Action::ClosePane }),
@@ -2979,7 +3000,13 @@ impl ApplicationHandler<UserEvent> for App {
         if self.gfx.is_some() {
             return;
         }
-        match self.init_gfx(el, None, None) {
+        // La primera ventana se abre donde estaba la que iba primero en la sesión guardada (o la
+        // última que se cerró); las demás, en `restore_windows`.
+        let session = self.session_to_restore();
+        let first = session.as_ref().and_then(|s| s.windows.first().and_then(|w| w.frame).or(s.last));
+        let (size, pos) = sessionglue::place(el, first);
+        self.zoom = session.as_ref().and_then(|s| s.windows.first()).map_or(0.0, |w| w.zoom);
+        match self.init_gfx(el, size, pos) {
             Ok(g) => {
                 self.gfx = Some(g);
                 self.stamp = self.next_stamp();

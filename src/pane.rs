@@ -295,6 +295,8 @@ pub struct SpawnOptions {
     pub cursor_blink: bool,
     /// Tema oscuro activo al abrir el panel (el resaltado de zsh elige su verde con esto).
     pub dark: bool,
+    /// Lo que había en el terminal de la sesión anterior (ver `restore`).
+    pub restore: Option<crate::restore::Restored>,
 }
 
 pub struct Pane {
@@ -365,10 +367,22 @@ impl Pane {
     ) -> std::io::Result<Pane> {
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
         let listener = EventProxy { pane: id, proxy: proxy.clone(), tx: tx.clone() };
-        let term = Term::new(term_config(opts.scrollback, opts.cursor, opts.cursor_blink), &dims, listener);
+        let mut term = Term::new(term_config(opts.scrollback, opts.cursor, opts.cursor_blink), &dims, listener);
+        // Lo de la sesión anterior se pinta antes de que arranque la shell: su prompt sale debajo.
+        // Los bloques nuevos siguen la numeración de los que vuelven (sus marcas están en el texto).
+        let mut blocks = VecDeque::new();
+        let mut first_block = 1;
+        let restored = opts.restore.as_ref().is_some_and(|r| !r.screen.is_empty());
+        if let Some(r) = &opts.restore {
+            let mut parser: Processor<StdSyncHandler> = Processor::new();
+            parser.advance(&mut term, &r.screen);
+            let now = Instant::now();
+            blocks = r.blocks.iter().map(|b| crate::restore::block_info(b, now)).collect();
+            first_block = blocks.iter().map(|b: &BlockInfo| b.id + 1).max().unwrap_or(1);
+        }
         let shared = Arc::new(FairMutex::new(Shared {
             term,
-            blocks: VecDeque::new(),
+            blocks,
             at_prompt: false,
             integration: false,
             input_at: None,
@@ -413,6 +427,9 @@ impl Pane {
                     own_prompt = true;
                 }
                 env.insert("MIDTERM_THEME".into(), if opts.dark { "dark" } else { "light" }.into());
+                if let Some(cmd) = opts.restore.as_ref().and_then(|r| r.run.as_deref()) {
+                    env.insert("MIDTERM_RUN".into(), cmd.into());
+                }
                 if opts.autosuggest {
                     env.insert("MIDTERM_AUTOSUGGEST".into(), "1".into());
                 }
@@ -427,7 +444,7 @@ impl Pane {
             ..Default::default()
         };
         let pty = tty::new(&options, window_size(dims, cell), id as u64)?;
-        shared.lock().reserve_prompt = own_prompt;
+        shared.lock().reserve_prompt = own_prompt && !restored;
 
         // alacritty deja el fd en modo no bloqueante; nosotros usamos hilos bloqueantes.
         let fd = pty.file().as_raw_fd();
@@ -466,7 +483,7 @@ impl Pane {
             std::thread::Builder::new()
                 .name(format!("pty-parse-{id}"))
                 .stack_size(256 * 1024)
-                .spawn(move || reader_loop(id, &inbox, shared, dirty, activity, reply, proxy))?;
+                .spawn(move || reader_loop(id, first_block, &inbox, shared, dirty, activity, reply, proxy))?;
         }
 
         Ok(Pane {
@@ -762,16 +779,32 @@ fn pty_reader(mut reader: std::fs::File, inbox: &Inbox) {
         while st.bytes.len() >= INBOX_MAX {
             st = inbox.room.wait(st).unwrap_or_else(|e| e.into_inner());
         }
+        let empty = st.bytes.is_empty();
         st.bytes.extend_from_slice(&buf[..n]);
         drop(st);
-        inbox.data.notify_one();
+        if empty {
+            inbox.data.notify_one();
+        }
     }
     inbox.lock().closed = true;
     inbox.data.notify_one();
 }
 
+/// Un programa acaba de pedir los eventos de foco (modo 1004) en un panel sin foco: se le dice
+/// ya, porque hasta el primer cambio se daría por enfocado (Claude Code en las pestañas de fondo
+/// que reanuda la sesión guardada). Con el candado puesto, como en `Pane::set_focus`.
+fn report_blur(s: &Shared, was: &mut bool, reply: &mpsc::Sender<Vec<u8>>) {
+    let on = s.term.mode().contains(TermMode::FOCUS_IN_OUT);
+    if on && !*was && !s.focused {
+        let _ = reply.send(b"\x1b[O".to_vec());
+    }
+    *was = on;
+}
+
+#[allow(clippy::too_many_arguments)]
 fn reader_loop(
     id: usize,
+    first_block: u64,
     inbox: &Inbox,
     shared: Arc<FairMutex<Shared>>,
     dirty: Arc<AtomicBool>,
@@ -779,11 +812,13 @@ fn reader_loop(
     reply: mpsc::Sender<Vec<u8>>,
     proxy: EventLoopProxy<UserEvent>,
 ) {
-    let mut buf = Vec::with_capacity(INBOX_MAX + 64 * 1024);
-    let mut out = Vec::with_capacity(INBOX_MAX + 64 * 1024);
+    let mut buf = Vec::new();
+    let mut scratch = Vec::new();
     let mut events = Vec::new();
     let mut parser: Processor<StdSyncHandler> = Processor::new();
     let mut scanner = Scanner::new();
+    scanner.start_at(first_block);
+    let mut focus_mode = false;
     let mut marks = crate::blocks::MarkWatch::default();
     let notify = |dirty: &AtomicBool| {
         if !dirty.swap(true, Ordering::AcqRel) {
