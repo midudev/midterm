@@ -54,10 +54,21 @@ pub struct Config {
     /// Aviso de macOS cuando un agente (Claude Code…) te necesita o termina con la app en
     /// segundo plano. Con la app delante, el aviso sale dentro de la ventana.
     pub agent_notifications: bool,
+    /// Un servidor web que lanza un terminal (`npm run dev`, un agente…) se abre solo en el
+    /// navegador de midterm, a la derecha de su pestaña.
+    pub open_servers: bool,
+    /// Al salir se guardan las ventanas (y su sitio), las pestañas, los paneles y lo que se veía
+    /// en cada terminal, y al abrir se recupera todo; las conversaciones de Claude Code se reanudan.
+    pub restore_session: bool,
     /// Opacidad del fondo de la ventana (0.3–1.0).
     pub background_opacity: f32,
     /// Desenfocar lo que hay detrás de la ventana cuando el fondo es translúcido.
     pub background_blur: bool,
+    /// Modo directo, para vídeos y directos: tapa los secretos (claves de API, valores de un
+    /// .env, claves privadas), usa `stream_font_size` y enseña las teclas que pulsas.
+    pub stream_mode: bool,
+    /// Tamaño del texto con el modo directo, en puntos (en lugar de `font_size`).
+    pub stream_font_size: f32,
     pub colors: ColorOverrides,
 }
 
@@ -97,8 +108,12 @@ impl Default for Config {
             cursor_blink: true,
             notify_after_secs: 10.0,
             agent_notifications: true,
+            open_servers: true,
+            restore_session: true,
             background_opacity: 1.0,
             background_blur: false,
+            stream_mode: false,
+            stream_font_size: 18.0,
             colors: ColorOverrides::default(),
         }
     }
@@ -128,8 +143,12 @@ cursor_color = "theme"    # "theme": each theme's own | "#rrggbb" for every them
 cursor_blink = true       # smooth fade; stops after 30 s idle, programs can ask for a steady one
 notify_after_secs = 10.0
 agent_notifications = true # macOS notification when an agent needs you or finishes (in-window while midterm is in front)
+open_servers = true       # a web server started from a terminal (npm run dev, an agent…) opens in midterm's browser
+restore_session = true    # on quit, keep windows, tabs, panes and their scrollback; Claude Code conversations resume
 background_opacity = 1.0  # 0.3–1.0; below 1 the window is translucent
 background_blur = false   # blurs what's behind the window (with opacity < 1)
+stream_mode = false       # for videos and streams: hides secrets (API keys, .env values, private keys), larger text, shows the keys you press
+stream_font_size = 18.0   # text size while stream_mode is on
 # Themes: "system" (follows macOS), "dark", "light", "dracula", "nord", "one-dark", "tokyo-night",
 #         "catppuccin-mocha", "catppuccin-latte", "gruvbox-dark", "gruvbox-light". ⌘, opens Preferences.
 

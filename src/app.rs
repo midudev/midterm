@@ -874,6 +874,7 @@ impl App {
         }
         self.panes.remove(&id);
         self.smart.remove(&id);
+        self.web_closed(id);
         self.notices.retain(|n| n.pane != id);
         self.close_orphan_tab();
         // Una ventana sin pestañas se cierra en `reap_windows`.
@@ -892,6 +893,7 @@ impl App {
         for id in ids {
             self.panes.remove(&id);
             self.smart.remove(&id);
+            self.webs.remove(&id);
         }
         if ti < self.active {
             self.active -= 1;
@@ -2147,7 +2149,7 @@ impl App {
         }
 
         // Paneles inteligentes (después de los divisores: su borde se agarra también desde dentro).
-        if self.smart_mouse_button(state, button) {
+        if self.smart_mouse_button(state, button) || self.web_mouse_button(state, button) {
             return;
         }
 
@@ -2616,7 +2618,7 @@ impl App {
             return;
         }
 
-        if self.palette.is_none() && self.smart_mouse_move(x, y) {
+        if self.palette.is_none() && (self.smart_mouse_move(x, y) || self.web_mouse_move(x, y)) {
             return;
         }
 
@@ -2732,7 +2734,7 @@ impl App {
             self.history = None;
             self.redraw();
         }
-        if self.palette.is_none() && self.smart_scroll(delta) {
+        if self.palette.is_none() && (self.smart_scroll(delta) || self.web_scroll()) {
             return;
         }
         let Some((pid, rect)) = self.pane_at(x, y) else { return };
@@ -2828,8 +2830,29 @@ impl App {
                 fonts: &mut g.fonts,
                 theme: &self.theme,
                 scale: g.scale,
+                redact: self.cfg.stream_mode,
             };
             for (pid, rect) in self.layout.panes.iter().filter(|_| !diff_covers) {
+                if let Some(wp) = self.webs.get_mut(pid) {
+                    if self.layout.folded.contains(pid) {
+                        let label = wp.label();
+                        let f = draw::Folded {
+                            rect: *rect,
+                            label: &label,
+                            agent: None,
+                            icon: crate::icons::Icon::Globe,
+                            status: Activity::default(),
+                            done: None,
+                            hovered: self.mouse.folded == Some(*pid),
+                        };
+                        draw::draw_folded(&mut ctx, &f, spin);
+                    } else {
+                        let focused = Some(*pid) == focused_id && !diff_focus;
+                        let info = wp.info();
+                        wp.draw(&mut ctx, *rect, focused, &info);
+                    }
+                    continue;
+                }
                 if let Some(sp) = self.smart.get_mut(pid) {
                     if self.layout.folded.contains(pid) {
                         let f = draw::Folded {
@@ -2960,12 +2983,14 @@ impl App {
             if let Some(p) = self.prefs.as_mut() {
                 prefs::draw(&mut ctx, p, &self.cfg, (w, h), bar.height + 28.0 * g.scale);
             }
+            // Con el visor de teclas del modo directo, el aviso va encima.
+            let keys_h = crate::keycast::draw(&mut ctx, &self.keycast, (w, h), now);
             if let Some((t, _)) = &self.toast {
-                draw::draw_toast(&mut ctx, t, (w, h));
+                draw::draw_toast(&mut ctx, t, (web_free.unwrap_or(w), h - keys_h));
             }
             // Avisos de los agentes, bajo los botones (solo en la ventana enfocada).
             self.notices_drawn = if window_focused && self.palette.is_none() && self.prefs.is_none() {
-                let (right, top) = (w - (10.0 * g.scale).round(), bar.height + (10.0 * g.scale).round());
+                let (right, top) = (web_free.unwrap_or(w) - (10.0 * g.scale).round(), bar.height + (10.0 * g.scale).round());
                 crate::smart::draw_notices(&mut ctx, &mut self.notices, right, top, hover, now)
             } else {
                 Vec::new()
@@ -3039,6 +3064,7 @@ impl App {
             }
             let _ = std::fs::write(path, out);
         }
+        self.web_sync();
     }
 }
 
@@ -3603,12 +3629,16 @@ thread_local! {
 impl App {
     /// Con `BENCH_OUT`, cada 100 ms mira si existe
     /// `$BENCH_OUT/cmd` y ejecuta sus líneas en la ventana actual: `tab`, `closetab`, `window`,
-    /// `palette`, `do ACCIÓN` (split, prefs, agents, ports, procs, changes, find, theme…),
+    /// `palette`, `web URL` (la abre en el navegador de la pestaña), `do ACCIÓN` (split, prefs, agents, ports, procs, changes, find, theme…),
     /// `search TEXTO` (abre el buscador con ese texto), `searchstep` (la coincidencia de encima),
     /// `tabdrag I X Y` (agarra la pestaña I y la lleva a X, Y en puntos), `tabcancel`,
+    /// `notices` (avisos de muestra que no caducan), `mouse X Y` (el ratón ahí, en puntos),
     /// `shot RUTA` (la ventana tal como la compone el sistema, a un PPM),
-    /// `resize N` (N cambios de tamaño, uno cada 30 ms), `size ANCHO ALTO` (en puntos). Al acabar
-    /// deja `$BENCH_OUT/cmd-done`.
+    /// `resize N` (N cambios de tamaño, uno cada 30 ms), `size ANCHO ALTO` (en puntos),
+    /// `cast MODS TECLA` o `cast text TEXTO` (una tecla en el visor del modo directo),
+    /// `hover X Y` (mueve el ratón ahí como si fuera de verdad: vista previa, enlaces…),
+    /// `focus 1|0` (la ventana gana o pierde el foco, sin quitárselo a la app que se use), `quit`
+    /// (como ⌘Q). Al acabar deja `$BENCH_OUT/cmd-done`.
     fn bench_tick(&mut self) -> Option<Instant> {
         let dir = std::path::PathBuf::from(std::env::var_os("BENCH_OUT")?);
         let now = Instant::now();
@@ -3620,8 +3650,24 @@ impl App {
                 match it.next() {
                     Some("tab") => self.do_action(Action::NewTab),
                     Some("closetab") => self.do_action(Action::CloseTab),
+                    Some("focus") => {
+                        self.focused = it.next() != Some("0");
+                        if self.focused {
+                            self.stamp = self.next_stamp();
+                        }
+                    },
                     Some("window") => self.do_action(Action::NewWindow),
                     Some("palette") => self.open_palette(),
+                    Some("web") => {
+                        let url = it.next().unwrap_or("http://localhost:8000").to_string();
+                        self.web_open(&url);
+                    },
+                    Some("webkey") => {
+                        let key = it.next().unwrap_or("").to_string();
+                        self.bench_webkey(&key, it.next().unwrap_or(""));
+                    },
+                    Some("webstate") => self.bench_webstate(),
+                    Some("webvisible") => self.bench_webvisible(),
                     Some("search") => {
                         self.open_search();
                         if let Some(s) = self.search.as_mut() {

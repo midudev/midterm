@@ -450,6 +450,7 @@ impl App {
             for id in ids {
                 self.panes.remove(&id);
                 self.smart.remove(&id);
+                self.webs.remove(&id);
             }
         }
         self.search = None;

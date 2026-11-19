@@ -66,6 +66,13 @@ pub enum UserEvent {
     AgentWaiting(usize),
     /// El agente del panel ha terminado un turno.
     AgentDone { pane: usize, ok: bool, secs: f32 },
+    /// Ficheros (o una carpeta) elegidos en el diálogo de macOS desde la pantalla de inicio.
+    /// `pane`: su pantalla de inicio; sin ella, se abre una sesión nueva en la carpeta.
+    Picked { pane: Option<usize>, folder: bool, paths: Vec<std::path::PathBuf> },
+    /// Algo ha pasado en el navegador del panel (ver `crate::web`).
+    Web(usize, crate::web::Event),
+    /// Puertos de los procesos que han lanzado los paneles (para abrir sus servidores solos).
+    WebPorts(Vec<crate::ports::Port>),
 }
 
 #[derive(Clone)]
@@ -641,6 +648,15 @@ impl Pane {
 
     pub fn pid(&self) -> u32 {
         self.pty.child().id()
+    }
+
+    /// Procesos del grupo en primer plano (lo que se ejecuta), si no es la shell.
+    pub fn foreground_pids(&self) -> Vec<i32> {
+        let shell = self.pid() as i32;
+        match agents::foreground_pgid(self.pty.file().as_raw_fd()) {
+            Some(g) if g != shell => agents::group(g),
+            _ => Vec::new(),
+        }
     }
 
     /// Mira qué grupo de procesos tiene el terminal y, si es otro, si es un agente. Mientras no

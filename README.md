@@ -63,10 +63,12 @@ Solo dibuja las líneas que se ven, así que desplazarse por 200 000 líneas cue
 **Paneles inteligentes** (los tres botones de arriba a la derecha): un panel con todos tus agentes, otro con los servidores web que tienes en marcha y otro con tus procesos. Se ponen como un panel más de la pestaña, en una columna a la derecha (si abres varios comparten columna: agentes arriba, puertos debajo y procesos al final), así que se redimensionan, se mueven con `⌘⌥` + flechas, se pliegan y se cierran con `⌘W` como cualquier otro. El botón vuelve a cerrarlos.
 
 - **Agentes** (`⇧⌘A`): los de todas las pestañas y ventanas, lo que te necesita primero. De Claude Code se sabe todo por `OSC 7501`: si trabaja (y desde cuándo), qué hace («Revisando src/app.rs»), sus subagentes, si espera que apruebes un permiso o contestes una pregunta, o si ha terminado su turno (bien o con error). Codex, Gemini CLI, opencode, Amp… se reconocen por su proceso y se ve si están activos o en reposo. Clic (o `↩`) en uno te lleva a su panel; `s` (o el botón ■) lo detiene con `Esc`, como si lo pulsaras allí.
-- **Puertos** (`⇧⌘L`): los servidores web de tu usuario con el título de su página, el framework (Vite, Next.js, Astro…), lo que ejecuta, su carpeta y la pestaña de midterm que lo lanzó (clic para ir). Avisa si escucha en todas las interfaces («visible en la red»). `↩` lo abre en el navegador, `c` copia la URL y `x` (o la papelera) lo para sin preguntar: la fila dice «Parando…» hasta que suelta el puerto y, si en 2 s no ha terminado por las buenas, se mata (`x` otra vez lo mata ya). Los puertos que no son web (bases de datos, el inspector de Node, AirPlay…) van plegados abajo (`a`). Se leen con libproc cada 3 s solo mientras se ve el panel, y a cada puerto nuevo se le pregunta una vez si habla HTTP (a los de Redis, Postgres y compañía, nunca).
+- **Puertos** (`⇧⌘L`): los servidores web de tu usuario con el título de su página, el framework (Vite, Next.js, Astro…), lo que ejecuta, su carpeta y la pestaña de midterm que lo lanzó (clic para ir). Avisa si escucha en todas las interfaces («visible en la red»). `↩` lo abre en el navegador de midterm, `c` copia la URL y `x` (o la papelera) lo para sin preguntar: la fila dice «Parando…» hasta que suelta el puerto y, si en 2 s no ha terminado por las buenas, se mata (`x` otra vez lo mata ya). Los puertos que no son web (bases de datos, el inspector de Node, AirPlay…) van plegados abajo (`a`). Se leen con libproc cada 3 s solo mientras se ve el panel, y a cada puerto nuevo se le pregunta una vez si habla HTTP (a los de Redis, Postgres y compañía, nunca).
 - **Avisos**: cuando un agente que no estás viendo te necesita o termina, sale una tarjeta arriba a la derecha (clic o `⌘J` para ir) y el botón de agentes lleva el número de los que te esperan. Con midterm en segundo plano, el aviso es de macOS (pulsarlo te lleva al panel del agente) y, si te espera, rebota el Dock. `agent_notifications = false` quita los de macOS. `⌘J` en cualquier momento salta al agente que más te necesita.
 - **Procesos** (`⇧⌘M`): tus procesos con su CPU (en % de un núcleo, como el Monitor de Actividad), su memoria (la huella física, la misma columna «Memoria»), cuánto llevan en marcha, lo que ejecutan o la app a la que pertenecen (los ayudantes de Chrome son de «Google Chrome»), su carpeta, los puertos en que escuchan, el pid y la pestaña de midterm que los lanzó (clic para ir). Arriba, la CPU de toda la máquina y la RAM usada, corta («RAM 18/36 GB», amarilla o roja si hay presión de memoria). Para buscar basta con escribir, sin abrir nada antes: busca por nombre, comando, carpeta, pid o puerto, pone primero los que se llaman así y elige el primero, así que `⏎` te lleva a su pestaña y `⌘⌫` lo para (`Esc` borra la búsqueda). Se ordenan por CPU, memoria o los más recientes (`⇥` o clic en la columna). `⌘⌫` (o la papelera) para el proceso sin preguntar, como en el panel de puertos: «Parando…» hasta que termina, a los 2 s se mata si sigue (`⌘⌫` otra vez o `⇧⌘⌫`, ya). midterm y `loginwindow` (cerraría la sesión) no se pueden parar desde aquí. Los de macOS (Finder, Spotlight…) salen más apagados. Se leen con libproc cada 2 s solo mientras se ve el panel (unos 3 ms por lectura). Los de otros usuarios (root y los demonios del sistema) no salen: macOS no deja leerlos sin privilegios y tampoco se podrían parar.
 - `midterm --agents --ports --procs` abre la ventana con los paneles ya puestos.
+
+**Navegador**: cuando un terminal arranca un servidor web (`npm run dev`, `python -m http.server`, un agente que lo lanza…), se abre solo en un panel de navegador a la derecha de su pestaña, sin quitarle el foco al terminal. Si la pestaña ya tiene uno, lo lleva allí; si es el mismo puerto (el servidor se ha reiniciado), lo recarga. Si lo cierras, ese servidor ya no se vuelve a abrir solo desde ese terminal. Es un `WKWebView`: el motor de Safari, que ya viene con macOS (0 MB en el `.app`, frente a los ~250 de Chromium). La vista y sus procesos (WebContent, GPU y red, unos 50 MB con una página sencilla) no existen hasta que se abre el primero. Para saber qué servidores aparecen solo se miran los procesos de los terminales que tienen algo en marcha, cada 2 s; sin ninguno, no se mira nada. La barra tiene atrás, adelante, recargar, la dirección (clic o `⌘L` para escribir otra: `3000` o `:3000` es `localhost:3000` y `/ruta` va al mismo servidor), abrir en tu navegador y cerrar. Con la página enfocada, los atajos con `⌘` siguen siendo de midterm salvo los de editar texto (`⌘C`, `⌘V`, `⌘X`, `⌘A`, `⌘Z`); además `⌘R` recarga, `⌘.` detiene, `⌘+` / `⌘-` / `⌘0` cambian el zoom de la página y `⌥⌘I` abre el inspector web. Los enlaces con `target="_blank"` a esta máquina se abren en el mismo panel y los de fuera, en tu navegador. `open_servers = false` lo desactiva.
 
 **Vista previa de ficheros** (como Quick Peek de better-claude): pasa el ratón por una ruta que exista en la salida (`ls`, `git status`, un error del compilador, una respuesta de Claude Code…) y se subraya; al momento se abre a su lado una tarjeta con lo que hay dentro, sin quitarte el foco:
 
@@ -106,6 +108,7 @@ Las rutas relativas se buscan en la carpeta de la shell y en las que recibe el c
 | `⌘E` | Panel de cambios (git diff) |
 | `⇧⌘A` / `⇧⌘L` / `⇧⌘M` | Panel de agentes / de puertos / de procesos |
 | `⌘J` | Ir al agente que te necesita |
+| `⌘L` / `⌘R` (en el navegador) | Escribir la dirección / recargar la página |
 | Clic en una ruta | Entrar en la carpeta (`cd`) o abrir el fichero |
 | `⌘`+clic en una ruta | Mostrarla en el Finder (`⌘⌥`+clic: abrirla) |
 | `↑` (en el prompt) | Menú de historial: `↩` ejecutar, `⇥` editar, `Esc` cerrar |
@@ -147,8 +150,11 @@ cursor_style = "block"     # "block" | "beam" | "underline"
 cursor_blink = true        # fundido suave; fijo tras 30 s sin actividad o si el programa lo pide
 notify_after_secs = 10.0   # inf = no avisar nunca
 agent_notifications = true # aviso de macOS cuando un agente te necesita o termina (con midterm delante, en la ventana)
+open_servers = true        # un servidor web que arranca un terminal se abre solo en el navegador de midterm
 background_opacity = 1.0   # 0.3–1.0
 background_blur = false    # desenfoca lo que hay detrás (con opacidad < 1)
+stream_mode = false        # modo directo: tapa secretos, agranda el texto y enseña las teclas
+stream_font_size = 18.0    # tamaño del texto con el modo directo
 
 [colors]                   # opcional, sobre el tema elegido
 # background = "#000000"
@@ -203,7 +209,12 @@ En bash todo funciona menos los bloques.
 | `app/smartglue.rs` | Los paneles inteligentes dentro de la App: como hojas del árbol de paneles, sus datos de todas las ventanas y los avisos |
 | `agentstatus.rs` | Estado de cada agente (OSC 7501 o, si no lo cuenta, por su salida) |
 | `ports.rs` | Puertos en escucha con libproc (sin `lsof`), su proceso y carpeta, y si hablan HTTP (título y framework) |
+| `web.rs` | El navegador: `WKWebView` cargado con `dlopen` y creado al usarlo, con clases de Objective‑C hechas en tiempo de ejecución (atajos, foco y avisos de navegación) |
+| `webpane.rs` | El panel del navegador: la barra (atrás, adelante, recargar, la dirección editable) y el aviso cuando no carga |
+| `app/webglue.rs` | El navegador dentro de la App: la página encima de cada panel tras cada frame, el foco, y los servidores de los terminales que se abren solos |
 | `procs.rs` | Tus procesos con libproc: CPU por diferencia entre lecturas, memoria, arranque, puertos, y la CPU y memoria de la máquina |
+| `redact.rs` | Modo directo: encuentra los secretos de una línea, de un fichero o de la rejilla visible (juntando las filas partidas), sin expresiones regulares |
+| `keycast.rs` | Modo directo: el visor de las teclas pulsadas, con su fundido |
 | `app/procglue.rs` | El panel de procesos dentro de la App: lecturas mientras se ve, filas con la pestaña que los lanzó y pararlos |
 | `notify.rs` | Avisos del Centro de notificaciones (UserNotifications por el runtime de Objective‑C, sin dependencias) |
 

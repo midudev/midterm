@@ -33,6 +33,8 @@ pub enum Icon {
     Copy,
     Stop,
     ArrowRight,
+    /// Navegador: atrás.
+    ArrowLeft,
     Reload,
     Trash,
     /// Panel de procesos: la línea de un pulso.
@@ -200,6 +202,9 @@ impl Icon {
             Icon::Stop => lines(vec![rounded_rect(6.0, 6.0, 12.0, 12.0, 2.0)]),
             Icon::ArrowRight => {
                 lines(vec![vec![(5.0, 12.0), (19.0, 12.0)], vec![(12.0, 5.0), (19.0, 12.0), (12.0, 19.0)]])
+            },
+            Icon::ArrowLeft => {
+                lines(vec![vec![(19.0, 12.0), (5.0, 12.0)], vec![(12.0, 5.0), (5.0, 12.0), (12.0, 19.0)]])
             },
             Icon::Reload => {
                 let mut circle = Vec::new();
