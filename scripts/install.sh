@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 
-./scripts/bundle.sh
+./scripts/bundle.sh "$@"
 
 DEST="/Applications/Midterm.app"
 NEW="$DEST.new"

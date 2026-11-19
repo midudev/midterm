@@ -337,7 +337,7 @@ pub fn load(gen: u64, cwd: &Path) -> DiffSet {
         .filter(|p| !p.is_empty())
         .map(|p| String::from_utf8_lossy(p).into_owned())
         .collect();
-    untracked.sort();
+    crate::sort::ascending(&mut untracked);
 
     // Sin ningún commit todavía, la base es el árbol vacío.
     let diff = match diff {
@@ -356,7 +356,7 @@ pub fn load(gen: u64, cwd: &Path) -> DiffSet {
     for path in untracked {
         set.files.push(untracked_file(&root, path));
     }
-    set.files.sort_by(|a, b| a.path.cmp(&b.path));
+    crate::sort::by(&mut set.files, |a, b| a.path.cmp(&b.path));
 
     // Cada fichero es independiente: se reparten entre los núcleos.
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);

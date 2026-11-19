@@ -206,7 +206,7 @@ mod tests {
     #[test]
     fn ranks_put_what_needs_you_first() {
         let mut v = [State::Idle, State::Working, State::Done(true), State::Waiting];
-        v.sort_by_key(|s| s.rank());
+        crate::sort::by_key(&mut v, |s| s.rank());
         assert_eq!(v, [State::Waiting, State::Done(true), State::Working, State::Idle]);
     }
 }

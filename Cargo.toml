@@ -13,12 +13,16 @@ winit = "0.30"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 libc = "0.2"
+memchr = "2"
 unicode-width = "0.2"
 # Renderizado con Metal. winit 0.30 y crossfont siguen en objc2 0.5 (winit 0.31 ya usa esta):
 # hasta entonces conviven las dos, sin coste medible en el binario.
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSString", "NSError", "NSGeometry"] }
-objc2-metal = { version = "0.3", features = [
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std", "NSArray", "NSError", "NSGeometry", "NSString", "NSValue", "objc2-core-foundation",
+] }
+objc2-metal = { version = "0.3", default-features = false, features = [
+    "std",
     "bitflags",
     "MTLBuffer",
     "MTLCommandBuffer",
@@ -35,7 +39,18 @@ objc2-metal = { version = "0.3", features = [
     "MTLTexture",
     "MTLTypes",
 ] }
-objc2-quartz-core = { version = "0.3", features = ["CALayer", "CAMetalLayer", "objc2-metal"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = [
+    "std",
+    "CAAnimation",
+    "CABase",
+    "CALayer",
+    "CAMediaTiming",
+    "CAMediaTimingFunction",
+    "CAMetalLayer",
+    "CATransaction",
+    "objc2-core-foundation",
+    "objc2-metal",
+] }
 # Tipos de CoreFoundation para las pocas llamadas directas a CoreText, Quick Look y las
 # preferencias del sistema. Ya viene con crossfont, en esta misma versión.
 core-foundation = "0.10"
@@ -55,6 +70,14 @@ strip = true
 # inservibles («mis-aligned LINKEDIT string pool») y una compilación limpia falla.
 [profile.release.build-override]
 strip = false
+
+# El vigilante recompila solo las unidades afectadas por cada guardado.
+[profile.dev-fast]
+inherits = "release"
+opt-level = 2
+lto = "off"
+codegen-units = 16
+incremental = true
 
 [features]
 # Cuenta la memoria que reserva la propia app (para medir); no se usa en la build normal.

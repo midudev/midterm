@@ -517,7 +517,7 @@ fn fill(edges: &[[f32; 4]], w: usize, h: usize, evenodd: bool) -> Vec<f32> {
                     hits.push((x0 + t * (x1 - x0), if y1 > y0 { 1 } else { -1 }));
                 }
             }
-            hits.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            crate::sort::by(&mut hits, |a, b| a.0.total_cmp(&b.0));
             let mut winding = 0;
             for pair in hits.windows(2) {
                 winding += pair[0].1;

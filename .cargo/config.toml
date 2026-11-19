@@ -1,3 +1,10 @@
 # midterm solo funciona en macOS 27 o posterior; debe coincidir con LSMinimumSystemVersion.
 [env]
 MACOSX_DEPLOYMENT_TARGET = "27.0"
+
+# Menos inlining que el de `opt-level = 3`: el binario de release baja ~165 KB (−8 %) sin
+# diferencia medible en caudal, CPU del hilo `pty-parse` ni ms por frame (scripts/bench, 2026-11-18).
+# Los perfiles de Cargo no admiten `llvm-args` en stable, así que va aquí y vale para todo. Ojo:
+# `RUSTFLAGS` en el entorno reemplaza esta lista; para añadir opciones, repetir esta.
+[build]
+rustflags = ["-C", "llvm-args=-inline-threshold=100"]

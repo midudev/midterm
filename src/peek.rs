@@ -502,7 +502,7 @@ fn entries(path: &Path) -> Option<(Vec<(String, bool)>, usize)> {
         let dir = e.file_type().is_ok_and(|t| t.is_dir() || (t.is_symlink() && e.path().is_dir()));
         all.push((name, dir));
     }
-    all.sort_by_cached_key(|(n, _)| (n.starts_with('.'), n.to_lowercase()));
+    crate::sort::by_cached_key(&mut all, |(n, _)| (n.starts_with('.'), n.to_lowercase()));
     all.truncate(DIR_ENTRIES);
     Some((all, total))
 }

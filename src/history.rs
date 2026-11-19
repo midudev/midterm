@@ -156,7 +156,7 @@ pub fn merge(file: Vec<Entry>, session: Vec<Entry>, limit: usize) -> Vec<Entry> 
         })
         .collect();
     all.extend(session.into_iter().map(|e| (e.when.unwrap_or(u64::MAX), e)));
-    all.sort_by_key(|(t, _)| *t); // estable
+    crate::sort::by_key(&mut all, |(t, _)| *t); // estable
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for (_, e) in all.into_iter().rev() {

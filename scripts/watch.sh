@@ -17,7 +17,7 @@ LOG="$HOME/Library/Logs/midterm-watch.log"
 DOMAIN="gui/$(id -u)"
 APP_BIN="/Applications/Midterm.app/Contents/MacOS/midterm"
 STAMP="target/.watch-stamp"
-WATCHED=(src assets Cargo.toml Cargo.lock scripts/bundle.sh scripts/install.sh)
+WATCHED=(src assets Cargo.toml Cargo.lock .cargo/config.toml scripts/bundle.sh scripts/install.sh)
 
 log() { echo "[$(date '+%H:%M:%S')] $*"; }
 
@@ -33,7 +33,7 @@ newer_than() {
 build() {
   log "Cambios detectados → compilando…"
   local t0=$SECONDS
-  if ./scripts/install.sh; then
+  if ./scripts/install.sh --dev; then
     log "✓ Midterm.app actualizada en $((SECONDS - t0)) s"
     notify "Nueva versión instalada. Reabre Midterm para usarla."
   else

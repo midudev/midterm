@@ -1,0 +1,11 @@
+# Cada llamada a los `sort*` de la biblioteca estándar deja en el binario su propia copia del
+# algoritmo (3–6 KB). `crate::sort` lo tiene una sola vez.
+disallowed-methods = [
+    { path = "slice::sort", reason = "usa crate::sort::ascending (tamaño del binario)" },
+    { path = "slice::sort_unstable", reason = "usa crate::sort::ascending (tamaño del binario)" },
+    { path = "slice::sort_by", reason = "usa crate::sort::by (tamaño del binario)" },
+    { path = "slice::sort_unstable_by", reason = "usa crate::sort::by (tamaño del binario)" },
+    { path = "slice::sort_by_key", reason = "usa crate::sort::by_key (tamaño del binario)" },
+    { path = "slice::sort_unstable_by_key", reason = "usa crate::sort::by_key (tamaño del binario)" },
+    { path = "slice::sort_by_cached_key", reason = "usa crate::sort::by_cached_key (tamaño del binario)" },
+]

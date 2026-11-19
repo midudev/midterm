@@ -3,12 +3,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-cargo build --release
+case "$#:${1:-}" in
+  0:) profile=release ;;
+  1:--dev) profile=dev-fast ;;
+  *) echo "Uso: $0 [--dev]" >&2; exit 2 ;;
+esac
+cargo build --profile "$profile"
 
 APP="target/Midterm.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp target/release/midterm "$APP/Contents/MacOS/midterm"
+cp "target/$profile/midterm" "$APP/Contents/MacOS/midterm"
 cp assets/Info.plist "$APP/Contents/Info.plist"
 
 # Icono (.icns) a partir del PNG de 1024 px

@@ -373,7 +373,7 @@ impl Node {
             self.layout(r, s, &mut panes, &mut Vec::new());
             let mut narrow: Vec<(usize, Rect)> =
                 panes.into_iter().filter(|(id, p)| p.w < s.min.0 - 0.5 && !self.is_folded(*id)).collect();
-            narrow.sort_by(|a, b| a.1.w.total_cmp(&b.1.w).then(b.1.x.total_cmp(&a.1.x)));
+            crate::sort::by(&mut narrow, |a, b| a.1.w.total_cmp(&b.1.w).then(b.1.x.total_cmp(&a.1.x)));
             let next = [false, true].into_iter().find_map(|fold_keep| {
                 narrow.iter().find_map(|(id, _)| {
                     let mut t = self.clone();

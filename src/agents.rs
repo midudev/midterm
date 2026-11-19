@@ -133,14 +133,14 @@ pub fn detect(pgid: i32) -> Option<Agent> {
     let mut pids = group(pgid);
     // El líder primero y después por orden de creación: así no cuentan los procesos que lanza
     // el agente (servidores MCP, otros agentes…).
-    pids.sort_unstable_by_key(|&p| (p != pgid, p));
+    crate::sort::by_key(&mut pids, |&p| (p != pgid, p));
     pids.into_iter().take(32).find_map(|pid| {
         let (exec, argv) = proc_args(pid)?;
         agent_of(&exec, &argv, &proc_path(pid).unwrap_or_default())
     })
 }
 
-fn group(pgid: i32) -> Vec<i32> {
+pub fn group(pgid: i32) -> Vec<i32> {
     let mut buf = vec![0 as libc::pid_t; 256];
     let bytes = (buf.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
     let n = unsafe { libc::proc_listpgrppids(pgid, buf.as_mut_ptr().cast(), bytes) };

@@ -128,24 +128,31 @@ impl Palette {
     pub fn refilter(&mut self) {
         self.selected = 0;
         if self.query.trim().is_empty() {
-            self.results =
-                (0..self.items.len()).filter(|&i| matches!(self.items[i].kind, ItemKind::Action(_))).collect();
+            self.results.clear();
+            self.results.extend(0..ACTIONS.len());
             return;
         }
-        let q = self.query.trim();
+        let q = Fuzzy::new(&self.query);
         let mut scored: Vec<(i32, usize)> = self
             .items
             .iter()
             .enumerate()
             .filter_map(|(i, it)| {
-                let s = fuzzy(q, &it.label)?;
-                let bonus = if matches!(it.kind, ItemKind::Action(_)) { 6 } else { 0 };
+                let s = q.score(it.label())?;
+                let bonus = if matches!(it, Item::Action { .. }) { 6 } else { 0 };
                 Some((s + bonus, i))
             })
             .collect();
-        // A igualdad de puntuación se mantiene el orden original (historial: más reciente primero).
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        self.results = scored.into_iter().take(200).map(|(_, i)| i).collect();
+        // El desempate por índice conserva el orden original, incluso al descartar los que
+        // no caben antes de ordenar.
+        let cmp = |a: &(i32, usize), b: &(i32, usize)| b.0.cmp(&a.0).then(a.1.cmp(&b.1));
+        if scored.len() > 200 {
+            scored.select_nth_unstable_by(200, cmp);
+            scored.truncate(200);
+        }
+        crate::sort::by(&mut scored, cmp);
+        self.results.clear();
+        self.results.extend(scored.into_iter().map(|(_, i)| i));
     }
 
     pub fn move_selection(&mut self, delta: i32) {

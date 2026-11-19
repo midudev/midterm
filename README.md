@@ -17,9 +17,9 @@ cp -R target/Midterm.app /Applications/
 
 O directamente `./scripts/install.sh`, que compila e instala (o actualiza) `/Applications/Midterm.app`.
 
-Para probarla sin instalar: `cargo run --release`.
+Para probarla sin instalar durante el desarrollo, usa `cargo run --profile dev-fast`. Este perfil conserva optimizaciones y reutiliza la compilación anterior al editar código. Para probar la versión de distribución, usa `cargo run --release`.
 
-**Mientras desarrollas**, `./scripts/watch.sh start` deja un LaunchAgent que reinstala la app cada vez que cambia algo en `src/`, `assets/` o `Cargo.*` (también tras reiniciar el Mac). Avisa con una notificación cuando termina o si falla la compilación. Si Midterm está abierta no se cierra: la versión nueva se usa al reabrirla. `./scripts/watch.sh stop` lo desactiva, `status` dice si está activo y `log` muestra la salida. Sin argumentos vigila en primer plano.
+**Mientras desarrollas**, `./scripts/watch.sh start` deja un LaunchAgent que reinstala la app con `dev-fast` cada vez que cambia el código, los recursos o la configuración de compilación (también tras reiniciar el Mac). Avisa con una notificación cuando termina o si falla la compilación. Si Midterm está abierta no se cierra: la versión nueva se usa al reabrirla. `./scripts/watch.sh stop` lo desactiva, `status` dice si está activo y `log` muestra la salida. Sin argumentos vigila en primer plano.
 
 ## Lo que hace
 

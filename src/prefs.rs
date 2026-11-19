@@ -564,7 +564,9 @@ pub fn save(changes: &[(&str, String)]) -> Result<(), String> {
     }
     let path = config::config_path();
     let text = std::fs::read_to_string(&path).unwrap_or_else(|_| config::DEFAULT_CONFIG.to_string());
-    if toml::from_str::<toml::Table>(&text).is_err() {
+    // `IgnoredAny`: comprueba la sintaxis igual que leerlo a un `toml::Table`, sin construir el árbol
+    // (y sin meter en el binario el código que lo construye).
+    if toml::from_str::<serde::de::IgnoredAny>(&text).is_err() {
         return Err(t(S::SaveConfigBroken).into());
     }
     let mut new = text;
@@ -629,9 +631,10 @@ impl Picker {
         if q.is_empty() {
             self.results = (0..self.options.len()).collect();
         } else {
+            let q = Fuzzy::new(q);
             let mut scored: Vec<(i32, usize)> =
-                self.options.iter().enumerate().filter_map(|(i, (_, l))| Some((fuzzy(q, l)?, i))).collect();
-            scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+                self.options.iter().enumerate().filter_map(|(i, (_, l))| Some((q.score(l)?, i))).collect();
+            crate::sort::by(&mut scored, |a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
             self.results = scored.into_iter().map(|(_, i)| i).collect();
         }
         self.selected = keep.and_then(|k| self.results.iter().position(|&r| r == k)).unwrap_or(0);
@@ -682,7 +685,7 @@ impl Prefs {
         for f in ["Hack", current] {
             if !list.iter().any(|x| x.eq_ignore_ascii_case(f)) {
                 list.push(f.to_string());
-                list.sort_by_key(|x| x.to_lowercase());
+                crate::sort::by_cached_key(list, |x| x.to_lowercase());
             }
         }
         list.clone()

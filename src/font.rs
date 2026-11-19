@@ -400,7 +400,7 @@ pub fn monospace_families() -> Vec<String> {
             }
         }
     }
-    out.sort_by_key(|f| f.to_lowercase());
+    crate::sort::by_cached_key(&mut out, |f| f.to_lowercase());
     out.dedup();
     out
 }
