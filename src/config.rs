@@ -193,8 +193,19 @@ impl Config {
         path
     }
 
+    /// Tamaño del texto sin el zoom de ⌘+ y ⌘-: el del modo directo si está activo.
+    pub fn text_size(&self) -> f32 {
+        if self.stream_mode {
+            self.stream_font_size
+        } else {
+            self.font_size
+        }
+    }
+
     fn sanitized(mut self) -> Self {
         self.font_size = self.font_size.clamp(6.0, 72.0);
+        self.stream_font_size =
+            if self.stream_font_size.is_nan() { 18.0 } else { self.stream_font_size.clamp(6.0, 72.0) };
         self.line_height = self.line_height.clamp(0.8, 3.0);
         self.padding = self.padding.clamp(0.0, 80.0);
         self.scrollback = self.scrollback.min(200_000);

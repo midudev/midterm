@@ -48,6 +48,8 @@ per_window! {
     hovered_link: Option<(usize, LinkHit)> = None,
     hovered_divider: Option<usize> = None,
     toast: Option<(String, Instant)> = None,
+    keycast: crate::keycast::Keycast = Default::default(),
+    keycast_drawn: Option<u64> = None,
     zoom: f32 = 0.0,
     layout: Layout = Layout::default(),
     last_ime: Option<(i32, i32)> = None,

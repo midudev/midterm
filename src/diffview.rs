@@ -1457,7 +1457,14 @@ fn draw_code(
     let mut ei = 0;
     let mut em: Option<(f32, f32)> = None;
     let mut cut = false;
-    for (bi, c) in text.char_indices() {
+    // Modo directo: los secretos (y los valores de un .env) salen tapados.
+    let hide = if ctx.redact {
+        let chars: Vec<char> = text.chars().collect();
+        crate::redact::find_file(&[&chars], path).pop().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    for (ci, (bi, c)) in text.char_indices().enumerate() {
         let b = bi as u32;
         while si < spans.len() && b >= spans[si].0 {
             si += 1;
@@ -1485,6 +1492,8 @@ fn draw_code(
             if c != ' ' && c != '\t' {
                 let tok = spans.get(si).map(|s| s.1).unwrap_or(Tok::Plain);
                 let (color, style) = pal.tok(tok);
+                // Tapado, del mismo color: los del resaltado dirían qué forma tiene.
+                let (c, color) = if crate::redact::hides(&hide, ci) { ('•', pal.muted) } else { (c, color) };
                 ctx.glyph(L_TERM, c, style, x, y, color);
             }
         } else if col + w > hscroll && in_em {

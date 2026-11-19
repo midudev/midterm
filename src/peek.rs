@@ -943,7 +943,16 @@ pub fn draw_card(ctx: &mut Ctx, p: &Preview, mouse: (f32, f32), row: (f32, f32),
             let gutter = left + digits as f32 * cw;
             let code_x = gutter + 2.0 * cw;
             let faint = theme.muted.mix(bg, 0.3);
+            // Modo directo: un .env o una clave privada se ven con sus valores tapados.
+            let secret = if ctx.redact {
+                let chars: Vec<Vec<char>> = lines.iter().map(|l| l.text.chars().collect()).collect();
+                let refs: Vec<&[char]> = chars.iter().map(Vec::as_slice).collect();
+                crate::redact::find_file(&refs, &p.name)
+            } else {
+                Vec::new()
+            };
             for (i, l) in lines.iter().skip(code_win.0).take(code_win.1).enumerate() {
+                let hide = secret.get(code_win.0 + i).map_or(&[][..], Vec::as_slice);
                 let n = first + code_win.0 + i;
                 let ly = by + i as f32 * ch;
                 let lit = Some(n) == *focus;
@@ -974,6 +983,8 @@ pub fn draw_card(ctx: &mut Ctx, p: &Preview, mouse: (f32, f32), row: (f32, f32),
                     }
                     if c != ' ' && c != '\t' && cols > 0 {
                         let (color, style) = tok_style(theme, l.spans.get(si).map_or(Tok::Plain, |s| s.1));
+                        // Tapado, del mismo color: los del resaltado dirían qué forma tiene.
+                        let (c, color) = if crate::redact::hides(hide, ci) { ('•', theme.muted) } else { (c, color) };
                         ctx.glyph(L_TOP, c, style, cx, ly, color);
                     }
                     col += cols;

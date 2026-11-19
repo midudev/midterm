@@ -1,0 +1,817 @@
+//! Modo directo: encuentra los secretos de un texto (claves de API, tokens, contraseñas, los
+//! valores de un .env o una clave privada) para taparlos al dibujar.
+//!
+//! Trabaja con índices de carácter, no de byte: la rejilla del terminal tiene un carácter por
+//! celda. Sin expresiones regulares: una pasada por la línea con comprobaciones a mano, para
+//! que pintar cada frame en modo directo siga costando microsegundos.
+//!
+//! Prefiere tapar de más: un `token: string` tapado en un vídeo molesta poco; una clave a la
+//! vista no tiene arreglo.
+
+use std::borrow::Cow;
+use std::ops::Range;
+
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::Term;
+
+/// Estado de una línea a la siguiente.
+#[derive(Clone, Copy, Default)]
+struct Scan {
+    /// Dentro de una clave privada (`-----BEGIN … PRIVATE KEY-----`): se tapa cada línea
+    /// entera hasta la de `-----END`.
+    pem: bool,
+}
+
+/// Qué guarda un fichero, por su nombre.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FileKind {
+    Plain,
+    /// `.env`, `.npmrc`, `credentials`…: se tapa el valor de cada `CLAVE=valor`.
+    Env,
+    /// Una clave privada (`id_ed25519`, `*.pem`…): se tapa todo.
+    Key,
+}
+
+pub fn file_kind(name: &str) -> FileKind {
+    let name = name.rsplit('/').next().unwrap_or(name).to_ascii_lowercase();
+    let key_ext = [".pem", ".key", ".p12", ".pfx", ".ppk"];
+    if name.starts_with("id_") && !name.ends_with(".pub") || key_ext.iter().any(|e| name.ends_with(e)) {
+        return FileKind::Key;
+    }
+    let env = name.starts_with(".env")
+        || name.ends_with(".env")
+        || [".npmrc", ".netrc", ".pypirc", ".pgpass", "credentials", ".git-credentials", ".dev.vars"]
+            .contains(&name.as_str());
+    if env {
+        FileKind::Env
+    } else {
+        FileKind::Plain
+    }
+}
+
+/// Tramos a tapar de cada línea de un fichero llamado `name` (líneas seguidas).
+pub fn find_file(lines: &[&[char]], name: &str) -> Vec<Vec<Range<usize>>> {
+    match file_kind(name) {
+        FileKind::Key => lines.iter().map(|l| trimmed(l).into_iter().collect()).collect(),
+        kind => find_lines(lines, kind == FileKind::Env),
+    }
+}
+
+/// Tramos a tapar de cada línea de `lines`, que van seguidas: varias asignaciones `CLAVE=valor`
+/// juntas son un .env volcado en pantalla (`cat .env`, `env`), y entonces se tapa cada valor.
+/// Con `env` se tapan aunque vayan solas.
+pub fn find_lines(lines: &[&[char]], env: bool) -> Vec<Vec<Range<usize>>> {
+    let assign: Vec<Option<usize>> = lines.iter().map(|l| assignment(l)).collect();
+    let filler: Vec<bool> = lines.iter().map(|l| blank_or_comment(l)).collect();
+    let mut scan = Scan::default();
+    (0..lines.len())
+        .map(|i| {
+            let value = assign[i].filter(|_| env || near_assignment(&assign, &filler, i));
+            find(lines[i], &mut scan, value)
+        })
+        .collect()
+}
+
+/// `s` (una línea) con cada carácter de sus secretos cambiado por «•».
+pub fn mask(s: &str) -> Cow<'_, str> {
+    // Lo más corto que se tapa: un valor de una letra tras `token=`.
+    if s.len() < 3 {
+        return Cow::Borrowed(s);
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let ranges = find(&chars, &mut Scan::default(), None);
+    if ranges.is_empty() {
+        return Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut ri = 0;
+    for (i, &c) in chars.iter().enumerate() {
+        while ri < ranges.len() && i >= ranges[ri].end {
+            ri += 1;
+        }
+        let hidden = ri < ranges.len() && ranges[ri].contains(&i) && !c.is_whitespace();
+        out.push(if hidden { '•' } else { c });
+    }
+    Cow::Owned(out)
+}
+
+/// `i` cae en alguno de `ranges` (ordenados).
+pub fn hides(ranges: &[Range<usize>], i: usize) -> bool {
+    ranges.iter().any(|r| r.contains(&i))
+}
+
+// ───────────────────────── Rejilla del terminal ─────────────────────────
+
+/// Celdas a tapar de la parte visible de un terminal.
+#[derive(Default)]
+pub struct Mask {
+    cols: usize,
+    bits: Vec<bool>,
+}
+
+impl Mask {
+    pub fn hides(&self, row: usize, col: usize) -> bool {
+        !self.bits.is_empty() && self.bits.get(row * self.cols + col).copied().unwrap_or(false)
+    }
+
+    /// Tramos seguidos tapados: (fila, primera columna, última columna).
+    pub fn runs(&self) -> Vec<(usize, usize, usize)> {
+        let mut out = Vec::new();
+        if self.cols == 0 {
+            return out;
+        }
+        for (row, cells) in self.bits.chunks(self.cols).enumerate() {
+            let mut c = 0;
+            while c < cells.len() {
+                if !cells[c] {
+                    c += 1;
+                    continue;
+                }
+                let start = c;
+                while c + 1 < cells.len() && cells[c + 1] {
+                    c += 1;
+                }
+                out.push((row, start, c));
+                c += 1;
+            }
+        }
+        out
+    }
+}
+
+/// Cuántas líneas de encima de lo visible se leen para saber si se está dentro de una clave
+/// privada (una RSA de 4096 bits ocupa ~50) o de un .env que empieza más arriba.
+const LOOKBACK: i32 = 64;
+/// Límite de filas de una línea partida por el ajuste que se siguen fuera de lo visible.
+const WRAP_LIMIT: i32 = 64;
+
+/// Celdas con secretos de las `rows` filas visibles de `term`. Junta las filas partidas por el
+/// ajuste de línea, así que un token cortado entre dos filas se tapa entero.
+pub fn grid<T>(term: &Term<T>) -> Mask {
+    let grid = term.grid();
+    let rows = term.screen_lines();
+    let cols = term.columns();
+    if cols == 0 || rows == 0 {
+        return Mask::default();
+    }
+    let offset = grid.display_offset() as i32;
+    let (top, bottom) = (term.topmost_line().0, term.bottommost_line().0);
+    let (first, last) = (-offset, rows as i32 - 1 - offset);
+    let wraps = |l: i32| grid[Line(l)][Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+    let mut start = (first - LOOKBACK).max(top);
+    let floor = (start - WRAP_LIMIT).max(top);
+    while start > floor && wraps(start - 1) {
+        start -= 1;
+    }
+    let mut end = last.min(bottom);
+    let ceil = (end + WRAP_LIMIT).min(bottom);
+    while end < ceil && wraps(end) {
+        end += 1;
+    }
+
+    // Un solo búfer para el texto. Guardamos el inicio de cada línea lógica y volvemos a su
+    // rejilla para traducir los índices a celdas solo si de verdad hay algo que tapar.
+    let mut text = Vec::with_capacity((end - start + 1) as usize * cols);
+    let mut lines = vec![(start, 0)];
+    for l in start..=end {
+        let row = &grid[Line(l)];
+        for c in 0..cols {
+            let cell = &row[Column(c)];
+            if !cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                text.push(cell.c);
+            }
+        }
+        if !wraps(l) || l == end {
+            lines.push((l + 1, text.len()));
+        }
+    }
+    let refs: Vec<&[char]> = lines.windows(2).map(|w| &text[w[0].1..w[1].1]).collect();
+    let mut mask = Mask { cols, bits: Vec::new() };
+    for (ranges, line) in find_lines(&refs, false).into_iter().zip(lines.windows(2)) {
+        let from = line[0].0;
+        let until = line[1].0.min(last + 1);
+        if ranges.is_empty() || until <= first {
+            continue;
+        }
+        let mut ranges = ranges.into_iter();
+        let mut range = ranges.next().unwrap();
+        let mut i = 0;
+        'rows: for l in from..until {
+            let row = &grid[Line(l)];
+            for c in 0..cols {
+                let cell = &row[Column(c)];
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                if i == range.end {
+                    let Some(next) = ranges.next() else { break 'rows };
+                    range = next;
+                }
+                if i >= range.start && l >= first {
+                    if mask.bits.is_empty() {
+                        mask.bits = vec![false; rows * cols];
+                    }
+                    let at = (l - first) as usize * cols + c;
+                    mask.bits[at] = true;
+                    if cell.flags.contains(Flags::WIDE_CHAR) && c + 1 < cols {
+                        mask.bits[at + 1] = true;
+                    }
+                }
+                i += 1;
+            }
+        }
+    }
+    mask
+}
+
+// ───────────────────────── Una línea ─────────────────────────
+
+/// Tramos a tapar de `l`. `env_value`: dónde empieza el valor de una asignación de un .env.
+fn find(l: &[char], scan: &mut Scan, env_value: Option<usize>) -> Vec<Range<usize>> {
+    if l.iter().all(|&c| c == ' ') {
+        return Vec::new();
+    }
+    if scan.pem {
+        if contains(l, "-----END") {
+            scan.pem = false;
+            return Vec::new();
+        }
+        return trimmed(l).into_iter().collect();
+    }
+    if contains(l, "-----BEGIN") && contains(l, "PRIVATE KEY") && !contains(l, "-----END") {
+        scan.pem = true;
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if let Some(v) = env_value {
+        out.extend(value_at(l, v, Mode::Loose));
+    }
+    named_values(l, &mut out);
+    known_tokens(l, &mut out);
+    url_passwords(l, &mut out);
+    merge(out)
+}
+
+fn merge(mut v: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    v.retain(|r| r.start < r.end);
+    if v.len() > 1 {
+        crate::sort::by_key(&mut v, |r| r.start);
+        v.dedup_by(|next, prev| {
+            if next.start > prev.end {
+                return false;
+            }
+            prev.end = prev.end.max(next.end);
+            true
+        });
+    }
+    v
+}
+
+fn trimmed(l: &[char]) -> Option<Range<usize>> {
+    let a = l.iter().position(|c| !c.is_whitespace())?;
+    let b = l.iter().rposition(|c| !c.is_whitespace())?;
+    Some(a..b + 1)
+}
+
+/// `pat` (ASCII) aparece en `l`.
+fn contains(l: &[char], pat: &str) -> bool {
+    l.len() >= pat.len() && (0..=l.len() - pat.len()).any(|i| starts_with(l, i, pat))
+}
+
+fn starts_with(l: &[char], i: usize, pat: &str) -> bool {
+    pat.chars().enumerate().all(|(k, c)| l.get(i + k) == Some(&c))
+}
+
+fn starts_with_ci(l: &[char], i: usize, pat: &str) -> bool {
+    pat.chars().enumerate().all(|(k, c)| l.get(i + k).is_some_and(|x| x.eq_ignore_ascii_case(&c)))
+}
+
+/// Lo que puede ir delante de una asignación en una línea: sangría, números de línea, el
+/// `+`/`-` de un diff y los bordes que dibujan `bat`, Claude Code…
+fn decoration(c: char) -> bool {
+    c.is_whitespace() || c.is_ascii_digit() || "│|┃+-−>●⎿:*•·~".contains(c)
+}
+
+/// `CLAVE=valor` (o `export CLAVE=valor`), sin espacios alrededor del `=`, como en un .env o
+/// la salida de `env`: dónde empieza el valor.
+fn assignment(l: &[char]) -> Option<usize> {
+    let mut i = l.iter().position(|&c| !decoration(c))?;
+    if starts_with(l, i, "export ") {
+        i += 7;
+        while l.get(i).is_some_and(|c| *c == ' ') {
+            i += 1;
+        }
+    }
+    if !l.get(i).is_some_and(|c| c.is_ascii_alphabetic() || *c == '_') {
+        return None;
+    }
+    while l.get(i).is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '.') {
+        i += 1;
+    }
+    (l.get(i) == Some(&'=') && l.get(i + 1) != Some(&'=')).then_some(i + 1)
+}
+
+/// Línea vacía o comentario (`# Base de datos`), que en un .env separa grupos de claves.
+fn blank_or_comment(l: &[char]) -> bool {
+    match l.iter().position(|&c| !decoration(c)) {
+        None => true,
+        Some(i) => l[i] == '#',
+    }
+}
+
+/// Hay otra asignación justo encima o debajo de la línea `i` (saltando hasta dos líneas vacías
+/// o comentarios).
+fn near_assignment(assign: &[Option<usize>], filler: &[bool], i: usize) -> bool {
+    let up = (0..i).rev().take(3).find(|&j| !filler[j]);
+    let down = (i + 1..assign.len()).take(3).find(|&j| !filler[j]);
+    up.is_some_and(|j| assign[j].is_some()) || down.is_some_and(|j| assign[j].is_some())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// `CLAVE=valor` de una shell o un .env: cualquier valor.
+    Loose,
+    /// `clave: valor` (YAML, JSON, cabeceras HTTP): salvo lo que es código o un tipo.
+    Colon,
+    /// `clave = valor` en código: además, salvo nombres de variables (`token = nuevo`).
+    Code,
+}
+
+/// Fin de un valor sin comillas.
+fn value_end(c: char) -> bool {
+    c.is_whitespace() || ",;)}]\"'`".contains(c)
+}
+
+/// El valor que empieza en `v`: lo de dentro de las comillas o hasta el primer espacio.
+fn value_at(l: &[char], v: usize, mode: Mode) -> Option<Range<usize>> {
+    let q = *l.get(v)?;
+    if q == '"' || q == '\'' || q == '`' {
+        let mut j = v + 1;
+        while j < l.len() && l[j] != q {
+            j += if l[j] == '\\' { 2 } else { 1 };
+        }
+        let end = j.min(l.len());
+        let inner = &l[v + 1..end];
+        if mode != Mode::Loose && (inner.starts_with(&['$', '{']) || inner.starts_with(&['{', '{'])) {
+            return None;
+        }
+        return (end > v + 1).then_some(v + 1..end);
+    }
+    // `TOKEN=$GITHUB_TOKEN`: una variable de la shell, no el secreto.
+    if q == '$' && l.get(v + 1).is_some_and(|c| c.is_ascii_alphabetic() || *c == '_' || *c == '{') {
+        return None;
+    }
+    let mut j = v;
+    while j < l.len() && !value_end(l[j]) {
+        j += 1;
+    }
+    if j == v {
+        return None;
+    }
+    // «Bearer xxx»: lo secreto es lo de detrás.
+    for scheme in ["bearer", "basic", "token"] {
+        if j - v == scheme.len() && starts_with_ci(l, v, scheme) && l.get(j) == Some(&' ') {
+            return value_at(l, j + 1, Mode::Loose);
+        }
+    }
+    if mode == Mode::Loose {
+        return Some(v..j);
+    }
+    let tok: String = l[v..j].iter().collect();
+    (!looks_like_code(&tok, mode == Mode::Code)).then_some(v..j)
+}
+
+/// Un valor que no es un secreto escrito tal cual sino código: una llamada, una variable de la
+/// shell, un tipo (`token: string`), `process.env.X`…
+fn looks_like_code(tok: &str, code: bool) -> bool {
+    const WORDS: &[&str] = &[
+        "true", "false", "null", "none", "nil", "undefined", "string", "str", "&str", "number", "int",
+        "integer", "bool", "boolean", "any", "unknown", "void", "never", "object", "bytes", "secret",
+        "secretstr", "redacted", "hidden", "required", "optional", "string?", "string,",
+    ];
+    let lower = tok.to_ascii_lowercase();
+    if tok.contains('(') || tok.starts_with(['$', '{', '[', '<', '&', '*', '!', '%', '@', '?', '=']) {
+        return true;
+    }
+    if WORDS.contains(&lower.as_str()) || lower.chars().all(|c| c == '*' || c == 'x' || c == '•' || c == '.') {
+        return true;
+    }
+    // `opts.token`, `process.env.API_KEY`: una cadena de nombres sin cifras.
+    let ident = |s: &str| {
+        !s.is_empty()
+            && s.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    let chain = tok.split('.').all(ident);
+    if chain && tok.contains('.') && !tok.chars().any(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    // En código, `token = nuevo` asigna una variable.
+    code && chain && !tok.chars().any(|c| c.is_ascii_digit())
+}
+
+/// Palabras de un nombre: `OPENAI_API_KEY` → openai, api, key; `apiKey` → api, key.
+fn words(name: &[char]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for (i, &c) in name.iter().enumerate() {
+        let camel = c.is_ascii_uppercase() && i > 0 && (name[i - 1].is_ascii_lowercase() || name[i - 1].is_ascii_digit());
+        if c == '_' || c == '-' || c == '.' || camel {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            if c == '_' || c == '-' || c == '.' {
+                continue;
+            }
+        }
+        cur.push(c.to_ascii_lowercase());
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// El nombre de algo cuyo valor es secreto.
+fn secret_name(name: &[char]) -> bool {
+    const ANYWHERE: &[&str] = &[
+        "secret",
+        "secrets",
+        "password",
+        "passwd",
+        "passphrase",
+        "credential",
+        "credentials",
+        "apikey",
+        "privatekey",
+        "secretkey",
+        "accesskey",
+        "authtoken",
+        "accesstoken",
+        "refreshtoken",
+    ];
+    // Solo como última palabra (`max_tokens` no es secreto; `GITHUB_TOKEN`, sí).
+    const LAST: &[&str] = &["token", "cookie", "dsn", "authorization", "auth", "key", "pass", "pwd", "pw"];
+    // Solas no dicen nada (`key="item-1"` en JSX, `PWD=/Users/…`).
+    const NOT_ALONE: &[&str] = &["key", "pass", "pwd", "pw"];
+    let w = words(name);
+    let Some(last) = w.last() else { return false };
+    if w.iter().any(|x| ANYWHERE.contains(&x.as_str())) {
+        return true;
+    }
+    if w.len() == 2 && w[0] == "old" && w[1] == "pwd" {
+        return false;
+    }
+    LAST.contains(&last.as_str()) && (w.len() > 1 || !NOT_ALONE.contains(&last.as_str()))
+}
+
+/// Valores con nombre de secreto: `API_KEY=…`, `"apiKey": "…"`, `password: …`,
+/// `Authorization: Bearer …`, `--token …`.
+fn named_values(l: &[char], out: &mut Vec<Range<usize>>) {
+    let name_char = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.';
+    let mut i = 0;
+    while i < l.len() {
+        let c = l[i];
+        let prev = if i > 0 { l[i - 1] } else { ' ' };
+        let glued = prev.is_ascii_alphanumeric() || prev == '_' || (prev == '-' && i > 1 && l[i - 2].is_ascii_alphanumeric());
+        if !(c.is_ascii_alphabetic() || c == '_') || glued {
+            i += 1;
+            continue;
+        }
+        let s = i;
+        while i < l.len() && name_char(l[i]) {
+            i += 1;
+        }
+        let mut e = i;
+        while e > s && (l[e - 1] == '.' || l[e - 1] == '-') {
+            e -= 1;
+        }
+        let mut j = e;
+        if (prev == '"' || prev == '\'') && l.get(j) == Some(&prev) {
+            j += 1;
+        }
+        let before = j;
+        while l.get(j) == Some(&' ') {
+            j += 1;
+        }
+        let spaced_before = j > before;
+        let (sep, len) = if starts_with(l, j, "=>") || starts_with(l, j, ":=") {
+            (Some(Mode::Code), 2)
+        } else if l.get(j) == Some(&'=') && l.get(j + 1) != Some(&'=') {
+            (Some(Mode::Loose), 1)
+        } else if l.get(j) == Some(&':') && !matches!(l.get(j + 1), Some(':' | '/')) {
+            (Some(Mode::Colon), 1)
+        } else {
+            (None, 0)
+        };
+        let v;
+        let mut mode;
+        match sep {
+            Some(m) => {
+                mode = m;
+                let after = j + len;
+                v = after + l[after.min(l.len())..].iter().take_while(|c| **c == ' ').count();
+                if mode == Mode::Loose && (spaced_before || v > after) {
+                    mode = Mode::Code;
+                }
+            },
+            // `--token xxx`, `--password xxx`.
+            None if s >= 1 && l[s - 1] == '-' && j == before + 1 && l.get(j).is_some_and(|c| *c != '-') => {
+                mode = Mode::Loose;
+                v = j;
+            },
+            None => continue,
+        }
+        if !secret_name(&l[s..e]) {
+            continue;
+        }
+        if let Some(r) = value_at(l, v, mode) {
+            i = i.max(r.end);
+            out.push(r);
+        }
+    }
+}
+
+/// Formatos de clave conocidos por su prefijo: (prefijo, mínimo de caracteres detrás, qué
+/// caracteres valen, exige alguna cifra).
+#[derive(Clone, Copy)]
+enum Set {
+    /// Letras, cifras, `_` y `-`.
+    Word,
+    /// Letras y cifras.
+    Alnum,
+    /// Mayúsculas y cifras (AWS).
+    Upper,
+    /// Letras, cifras, `_`, `-` y `.` (SendGrid).
+    Dotted,
+}
+
+const TOKENS: &[(&str, usize, Set, bool)] = &[
+    ("sk-ant-", 20, Set::Word, false),
+    ("sk-proj-", 20, Set::Word, false),
+    ("sk-or-", 20, Set::Word, false),
+    ("sk-", 20, Set::Word, true),
+    ("sk_live_", 16, Set::Alnum, false),
+    ("sk_test_", 16, Set::Alnum, false),
+    ("rk_live_", 16, Set::Alnum, false),
+    ("rk_test_", 16, Set::Alnum, false),
+    ("whsec_", 20, Set::Alnum, false),
+    ("ghp_", 30, Set::Alnum, false),
+    ("gho_", 30, Set::Alnum, false),
+    ("ghu_", 30, Set::Alnum, false),
+    ("ghs_", 30, Set::Alnum, false),
+    ("ghr_", 30, Set::Alnum, false),
+    ("github_pat_", 40, Set::Word, false),
+    ("glpat-", 20, Set::Word, false),
+    ("xoxb-", 10, Set::Word, false),
+    ("xoxp-", 10, Set::Word, false),
+    ("xoxa-", 10, Set::Word, false),
+    ("xoxr-", 10, Set::Word, false),
+    ("xoxs-", 10, Set::Word, false),
+    ("xoxe-", 10, Set::Word, false),
+    ("AIza", 30, Set::Word, false),
+    ("AKIA", 16, Set::Upper, false),
+    ("ASIA", 16, Set::Upper, false),
+    ("npm_", 30, Set::Alnum, false),
+    ("hf_", 30, Set::Alnum, false),
+    ("gsk_", 30, Set::Alnum, false),
+    ("xai-", 30, Set::Alnum, false),
+    ("r8_", 30, Set::Alnum, false),
+    ("sbp_", 30, Set::Alnum, false),
+    ("lin_api_", 30, Set::Alnum, false),
+    ("dop_v1_", 40, Set::Alnum, false),
+    ("pypi-", 50, Set::Word, false),
+    ("shpat_", 30, Set::Alnum, false),
+    ("shpss_", 30, Set::Alnum, false),
+    ("re_", 20, Set::Word, true),
+    ("SG.", 30, Set::Dotted, false),
+];
+
+fn in_set(c: char, set: Set) -> bool {
+    match set {
+        Set::Word => c.is_ascii_alphanumeric() || c == '_' || c == '-',
+        Set::Alnum => c.is_ascii_alphanumeric(),
+        Set::Upper => c.is_ascii_uppercase() || c.is_ascii_digit(),
+        Set::Dotted => c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.',
+    }
+}
+
+/// Claves con formato conocido (`sk-…`, `ghp_…`, `AKIA…`, JWT, `Bearer …`), estén donde estén.
+fn known_tokens(l: &[char], out: &mut Vec<Range<usize>>) {
+    for i in 0..l.len() {
+        let c = l[i];
+        if i > 0 && (l[i - 1].is_ascii_alphanumeric() || l[i - 1] == '_') {
+            continue;
+        }
+        if !matches!(c, 's' | 'r' | 'w' | 'g' | 'x' | 'A' | 'n' | 'h' | 'l' | 'd' | 'p' | 'S' | 'e' | 'B' | 'b') {
+            continue;
+        }
+        if c == 'e' {
+            if let Some(end) = jwt(l, i) {
+                out.push(i..end);
+            }
+            continue;
+        }
+        if c == 'B' || c == 'b' {
+            if starts_with_ci(l, i, "bearer ") {
+                let v = i + 7;
+                let n = l[v..].iter().take_while(|c| c.is_ascii_alphanumeric() || "._~+/=-".contains(**c)).count();
+                if n >= 16 {
+                    out.push(v..v + n);
+                }
+            }
+            continue;
+        }
+        for &(prefix, min, set, digit) in TOKENS {
+            if prefix.as_bytes()[0] as char != c || !starts_with(l, i, prefix) {
+                continue;
+            }
+            let b = i + prefix.len();
+            let n = l[b..].iter().take_while(|c| in_set(**c, set)).count();
+            let body = &l[b..b + n];
+            if n >= min && (!digit || body.iter().any(char::is_ascii_digit)) {
+                out.push(i..b + n);
+            }
+            break;
+        }
+    }
+}
+
+/// Un JWT (`eyJ….eyJ….firma`) que empieza en `i`: dónde acaba.
+fn jwt(l: &[char], i: usize) -> Option<usize> {
+    if !starts_with(l, i, "eyJ") {
+        return None;
+    }
+    let part = |from: usize| l[from.min(l.len())..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == '_' || **c == '-').count();
+    let a = part(i);
+    let b0 = i + a + 1;
+    if a < 10 || l.get(i + a) != Some(&'.') {
+        return None;
+    }
+    let b = part(b0);
+    let c0 = b0 + b + 1;
+    if b < 10 || l.get(b0 + b) != Some(&'.') {
+        return None;
+    }
+    let c = part(c0);
+    (c >= 8).then_some(c0 + c)
+}
+
+/// La contraseña de una URL: `postgres://usuario:CONTRASEÑA@host`.
+fn url_passwords(l: &[char], out: &mut Vec<Range<usize>>) {
+    let mut i = 0;
+    while i + 3 <= l.len() {
+        if !starts_with(l, i, "://") {
+            i += 1;
+            continue;
+        }
+        let a = i + 3;
+        let end = a + l[a..].iter().take_while(|c| !c.is_whitespace() && !"/?#\"'<>)".contains(**c)).count();
+        if let Some(at) = l[a..end].iter().rposition(|c| *c == '@').map(|k| a + k) {
+            if let Some(colon) = l[a..at].iter().position(|c| *c == ':').map(|k| a + k) {
+                if colon + 1 < at {
+                    out.push(colon + 1..at);
+                }
+            }
+        }
+        i = end.max(i + 3);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lo tapado de una línea suelta, como texto.
+    fn hidden(s: &str) -> Vec<String> {
+        let chars: Vec<char> = s.chars().collect();
+        find(&chars, &mut Scan::default(), None).into_iter().map(|r| chars[r].iter().collect()).collect()
+    }
+
+    fn hidden_lines(text: &str, env: bool) -> Vec<Vec<String>> {
+        let lines: Vec<Vec<char>> = text.lines().map(|l| l.chars().collect()).collect();
+        let refs: Vec<&[char]> = lines.iter().map(Vec::as_slice).collect();
+        find_lines(&refs, env)
+            .into_iter()
+            .zip(&lines)
+            .map(|(rs, l)| rs.into_iter().map(|r| l[r].iter().collect()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn known_formats() {
+        let openai = "sk-proj-abcDEF1234567890abcdefGHIJ";
+        assert_eq!(hidden(&format!("key is {openai}.")), vec![openai]);
+        let ant = "sk-ant-api03-AbCdEfGhIjKlMnOpQrStUv-1234";
+        assert_eq!(hidden(&format!("\"{ant}\"")), vec![ant]);
+        let gh = "ghp_0123456789abcdefghijABCDEFGHIJ0123";
+        assert_eq!(hidden(&format!("remote: {gh}")), vec![gh]);
+        assert_eq!(hidden("id AKIAIOSFODNN7EXAMPLE ok"), vec!["AKIAIOSFODNN7EXAMPLE"]);
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
+        assert_eq!(hidden(&format!("token {jwt}")), vec![jwt]);
+        assert_eq!(hidden("curl -H 'X: Bearer abcdefghijklmnop1234'"), vec!["abcdefghijklmnop1234"]);
+    }
+
+    #[test]
+    fn leaves_ordinary_text_alone() {
+        for s in [
+            "commit 942d864a3f8e2b1c0d9e8f7a6b5c4d3e2f1a0b9c",
+            "desk-abcdefghijklmnopqrstuvwxyz",
+            "sk-learn-is-a-python-library-for-ml",
+            "max_tokens: 4096",
+            "let tokens = lexer.tokens();",
+            "PWD=/Users/midu/Dev",
+            "<li key=\"item-1\">",
+            "function login(password: string) {",
+            "const token = req.headers.authorization",
+            "if a == b && token == other {",
+            "use crate::token::Kind;",
+            "https://github.com/midudev/midterm",
+        ] {
+            assert!(hidden(s).is_empty(), "{s}: {:?}", hidden(s));
+        }
+    }
+
+    #[test]
+    fn values_with_secret_names() {
+        assert_eq!(hidden("export OPENAI_API_KEY=abc123"), vec!["abc123"]);
+        assert_eq!(hidden("  \"apiKey\": \"hunter2\","), vec!["hunter2"]);
+        assert_eq!(hidden("password: supersecreta"), vec!["supersecreta"]);
+        assert_eq!(hidden("db_password = \"x y z\""), vec!["x y z"]);
+        assert_eq!(hidden("gh auth login --token abc123def"), vec!["abc123def"]);
+        assert_eq!(hidden("mysql --password=s3cr3t -u root"), vec!["s3cr3t"]);
+        assert_eq!(hidden("Authorization: Bearer abc.def"), vec!["abc.def"]);
+        assert_eq!(hidden("SECRET_KEY_BASE=deadbeef"), vec!["deadbeef"]);
+        assert_eq!(hidden("//registry.npmjs.org/:_authToken=npm_secret"), vec!["npm_secret"]);
+        // Una variable de la shell no es el secreto.
+        assert!(hidden("export TOKEN=$GITHUB_TOKEN").is_empty());
+    }
+
+    #[test]
+    fn url_password() {
+        assert_eq!(hidden("DATABASE_URL=postgres://midu:p4ss@db.example.com:5432/app"), vec!["p4ss"]);
+        assert_eq!(hidden("git clone https://user:tok3n@github.com/a/b"), vec!["tok3n"]);
+        assert!(hidden("ssh://git@github.com/a/b").is_empty());
+    }
+
+    #[test]
+    fn env_dump_hides_every_value() {
+        let env = "$ cat .env\n# Servidor\nPORT=3000\nNEXT_PUBLIC_URL=https://midu.dev\n\nSTRIPE=abc # pago\n";
+        let got = hidden_lines(env, false);
+        assert_eq!(got[2], vec!["3000"]);
+        assert_eq!(got[3], vec!["https://midu.dev"]);
+        assert_eq!(got[5], vec!["abc"]);
+        assert!(got[0].is_empty() && got[1].is_empty());
+        // Una sola asignación suelta no es un .env (salvo en un fichero .env).
+        assert!(hidden_lines("API_URL=http://localhost:3000 pnpm dev", false)[0].is_empty());
+        assert_eq!(hidden_lines("PORT=3000", true)[0], vec!["3000"]);
+        // Con los adornos de `bat` y de un diff.
+        let bat = "   1   │ HOST=localhost\n   2   │ USER=midu\n";
+        assert_eq!(hidden_lines(bat, false), vec![vec!["localhost"], vec!["midu"]]);
+    }
+
+    #[test]
+    fn private_key_block() {
+        let key = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\nAAAEbm9uZQAAAAAAAAAB\n-----END OPENSSH PRIVATE KEY-----\nls";
+        let got = hidden_lines(key, false);
+        assert!(got[0].is_empty());
+        assert_eq!(got[1], vec!["b3BlbnNzaC1rZXktdjEAAAAA"]);
+        assert_eq!(got[2], vec!["AAAEbm9uZQAAAAAAAAAB"]);
+        assert!(got[3].is_empty() && got[4].is_empty());
+    }
+
+    #[test]
+    fn masks_strings() {
+        assert_eq!(mask("export GITHUB_TOKEN=abc"), "export GITHUB_TOKEN=•••");
+        assert_eq!(mask("git status"), "git status");
+        assert!(matches!(mask("ls -la"), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn file_kinds() {
+        assert_eq!(file_kind(".env"), FileKind::Env);
+        assert_eq!(file_kind("app/.env.local"), FileKind::Env);
+        assert_eq!(file_kind("~/.ssh/id_ed25519"), FileKind::Key);
+        assert_eq!(file_kind("id_ed25519.pub"), FileKind::Plain);
+        assert_eq!(file_kind("cert.pem"), FileKind::Key);
+        assert_eq!(file_kind("main.rs"), FileKind::Plain);
+    }
+
+    #[test]
+    fn grid_joins_wrapped_rows() {
+        use crate::pane::{term_config, Dims};
+        use alacritty_terminal::event::VoidListener;
+        use alacritty_terminal::vte::ansi::{CursorShape, Processor, StdSyncHandler};
+        let mut t = Term::new(term_config(100, CursorShape::Block, false), &Dims { cols: 20, rows: 4 }, VoidListener);
+        let mut p: Processor<StdSyncHandler> = Processor::new();
+        // El token no cabe en una fila: sigue en la siguiente.
+        p.advance(&mut t, b"key: ghp_0123456789abcdefghijABCDEFGHIJ\r\nok");
+        let m = grid(&t);
+        assert!(!m.hides(0, 4) && m.hides(0, 5) && m.hides(0, 19));
+        assert!(m.hides(1, 0) && m.hides(1, 18) && !m.hides(1, 19));
+        assert!(!m.hides(2, 0));
+        assert_eq!(m.runs(), vec![(0, 5, 19), (1, 0, 18)]);
+    }
+}

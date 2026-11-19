@@ -1,0 +1,372 @@
+//! Modo directo: las teclas que pulsas, abajo en el centro de la ventana (como KeyCastr), para
+//! que quien ve el vídeo sepa qué atajo has usado.
+//!
+//! Los atajos y las teclas especiales salen siempre como teclas (`⌃` `C`, `⌘` `T`, `esc`). Lo
+//! que escribes sale como texto solo donde ya se ve en pantalla (el prompt de la shell, la
+//! paleta, el buscador…): nunca lo que se teclea dentro de un programa, que puede ser una
+//! contraseña que no se ve. Mientras un programa lee una contraseña (`sudo`, `ssh`) no sale
+//! nada.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use winit::event::KeyEvent;
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+
+use crate::config::Color;
+use crate::draw::Ctx;
+use crate::font;
+use crate::icons::Icon;
+use crate::layout::Rect;
+use crate::renderer::L_TOP;
+
+/// Cuánto se queda a la vista tras la última tecla y cuánto tarda en irse.
+const HOLD: Duration = Duration::from_millis(1600);
+const FADE: Duration = Duration::from_millis(320);
+/// Un paso del fundido (~30 por segundo).
+const STEP: Duration = Duration::from_millis(32);
+/// Lo escrito sin pausas más largas que esto va junto, y una tecla repetida cuenta «×2».
+const JOIN: Duration = Duration::from_millis(1200);
+const MAX_ITEMS: usize = 6;
+/// Del texto escrito se ve el final.
+const MAX_TEXT: usize = 28;
+
+/// Lo que se apunta de una tecla.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Cast {
+    /// Modificadores (⌃⌥⇧⌘, en el orden de macOS) y la tecla («T», «↩», «esc»).
+    Keys(String, String),
+    /// Texto escrito.
+    Text(String),
+}
+
+enum Item {
+    Keys { mods: String, key: String, times: u32 },
+    Text(String),
+}
+
+#[derive(Default)]
+pub struct Keycast {
+    items: VecDeque<Item>,
+    last: Option<Instant>,
+}
+
+impl Keycast {
+    pub fn push(&mut self, cast: Cast) {
+        let now = Instant::now();
+        let recent = self.last.is_some_and(|t| now < t + JOIN);
+        // Si ya se había ido, empieza de cero.
+        if self.last.is_none_or(|t| now >= t + HOLD + FADE) {
+            self.items.clear();
+        }
+        self.last = Some(now);
+        match (cast, self.items.back_mut()) {
+            (Cast::Keys(m, k), Some(Item::Keys { mods, key, times })) if recent && *mods == m && *key == k => {
+                *times += 1;
+            },
+            (Cast::Text(t), Some(Item::Text(s))) if recent => {
+                s.push_str(&t);
+                let n = s.chars().count();
+                if n > MAX_TEXT {
+                    *s = s.chars().skip(n - MAX_TEXT).collect();
+                }
+            },
+            (Cast::Keys(mods, key), _) => self.items.push_back(Item::Keys { mods, key, times: 1 }),
+            (Cast::Text(t), _) => self.items.push_back(Item::Text(t)),
+        }
+        while self.items.len() > MAX_ITEMS {
+            self.items.pop_front();
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+        self.last = None;
+    }
+
+    /// Opacidad (0–1), un número que cambia con cada paso del fundido y cuándo toca el
+    /// siguiente frame. `None` si no hay nada a la vista.
+    pub fn state(&self, now: Instant) -> Option<(f32, u64, Instant)> {
+        let t = self.last.filter(|_| !self.items.is_empty())?;
+        let hold_end = t + HOLD;
+        if now < hold_end {
+            return Some((1.0, 0, hold_end));
+        }
+        let gone = hold_end + FADE;
+        if now >= gone {
+            return None;
+        }
+        let step = ((now - hold_end).as_millis() / STEP.as_millis()) as u64 + 1;
+        let x = (step as f32 * STEP.as_secs_f32() / FADE.as_secs_f32()).min(1.0);
+        let next = (hold_end + STEP * step as u32).min(gone);
+        Some(((1.0 - x).powi(2), step, next))
+    }
+}
+
+/// Qué apuntar de una tecla pulsada (sin contar los modificadores solos).
+pub fn classify(ev: &KeyEvent, m: ModifiersState) -> Option<Cast> {
+    let mut mods = String::new();
+    for (on, c) in [(m.control_key(), '⌃'), (m.alt_key(), '⌥'), (m.shift_key(), '⇧'), (m.super_key(), '⌘')] {
+        if on {
+            mods.push(c);
+        }
+    }
+    let chord = m.control_key() || m.super_key();
+    if let Key::Named(n) = &ev.logical_key {
+        if *n == NamedKey::Space {
+            return Some(if chord || m.alt_key() { Cast::Keys(mods, "space".into()) } else { Cast::Text(" ".into()) });
+        }
+        return named(*n).map(|k| Cast::Keys(mods, k));
+    }
+    if !chord {
+        if let Some(t) = ev.text.as_deref().filter(|t| !t.is_empty() && !t.chars().any(char::is_control)) {
+            return Some(Cast::Text(t.to_string()));
+        }
+    }
+    match ev.key_without_modifiers().as_ref() {
+        Key::Character(s) => Some(Cast::Keys(mods, s.to_uppercase())),
+        _ => None,
+    }
+}
+
+fn named(n: NamedKey) -> Option<String> {
+    let s = match n {
+        NamedKey::Enter => "↩",
+        NamedKey::Tab => "⇥",
+        NamedKey::Backspace => "⌫",
+        NamedKey::Delete => "⌦",
+        NamedKey::Escape => "esc",
+        NamedKey::ArrowUp => "↑",
+        NamedKey::ArrowDown => "↓",
+        NamedKey::ArrowLeft => "←",
+        NamedKey::ArrowRight => "→",
+        NamedKey::Home => "home",
+        NamedKey::End => "end",
+        NamedKey::PageUp => "pg↑",
+        NamedKey::PageDown => "pg↓",
+        NamedKey::F1 => "F1",
+        NamedKey::F2 => "F2",
+        NamedKey::F3 => "F3",
+        NamedKey::F4 => "F4",
+        NamedKey::F5 => "F5",
+        NamedKey::F6 => "F6",
+        NamedKey::F7 => "F7",
+        NamedKey::F8 => "F8",
+        NamedKey::F9 => "F9",
+        NamedKey::F10 => "F10",
+        NamedKey::F11 => "F11",
+        NamedKey::F12 => "F12",
+        _ => return None,
+    };
+    Some(s.to_string())
+}
+
+// ───────────────────────── Dibujo ─────────────────────────
+
+struct Metrics {
+    /// Alto (y ancho mínimo) de cada tecla.
+    side: f32,
+    cap: f32,
+    icon: u32,
+    gap: f32,
+    pad: f32,
+}
+
+fn metrics(ctx: &mut Ctx) -> Metrics {
+    let s = ctx.scale;
+    let ch = ctx.fonts.cell_h;
+    let cap = ctx.renderer.glyph(ctx.fonts, 'H', font::REGULAR).map(|g| g.top).unwrap_or((ch * 0.6).round());
+    let side = (cap * 2.1).round();
+    let mut icon = (cap * 1.5).round();
+    if (side - icon) % 2.0 != 0.0 {
+        icon += 1.0;
+    }
+    Metrics { side, cap, icon: icon as u32, gap: (4.0 * s).round(), pad: (10.0 * s).round() }
+}
+
+/// Ancho de una tecla con `label`.
+fn cap_width(ctx: &Ctx, m: &Metrics, label: &str) -> f32 {
+    if label.chars().count() <= 1 {
+        m.side
+    } else {
+        (ctx.text_width(label) + m.side * 0.7).round().max(m.side)
+    }
+}
+
+/// Teclas de un atajo y, si se repite, «×N»; devuelve el ancho.
+fn keys_width(ctx: &Ctx, m: &Metrics, mods: &str, key: &str, times: u32) -> f32 {
+    let n = mods.chars().count() as f32;
+    let mut w = n * (m.side + m.gap) + cap_width(ctx, m, key);
+    if times > 1 {
+        w += m.gap * 2.0 + ctx.text_width(&format!("×{times}"));
+    }
+    w
+}
+
+fn item_width(ctx: &Ctx, m: &Metrics, item: &Item) -> f32 {
+    match item {
+        Item::Keys { mods, key, times } => keys_width(ctx, m, mods, key, *times),
+        Item::Text(t) => ctx.text_width(t),
+    }
+}
+
+struct Ink {
+    fill: Color,
+    edge: Color,
+    fg: Color,
+    muted: Color,
+}
+
+/// Una tecla en `x` con su `label`, centrada en vertical en la fila que empieza en `y`.
+fn draw_cap(ctx: &mut Ctx, m: &Metrics, ink: &Ink, x: f32, y: f32, label: &str) -> f32 {
+    let w = cap_width(ctx, m, label);
+    let line = (ctx.scale * 0.5).round().max(1.0);
+    let radius = (m.side * 0.22).round();
+    let r = Rect::new(x, y, w, m.side);
+    ctx.rounded(L_TOP, r, radius, ink.edge);
+    // Borde inferior un poco más grueso: da relieve de tecla.
+    let inner = Rect::new(r.x + line, r.y + line, r.w - 2.0 * line, r.h - 3.0 * line);
+    ctx.rounded(L_TOP, inner, radius - line, ink.fill);
+    let mut chars = label.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => {
+            if let Some(g) = Icon::for_key(c).and_then(|i| ctx.renderer.icon(i, m.icon)) {
+                let o = ((m.side - m.icon as f32) / 2.0).round();
+                ctx.frame.glyph(L_TOP, &g, x + o, y + o, ink.fg);
+            } else if let Some(g) = ctx.renderer.glyph(ctx.fonts, c, font::REGULAR) {
+                let gx = (x + (w - g.w) / 2.0 - g.left).round();
+                // Letras y cifras sobre la línea base de las mayúsculas centradas; los símbolos
+                // (↩ ⌫ ←), centrados por su tinta.
+                let baseline = if c.is_alphanumeric() {
+                    (y + (m.side + m.cap) / 2.0).round()
+                } else {
+                    (y + (m.side - g.h) / 2.0 + g.top).round()
+                };
+                ctx.frame.glyph(L_TOP, &g, gx, baseline, ink.fg);
+            }
+        },
+        _ => {
+            let tw = ctx.text_width(label);
+            let ty = (y + (m.side - ctx.fonts.cell_h) / 2.0).round();
+            ctx.text(L_TOP, (x + (w - tw) / 2.0).round(), ty, label, ink.fg, font::REGULAR);
+        },
+    }
+    w
+}
+
+/// Dibuja lo último que has pulsado abajo en el centro de la ventana. Devuelve el alto que
+/// ocupa desde el borde de abajo (para subir el aviso de abajo si hay uno), o 0.
+pub fn draw(ctx: &mut Ctx, kc: &Keycast, win: (f32, f32), now: Instant) -> f32 {
+    let Some((alpha, _, _)) = kc.state(now) else { return 0.0 };
+    let m = metrics(ctx);
+    let s = ctx.scale;
+    let theme = ctx.theme;
+    let space = (12.0 * s).round();
+    let hpad = (16.0 * s).round();
+    // Las más recientes que quepan en la ventana.
+    let room = win.0 - 2.0 * (24.0 * s).round() - 2.0 * hpad;
+    let widths: Vec<f32> = kc.items.iter().map(|it| item_width(ctx, &m, it)).collect();
+    let mut first = widths.len();
+    let mut total = 0.0;
+    while first > 0 {
+        let add = widths[first - 1] + if first < widths.len() { space } else { 0.0 };
+        if total + add > room && first < widths.len() {
+            break;
+        }
+        total += add;
+        first -= 1;
+    }
+    let h = m.side + 2.0 * m.pad;
+    let w = (total + 2.0 * hpad).round();
+    let bottom = (28.0 * s).round();
+    let r = Rect::new(((win.0 - w) / 2.0).round(), (win.1 - bottom - h).round(), w, h);
+    let radius = (h * 0.32).round();
+    // Como el aviso de abajo: siempre oscuro, para que se lea sobre cualquier tema.
+    let bg = Color::hex("#161616").unwrap();
+    if theme.dark {
+        let line = s.round().max(1.0);
+        let outer = Rect::new(r.x - line, r.y - line, r.w + 2.0 * line, r.h + 2.0 * line);
+        ctx.rounded(L_TOP, outer, radius + line, theme.border.alpha(alpha));
+    }
+    ctx.rounded(L_TOP, r, radius, bg.alpha(0.96 * alpha));
+    let white = Color::hex("#ededed").unwrap();
+    let ink = Ink {
+        fill: bg.mix(white, 0.10).alpha(alpha),
+        edge: bg.mix(white, 0.24).alpha(alpha),
+        fg: white.alpha(alpha),
+        muted: white.mix(bg, 0.45).alpha(alpha),
+    };
+    let y = r.y + m.pad;
+    let mut x = r.x + hpad;
+    for item in kc.items.iter().skip(first) {
+        match item {
+            Item::Keys { mods, key, times } => {
+                for c in mods.chars() {
+                    x += draw_cap(ctx, &m, &ink, x, y, &c.to_string()) + m.gap;
+                }
+                x += draw_cap(ctx, &m, &ink, x, y, key);
+                if *times > 1 {
+                    let ty = (y + (m.side - ctx.fonts.cell_h) / 2.0).round();
+                    x = ctx.text(L_TOP, x + 2.0 * m.gap, ty, &format!("×{times}"), ink.muted, font::REGULAR);
+                }
+            },
+            Item::Text(t) => {
+                let ty = (y + (m.side - ctx.fonts.cell_h) / 2.0).round();
+                x = ctx.text(L_TOP, x, ty, t, ink.fg, font::REGULAR);
+            },
+        }
+        x += space;
+    }
+    bottom + h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn joins_text_and_counts_repeats() {
+        let mut k = Keycast::default();
+        k.push(Cast::Text("gi".into()));
+        k.push(Cast::Text("t".into()));
+        k.push(Cast::Keys(String::new(), "↩".into()));
+        k.push(Cast::Keys("⌘".into(), "T".into()));
+        k.push(Cast::Keys("⌘".into(), "T".into()));
+        let got: Vec<String> = k
+            .items
+            .iter()
+            .map(|i| match i {
+                Item::Text(t) => t.clone(),
+                Item::Keys { mods, key, times } => format!("{mods}{key}×{times}"),
+            })
+            .collect();
+        assert_eq!(got, ["git", "↩×1", "⌘T×2"]);
+    }
+
+    #[test]
+    fn keeps_the_end_of_long_text_and_few_items() {
+        let mut k = Keycast::default();
+        k.push(Cast::Text("a".repeat(40)));
+        k.push(Cast::Text("bc".into()));
+        match k.items.back() {
+            Some(Item::Text(t)) => assert!(t.ends_with("abc") && t.chars().count() == MAX_TEXT),
+            _ => panic!(),
+        }
+        for i in 0..10 {
+            k.push(Cast::Keys("⌃".into(), i.to_string()));
+        }
+        assert_eq!(k.items.len(), MAX_ITEMS);
+    }
+
+    #[test]
+    fn fades_then_goes() {
+        let mut k = Keycast::default();
+        k.push(Cast::Text("x".into()));
+        let t = k.last.unwrap();
+        assert_eq!(k.state(t).map(|s| (s.0, s.1)), Some((1.0, 0)));
+        let mid = k.state(t + HOLD + FADE / 2).unwrap();
+        assert!(mid.0 > 0.0 && mid.0 < 1.0 && mid.1 > 0);
+        assert!(k.state(t + HOLD + FADE).is_none());
+    }
+}

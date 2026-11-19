@@ -569,6 +569,15 @@ impl Pane {
         }
     }
 
+    /// El programa está leyendo una contraseña: el terminal no hace eco y va por líneas
+    /// (`sudo`, `ssh`, `read -s`). Los editores y la propia shell quitan el eco pero leen
+    /// tecla a tecla.
+    pub fn reading_secret(&self) -> bool {
+        let mut t: libc::termios = unsafe { std::mem::zeroed() };
+        let ok = unsafe { libc::tcgetattr(self.pty.file().as_raw_fd(), &mut t) } == 0;
+        ok && t.c_lflag & libc::ECHO == 0 && t.c_lflag & libc::ICANON != 0
+    }
+
     pub fn write(&self, bytes: impl Into<Vec<u8>>) {
         let bytes = bytes.into();
         if !bytes.is_empty() {

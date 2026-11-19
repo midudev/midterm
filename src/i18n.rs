@@ -132,6 +132,7 @@ strings! {
     ActZoomOut => "Decrease text size", "Reducir texto";
     ActZoomReset => "Reset text size", "Tamaño de texto original";
     ActToggleTheme => "Toggle light/dark theme", "Cambiar tema claro/oscuro";
+    ActToggleStream => "Toggle stream mode (hide secrets, show keys)", "Modo directo (tapar secretos, enseñar teclas)";
     ActSelectAll => "Select all", "Seleccionar todo";
     ActToggleFullscreen => "Toggle full screen", "Pantalla completa";
     ActPreferences => "Preferences: theme, font, size…", "Preferencias: tema, fuente, tamaño…";
@@ -151,6 +152,7 @@ strings! {
     SecGeneral => "General", "General";
     SecAppearance => "Appearance", "Apariencia";
     SecTerminal => "Terminal", "Terminal";
+    SecStream => "Streaming", "Directo";
     SecAdvanced => "Advanced", "Avanzado";
     FieldLanguage => "Language", "Idioma";
     FieldTheme => "Theme", "Tema";
@@ -172,6 +174,9 @@ strings! {
     FieldFilePreview => "File preview on hover", "Vista previa de ficheros";
     FieldNotify => "Notify when done", "Avisar al terminar";
     FieldAgentNotify => "Agent notifications", "Avisos de los agentes";
+    FieldRestoreSession => "Restore session", "Recuperar la sesión";
+    FieldStreamMode => "Stream mode", "Modo directo";
+    FieldStreamFontSize => "Font size when streaming", "Tamaño en directo";
     FieldOpenFile => "Edit config.toml", "Editar config.toml";
     HelpLanguage => "Menus, panels and messages of the app.", "Menús, paneles y mensajes de la app.";
     HelpTheme => "“System” follows macOS light or dark mode.", "«Sistema» sigue el modo claro u oscuro de macOS.";
@@ -193,6 +198,11 @@ strings! {
     HelpFilePreview => "Hover a path to peek at it; click to enter or open it.", "Pasa el ratón por una ruta para verla; clic para entrar o abrirla.";
     HelpNotify => "Bounces the Dock if a long command ends while unfocused.", "Rebota el Dock si un comando largo acaba sin foco.";
     HelpAgentNotify => "macOS notification when an agent needs you or finishes.", "Aviso de macOS cuando un agente te necesita o termina.";
+    HelpRestoreSession => "Reopens windows, tabs and their output; Claude Code resumes.", "Reabre ventanas, pestañas y su salida; Claude Code se reanuda.";
+    HelpStreamMode => "Hides secrets and .env values, enlarges text, shows keystrokes.", "Tapa claves y valores de .env, agranda el texto y enseña tus teclas.";
+    HelpStreamFontSize => "Replaces Font size while stream mode is on.", "Sustituye al tamaño de fuente con el modo directo.";
+    StreamOn => "Stream mode on: secrets are hidden", "Modo directo activado: secretos tapados";
+    StreamOff => "Stream mode off", "Modo directo desactivado";
     HelpOpenFile => "Custom colors, shell and every other option.", "Colores a medida, shell y el resto de opciones.";
     CursorBlock => "Block", "Bloque";
     CursorBeam => "Bar", "Barra";

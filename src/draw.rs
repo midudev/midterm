@@ -26,6 +26,8 @@ pub struct Ctx<'a> {
     pub fonts: &'a mut Fonts,
     pub theme: &'a Theme,
     pub scale: f32,
+    /// Modo directo: el texto se enseña sin sus secretos (ver `redact`).
+    pub redact: bool,
 }
 
 impl Ctx<'_> {
@@ -38,6 +40,7 @@ impl Ctx<'_> {
     /// Dibuja una línea de texto; devuelve la x final. Con la fuente del sistema (`font::UI`)
     /// cada glifo cae en un píxel entero aunque los avances no lo sean.
     pub fn text(&mut self, layer: usize, mut x: f32, y_top: f32, s: &str, color: Color, style: u8) -> f32 {
+        let s = self.shown(s);
         for c in s.chars() {
             if c != ' ' {
                 self.glyph(layer, c, style, x.round(), y_top, color);
@@ -45,6 +48,43 @@ impl Ctx<'_> {
             x += self.fonts.advance(c, style);
         }
         x
+    }
+
+    /// Una línea de texto recortada a las filas `band` de la pantalla y desvanecida con `fade`
+    /// (opacidad para cada y; ver `Frame::glyph_band`). Devuelve la x final.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_band(
+        &mut self,
+        layer: usize,
+        mut x: f32,
+        y_top: f32,
+        s: &str,
+        color: Color,
+        style: u8,
+        band: (f32, f32),
+        fade: impl Fn(f32) -> f32,
+    ) -> f32 {
+        let s = self.shown(s);
+        let baseline = y_top + self.fonts.cell(style).baseline;
+        let step = self.scale.round().max(1.0);
+        for c in s.chars() {
+            if c != ' ' {
+                if let Some(g) = self.renderer.glyph(self.fonts, c, style) {
+                    self.frame.glyph_band(layer, &g, x.round(), baseline, color, band, step, &fade);
+                }
+            }
+            x += self.fonts.advance(c, style);
+        }
+        x
+    }
+
+    /// `s` tal como se enseña: con el modo directo, con sus secretos tapados.
+    pub fn shown<'s>(&self, s: &'s str) -> std::borrow::Cow<'s, str> {
+        if self.redact {
+            crate::redact::mask(s)
+        } else {
+            std::borrow::Cow::Borrowed(s)
+        }
     }
 
     /// `s` recortado con «…» para que no pase de `max` píxeles con la fuente de `style`.
@@ -103,6 +143,8 @@ impl Ctx<'_> {
         style: u8,
         shift: f32,
     ) {
+        let s = self.shown(s);
+        let s = s.as_ref();
         let over = self.label_overflow(l, r, s, style);
         if over <= 0.0 {
             let w = self.text_width_in(s, style);
@@ -145,6 +187,7 @@ impl Ctx<'_> {
     pub fn text_down(&mut self, layer: usize, x: f32, mut y: f32, s: &str, color: Color, style: u8) -> f32 {
         let cell = self.fonts.cell(style);
         let baseline_x = (x + cell.h - cell.baseline).round();
+        let s = self.shown(s);
         for c in s.chars() {
             if c != ' ' {
                 if let Some(g) = self.renderer.glyph(self.fonts, c, style) {
@@ -420,6 +463,8 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
     let colors = content.colors;
     let mode = content.mode;
     let alt = mode.contains(TermMode::ALT_SCREEN);
+    // Modo directo: las celdas con secretos no se pintan; encima va una pastilla.
+    let secrets = if ctx.redact { crate::redact::grid(term) } else { crate::redact::Mask::default() };
 
     // Cursor
     let mut cursor_shape = content.cursor.shape;
@@ -578,6 +623,7 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
         }
 
         let hidden = cell.flags.contains(Flags::HIDDEN)
+            || secrets.hides(row as usize, col)
             || (ghost && (live_prompt.is_none() || row_marks[row as usize] != live_prompt));
         let inks = [(L_TERM, L_DECOR, fg), (L_CURSOR, L_CURSOR, theme.cursor_text)];
         for &(text, decor, fg) in &inks[..if block { 2 } else { 1 }] {
@@ -639,6 +685,15 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
                 ctx.frame.rect(decor, x, y + ctx.fonts.strike_y, w, ctx.fonts.underline_h, fg);
             }
         }
+    }
+
+    for (row, c0, c1) in secrets.runs() {
+        let x = ox + c0 as f32 * cw + row_dx[row];
+        let y = oy + row as f32 * ch + row_dy[row];
+        let w = (c1 + 1 - c0) as f32 * cw;
+        let h = (ch * 0.62).round();
+        let r = Rect::new((x + cw * 0.1).round(), (y + (ch - h) / 2.0).round(), (w - cw * 0.2).round().max(1.0), h);
+        ctx.rounded(L_TERM, r, (h * 0.3).round(), theme.fg.alpha(if theme.dark { 0.24 } else { 0.2 }));
     }
 
     // Enlace bajo el ratón (con ⌘).

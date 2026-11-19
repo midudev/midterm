@@ -151,6 +151,9 @@ pub struct App {
     hovered_link: Option<(usize, LinkHit)>,
     hovered_divider: Option<usize>,
     toast: Option<(String, Instant)>,
+    /// Modo directo: las últimas teclas pulsadas (ver `keycast`).
+    keycast: crate::keycast::Keycast,
+    keycast_drawn: Option<u64>,
     zoom: f32,
     initial_cwd: Option<PathBuf>,
     /// Paneles inteligentes que se abren al arrancar (`--agents`, `--ports`, `--procs`).
@@ -333,6 +336,8 @@ impl App {
             hovered_link: None,
             hovered_divider: None,
             toast: None,
+            keycast: Default::default(),
+            keycast_drawn: None,
             zoom: 0.0,
             initial_cwd,
             initial_panels: Vec::new(),
@@ -423,7 +428,7 @@ impl App {
     }
 
     fn font_size(&self) -> f32 {
-        (self.cfg.font_size + self.zoom).clamp(6.0, 72.0)
+        (self.cfg.text_size() + self.zoom).clamp(6.0, 72.0)
     }
 
     /// Empieza a cargar en otro hilo las fuentes de la primera ventana (ver `font::preload`):
@@ -431,7 +436,7 @@ impl App {
     pub fn preload_fonts() {
         crate::font::preload(|| {
             let cfg = Config::load().0;
-            let size = cfg.font_size.clamp(6.0, 72.0);
+            let size = cfg.text_size().clamp(6.0, 72.0);
             Some((cfg.font_family, size, crate::font::main_display_scale()?, cfg.line_height))
         });
     }
@@ -1031,7 +1036,8 @@ impl App {
     }
 
     fn set_zoom(&mut self, z: f32) {
-        self.zoom = z.clamp(6.0 - self.cfg.font_size, 72.0 - self.cfg.font_size);
+        let base = self.cfg.text_size();
+        self.zoom = z.clamp(6.0 - base, 72.0 - base);
         self.rebuild_fonts();
     }
 
@@ -1116,8 +1122,11 @@ impl App {
             });
         }
         self.apply_window_opacity();
+        if !self.cfg.stream_mode {
+            self.keycast.clear();
+        }
         let font_changed = old.font_family != self.cfg.font_family
-            || old.font_size != self.cfg.font_size
+            || old.text_size() != self.cfg.text_size()
             || old.line_height != self.cfg.line_height;
         if font_changed {
             self.rebuild_fonts();
@@ -1128,6 +1137,35 @@ impl App {
     }
 
     // ───────────────────────── Preferencias ─────────────────────────
+
+    /// Activa o desactiva el modo directo y lo guarda, como desde Preferencias.
+    fn toggle_stream(&mut self) {
+        let mut cfg = self.cfg.clone();
+        cfg.stream_mode = !cfg.stream_mode;
+        let on = cfg.stream_mode;
+        self.prefs_intent(prefs::Intent::Apply { cfg, save_from: Some(self.cfg.clone()) });
+        self.toast(i18n::t(if on { S::StreamOn } else { S::StreamOff }));
+    }
+
+    /// Modo directo: apunta la tecla en el visor de teclas. Lo escrito solo sale si ya se ve
+    /// en pantalla: en la interfaz de midterm o en el prompt de la shell, no dentro de un
+    /// programa. Mientras un programa lee una contraseña no sale nada.
+    fn cast_key(&mut self, cast: crate::keycast::Cast) {
+        let focused = self.focused_id();
+        let ui = self.prefs.is_some()
+            || self.palette.is_some()
+            || self.search.is_some()
+            || focused.is_some_and(|id| self.smart.contains_key(&id));
+        let pane = self.focused_pane();
+        if !ui && pane.is_some_and(Pane::reading_secret) {
+            return;
+        }
+        if matches!(cast, crate::keycast::Cast::Text(_)) && !ui && !pane.is_some_and(|p| p.shared.lock().at_prompt) {
+            return;
+        }
+        self.keycast.push(cast);
+        self.redraw();
+    }
 
     fn toggle_prefs(&mut self) {
         match self.prefs.take() {
@@ -1159,7 +1197,7 @@ impl App {
                         Err(e) => self.toast(e),
                     }
                 }
-                if cfg.font_size != self.cfg.font_size {
+                if cfg.text_size() != self.cfg.text_size() {
                     self.zoom = 0.0;
                 }
                 let old = std::mem::replace(&mut self.cfg, cfg);
@@ -1753,6 +1791,11 @@ impl App {
         ) = ev.logical_key
         {
             return;
+        }
+        if self.cfg.stream_mode {
+            if let Some(cast) = crate::keycast::classify(&ev, self.mods) {
+                self.cast_key(cast);
+            }
         }
         // Al escribir se cierra la vista previa (vuelve al mover el ratón).
         if self.peek.clear() {
@@ -2977,8 +3020,12 @@ impl App {
             }
         }
         if title != self.last_title {
-            g.window.set_title(&title);
-            self.last_title = title;
+            if self.cfg.stream_mode {
+                g.window.set_title(&crate::redact::mask(title));
+            } else {
+                g.window.set_title(title);
+            }
+            title.clone_into(&mut self.last_title);
             // AppKit recoloca los botones de la ventana al cambiar el título.
             windows::center_window_buttons(&g.window, draw::bar_height(&g.fonts, g.scale) / g.scale);
         }
@@ -3250,6 +3297,9 @@ impl ApplicationHandler<UserEvent> for App {
                 },
                 Ime::Commit(text) => {
                     self.preedit = None;
+                    if self.cfg.stream_mode {
+                        self.cast_key(crate::keycast::Cast::Text(text.clone()));
+                    }
                     if let Some(p) = self.prefs.as_mut() {
                         if p.type_text(&text) {
                             self.redraw();
@@ -3351,6 +3401,15 @@ impl App {
             } else {
                 wake = Some(wake.map_or(*until, |w: Instant| w.min(*until)));
             }
+        }
+        // Visor de teclas del modo directo: un frame al empezar a desvanecerse, uno por paso del
+        // fundido y el último para quitarlo.
+        let keys = self.keycast.state(Instant::now());
+        if keys.map(|k| k.1) != self.keycast_drawn {
+            self.redraw();
+        }
+        if let Some((_, _, next)) = keys {
+            wake = Some(wake.map_or(next, |w: Instant| w.min(next)));
         }
         // El indicador de las pestañas que trabajan lo anima Core Animation: no pide frames.
         // Títulos de pestaña que se deslizan: un frame por paso mientras se mueven.
@@ -3600,6 +3659,7 @@ impl App {
                             Some("changes") => Action::Changes,
                             Some("find") => Action::Find,
                             Some("theme") => Action::ToggleTheme,
+                            Some("stream") => Action::ToggleStream,
                             Some("zoomin") => Action::ZoomIn,
                             Some("selectall") => Action::SelectAll,
                             _ => continue,

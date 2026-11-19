@@ -34,6 +34,9 @@ pub enum Field {
     FilePreview,
     Notify,
     AgentNotify,
+    RestoreSession,
+    StreamMode,
+    StreamFontSize,
     OpenFile,
 }
 
@@ -76,6 +79,10 @@ const ENTRIES: &[Entry] = &[
     Entry::Field(Field::FilePreview),
     Entry::Field(Field::Notify),
     Entry::Field(Field::AgentNotify),
+    Entry::Field(Field::RestoreSession),
+    Entry::Section(S::SecStream),
+    Entry::Field(Field::StreamMode),
+    Entry::Field(Field::StreamFontSize),
     Entry::Section(S::SecAdvanced),
     Entry::Field(Field::OpenFile),
 ];
@@ -103,7 +110,9 @@ impl Field {
     fn kind(self) -> Kind {
         match self {
             Field::Theme | Field::Font => Kind::List,
-            Field::FontSize | Field::LineHeight | Field::Padding | Field::Opacity => Kind::Number,
+            Field::FontSize | Field::LineHeight | Field::Padding | Field::Opacity | Field::StreamFontSize => {
+                Kind::Number
+            },
             Field::Language
             | Field::Cursor
             | Field::CursorColor
@@ -117,7 +126,9 @@ impl Field {
             | Field::HistoryMenu
             | Field::Autosuggest
             | Field::FilePreview
-            | Field::AgentNotify => Kind::Toggle,
+            | Field::AgentNotify
+            | Field::RestoreSession
+            | Field::StreamMode => Kind::Toggle,
             Field::OpenFile => Kind::Button,
         }
     }
@@ -144,6 +155,9 @@ impl Field {
             Field::FilePreview => S::FieldFilePreview,
             Field::Notify => S::FieldNotify,
             Field::AgentNotify => S::FieldAgentNotify,
+            Field::RestoreSession => S::FieldRestoreSession,
+            Field::StreamMode => S::FieldStreamMode,
+            Field::StreamFontSize => S::FieldStreamFontSize,
             Field::OpenFile => S::FieldOpenFile,
         })
     }
@@ -170,6 +184,9 @@ impl Field {
             Field::FilePreview => S::HelpFilePreview,
             Field::Notify => S::HelpNotify,
             Field::AgentNotify => S::HelpAgentNotify,
+            Field::RestoreSession => S::HelpRestoreSession,
+            Field::StreamMode => S::HelpStreamMode,
+            Field::StreamFontSize => S::HelpStreamFontSize,
             Field::OpenFile => S::HelpOpenFile,
         })
     }
@@ -185,7 +202,7 @@ fn first_field(f: Field) -> usize {
 /// (mínimo, máximo, paso)
 fn number_spec(f: Field) -> (f32, f32, f32) {
     match f {
-        Field::FontSize => (6.0, 72.0, 1.0),
+        Field::FontSize | Field::StreamFontSize => (6.0, 72.0, 1.0),
         Field::LineHeight => (0.8, 2.0, 0.05),
         Field::Padding => (0.0, 40.0, 1.0),
         _ => (0.3, 1.0, 0.05),
@@ -195,6 +212,7 @@ fn number_spec(f: Field) -> (f32, f32, f32) {
 fn number_get(cfg: &Config, f: Field) -> f32 {
     match f {
         Field::FontSize => cfg.font_size,
+        Field::StreamFontSize => cfg.stream_font_size,
         Field::LineHeight => cfg.line_height,
         Field::Padding => cfg.padding,
         _ => cfg.background_opacity,
@@ -204,6 +222,7 @@ fn number_get(cfg: &Config, f: Field) -> f32 {
 fn number_set(cfg: &mut Config, f: Field, v: f32) {
     match f {
         Field::FontSize => cfg.font_size = v,
+        Field::StreamFontSize => cfg.stream_font_size = v,
         Field::LineHeight => cfg.line_height = v,
         Field::Padding => cfg.padding = v,
         _ => cfg.background_opacity = v,
@@ -219,6 +238,8 @@ fn toggle(cfg: &mut Config, f: Field) -> &mut bool {
         Field::Autosuggest => &mut cfg.autosuggest,
         Field::FilePreview => &mut cfg.file_preview,
         Field::AgentNotify => &mut cfg.agent_notifications,
+        Field::RestoreSession => &mut cfg.restore_session,
+        Field::StreamMode => &mut cfg.stream_mode,
         _ => &mut cfg.dim_inactive_panes,
     }
 }
@@ -232,6 +253,8 @@ fn toggle_get(cfg: &Config, f: Field) -> bool {
         Field::Autosuggest => cfg.autosuggest,
         Field::FilePreview => cfg.file_preview,
         Field::AgentNotify => cfg.agent_notifications,
+        Field::RestoreSession => cfg.restore_session,
+        Field::StreamMode => cfg.stream_mode,
         _ => cfg.dim_inactive_panes,
     }
 }
@@ -299,6 +322,7 @@ fn value_label(cfg: &Config, f: Field) -> String {
         Field::Theme => themes::label(&cfg.theme),
         Field::Font => current_font(cfg).to_string(),
         Field::FontSize => format!("{} pt", fmt_num(cfg.font_size)),
+        Field::StreamFontSize => format!("{} pt", fmt_num(cfg.stream_font_size)),
         Field::LineHeight => format!("{:.2}", cfg.line_height),
         Field::Padding => format!("{} pt", fmt_num(cfg.padding)),
         Field::Opacity => format!("{} %", (cfg.background_opacity * 100.0).round()),
@@ -327,6 +351,8 @@ fn value_label(cfg: &Config, f: Field) -> String {
         | Field::Autosuggest
         | Field::FilePreview
         | Field::AgentNotify
+        | Field::RestoreSession
+        | Field::StreamMode
         | Field::OpenFile => String::new(),
     }
 }
@@ -450,6 +476,7 @@ pub fn changed_keys(old: &Config, new: &Config) -> Vec<(&'static str, String)> {
         ("padding", old.padding, new.padding),
         ("background_opacity", old.background_opacity, new.background_opacity),
         ("notify_after_secs", old.notify_after_secs, new.notify_after_secs),
+        ("stream_font_size", old.stream_font_size, new.stream_font_size),
     ] {
         if a != b {
             out.push((key, toml_float(b)));
@@ -475,6 +502,8 @@ pub fn changed_keys(old: &Config, new: &Config) -> Vec<(&'static str, String)> {
         ("autosuggest", old.autosuggest, new.autosuggest),
         ("file_preview", old.file_preview, new.file_preview),
         ("agent_notifications", old.agent_notifications, new.agent_notifications),
+        ("restore_session", old.restore_session, new.restore_session),
+        ("stream_mode", old.stream_mode, new.stream_mode),
         ("dim_inactive_panes", old.dim_inactive_panes, new.dim_inactive_panes),
     ] {
         if a != b {
@@ -1158,8 +1187,11 @@ mod tests {
         new.cursor_blink = false;
         new.file_preview = false;
         new.agent_notifications = false;
+        new.restore_session = false;
+        new.stream_mode = true;
+        new.stream_font_size = 20.0;
         let keys = changed_keys(&base, &new);
-        assert_eq!(keys.len(), 19);
+        assert_eq!(keys.len(), 22);
         let mut text = config::DEFAULT_CONFIG.to_string();
         for (k, v) in &keys {
             text = set_root_key(&text, k, v);
