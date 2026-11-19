@@ -30,6 +30,8 @@ scripts/bench/pix.sh $BIN_A $BIN_B              # dos binarios pintan lo mismo
 | `check.sh` | Recorre las pantallas con `MIDTERM_RENDER=check` y cuenta píxeles distintos |
 | `pix.sh`, `pixdiff.py` | Compara el último frame de dos binarios (o dos entornos) |
 
+`scripts/bench/prompt.sh` prueba la integración real de zsh en un servidor de tmux aislado. Retiene Git mientras edita una línea y comprueba el texto y las coordenadas del cursor antes y después del refresco, tanto en un panel ancho como en uno estrecho. Requiere tmux y se puede ejecutar sin compilar midterm.
+
 ## Escenarios de `mem.sh`
 
 | Escenario | Qué mide |

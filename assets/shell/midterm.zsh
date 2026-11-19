@@ -22,7 +22,7 @@ _midterm_precmd_last() {
   _midterm_hl_cache=()
   if (( _midterm_prompt )); then
     _midterm_build_prompt
-    PROMPT="\${_midterm_ps1[${_midterm_ps1_pick}]}"
+    (( _midterm_git )) && _midterm_git_refresh
     RPROMPT=
     PROMPT2='%F{8}%_›%f '
   fi
@@ -48,18 +48,16 @@ if (( _midterm_prompt )) && [[ ${commands[git]} == /usr/bin/git ]] && ! /usr/bin
   _midterm_git=0
 fi
 
-_midterm_build_prompt() {
+# Una sola consulta en curso por shell. Git escribe una línea al terminar; ZLE sigue leyendo el teclado.
+typeset -gA _midterm_git_cache
+typeset -gi _midterm_git_fd=-1 _midterm_git_again=0
+typeset -g _midterm_git_dir=
+
+_midterm_git_query() {
   emulate -L zsh
-  local o=$'%{\e]7717;chip=' c=$'\a%}' x=$'%{\e]7717;chip=\a%}'
-  # Cada chip y lo que ocupa en pantalla: su texto más el espacio de cada lado y, si lleva
-  # icono, sus dos celdas.
-  local -a chips widths
-  local t=${(%):-%(5~|…/%3~|%~)}
-  chips=("${o}dir${c} %F{8}  %f%B%(5~|…/%3~|%~)%b ${x}")
-  widths=($(( ${(m)#t} + 4 )))
   local out line head oid s
   local -i files=0 add=0 del=0
-  if (( _midterm_git )) && out=$(command git --no-optional-locks status --porcelain=v2 --branch 2>/dev/null); then
+  if out=$(command git --no-optional-locks status --porcelain=v2 --branch 2>/dev/null); then
     for line in ${(f)out}; do
       case $line in
         ('# branch.oid '*) oid=${line#\# branch.oid } ;;
@@ -72,16 +70,74 @@ _midterm_build_prompt() {
     if (( files )); then
       local -a stats
       if [[ $oid == '(initial)' ]]; then
-        stats=("$(command git --no-optional-locks diff --shortstat --cached 2>/dev/null)"
-               "$(command git --no-optional-locks diff --shortstat 2>/dev/null)")
+        stats=("$(LC_ALL=C command git --no-optional-locks diff --shortstat --cached 2>/dev/null)"
+               "$(LC_ALL=C command git --no-optional-locks diff --shortstat 2>/dev/null)")
       else
-        stats=("$(command git --no-optional-locks diff --shortstat HEAD 2>/dev/null)")
+        stats=("$(LC_ALL=C command git --no-optional-locks diff --shortstat HEAD 2>/dev/null)")
       fi
       for s in $stats; do
         [[ $s =~ '([0-9]+) insertion' ]] && (( add += match[1] ))
         [[ $s =~ '([0-9]+) deletion' ]] && (( del += match[1] ))
       done
     fi
+    print -r -- "$files $add $del $head"
+  else
+    print -r -- ''
+  fi
+}
+
+_midterm_git_refresh() {
+  if (( _midterm_git_fd >= 0 )); then
+    # Se ha ejecutado otro comando. Al acabar la consulta pendiente se hará una nueva.
+    _midterm_git_again=1
+    return
+  fi
+  _midterm_git_dir=$PWD
+  exec {_midterm_git_fd}< <(_midterm_git_query </dev/null) || return
+  zle -F -w $_midterm_git_fd _midterm_git_ready
+}
+
+_midterm_git_ready() {
+  emulate -L zsh
+  local result
+  local received=0
+  IFS= read -r -u $1 result && received=1
+  zle -F $1
+  exec {_midterm_git_fd}<&-
+  _midterm_git_fd=-1
+  if (( _midterm_git_again )); then
+    _midterm_git_again=0
+    _midterm_git_refresh
+    return
+  fi
+  (( received )) && [[ $PWD == "$_midterm_git_dir" ]] || return 0
+  [[ $result != "${_midterm_git_cache[$PWD]}" ]] || return 0
+  _midterm_git_cache[$PWD]=$result
+  [[ $CONTEXT == start ]] && (( ! _midterm_running )) || return 0
+
+  # Mantener las filas que ya hay sobre la entrada, incluso si los chips nuevos
+  # no caben. En el próximo prompt se podrán repartir de nuevo a todo el ancho.
+  local old=${_midterm_ps1[$((_midterm_ps1_pick))]}
+  local breaks=${old//[^$'\n']/}
+  # Un salto inicial y otros dos por fila de chips.
+  _midterm_build_prompt $(( ($#breaks - 1) / 2 ))
+  zle .reset-prompt
+  zle -R
+}
+
+_midterm_build_prompt() {
+  emulate -L zsh
+  local o=$'%{\e]7717;chip=' c=$'\a%}' x=$'%{\e]7717;chip=\a%}'
+  # Cada chip y lo que ocupa en pantalla: su texto más el espacio de cada lado y, si lleva
+  # icono, sus dos celdas.
+  local -a chips widths
+  local t=${(%):-%(5~|…/%3~|%~)}
+  chips=("${o}dir${c} %F{8}  %f%B%(5~|…/%3~|%~)%b ${x}")
+  widths=($(( ${(m)#t} + 4 )))
+  local -a git_fields
+  git_fields=(${(s: :)_midterm_git_cache[$PWD]})
+  if (( $#git_fields == 4 )); then
+    local files=$git_fields[1] add=$git_fields[2] del=$git_fields[3] head=$git_fields[4]
     head=${head//\%/%%}
     t=${(%):-%30>…>${head}%>>}
     chips+=("${o}git${c} %F{green}  %B%30>…>${head}%>>%b%f ${x}")
@@ -112,31 +168,45 @@ _midterm_build_prompt() {
   cuts=(${(nou)cuts})
   _midterm_ps1=()
   _midterm_ps1_pick=1
+  local s REPLY
   _midterm_layout_prompt 0
+  _midterm_ps1+=("$REPLY")
   for s in $cuts; do
     _midterm_layout_prompt $s
+    _midterm_ps1+=("$REPLY")
     _midterm_ps1_pick+="+(COLUMNS>=$s)"
   done
+  if (( ${1:-0} )); then
+    _midterm_layout_prompt $COLUMNS $1
+    _midterm_ps1[$((_midterm_ps1_pick))]=$REPLY
+  fi
+  PROMPT="\${_midterm_ps1[${_midterm_ps1_pick}]}"
 }
 
-# Coloca `chips` (de anchos `widths`) en filas de `$1` columnas y añade el prompt resultante
-# a `_midterm_ps1`. Una fila vacía encima (por ella pasa la línea que separa los bloques) y
-# otra debajo de cada fila de chips, donde se apoya el chip. Llevan un espacio para que tengan
+# Coloca `chips` (de anchos `widths`) en filas de `$1` columnas y devuelve el prompt en REPLY.
+# Con `$2` reserva exactamente ese número de filas de chips en el prompt activo. Una fila vacía
+# arriba separa los bloques y otra debajo de cada fila sostiene los chips. Llevan un espacio para que tengan
 # la marca del bloque. En la primera fila de la pantalla midterm quita la de encima (ver
 # `trim_top_blank_rows`).
 _midterm_layout_prompt() {
-  local -i cols=$1 used=0 i
+  local -i cols=$1 limit=${2:-0} rows=1 used=0 i
   local ps=
   for (( i = 1; i <= $#chips; i++ )); do
     (( widths[i] > cols )) && continue
     if (( used && used + widths[i] > cols )); then
+      (( limit && rows == limit )) && continue
+      (( ++rows ))
       ps+=$'\n \n'
       used=0
     fi
     ps+=${chips[i]}
     (( used += widths[i] ))
   done
-  _midterm_ps1+=($' \n'"${ps:- }"$'\n \n')
+  while (( rows < limit )); do
+    ps+=$'\n \n '
+    (( ++rows ))
+  done
+  REPLY=$' \n'"${ps:- }"$'\n \n'
 }
 
 _midterm_preexec() {
@@ -144,11 +214,21 @@ _midterm_preexec() {
   builtin printf '\e]133;C;cmd=%s\a' "${1//[[:cntrl:]]/ }"
 }
 
+# Al recuperar la sesión, midterm pide reanudar lo que corría en el panel (una conversación de
+# Claude Code): se escribe en el primer prompt y se ejecuta, como si lo hubieras tecleado.
+typeset -g _midterm_run=$MIDTERM_RUN
+builtin unset MIDTERM_RUN
+
 # Al empezar a editar (prompt ya pintado): aquí empieza lo que escribes. Lo usa el menú de ↑
 # para filtrar el historial con lo que lleves escrito.
 _midterm_line_init() {
   builtin printf '\e]133;B\a'
   _midterm_sug_valid=0
+  if [[ -n $_midterm_run ]]; then
+    BUFFER=$_midterm_run
+    _midterm_run=
+    zle accept-line
+  fi
 }
 
 # Al terminar la línea (↩) la sugerencia no se queda pintada en la pantalla. ⌃C no pasa por aquí:
@@ -350,6 +430,7 @@ _midterm_init() {
   precmd_functions=(_midterm_precmd_first ${precmd_functions:#_midterm_*} _midterm_precmd_last)
   preexec_functions=(_midterm_preexec ${preexec_functions:#_midterm_preexec})
   if (( _midterm_prompt )); then
+    zle -N _midterm_git_ready
     setopt prompt_subst prompt_percent
     # starship ya no pinta nada: sus hooks solo gastarían tiempo.
     precmd_functions=(${precmd_functions:#prompt_starship_precmd})
