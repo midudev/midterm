@@ -673,7 +673,7 @@ pub fn reveal(path: &Path, open: bool) {
     if !open {
         cmd.arg("-R");
     }
-    let _ = cmd.arg(path).spawn();
+    crate::clipboard::spawn_reaped(cmd.arg(path));
 }
 
 // ───────────────────────── Estado ─────────────────────────

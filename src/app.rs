@@ -1053,11 +1053,12 @@ impl App {
                 self.theme = self.build_theme();
                 self.redraw_all();
             },
+            Action::ToggleStream => self.toggle_stream(),
             Action::Preferences => self.toggle_prefs(),
             Action::OpenConfig => {
                 let path = Config::ensure_file();
                 if cfg!(target_os = "macos") {
-                    let _ = std::process::Command::new("open").arg("-t").arg(&path).spawn();
+                    clipboard::spawn_reaped(std::process::Command::new("open").arg("-t").arg(&path));
                 } else {
                     clipboard::open(&path.to_string_lossy());
                 }

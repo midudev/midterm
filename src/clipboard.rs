@@ -98,5 +98,31 @@ unsafe fn file_paths(pb: &AnyObject) -> Vec<PathBuf> {
 
 /// Abre una URL o un fichero con la aplicación por defecto.
 pub fn open(target: &str) {
-    let _ = Command::new("open").arg(target).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    spawn_reaped(Command::new("open").arg(target).stdout(Stdio::null()).stderr(Stdio::null()));
+}
+
+/// Lanza `cmd` sin esperarlo y lo recoge al terminar en otro hilo: soltar el `Child` sin `wait`
+/// deja un proceso zombi hasta que se cierra la app. Devuelve su pid.
+pub fn spawn_reaped(cmd: &mut Command) -> Option<u32> {
+    let mut child = cmd.spawn().ok()?;
+    let pid = child.id();
+    let _ = std::thread::Builder::new().name("reap".into()).stack_size(64 * 1024).spawn(move || child.wait());
+    Some(pid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn spawn_reaped_leaves_no_zombie() {
+        let pid = spawn_reaped(&mut Command::new("/usr/bin/true")).unwrap() as i32;
+        let until = Instant::now() + Duration::from_secs(5);
+        // Un zombi sigue existiendo para `kill(pid, 0)`; recogido, ya no.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(Instant::now() < until, "el proceso {pid} no se ha recogido");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
