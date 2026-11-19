@@ -96,28 +96,6 @@ enum State {
 
 const MAX_OSC: usize = 16 * 1024;
 
-/// Posición del primer byte de `hay` igual a `a` o a `b`. Mira ocho bytes de cada vez: en cada
-/// palabra, el truco de «¿tiene algún byte a cero?» sobre `palabra ^ aaaaaaaa` deja encendido el
-/// bit alto del primer byte que coincide (los de después pueden dar falsos positivos, pero solo
-/// se usa el primero).
-fn find2(hay: &[u8], a: u8, b: u8) -> Option<usize> {
-    const LOW: u64 = 0x0101_0101_0101_0101;
-    const HIGH: u64 = 0x8080_8080_8080_8080;
-    let zero_byte = |v: u64| v.wrapping_sub(LOW) & !v & HIGH;
-    let (ra, rb) = (LOW * a as u64, LOW * b as u64);
-    let mut chunks = hay.chunks_exact(8);
-    let mut at = 0;
-    for chunk in &mut chunks {
-        let word = u64::from_le_bytes(chunk.try_into().expect("ocho bytes"));
-        let hit = zero_byte(word ^ ra) | zero_byte(word ^ rb);
-        if hit != 0 {
-            return Some(at + hit.trailing_zeros() as usize / 8);
-        }
-        at += 8;
-    }
-    chunks.remainder().iter().position(|&c| c == a || c == b).map(|i| at + i)
-}
-
 pub struct Scanner {
     state: State,
     osc: Vec<u8>,
@@ -249,7 +227,7 @@ impl Scanner {
                     }
                 },
                 // DCS, SOS, PM, APC: pasan enteros hasta su ST (o BEL).
-                State::Str => match find2(rest, 0x07, 0x1b) {
+                State::Str => match memchr::memchr2(0x07, 0x1b, rest) {
                     Some(n) => {
                         out.extend_from_slice(&rest[..=n]);
                         self.state = if rest[n] == 0x1b { State::StrEsc } else { State::Ground };
@@ -582,24 +560,6 @@ impl Scanner {
 mod tests {
     use super::*;
 
-    #[test]
-    fn find2_matches_a_plain_search() {
-        let mut seed = 0x1234_5678_9abc_def1u64;
-        let mut rnd = move |n: usize| {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            (seed % n as u64) as usize
-        };
-        for _ in 0..20_000 {
-            // Pocos valores distintos (y cercanos a los buscados) para que haya coincidencias.
-            let hay: Vec<u8> =
-                (0..rnd(40)).map(|_| [0x07, 0x1b, 0x1a, 0x1c, 0x9b, 0x87, 0x00, 0xff, b'a'][rnd(9)]).collect();
-            let (a, b) = if rnd(2) == 0 { (0x07, 0x1b) } else { (0x1b, 0x1b) };
-            assert_eq!(find2(&hay, a, b), hay.iter().position(|&c| c == a || c == b), "{hay:?}");
-        }
-    }
-
     /// `feed` (por tramos) da exactamente lo mismo que la versión byte a byte, con cualquier
     /// mezcla de secuencias y partida por cualquier sitio.
     #[test]
@@ -663,11 +623,13 @@ mod tests {
             let mut at = 0;
             while at < input.len() {
                 let n = (rnd(12) + 1).min(input.len() - at);
-                a.feed(&input[at..at + n], &mut out_a, &mut ev_a);
-                b.feed_reference(&input[at..at + n], &mut out_b, &mut ev_b);
+                let chunk = &input[at..at + n];
+                out_b.clear();
+                let got = a.filtered(chunk, &mut out_a, &mut ev_a);
+                b.feed_reference(chunk, &mut out_b, &mut ev_b);
+                assert_eq!(got, &out_b, "entrada: {:?}", String::from_utf8_lossy(chunk));
                 at += n;
             }
-            assert_eq!(out_a, out_b, "entrada: {:?}", String::from_utf8_lossy(&input));
             assert_eq!(ev_a, ev_b, "entrada: {:?}", String::from_utf8_lossy(&input));
             assert_eq!((a.state, a.mark_open, a.osc_overflow), (b.state, b.mark_open, b.osc_overflow));
         }

@@ -576,14 +576,14 @@ impl App {
 
     fn relayout(&mut self) {
         let infos = self.tab_infos();
-        let inset = self.bar_inset();
+        let (x0, inset) = self.bar_origin();
         let pad_pt = self.cfg.padding;
         let Some(g) = &self.gfx else { return };
         let size = g.window.inner_size();
         let (w, h) = (size.width as f32, size.height as f32);
-        let bar = draw::tab_bar_layout(&g.fonts, g.scale, w, inset, &infos);
+        let bar = draw::tab_bar_layout(&g.fonts, g.scale, w, x0, inset, &infos);
         windows::center_window_buttons(&g.window, bar.height / g.scale);
-        let full = Rect::new(0.0, bar.height, w, (h - bar.height).max(1.0));
+        let full = Rect::new(x0, bar.height, (w - x0).max(1.0), (h - bar.height).max(1.0));
         let content = match self.diff.as_mut() {
             Some(d) => d.layout(full, g.fonts.cell_w),
             None => full,

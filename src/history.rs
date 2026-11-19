@@ -69,20 +69,26 @@ fn read_tail(path: &std::path::Path) -> Option<Vec<u8>> {
     Some(buf)
 }
 
-fn parse(bytes: &[u8]) -> Vec<Entry> {
-    // zsh "metafica" algunos bytes: 0x83 seguido del byte ^ 0x20.
-    let mut raw = Vec::with_capacity(bytes.len());
-    let mut it = bytes.iter().copied();
-    while let Some(b) = it.next() {
+/// Deshace en el mismo búfer el escape de zsh (0x83 seguido del byte ^ 0x20).
+pub fn demetafy(bytes: &mut Vec<u8>) {
+    let Some(mut read) = memchr::memchr(0x83, bytes) else { return };
+    let mut write = read;
+    while read < bytes.len() {
+        let mut b = bytes[read];
+        read += 1;
         if b == 0x83 {
-            if let Some(n) = it.next() {
-                raw.push(n ^ 0x20);
-            }
-        } else {
-            raw.push(b);
+            let Some(&next) = bytes.get(read) else { break };
+            b = next ^ 0x20;
+            read += 1;
         }
+        bytes[write] = b;
+        write += 1;
     }
-    let text = String::from_utf8_lossy(&raw);
+    bytes.truncate(write);
+}
+
+fn parse(bytes: &[u8]) -> Vec<Entry> {
+    let text = String::from_utf8_lossy(bytes);
     let mut out = Vec::new();
     let mut pending = String::new();
     let mut when = None;

@@ -211,58 +211,74 @@ pub fn load_history(limit: usize) -> Vec<String> {
     candidates.push(home.join(".zsh_history"));
     candidates.push(home.join(".zhistory"));
     candidates.push(home.join(".bash_history"));
-    let Some(bytes) = candidates.iter().find_map(|p| std::fs::read(p).ok()) else {
-        return Vec::new();
-    };
-    // zsh "metafica" algunos bytes: 0x83 seguido del byte ^ 0x20.
-    let mut raw = Vec::with_capacity(bytes.len());
-    let mut it = bytes.into_iter();
-    while let Some(b) = it.next() {
-        if b == 0x83 {
-            if let Some(n) = it.next() {
-                raw.push(n ^ 0x20);
+    candidates.iter().find_map(|p| recent_file(p, limit).ok()).unwrap_or_default()
+}
+
+/// Prueba primero con el final. Un historial lleno de duplicados puede necesitar entradas mucho
+/// más antiguas: en ese caso se lee entero y se conserva exactamente el mismo resultado.
+fn recent_file(path: &std::path::Path, limit: usize) -> std::io::Result<Vec<String>> {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL: u64 = 256 * 1024;
+    let mut file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    let len = file.metadata().map_or(0, |m| m.len());
+    if len > TAIL && file.seek(SeekFrom::Start(len - TAIL)).is_ok() {
+        file.read_to_end(&mut bytes)?;
+        // Empieza tras una entrada completa. Los dos bytes anteriores al LF (o CRLF)
+        // permiten saber que el último es literal, incluso si el corte cayó dentro de un
+        // escape 0x83 de zsh. Un LF tras una barra continúa la misma entrada.
+        let boundary = memchr::memchr_iter(b'\n', &bytes).find(|&i| {
+            let prefix = &bytes[..i];
+            let line = prefix.strip_suffix(b"\r").unwrap_or(prefix);
+            matches!(line, [.., prev, last] if *prev != 0x83 && !matches!(*last, 0x83 | b'\\' | b'\r'))
+        });
+        if let Some(i) = boundary {
+            bytes.drain(..=i);
+            crate::history::demetafy(&mut bytes);
+            let recent = recent_commands(&String::from_utf8_lossy(&bytes), limit);
+            if recent.len() == limit {
+                return Ok(recent);
             }
-        } else {
-            raw.push(b);
         }
+        file.rewind()?;
+        bytes.clear();
     }
-    let text = String::from_utf8_lossy(&raw);
-    let mut entries: Vec<String> = Vec::new();
-    let mut pending = String::new();
-    for line in text.lines() {
-        let line = if pending.is_empty() {
-            // Formato extendido: ": 1700000000:0;comando"
-            if let Some(rest) = line.strip_prefix(": ") {
-                rest.split_once(';').map(|(_, c)| c).unwrap_or(line)
-            } else {
-                line
-            }
-        } else {
-            line
-        };
-        if let Some(cont) = line.strip_suffix('\\') {
-            pending.push_str(cont);
-            pending.push('\n');
-            continue;
-        }
-        pending.push_str(line);
-        let cmd = std::mem::take(&mut pending);
-        let cmd = cmd.trim();
-        if !cmd.is_empty() && !cmd.starts_with('#') {
-            entries.push(cmd.to_string());
-        }
-    }
+    file.read_to_end(&mut bytes)?;
+    crate::history::demetafy(&mut bytes);
+    Ok(recent_commands(&String::from_utf8_lossy(&bytes), limit))
+}
+
+fn recent_commands(text: &str, limit: usize) -> Vec<String> {
+    let mut lines = text.lines().rev().peekable();
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
-    for e in entries.into_iter().rev() {
-        if out.len() >= limit {
-            break;
+    while out.len() < limit {
+        let Some(mut part) = lines.next() else { break };
+        let incomplete = part.ends_with('\\');
+        let mut cmd = None;
+        let mut multiline = false;
+        loop {
+            let continued = lines.peek().is_some_and(|l| l.ends_with('\\'));
+            if !continued {
+                if let Some((_, body)) = part.strip_prefix(": ").and_then(|s| s.split_once(';')) {
+                    part = body;
+                }
+            }
+            // Tras recortar los extremos, solo se admite una línea con texto. Así se pueden
+            // saltar las continuaciones sin reconstruir una entrada que acabaríamos descartando.
+            let value = part.strip_suffix('\\').unwrap_or(part).trim();
+            if !value.is_empty() && cmd.replace(value).is_some() {
+                multiline = true;
+            }
+            if !continued {
+                break;
+            }
+            part = lines.next().unwrap();
         }
-        if e.contains('\n') || e.len() > 500 {
-            continue;
-        }
-        if seen.insert(e.clone()) {
-            out.push(e);
+        if let Some(cmd) = cmd.filter(|_| !incomplete && !multiline) {
+            if !cmd.starts_with('#') && cmd.len() <= 500 && seen.insert(cmd) {
+                out.push(cmd.to_owned());
+            }
         }
     }
     out

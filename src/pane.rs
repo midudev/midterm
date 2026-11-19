@@ -717,9 +717,12 @@ impl Inbox {
             };
         }
         into.clear();
+        let full = st.bytes.len() >= INBOX_MAX;
         std::mem::swap(&mut st.bytes, into);
         drop(st);
-        self.room.notify_one();
+        if full {
+            self.room.notify_one();
+        }
         Taken::Data
     }
 }
