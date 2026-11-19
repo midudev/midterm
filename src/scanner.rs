@@ -18,6 +18,10 @@ pub const MARK_SCHEME: &str = "midterm:";
 /// Respuesta a `OSC 7501;?`: Claude Code la espera antes de la de DA1 para publicar su estado.
 pub const STATUS_REPLY: &[u8] = b"\x1b]7501;?\x1b\\";
 
+/// Respuesta a XTVERSION (`CSI > q`): nombre y versión del terminal. Claude Code solo pregunta si
+/// hay actualizaciones sincronizadas (DECRQM 2026) cuando el terminal se ha presentado así.
+pub const VERSION_REPLY: &[u8] = concat!("\x1bP>|midterm ", env!("CARGO_PKG_VERSION"), "\x1b\\").as_bytes();
+
 /// Estado de una tarea según `OSC 7501` (Claude Code).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgramState {
@@ -61,6 +65,8 @@ pub enum ScanEvent {
     },
     /// `OSC 7501;?`: hay que contestar con `STATUS_REPLY`.
     StatusQuery,
+    /// XTVERSION (`CSI > q` o `CSI > 0 q`): hay que contestar con `VERSION_REPLY`.
+    VersionQuery,
     /// `OSC 7501;state=…`: estado de una tarea; `task` vacío es la sesión principal.
     Status {
         task: String,
@@ -106,6 +112,10 @@ pub struct Scanner {
     next_id: u64,
     current: u64,
     chips: u64,
+    /// Los primeros bytes de la CSI en curso (parámetros e intermedios) y cuántos lleva en
+    /// total: basta para reconocer XTVERSION aunque llegue partida entre dos trozos.
+    csi: [u8; 3],
+    csi_len: usize,
 }
 
 impl Default for Scanner {
@@ -161,6 +171,7 @@ impl Scanner {
                         b'[' => {
                             out.extend_from_slice(b"\x1b[");
                             self.state = State::Csi;
+                            self.csi_len = 0;
                         },
                         b'P' | b'X' | b'^' | b'_' => {
                             out.extend_from_slice(&[0x1b, b]);
@@ -188,19 +199,26 @@ impl Scanner {
                             i += n + 1;
                         },
                         Some(n) => {
+                            // Pasa al emulador también (no la conoce y la ignora).
                             out.extend_from_slice(&rest[..=n]);
+                            if self.state == State::Csi {
+                                self.csi_end(&rest[..n], rest[n], events);
+                            }
                             self.state = State::Ground;
                             i += n + 1;
                         },
                         None => {
                             out.extend_from_slice(rest);
+                            if self.state == State::Csi {
+                                self.csi_push(rest);
+                            }
                             return;
                         },
                     }
                 },
                 // OSC: se guarda (hasta MAX_OSC) y se decide al terminar si es nuestro.
                 State::Osc => {
-                    let end = find2(rest, 0x07, 0x1b);
+                    let end = memchr::memchr2(0x07, 0x1b, rest);
                     let body = &rest[..end.unwrap_or(rest.len())];
                     let room = MAX_OSC - self.osc.len();
                     if body.len() > room {
@@ -748,6 +766,19 @@ mod tests {
                 st("", ProgramState::Idle),
             ]
         );
+    }
+
+    #[test]
+    fn version_query() {
+        // Las dos formas, una partida entre trozos; pasan al emulador tal cual.
+        let input: [&[u8]; 3] = [b"a\x1b[>q\x1b[", b">0", b"qb"];
+        let (out, ev) = run(&input);
+        assert_eq!(out, input.concat());
+        assert_eq!(ev, vec![ScanEvent::VersionQuery, ScanEvent::VersionQuery]);
+        // Otras CSI con `q` no lo son: DECSCUSR, DECLL, XTVERSION con otro parámetro.
+        let (_, ev) = run(&[b"\x1b[2 q\x1b[1q\x1b[>1q\x1b[>00q\x1b[?>q"]);
+        assert!(ev.is_empty());
+        assert!(VERSION_REPLY.starts_with(b"\x1bP>|midterm ") && VERSION_REPLY.ends_with(b"\x1b\\"));
     }
 
     #[test]

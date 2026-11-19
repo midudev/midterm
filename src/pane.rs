@@ -20,7 +20,7 @@ use winit::event_loop::EventLoopProxy;
 
 use crate::agents::{self, Agent};
 use crate::config;
-use crate::scanner::{ProgramState, ScanEvent, Scanner, STATUS_REPLY};
+use crate::scanner::{ProgramState, ScanEvent, Scanner, STATUS_REPLY, VERSION_REPLY};
 
 const ZSHENV: &str = include_str!("../assets/shell/zsh/.zshenv");
 const ZSH_INTEGRATION: &str = include_str!("../assets/shell/midterm.zsh");
@@ -393,6 +393,11 @@ impl Pane {
         env.insert("COLORTERM".into(), "truecolor".into());
         env.insert("TERM_PROGRAM".into(), "midterm".into());
         env.insert("TERM_PROGRAM_VERSION".into(), env!("CARGO_PKG_VERSION").into());
+        // Claude Code solo usa la salida sincronizada (2026) y el scroll por regiones (DECSTBM) en
+        // los terminales que conoce por `TERM_PROGRAM`, y DECSTBM lo decide al arrancar, solo por
+        // el entorno. Aquí funcionan los dos (el motor es el de Alacritty, que sí está en su lista).
+        // Es una variable interna suya: si cambia, la respuesta a XTVERSION sigue dando la 2026.
+        env.insert("CLAUDE_CODE_FORCE_SYNC_OUTPUT".into(), "1".into());
         if std::env::var_os("LANG").is_none() && std::env::var_os("LC_ALL").is_none() {
             env.insert("LANG".into(), default_lang().to_string());
         }
@@ -551,6 +556,18 @@ impl Pane {
         let bytes = bytes.into();
         if !bytes.is_empty() {
             let _ = self.tx.send(bytes);
+        }
+    }
+
+    /// El panel gana o pierde el foco. Si el programa lo ha pedido (modo 1004) se le cuenta,
+    /// como hacen otros terminales al cambiar de pestaña o de panel: Claude Code, sin foco,
+    /// anima a medio ritmo, deja quieto el título y no prepara la sugerencia del siguiente prompt.
+    pub fn set_focus(&self, focused: bool) {
+        let mut s = self.shared.lock();
+        s.focused = focused;
+        // Con el candado puesto: así no se cruza con el `CSI O` del hilo lector (`report_blur`).
+        if s.term.mode().contains(TermMode::FOCUS_IN_OUT) {
+            self.write(if focused { &b"\x1b[I"[..] } else { b"\x1b[O" });
         }
     }
 
@@ -781,6 +798,7 @@ fn reader_loop(
             Taken::Timeout => {
                 let mut s = shared.lock();
                 parser.stop_sync(&mut s.term);
+                report_blur(&s, &mut focus_mode, &reply);
                 marks.output(&s.term, &s.above_hint, false, false);
                 drop(s);
                 notify(&dirty);
@@ -789,13 +807,20 @@ fn reader_loop(
             Taken::Closed => break,
         }
 
-        out.clear();
         events.clear();
-        scanner.feed(&buf, &mut out, &mut events);
-        // Antes de procesar el resto: la pregunta va seguida de un DA1 que contesta el
-        // emulador, y nuestra respuesta tiene que llegar antes que la suya.
-        if events.contains(&ScanEvent::StatusQuery) {
-            let _ = reply.send(STATUS_REPLY.to_vec());
+        let out = scanner.filtered(&buf, &mut scratch, &mut events);
+        // Antes de procesar el resto: las preguntas van seguidas de un DA1 que contesta el
+        // emulador, y nuestras respuestas tienen que llegar antes que la suya (y en orden).
+        for ev in &events {
+            match ev {
+                ScanEvent::StatusQuery => {
+                    let _ = reply.send(STATUS_REPLY.to_vec());
+                },
+                ScanEvent::VersionQuery => {
+                    let _ = reply.send(VERSION_REPLY.to_vec());
+                },
+                _ => {},
+            }
         }
 
         let mut notices = Vec::new();
@@ -859,7 +884,7 @@ fn reader_loop(
                             notices.push(UserEvent::CommandDone { pane: id, exit, secs });
                         }
                     },
-                    ScanEvent::StatusQuery => {},
+                    ScanEvent::StatusQuery | ScanEvent::VersionQuery => {},
                     ScanEvent::Status { task, state, info } => {
                         let was_blocked = s.blocked();
                         if info.app.is_some() {

@@ -173,7 +173,7 @@ En bash todo funciona menos los bloques.
 | `pane.rs` | PTY y shell (hilos de lectura y escritura bloqueantes), estado del terminal |
 | `agents.rs` | Qué agente corre en un panel: el grupo de procesos en primer plano del PTY y el ejecutable y los argumentos de cada proceso (`KERN_PROCARGS2`) |
 | `logos.rs` | Logos de los agentes: trazados SVG, relleno con antialiasing, degradados y desenfoque gaussiano |
-| `scanner.rs` | Intercepta OSC 133 y marca el prompt dentro de la propia rejilla; recoge el estado de Claude Code (OSC 7501) y el progreso (OSC 9;4) |
+| `scanner.rs` | Intercepta OSC 133 y marca el prompt dentro de la propia rejilla; recoge el estado de Claude Code (OSC 7501) y el progreso (OSC 9;4); reconoce XTVERSION para contestarla |
 | `blocks.rs` | Reconstruye los bloques a partir de esas marcas y detecta enlaces |
 | `renderer.rs` | Metal: rectángulos y glifos instanciados en capas sobre un `CAMetalLayer`, atlas que crece bajo demanda |
 | `font.rs` | Fuentes con CoreText (vía `crossfont`) y reserva automática para emoji y CJK |

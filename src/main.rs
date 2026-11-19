@@ -87,6 +87,24 @@ fn main() {
     // no se queda en el proceso. Ya la ha leído al arrancar: se quita para que no la hereden las
     // shells ni lo que se ejecute en ellas.
     std::env::remove_var("MallocSpaceEfficient");
+    // Si Midterm se abre desde una sesión de Claude Code (su Bash), hereda las marcas de esa
+    // sesión y todo `claude` que se lance en sus pestañas se cree hijo de ella: no guarda
+    // transcripciones («inherited CLAUDE_CODE_CHILD_SESSION marker») y apunta a un socket muerto.
+    for v in [
+        "CLAUDECODE",
+        "CLAUDE_PID",
+        "CLAUDE_EFFORT",
+        "CLAUDE_CODE_CHILD_SESSION",
+        "CLAUDE_CODE_CHILD_NOTES_DIR",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_CODE_SESSION_ATTENDED",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_EXECPATH",
+        "CLAUDE_CODE_MESSAGING_SOCKET",
+        "CLAUDE_CODE_MESSAGING_TOKEN",
+    ] {
+        std::env::remove_var(v);
+    }
     let mut cwd: Option<PathBuf> = None;
     let mut diff = false;
     let mut panels = Vec::new();

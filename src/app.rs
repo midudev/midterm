@@ -184,6 +184,8 @@ pub struct App {
     peek: crate::peek::Peeker,
     /// Las demás ventanas (la actual vive en los campos de arriba) y las que hay que abrir.
     others: Vec<windows::Win>,
+    /// El panel que tiene el foco (ver `report_focus`), de todas las ventanas.
+    focus_pane: Option<usize>,
     new_windows: Vec<windows::NewWindow>,
     /// Orden en que se activan las ventanas: `stamp` es el de esta.
     stamp_seq: u64,
@@ -352,6 +354,7 @@ impl App {
             diff: None,
             peek: Default::default(),
             others: Vec::new(),
+            focus_pane: None,
             new_windows: Vec::new(),
             stamp_seq: 0,
             stamp: 0,
@@ -3196,11 +3199,7 @@ impl ApplicationHandler<UserEvent> for App {
                         self.reload_diff();
                     }
                 }
-                if let Some(p) = self.focused_pane() {
-                    if p.shared.lock().term.mode().contains(TermMode::FOCUS_IN_OUT) {
-                        p.write(if f { b"\x1b[I".to_vec() } else { b"\x1b[O".to_vec() });
-                    }
-                }
+                // El aviso de foco al programa (`CSI I` / `CSI O`) lo da `report_focus`.
                 self.redraw();
             },
             WindowEvent::ModifiersChanged(m) => {
