@@ -159,6 +159,8 @@ pub fn state_text(st: &Status) -> &'static str {
     match st.state {
         State::Waiting => match st.kind.as_deref() {
             Some("permission") => t(S::AgentNeedsPermission),
+            // Codex, Grok y Antigravity, en su pantalla de inicio de sesión.
+            Some("auth") => t(S::AgentNeedsLogin),
             _ => t(S::AgentNeedsAnswer),
         },
         State::Working if st.precise => t(S::AgentWorking),
@@ -189,6 +191,9 @@ mod tests {
     fn names_from_osc() {
         assert_eq!(display_name("claude-code"), "Claude Code");
         assert_eq!(display_name("codex"), "Codex");
+        // Los `app=` que mandan Grok y el CLI de Antigravity.
+        assert_eq!(display_name("grok"), "Grok");
+        assert_eq!(display_name("antigravity"), "Antigravity");
         assert_eq!(display_name("my-agent"), "My Agent");
         assert_eq!(display_name(""), "Agent");
         assert_eq!(agent_name(Agent::Gemini), "Gemini CLI");
