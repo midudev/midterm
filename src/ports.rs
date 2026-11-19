@@ -66,11 +66,16 @@ impl Port {
     }
 }
 
+/// Lo que se sigue preguntando a un puerto nuevo que aún no contesta como web (ver `Req::Under`).
+const RETRY_FOR: Duration = Duration::from_secs(60);
+
 /// Peticiones al hilo de los puertos.
 enum Req {
     Scan,
     /// Vuelve a preguntar a todos los puertos, también a los que ya conocía.
     Rescan,
+    /// Solo los de estos procesos y sus descendientes (ver `listeners_under`).
+    Under(Vec<u32>),
 }
 
 /// El hilo que lee los puertos. Se lanza la primera vez que hace falta y se queda dormido
@@ -88,17 +93,39 @@ impl Watcher {
             .stack_size(256 * 1024)
             .spawn(move || {
                 let mut cache: HashMap<(u32, u16), Option<Http>> = HashMap::new();
+                // Cuándo se vio por primera vez cada puerto (solo en las lecturas `Under`).
+                let mut born: HashMap<(u32, u16), Instant> = HashMap::new();
                 while let Ok(mut req) = rx.recv() {
-                    // Varias peticiones seguidas cuentan como una (la más exigente).
+                    // Varias peticiones seguidas cuentan como una (la más exigente, o la última).
                     while let Ok(r) = rx.try_recv() {
-                        if matches!(r, Req::Rescan) {
-                            req = Req::Rescan;
-                        }
+                        req = match (req, r) {
+                            (Req::Rescan, Req::Scan) => Req::Rescan,
+                            (_, r) => r,
+                        };
                     }
-                    if matches!(req, Req::Rescan) {
-                        cache.clear();
+                    match req {
+                        Req::Under(roots) => {
+                            let mut ports = listeners_under(&roots);
+                            refresh_http(&mut ports, &mut cache);
+                            // Un servidor recién arrancado puede no contestar aún a tiempo (Next.js
+                            // compila la primera página): lo que no parece web se vuelve a
+                            // preguntar en las siguientes lecturas durante `RETRY_FOR`.
+                            let now = Instant::now();
+                            born.retain(|k, _| ports.iter().any(|p| (p.pid, p.port) == *k));
+                            for p in &ports {
+                                let at = *born.entry((p.pid, p.port)).or_insert(now);
+                                if !p.is_web() && now.duration_since(at) < RETRY_FOR {
+                                    cache.remove(&(p.pid, p.port));
+                                }
+                            }
+                            done(ports);
+                        },
+                        Req::Rescan => {
+                            cache.clear();
+                            done(scan(&mut cache));
+                        },
+                        Req::Scan => done(scan(&mut cache)),
                     }
-                    done(scan(&mut cache));
                 }
             })
             .ok()?;
@@ -112,10 +139,22 @@ impl Watcher {
     pub fn rescan(&self) {
         let _ = self.tx.send(Req::Rescan);
     }
+
+    /// Lee solo los puertos de `roots` y sus descendientes (las shells de los paneles): mucho más
+    /// barato que todos los del sistema.
+    pub fn scan_under(&self, roots: Vec<u32>) {
+        let _ = self.tx.send(Req::Under(roots));
+    }
 }
 
 /// Lee los puertos en escucha y pregunta por HTTP a los que no estén en `cache`.
 pub fn scan(cache: &mut HashMap<(u32, u16), Option<Http>>) -> Vec<Port> {
+    let mut ports = listeners();
+    refresh_http(&mut ports, cache);
+    ports
+}
+
+fn listeners() -> Vec<Port> {
     let procs = mac::processes();
     let me = unsafe { libc::getuid() };
     let parent: HashMap<u32, u32> = procs.iter().map(|p| (p.pid, p.ppid)).collect();
@@ -167,10 +206,77 @@ pub fn scan(cache: &mut HashMap<(u32, u16), Option<Http>>) -> Vec<Port> {
             });
         }
     }
-    out.sort_by_key(|p| (p.port, p.pid));
-    cache.retain(|k, _| out.iter().any(|p| (p.pid, p.port) == *k));
+    crate::sort::by_key(&mut out, |p| (p.port, p.pid));
+    out
+}
+
+/// Los puertos en escucha de `roots` y de todos sus descendientes. Recorre el árbol desde ellos
+/// (`proc_listchildpids`) en vez de mirar todos los procesos del sistema: con unos pocos paneles
+/// son unas decenas de llamadas.
+fn listeners_under(roots: &[u32]) -> Vec<Port> {
+    let mut out: Vec<Port> = Vec::new();
+    // (proceso, sus antecesores desde él hasta la raíz)
+    let mut stack: Vec<Vec<u32>> = roots.iter().map(|&r| vec![r]).collect();
+    let mut seen = 0;
+    while let Some(chain) = stack.pop() {
+        seen += 1;
+        if seen > 4096 {
+            break;
+        }
+        let pid = chain[0];
+        for child in mac::children(pid) {
+            if chain.len() < 64 && !chain.contains(&child) {
+                let mut c = Vec::with_capacity(chain.len() + 1);
+                c.push(child);
+                c.extend_from_slice(&chain);
+                stack.push(c);
+            }
+        }
+        let socks = mac::listening(pid);
+        if socks.is_empty() {
+            continue;
+        }
+        let path = mac::pid_path(pid).unwrap_or_default();
+        let args = mac::args(pid);
+        let fallback = path.rsplit('/').next().unwrap_or("").to_string();
+        let command = command_label(&args, &fallback);
+        let process = args
+            .first()
+            .and_then(|a| a.rsplit('/').next())
+            .filter(|a| !a.is_empty() && !a.contains(' '))
+            .map_or(fallback, str::to_string);
+        let cwd = crate::pane::process_cwd(pid);
+        let system = is_system(&path);
+        for s in socks {
+            if let Some(existing) = out.iter_mut().find(|o| o.pid == pid && o.port == s.port) {
+                existing.public |= s.public;
+                if existing.addr.is_ipv6() && s.addr.is_ipv4() {
+                    existing.addr = s.addr;
+                }
+                continue;
+            }
+            out.push(Port {
+                port: s.port,
+                pid,
+                process: process.clone(),
+                command: command.clone(),
+                cwd: cwd.clone(),
+                ancestors: chain.clone(),
+                public: s.public,
+                system,
+                addr: s.addr,
+                http: None,
+            });
+        }
+    }
+    crate::sort::by_key(&mut out, |p| (p.port, p.pid));
+    out
+}
+
+fn refresh_http(ports: &mut [Port], cache: &mut HashMap<(u32, u16), Option<Http>>) {
+    cache.retain(|k, _| ports.iter().any(|p| (p.pid, p.port) == *k));
     // Los puertos nuevos se preguntan a la vez: la lectura tarda lo que el más lento.
-    let fresh: Vec<(u32, u16, IpAddr)> = out
+    let fresh: Vec<(u32, u16, IpAddr)> = ports
         .iter()
         .filter(|p| !cache.contains_key(&(p.pid, p.port)))
         .filter(|p| !p.system && probe_allowed(p.port))
@@ -188,10 +294,9 @@ pub fn scan(cache: &mut HashMap<(u32, u16), Option<Http>>) -> Vec<Port> {
         jobs.into_iter().flat_map(|j| j.join().unwrap_or_default()).collect()
     });
     cache.extend(answers);
-    for p in &mut out {
+    for p in ports {
         p.http = cache.entry((p.pid, p.port)).or_insert(None).clone();
     }
-    out
 }
 
 /// Para un proceso con SIGTERM (como `kill`).
@@ -212,7 +317,7 @@ pub fn listens(pid: u32) -> bool {
 /// Puertos TCP en los que escucha, sin repetir.
 pub fn listening_ports(pid: u32) -> Vec<u16> {
     let mut v: Vec<u16> = mac::listening(pid).into_iter().map(|s| s.port).collect();
-    v.sort_unstable();
+    crate::sort::ascending(&mut v);
     v.dedup();
     v
 }
@@ -486,6 +591,24 @@ mod mac {
         }
     }
 
+    /// Hijos directos del proceso.
+    pub(super) fn children(pid: u32) -> Vec<u32> {
+        let mut buf = vec![0 as libc::pid_t; 256];
+        loop {
+            let bytes = (buf.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
+            // Devuelve cuántos ha escrito (no bytes, a diferencia de `proc_listpids`).
+            let n = unsafe { libc::proc_listchildpids(pid as libc::pid_t, buf.as_mut_ptr() as *mut c_void, bytes) };
+            if n <= 0 {
+                return Vec::new();
+            }
+            if (n as usize) < buf.len() || buf.len() >= 16384 {
+                buf.truncate(n as usize);
+                return buf.into_iter().filter(|&p| p > 0).map(|p| p as u32).collect();
+            }
+            buf.resize(buf.len() * 4, 0);
+        }
+    }
+
     fn cstr(b: &[libc::c_char]) -> Option<String> {
         let bytes: Vec<u8> = b.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
         Some(String::from_utf8_lossy(&bytes).into_owned())
@@ -625,28 +748,23 @@ mod tests {
         // Un servidor HTTP mínimo en un puerto libre de la máquina.
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
-        let _keep = l.try_clone().unwrap();
-        std::thread::spawn(move || {
-            for s in l.incoming().take(1) {
-                let mut s = s.unwrap();
-                let mut buf = [0u8; 1024];
-                let _ = s.read(&mut buf);
-                let body = "<html><head><title> Mi  app &amp; cía </title></head></html>";
-                let res = format!(
-                    "HTTP/1.1 200 OK\r\nX-Powered-By: Next.js\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = s.write_all(res.as_bytes());
-            }
-        });
-        let socks = mac::listening(std::process::id());
-        let s = socks.iter().find(|s| s.port == port).expect("own listener");
-        assert!(!s.public);
-        assert_eq!(s.addr, IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let mut p = listeners().into_iter().find(|p| p.port == port && p.pid == std::process::id()).expect("listener");
+        assert!(!p.public);
+        assert_eq!(p.addr, IpAddr::V4(Ipv4Addr::LOCALHOST));
 
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            assert!(s.read(&mut buf).unwrap() > 0);
+            let body = "<html><head><title> Mi  app &amp; cía </title></head></html>";
+            let res = format!(
+                "HTTP/1.1 200 OK\r\nX-Powered-By: Next.js\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            s.write_all(res.as_bytes()).unwrap();
+        });
         let mut cache = HashMap::new();
-        let ports = scan(&mut cache);
-        let p = ports.iter().find(|p| p.port == port && p.pid == std::process::id()).expect("in scan");
+        refresh_http(std::slice::from_mut(&mut p), &mut cache);
         let http = p.http.as_ref().expect("http");
         assert_eq!(http.status, 200);
         assert_eq!(http.title.as_deref(), Some("Mi app & cía"));
@@ -654,43 +772,68 @@ mod tests {
         assert!(p.is_web());
         assert_eq!(p.url(), format!("http://localhost:{port}"));
         assert_eq!(p.ancestors[0], std::process::id());
-        // La segunda lectura no vuelve a preguntar (el servidor ya no contestaría).
-        let again = scan(&mut cache);
-        assert!(again.iter().find(|p| p.port == port).unwrap().http.is_some());
+        // El servidor ya ha cerrado el socket: solo la caché puede devolver la respuesta.
+        server.join().unwrap();
+        p.http = None;
+        refresh_http(std::slice::from_mut(&mut p), &mut cache);
+        assert!(p.http.is_some());
     }
 
     #[test]
     fn stop_releases_the_port_even_as_a_zombie() {
-        // Un servidor en otro proceso que ignora SIGTERM: solo cae con la fuerza. No se recoge
-        // (`wait`) hasta el final, así que entretanto es un zombi, como cuando el shell tarda.
-        let script = "import signal,socket,time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\ns=socket.socket()\ns.bind(('127.0.0.1',0))\ns.listen()\nprint('ok',flush=True)\ntime.sleep(30)";
-        let Ok(mut child) = std::process::Command::new("python3")
-            .args(["-c", script])
-            .stdout(std::process::Stdio::piped())
+        // La shell hereda el socket en stderr y confirma SIGTERM por stdout. El segundo
+        // read la mantiene viva si la señal interrumpe el primero; ambos acaban al cerrar stdin.
+        use std::os::fd::OwnedFd;
+        use std::process::{Command, Stdio};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut child = Command::new("/bin/zsh")
+            .args(["-fc", "trap 'print term' TERM; print ok; read -t 5 || read -t 5"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(OwnedFd::from(listener))
             .spawn()
-        else {
-            return;
-        };
-        let mut line = [0u8; 3];
-        child.stdout.as_mut().unwrap().read_exact(&mut line).unwrap();
+            .unwrap();
         let pid = child.id();
+        let stdout = child.stdout.as_mut().unwrap();
+        let mut ready = [0; 3];
+        stdout.read_exact(&mut ready).unwrap();
+        assert_eq!(&ready, b"ok\n");
         assert!(listens(pid));
-        let gone = |ms: u64| {
-            let until = Instant::now() + Duration::from_millis(ms);
-            while Instant::now() < until {
-                if !listens(pid) {
-                    return true;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            false
-        };
         assert!(stop(pid, false));
-        assert!(!gone(300), "ignores SIGTERM");
+        let mut ack = [0; 5];
+        stdout.read_exact(&mut ack).unwrap();
+        assert_eq!(&ack, b"term\n");
+        assert!(listens(pid));
         assert!(stop(pid, true));
-        assert!(gone(2000), "SIGKILL releases the port");
+        let until = Instant::now() + Duration::from_secs(2);
+        while listens(pid) {
+            assert!(Instant::now() < until, "SIGKILL no liberó el puerto");
+            std::thread::sleep(Duration::from_millis(2));
+        }
         let _ = child.wait();
         assert!(!stop(1, true));
+    }
+
+    #[test]
+    fn listeners_under_a_parent() {
+        // Un hijo que escucha: se encuentra desde este proceso, con él como antecesor.
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("/usr/bin/python3")
+            .args(["-c", "import socket,sys;s=socket.socket();s.bind(('127.0.0.1',0));s.listen();print(s.getsockname()[1],flush=True);sys.stdin.read()"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.as_mut().unwrap()), &mut line).unwrap();
+        let port: u16 = line.trim().parse().unwrap();
+        let me = std::process::id();
+        let found = listeners_under(&[me]);
+        let p = found.iter().find(|p| p.port == port).expect("child listener");
+        assert_eq!(p.pid, child.id());
+        assert_eq!(p.ancestors, vec![child.id(), me]);
+        drop(child.stdin.take());
+        let _ = child.wait();
     }
 
     #[test]

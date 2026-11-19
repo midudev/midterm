@@ -132,6 +132,13 @@ struct Sampler {
     ticks: Option<[u32; 4]>,
 }
 
+fn cpu_percent(ns: u64, previous_ns: Option<u64>, elapsed_ns: Option<f64>) -> f32 {
+    match (elapsed_ns, previous_ns) {
+        (Some(elapsed), Some(before)) => (ns.saturating_sub(before) as f64 / elapsed * 100.0) as f32,
+        _ => 0.0,
+    }
+}
+
 impl Sampler {
     fn new() -> Sampler {
         let mut tb = mac::Timebase { numer: 1, denom: 1 };
@@ -178,10 +185,7 @@ impl Sampler {
             let start_us = b.pbi_start_tvsec * 1_000_000 + b.pbi_start_tvusec;
             let key = (pid, start_us);
             let ns = (t.pti_total_user + t.pti_total_system) * self.timebase.0 / self.timebase.1;
-            let cpu = match (elapsed, self.cpu_ns.get(&key)) {
-                (Some(e), Some(&before)) => (ns.saturating_sub(before) as f64 / e * 100.0) as f32,
-                _ => 0.0,
-            };
+            let cpu = cpu_percent(ns, self.cpu_ns.get(&key).copied(), elapsed);
             cpu_ns.insert(key, ns);
             let fixed = self.fixed.entry(key).or_insert_with(|| read_fixed(pid, b));
             let mut ancestors = vec![pid];
@@ -424,26 +428,26 @@ mod tests {
     #[test]
     fn reads_our_own_process_and_the_machine() {
         let mut s = Sampler::new();
-        let snap = s.sample();
+        let snap = s.read();
         let me = snap.procs.iter().find(|p| p.pid == std::process::id()).expect("own process");
         assert!(me.mem > 0);
         assert!(!me.name.is_empty());
         assert!(me.started <= SystemTime::now());
         assert_eq!(me.ancestors[0], std::process::id());
         assert!(protected(me));
-        // Gasta CPU entre dos lecturas: tiene que verse.
-        let until = Instant::now() + Duration::from_millis(300);
-        let mut x = 0u64;
-        while Instant::now() < until {
-            x = x.wrapping_mul(31).wrapping_add(7);
-        }
-        std::hint::black_box(x);
+        assert_eq!(me.cpu, 0.0);
         let snap = s.read();
         let me = snap.procs.iter().find(|p| p.pid == std::process::id()).unwrap();
-        assert!(me.cpu > 20.0, "cpu {}", me.cpu);
+        assert!(me.cpu > 0.0, "cpu {}", me.cpu);
         let sys = snap.system;
         assert!(sys.mem_total > 0 && sys.mem_used > 0 && sys.mem_used <= sys.mem_total);
         assert!((0.0..=100.0).contains(&sys.cpu));
+    }
+
+    #[test]
+    fn cpu_is_a_percentage_of_one_core() {
+        assert_eq!(cpu_percent(550, Some(500), Some(200.0)), 25.0);
+        assert_eq!(cpu_percent(900, Some(500), Some(200.0)), 200.0);
     }
 
     #[test]

@@ -110,6 +110,14 @@ struct Sprite {
     now: usize,
 }
 
+/// Hasta dónde va dibujado un frame (`Frame::mark`).
+#[derive(Clone, Copy)]
+pub struct Mark {
+    rects: [usize; LAYERS],
+    glyphs: [usize; LAYERS],
+    sprite_rects: usize,
+}
+
 /// Texto del terminal.
 pub const L_TERM: usize = 0;
 /// Subrayados, cursor sin foco, separadores de bloques.
@@ -122,12 +130,14 @@ pub const L_PANE_UI: usize = 3;
 pub const L_UI: usize = 4;
 /// Paleta y avisos.
 pub const L_TOP: usize = 5;
+/// La insignia de estado de los avisos, sobre su logo (en `L_TOP`, el logo la taparía).
+pub const L_TOP_BADGE: usize = 6;
 /// La pestaña que se arrastra, por encima de todo.
-pub const L_DRAG: usize = 6;
+pub const L_DRAG: usize = 7;
 /// La insignia de estado de la pestaña que se arrastra, sobre sus logos (como `L_TOP` en la barra).
-pub const L_DRAG_BADGE: usize = 7;
+pub const L_DRAG_BADGE: usize = 8;
 /// Cuántas capas hay.
-pub const LAYERS: usize = 8;
+pub const LAYERS: usize = 9;
 
 impl Frame {
     pub fn new() -> Frame {
@@ -155,6 +165,35 @@ impl Frame {
         self.has_image = false;
         self.sprite_steps.clear();
         self.sprite_rects.clear();
+    }
+
+    /// Hasta dónde va dibujado el frame, para atenuar luego lo que venga (`fade_since`).
+    pub fn mark(&self) -> Mark {
+        Mark {
+            rects: std::array::from_fn(|i| self.layers[i].rects.len()),
+            glyphs: std::array::from_fn(|i| self.layers[i].glyphs.len()),
+            sprite_rects: self.sprite_rects.len(),
+        }
+    }
+
+    /// Multiplica por `alpha` la opacidad de todo lo dibujado desde `mark`, en todas las capas
+    /// (dibujos animados incluidos): para fundir de una vez algo hecho de muchas piezas.
+    pub fn fade_since(&mut self, mark: Mark, alpha: f32) {
+        if alpha >= 1.0 {
+            return;
+        }
+        let fade = |data: &mut [f32], stride: usize, alphas: &[usize]| {
+            for item in data.chunks_exact_mut(stride) {
+                for &a in alphas {
+                    item[a] *= alpha;
+                }
+            }
+        };
+        for (i, l) in self.layers.iter_mut().enumerate() {
+            fade(&mut l.rects[mark.rects[i]..], RECT_STRIDE, &[7]);
+            fade(&mut l.glyphs[mark.glyphs[i]..], GLYPH_STRIDE, &[11, 13]);
+        }
+        fade(&mut self.sprite_rects[mark.sprite_rects..], RECT_STRIDE, &[7]);
     }
 
     /// Empieza un dibujo animado de la capa `layer` en `rect` (píxeles), con un paso cada
@@ -231,6 +270,61 @@ impl Frame {
         self.layers[layer].glyphs.extend_from_slice(&[
             gx, gy, g.w, g.h, g.uv[0], g.uv[1], g.uv[2], g.uv[3], c.0[0], c.0[1], c.0[2], a0, kind, a1,
         ]);
+    }
+
+    /// Glifo recortado a las filas `band` (de arriba abajo) de la pantalla y con la opacidad que
+    /// da `fade` para cada y (0 a 1): las filas seguidas con la misma opacidad van en un trozo
+    /// y el resto, en tiras de `step` píxeles con la de su centro. Así un texto que se desplaza
+    /// se corta limpio en el borde de su caja y se desvanece al acercarse a él.
+    #[allow(clippy::too_many_arguments)]
+    pub fn glyph_band(
+        &mut self,
+        layer: usize,
+        g: &GlyphEntry,
+        x: f32,
+        baseline_y: f32,
+        c: Color,
+        band: (f32, f32),
+        step: f32,
+        fade: impl Fn(f32) -> f32,
+    ) {
+        let gx = x + g.left;
+        let gy = baseline_y - g.top;
+        let (y0, y1) = (gy.max(band.0), (gy + g.h).min(band.1));
+        if y1 <= y0 || c.0[3] <= 0.0 || g.h <= 0.0 {
+            return;
+        }
+        let kind = if g.color { 1.0 } else { 0.0 };
+        let dv = (g.uv[3] - g.uv[1]) / g.h;
+        let mut push = |a: f32, b: f32, alpha: f32| {
+            if alpha <= 0.0 {
+                return;
+            }
+            let (v0, v1) = (g.uv[1] + (a - gy) * dv, g.uv[1] + (b - gy) * dv);
+            self.layers[layer].glyphs.extend_from_slice(&[
+                gx, a, g.w, b - a, g.uv[0], v0, g.uv[2], v1, c.0[0], c.0[1], c.0[2], alpha, kind, alpha,
+            ]);
+        };
+        let step = step.max(1.0);
+        // El trozo que se va juntando: desde dónde y con qué opacidad.
+        let mut run: Option<(f32, f32)> = None;
+        let mut y = y0;
+        while y < y1 {
+            let next = (y + step).min(y1);
+            let alpha = c.0[3] * fade((y + next) / 2.0).clamp(0.0, 1.0);
+            match run {
+                Some((_, a)) if (a - alpha).abs() < 1.0 / 512.0 => {},
+                Some((from, a)) => {
+                    push(from, y, a);
+                    run = Some((y, alpha));
+                },
+                None => run = Some((y, alpha)),
+            }
+            y = next;
+        }
+        if let Some((from, a)) = run {
+            push(from, y1, a);
+        }
     }
 
     /// Glifo girado 90° a la derecha, para texto que baja: `baseline_x` es la línea base

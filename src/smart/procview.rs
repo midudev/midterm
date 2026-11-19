@@ -7,8 +7,8 @@ use super::*;
 use crate::procs::{self, Pressure, Proc};
 
 /// Un proceso, con el panel de midterm que lo lanzó (si lo lanzó uno).
-pub struct ProcRow {
-    pub proc: Proc,
+pub struct ProcRow<'a> {
+    pub proc: &'a Proc,
     pub pane: Option<usize>,
     /// Carpeta del proceso, abreviada (`~/Dev/app`).
     pub project: String,
@@ -170,7 +170,7 @@ impl SmartPane {
         sort_rows(&mut shown, self.procs.sort);
         if !needle.is_empty() {
             // Primero los que se llaman así; dentro de cada grupo, el orden elegido (es estable).
-            shown.sort_by_cached_key(|p| rank(p, &needle));
+            crate::sort::by_cached_key(&mut shown, |p| rank(p, &needle));
         }
         if std::mem::take(&mut self.procs.pick) {
             if let Some(p) = shown.first() {
@@ -193,7 +193,6 @@ impl SmartPane {
                 pane: p.pane,
                 url: None,
                 working: false,
-                here: false,
                 top,
                 h: row_h,
             });
@@ -215,7 +214,7 @@ impl SmartPane {
             if y + h <= list.y || y >= list.y + list.h {
                 continue;
             }
-            let pr = &p.proc;
+            let pr = p.proc;
             let r = Rect::new(list.x, y, list.w, h);
             let selected = self.selected == Some(RowKey::Proc(pr.pid));
             let hovered = matches!(self.hover, Some(Hit::Row(j) | Hit::Button(j, _)) if j == i);
@@ -423,7 +422,7 @@ fn matches(p: &ProcRow, needle: &str) -> bool {
     if needle.is_empty() {
         return true;
     }
-    let pr = &p.proc;
+    let pr = p.proc;
     let has = |s: &str| s.to_lowercase().contains(needle);
     has(&pr.name)
         || has(&pr.command)
@@ -449,18 +448,18 @@ fn rank(p: &ProcRow, needle: &str) -> u8 {
 fn sort_rows(v: &mut [&ProcRow], by: Sort) {
     match by {
         // En décimas: dos procesos casi iguales no se cambian de sitio en cada lectura.
-        Sort::Cpu => v.sort_by(|a, b| {
+        Sort::Cpu => crate::sort::by(v, |a, b| {
             let tenths = |p: &ProcRow| (p.proc.cpu * 10.0).round() as i64;
             tenths(b).cmp(&tenths(a)).then(b.proc.mem.cmp(&a.proc.mem))
         }),
-        Sort::Mem => v.sort_by_key(|p| std::cmp::Reverse(p.proc.mem)),
-        Sort::Recent => v.sort_by_key(|p| std::cmp::Reverse(p.proc.started)),
+        Sort::Mem => crate::sort::by_key(v, |p| std::cmp::Reverse(p.proc.mem)),
+        Sort::Recent => crate::sort::by_key(v, |p| std::cmp::Reverse(p.proc.started)),
     }
 }
 
 /// La app (para los ayudantes) o lo que ejecuta, si dice algo más que el nombre, y su carpeta.
 fn detail(p: &ProcRow) -> String {
-    let pr = &p.proc;
+    let pr = p.proc;
     let what = match &pr.app {
         Some(app) if *app != pr.name => app.as_str(),
         _ if pr.command.trim_start_matches('-') != pr.name => pr.command.as_str(),
@@ -555,33 +554,30 @@ mod tests {
 
     #[test]
     fn name_matches_first() {
-        let row = |pid, name: &str, command: &str| ProcRow {
-            proc: Proc {
-                pid,
-                name: name.into(),
-                command: command.into(),
-                app: None,
-                cwd: None,
-                ancestors: Vec::new(),
-                cpu: 0.0,
-                mem: 0,
-                started: SystemTime::UNIX_EPOCH,
-                suspended: false,
-                system: false,
-                ports: Vec::new(),
-            },
-            pane: None,
-            project: String::new(),
+        let proc = |pid, name: &str, command: &str| Proc {
+            pid,
+            name: name.into(),
+            command: command.into(),
+            app: None,
+            cwd: None,
+            ancestors: Vec::new(),
+            cpu: 0.0,
+            mem: 0,
+            started: SystemTime::UNIX_EPOCH,
+            suspended: false,
+            system: false,
+            ports: Vec::new(),
         };
-        let rows = [
-            row(1, "zsh", "nodemon server.js"),
-            row(2, "Code Helper (Node)", "code"),
-            row(3, "node", "node server.js"),
-            row(4, "Safari", "safari"),
+        let procs = [
+            proc(1, "zsh", "nodemon server.js"),
+            proc(2, "Code Helper (Node)", "code"),
+            proc(3, "node", "node server.js"),
+            proc(4, "Safari", "safari"),
         ];
+        let rows = procs.each_ref().map(|proc| ProcRow { proc, pane: None, project: String::new() });
         let needle = "node";
         let mut shown: Vec<&ProcRow> = rows.iter().filter(|p| matches(p, needle)).collect();
-        shown.sort_by_cached_key(|p| rank(p, needle));
+        crate::sort::by_cached_key(&mut shown, |p| rank(p, needle));
         assert_eq!(shown.iter().map(|p| p.proc.pid).collect::<Vec<_>>(), [3, 2, 1]);
     }
 

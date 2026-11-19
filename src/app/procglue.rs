@@ -19,7 +19,7 @@ const STOPPED_FOR: Duration = Duration::from_secs(5);
 #[derive(Default)]
 pub(super) struct ProcsState {
     watcher: Option<Watcher>,
-    list: Vec<Proc>,
+    pub(super) list: Vec<Proc>,
     system: System,
     loaded: bool,
     in_flight: bool,
@@ -41,7 +41,7 @@ struct Stopping {
 impl App {
     /// Hay que leer los procesos: se ve su panel en alguna ventana.
     pub(super) fn wants_procs(&self) -> bool {
-        self.windows().iter().any(|w| w.tabs.get(w.active).is_some_and(|t| self.smart_in_tab(t, Kind::Procs).is_some()))
+        self.windows().any(|w| w.tabs.get(w.active).is_some_and(|t| self.smart_in_tab(t, Kind::Procs).is_some()))
     }
 
     pub(super) fn request_procs(&mut self) {
@@ -71,16 +71,14 @@ impl App {
     }
 
     /// Los procesos, con el panel de midterm que lanzó cada uno (si lo lanzó uno).
-    pub(super) fn proc_rows(&self) -> Vec<ProcRow> {
+    pub(super) fn proc_rows<'a>(&self, list: &'a [Proc]) -> Vec<ProcRow<'a>> {
         let shells = self.pane_shells();
         let home = config::home_dir();
-        self.procs
-            .list
-            .iter()
+        list.iter()
             .map(|p| {
                 let owner = p.ancestors.iter().find_map(|pid| shells.iter().find(|(s, _)| s == pid));
                 ProcRow {
-                    proc: p.clone(),
+                    proc: p,
                     pane: owner.map(|(_, id)| *id),
                     project: p.cwd.as_deref().map_or_else(String::new, |c| short_path(&home, c)),
                 }
@@ -103,13 +101,11 @@ impl App {
         let mut shells = Vec::new();
         for win in self.windows() {
             for tab in win.tabs {
-                let mut ids = Vec::new();
-                tab.root.panes(&mut ids);
-                for id in ids {
+                tab.root.visit_panes(&mut |id| {
                     if let Some(p) = self.panes.get(&id) {
                         shells.push((p.pid(), id));
                     }
-                }
+                });
             }
         }
         shells

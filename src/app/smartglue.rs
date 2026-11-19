@@ -26,7 +26,7 @@ const FLASH_FRAME: Duration = Duration::from_millis(16);
 #[derive(Default)]
 pub(super) struct PortsState {
     watcher: Option<Watcher>,
-    list: Vec<Port>,
+    pub(super) list: Vec<Port>,
     loaded: bool,
     in_flight: bool,
     last: Option<Instant>,
@@ -48,9 +48,7 @@ struct Stopping {
 
 impl App {
     pub(super) fn smart_in_tab(&self, tab: &Tab, kind: Kind) -> Option<usize> {
-        let mut ids = Vec::new();
-        tab.root.panes(&mut ids);
-        ids.into_iter().find(|id| self.smart.get(id).is_some_and(|s| s.kind == kind))
+        tab.root.find_pane(&|id| self.smart.get(&id).is_some_and(|s| s.kind == kind))
     }
 
     /// El panel de ese tipo en la pestaña que se ve, si está.
@@ -64,9 +62,8 @@ impl App {
         if let Some(p) = self.focused_pane() {
             return Some(p);
         }
-        let mut ids = Vec::new();
-        self.tabs.get(self.active)?.root.panes(&mut ids);
-        ids.iter().find_map(|id| self.panes.get(id))
+        let id = self.tabs.get(self.active)?.root.find_pane(&|id| self.panes.contains_key(&id))?;
+        self.panes.get(&id)
     }
 
     /// `midterm --agents --ports`: la ventana se abre ya con esos paneles.
@@ -142,7 +139,7 @@ impl App {
         let orphan = self.tabs.iter().position(|t| {
             let mut ids = Vec::new();
             t.root.panes(&mut ids);
-            !ids.is_empty() && ids.iter().all(|id| self.smart.contains_key(id))
+            !ids.is_empty() && ids.iter().all(|id| self.smart.contains_key(id) || self.webs.contains_key(id))
         });
         if let Some(ti) = orphan {
             self.close_tab(ti);
@@ -159,21 +156,19 @@ impl App {
         let mut unseen = false;
         for win in self.windows() {
             for (ti, tab) in win.tabs.iter().enumerate() {
-                let mut ids = Vec::new();
-                tab.root.panes(&mut ids);
-                for id in ids {
-                    let Some(p) = self.panes.get(&id) else { continue };
+                tab.root.visit_panes(&mut |id| {
+                    let Some(p) = self.panes.get(&id) else { return };
                     if !p.may_have_agent() {
-                        continue;
+                        return;
                     }
-                    let Some(status) = agentstatus::status(&p.shared.lock(), p.agent, now) else { continue };
+                    let Some(status) = agentstatus::status(&p.shared.lock(), p.agent, now) else { return };
                     if matches!(status.state, State::Done(_)) && tab.activity.is_some() {
                         unseen = true;
                     }
                     let here = win.current && ti == win.active && !tab.root.is_folded(id);
                     let topic = super::pane_topic(p);
                     out.push(AgentRow { pane: id, status, project: p.cwd_label.clone(), topic, here });
-                }
+                });
             }
         }
         smart::group_agents(&mut out);
@@ -181,20 +176,14 @@ impl App {
     }
 
     /// Los puertos, con el panel de midterm que lanzó cada uno (si lo lanzó uno).
-    pub(super) fn port_rows(&self) -> Vec<PortRow> {
+    pub(super) fn port_rows<'a>(&self, list: &'a [Port]) -> Vec<PortRow<'a>> {
         let shells = self.pane_shells();
         let home = config::home_dir();
-        self.ports
-            .list
-            .iter()
+        list.iter()
             .map(|port| {
                 let owner = port.ancestors.iter().find_map(|pid| shells.iter().find(|(s, _)| s == pid));
                 let project = port.cwd.as_deref().map_or_else(String::new, |c| procglue::short_path(&home, c));
-                PortRow {
-                    port: port.clone(),
-                    pane: owner.map(|(_, id)| *id),
-                    project,
-                }
+                PortRow { port, pane: owner.map(|(_, id)| *id), project }
             })
             .collect()
     }
@@ -227,8 +216,8 @@ impl App {
     pub(super) fn smart_data<'a>(
         &self,
         agents: &'a [AgentRow],
-        ports: &'a [PortRow],
-        procs: &'a [ProcRow],
+        ports: &'a [PortRow<'a>],
+        procs: &'a [ProcRow<'a>],
         stopping: &'a [u32],
         spin: u64,
     ) -> smart::Data<'a> {
@@ -261,7 +250,7 @@ impl App {
 
     /// Hay que leer los puertos: se ve su panel en alguna ventana.
     pub(super) fn wants_ports(&self) -> bool {
-        self.windows().iter().any(|w| w.tabs.get(w.active).is_some_and(|t| self.smart_in_tab(t, Kind::Ports).is_some()))
+        self.windows().any(|w| w.tabs.get(w.active).is_some_and(|t| self.smart_in_tab(t, Kind::Ports).is_some()))
     }
 
     // ───────────────────────── Puertos ─────────────────────────
@@ -330,26 +319,21 @@ impl App {
         }
         // Y si no, hasta que al primero le toque irse.
         let leave = |n: &Notice| n.until.checked_sub(smart::NOTICE_OUT).unwrap_or(n.until);
-        if let Some(t) = self.notices.iter().filter(|n| Some(n.pane) != held).map(leave).min() {
+        if let Some(t) = self.notices.iter().filter(|n| Some(n.pane) != held).map(leave).filter(|t| *t > now).min() {
             at(t);
         }
-        let mut ids = Vec::new();
-        if let Some(t) = self.tabs.get(self.active) {
-            t.root.panes(&mut ids);
-        }
-        for id in ids {
-            let Some(sp) = self.smart.get(&id) else { continue };
+        if !self.occluded
+            && (self.smart_here(Kind::Agents).is_some() || self.sidebar_width() > 0.0)
+            && self.panes.values().any(|p| p.agent.is_some() || !p.shared.lock().program.is_empty())
+        {
             // Las duraciones («Trabajando · 1 min») se ponen al día una vez por segundo.
-            let agents = || self.panes.values().any(|p| p.agent.is_some() || !p.shared.lock().program.is_empty());
-            if sp.kind == Kind::Agents && !self.occluded && agents() {
-                let next = self.smart_tick.map_or(now, |t| t + Duration::from_secs(1));
-                if now >= next {
-                    self.smart_tick = Some(now);
-                    self.redraw();
-                    at(now + Duration::from_secs(1));
-                } else {
-                    at(next);
-                }
+            let next = self.smart_tick.map_or(now, |t| t + Duration::from_secs(1));
+            if now >= next {
+                self.smart_tick = Some(now);
+                self.redraw();
+                at(now + Duration::from_secs(1));
+            } else {
+                at(next);
             }
         }
         wake
@@ -551,13 +535,15 @@ impl App {
             Intent::Redraw => self.redraw(),
             Intent::Close => self.close_pane(id),
             Intent::Go(pane) => self.go_to_pane(pane),
+            Intent::Archive(pane) => self.archive_agent(pane),
             // Esc, como al pulsarlo en el panel del agente (Claude Code y Codex paran el turno).
             Intent::Interrupt(pane) => {
                 if let Some(p) = self.panes.get(&pane) {
                     p.write(vec![0x1b]);
                 }
             },
-            Intent::Open(url) => clipboard::open(&url),
+            // En el navegador de midterm (su barra tiene el botón para abrirlo en el tuyo).
+            Intent::Open(url) => self.web_open(&url),
             Intent::Copy(url) => {
                 self.clipboard.set(&url);
                 self.toast(i18n::tf(S::PathCopied, &[&url]));
@@ -661,7 +647,7 @@ impl App {
                 (State::Waiting, text)
             },
         };
-        let app_active = self.windows().iter().any(|w| w.focused);
+        let app_active = self.windows().any(|w| w.focused);
         if app_active {
             self.notices.retain(|n| n.pane != pane);
             let born = Instant::now();
