@@ -425,7 +425,7 @@ pub(super) fn draw(ctx: &mut Ctx, bar: &TabBar, hint: Option<&DragHint>, drag: O
     let pill = Rect::new(x, y, pill_w, pill_h);
     let c = first.close;
     let close = Rect::new(x + c.x - first.pill.x, y + c.y - first.pill.y, c.w, c.h);
-    let hit = crate::draw::TabHit { index: d.tab, rect: pill, pill, close };
+    let hit = crate::draw::TabHit { index: d.tab, rect: pill, pill, close, flush: false };
     let info = crate::draw::TabInfo { active: true, dragged: false, ..d.info.clone() };
     crate::draw::draw_tab(ctx, (L_DRAG, L_DRAG_BADGE), &hit, &info, true, Some((mx, my)), spin, None, Instant::now());
     // Fuera de la barra no hay terminal debajo con el que unirse: se cierra por arriba y abajo.

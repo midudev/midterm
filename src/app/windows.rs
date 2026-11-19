@@ -68,6 +68,7 @@ per_window! {
     stamp: u64 = 0,
     smart_tick: Option<Instant> = None,
     flash: Option<(usize, Instant)> = None,
+    sidebar: crate::sidebar::Sidebar = crate::sidebar::Sidebar::new(),
 }
 
 /// Una ventana vista desde fuera (para lo que junta todas: el panel de agentes, los puertos…).

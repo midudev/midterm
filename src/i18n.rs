@@ -353,6 +353,10 @@ strings! {
     SmartHintSelect => "select", "elegir";
     SmartHintGo => "go", "ir";
     SmartHintInterrupt => "stop", "detener";
+    SmartHintArchive => "archive", "archivar";
+    SmartTipGo => "Go to agent", "Ir al agente";
+    SmartTipStop => "Stop", "Detener";
+    SmartTipArchive => "Archive", "Archivar";
     SmartHintBack => "back", "volver";
     SmartHintOpen => "open", "abrir";
     SmartHintCopy => "copy", "copiar";

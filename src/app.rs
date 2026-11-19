@@ -758,8 +758,10 @@ impl App {
     fn content_rect(&self) -> Option<Rect> {
         let g = self.gfx.as_ref()?;
         let size = g.window.inner_size();
-        let bar = draw::tab_bar_layout(&g.fonts, g.scale, size.width as f32, 0.0, &[]);
-        Some(self.diff_split(Rect::new(0.0, bar.height, size.width as f32, (size.height as f32 - bar.height).max(1.0))))
+        let x0 = self.sidebar_width();
+        let bar_h = draw::bar_height(&g.fonts, g.scale);
+        let (w, h) = (size.width as f32, size.height as f32);
+        Some(self.diff_split(Rect::new(x0, bar_h, (w - x0).max(1.0), (h - bar_h).max(1.0))))
     }
 
     /// Filas y columnas que caben en un rectángulo.
@@ -916,6 +918,7 @@ impl App {
 
     /// Si está plegado, además lo abre.
     fn focus_pane(&mut self, id: usize) {
+        self.sidebar.blur();
         // El foco antes de abrirlo: si al abrirlo no cabe todo, se pliega otra columna, no esta.
         let prev = self
             .tabs
@@ -1029,7 +1032,7 @@ impl App {
                 }
             },
             Action::Changes => self.toggle_diff(),
-            Action::Agents => self.smart_shortcut(crate::smart::Kind::Agents),
+            Action::Agents => self.sidebar_shortcut(),
             Action::Ports => self.smart_shortcut(crate::smart::Kind::Ports),
             Action::Procs => self.smart_shortcut(crate::smart::Kind::Procs),
             Action::JumpAgent => self.jump_to_agent(),
@@ -1811,7 +1814,7 @@ impl App {
             self.palette_key(&ev);
             return;
         }
-        if self.diff_key(&ev) {
+        if self.diff_key(&ev) || self.sidebar_key(&ev) {
             return;
         }
         self.check_history();
@@ -2796,21 +2799,40 @@ impl App {
         self.blink_drawn = blink.is_some();
         self.fade_drawn = self.prompt_fade().map(|(step, _)| step);
         self.scrollbar_drawn = self.scrollbars().map(|(step, _)| step);
-        let inset = self.bar_inset();
+        let (bar_x0, inset) = self.bar_origin();
+        let traffic = self.bar_inset();
+        let side_w = self.sidebar_width();
+        let toggle = self.sidebar_toggle_rect();
         let focused_id = self.focused_id();
-        let title = infos.get(self.active).map(|t| t.label.clone()).unwrap_or_default();
+        let title = infos.get(self.active).map_or("", |t| t.label.as_str());
         let window_focused = self.focused;
         let pad_pt = self.cfg.padding;
         let dim_inactive = self.cfg.dim_inactive_panes;
         let diff_covers = self.diff_covers();
-        let diff_focus = self.diff_focused();
+        // Con la barra lateral enfocada, los paneles se dibujan como sin foco.
+        let diff_focus = self.diff_focused() || self.sidebar.focused;
         let hover = (!self.mouse.outside).then_some(self.mouse.pos);
         let now = Instant::now();
+        self.keycast_drawn = self.keycast.state(now).map(|c| c.1);
         let mut marquee_wake = None;
+        let visible = |kind| !diff_covers && self.smart_here(kind).is_some_and(|id| !self.layout.folded.contains(&id));
+        let port_rows = if visible(crate::smart::Kind::Ports) { self.port_rows(&self.ports.list) } else { Vec::new() };
+        let proc_rows = if visible(crate::smart::Kind::Procs) { self.proc_rows(&self.procs.list) } else { Vec::new() };
         let stopping = self.ports_stopping();
-        let smart_data = self.smart_data(&agent_rows, &port_rows, &proc_rows, &stopping, self.spin_step());
+        let smart_data = self.smart_data(&agent_rows, &port_rows, &proc_rows, &stopping, spin);
+        // Plegada, el botón de desplegarla avisa de lo que espera: un agente que te necesita o
+        // que ha terminado sin que lo vieras.
+        let toggle_badge = if bar_state.waiting > 0 {
+            Some(self.theme.ansi[3])
+        } else if bar_state.unseen {
+            Some(self.theme.success)
+        } else {
+            None
+        };
         let occluded = self.occluded;
         let flash = self.flash_alpha();
+        // Las páginas van encima de la ventana: los avisos y los toasts, a su izquierda.
+        let web_free = self.web_free_right();
         let Some(g) = self.gfx.as_mut() else { return };
         let size = g.window.inner_size();
         if size.width == 0 || size.height == 0 {
@@ -2929,7 +2951,7 @@ impl App {
             if let Some(d) = self.diff.as_mut() {
                 d.draw(&mut ctx);
             }
-            let bar = draw::tab_bar_layout(ctx.fonts, g.scale, w, inset, &infos);
+            let bar = draw::tab_bar_layout(ctx.fonts, g.scale, w, bar_x0, inset, &infos);
             let hovered_tab = hover
                 .filter(|_| self.tab_drag.is_none())
                 .and_then(|(x, y)| bar.tabs.iter().find(|h| h.rect.contains(x, y)))
@@ -2939,17 +2961,24 @@ impl App {
             marquee_wake = draw::draw_tab_bar(&mut ctx, &bar, &infos, w, hover, spin, &mut self.marquees, now);
             self.marquees.retain(|m| m.tab < infos.len() && (m.hovered || m.shift > 0.0));
             crate::smart::draw_bar_buttons(&mut ctx, [bar.agents, bar.ports, bar.procs], &bar_state, hover);
+            if side_w > 0.0 {
+                let r = Rect::new(0.0, 0.0, side_w, h);
+                // Con todos los agentes: los que no pasan su filtro o su búsqueda los funde ella.
+                self.sidebar.draw(&mut ctx, r, traffic, &smart_data, &self.archive.entries, w);
+            } else if let Some(t) = toggle {
+                crate::sidebar::draw_toggle(&mut ctx, t, false, self.sidebar.toggle_hover, toggle_badge);
+            }
             tabdrag::draw(&mut ctx, &bar, self.drag_hint.as_ref(), self.tab_drag.as_ref(), spin);
             // Con el panel de cambios a pantalla completa no se ve ningún panel del terminal.
             if let Some(s) = self.search.as_ref().filter(|_| !diff_covers) {
-                if let Some((_, r)) = self.layout.panes.iter().find(|(p, _)| *p == s.pane) {
-                    let lay = draw::search_layout(ctx.fonts, ctx.scale, *r);
+                if let Some(r) = self.layout.rect_of(s.pane) {
+                    let lay = draw::search_layout(ctx.fonts, ctx.scale, r);
                     draw::draw_search(&mut ctx, &lay, s);
                 }
             }
             history_drawn = None;
             if let Some(hm) = self.history.as_ref().filter(|_| !diff_covers) {
-                let rect = self.layout.panes.iter().find(|(p, _)| *p == hm.pane).map(|(_, r)| *r);
+                let rect = self.layout.rect_of(hm.pane);
                 if let (Some(rect), Some(p)) = (rect, self.panes.get(&hm.pane)) {
                     let (anchor, (_, top)) = {
                         let s = p.shared.lock();
@@ -3004,6 +3033,8 @@ impl App {
                 ];
                 if let Some((r, label, keys)) = tips.iter().find(|(r, _, _)| r.contains(x, y)) {
                     crate::smart::draw_tooltip(&mut ctx, *r, label, keys, w);
+                } else if let Some(t) = toggle.filter(|t| t.contains(x, y)) {
+                    crate::smart::draw_tooltip(&mut ctx, t, i18n::t(S::SideShow), "⇧⌘A", w);
                 }
             }
             self.layout.bar = Some(bar);
@@ -3348,6 +3379,10 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::CursorMoved { position, .. } => self.on_mouse_move(position.x as f32, position.y as f32),
             WindowEvent::CursorLeft { .. } => {
                 self.mouse.outside = true;
+                let toggle = std::mem::take(&mut self.sidebar.toggle_hover);
+                if self.sidebar.leave() || toggle {
+                    self.redraw();
+                }
                 self.hover_notice(None);
                 let over_bar = self.layout.bar.as_ref().is_some_and(|b| self.mouse.pos.1 < b.height);
                 let divider = self.mouse.divider.is_none() && self.hovered_divider.take().is_some();
@@ -3381,34 +3416,64 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         let mut wake = self.tab_drag_tick();
+        if let Some(t) = self.web_auto_wake() {
+            wake = Some(wake.map_or(t, |w: Instant| w.min(t)));
+        }
         #[cfg(feature = "bench")]
         if let Some(t) = self.bench_tick() {
             wake = Some(wake.map_or(t, |w: Instant| w.min(t)));
         }
         let home = self.cur_id();
+        // Ventana con el foco (la última activada, por si alguna no se ha enterado de perderlo)
+        // y su panel enfocado.
+        let mut front: Option<(u64, Option<usize>)> = None;
         for id in self.window_ids() {
             self.switch_to(id);
             if let Some(t) = self.window_wake() {
                 wake = Some(wake.map_or(t, |w: Instant| w.min(t)));
             }
+            if self.focused && front.is_none_or(|(stamp, _)| self.stamp > stamp) {
+                front = Some((self.stamp, self.focused_id()));
+            }
         }
         if let Some(h) = home {
             self.switch_to(h);
         }
+        self.report_focus(front.and_then(|(_, pane)| pane));
         el.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
+        self.save_session();
         // Cierra los PTYs (SIGHUP a cada shell) antes de soltar las ventanas.
         self.panes.clear();
     }
 }
 
 impl App {
+    /// Cuenta el foco a los paneles: lo gana `now` y lo pierde el que lo tenía. Se mira tras cada
+    /// tanda de eventos, así sirve para todo lo que lo mueve (ventana, pestaña, panel, cerrar…)
+    /// y no cuesta nada si no ha cambiado.
+    fn report_focus(&mut self, now: Option<usize>) {
+        if now == self.focus_pane {
+            return;
+        }
+        if let Some(p) = self.focus_pane.and_then(|id| self.panes.get(&id)) {
+            p.set_focus(false);
+        }
+        if let Some(p) = now.and_then(|id| self.panes.get(&id)) {
+            p.set_focus(true);
+        }
+        self.focus_pane = now;
+    }
+
     /// Temporizadores de la ventana actual (vista previa, aviso, indicador de actividad y
     /// parpadeo del cursor): pide los frames que tocan y devuelve cuándo despertar.
     fn window_wake(&mut self) -> Option<Instant> {
         let mut wake = self.smart_wake();
+        if let Some(t) = self.sidebar_wake() {
+            wake = Some(wake.map_or(t, |w: Instant| w.min(t)));
+        }
         // Vista previa: se pide cuando el ratón lleva un momento sobre la ruta.
         if let Some(due) = self.peek.due() {
             if Instant::now() >= due {

@@ -3,6 +3,7 @@
 mod agents;
 mod agentstatus;
 mod app;
+mod archive;
 mod blink;
 mod blocks;
 mod boxdraw;
@@ -26,11 +27,18 @@ mod ports;
 mod procs;
 mod prefs;
 mod quicklook;
+mod redact;
 mod renderer;
+mod restore;
 mod scanner;
+mod search;
+mod sidebar;
 mod smart;
+mod sort;
 mod syntax;
 mod themes;
+mod web;
+mod webpane;
 
 use std::path::PathBuf;
 

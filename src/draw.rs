@@ -980,9 +980,13 @@ pub struct TabHit {
     /// La pestaña visible (de momento, igual que `rect`).
     pub pill: Rect,
     pub close: Rect,
+    /// Pegada al borde de la barra lateral: ese borde ya le hace de lado izquierdo.
+    pub flush: bool,
 }
 
 pub struct TabBar {
+    /// Dónde empieza la barra (a su izquierda puede estar la barra lateral).
+    pub x: f32,
     pub height: f32,
     pub tabs: Vec<TabHit>,
     pub plus: Rect,
@@ -1169,19 +1173,21 @@ pub fn bar_height(fonts: &Fonts, scale: f32) -> f32 {
 }
 
 /// Pestañas de todo el alto y mismo ancho: logo del agente (con el estado como insignia) y
-/// título centrados, y botón de cerrar al pasar el ratón.
-pub fn tab_bar_layout(fonts: &Fonts, scale: f32, width: f32, inset: f32, tabs: &[TabInfo]) -> TabBar {
+/// título centrados, y botón de cerrar al pasar el ratón. La barra empieza en `x0` (a su
+/// izquierda puede estar la barra lateral) y las pestañas, en `inset`.
+pub fn tab_bar_layout(fonts: &Fonts, scale: f32, width: f32, x0: f32, inset: f32, tabs: &[TabInfo]) -> TabBar {
     let cw = fonts.cell_w;
     let height = bar_height(fonts, scale);
     let margin = (4.0 * scale).round();
     let pill_h = height - 2.0 * margin;
     let gap = (4.0 * scale).round();
     let right = (8.0 * scale).round();
-    // Los botones de los paneles inteligentes, pegados al borde derecho.
+    // Los botones de los paneles inteligentes, pegados al borde derecho. Los agentes ya no
+    // tienen botón aquí: están en la barra lateral, que se pliega con el suyo (`crate::sidebar`).
     let ports = Rect::new(width - right - pill_h, margin, pill_h, pill_h);
-    let agents = Rect::new(ports.x - gap - pill_h, margin, pill_h, pill_h);
-    let procs = Rect::new(agents.x - gap - pill_h, margin, pill_h, pill_h);
-    let tools = 3.0 * pill_h + 4.0 * gap;
+    let agents = Rect::default();
+    let procs = Rect::new(ports.x - gap - pill_h, margin, pill_h, pill_h);
+    let tools = 2.0 * pill_h + 3.0 * gap;
     let n = tabs.len().max(1) as f32;
     let avail = width - inset - right - tools - pill_h - gap;
     let max_w = (cw * 26.0).max(180.0 * scale);
@@ -1193,11 +1199,12 @@ pub fn tab_bar_layout(fonts: &Fonts, scale: f32, width: f32, inset: f32, tabs: &
     for i in 0..tabs.len() {
         let pill = Rect::new(x, 0.0, tab_w, height);
         let close = Rect::new(x + tab_w - cs - 6.0 * scale, ((height - cs) / 2.0).round(), cs, cs);
-        hits.push(TabHit { index: i, rect: pill, pill, close });
+        let flush = i == 0 && x0 > 0.0 && inset <= x0;
+        hits.push(TabHit { index: i, rect: pill, pill, close, flush });
         x += tab_w;
     }
     let plus = Rect::new(x + gap, margin, pill_h, pill_h);
-    TabBar { height, tabs: hits, plus, agents, ports, procs }
+    TabBar { x: x0, height, tabs: hits, plus, agents, ports, procs }
 }
 
 /// Fuente de los títulos de las pestañas: la del sistema.
@@ -1228,8 +1235,8 @@ pub fn draw_tab_bar(
     let tint = |t: f32| theme.chrome.mix(theme.fg, t);
     let radius = (6.0 * s).round();
     // La barra queda un poco hundida; la pestaña activa lleva el fondo del terminal y se une a él.
-    ctx.frame.rect(L_UI, 0.0, 0.0, width, bar.height, tint(0.04));
-    ctx.frame.rect(L_UI, 0.0, bar.height - line, width, line, theme.border);
+    ctx.frame.rect(L_UI, bar.x, 0.0, width - bar.x, bar.height, tint(0.04));
+    ctx.frame.rect(L_UI, bar.x, bar.height - line, width - bar.x, line, theme.border);
 
     let inside = |r: &Rect| hover.is_some_and(|(x, y)| r.contains(x, y));
     let hovered = bar.tabs.iter().find(|h| inside(&h.rect)).map(|h| h.index);
@@ -1294,7 +1301,9 @@ pub fn draw_tab(
     } else if t.active {
         // Tapa la línea de abajo para seguir en el terminal; los lados la separan del resto.
         ctx.rect(layer, p, theme.chrome);
-        ctx.frame.rect(layer, p.x, p.y, line, p.h, theme.border);
+        if !hit.flush {
+            ctx.frame.rect(layer, p.x, p.y, line, p.h, theme.border);
+        }
         ctx.frame.rect(layer, p.x + p.w - line, p.y, line, p.h, theme.border);
     } else if is_hovered {
         ctx.rect(layer, Rect::new(p.x, p.y, p.w, p.h - line), tint(0.08));

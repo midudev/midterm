@@ -43,6 +43,21 @@ pub enum Icon {
     Search,
     /// Pestaña sin agente: una terminal pequeña con su prompt.
     Terminal,
+    // Pantalla de inicio: adjuntar, dictar, permisos del agente y la opción elegida de un menú.
+    Paperclip,
+    Mic,
+    Shield,
+    ShieldOff,
+    Check,
+    // Barra lateral de agentes: plegarla y desplegarla, filtrar, nuevo proyecto y nueva sesión.
+    PanelLeftClose,
+    PanelLeftOpen,
+    Filter,
+    FolderPlus,
+    SquarePen,
+    // Archivar un agente, recuperarlo del archivo.
+    Archive,
+    ArchiveRestore,
 }
 
 /// Grosor del trazo, en unidades de la caja de 24.
@@ -226,6 +241,83 @@ impl Icon {
                 vec![(7.0, 8.0), (10.0, 11.0), (7.0, 14.0)],
                 vec![(12.0, 15.0), (16.0, 15.0)],
             ]),
+            Icon::Paperclip => {
+                // Tres tramos paralelos unidos por curvas, en vertical, y girado 45°.
+                let mut p = vec![(14.0, 8.0), (14.0, 16.0)];
+                arc(&mut p, (12.0, 16.0), 2.0, 0.0, 180.0);
+                p.push((10.0, 5.0));
+                arc(&mut p, (13.0, 5.0), 3.0, 180.0, 360.0);
+                p.push((16.0, 18.0));
+                arc(&mut p, (12.0, 18.0), 4.0, 0.0, 180.0);
+                p.push((8.0, 9.0));
+                let (sin, cos) = (PI / 4.0).sin_cos();
+                let p = p
+                    .into_iter()
+                    .map(|(x, y)| (12.0 + (x - 12.0) * cos - (y - 12.0) * sin, 12.0 + (x - 12.0) * sin + (y - 12.0) * cos))
+                    .collect();
+                lines(vec![p])
+            },
+            Icon::Mic => {
+                let mut stand = vec![(19.0, 10.0)];
+                arc(&mut stand, (12.0, 12.0), 7.0, 0.0, 180.0);
+                stand.push((5.0, 10.0));
+                lines(vec![rounded_rect(9.0, 2.0, 6.0, 13.0, 3.0), stand, vec![(12.0, 19.0), (12.0, 22.0)]])
+            },
+            Icon::Shield => lines(vec![shield()]),
+            Icon::ShieldOff => lines(vec![shield(), vec![(2.5, 2.5), (21.5, 21.5)]]),
+            Icon::Check => lines(vec![vec![(20.0, 6.0), (9.0, 17.0), (4.0, 12.0)]]),
+            Icon::PanelLeftClose => lines(vec![
+                rounded_rect(3.0, 3.0, 18.0, 18.0, 2.0),
+                vec![(9.0, 3.0), (9.0, 21.0)],
+                vec![(16.0, 15.0), (13.0, 12.0), (16.0, 9.0)],
+            ]),
+            Icon::PanelLeftOpen => lines(vec![
+                rounded_rect(3.0, 3.0, 18.0, 18.0, 2.0),
+                vec![(9.0, 3.0), (9.0, 21.0)],
+                vec![(14.0, 9.0), (17.0, 12.0), (14.0, 15.0)],
+            ]),
+            Icon::Filter => {
+                lines(vec![vec![(3.0, 6.0), (21.0, 6.0)], vec![(7.0, 12.0), (17.0, 12.0)], vec![(10.0, 18.0), (14.0, 18.0)]])
+            },
+            Icon::FolderPlus => {
+                let mut l = Icon::Folder.shape().lines;
+                l.push(vec![(12.0, 10.0), (12.0, 16.0)]);
+                l.push(vec![(9.0, 13.0), (15.0, 13.0)]);
+                lines(l)
+            },
+            Icon::SquarePen => {
+                let mut frame = vec![(12.0, 3.0), (5.0, 3.0)];
+                arc(&mut frame, (5.0, 5.0), 2.0, 270.0, 180.0);
+                arc(&mut frame, (5.0, 19.0), 2.0, 180.0, 90.0);
+                arc(&mut frame, (19.0, 19.0), 2.0, 90.0, 0.0);
+                frame.push((21.0, 12.0));
+                // El lápiz en diagonal, con la punta abajo a la izquierda.
+                let pen = vec![(19.4, 2.9), (21.1, 4.6), (12.4, 13.3), (8.6, 15.4), (10.7, 11.6), (19.4, 2.9)];
+                lines(vec![frame, pen])
+            },
+            Icon::Archive => {
+                let mut body = vec![(4.0, 8.0)];
+                arc(&mut body, (6.0, 19.0), 2.0, 180.0, 90.0);
+                arc(&mut body, (18.0, 19.0), 2.0, 90.0, 0.0);
+                body.push((20.0, 8.0));
+                lines(vec![rounded_rect(2.0, 3.0, 20.0, 5.0, 1.0), body, vec![(10.0, 12.0), (14.0, 12.0)]])
+            },
+            Icon::ArchiveRestore => {
+                // La caja abierta por delante, con una flecha que sale hacia arriba.
+                let mut left = vec![(4.0, 8.0)];
+                arc(&mut left, (6.0, 19.0), 2.0, 180.0, 90.0);
+                left.push((8.0, 21.0));
+                let mut right = vec![(20.0, 8.0)];
+                arc(&mut right, (18.0, 19.0), 2.0, 0.0, 90.0);
+                right.push((16.0, 21.0));
+                lines(vec![
+                    rounded_rect(2.0, 3.0, 20.0, 5.0, 1.0),
+                    left,
+                    right,
+                    vec![(9.0, 15.0), (12.0, 12.0), (15.0, 15.0)],
+                    vec![(12.0, 12.0), (12.0, 21.0)],
+                ])
+            },
             Icon::Trash => {
                 let mut can = vec![(19.0, 6.0)];
                 arc(&mut can, (17.0, 20.0), 2.0, 0.0, 90.0);
@@ -331,11 +423,24 @@ mod tests {
             Icon::Copy,
             Icon::Stop,
             Icon::ArrowRight,
+            Icon::ArrowLeft,
             Icon::Reload,
             Icon::Trash,
             Icon::Activity,
             Icon::Search,
             Icon::Terminal,
+            Icon::Paperclip,
+            Icon::Mic,
+            Icon::Shield,
+            Icon::ShieldOff,
+            Icon::Check,
+            Icon::PanelLeftClose,
+            Icon::PanelLeftOpen,
+            Icon::Filter,
+            Icon::FolderPlus,
+            Icon::SquarePen,
+            Icon::Archive,
+            Icon::ArchiveRestore,
         ] {
             let px = rasterize(icon, 32);
             let ink = px.iter().filter(|&&a| a > 128).count();
