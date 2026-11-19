@@ -80,16 +80,25 @@ pub const ACTIONS: &[(Action, S, &str)] = &[
 ];
 
 #[derive(Clone, Debug)]
-pub enum ItemKind {
-    Action(Action),
+pub enum Item {
+    Action { action: Action, label: &'static str, hint: &'static str },
     History(String),
 }
 
-#[derive(Clone, Debug)]
-pub struct Item {
-    pub kind: ItemKind,
-    pub label: String,
-    pub hint: String,
+impl Item {
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Action { label, .. } => label,
+            Self::History(cmd) => cmd,
+        }
+    }
+
+    pub fn hint(&self) -> &'static str {
+        match self {
+            Self::Action { hint, .. } => hint,
+            Self::History(_) => t(S::PaletteHistoryHint),
+        }
+    }
 }
 
 pub struct Palette {
@@ -103,19 +112,9 @@ impl Palette {
     pub fn new() -> Palette {
         let mut items: Vec<Item> = ACTIONS
             .iter()
-            .map(|(a, label, hint)| Item {
-                kind: ItemKind::Action(*a),
-                label: t(*label).to_string(),
-                hint: hint.to_string(),
-            })
+            .map(|(action, label, hint)| Item::Action { action: *action, label: t(*label), hint })
             .collect();
-        for cmd in load_history(3000) {
-            items.push(Item {
-                kind: ItemKind::History(cmd.clone()),
-                label: cmd,
-                hint: t(S::PaletteHistoryHint).into(),
-            });
-        }
+        items.extend(load_history(3000).into_iter().map(Item::History));
         let mut p = Palette { query: String::new(), items, results: Vec::new(), selected: 0 };
         p.refilter();
         p
@@ -169,40 +168,44 @@ impl Palette {
 }
 
 /// Coincidencia difusa por subsecuencia. Premia letras consecutivas y comienzos de palabra.
-pub fn fuzzy(query: &str, text: &str) -> Option<i32> {
-    let q: Vec<char> = query.chars().flat_map(|c| c.to_lowercase()).filter(|c| !c.is_whitespace()).collect();
-    if q.is_empty() {
-        return Some(0);
+pub struct Fuzzy(Vec<char>);
+
+impl Fuzzy {
+    pub fn new(query: &str) -> Self {
+        Self(query.chars().flat_map(char::to_lowercase).filter(|c| !c.is_whitespace()).collect())
     }
-    let t: Vec<char> = text.chars().collect();
-    let mut qi = 0;
-    let mut score = 0;
-    let mut last: Option<usize> = None;
-    for (i, c) in t.iter().enumerate() {
-        if qi == q.len() {
-            break;
+
+    pub fn score(&self, text: &str) -> Option<i32> {
+        let mut query = self.0.iter();
+        let Some(mut want) = query.next() else { return Some(0) };
+        let mut score = 0;
+        let mut last = None;
+        let mut prev = ' ';
+        let mut chars = text.chars().enumerate();
+        while let Some((i, c)) = chars.next() {
+            let lower = if c.is_ascii() { c.to_ascii_lowercase() } else { c.to_lowercase().next().unwrap_or(c) };
+            if lower == *want {
+                score += 2;
+                if last == Some(i.wrapping_sub(1)) {
+                    score += 6;
+                }
+                if " /-_.:".contains(prev) {
+                    score += 8;
+                }
+                if let Some(l) = last {
+                    score -= ((i - l - 1) as i32).min(5);
+                }
+                let Some(next) = query.next() else {
+                    let len = i + 1 + chars.count();
+                    return Some(score - len as i32 / 16);
+                };
+                want = next;
+                last = Some(i);
+            }
+            prev = c;
         }
-        let lc = c.to_lowercase().next().unwrap_or(*c);
-        if lc == q[qi] {
-            score += 2;
-            if last == Some(i.wrapping_sub(1)) {
-                score += 6;
-            }
-            let prev = if i == 0 { ' ' } else { t[i - 1] };
-            if i == 0 || " /-_.:".contains(prev) {
-                score += 8;
-            }
-            if let Some(l) = last {
-                score -= ((i - l - 1) as i32).min(5);
-            }
-            last = Some(i);
-            qi += 1;
-        }
+        None
     }
-    if qi < q.len() {
-        return None;
-    }
-    Some(score - (t.len() as i32 / 16))
 }
 
 /// Lee el historial de zsh/bash (lo más reciente primero, sin duplicados).
@@ -293,9 +296,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn newest_unique_complete_commands() {
+        let text = concat!(
+            ": 1:0;old\r\n# comment\nold\n",
+            ": 2:0;two\\\nlines\n",
+            "\\\n  single  \\\n\n",
+            ": 3:0;old\nlast\\"
+        );
+        assert_eq!(recent_commands(text, 8), ["old", "single"]);
+        assert_eq!(recent_commands(text, 1), ["old"]);
+        assert!(recent_commands(text, 0).is_empty());
+    }
+
+    #[test]
+    fn large_history_keeps_complete_entries_and_finds_older_duplicates() {
+        let path = std::env::temp_dir().join(format!("midterm-palette-history-{}", std::process::id()));
+        let mut bytes = b"oldest\r\nprevious\r\n".to_vec();
+        bytes.extend(b"echo duplicate\r\n".repeat(20_000));
+        // 0x83 seguido de "|" representa una barra. Ni esta línea ni su continuación
+        // pueden convertirse en comandos independientes.
+        bytes.extend_from_slice(b"continued\x83|\r\nbody\r\nrecent\r\n");
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(recent_file(&path, 2).unwrap(), ["recent", "echo duplicate"]);
+        assert_eq!(recent_file(&path, 4).unwrap(), ["recent", "echo duplicate", "previous", "oldest"]);
+        // La ventana de 256 KiB arranca en mitad del primer comando. Su continuación
+        // («fragmento») tampoco debe aparecer cuando toca buscar más atrás.
+        let mut tail = b"abc\x83|\r\nfragmento\r\n".to_vec();
+        tail.push(b'#');
+        tail.resize(256 * 1024 - b"\nlast\n".len(), b'x');
+        tail.extend_from_slice(b"\nlast\n");
+        let mut bytes = b"old\nstart".to_vec();
+        bytes.extend(tail);
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(recent_file(&path, 2).unwrap(), ["last", "old"]);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn fuzzy_ranks_word_starts() {
-        assert!(fuzzy("nt", "New tab").unwrap() > fuzzy("nt", "Next pane").unwrap_or(-100));
-        assert!(fuzzy("xyz", "New tab").is_none());
-        assert!(fuzzy("git st", "git status").is_some());
+        assert!(Fuzzy::new("nt").score("New tab").unwrap() > Fuzzy::new("nt").score("Next pane").unwrap_or(-100));
+        assert!(Fuzzy::new("xyz").score("New tab").is_none());
+        assert!(Fuzzy::new("git st").score("git status").is_some());
     }
 }

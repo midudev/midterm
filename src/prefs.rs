@@ -8,7 +8,7 @@ use crate::draw::Ctx;
 use crate::font;
 use crate::i18n::{t, tf, Lang, S};
 use crate::layout::Rect;
-use crate::palette::fuzzy;
+use crate::palette::Fuzzy;
 use crate::renderer::L_TOP;
 use crate::themes;
 

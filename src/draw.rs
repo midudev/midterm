@@ -1795,19 +1795,19 @@ pub fn draw_palette(
             );
         }
         let ty = row.y + ((row.h - ui.h) / 2.0).round();
-        let keys = matches!(item.kind, ItemKind::Action(_));
-        let hint_w = if keys { ctx.keys_width(&item.hint) } else { ctx.text_width_in(&item.hint, UI) };
-        if matches!(item.kind, ItemKind::History(_)) {
+        let keys = matches!(item, Item::Action { .. });
+        let hint_w = if keys { ctx.keys_width(item.hint()) } else { ctx.text_width_in(item.hint(), UI) };
+        if !keys {
             ctx.text(L_TOP, mark_x, ty, "$", theme.muted, UI);
         }
-        let label = ctx.fit(&item.label, (right - hint_w - 2.0 * cw - text_x).max(cw), UI);
+        let label = ctx.fit(item.label(), (right - hint_w - 2.0 * cw - text_x).max(cw), UI);
         ctx.text(L_TOP, text_x, ty, &label, if tint > 0.0 { theme.fg } else { theme.fg.alpha(0.85) }, UI);
         if keys {
             let under = bg.mix(theme.accent, tint);
             let fg = if tint > 0.0 { theme.fg.mix(theme.muted, 0.3) } else { theme.muted };
-            ctx.keys(L_TOP, &item.hint, right, row.y + row.h / 2.0, under, fg);
+            ctx.keys(L_TOP, item.hint(), right, row.y + row.h / 2.0, under, fg);
         } else {
-            ctx.text(L_TOP, (right - hint_w).round(), ty, &item.hint, theme.muted, UI);
+            ctx.text(L_TOP, (right - hint_w).round(), ty, item.hint(), theme.muted, UI);
         }
     }
 }

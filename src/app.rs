@@ -1638,11 +1638,11 @@ impl App {
         Some(draw::palette_layout(&g.fonts, g.scale, g.window.inner_size().width as f32, top, n))
     }
 
-    fn run_palette_item(&mut self, kind: ItemKind) {
+    fn run_palette_item(&mut self, item: Item) {
         self.palette = None;
-        match kind {
-            ItemKind::Action(a) => self.do_action(a),
-            ItemKind::History(cmd) => {
+        match item {
+            Item::Action { action, .. } => self.do_action(action),
+            Item::History(cmd) => {
                 let ok = self.focused_pane().is_some_and(|p| {
                     let s = p.shared.lock();
                     s.at_prompt || !s.integration
@@ -1666,7 +1666,7 @@ impl App {
             Key::Named(NamedKey::Escape) => self.palette = None,
             Key::Named(NamedKey::Enter) => {
                 if let Some(item) = pal.selected_item().cloned() {
-                    self.run_palette_item(item.kind);
+                    self.run_palette_item(item);
                 }
             },
             Key::Named(NamedKey::ArrowUp) => pal.move_selection(-1),
@@ -2129,7 +2129,7 @@ impl App {
                 if let Some(i) = lay.rows.iter().position(|r| r.contains(x, y)) {
                     let idx = self.palette_scroll + i;
                     if let Some(item) = self.palette.as_ref().and_then(|p| p.item(idx)).cloned() {
-                        self.run_palette_item(item.kind);
+                        self.run_palette_item(item);
                     }
                 } else if !lay.rect.contains(x, y) {
                     self.palette = None;
