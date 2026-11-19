@@ -593,8 +593,9 @@ mod tests {
         let half = cover("M2.5 2h20v20h-20z", 24, false);
         assert!((half[12 * 24 + 2] - 0.5).abs() < 0.01);
         // El hueco de opencode solo existe con evenodd.
-        assert_eq!(cover(OPENCODE, 24, true)[12 * 24 + 12], 0.0);
-        assert_eq!(cover(OPENCODE, 24, true)[12 * 24 + 6], 1.0);
+        let opencode = cover(OPENCODE, 24, true);
+        assert_eq!(opencode[12 * 24 + 12], 0.0);
+        assert_eq!(opencode[12 * 24 + 6], 1.0);
         // Círculo con arcos compactos: área ≈ π·r².
         let circle = cover("M12 2a10 10 0 110 20 10 10 0 110-20z", 48, false);
         let area: f32 = circle.iter().sum::<f32>() / 4.0;
@@ -610,39 +611,34 @@ mod tests {
     #[test]
     fn every_agent_has_a_logo() {
         for agent in Agent::ALL {
-            let art = rasterize(of(agent), 32);
+            let art = rasterize(of(agent), 24);
             let ink = art.ink.as_ref().map_or(0, |v| v.iter().filter(|&&a| a > 128).count());
             let color = art.color.as_ref().map_or(0, |v| v.chunks_exact(4).filter(|px| px[3] > 128).count());
             let total = ink + color;
             // Se ve, pero no es un cuadrado lleno (salvo los logos que lo son de por sí).
-            assert!(total > 60 && total < 32 * 32 - 60, "{agent:?}: {total}");
-            assert!(art.ink.is_some() || art.color.is_some());
+            assert!(total > 32 && total < 24 * 24 - 32, "{agent:?}: {total}");
+            match agent {
+                Agent::Codex => assert!(art.color.is_none()),
+                Agent::Claude => assert!(art.ink.is_none()),
+                Agent::Kimi => assert!(ink > 0 && color > 0),
+                Agent::Antigravity => check_colored_arch(art.color.as_deref().unwrap()),
+                _ => {},
+            }
         }
-        // Monocromos con tinta; los de color, con su color.
-        assert!(rasterize(of(Agent::Codex), 24).color.is_none());
-        assert!(rasterize(of(Agent::Claude), 24).ink.is_none());
-        let kimi = rasterize(of(Agent::Kimi), 24);
-        assert!(kimi.ink.is_some() && kimi.color.is_some());
     }
 
-    #[test]
-    fn antigravity_is_a_colored_arch() {
-        let n = 48;
-        let art = rasterize(of(Agent::Antigravity), n as u32).color.unwrap();
-        let px = |x: f32, y: f32| {
-            let i = ((y * 2.0) as usize * n + (x * 2.0) as usize) * 4;
-            [art[i], art[i + 1], art[i + 2], art[i + 3]]
-        };
+    fn check_colored_arch(art: &[u8]) {
+        let px = |x: usize, y: usize| &art[(y * 24 + x) * 4..][..4];
         // Dentro del arco, opaco; debajo de él y en las esquinas, nada.
-        for (x, y) in [(12.0, 2.0), (12.0, 8.0), (3.0, 20.0), (21.0, 20.0)] {
+        for (x, y) in [(12, 2), (12, 8), (3, 20), (21, 20)] {
             assert_eq!(px(x, y)[3], 255, "{x} {y}");
         }
-        assert_eq!(px(12.0, 21.0)[3], 0);
-        assert_eq!(px(1.0, 2.0)[3], 0);
+        assert_eq!(px(12, 21)[3], 0);
+        assert_eq!(px(1, 2)[3], 0);
         // Premultiplicado: ningún canal pasa del alfa.
         assert!(art.chunks_exact(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));
         // Cálido arriba (amarillo, naranja) y azul en las patas.
-        let (top, l, r) = (px(12.0, 2.0), px(3.0, 20.0), px(21.0, 20.0));
+        let (top, l, r) = (px(12, 2), px(3, 20), px(21, 20));
         assert!(top[0] > top[2] && l[2] > l[0] && r[2] > r[0], "{top:?} {l:?} {r:?}");
     }
 }

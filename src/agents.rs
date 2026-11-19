@@ -29,7 +29,6 @@ pub enum Agent {
 }
 
 impl Agent {
-    #[cfg(test)]
     pub const ALL: [Agent; 17] = [
         Agent::Claude,
         Agent::Codex,
@@ -292,7 +291,7 @@ mod tests {
         let mut out = [0u8; 4096];
         let until = Instant::now() + Duration::from_secs(5);
         while pty.file().read(&mut out).map_or(true, |n| n == 0) && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(2));
         }
         // zsh no cede el terminal hasta que se lee lo que ha escrito, como hace el hilo lector.
         let wait = |want: Option<Agent>| {
@@ -304,7 +303,7 @@ mod tests {
                 if got == want || Instant::now() > until {
                     return got;
                 }
-                std::thread::sleep(Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(2));
             }
         };
         assert_eq!(wait(None), None);

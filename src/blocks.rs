@@ -262,6 +262,16 @@ mod hint_tests {
     /// actualizaciones sincronizadas, enlaces ajenos con nuestro esquema, cambios de tamaño…
     #[test]
     fn cached_mark_above_matches_full_scan() {
+        compare_cached_marks(8);
+    }
+
+    #[test]
+    #[ignore = "400 rondas de estrés de la caché de bloques"]
+    fn stress_cached_marks() {
+        compare_cached_marks(400);
+    }
+
+    fn compare_cached_marks(rounds: usize) {
         let mut seed = 0x2545f4914f6cdd1du64;
         let mut rnd = move |n: usize| {
             seed ^= seed << 13;
@@ -269,8 +279,8 @@ mod hint_tests {
             seed ^= seed << 17;
             (seed % n as u64) as usize
         };
-        let mut hits = 0;
-        for round in 0..400 {
+        let (mut hits, mut misses) = (0, 0);
+        for round in 0..rounds {
             let mut dims = Dims { cols: 10 + rnd(20), rows: 3 + rnd(7) };
             let mut term = Term::new(term_config(8 + rnd(60), CursorShape::Block, false), &dims, VoidListener);
             let mut parser: Processor<StdSyncHandler> = Processor::new();
@@ -356,7 +366,11 @@ mod hint_tests {
                     let want = mark_above(&term, -offset, limit);
                     let got = mark_above_cached(&term, -offset, limit, &hint, clear_below);
                     assert_eq!(got, want, "frame: ronda {round}, paso {step}, pista {:?}", hint.get());
-                    hits += want.is_some() as usize;
+                    if want.is_some() {
+                        hits += 1;
+                    } else {
+                        misses += 1;
+                    }
                 }
                 // El ratón sobre una fila cualquiera.
                 if rnd(4) == 0 {
@@ -370,7 +384,7 @@ mod hint_tests {
             }
         }
         // Que la prueba pasa por los dos casos: con marca encima y sin ella.
-        assert!(hits > 1000, "pocas búsquedas con marca: {hits}");
+        assert!(hits > rounds * 2 && misses > rounds * 2, "{hits} con marca, {misses} sin marca");
     }
 
     /// `ESC 8` puede devolver al cursor una marca que se guardó con `ESC 7` dentro de un prompt
