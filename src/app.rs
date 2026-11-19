@@ -194,9 +194,9 @@ pub struct App {
     marquees: Vec<draw::Marquee>,
     marquee_wake: Option<Instant>,
     /// Parpadeo del cursor: última actividad (escribir, moverse el cursor…), qué cursor
-    /// parpadea (panel y posición) y la opacidad con que se dibujó en el último frame.
+    /// parpadea (`Caret`) y la opacidad con que se dibujó en el último frame.
     blink_epoch: Instant,
-    blink_at: Option<(usize, Point)>,
+    blink_at: Option<Caret>,
     /// El último frame le pasó el parpadeo del cursor a Core Animation (ver `blink`).
     blink_drawn: bool,
     /// Fundido del primer prompt de los paneles visibles: paso dibujado en el último frame.
@@ -2237,7 +2237,7 @@ impl App {
             self.mouse
                 .selecting
                 .or(self.mouse.reporting.map(|r| r.0))
-                .and_then(|id| self.layout.panes.iter().find(|(p, _)| *p == id).copied())
+                .and_then(|id| self.layout.rect_of(id).map(|r| (id, r)))
         }) else {
             return;
         };
@@ -2488,16 +2488,22 @@ impl App {
             return;
         }
         if button == MouseButton::Left {
-            let now = Instant::now();
-            let double = self.mouse.last_bar_click.is_some_and(|t| now.duration_since(t) < Duration::from_millis(400));
-            // Tras un doble clic el siguiente vuelve a ser el primero: un triple no deshace el zoom.
-            self.mouse.last_bar_click = if double { None } else { Some(now) };
-            if let Some(g) = &self.gfx {
-                if double {
-                    windows::titlebar_double_click(&g.window);
-                } else {
-                    let _ = g.window.drag_window();
-                }
+            self.titlebar_press();
+        }
+    }
+
+    /// Clic en la barra de la ventana (fuera de las pestañas y los botones): la mueve o, con
+    /// doble clic, hace lo que diga macOS (ampliarla o minimizarla).
+    fn titlebar_press(&mut self) {
+        let now = Instant::now();
+        let double = self.mouse.last_bar_click.is_some_and(|t| now.duration_since(t) < Duration::from_millis(400));
+        // Tras un doble clic el siguiente vuelve a ser el primero: un triple no deshace el zoom.
+        self.mouse.last_bar_click = if double { None } else { Some(now) };
+        if let Some(g) = &self.gfx {
+            if double {
+                windows::titlebar_double_click(&g.window);
+            } else {
+                let _ = g.window.drag_window();
             }
         }
     }
@@ -2597,7 +2603,7 @@ impl App {
         }
 
         if let Some((pid, code)) = self.mouse.reporting {
-            if let Some(rect) = self.layout.panes.iter().find(|(p, _)| *p == pid).map(|(_, r)| *r) {
+            if let Some(rect) = self.layout.rect_of(pid) {
                 if let Some((pt, _)) = self.grid_point(pid, rect, x, y) {
                     let mode = self.panes.get(&pid).map(|p| *p.shared.lock().term.mode()).unwrap_or(TermMode::empty());
                     let cell = (pt.line.0, pt.column.0);
@@ -2613,7 +2619,7 @@ impl App {
         }
 
         if let (Some(pid), true) = (self.mouse.selecting, self.mouse.left_down) {
-            let Some(rect) = self.layout.panes.iter().find(|(p, _)| *p == pid).map(|(_, r)| *r) else { return };
+            let Some(rect) = self.layout.rect_of(pid) else { return };
             let scale = self.gfx.as_ref().map(|g| g.scale).unwrap_or(1.0);
             let (px, py) = self.mouse.press_pos;
             if (x - px).abs() > 3.0 * scale || (y - py).abs() > 3.0 * scale {
@@ -3043,8 +3049,8 @@ impl App {
                 }
             }
             if let Some((pid, a)) = flash.filter(|_| !diff_covers) {
-                if let Some((_, r)) = self.layout.panes.iter().find(|(p, _)| *p == pid) {
-                    draw::draw_flash(&mut ctx, *r, a);
+                if let Some(r) = self.layout.rect_of(pid) {
+                    draw::draw_flash(&mut ctx, r, a);
                 }
             }
             let active_divider = self.mouse.divider.map(|(i, _)| i).or(self.hovered_divider);
@@ -3091,7 +3097,7 @@ impl App {
                 }
             }
             if let (Some(hv), Some(p)) = (self.peek.hover.as_ref(), self.peek.shown.as_ref()) {
-                let rect = self.layout.panes.iter().find(|(id, _)| *id == hv.pane).map(|(_, r)| *r);
+                let rect = self.layout.rect_of(hv.pane);
                 let pane = self.panes.get(&hv.pane);
                 if let (Some(r), Some(pane), false) = (rect, pane, diff_covers || self.palette.is_some()) {
                     let ch = ctx.fonts.cell_h;

@@ -895,7 +895,7 @@ impl Renderer {
             self.cache.insert((c, style), None);
             return None;
         }
-        let (data, color) = match &g.buffer {
+        let (data, color) = match g.buffer {
             BitmapBuffer::Rgb(buf) => {
                 let mut out = Vec::with_capacity((g.width * g.height) as usize);
                 for px in buf.chunks_exact(3) {
@@ -903,7 +903,7 @@ impl Renderer {
                 }
                 (out, false)
             },
-            BitmapBuffer::Rgba(buf) => (buf.clone(), true),
+            BitmapBuffer::Rgba(buf) => (buf, true),
         };
         let uv = self.upload(color, g.width, g.height, &data)?;
         let entry =

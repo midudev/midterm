@@ -113,13 +113,18 @@ impl Ctx<'_> {
             return s.to_string();
         }
         let room = max - self.fonts.advance('…', style);
-        let chars: Vec<char> = s.chars().collect();
-        let (mut start, mut w) = (chars.len(), 0.0);
-        while start > 0 && w + self.fonts.advance(chars[start - 1], style) <= room {
-            start -= 1;
-            w += self.fonts.advance(chars[start], style);
+        let (mut start, mut w) = (s.len(), 0.0);
+        for (i, c) in s.char_indices().rev() {
+            w += self.fonts.advance(c, style);
+            if w > room {
+                break;
+            }
+            start = i;
         }
-        std::iter::once('…').chain(chars[start..].iter().copied()).collect()
+        let mut out = String::with_capacity('…'.len_utf8() + s.len() - start);
+        out.push('…');
+        out.push_str(&s[start..]);
+        out
     }
 
     /// Lo que le falta a `s` para caber entre `l` y `r` (0 si cabe).
@@ -916,7 +921,7 @@ pub(crate) fn whole_chip_at<T>(term: &Term<T>, line: Line, col: usize) -> Option
     }
     let row = &term.grid()[line];
     let link = chip_of(&row[Column(col)])?;
-    let same = |c: usize| chip_of(&row[Column(c)]).as_ref() == Some(&link);
+    let same = |c: usize| row[Column(c)].hyperlink().as_ref() == Some(&link);
     let start = (0..col).rev().take_while(|&c| same(c)).last().unwrap_or(col);
     let end = (col + 1..term.columns()).take_while(|&c| same(c)).last().unwrap_or(col);
     (!chip_split(term, line, start, end, &link)).then_some(link)
@@ -962,7 +967,7 @@ fn prompt_chips<T>(
                 continue;
             };
             let start = c;
-            while c + 1 < cols && chip_of(&row[Column(c + 1)]).as_ref() == Some(&link) {
+            while c + 1 < cols && row[Column(c + 1)].hyperlink().as_ref() == Some(&link) {
                 c += 1;
             }
             let split = chip_split(term, line, start, c, &link);

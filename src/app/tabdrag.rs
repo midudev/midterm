@@ -229,7 +229,7 @@ impl App {
                     h.slot = Some(slot)
                 },
                 Target::Pane { win, pane, dir } if win == id => {
-                    h.area = self.layout.panes.iter().find(|(p, _)| *p == pane).map(|(_, r)| half(*r, dir));
+                    h.area = self.layout.rect_of(pane).map(|r| half(r, dir));
                 },
                 _ => {},
             }

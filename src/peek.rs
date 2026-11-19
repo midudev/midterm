@@ -971,7 +971,7 @@ pub fn draw_card(ctx: &mut Ctx, p: &Preview, mouse: (f32, f32), row: (f32, f32),
                 );
                 let mut col = 0usize;
                 let mut si = 0;
-                for (bi, c) in l.text.char_indices() {
+                for (ci, (bi, c)) in l.text.char_indices().enumerate() {
                     while si < l.spans.len() && bi as u32 >= l.spans[si].0 {
                         si += 1;
                     }

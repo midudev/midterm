@@ -51,7 +51,14 @@ pub fn read_file() -> Vec<Entry> {
     candidates.push(home.join(".zsh_history"));
     candidates.push(home.join(".zhistory"));
     candidates.push(home.join(".bash_history"));
-    candidates.iter().find_map(|p| read_tail(p)).map(|b| parse(&b)).unwrap_or_default()
+    candidates
+        .iter()
+        .find_map(|p| read_tail(p))
+        .map(|mut b| {
+            demetafy(&mut b);
+            parse(&b)
+        })
+        .unwrap_or_default()
 }
 
 fn read_tail(path: &std::path::Path) -> Option<Vec<u8>> {
@@ -563,6 +570,13 @@ mod tests {
 
     fn e(cmd: &str, when: Option<u64>) -> Entry {
         Entry { cmd: cmd.into(), when }
+    }
+
+    #[test]
+    fn zsh_meta_bytes_are_decoded_in_place() {
+        let mut bytes = vec![b'a', 0x83, 0xa3, b'b', 0x83, 0x20, 0x83];
+        demetafy(&mut bytes);
+        assert_eq!(bytes, [b'a', 0x83, b'b', 0]);
     }
 
     #[test]

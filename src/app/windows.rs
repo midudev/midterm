@@ -58,7 +58,7 @@ per_window! {
     marquees: Vec<draw::Marquee> = Vec::new(),
     marquee_wake: Option<Instant> = None,
     blink_epoch: Instant = Instant::now(),
-    blink_at: Option<(usize, Point)> = None,
+    blink_at: Option<Caret> = None,
     blink_drawn: bool = false,
     fade_drawn: Option<u64> = None,
     scrollbar_drawn: Option<u64> = None,
@@ -294,15 +294,14 @@ impl App {
     }
 
     /// Todas las ventanas, la actual primero.
-    pub(super) fn windows(&self) -> Vec<WinView<'_>> {
-        let mut out = vec![WinView { current: true, tabs: &self.tabs, active: self.active, focused: self.focused }];
-        out.extend(self.others.iter().filter(|w| w.gfx.is_some()).map(|w| WinView {
+    pub(super) fn windows(&self) -> impl Iterator<Item = WinView<'_>> {
+        let current = WinView { current: true, tabs: &self.tabs, active: self.active, focused: self.focused };
+        std::iter::once(current).chain(self.others.iter().filter(|w| w.gfx.is_some()).map(|w| WinView {
             current: false,
             tabs: &w.tabs,
             active: w.active,
             focused: w.focused,
-        }));
-        out
+        }))
     }
 
     pub(super) fn cur_id(&self) -> Option<WindowId> {
@@ -401,21 +400,22 @@ impl App {
         Some((pos, g.window.inner_size().to_logical(s)))
     }
 
-    /// Abre una ventana y la deja como actual. Devuelve false si no se ha podido (la pestaña,
-    /// si la había, vuelve a la ventana de antes).
-    pub(super) fn open_window(&mut self, el: &ActiveEventLoop, req: NewWindow) -> bool {
+    /// Abre una ventana sin pestañas y la deja como actual. Si no se puede, avisa en la de antes
+    /// (que sigue siendo la actual) y devuelve false.
+    pub(super) fn open_bare_window(
+        &mut self,
+        el: &ActiveEventLoop,
+        pos: Option<LogicalPosition<f64>>,
+        size: Option<LogicalSize<f64>>,
+        zoom: f32,
+    ) -> bool {
         let mut prev = Win::new();
-        prev.zoom = req.zoom;
+        prev.zoom = zoom;
         self.exchange(&mut prev);
-        match self.init_gfx(el, req.size, req.pos) {
+        match self.init_gfx(el, size, pos) {
             Ok(g) => self.gfx = Some(g),
             Err(e) => {
                 self.exchange(&mut prev);
-                if let Some(tab) = req.tab {
-                    self.tabs.push(tab);
-                    self.active = self.tabs.len() - 1;
-                    self.structure_changed();
-                }
                 self.toast(e);
                 return false;
             },
