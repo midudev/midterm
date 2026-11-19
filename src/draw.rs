@@ -1,10 +1,9 @@
 //! Construcción de cada frame: paneles, bloques, pestañas, buscador y paleta.
 
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Direction, Line, Point};
+use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
 use alacritty_terminal::term::color::Colors;
-use alacritty_terminal::term::search::{Match, RegexIter, RegexSearch};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Rgb};
 use alacritty_terminal::Term;
@@ -16,9 +15,10 @@ use crate::config::{Color, Theme};
 use crate::font::{self, Fonts};
 use crate::icons::Icon;
 use crate::layout::{Divider, Rect};
-use crate::palette::{ItemKind, Palette};
+use crate::palette::{Item, Palette};
 use crate::pane::{Activity, Pane};
 use crate::renderer::{Frame, Renderer, L_CURSOR, L_DECOR, L_PANE_UI, L_TERM, L_TOP, L_UI};
+use crate::search::{self, Match, Needle};
 
 pub struct Ctx<'a> {
     pub frame: &'a mut Frame,
@@ -316,7 +316,7 @@ pub fn query_color(index: usize, theme: &Theme, colors: &Colors) -> Color {
 pub struct Search {
     pub pane: usize,
     pub query: String,
-    pub regex: Option<RegexSearch>,
+    pub needle: Option<Needle>,
     pub current: Option<Match>,
     /// Coincidencias en todo el panel (hasta `SEARCH_CAP`).
     pub count: usize,
@@ -331,23 +331,27 @@ pub const SEARCH_CAP: usize = 10_000;
 
 impl Search {
     pub fn new(pane: usize) -> Search {
-        Search { pane, query: String::new(), regex: None, current: None, count: 0, index: None, hover: None }
+        Search { pane, query: String::new(), needle: None, current: None, count: 0, index: None, hover: None }
     }
 
     /// Cuenta las coincidencias de todo el panel y dónde cae entre ellas la actual.
     pub fn recount<T>(&mut self, term: &Term<T>) {
         self.count = 0;
         self.index = None;
-        let Some(re) = self.regex.as_mut() else { return };
+        let Some(needle) = &self.needle else { return };
         let start = Point::new(term.topmost_line(), Column(0));
         let end = Point::new(term.bottommost_line(), term.last_column());
         let current = self.current.as_ref().map(|m| *m.start());
-        for (i, m) in RegexIter::new(start, end, Direction::Right, term, re).take(SEARCH_CAP).enumerate() {
+        let (mut count, mut index) = (0, None);
+        search::each(term, needle, start, end, &mut |m| {
+            count += 1;
             if Some(*m.start()) == current {
-                self.index = Some(i + 1);
+                index = Some(count);
             }
-            self.count = i + 1;
-        }
+            count < SEARCH_CAP
+        });
+        self.count = count;
+        self.index = index;
     }
 }
 
@@ -437,10 +441,10 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
     let mut current: Option<Match> = None;
     if let Some(s) = d.search {
         current = s.current.clone();
-        if let Some(re) = s.regex.as_mut() {
+        if let Some(needle) = &s.needle {
             let start = Point::new(Line(-offset), Column(0));
             let end = Point::new(Line(rows as i32 - 1 - offset), Column(cols - 1));
-            matches = RegexIter::new(start, end, Direction::Right, term, re).take(500).collect();
+            matches = search::within(term, needle, start, end, 500);
         }
     }
 
@@ -488,6 +492,9 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
         }
     }
 
+    // La rejilla, los chips y las coincidencias van en el mismo orden (fila, columna).
+    let mut matches = matches.as_slice();
+    let mut split_chips = chips.iter().filter(|c| c.split).peekable();
     for ind in content.display_iter {
         let p = ind.point;
         let row = p.line.0 + offset;
@@ -504,6 +511,10 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
             continue;
         }
         let col = p.column.0;
+        while matches.first().is_some_and(|m| *m.end() < p) {
+            matches = &matches[1..];
+        }
+        let hit = matches.first().filter(|m| *m.start() <= p);
         // Una celda vacía, sin fondo, selección, búsqueda ni cursor encima, no pinta nada: es lo
         // que más hay en pantalla y así no se le resuelven colores ni estilos.
         if cell.c == ' '
@@ -512,12 +523,13 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
             && cell.flags.difference(Flags::WRAPLINE).is_empty()
             && !(cursor_visible && p == cursor_pt)
             && !selection.is_some_and(|s| s.contains(p))
-            && !matches.iter().any(|m| m.contains(&p))
+            && hit.is_none()
         {
             continue;
         }
         // Lo que queda de un chip partido no se pinta (ni su texto).
-        if chips.iter().any(|c| c.split && c.row == row as usize && (c.start..=c.end).contains(&col)) {
+        while split_chips.next_if(|c| (c.row, c.end) < (row as usize, col)).is_some() {}
+        if split_chips.peek().is_some_and(|c| c.row == row as usize && c.start <= col) {
             continue;
         }
         let x = ox + col as f32 * cw + row_dx[row as usize];
@@ -545,7 +557,7 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
             bg = theme.selection;
             bg_default = false;
         }
-        if let Some(m) = matches.iter().find(|m| m.contains(&p)) {
+        if let Some(m) = hit {
             let is_current = current.as_ref().is_some_and(|c| c == m);
             bg = if is_current { theme.search_current } else { theme.search_match };
             if is_current {

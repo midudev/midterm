@@ -8,7 +8,6 @@ use alacritty_terminal::event::{Event as TermEvent, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Boundary, Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
-use alacritty_terminal::term::search::RegexSearch;
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::{ClearMode, CursorShape, Handler};
 use winit::application::ApplicationHandler;
@@ -294,17 +293,6 @@ fn useful_title<'a>(path: &str, cmd: Option<&str>, title: Option<&'a str>, agent
         || program.is_some_and(same)
         || agent.is_some_and(same);
     (!redundant).then_some(t)
-}
-
-fn regex_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        if "\\.+*?()|[]{}^$#&-~".contains(c) {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
 }
 
 impl App {
@@ -1394,18 +1382,18 @@ impl App {
         let Some(s) = self.search.as_mut() else { return };
         let Some(p) = self.panes.get(&s.pane) else { return };
         if s.query.is_empty() {
-            s.regex = None;
+            s.needle = None;
             s.current = None;
             s.count = 0;
             s.index = None;
             self.redraw();
             return;
         }
-        s.regex = RegexSearch::new(&regex_escape(&s.query)).ok();
+        s.needle = crate::search::Needle::new(&s.query);
         let mut t = p.shared.lock();
-        if let Some(re) = s.regex.as_mut() {
+        if let Some(needle) = &s.needle {
             let origin = Point::new(t.term.bottommost_line(), t.term.last_column());
-            s.current = t.term.search_next(re, origin, Direction::Left, Side::Left, None);
+            s.current = crate::search::next(&t.term, needle, origin, Direction::Left);
             if let Some(m) = &s.current {
                 let pt = *m.start();
                 t.term.scroll_to_point(pt);
@@ -1419,14 +1407,14 @@ impl App {
     fn search_step(&mut self, dir: Direction) {
         let Some(s) = self.search.as_mut() else { return };
         let Some(p) = self.panes.get(&s.pane) else { return };
-        let Some(re) = s.regex.as_mut() else { return };
+        let Some(needle) = &s.needle else { return };
         let mut t = p.shared.lock();
         let origin = match (&s.current, dir) {
             (Some(m), Direction::Left) => m.start().sub(&t.term, Boundary::None, 1),
             (Some(m), Direction::Right) => m.end().add(&t.term, Boundary::None, 1),
             (None, _) => Point::new(t.term.bottommost_line(), t.term.last_column()),
         };
-        s.current = t.term.search_next(re, origin, dir, Side::Left, None);
+        s.current = crate::search::next(&t.term, needle, origin, dir);
         if let Some(m) = &s.current {
             let pt = *m.start();
             t.term.scroll_to_point(pt);
@@ -1443,8 +1431,8 @@ impl App {
         if self.diff_covers() {
             return None;
         }
-        let (_, r) = self.layout.panes.iter().find(|(p, _)| *p == s.pane)?;
-        Some(draw::search_layout(&g.fonts, g.scale, *r))
+        let r = self.layout.rect_of(s.pane)?;
+        Some(draw::search_layout(&g.fonts, g.scale, r))
     }
 
     /// El botón del buscador bajo (x, y), si se puede pulsar: ↑ y ↓ solo con coincidencias.
