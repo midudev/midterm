@@ -10,7 +10,7 @@ use crate::agents::Agent;
 
 /// Cómo se pinta una capa.
 #[derive(Clone, Copy)]
-enum Paint {
+pub(crate) enum Paint {
     /// Color del título de la pestaña.
     Ink,
     /// Color fijo (0xRRGGBB).
@@ -21,7 +21,7 @@ enum Paint {
 }
 
 #[derive(Clone, Copy)]
-struct Layer {
+pub(crate) struct Layer {
     d: &'static str,
     evenodd: bool,
     paint: Paint,
@@ -46,12 +46,18 @@ const fn solid(d: &'static str, rgb: u32) -> Layer {
 }
 
 /// Capa de las versiones en color, que usan la regla por defecto (`nonzero`).
-const fn colored(d: &'static str, paint: Paint, blur: f32) -> Layer {
+pub(crate) const fn colored(d: &'static str, paint: Paint, blur: f32) -> Layer {
     Layer { d, evenodd: false, paint, blur }
 }
 
-const fn logo(layers: &'static [Layer]) -> Logo {
+pub(crate) const fn logo(layers: &'static [Layer]) -> Logo {
     Logo { layers, clip: None }
+}
+
+/// Un trazado monocromo con la regla por defecto (`nonzero`), teñido con el color de quien lo
+/// dibuja: los logos de Simple Icons cuyo color de marca es el negro.
+pub(crate) const fn mono(d: &'static str) -> Layer {
+    Layer { d, evenodd: false, paint: Paint::Ink, blur: 0.0 }
 }
 
 pub fn of(agent: Agent) -> &'static Logo {

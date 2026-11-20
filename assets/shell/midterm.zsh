@@ -132,7 +132,7 @@ _midterm_build_prompt() {
   # icono, sus dos celdas.
   local -a chips widths
   local t=${(%):-%(5~|…/%3~|%~)}
-  chips=("${o}dir${c} %F{8}  %f%B%(5~|…/%3~|%~)%b ${x}")
+  chips=("${o}dir${c} %F{8}  %f%(5~|…/%3~|%~) ${x}")
   widths=($(( ${(m)#t} + 4 )))
   local -a git_fields
   git_fields=(${(s: :)_midterm_git_cache[$PWD]})
@@ -140,19 +140,24 @@ _midterm_build_prompt() {
     local files=$git_fields[1] add=$git_fields[2] del=$git_fields[3] head=$git_fields[4]
     head=${head//\%/%%}
     t=${(%):-%30>…>${head}%>>}
-    chips+=("${o}git${c} %F{green}  %B%30>…>${head}%>>%b%f ${x}")
+    chips+=("${o}git${c} %F{green}  %30>…>${head}%>>%f ${x}")
     widths+=($(( ${(m)#t} + 4 )))
+    # Sin cambios no hay chip: «±0» no dice nada. midterm dibuja las cifras en letra pequeña.
     if (( files )); then
-      local d="%F{yellow}± %B${files}%b%f"
-      t="± ${files}"
+      local d="%F{yellow}±${files}%f"
+      t="±${files}"
       (( add )) && d+=" %F{green}+${add}%f" t+=" +${add}"
       (( del )) && d+=" %F{red}-${del}%f" t+=" -${del}"
       chips+=("${o}diff${c} ${d} ${x}")
-    else
-      chips+=("${o}diff${c} %F{8}± %B0%b%f ${x}")
-      t="± 0"
+      widths+=($(( ${(m)#t} + 2 )))
     fi
-    widths+=($(( ${(m)#t} + 2 )))
+  fi
+  # El logo del proyecto: un hueco de dos celdas y una de margen a cada lado.
+  local tech
+  _midterm_tech
+  if [[ -n $tech ]]; then
+    chips+=("${o}tech-${tech}${c}    ${x}")
+    widths+=(4)
   fi
   # La colocación solo cambia en los anchos que suman lo de algunos chips: se monta una
   # versión para cada uno y `_midterm_ps1_pick` (que evalúa PROMPT) elige la que toca.
@@ -183,6 +188,58 @@ _midterm_build_prompt() {
   PROMPT="\${_midterm_ps1[${_midterm_ps1_pick}]}"
 }
 
+# ¿Hay en `$d` (del que llama) alguno de estos ficheros?
+_midterm_has() {
+  local f
+  for f; do [[ -e $d/$f ]] && return 0; done
+  return 1
+}
+
+# El logo del proyecto, uno solo (midterm lo dibuja, ver `src/techs.rs`): rust, python, bun, ts,
+# node o js, el primero que encaje en ese orden. Manda la carpeta; si en ella no hay proyecto,
+# la raíz del repo. Solo mira ficheros, sin lanzar nada, así que cabe en cada prompt. Lo deja
+# en `tech` (del que llama), vacío si no hay proyecto.
+_midterm_tech() {
+  emulate -L zsh
+  setopt extended_glob
+  tech=
+  local root=$PWD
+  while [[ $root != / && ! -e $root/.git ]]; do root=${root:h}; done
+  # En la home o en la raíz, fuera de un repo, no hay proyecto.
+  [[ ! -e $root/.git && ( $PWD == $HOME || $PWD == / ) ]] && return
+  local -a dirs
+  dirs=($PWD)
+  [[ -e $root/.git && $root != $PWD ]] && dirs+=($root)
+  local d
+  for d in $dirs; do
+    if _midterm_has Cargo.toml; then
+      tech=rust
+    elif _midterm_has pyproject.toml requirements.txt setup.py Pipfile uv.lock; then
+      tech=python
+    elif _midterm_has package.json tsconfig.json; then
+      tech=js
+    else
+      continue
+    fi
+    break
+  done
+  [[ $tech == js ]] || return 0
+  # Del proyecto JS se miran las dos carpetas: en un monorepo el lockfile solo está en la raíz.
+  local f pkg=
+  for d in $dirs; do
+    _midterm_has bun.lock bun.lockb bunfig.toml && { tech=bun; return; }
+  done
+  for d in $dirs; do
+    _midterm_has tsconfig.json && { tech=ts; return; }
+    [[ -r $d/package.json ]] && { IFS= read -rd '' f < $d/package.json; pkg+=$f; }
+  done
+  # `"typescript":` en dependencies o devDependencies.
+  [[ $pkg == *\"typescript\"[[:space:]]#:* ]] && { tech=ts; return; }
+  for d in $dirs; do
+    _midterm_has package-lock.json pnpm-lock.yaml yarn.lock .nvmrc .node-version && { tech=node; return; }
+  done
+}
+
 # Coloca `chips` (de anchos `widths`) en filas de `$1` columnas y devuelve el prompt en REPLY.
 # Con `$2` reserva exactamente ese número de filas de chips en el prompt activo. Una fila vacía
 # arriba separa los bloques y otra debajo de cada fila sostiene los chips. Llevan un espacio para que tengan
@@ -194,6 +251,8 @@ _midterm_layout_prompt() {
   for (( i = 1; i <= $#chips; i++ )); do
     (( widths[i] > cols )) && continue
     if (( used && used + widths[i] > cols )); then
+      # El logo no abre fila: si no cabe al lado de los demás, no sale.
+      [[ ${chips[i]} == *chip=tech-* ]] && continue
       (( limit && rows == limit )) && continue
       (( ++rows ))
       ps+=$'\n \n'

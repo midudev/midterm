@@ -373,7 +373,7 @@ impl Scanner {
             .unwrap_or(&[])
             .iter()
             .filter(|b| b.is_ascii_alphanumeric() || **b == b'-')
-            .take(16)
+            .take(64)
             .map(|&b| b as char)
             .collect();
         if kind.is_empty() {

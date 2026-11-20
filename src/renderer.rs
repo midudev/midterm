@@ -44,6 +44,11 @@ const ICON_STYLE: u8 = 0xFF;
 /// Estilos de los logos de los agentes: la parte que se tiñe y la que tiene color propio.
 const LOGO_INK_STYLE: u8 = 0xFE;
 const LOGO_COLOR_STYLE: u8 = 0xFD;
+/// Lo mismo para los logos de las tecnologías del chip del prompt (`techs`).
+const TECH_INK_STYLE: u8 = 0xFB;
+const TECH_COLOR_STYLE: u8 = 0xFA;
+/// Estilo de los anillos de progreso: la clave lleva el tamaño y el porcentaje.
+const RING_STYLE: u8 = 0xFC;
 /// Frames que pueden estar en vuelo a la vez (los mismos que drawables tiene la capa).
 const SLOTS: usize = 3;
 /// Tras un frame sincronizado con el cambio de tamaño, los que lo siguen durante este tiempo
@@ -927,17 +932,49 @@ impl Renderer {
         Some(entry)
     }
 
+    /// Anillo de progreso de `size` px de lado (menos de 256) con el arco de `percent`, de 0 a
+    /// 100 (ver `icons::ring`). Se dibuja como los iconos; el trazo crece con el tamaño.
+    pub fn ring(&mut self, size: u32, percent: u8) -> Option<GlyphEntry> {
+        let percent = percent.min(100);
+        // Por debajo de los sustitutos de UTF-16: 255 × 128 + 100 < 0xD800.
+        let c = char::from_u32(size * 128 + u32::from(percent)).filter(|_| size > 0 && size < 256)?;
+        let key = (c, RING_STYLE);
+        if let Some(e) = self.cache.get(&key) {
+            return *e;
+        }
+        let data = crate::icons::ring(size, (size as f32 * 0.2).max(1.5), percent);
+        let uv = self.upload(false, size as i32, size as i32, &data)?;
+        let s = size as f32;
+        let entry = GlyphEntry { left: 0.0, top: 0.0, w: s, h: s, uv, color: false };
+        self.cache.insert(key, Some(entry));
+        Some(entry)
+    }
+
     /// Logo de un agente de `size` px de lado: la parte que se tiñe con el color del título y la
     /// que tiene color propio (puede faltar cualquiera de las dos). Se dibujan una encima de
     /// otra, como los iconos, con la parte superior como línea base.
     pub fn logo(&mut self, agent: Agent, size: u32) -> (Option<GlyphEntry>, Option<GlyphEntry>) {
         let c = agent.cache_key(size);
-        let keys = [(c, LOGO_INK_STYLE), (c, LOGO_COLOR_STYLE)];
+        self.logo_art([(c, LOGO_INK_STYLE), (c, LOGO_COLOR_STYLE)], crate::logos::of(agent), size)
+    }
+
+    /// Logo de una tecnología del proyecto (el chip del prompt), como `logo`.
+    pub fn tech_logo(&mut self, tech: crate::techs::Tech, size: u32) -> (Option<GlyphEntry>, Option<GlyphEntry>) {
+        let c = tech.cache_key(size);
+        self.logo_art([(c, TECH_INK_STYLE), (c, TECH_COLOR_STYLE)], tech.logo(), size)
+    }
+
+    fn logo_art(
+        &mut self,
+        keys: [(char, u8); 2],
+        logo: &crate::logos::Logo,
+        size: u32,
+    ) -> (Option<GlyphEntry>, Option<GlyphEntry>) {
         let cached = keys.map(|k| self.cache.get(&k).copied());
         if let [Some(ink), Some(own)] = cached {
             return (ink, own);
         }
-        let art = crate::logos::rasterize(crate::logos::of(agent), size);
+        let art = crate::logos::rasterize(logo, size);
         let s = size as f32;
         let mut out = [None; 2];
         for (i, data) in [art.ink, art.color].into_iter().enumerate() {

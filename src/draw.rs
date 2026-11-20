@@ -1,6 +1,6 @@
 //! Construcción de cada frame: paneles, bloques, pestañas, buscador y paleta.
 
-use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::{Dimensions, Row};
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
 use alacritty_terminal::term::color::Colors;
@@ -506,41 +506,68 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
     let selection = content.selection;
     let live_prompt = if shared.at_prompt { shared.blocks.back().map(|b| b.id) } else { None };
 
-    // Chips del prompt (carpeta, rama, cambios). Ocupan su fila y parte de la vacía de debajo,
-    // así que el texto de esa fila baja para quedar centrado. Van antes que las celdas.
-    // La fila entera se corre `inset` a la izquierda para que el borde del primer chip quede
-    // en la columna del cursor de la fila de abajo.
-    // El primer prompt del panel aparece con un fundido rápido (fondo, icono y texto).
-    let chips = if !alt && shared.integration { prompt_chips(term, offset, rows, cols, theme, colors) } else { vec![] };
+    // Chips del prompt (carpeta, rama, cambios y logos del proyecto). Sin caja: solo su icono
+    // y su texto. Ocupan su fila y parte de la vacía de debajo, así que el texto de esa fila baja
+    // para quedar centrado. Van antes que las celdas. La fila entera se corre `inset` a la
+    // izquierda: el espacio con que empieza cada chip queda fuera y el primer icono, en la
+    // columna del cursor de la fila de abajo.
+    // El primer prompt del panel aparece con un fundido rápido (icono, logos y texto).
+    let mut chips = if !alt && shared.integration { prompt_chips(term, offset, rows, cols, theme, colors) } else { vec![] };
+    for row in chips.chunk_by_mut(|a, b| a.row == b.row) {
+        let line = &term.grid()[Line(row[0].row as i32 - offset)];
+        let spans = chip_spans(line, row.iter().map(|c| (c.start, c.end, c.split, chip_kind(&c.link))), ctx.fonts);
+        for (c, span) in row.iter_mut().zip(spans) {
+            c.span = span;
+        }
+    }
     let chip_alpha = pane.prompt_alpha();
     let mut row_dy = vec![0.0f32; rows];
     let mut row_dx = vec![0.0f32; rows];
     if !chips.is_empty() {
-        let line = ctx.scale.round().max(1.0);
         let top = (ch * CHIP_TOP).round();
         let bottom = ch + (ch * CHIP_DROP).round();
         let dy = ((top + bottom - ch) / 2.0).round();
         let inset = (cw * CHIP_INSET).round();
-        let fill = theme.bg.mix(theme.fg, chip_alpha * if theme.dark { 0.045 } else { 0.03 });
-        let edge = theme.bg.mix(theme.fg, chip_alpha * if theme.dark { 0.2 } else { 0.16 });
         let icon_px = (cw * 1.7).min(ch).round() as u32;
+        // Los logos son manchas llenas: algo más pequeños que los iconos de trazo para pesar igual.
+        let logo_px = (cw * 1.7).min(ch * 0.74).round();
+        // Las cifras de los cambios, en letra pequeña sobre la línea base del resto del texto.
+        let diff_y = dy + ctx.fonts.baseline - ctx.fonts.cell(DIFF_FONT).baseline;
         for c in chips.iter().filter(|c| !c.split) {
             row_dy[c.row] = dy;
             row_dx[c.row] = -inset;
-            let y = oy + c.row as f32 * ch;
-            let y0 = (y + top).max(d.rect.y);
-            let y1 = (y + bottom).min(d.rect.y + d.rect.h);
-            let x0 = ox + c.start as f32 * cw;
-            let r = Rect::new(x0, y0, (c.end + 1 - c.start) as f32 * cw - 2.0 * inset, y1 - y0);
-            let radius = (r.h * 0.2).round();
-            ctx.rounded(L_TERM, r, radius, edge);
-            let inner = Rect::new(r.x + line, r.y + line, r.w - 2.0 * line, r.h - 2.0 * line);
-            ctx.rounded(L_TERM, inner, radius - line, fill);
+            let row_y = oy + c.row as f32 * ch;
+            let mid = row_y + (top + bottom) / 2.0;
+            if d.chip == Some(&c.link) {
+                let r = chip_hover_rect(ox + c.span.x, c.span.w, row_y, cw, ch);
+                ctx.rounded(L_TERM, r, (r.h * 0.3).round(), theme.fg.alpha(0.08 * chip_alpha));
+            }
+            // Cada hueco (de dos celdas) empieza tras el espacio del principio del chip.
+            let slot = |i: usize| (ox + c.span.x + (3 * i) as f32 * cw).round();
+            let mut x = slot(0);
+            for (i, (s, color)) in c.diff.iter().enumerate() {
+                if i > 0 {
+                    x += diff_gap(ctx.fonts);
+                }
+                x = ctx.text(L_TERM, x, (row_y + diff_y).round(), s, color.alpha(chip_alpha), DIFF_FONT);
+            }
             if let Some((icon, color)) = c.icon {
                 if let Some(g) = ctx.renderer.icon(icon, icon_px) {
-                    let ix = ox + (c.start + 1) as f32 * cw - (cw * 0.1).round() - inset;
-                    let iy = (r.y + (r.h - icon_px as f32) / 2.0).round();
-                    ctx.frame.glyph(L_TERM, &g, ix, iy, color.alpha(chip_alpha));
+                    ctx.frame.glyph(L_TERM, &g, slot(0), (mid - icon_px as f32 / 2.0).round(), color.alpha(chip_alpha));
+                }
+            }
+            // Los logos, uno por hueco y con una celda entre dos. Los de marca negra van con el
+            // color del texto.
+            for (i, tech) in c.techs.iter().enumerate() {
+                let Some(tech) = *tech else { continue };
+                let x = (slot(i) + (2.0 * cw - logo_px) / 2.0).round();
+                let y = (mid - logo_px / 2.0).round();
+                let (ink, own) = ctx.renderer.tech_logo(tech, logo_px as u32);
+                if let Some(g) = ink {
+                    ctx.frame.glyph(L_TERM, &g, x, y, theme.fg.alpha(0.85 * chip_alpha));
+                }
+                if let Some(g) = own {
+                    ctx.frame.glyph(L_TERM, &g, x, y, theme.fg.alpha(chip_alpha));
                 }
             }
         }
@@ -548,7 +575,7 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
 
     // La rejilla, los chips y las coincidencias van en el mismo orden (fila, columna).
     let mut matches = matches.as_slice();
-    let mut split_chips = chips.iter().filter(|c| c.split).peekable();
+    let mut chip_cells = chips.iter().peekable();
     for ind in content.display_iter {
         let p = ind.point;
         let row = p.line.0 + offset;
@@ -581,12 +608,17 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
         {
             continue;
         }
-        // Lo que queda de un chip partido no se pinta (ni su texto).
-        while split_chips.next_if(|c| (c.row, c.end) < (row as usize, col)).is_some() {}
-        if split_chips.peek().is_some_and(|c| c.row == row as usize && c.start <= col) {
-            continue;
+        // Lo que queda de un chip partido no se pinta (ni su texto), y las cifras de los cambios
+        // ya están dibujadas. Lo que va detrás de ellas se corre con su chip.
+        while chip_cells.next_if(|c| (c.row, c.end) < (row as usize, col)).is_some() {}
+        let mut shift = 0.0;
+        if let Some(c) = chip_cells.peek().filter(|c| c.row == row as usize && c.start <= col) {
+            if c.split || !c.diff.is_empty() {
+                continue;
+            }
+            shift = c.span.shift;
         }
-        let x = ox + col as f32 * cw + row_dx[row as usize];
+        let x = ox + col as f32 * cw + row_dx[row as usize] - shift;
         let y = oy + row as f32 * ch + row_dy[row as usize];
         let w = if cell.flags.contains(Flags::WIDE_CHAR) { 2.0 * cw } else { cw };
 
@@ -875,19 +907,196 @@ pub(crate) const CHIP_DROP: f32 = 0.54;
 /// Cuánto baja la línea que separa los bloques dentro de la fila vacía que el prompt propio
 /// deja encima de los chips.
 pub(crate) const CHIP_SEP: f32 = 0.55;
-/// Margen horizontal del chip dentro de sus celdas, en anchos de celda. Los chips van
-/// seguidos (sin celda entre ellos), así que el hueco entre dos es el doble de esto.
-pub(crate) const CHIP_INSET: f32 = 0.32;
+/// Cuánto se corre a la izquierda la fila de chips, en anchos de celda: cada chip empieza con un
+/// espacio (y acaba con otro, que separa del siguiente), y así el primer icono queda en la
+/// columna del cursor.
+pub(crate) const CHIP_INSET: f32 = 1.0;
 
 /// Tramo de un chip en una fila visible (columnas `start..=end`).
 struct ChipRun {
     row: usize,
     start: usize,
     end: usize,
+    /// Su marca: dice qué chip es (ver `chip_kind`) y cuál está bajo el ratón.
+    link: Hyperlink,
     /// Icono y su color (el de las celdas reservadas para él, tras el primer espacio).
     icon: Option<(Icon, Color)>,
+    /// Logos de un chip `tech-…`, uno por hueco (`None`: uno que esta versión no conoce).
+    techs: Vec<Option<crate::techs::Tech>>,
+    /// Cifras del chip de los cambios, que no van en sus celdas: se dibujan en letra pequeña.
+    diff: Vec<(String, Color)>,
     /// Partido entre dos filas (ver `chip_split`): no se dibuja, ni la caja ni el texto.
     split: bool,
+    /// Dónde se ve (ver `chip_spans`); lo rellena `draw_pane`.
+    span: ChipSpan,
+}
+
+/// Un chip de una fila: columnas `start..=end`, su marca y si está partido (ver `chip_split`).
+struct LineChip {
+    start: usize,
+    end: usize,
+    link: Hyperlink,
+    split: bool,
+}
+
+/// Lo que se ve de un chip (su icono y su texto, o sus logos), en píxeles: `x` desde la columna
+/// 0 de la rejilla, con la fila ya corrida `CHIP_INSET`; `w`, su ancho, y `shift`, lo que se
+/// corre a la izquierda respecto a sus celdas.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct ChipSpan {
+    x: f32,
+    w: f32,
+    shift: f32,
+}
+
+/// Letra de las cifras del chip de los cambios: la pequeña del terminal.
+const DIFF_FONT: u8 = font::SMALL;
+
+/// Qué chip es (`dir`, `git`, `diff`, `tech-…`), según su marca.
+fn chip_kind(link: &Hyperlink) -> &str {
+    crate::scanner::parse_mark(link.uri()).and_then(|(_, k)| k).unwrap_or("")
+}
+
+/// Chips de la fila `line`, en orden.
+fn line_chips<T>(term: &Term<T>, line: Line) -> Vec<LineChip> {
+    let cols = term.columns();
+    let row = &term.grid()[line];
+    let mut out = Vec::new();
+    let mut c = 0;
+    while c < cols {
+        let Some(link) = chip_of(&row[Column(c)]) else {
+            c += 1;
+            continue;
+        };
+        let start = c;
+        while c + 1 < cols && row[Column(c + 1)].hyperlink().as_ref() == Some(&link) {
+            c += 1;
+        }
+        let split = chip_split(term, line, start, c, &link);
+        out.push(LineChip { start, end: c, link, split });
+        c += 1;
+    }
+    out
+}
+
+/// Las cifras del chip de los cambios («±3», «+10», «-2»), cada una con el color de sus
+/// celdas. El guion pasa a signo menos, que mide y se alinea como el más.
+fn diff_parts(row: &Row<Cell>, start: usize, end: usize) -> Vec<(String, AnsiColor)> {
+    let mut out: Vec<(String, AnsiColor)> = Vec::new();
+    let mut gap = true;
+    for c in start + 1..=end {
+        let cell = &row[Column(c)];
+        if cell.c == ' ' || cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+            gap = true;
+            continue;
+        }
+        let ch = if cell.c == '-' { '\u{2212}' } else { cell.c };
+        match out.last_mut() {
+            Some((s, _)) if !gap => s.push(ch),
+            _ => out.push((ch.to_string(), cell.fg)),
+        }
+        gap = false;
+    }
+    out
+}
+
+/// Hueco entre dos cifras del chip de los cambios.
+fn diff_gap(fonts: &Fonts) -> f32 {
+    (fonts.cell(DIFF_FONT).w * 0.7).round()
+}
+
+fn diff_width<C>(fonts: &Fonts, parts: &[(String, C)]) -> f32 {
+    let text: f32 = parts.iter().flat_map(|(s, _)| s.chars()).map(|c| fonts.advance(c, DIFF_FONT)).sum();
+    text + diff_gap(fonts) * parts.len().saturating_sub(1) as f32
+}
+
+/// Dónde se ve cada chip de la fila (`chips`: columnas, partido y tipo, en orden). Lo de cada uno
+/// va del hueco del icono a lo último escrito (los logos no escriben nada: hasta su último
+/// hueco). Las cifras de los cambios van en letra pequeña: lo que les sobra de sus celdas lo
+/// recuperan los chips de detrás, que se corren a la izquierda.
+fn chip_spans<'a>(
+    row: &Row<Cell>,
+    chips: impl Iterator<Item = (usize, usize, bool, &'a str)>,
+    fonts: &Fonts,
+) -> Vec<ChipSpan> {
+    let cw = fonts.cell_w;
+    let inset = (cw * CHIP_INSET).round();
+    let mut shift = 0.0;
+    chips
+        .map(|(start, end, split, kind)| {
+            let last = (start + 1..=end).rev().find(|&c| row[Column(c)].c != ' ').unwrap_or(end.saturating_sub(1));
+            let cells = last.saturating_sub(start) as f32 * cw;
+            let x = (start + 1) as f32 * cw - inset - shift;
+            let span = ChipSpan { x, w: cells, shift };
+            if kind != "diff" {
+                return span;
+            }
+            let w = diff_width(fonts, &diff_parts(row, start, end));
+            if !split {
+                shift += (cells - w).max(0.0).round();
+            }
+            ChipSpan { w, ..span }
+        })
+        .collect()
+}
+
+/// Fondo de un chip que se puede pulsar (rama o cambios) con el ratón encima: rodea su icono y su
+/// texto (`x` y `w`, en píxeles de pantalla) en su fila, que empieza en `row_y`. También es lo
+/// que responde al ratón.
+fn chip_hover_rect(x: f32, w: f32, row_y: f32, cw: f32, ch: f32) -> Rect {
+    let mid = row_y + ((ch * CHIP_TOP).round() + ch + (ch * CHIP_DROP).round()) / 2.0;
+    let (pad, h) = ((cw * 0.6).round(), (ch * 1.3).round());
+    Rect::new((x - pad).round(), (mid - h / 2.0).round(), (w + 2.0 * pad).round(), h)
+}
+
+/// Un chip del prompt que se puede pulsar.
+pub(crate) struct ClickableChip {
+    /// El de la rama (si no, el de los cambios).
+    pub branch: bool,
+    pub link: Hyperlink,
+    /// Su fondo con el ratón encima, en píxeles de pantalla.
+    pub rect: Rect,
+}
+
+/// El chip que se puede pulsar (rama o cambios) bajo el punto (`x`, `y`), en píxeles de pantalla.
+/// `origin` es el de `grid_origin`. Va por píxeles y no por celda porque el chip no coincide con
+/// su fila: baja hasta la vacía de debajo, la fila se corre a la izquierda y lo que va detrás de
+/// los cambios, más (ver `chip_spans`). Uno partido no se dibuja, así que tampoco se pulsa.
+pub(crate) fn clickable_chip_at<T>(
+    term: &Term<T>,
+    origin: (f32, f32),
+    fonts: &Fonts,
+    x: f32,
+    y: f32,
+) -> Option<ClickableChip> {
+    let (ox, oy) = origin;
+    let (cw, ch) = (fonts.cell_w, fonts.cell_h);
+    if y < oy {
+        return None;
+    }
+    let off = term.grid().display_offset() as i32;
+    let vrow = ((y - oy) / ch).floor() as i32;
+    for vr in [vrow - 1, vrow] {
+        if vr < 0 || vr >= term.screen_lines() as i32 {
+            continue;
+        }
+        let line = Line(vr - off);
+        let chips = line_chips(term, line);
+        let row = &term.grid()[line];
+        let spans = chip_spans(row, chips.iter().map(|c| (c.start, c.end, c.split, chip_kind(&c.link))), fonts);
+        for (c, span) in chips.iter().zip(spans) {
+            let branch = match chip_kind(&c.link) {
+                "git" => true,
+                "diff" => false,
+                _ => continue,
+            };
+            let rect = chip_hover_rect(ox + span.x, span.w, oy + vr as f32 * ch, cw, ch);
+            if !c.split && rect.contains(x, y) {
+                return Some(ClickableChip { branch, link: c.link.clone(), rect });
+            }
+        }
+    }
+    None
 }
 
 /// ¿Está partido entre dos filas el chip que ocupa `start..=end` de `line`? El prompt nunca
@@ -960,23 +1169,20 @@ fn prompt_chips<T>(
     for r in 0..rows {
         let line = Line(r as i32 - offset);
         let row = &term.grid()[line];
-        let mut c = 0;
-        while c < cols {
-            let Some(link) = chip_of(&row[Column(c)]) else {
-                c += 1;
-                continue;
-            };
-            let start = c;
-            while c + 1 < cols && row[Column(c + 1)].hyperlink().as_ref() == Some(&link) {
-                c += 1;
-            }
-            let split = chip_split(term, line, start, c, &link);
-            let kind = crate::scanner::parse_mark(link.uri()).and_then(|(_, k)| k).unwrap_or("");
+        for LineChip { start, end, link, split } in line_chips(term, line) {
+            debug_assert!(end < cols);
+            let kind = chip_kind(&link);
             let icon = Icon::for_chip(kind)
-                .filter(|_| start + 2 <= c)
+                .filter(|_| start + 2 <= end)
                 .map(|i| (i, resolve(row[Column(start + 1)].fg, theme, colors)));
-            out.push(ChipRun { row: r, start, end: c, icon, split });
-            c += 1;
+            let techs = crate::techs::from_chip(kind);
+            let diff = if kind == "diff" {
+                diff_parts(row, start, end).into_iter().map(|(s, c)| (s, resolve(c, theme, colors))).collect()
+            } else {
+                Vec::new()
+            };
+            let span = ChipSpan::default();
+            out.push(ChipRun { row: r, start, end, link, icon, techs, diff, split, span });
         }
     }
     out
@@ -1849,13 +2055,23 @@ mod tests {
     use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 
     #[test]
+    fn a_named_key_is_one_key() {
+        assert_eq!(key_names("esc").collect::<Vec<_>>(), ["esc"]);
+        assert_eq!(key_names("⇧⌘D").collect::<Vec<_>>(), ["⇧", "⌘", "D"]);
+        assert_eq!(key_names("⌘k").collect::<Vec<_>>(), ["⌘", "k"]);
+        assert_eq!(key_names("⌥⌘,").collect::<Vec<_>>(), ["⌥", "⌘", ","]);
+        assert_eq!(key_names("⇧tab").collect::<Vec<_>>(), ["⇧", "tab"]);
+    }
+
+    #[test]
     fn chips_from_the_zsh_prompt() {
         // Lo que emite el prompt de midterm.zsh en un repo con cambios (el PTY pone \r\n).
         // Los chips van seguidos: el hueco entre ellos lo pone el dibujo, no una celda.
         let prompt = "\x1b]133;A\x07 \r\n\
-                      \x1b]7717;chip=dir\x07 \x1b[90m  \x1b[39m\x1b[1m~/repo\x1b[0m \x1b]7717;chip=\x07\
-                      \x1b]7717;chip=git\x07 \x1b[32m  \x1b[1mmain\x1b[0m \x1b]7717;chip=\x07\
-                      \x1b]7717;chip=diff\x07 \x1b[33m\u{b1} 2\x1b[39m \x1b[32m+2\x1b[39m \x1b]7717;chip=\x07\r\n \r\n";
+                      \x1b]7717;chip=dir\x07 \x1b[90m  \x1b[39m~/repo \x1b]7717;chip=\x07\
+                      \x1b]7717;chip=git\x07 \x1b[32m  main\x1b[39m \x1b]7717;chip=\x07\
+                      \x1b]7717;chip=diff\x07 \x1b[33m\u{b1}2\x1b[39m \x1b[32m+2\x1b[39m \x1b[31m-1\x1b[39m \x1b]7717;chip=\x07\
+                      \x1b]7717;chip=tech-rust-ts\x07       \x1b]7717;chip=\x07\r\n \r\n";
         let mut t = Term::new(term_config(100, CursorShape::Block, false), &Dims { cols: 60, rows: 6 }, VoidListener);
         let (mut scanner, mut out, mut events) = (Scanner::new(), Vec::new(), Vec::new());
         scanner.feed(prompt.as_bytes(), &mut out, &mut events);
@@ -1865,11 +2081,17 @@ mod tests {
         let theme = Theme::dark();
         let chips = prompt_chips(&t, 0, 6, 60, &theme, &Colors::default());
         let spans: Vec<(usize, usize, usize)> = chips.iter().map(|c| (c.row, c.start, c.end)).collect();
-        // " ▢▢~/repo " | " ▢▢main " | " ± 2 +2 ", debajo de la fila vacía por la que va la línea.
-        assert_eq!(spans, vec![(1, 0, 9), (1, 10, 17), (1, 18, 25)]);
+        // " ▢▢~/repo " | " ▢▢main " | " ±2 +2 -1 " | " ▢▢ ▢▢ ", debajo de la fila vacía por la que
+        // va la línea.
+        assert_eq!(spans, vec![(1, 0, 9), (1, 10, 17), (1, 18, 27), (1, 28, 34)]);
         assert_eq!(chips[0].icon, Some((Icon::Folder, theme.ansi[8])));
         assert_eq!(chips[1].icon, Some((Icon::Branch, theme.ansi[2])));
         assert_eq!(chips[2].icon, None);
+        // Las cifras de los cambios, con su color y el signo menos de verdad.
+        let diff = [("\u{b1}2", theme.ansi[3]), ("+2", theme.ansi[2]), ("\u{2212}1", theme.ansi[1])];
+        assert_eq!(chips[2].diff, diff.map(|(s, c)| (s.to_string(), c)));
+        use crate::techs::Tech;
+        assert_eq!(chips[3].techs, [Some(Tech::Rust), Some(Tech::TypeScript)]);
         // La línea separadora baja por la fila vacía de encima, no por la de los chips.
         assert_eq!(block_sep(&t, Line(0)), CHIP_SEP);
         assert_eq!(block_sep(&t, Line(1)), 0.0);
@@ -1910,7 +2132,7 @@ mod tests {
         let prompt = "\x1b]133;A\x07\
                       \x1b]7717;chip=dir\x07 \x1b[90m  \x1b[39m~/repo \x1b]7717;chip=\x07\
                       \x1b]7717;chip=git\x07 \x1b[32m  main\x1b[0m \x1b]7717;chip=\x07\
-                      \x1b]7717;chip=diff\x07 \u{b1} 2 \x1b]7717;chip=\x07\r\n \r\n";
+                      \x1b]7717;chip=diff\x07 \u{b1}2 \x1b]7717;chip=\x07\r\n \r\n";
         let mut t = Term::new(term_config(100, CursorShape::Block, false), &Dims { cols: 60, rows: 6 }, VoidListener);
         let (mut scanner, mut out, mut events) = (Scanner::new(), Vec::new(), Vec::new());
         scanner.feed(prompt.as_bytes(), &mut out, &mut events);
@@ -1922,12 +2144,43 @@ mod tests {
         // La primera fila del prompt ha subido al historial: se mira con la vista una fila arriba.
         let chips = prompt_chips(&t, 1, 6, 14, &theme, &Colors::default());
         let spans: Vec<(usize, usize, usize, bool)> = chips.iter().map(|c| (c.row, c.start, c.end, c.split)).collect();
-        // " ▢▢~/repo " | " ▢▢m" + "ain " | " ± 2" (el reflow quita el espacio del final)
-        assert_eq!(spans, vec![(0, 0, 9, false), (0, 10, 13, true), (1, 0, 3, true), (1, 4, 7, false)]);
-        assert!(whole_chip_at(&t, Line(-1), 2).is_some());
-        assert!(whole_chip_at(&t, Line(-1), 11).is_none());
-        assert!(whole_chip_at(&t, Line(0), 1).is_none());
-        assert!(whole_chip_at(&t, Line(0), 5).is_some());
+        // " ▢▢~/repo " | " ▢▢m" + "ain " | " ±2" (el reflow quita el espacio del final)
+        assert_eq!(spans, vec![(0, 0, 9, false), (0, 10, 13, true), (1, 0, 3, true), (1, 4, 6, false)]);
+    }
+
+    #[test]
+    fn clickable_chips_follow_what_is_drawn() {
+        let prompt = "\x1b]133;A\x07\
+                      \x1b]7717;chip=git\x07 \x1b[32m  main\x1b[39m \x1b]7717;chip=\x07\
+                      \x1b]7717;chip=diff\x07 \x1b[33m\u{b1}12\x1b[39m \x1b[32m+1420\x1b[39m \x1b[31m-642\x1b[39m \x1b]7717;chip=\x07\
+                      \x1b]7717;chip=tech-rust\x07    \x1b]7717;chip=\x07\r\n \r\n";
+        let mut t = Term::new(term_config(100, CursorShape::Block, false), &Dims { cols: 60, rows: 6 }, VoidListener);
+        let (mut scanner, mut out, mut events) = (Scanner::new(), Vec::new(), Vec::new());
+        scanner.feed(prompt.as_bytes(), &mut out, &mut events);
+        let mut p: Processor<StdSyncHandler> = Processor::new();
+        p.advance(&mut t, &out);
+        let fonts = Fonts::new(None, 13.0, 2.0, 1.2).unwrap();
+        let (cw, ch) = (fonts.cell_w, fonts.cell_h);
+        let chips = line_chips(&t, Line(0));
+        let spans = chip_spans(&t.grid()[Line(0)], chips.iter().map(|c| (c.start, c.end, c.split, chip_kind(&c.link))), &fonts);
+        // " ▢▢main " | " ±12 +1420 -642 " | " ▢▢ ": las cifras, más estrechas que sus celdas; los
+        // logos se corren lo que les sobra.
+        assert_eq!(chips.iter().map(|c| (c.start, c.end)).collect::<Vec<_>>(), [(0, 7), (8, 23), (24, 27)]);
+        let inset = (cw * CHIP_INSET).round();
+        assert_eq!(spans[0], ChipSpan { x: cw - inset, w: 6.0 * cw, shift: 0.0 });
+        assert!(spans[1].w < 14.0 * cw && spans[1].shift == 0.0);
+        assert_eq!(spans[2].shift, (14.0 * cw - spans[1].w).round());
+
+        let at = |x: f32| clickable_chip_at(&t, (0.0, 0.0), &fonts, x, ch).map(|c| c.branch);
+        assert_eq!(at(spans[0].x + 3.0 * cw), Some(true));
+        assert_eq!(at(spans[1].x + spans[1].w / 2.0), Some(false));
+        // Donde estaban las últimas celdas de las cifras ahora van los logos: no abren nada.
+        assert_eq!(at(spans[2].x + cw), None);
+        assert_eq!(at(spans[1].x + spans[1].w + cw), None);
+        // Por encima y por debajo del fondo, tampoco.
+        let r = chip_hover_rect(spans[1].x, spans[1].w, 0.0, cw, ch);
+        assert!(clickable_chip_at(&t, (0.0, 0.0), &fonts, spans[1].x, r.y - 1.0).is_none());
+        assert!(clickable_chip_at(&t, (0.0, 0.0), &fonts, spans[1].x, r.y + r.h + 1.0).is_none());
     }
 
     #[test]
