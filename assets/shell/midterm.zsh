@@ -7,6 +7,7 @@
 (( ${+_MIDTERM_LOADED} )) && return 0
 typeset -g _MIDTERM_LOADED=1
 typeset -gi _midterm_running=0
+typeset -gi _midterm_nohist=0
 
 # Primero de precmd: recoge el código de salida antes de que otros hooks lo pisen.
 _midterm_precmd_first() {
@@ -15,6 +16,18 @@ _midterm_precmd_first() {
     builtin printf '\e]133;D;%s\a' "$ret"
     _midterm_running=0
   fi
+  _midterm_nohist=0
+}
+
+# La orden que escribe midterm al abrir un agente desde la pantalla de inicio no es tuya: llega
+# precedida de una tecla privada (CSI 7717 ~) que la aparta del historial, aunque no uses
+# HIST_IGNORE_SPACE. Como con él, sigue en la lista hasta el siguiente comando, sin guardarse.
+_midterm_nohist_line() {
+  _midterm_nohist=1
+}
+
+_midterm_addhistory() {
+  (( ! _midterm_nohist ))
 }
 
 # Último de precmd: justo antes de pintar el prompt.
@@ -270,7 +283,10 @@ _midterm_layout_prompt() {
 
 _midterm_preexec() {
   _midterm_running=1
-  builtin printf '\e]133;C;cmd=%s\a' "${1//[[:cntrl:]]/ }"
+  # Con un espacio delante, midterm tampoco la ofrece en el menú de ↑.
+  local sp=
+  (( _midterm_nohist )) && sp=' '
+  builtin printf '\e]133;C;cmd=%s\a' "$sp${1//[[:cntrl:]]/ }"
 }
 
 # Al recuperar la sesión, midterm pide reanudar lo que corría en el panel (una conversación de
@@ -488,6 +504,13 @@ _midterm_sug_init() {
 _midterm_init() {
   precmd_functions=(_midterm_precmd_first ${precmd_functions:#_midterm_*} _midterm_precmd_last)
   preexec_functions=(_midterm_preexec ${preexec_functions:#_midterm_preexec})
+  # El primero: si otro hook devolviera 2 (guardar solo en memoria), ganaría el suyo.
+  zshaddhistory_functions=(_midterm_addhistory ${zshaddhistory_functions:#_midterm_addhistory})
+  zle -N _midterm_nohist_line
+  local km
+  for km in emacs viins vicmd; do
+    builtin bindkey -M $km '\e[7717~' _midterm_nohist_line
+  done
   if (( _midterm_prompt )); then
     zle -N _midterm_git_ready
     setopt prompt_subst prompt_percent
@@ -505,5 +528,5 @@ _midterm_init() {
   _midterm_precmd_last
 }
 
-typeset -ga precmd_functions preexec_functions
+typeset -ga precmd_functions preexec_functions zshaddhistory_functions
 precmd_functions+=(_midterm_init)

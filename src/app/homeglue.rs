@@ -5,11 +5,17 @@
 //! agente se pega en esa shell (en cuanto está lista para editar la línea) y la pantalla se quita.
 
 use super::*;
+use std::path::Path;
+
 use crate::home::{Home, Intent as HomeIntent};
 
 /// Lo más que se espera al primer prompt de la shell para escribirle la orden del agente; luego
 /// se escribe igual (la leerá al llegar).
 const PROMPT_WAIT: Duration = Duration::from_secs(4);
+
+/// Tecla privada que `midterm.zsh` ata a `_midterm_nohist_line`: la línea que se acepte a
+/// continuación no va al historial de zsh.
+const NO_HISTORY_KEY: &[u8] = b"\x1b[7717~";
 
 /// Se entra por la pantalla de inicio, salvo en las medidas del banco de pruebas y con una orden
 /// que ejecutar al abrir (`MIDTERM_RUN`), que quieren la shell. `MIDTERM_HOME=1` la fuerza.
@@ -110,9 +116,13 @@ impl App {
         // línea tras cada carácter y un mensaje largo tarda en aparecer (3000 caracteres, ~1 s).
         // zsh entiende el pegado aunque aún no lo haya activado (lo hace justo tras la marca).
         let mode = if marks { TermMode::BRACKETED_PASTE } else { *p.shared.lock().term.mode() };
-        // ⌃U antes, por si la shell tuviera algo escrito.
-        let mut bytes = vec![0x15];
-        bytes.extend(input::paste_bytes(&cmd, mode));
+        // La orden no es del usuario: no va al historial. Con las marcas, la tecla privada se lo
+        // dice a zsh; sin ellas, el espacio delante (HIST_IGNORE_SPACE, `ignorespace` de bash).
+        // El espacio además la deja fuera del menú de ↑ y de las sugerencias.
+        // ⌃U después, por si la shell tuviera algo escrito (o no conociera la tecla).
+        let mut bytes = if marks { NO_HISTORY_KEY.to_vec() } else { Vec::new() };
+        bytes.push(0x15);
+        bytes.extend(input::paste_bytes(&format!(" {cmd}"), mode));
         bytes.push(b'\r');
         // Con las marcas se sabe cuándo empieza: hasta entonces el panel no enseña la shell, y
         // entonces se borra lo que ha pintado (el prompt y la orden). Solo se ve el agente.
