@@ -344,7 +344,8 @@ pub struct SpawnOptions {
 pub struct Pane {
     pub shared: Arc<FairMutex<Shared>>,
     tx: mpsc::Sender<Vec<u8>>,
-    pty: tty::Pty,
+    /// Se suelta en otro hilo (ver `Drop for Pane`).
+    pty: std::mem::ManuallyDrop<tty::Pty>,
     pub dirty: Arc<AtomicBool>,
     /// `Activity` del panel; la escribe el hilo lector.
     activity: Arc<AtomicU8>,
@@ -378,6 +379,50 @@ pub struct Pane {
     prompt_since: Option<Instant>,
     /// Último desplazamiento por el historial, para mostrar la barra un momento.
     scrolled_at: Option<Instant>,
+}
+
+/// Lo que tiene la shell para acabar tras el SIGHUP (historial, `zshexit`…) antes del SIGKILL.
+const HANGUP_GRACE: Duration = Duration::from_secs(3);
+
+impl Drop for Pane {
+    /// Soltar el PTY de alacritty manda SIGHUP a la shell y espera a que acabe. En el hilo
+    /// principal, una shell lenta en salir congelaba la app al cerrar la pestaña, y una que no
+    /// muere con SIGHUP (`trap '' HUP`) la dejaba viva y sin ventanas tras ⌘Q (winit las cierra
+    /// antes de llamar a `exiting`). El SIGHUP sale ya; la espera va en otro hilo, que pasado
+    /// `HANGUP_GRACE` la mata. Al salir de la app no se espera a nadie.
+    fn drop(&mut self) {
+        // SAFETY: `drop` solo corre una vez y el campo ya no se usa.
+        let pty = unsafe { std::mem::ManuallyDrop::take(&mut self.pty) };
+        let pid = pty.child().id() as libc::pid_t;
+        // SAFETY: la shell es hija nuestra y no se ha recogido (solo la recoge `pty`): el pid es suyo.
+        unsafe { libc::kill(pid, libc::SIGHUP) };
+        let close = move || {
+            let until = Instant::now() + HANGUP_GRACE;
+            while !exited(pid) {
+                if Instant::now() >= until {
+                    // SAFETY: igual que arriba; muerta y sin recoger, el pid sigue siendo suyo.
+                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            // Repite el SIGHUP y la recoge: ya ha acabado (o acaba de recibir SIGKILL).
+            drop(pty);
+        };
+        // Si no se puede crear el hilo, el cierre (con su espera) va en este.
+        let _ = std::thread::Builder::new().name("pty-close".into()).stack_size(64 * 1024).spawn(close);
+    }
+}
+
+/// ¿Ha acabado el proceso hijo `pid`? Sin recogerlo (`WNOWAIT`): lo recoge `Pty` al soltarlo.
+fn exited(pid: libc::pid_t) -> bool {
+    // SAFETY: `info` es memoria nuestra del tipo que pide `waitid`.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let r = libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT);
+        // Con error (ya recogido, no es hijo) tampoco hay nada que esperar.
+        r != 0 || info.si_pid != 0
+    }
 }
 
 /// Grupo de procesos en primer plano visto por última vez (ver `Pane::refresh_agent`).
@@ -535,7 +580,7 @@ impl Pane {
         Ok(Pane {
             shared,
             tx,
-            pty,
+            pty: std::mem::ManuallyDrop::new(pty),
             dirty,
             activity,
             reports,
