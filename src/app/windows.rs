@@ -63,6 +63,7 @@ per_window! {
     fade_drawn: Option<u64> = None,
     scrollbar_drawn: Option<u64> = None,
     diff: Option<crate::diffview::DiffView> = None,
+    file_panel: Option<crate::diffview::DiffView> = None,
     peek: crate::peek::Peeker = Default::default(),
     drag_hint: Option<tabdrag::DragHint> = None,
     stamp: u64 = 0,
@@ -96,49 +97,35 @@ pub(super) struct NewWindow {
 /// a llamarla tras cada cambio. En pantalla completa no hay botones en la barra y no se toca.
 #[cfg(target_os = "macos")]
 pub(super) fn center_window_buttons(window: &Window, bar_h: f32) {
-    use objc2::msg_send;
-    use objc2::runtime::AnyObject;
-    use objc2_foundation::NSRect;
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use objc2_app_kit::NSWindowButton;
 
     if window.fullscreen().is_some() || bar_h <= 0.0 {
         return;
     }
-    let Ok(handle) = window.window_handle() else { return };
-    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return };
-    let view = h.ns_view.as_ptr().cast::<AnyObject>();
+    let Some(ns_window) = ffi::appkit::view(window).and_then(|v| v.window()) else { return };
     let (bar_h, scale) = (bar_h as f64, window.scale_factor());
-    // SAFETY: la vista, su ventana y los botones viven mientras exista `window`, y esto corre en
-    // el hilo principal (el de los eventos).
-    unsafe {
-        let ns_window: *mut AnyObject = msg_send![&*view, window];
-        let Some(ns_window) = ns_window.as_ref() else { return };
-        // NSWindowCloseButton, NSWindowMiniaturizeButton y NSWindowZoomButton.
-        let buttons = [0usize, 1, 2].map(|kind| -> *mut AnyObject { msg_send![ns_window, standardWindowButton: kind] });
-        let Some(close) = buttons[0].as_ref() else { return };
-        let titlebar: *mut AnyObject = msg_send![close, superview];
-        let Some(titlebar) = titlebar.as_ref() else { return };
-        let container: *mut AnyObject = msg_send![titlebar, superview];
-        let Some(container) = container.as_ref() else { return };
-        // El contenedor de la barra de título pasa a medir lo que la de pestañas, pegado arriba
-        // (en AppKit la y crece hacia arriba). Si no, los botones quedarían fuera y no se podrían pulsar.
-        let win: NSRect = msg_send![ns_window, frame];
-        let mut frame: NSRect = msg_send![container, frame];
-        let top = win.size.height - bar_h;
-        if frame.size.height != bar_h || frame.origin.y != top {
-            frame.size.height = bar_h;
-            frame.origin.y = top;
-            let _: () = msg_send![container, setFrame: frame];
-        }
-        let tb: NSRect = msg_send![titlebar, frame];
-        for b in buttons {
-            let Some(b) = b.as_ref() else { continue };
-            let mut f: NSRect = msg_send![b, frame];
-            let y = ((tb.size.height - f.size.height) / 2.0 * scale).round() / scale;
-            if f.origin.y != y {
-                f.origin.y = y;
-                let _: () = msg_send![b, setFrameOrigin: f.origin];
-            }
+    let buttons = [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton]
+        .map(|kind| ns_window.standardWindowButton(kind));
+    let Some(close) = &buttons[0] else { return };
+    let Some(titlebar) = ffi::appkit::superview(close) else { return };
+    let Some(container) = ffi::appkit::superview(&titlebar) else { return };
+    // El contenedor de la barra de título pasa a medir lo que la de pestañas, pegado arriba
+    // (en AppKit la y crece hacia arriba). Si no, los botones quedarían fuera y no se podrían pulsar.
+    let win = ns_window.frame();
+    let mut frame = container.frame();
+    let top = win.size.height - bar_h;
+    if frame.size.height != bar_h || frame.origin.y != top {
+        frame.size.height = bar_h;
+        frame.origin.y = top;
+        container.setFrame(frame);
+    }
+    let tb = titlebar.frame();
+    for b in buttons.iter().flatten() {
+        let mut origin = b.frame().origin;
+        let y = ((tb.size.height - b.frame().size.height) / 2.0 * scale).round() / scale;
+        if origin.y != y {
+            origin.y = y;
+            b.setFrameOrigin(origin);
         }
     }
 }
@@ -153,20 +140,8 @@ pub(super) fn center_window_buttons(_window: &Window, _bar_h: f32) {}
 /// bucle, cada paso llega a tiempo de pintarse (ver `WindowEvent::Resized`).
 #[cfg(target_os = "macos")]
 pub(super) fn toggle_zoom(window: &Window) {
-    use objc2::runtime::AnyObject;
-    use objc2::{msg_send, sel};
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-    let Ok(handle) = window.window_handle() else { return };
-    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return };
-    let view = h.ns_view.as_ptr().cast::<AnyObject>();
-    // SAFETY: la vista y su ventana viven mientras exista `window`, y esto corre en el hilo
-    // principal (el de los eventos).
-    unsafe {
-        let ns_window: *mut AnyObject = msg_send![&*view, window];
-        let Some(ns_window) = ns_window.as_ref() else { return };
-        let none: *const AnyObject = std::ptr::null();
-        let _: () = msg_send![ns_window, performSelector: sel!(zoom:), withObject: none, afterDelay: 0.0f64];
+    if let Some(ns_window) = ffi::appkit::view(window).and_then(|v| v.window()) {
+        ffi::appkit::zoom_later(&ns_window);
     }
 }
 
@@ -183,24 +158,8 @@ pub(super) fn toggle_zoom(window: &Window) {
 /// barra es nuestra: `tab_bar_click` mueve la ventana desde los huecos y hace el doble clic.
 #[cfg(target_os = "macos")]
 pub(super) fn keep_window_still(window: &Window) {
-    use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
-    use objc2::{ffi, msg_send, sel};
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-    unsafe extern "C-unwind" fn no(_this: *mut AnyObject, _cmd: Sel) -> Bool {
-        Bool::NO
-    }
-
-    let Ok(handle) = window.window_handle() else { return };
-    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return };
-    let view = h.ns_view.as_ptr().cast::<AnyObject>();
-    // SAFETY: la vista vive mientras exista `window` y esto corre en el hilo principal. La
-    // función tiene la firma de `-(BOOL)mouseDownCanMoveWindow` ("B@:" en Apple Silicon) y
-    // vale para todas las vistas de winit, que son de la misma clase.
-    unsafe {
-        let class: *const AnyClass = msg_send![&*view, class];
-        let imp = std::mem::transmute::<unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool, Imp>(no);
-        ffi::class_replaceMethod(class.cast_mut(), sel!(mouseDownCanMoveWindow), imp, c"B@:".as_ptr());
+    if let Some(view) = ffi::appkit::view(window) {
+        ffi::appkit::keep_window_still(&view);
     }
 }
 
@@ -212,22 +171,10 @@ pub(super) fn keep_window_still(_window: &Window) {}
 /// ampliar con `toggle_zoom`.
 #[cfg(target_os = "macos")]
 pub(super) fn titlebar_double_click(window: &Window) {
-    use objc2::msg_send;
-    use objc2::runtime::{AnyClass, AnyObject};
-    use objc2_foundation::NSString;
+    use objc2_foundation::{NSString, NSUserDefaults};
 
-    // SAFETY: `standardUserDefaults` y `stringForKey:` devuelven objetos autoliberados (o nil)
-    // que solo se leen aquí, en el hilo principal.
-    let action = unsafe {
-        let Some(class) = AnyClass::get(c"NSUserDefaults") else { return toggle_zoom(window) };
-        let defaults: *mut AnyObject = msg_send![class, standardUserDefaults];
-        let key = NSString::from_str("AppleActionOnDoubleClick");
-        let value: *const NSString = match defaults.as_ref() {
-            Some(d) => msg_send![d, stringForKey: &*key],
-            None => std::ptr::null(),
-        };
-        value.as_ref().map(|s| s.to_string())
-    };
+    let key = NSString::from_str("AppleActionOnDoubleClick");
+    let action = NSUserDefaults::standardUserDefaults().stringForKey(&key).map(|s| s.to_string());
     match action.as_deref() {
         Some("Minimize") => window.set_minimized(true),
         Some("None") => {},
@@ -245,26 +192,12 @@ pub(super) fn titlebar_double_click(window: &Window) {
 /// manda movimientos del ratón, así que al soltarlo hay que preguntarlo.
 #[cfg(target_os = "macos")]
 pub(super) fn mouse_in_window(window: &Window) -> Option<(f32, f32)> {
-    use objc2::msg_send;
-    use objc2::runtime::AnyObject;
-    use objc2_foundation::NSPoint;
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-    let handle = window.window_handle().ok()?;
-    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return None };
-    let view = h.ns_view.as_ptr().cast::<AnyObject>();
+    let view = ffi::appkit::view(window)?;
+    let in_window = view.window()?.mouseLocationOutsideOfEventStream();
+    // La vista de winit está volteada (`isFlipped`): convertida, la y ya crece hacia abajo.
+    let p = view.convertPoint_fromView(in_window, None);
     let scale = window.scale_factor();
-    // SAFETY: la vista y su ventana viven mientras exista `window`, y esto corre en el hilo
-    // principal (el de los eventos).
-    unsafe {
-        let ns_window: *mut AnyObject = msg_send![&*view, window];
-        let ns_window = ns_window.as_ref()?;
-        let in_window: NSPoint = msg_send![ns_window, mouseLocationOutsideOfEventStream];
-        // La vista de winit está volteada (`isFlipped`): convertida, la y ya crece hacia abajo.
-        let none: *const AnyObject = std::ptr::null();
-        let p: NSPoint = msg_send![&*view, convertPoint: in_window, fromView: none];
-        Some(((p.x * scale) as f32, (p.y * scale) as f32))
-    }
+    Some(((p.x * scale) as f32, (p.y * scale) as f32))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -345,13 +278,13 @@ impl App {
 
     /// Hace actual la ventana cuyo panel de cambios espera la carga `gen`.
     pub(super) fn switch_to_diff(&mut self, gen: u64) -> bool {
-        if self.diff.as_ref().is_some_and(|d| d.gen == gen) {
+        if [&self.diff, &self.file_panel].into_iter().flatten().any(|d| d.gen == gen) {
             return true;
         }
         let id = self
             .others
             .iter()
-            .find(|w| w.diff.as_ref().is_some_and(|d| d.gen == gen))
+            .find(|w| [&w.diff, &w.file_panel].into_iter().flatten().any(|d| d.gen == gen))
             .and_then(|w| w.gfx.as_ref().map(|g| g.window.id()));
         id.is_some_and(|id| self.switch_to(id))
     }

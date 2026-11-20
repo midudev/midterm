@@ -4,7 +4,7 @@
 //! al pasar el ratón por encima y, al poco, se abre junto al puntero una tarjeta con lo que hay
 //! dentro: las primeras líneas coloreadas si es código o texto (las de alrededor si la ruta lleva
 //! `:línea`), la miniatura de Quick Look si es una imagen, un vídeo o un PDF, y las primeras
-//! entradas si es una carpeta. Un clic entra en la carpeta (`cd`) o abre el fichero con su app,
+//! entradas si es una carpeta. Un clic entra en la carpeta (`cd`) o abre el fichero (el texto, en midterm),
 //! ⌘ clic la muestra en el Finder y ⌘⌥ clic la abre.
 //!
 //! Las rutas relativas se buscan en la carpeta de la shell. Todo lo lento (leer el fichero,
@@ -91,6 +91,13 @@ pub fn path_at<T>(term: &Term<T>, p: Point, bases: &[PathBuf]) -> Option<PathHit
         return None;
     }
     let grid = term.grid();
+    // `ls --hyperlink` y algunos agentes muestran una etiqueta distinta de la ruta real.
+    if let Some(link) = grid[p.line][p.column].hyperlink().filter(|l| l.uri().starts_with("file://")) {
+        let (path, line_no) = local_source_url(link.uri())?;
+        let hit = crate::blocks::link_at(term, p)?;
+        let runs = vec![Run { line: hit.line, start: hit.start, end: hit.end }];
+        return Some(PathHit { runs, path, line_no });
+    }
     let wraps = |l: i32| grid[Line(l)][Column(cols - 1)].flags.contains(Flags::WRAPLINE);
     let mut first = p.line.0;
     while first > top && p.line.0 - first < MAX_WRAP_ROWS && wraps(first - 1) {
@@ -151,6 +158,30 @@ pub fn path_at<T>(term: &Term<T>, p: Point, bases: &[PathBuf]) -> Option<PathHit
         }
     }
     Some(PathHit { runs, path, line_no })
+}
+
+/// El destino de un enlace OSC 8 local, incluidos espacios escapados y `#L42`.
+fn local_source_url(uri: &str) -> Option<(PathBuf, Option<usize>)> {
+    use objc2_foundation::{NSProcessInfo, NSString, NSURL};
+    use std::sync::OnceLock;
+    static HOST: OnceLock<String> = OnceLock::new();
+
+    let url = NSURL::URLWithString(&NSString::from_str(uri))?;
+    if let Some(host) = url.host() {
+        let host = host.to_string();
+        if !host.is_empty()
+            && !host.eq_ignore_ascii_case("localhost")
+            && !host.eq_ignore_ascii_case(HOST.get_or_init(|| NSProcessInfo::processInfo().hostName().to_string()))
+        {
+            return None;
+        }
+    }
+    let path = PathBuf::from(url.path()?.to_string());
+    if !path.is_absolute() || !crate::source::supported(&path) || !path.is_file() {
+        return None;
+    }
+    let line = uri.rsplit_once('#').and_then(|(_, anchor)| anchor.strip_prefix('L')?.parse().ok());
+    Some((path, line))
 }
 
 /// Celda sin enlace: ni OSC 8 (eso se abre con ⌘ clic) ni chip del prompt.
@@ -462,9 +493,8 @@ fn code(path: &Path, text: &str, complete: bool, focus: Option<usize>) -> (Body,
         None => 1,
     };
     let mut state = syntax::NORMAL;
-    let mut scratch = Vec::new();
     for l in &lines[..first - 1] {
-        state = syntax::advance(lang, l, state, &mut scratch);
+        state = syntax::advance(lang, l, state);
     }
     // Sin la sangría que comparten todas: dentro de una función se perdería medio ancho.
     let window = &lines[first - 1..(first - 1 + CODE_LINES).min(total)];
@@ -667,7 +697,7 @@ fn quote(s: &str) -> String {
     }
 }
 
-/// ⌘ clic: muestra la ruta en el Finder; con ⌥ (o con un clic en un fichero), la abre con su app.
+/// ⌘ clic: muestra la ruta en el Finder; con ⌥, la abre con su app.
 pub fn reveal(path: &Path, open: bool) {
     let mut cmd = std::process::Command::new("open");
     if !open {
@@ -1088,6 +1118,15 @@ mod tests {
         let hit = at(&t, 1, 8, &dir).unwrap();
         assert_eq!(hit.runs, vec![Run { line: 1, start: 5, end: 14 }]);
         assert!(at(&t, 1, 16, &dir).is_none(), "la puntuación de detrás no es ruta");
+
+        // El destino local del OSC 8 manda aunque el texto diga otra cosa.
+        let path = dir.join("Screen Studio Projects/main.TS");
+        std::fs::write(&path, "let answer = 42;").unwrap();
+        let uri = format!("file://localhost{}#L42", path.to_string_lossy().replace(' ', "%20"));
+        let osc = |uri: &str| term(&format!("\x1b]8;;{uri}\x07ver código\x1b]8;;\x07"), 30);
+        let linked = at(&osc(&uri), 0, 4, &dir).unwrap();
+        assert_eq!((linked.path, linked.line_no), (path, Some(42)));
+        assert!(at(&osc(&uri.replace("localhost", "remote.invalid")), 0, 4, &dir).is_none());
 
         // Partida por el ajuste de línea.
         let long = format!("{}/src/app.rs", dir.display());

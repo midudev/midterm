@@ -8,6 +8,7 @@
 //! encontrar la primera visible es una búsqueda binaria y el zoom no mueve nada de sitio.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::PathBuf;
 
 use unicode_width::UnicodeWidthChar;
@@ -113,7 +114,29 @@ pub enum Intent {
     Unfocus,
 }
 
+/// El visor de fuente comparte con el diff la navegación, el acoplamiento y el dibujo del código.
+pub struct FilePage {
+    pub pane: usize,
+    pub path: PathBuf,
+    pub lang: &'static Lang,
+    focus: Option<usize>,
+    content: Option<Result<crate::source::Source, String>>,
+    mask: Option<PageMask>,
+}
+
+struct PageMask {
+    first: u32,
+    rows: Vec<Vec<Range<usize>>>,
+}
+
+impl FilePage {
+    fn name(&self) -> &str {
+        self.path.file_name().and_then(|s| s.to_str()).unwrap_or("")
+    }
+}
+
 pub struct DiffView {
+    pub file: Option<FilePage>,
     pub set: Option<DiffSet>,
     pub loading: bool,
     pub gen: u64,
@@ -159,6 +182,7 @@ pub struct DiffView {
 impl DiffView {
     pub fn new() -> DiffView {
         DiffView {
+            file: None,
             set: None,
             loading: false,
             gen: 0,
@@ -191,6 +215,25 @@ impl DiffView {
             scale: 1.0,
             scratch: Vec::new(),
         }
+    }
+
+    pub fn for_source(pane: usize, path: PathBuf, focus: Option<usize>) -> Self {
+        let lang = syntax::detect(&path.to_string_lossy());
+        let file = FilePage { pane, path, lang, focus, content: None, mask: None };
+        Self { file: Some(file), ..Self::new() }
+    }
+
+    pub fn source_loaded(&mut self, result: Result<crate::source::Source, String>) {
+        let Some(file) = self.file.as_mut() else { return };
+        let lines = result.as_ref().map_or(0, |src| src.lines() as usize);
+        self.total = lines as f32;
+        file.focus = file.focus.filter(|n| (1..=lines).contains(n));
+        if file.content.is_none() {
+            self.scroll = file.focus.unwrap_or(1).saturating_sub(4) as f32;
+        }
+        self.loading = false;
+        file.mask = None;
+        file.content = Some(result);
     }
 
     pub fn root(&self) -> Option<PathBuf> {
@@ -446,6 +489,9 @@ impl DiffView {
     }
 
     pub fn current_path(&self) -> Option<String> {
+        if let Some(file) = &self.file {
+            return Some(file.path.to_string_lossy().into_owned());
+        }
         let fi = self.current_file()?;
         Some(self.set.as_ref()?.files.get(fi)?.path.clone())
     }
@@ -824,6 +870,12 @@ impl DiffView {
             self.draw_footer(ctx, &pal, Rect::new(r.x, r.y + r.h - foot_h, r.w, foot_h));
         }
 
+        if self.file.is_some() {
+            self.draw_source(ctx, &pal);
+            self.draw_scrollbar(ctx);
+            return;
+        }
+
         let Some(set) = &self.set else {
             if self.loading {
                 center_text(ctx, body, i18n::t(S::DiffLoading), None, &pal);
@@ -924,11 +976,12 @@ impl DiffView {
                         ctx.text(L_TERM, g.sign_x, y, sign, mark.alpha(0.8), font::REGULAR);
                     }
                     let text = f.text(&l);
+                    let hide = diff_mask(ctx, &f.path, text);
                     let cut = draw_code(
                         ctx,
                         &pal,
                         f.lang,
-                        &f.path,
+                        &hide,
                         text,
                         l.state,
                         f.emph(&l),
@@ -944,11 +997,12 @@ impl DiffView {
                 Row::Src(_, n) => {
                     let src = f.source.as_ref().unwrap();
                     draw_number(ctx, &g, y, n, pal.faint);
+                    let hide = diff_mask(ctx, &f.path, src.line(n));
                     let cut = draw_code(
                         ctx,
                         &pal,
                         f.lang,
-                        &f.path,
+                        &hide,
                         src.line(n),
                         src.state(n),
                         &[],
@@ -1025,7 +1079,62 @@ impl DiffView {
             }
         }
 
-        // Barra de desplazamiento.
+        self.draw_scrollbar(ctx);
+    }
+
+    fn draw_source(&mut self, ctx: &mut Ctx, pal: &Pal) {
+        let view_rows = self.view_rows();
+        let file = self.file.as_mut().unwrap();
+        let body = self.body;
+        let src = match &file.content {
+            Some(Ok(src)) if src.lines() > 0 => src,
+            other => {
+                let text = match other {
+                    None => i18n::t(S::FileLoading),
+                    Some(Err(error)) => error,
+                    Some(Ok(_)) => i18n::t(S::EmptyFile),
+                };
+                center_text(ctx, body, text, None, pal);
+                return;
+            },
+        };
+        let (cw, ch) = self.cell;
+        let digits = src.lines().ilog10() + 1;
+        let g = Geom::new(body.x, body.w - cw, digits, cw, ctx.scale);
+        let first = self.scroll.floor() as u32 + 1;
+        let end = ((self.scroll + view_rows).ceil() as u32).min(src.lines());
+        let rows = end.saturating_add(1).saturating_sub(first) as usize;
+        if ctx.redact && file.mask.as_ref().is_none_or(|m| m.first != first || m.rows.len() != rows) {
+            file.mask = Some(PageMask { first, rows: src.redactions(first, end, file.name()) });
+        }
+        for n in first..=end {
+            let y = (body.y + ((n - 1) as f32 - self.scroll) * ch).round();
+            let focus = file.focus == Some(n as usize);
+            if focus {
+                ctx.frame.rect(L_TERM, body.x, y, body.w, ch, pal.accent.alpha(0.12));
+            }
+            draw_number(ctx, &g, y, n, if focus { pal.accent } else { pal.faint });
+            let hide =
+                file.mask.as_ref().filter(|_| ctx.redact).map_or(&[][..], |m| m.rows[(n - first) as usize].as_slice());
+            draw_code(
+                ctx,
+                pal,
+                file.lang,
+                hide,
+                src.line(n),
+                src.state(n),
+                &[],
+                pal.bg,
+                (g.code_x - cw, y, g.clip),
+                self.hscroll as usize,
+                &mut self.scratch,
+            );
+        }
+    }
+
+    fn draw_scrollbar(&mut self, ctx: &mut Ctx) {
+        let body = self.body;
+        let s = ctx.scale;
         let view = self.view_rows();
         if self.total > view + 0.5 {
             let (ty, th, thumb_h) = self.thumb_geometry();
@@ -1035,7 +1144,7 @@ impl DiffView {
             let x = body.x + body.w - w - (2.5 * s).round();
             let active = matches!(self.drag, Some(Drag::Thumb { .. })) || matches!(self.hover, Some(Hit::Thumb));
             let thumb = Rect::new(x, (ty + free * t).round(), w, thumb_h.round());
-            ctx.rounded(L_PANE_UI, thumb, w / 2.0, theme.fg.alpha(if active { 0.38 } else { 0.16 }));
+            ctx.rounded(L_PANE_UI, thumb, w / 2.0, ctx.theme.fg.alpha(if active { 0.38 } else { 0.16 }));
             let track = Rect::new(x - 4.0 * s, ty, w + 6.5 * s, th);
             self.hits.push((track, Hit::Track));
             self.hits.push((Rect::new(track.x, thumb.y, track.w, thumb.h), Hit::Thumb));
@@ -1046,7 +1155,7 @@ impl DiffView {
     /// el resumen de los cambios.
     fn draw_folded(&mut self, ctx: &mut Ctx, divider: bool) {
         let r = self.rect;
-        let mut label = i18n::t(S::DiffTitle).to_string();
+        let mut label = self.file.as_ref().map_or(i18n::t(S::DiffTitle), FilePage::name).to_string();
         if let Some(set) = self.set.as_ref().filter(|s| s.error.is_none() && !s.files.is_empty()) {
             label = format!("{label}  +{} −{}", set.added, set.removed);
         }
@@ -1054,7 +1163,7 @@ impl DiffView {
             rect: r,
             label: &label,
             agent: None,
-            icon: Icon::Branch,
+            icon: if self.file.is_some() { Icon::File } else { Icon::Branch },
             status: Default::default(),
             done: None,
             hovered: self.hover == Some(Hit::Fold),
@@ -1095,6 +1204,13 @@ impl DiffView {
             bx -= bs + (2.0 * s).round();
         }
         let right = bx + bs - (6.0 * s).round();
+
+        if let Some(file) = &self.file {
+            let x = bar.x + 1.5 * cw;
+            let room = ((right - x) / cw).max(0.0) as usize;
+            ctx.text(L_UI, x, ty, &truncate(file.name(), room), dim(pal.fg), font::BOLD);
+            return;
+        }
 
         // Resumen a la derecha: ficheros, +añadidas −quitadas.
         let mut stats: Vec<(String, Color)> = Vec::new();
@@ -1151,7 +1267,7 @@ impl DiffView {
         ctx.rect(L_UI, r, pal.bg);
         ctx.frame.rect(L_UI, r.x, r.y, r.w, line, ctx.theme.border);
         let ty = (r.y + (r.h - ch) / 2.0).round();
-        let hints: &[(&str, &str)] = &[
+        let hints = [
             ("↑↓", i18n::t(S::DiffScroll)),
             ("n p", i18n::t(S::DiffHunk)),
             ("[ ]", i18n::t(S::DiffFile)),
@@ -1164,6 +1280,9 @@ impl DiffView {
         let mut x = r.x + (cw * 1.5).round();
         let end = r.x + r.w - cw;
         for (k, v) in hints {
+            if self.file.is_some() && matches!(k, "n p" | "[ ]" | "⏎" | "e") {
+                continue;
+            }
             let w = ctx.text_width(k) + cw + ctx.text_width(v);
             if x + w > end {
                 break;
@@ -1535,14 +1654,21 @@ fn group(n: usize) -> String {
     out
 }
 
-/// Dibuja una línea de código coloreada. `at` = (x, y, x donde se corta). Devuelve true si
-/// no ha cabido entera.
+fn diff_mask(ctx: &Ctx, path: &str, text: &str) -> Vec<Range<usize>> {
+    if !ctx.redact {
+        return Vec::new();
+    }
+    let chars: Vec<_> = text.chars().collect();
+    crate::redact::find_file(&[&chars], path).pop().unwrap_or_default()
+}
+
+/// Dibuja una línea coloreada. `at` = (x, y, x donde se corta). Devuelve true si no ha cabido entera.
 #[allow(clippy::too_many_arguments)]
 fn draw_code(
     ctx: &mut Ctx,
     pal: &Pal,
     lang: &Lang,
-    path: &str,
+    hide: &[Range<usize>],
     text: &str,
     state: u8,
     emph: &[(u32, u32)],
@@ -1552,21 +1678,34 @@ fn draw_code(
     spans: &mut Vec<(u32, Tok)>,
 ) -> bool {
     let (x0, y, clip) = at;
-    syntax::highlight(lang, text, state, spans);
     let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
+    // En un .min.js una sola línea puede medir megabytes. El lexer solo necesita
+    // el prefijo visible y algo de contexto para el último token.
+    let columns = ((clip - x0) / cw).max(0.0) as usize;
+    let until = hscroll.saturating_add(columns).saturating_add(64);
+    let prefix = if text.len() > until {
+        let mut width = 0;
+        let end = text
+            .char_indices()
+            .find(|&(_, c)| {
+                if width >= until {
+                    return true;
+                }
+                width += if c == '\t' { TAB - width % TAB } else { c.width().unwrap_or(0) };
+                false
+            })
+            .map_or(text.len(), |(i, _)| i);
+        &text[..end]
+    } else {
+        text
+    };
+    syntax::highlight(lang, prefix, state, spans);
     let radius = (2.0 * ctx.scale).round();
     let mut col = 0usize;
     let mut si = 0;
     let mut ei = 0;
     let mut em: Option<(f32, f32)> = None;
     let mut cut = false;
-    // Modo directo: los secretos (y los valores de un .env) salen tapados.
-    let hide = if ctx.redact {
-        let chars: Vec<char> = text.chars().collect();
-        crate::redact::find_file(&[&chars], path).pop().unwrap_or_default()
-    } else {
-        Vec::new()
-    };
     for (ci, (bi, c)) in text.char_indices().enumerate() {
         let b = bi as u32;
         while si < spans.len() && b >= spans[si].0 {
@@ -1596,7 +1735,7 @@ fn draw_code(
                 let tok = spans.get(si).map(|s| s.1).unwrap_or(Tok::Plain);
                 let (color, style) = pal.tok(tok);
                 // Tapado, del mismo color: los del resaltado dirían qué forma tiene.
-                let (c, color) = if crate::redact::hides(&hide, ci) { ('•', pal.muted) } else { (c, color) };
+                let (c, color) = if crate::redact::hides(hide, ci) { ('•', pal.muted) } else { (c, color) };
                 ctx.glyph(L_TERM, c, style, x, y, color);
             }
         } else if col + w > hscroll && in_em {

@@ -19,13 +19,9 @@ fn tint(theme: &crate::config::Theme, quota: Option<Quota>) -> Color {
 
 /// Diferencia con UTC y día de la semana (0, el domingo) del instante `t` en hora local.
 fn local_day(t: u64) -> (i64, usize) {
-    let secs = t as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: `localtime_r` solo escribe en `tm`, que es nuestro.
-    if unsafe { libc::localtime_r(&secs, &mut tm) }.is_null() {
-        return (0, 0);
-    }
-    (tm.tm_gmtoff, tm.tm_wday.rem_euclid(7) as usize)
+    use chrono::{Datelike, Offset, TimeZone};
+    let Some(t) = chrono::Local.timestamp_opt(t as i64, 0).single() else { return (0, 0) };
+    (t.offset().fix().local_minus_utc() as i64, t.weekday().num_days_from_sunday() as usize)
 }
 
 /// Las medianoches (hora local) entre `from` y `to`, con el día de la semana que empieza en

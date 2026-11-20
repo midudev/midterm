@@ -3,8 +3,7 @@
 //! si no es un agente (un `npx`, una tubería, un script que lo lanza…), el resto del grupo por
 //! orden de creación. De cada proceso cuentan su ejecutable y sus argumentos, no el título.
 
-use std::os::fd::RawFd;
-use std::sync::OnceLock;
+use std::os::fd::AsFd;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Agent {
@@ -122,9 +121,8 @@ fn agent_of(exec: &str, argv: &[String], real: &str) -> Option<Agent> {
 }
 
 /// Grupo de procesos que tiene el terminal (`fd`: el lado maestro del PTY).
-pub fn foreground_pgid(fd: RawFd) -> Option<i32> {
-    let pgid = unsafe { libc::tcgetpgrp(fd) };
-    (pgid > 0).then_some(pgid)
+pub fn foreground_pgid(fd: impl AsFd) -> Option<i32> {
+    rustix::termios::tcgetpgrp(fd).ok().map(|p| p.as_raw_nonzero().get())
 }
 
 /// Agente que se ejecuta en el grupo de procesos `pgid`, si lo hay.
@@ -140,11 +138,7 @@ pub fn detect(pgid: i32) -> Option<Agent> {
 }
 
 pub fn group(pgid: i32) -> Vec<i32> {
-    let mut buf = vec![0 as libc::pid_t; 256];
-    let bytes = (buf.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
-    let n = unsafe { libc::proc_listpgrppids(pgid, buf.as_mut_ptr().cast(), bytes) };
-    buf.truncate(n.clamp(0, 256) as usize);
-    buf.retain(|&p| p > 0);
+    let mut buf = ffi::proc::group(pgid);
     if !buf.contains(&pgid) {
         buf.push(pgid);
     }
@@ -152,40 +146,12 @@ pub fn group(pgid: i32) -> Vec<i32> {
 }
 
 fn proc_path(pid: i32) -> Option<String> {
-    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
-    (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
-}
-
-/// Tamaño máximo de los argumentos de un proceso (lo que pide `KERN_PROCARGS2`).
-fn arg_max() -> usize {
-    static MAX: OnceLock<usize> = OnceLock::new();
-    *MAX.get_or_init(|| {
-        let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
-        let mut max: libc::c_int = 0;
-        let mut size = std::mem::size_of::<libc::c_int>();
-        let r = unsafe {
-            libc::sysctl(mib.as_mut_ptr(), 2, (&mut max as *mut libc::c_int).cast(), &mut size, std::ptr::null_mut(), 0)
-        };
-        if r == 0 && max > 0 {
-            max as usize
-        } else {
-            1 << 20
-        }
-    })
+    ffi::proc::path(pid)
 }
 
 /// Ruta con la que se ejecutó el proceso y sus primeros argumentos.
 fn proc_args(pid: i32) -> Option<(String, Vec<String>)> {
-    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
-    // Reservada a ceros: el sistema no da memoria real hasta que el núcleo escribe en ella.
-    let mut buf = vec![0u8; arg_max()];
-    let mut size = buf.len();
-    let r = unsafe { libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) };
-    if r != 0 {
-        return None;
-    }
-    parse_procargs(&buf[..size.min(buf.len())])
+    parse_procargs(&ffi::proc::args(pid, ffi::proc::arg_max())?)
 }
 
 /// `KERN_PROCARGS2`: argc (i32), la ruta del ejecutable, ceros de relleno y los argumentos
@@ -258,7 +224,7 @@ mod tests {
         let (exec, argv) = proc_args(me).unwrap();
         let real = proc_path(me).unwrap();
         assert!(!argv.is_empty() && real.ends_with(exec.rsplit('/').next().unwrap()), "{exec} {real}");
-        let pgid = unsafe { libc::getpgrp() };
+        let pgid = rustix::process::getpgrp().as_raw_nonzero().get();
         assert!(group(pgid).contains(&me));
     }
 
@@ -268,7 +234,6 @@ mod tests {
         use alacritty_terminal::event::WindowSize;
         use alacritty_terminal::tty::{self, Shell};
         use std::io::{Read, Write};
-        use std::os::fd::AsRawFd;
         use std::time::{Duration, Instant};
 
         let opts = tty::Options {
@@ -277,13 +242,14 @@ mod tests {
         };
         let size = WindowSize { num_lines: 24, num_cols: 80, cell_width: 8, cell_height: 16 };
         let pty = tty::new(&opts, size, 0).unwrap();
-        let fd = pty.file().as_raw_fd();
+        let fd = pty.file();
         let shell = pty.child().id() as i32;
         // Al terminar (también si falla) se mata la shell: si no, soltar el PTY espera a que acabe.
         struct Kill(i32);
         impl Drop for Kill {
             fn drop(&mut self) {
-                unsafe { libc::kill(self.0, libc::SIGKILL) };
+                let _ = rustix::process::Pid::from_raw(self.0)
+                    .map(|p| rustix::process::kill_process(p, rustix::process::Signal::KILL));
             }
         }
         let _kill = Kill(shell);
@@ -309,7 +275,8 @@ mod tests {
         assert_eq!(wait(None), None);
         pty.file().write_all(b"(exec -a codex /bin/sleep 3)\n").unwrap();
         assert_eq!(wait(Some(Agent::Codex)), Some(Agent::Codex));
-        unsafe { libc::kill(-foreground_pgid(fd).unwrap(), libc::SIGKILL) };
+        let group = rustix::process::Pid::from_raw(foreground_pgid(fd).unwrap()).unwrap();
+        rustix::process::kill_process_group(group, rustix::process::Signal::KILL).unwrap();
         assert_eq!(wait(None), None);
     }
 }

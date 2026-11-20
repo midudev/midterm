@@ -1,5 +1,9 @@
 //! midterm — una terminal mínima para macOS escrita en Rust.
 
+// Lo que necesita C u Objective-C sin versión segura va en `crates/ffi`, detrás de funciones
+// seguras: aquí el compilador no deja escribir código inseguro.
+#![forbid(unsafe_code)]
+
 mod agents;
 mod agentstatus;
 mod app;
@@ -14,6 +18,7 @@ mod diff;
 mod diffview;
 mod draw;
 mod font;
+mod goal;
 mod history;
 mod home;
 mod i18n;
@@ -40,6 +45,7 @@ mod search;
 mod sidebar;
 mod smart;
 mod sort;
+mod source;
 mod syntax;
 mod techs;
 mod themes;
@@ -53,33 +59,12 @@ use std::path::PathBuf;
 
 #[cfg(feature = "memstats")]
 pub mod memstats {
-    use std::alloc::{GlobalAlloc, Layout, System};
-    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::atomic::Ordering;
 
-    pub static ALLOCATED: AtomicIsize = AtomicIsize::new(0);
-    pub static PEAK: AtomicIsize = AtomicIsize::new(0);
-
-    pub struct Counting;
-    unsafe impl GlobalAlloc for Counting {
-        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-            let n = ALLOCATED.fetch_add(l.size() as isize, Ordering::Relaxed) + l.size() as isize;
-            PEAK.fetch_max(n, Ordering::Relaxed);
-            unsafe { System.alloc(l) }
-        }
-        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-            ALLOCATED.fetch_sub(l.size() as isize, Ordering::Relaxed);
-            unsafe { System.dealloc(p, l) }
-        }
-        unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
-            let d = new as isize - l.size() as isize;
-            let n = ALLOCATED.fetch_add(d, Ordering::Relaxed) + d;
-            PEAK.fetch_max(n, Ordering::Relaxed);
-            unsafe { System.realloc(p, l, new) }
-        }
-    }
+    pub use ffi::alloc::{ALLOCATED, PEAK};
 
     #[global_allocator]
-    static A: Counting = Counting;
+    static A: ffi::alloc::Counting = ffi::alloc::Counting;
 
     pub fn report() {
         let mb = |v: isize| v as f64 / 1_048_576.0;

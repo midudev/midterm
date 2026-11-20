@@ -10,7 +10,8 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 use crate::i18n::{t, tf, S};
-use crate::syntax::{self, Lang, Tok};
+use crate::source::Source;
+use crate::syntax::{self, Lang};
 
 /// Hash del árbol vacío: la base de un repositorio sin ningún commit.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -86,55 +87,6 @@ impl Hunk {
 
     pub fn new_end(&self) -> u32 {
         self.new_first() + self.new_len
-    }
-}
-
-/// El fichero tal como está ahora en disco: sirve para desplegar el contexto oculto.
-pub struct Source {
-    text: String,
-    starts: Vec<u32>,
-    states: Vec<u8>,
-}
-
-impl Source {
-    fn new(text: String, lang: &Lang) -> Source {
-        let mut starts = vec![0u32];
-        for (i, b) in text.bytes().enumerate() {
-            if b == b'\n' {
-                starts.push(i as u32 + 1);
-            }
-        }
-        if text.ends_with('\n') || text.is_empty() {
-            starts.pop();
-        }
-        let mut src = Source { text, starts, states: Vec::new() };
-        let mut states = Vec::with_capacity(src.starts.len());
-        let mut st = syntax::NORMAL;
-        let mut scratch = Vec::new();
-        for n in 1..=src.lines() {
-            states.push(st);
-            st = syntax::advance(lang, src.line(n), st, &mut scratch);
-        }
-        src.states = states;
-        src
-    }
-
-    pub fn lines(&self) -> u32 {
-        self.starts.len() as u32
-    }
-
-    /// Línea `n` (desde 1), sin el salto final.
-    pub fn line(&self, n: u32) -> &str {
-        let i = (n as usize).saturating_sub(1);
-        let Some(&s) = self.starts.get(i) else { return "" };
-        let e = self.starts.get(i + 1).map(|&e| e as usize).unwrap_or(self.text.len());
-        let l = &self.text[s as usize..e];
-        let l = l.strip_suffix('\n').unwrap_or(l);
-        l.strip_suffix('\r').unwrap_or(l)
-    }
-
-    pub fn state(&self, n: u32) -> u8 {
-        self.states.get((n as usize).saturating_sub(1)).copied().unwrap_or(syntax::NORMAL)
     }
 }
 
@@ -458,7 +410,6 @@ fn finish(root: &Path, f: &mut FileDiff) {
 /// fichero en disco (exacto); las quitadas lo arrastran dentro de su fragmento.
 fn highlight_states(f: &mut FileDiff) {
     let lang = f.lang;
-    let mut scratch: Vec<(u32, Tok)> = Vec::new();
     let src = f.source.as_ref();
     for h in &f.hunks {
         let start = src.map(|s| s.state(h.new_first())).unwrap_or(syntax::NORMAL);
@@ -469,7 +420,7 @@ fn highlight_states(f: &mut FileDiff) {
             let state = match (l.kind, src) {
                 (Kind::Del, _) => {
                     let s = os;
-                    os = syntax::advance(lang, text, os, &mut scratch);
+                    os = syntax::advance(lang, text, os);
                     s
                 },
                 // Con el fichero en disco el lado nuevo es exacto y no hace falta recorrerlo.
@@ -480,12 +431,12 @@ fn highlight_states(f: &mut FileDiff) {
                 },
                 (Kind::Add, None) => {
                     let s = ns;
-                    ns = syntax::advance(lang, text, ns, &mut scratch);
+                    ns = syntax::advance(lang, text, ns);
                     s
                 },
                 (Kind::Ctx, None) => {
                     let s = ns;
-                    ns = syntax::advance(lang, text, ns, &mut scratch);
+                    ns = syntax::advance(lang, text, ns);
                     os = ns;
                     s
                 },

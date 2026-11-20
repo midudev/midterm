@@ -866,10 +866,14 @@ pub fn highlight(lang: &Lang, line: &str, state: u8, out: &mut Vec<(u32, Tok)>) 
 /// Solo el estado al final de la línea, para recorrer ficheros enteros: sigue únicamente lo que
 /// cruza líneas (comentarios y cadenas) sin clasificar palabras, varias veces más rápido que
 /// `highlight` y con el mismo resultado.
-pub fn advance(lang: &Lang, line: &str, state: u8, scratch: &mut Vec<(u32, Tok)>) -> u8 {
+pub fn advance(lang: &Lang, line: &str, state: u8) -> u8 {
     match lang.family {
         Family::Plain => NORMAL,
-        Family::Markdown => markdown(line, state, scratch),
+        Family::Markdown => match (markdown_fence(line.trim_start()), state) {
+            (true, S_FENCE) => NORMAL,
+            (true, _) => S_FENCE,
+            (false, _) => state,
+        },
         Family::Code => code_state(lang, line, state),
     }
 }
@@ -1317,10 +1321,14 @@ fn code(lang: &Lang, line: &str, state: u8, out: &mut Vec<(u32, Tok)>) -> u8 {
     NORMAL
 }
 
+fn markdown_fence(trimmed: &str) -> bool {
+    trimmed.starts_with("```") || trimmed.starts_with("~~~")
+}
+
 fn markdown(line: &str, state: u8, out: &mut Vec<(u32, Tok)>) -> u8 {
     let n = line.len();
     let t = line.trim_start();
-    let fence = t.starts_with("```") || t.starts_with("~~~");
+    let fence = markdown_fence(t);
     if state == S_FENCE {
         push(out, n, if fence { Tok::Punct } else { Tok::Str });
         return if fence { NORMAL } else { S_FENCE };
@@ -1480,7 +1488,7 @@ mod tests {
             let mut scratch = Vec::new();
             for l in lines {
                 s1 = highlight(lang, l, s1, &mut scratch);
-                s2 = advance(lang, l, s2, &mut scratch);
+                s2 = advance(lang, l, s2);
                 assert_eq!(s1, s2, "{name}: {l}");
             }
         }

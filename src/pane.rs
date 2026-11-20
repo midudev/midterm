@@ -2,7 +2,6 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc;
@@ -54,6 +53,7 @@ pub enum UserEvent {
     Activity,
     /// Cambios de git cargados para el panel de cambios.
     Diff(Box<crate::diff::DiffSet>),
+    Source(u64, Result<crate::source::Source, String>),
     /// Vista previa de un fichero leída en otro hilo.
     Peek(Box<crate::peek::Loaded>),
     /// Puertos en escucha leídos en otro hilo (panel de puertos).
@@ -351,8 +351,8 @@ pub struct SpawnOptions {
 pub struct Pane {
     pub shared: Arc<FairMutex<Shared>>,
     tx: mpsc::Sender<Vec<u8>>,
-    /// Se suelta en otro hilo (ver `Drop for Pane`).
-    pty: std::mem::ManuallyDrop<tty::Pty>,
+    /// Se suelta en otro hilo (ver `Drop for Pane`): hasta entonces siempre está.
+    pty: Option<tty::Pty>,
     pub dirty: Arc<AtomicBool>,
     /// `Activity` del panel; la escribe el hilo lector.
     activity: Arc<AtomicU8>,
@@ -378,6 +378,8 @@ pub struct Pane {
     /// Agente que tiene el terminal (Claude Code, Codex…), para el logo de la pestaña.
     pub agent: Option<Agent>,
     probe: Option<Probe>,
+    /// Objetivo (`/goal`) de Claude Code, que entonces no resume el tema en el título.
+    pub goal: crate::goal::GoalWatch,
     /// Terminó un comando mientras el panel estaba plegado: `true` si fue bien.
     pub done_folded: Option<bool>,
     /// La shell pinta el prompt propio de midterm (zsh con la integración).
@@ -398,17 +400,16 @@ impl Drop for Pane {
     /// antes de llamar a `exiting`). El SIGHUP sale ya; la espera va en otro hilo, que pasado
     /// `HANGUP_GRACE` la mata. Al salir de la app no se espera a nadie.
     fn drop(&mut self) {
-        // SAFETY: `drop` solo corre una vez y el campo ya no se usa.
-        let pty = unsafe { std::mem::ManuallyDrop::take(&mut self.pty) };
-        let pid = pty.child().id() as libc::pid_t;
-        // SAFETY: la shell es hija nuestra y no se ha recogido (solo la recoge `pty`): el pid es suyo.
-        unsafe { libc::kill(pid, libc::SIGHUP) };
+        let Some(pty) = self.pty.take() else { return };
+        // La shell es hija nuestra y no se ha recogido (solo la recoge `pty`): el pid es suyo.
+        let pid = rustix::process::Pid::from_child(pty.child());
+        let _ = rustix::process::kill_process(pid, rustix::process::Signal::HUP);
         let close = move || {
             let until = Instant::now() + HANGUP_GRACE;
             while !exited(pid) {
                 if Instant::now() >= until {
-                    // SAFETY: igual que arriba; muerta y sin recoger, el pid sigue siendo suyo.
-                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                    // Muerta y sin recoger, el pid sigue siendo suyo.
+                    let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(20));
@@ -422,14 +423,11 @@ impl Drop for Pane {
 }
 
 /// ¿Ha acabado el proceso hijo `pid`? Sin recogerlo (`WNOWAIT`): lo recoge `Pty` al soltarlo.
-fn exited(pid: libc::pid_t) -> bool {
-    // SAFETY: `info` es memoria nuestra del tipo que pide `waitid`.
-    unsafe {
-        let mut info: libc::siginfo_t = std::mem::zeroed();
-        let r = libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT);
-        // Con error (ya recogido, no es hijo) tampoco hay nada que esperar.
-        r != 0 || info.si_pid != 0
-    }
+fn exited(pid: rustix::process::Pid) -> bool {
+    use rustix::process::{waitid, WaitId, WaitIdOptions};
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    // Con error (ya recogido, no es hijo) tampoco hay nada que esperar.
+    !matches!(waitid(WaitId::Pid(pid), options), Ok(None))
 }
 
 /// Grupo de procesos en primer plano visto por última vez (ver `Pane::refresh_agent`).
@@ -549,10 +547,8 @@ impl Pane {
         shared.lock().reserve_prompt = own_prompt && !restored;
 
         // alacritty deja el fd en modo no bloqueante; nosotros usamos hilos bloqueantes.
-        let fd = pty.file().as_raw_fd();
-        unsafe {
-            let flags = libc::fcntl(fd, libc::F_GETFL);
-            libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK);
+        if let Ok(flags) = rustix::fs::fcntl_getfl(pty.file()) {
+            let _ = rustix::fs::fcntl_setfl(pty.file(), flags - rustix::fs::OFlags::NONBLOCK);
         }
         let mut writer = pty.file().try_clone()?;
         let reader = pty.file().try_clone()?;
@@ -591,7 +587,7 @@ impl Pane {
         Ok(Pane {
             shared,
             tx,
-            pty: std::mem::ManuallyDrop::new(pty),
+            pty: Some(pty),
             dirty,
             activity,
             reports,
@@ -608,6 +604,7 @@ impl Pane {
             shell_name,
             agent: None,
             probe: None,
+            goal: Default::default(),
             own_prompt,
             prompt_since: None,
             scrolled_at: None,
@@ -675,9 +672,9 @@ impl Pane {
     /// (`sudo`, `ssh`, `read -s`). Los editores y la propia shell quitan el eco pero leen
     /// tecla a tecla.
     pub fn reading_secret(&self) -> bool {
-        let mut t: libc::termios = unsafe { std::mem::zeroed() };
-        let ok = unsafe { libc::tcgetattr(self.pty.file().as_raw_fd(), &mut t) } == 0;
-        ok && t.c_lflag & libc::ECHO == 0 && t.c_lflag & libc::ICANON != 0
+        use rustix::termios::LocalModes;
+        rustix::termios::tcgetattr(self.pty().file())
+            .is_ok_and(|t| !t.local_modes.contains(LocalModes::ECHO) && t.local_modes.contains(LocalModes::ICANON))
     }
 
     pub fn write(&self, bytes: impl Into<Vec<u8>>) {
@@ -709,7 +706,9 @@ impl Pane {
         // Al reajustar las líneas, las filas cambian de sitio.
         s.above_hint.set(None);
         drop(s);
-        self.pty.on_resize(window_size(dims, cell));
+        if let Some(pty) = self.pty.as_mut() {
+            pty.on_resize(window_size(dims, cell));
+        }
     }
 
     pub fn activity(&self) -> Activity {
@@ -742,13 +741,17 @@ impl Pane {
     }
 
     pub fn pid(&self) -> u32 {
-        self.pty.child().id()
+        self.pty().child().id()
+    }
+
+    fn pty(&self) -> &tty::Pty {
+        self.pty.as_ref().expect("el PTY solo se suelta en `drop`")
     }
 
     /// Procesos del grupo en primer plano (lo que se ejecuta), si no es la shell.
     pub fn foreground_pids(&self) -> Vec<i32> {
         let shell = self.pid() as i32;
-        match agents::foreground_pgid(self.pty.file().as_raw_fd()) {
+        match agents::foreground_pgid(self.pty().file()) {
             Some(g) if g != shell => agents::group(g),
             _ => Vec::new(),
         }
@@ -760,7 +763,7 @@ impl Pane {
     /// arrancado. Devuelve `true` si cambia el agente.
     pub fn refresh_agent(&mut self) -> bool {
         let shell = self.pid() as i32;
-        let pgid = agents::foreground_pgid(self.pty.file().as_raw_fd()).filter(|&g| g != shell);
+        let pgid = agents::foreground_pgid(self.pty().file()).filter(|&g| g != shell);
         let now = Instant::now();
         let agent = match (pgid, self.probe.as_mut()) {
             (None, _) => {
@@ -783,6 +786,21 @@ impl Pane {
         let changed = agent != self.agent;
         self.agent = agent;
         changed
+    }
+
+    /// Con Claude Code sin tema en el título («Claude Code», como tras un `/goal`), busca el
+    /// objetivo de su sesión (ver `goal`). Devuelve `true` si cambia.
+    pub fn refresh_goal(&mut self) -> bool {
+        if self.agent != Some(Agent::Claude) {
+            return self.goal.forget();
+        }
+        let name = crate::agentstatus::agent_name(Agent::Claude);
+        let generic = self.title.as_deref().is_none_or(|t| t.trim().is_empty() || t.trim().eq_ignore_ascii_case(&name));
+        if !generic || !self.goal.due() {
+            return false;
+        }
+        let pids = self.foreground_pids();
+        self.goal.refresh(&pids)
     }
 
     /// Directorio actual de la shell (vía el PID, no necesita integración).
@@ -1183,13 +1201,8 @@ pub fn default_shell() -> String {
             return s;
         }
     }
-    unsafe {
-        let pw = libc::getpwuid(libc::getuid());
-        if !pw.is_null() && !(*pw).pw_shell.is_null() {
-            if let Ok(s) = std::ffi::CStr::from_ptr((*pw).pw_shell).to_str() {
-                return s.to_string();
-            }
-        }
+    if let Some(s) = ffi::proc::login_shell() {
+        return s;
     }
     if cfg!(target_os = "macos") {
         "/bin/zsh".into()
@@ -1219,22 +1232,10 @@ fn default_lang() -> &'static str {
 /// `AppleLocale` de las preferencias globales: lo que da `defaults read -g AppleLocale`, pero sin
 /// lanzar un proceso (unos 7 ms en el hilo principal al abrir la primera pestaña).
 fn apple_locale() -> Option<String> {
-    use core_foundation::base::{CFType, CFTypeRef, TCFType};
-    use core_foundation::string::{CFString, CFStringRef};
-
-    #[link(name = "CoreFoundation", kind = "framework")]
-    extern "C" {
-        static kCFPreferencesAnyApplication: CFStringRef;
-        fn CFPreferencesCopyAppValue(key: CFStringRef, application: CFStringRef) -> CFTypeRef;
-    }
-
-    let key = CFString::from_static_string("AppleLocale");
-    // SAFETY: la clave vive durante la llamada y el valor devuelto llega con +1 (regla «Copy»).
-    let value = unsafe {
-        let v = CFPreferencesCopyAppValue(key.as_concrete_TypeRef(), kCFPreferencesAnyApplication);
-        (!v.is_null()).then(|| CFType::wrap_under_create_rule(v))?
-    };
-    value.downcast_into::<CFString>().map(|s| s.to_string())
+    use objc2_foundation::{NSString, NSUserDefaults};
+    // Las preferencias de la app y, detrás, las globales (`-g`), donde está.
+    let value = NSUserDefaults::standardUserDefaults().stringForKey(&NSString::from_str("AppleLocale"));
+    value.map(|s| s.to_string())
 }
 
 /// Escribe (una vez por arranque) los ficheros de integración con zsh.
@@ -1260,28 +1261,7 @@ fn shell_integration_files() -> Option<(PathBuf, PathBuf)> {
 
 #[cfg(target_os = "macos")]
 pub fn process_cwd(pid: u32) -> Option<PathBuf> {
-    use std::ffi::CStr;
-    unsafe {
-        let mut info: libc::proc_vnodepathinfo = std::mem::zeroed();
-        let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
-        let r = libc::proc_pidinfo(
-            pid as libc::c_int,
-            libc::PROC_PIDVNODEPATHINFO,
-            0,
-            &mut info as *mut _ as *mut libc::c_void,
-            size,
-        );
-        if r != size {
-            return None;
-        }
-        let ptr = info.pvi_cdir.vip_path.as_ptr() as *const libc::c_char;
-        let s = CStr::from_ptr(ptr).to_str().ok()?;
-        if s.is_empty() {
-            None
-        } else {
-            Some(PathBuf::from(s))
-        }
-    }
+    ffi::proc::cwd(pid as i32)
 }
 
 /// Título de la pestaña sin los símbolos con que empiezan los de los agentes, que además se

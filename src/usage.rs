@@ -179,10 +179,8 @@ fn query<T: Send + 'static>(
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-    // SAFETY: this child owns its process group and has not been reaped, so its ID cannot be reused.
-    unsafe {
-        libc::kill(-(child.id() as i32), libc::SIGKILL);
-    }
+    // This child owns its process group and has not been reaped, so its ID cannot be reused.
+    let _ = rustix::process::kill_process_group(rustix::process::Pid::from_child(&child), rustix::process::Signal::KILL);
     let _ = child.wait();
     result
 }

@@ -2,31 +2,27 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::ffi::c_void;
 use std::hash::{BuildHasherDefault, Hasher};
-use std::ptr::NonNull;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crossfont::BitmapBuffer;
-use objc2::encode::{Encoding, RefEncode};
-use objc2::{class, msg_send};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::runtime::ProtocolObject;
+use objc2_app_kit::{NSColor, NSView, NSViewLayerContentsPlacement};
 use objc2_foundation::{NSSize as CGSize, NSString};
 use objc2_metal::{
     MTLBlendFactor, MTLBuffer, MTLClearColor, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
-    MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLLibrary, MTLLoadAction, MTLOrigin,
-    MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
-    MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions, MTLSize, MTLStorageMode, MTLStoreAction,
-    MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
+    MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLLibrary, MTLLoadAction,
+    MTLPixelFormat, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
+    MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions, MTLStorageMode, MTLStoreAction,
+    MTLTexture, MTLTextureUsage,
 };
 use objc2_foundation::{NSArray, NSNumber, NSPoint, NSRect, NSValue};
 use objc2_quartz_core::{
-    kCAAnimationDiscrete, kCAGravityTopLeft, CACurrentMediaTime, CAKeyframeAnimation, CALayer, CAMediaTiming,
+    CACurrentMediaTime, CAKeyframeAnimation, CALayer, CAMediaTiming,
     CAMediaTimingFunction, CAMetalDrawable, CAMetalLayer, CATransaction,
 };
-use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
 use crate::agents::Agent;
@@ -485,7 +481,7 @@ impl Gpu {
             let (v, f) = (function(vs)?, function(fs)?);
             desc.setVertexFunction(Some(&v));
             desc.setFragmentFunction(Some(&f));
-            let att = unsafe { desc.colorAttachments().objectAtIndexedSubscript(0) };
+            let att = ffi::metal::pipeline_color(&desc);
             att.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
             // Todo va premultiplicado: con alfa < 1 la ventana es translúcida (opacidad del fondo).
             att.setBlendingEnabled(true);
@@ -501,9 +497,7 @@ impl Gpu {
     }
 
     fn texture(&self, format: MTLPixelFormat, w: usize, h: usize, usage: MTLTextureUsage) -> Option<Texture> {
-        let desc = unsafe {
-            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(format, w, h, false)
-        };
+        let desc = ffi::metal::texture_descriptor(format, w, h);
         desc.setUsage(usage);
         // Memoria unificada: la CPU escribe en la textura sin copias intermedias.
         desc.setStorageMode(MTLStorageMode::Shared);
@@ -512,12 +506,8 @@ impl Gpu {
 }
 
 /// Copia `data` (filas seguidas, de arriba abajo) a la zona `x, y, w, h` de la textura.
-fn write_texture(tex: &ProtocolObject<dyn MTLTexture>, x: usize, y: usize, w: usize, h: usize, bpp: usize, data: &[u8]) {
-    assert!(data.len() >= w * h * bpp);
-    let region = MTLRegion { origin: MTLOrigin { x, y, z: 0 }, size: MTLSize { width: w, height: h, depth: 1 } };
-    let bytes = NonNull::new(data.as_ptr() as *mut c_void).expect("datos");
-    // SAFETY: `data` cubre la región entera y la textura es Shared.
-    unsafe { tex.replaceRegion_mipmapLevel_withBytes_bytesPerRow(region, 0, bytes, w * bpp) };
+fn write_texture(tex: &ProtocolObject<dyn MTLTexture>, x: usize, y: usize, w: usize, h: usize, data: &[u8]) {
+    ffi::metal::write_texture(tex, [x, y, w, h], data);
 }
 
 struct Atlas {
@@ -556,7 +546,7 @@ impl Atlas {
         self.row_h = self.row_h.max(h);
         // Zona nueva del atlas: ningún frame en vuelo la está leyendo.
         let bpp = if self.rgba { 4 } else { 1 };
-        write_texture(&self.tex, x as usize, y as usize, w as usize, h as usize, bpp, data);
+        write_texture(&self.tex, x as usize, y as usize, w as usize, h as usize, data);
         let row = w as usize * bpp;
         for (i, line) in data.chunks_exact(row).take(h as usize).enumerate() {
             let at = ((y as usize + i) * self.size as usize + x as usize) * bpp;
@@ -570,17 +560,6 @@ impl Atlas {
     fn grow_or_reset(&mut self, gpu: &Gpu) {
         *self = Atlas::new(gpu, (self.size * 2).min(MAX_ATLAS), self.rgba);
     }
-}
-
-/// `CGColorRef`, para pasárselo a la capa.
-#[repr(C)]
-struct CGColor {
-    _private: [u8; 0],
-}
-
-// SAFETY: es la codificación de `CGColorRef` en Objective-C.
-unsafe impl RefEncode for CGColor {
-    const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("CGColor", &[]));
 }
 
 /// Buffer de instancias de un frame y el command buffer que lo usó por última vez.
@@ -622,7 +601,7 @@ pub struct Renderer {
     gpu: Rc<Gpu>,
     layer: Retained<CAMetalLayer>,
     /// La vista de la ventana: a través de ella se llega a su NSWindow y a su pantalla.
-    view: Retained<AnyObject>,
+    view: Retained<NSView>,
     /// Último fondo puesto a la capa y a la ventana, con la pantalla para la que se calculó.
     backdrop: Cell<Option<([f32; 4], usize)>>,
     drawable_size: (u32, u32),
@@ -747,9 +726,7 @@ impl Renderer {
     /// Crea la capa Metal de la ventana y la pone como capa de su vista.
     pub fn new(window: &Window) -> Result<Renderer, String> {
         let gpu = Gpu::shared()?;
-        let RawWindowHandle::AppKit(handle) = window.window_handle().map_err(|e| e.to_string())?.as_raw() else {
-            return Err("not an AppKit window".into());
-        };
+        let view = ffi::appkit::view(window).ok_or("not an AppKit window")?;
         let size = window.inner_size();
         let layer = CAMetalLayer::new();
         layer.setDevice(Some(&gpu.device));
@@ -758,16 +735,11 @@ impl Renderer {
         layer.setDrawableSize(CGSize::new(size.width as f64, size.height as f64));
         layer.setContentsScale(window.scale_factor());
         // Al redimensionar, el último frame se queda arriba a la izquierda en vez de estirarse.
-        layer.setContentsGravity(unsafe { kCAGravityTopLeft });
+        layer.setContentsGravity(ffi::quartz::gravity_top_left());
         layer.setOpaque(false);
-        // SAFETY: la vista es un NSView vivo mientras exista la ventana.
-        let view = unsafe { Retained::retain(handle.ns_view.as_ptr().cast::<AnyObject>()) }.ok_or("no NSView")?;
-        unsafe {
-            let _: () = msg_send![&*view, setLayer: &*layer];
-            let _: () = msg_send![&*view, setWantsLayer: true];
-            // NSViewLayerContentsPlacementTopLeft
-            let _: () = msg_send![&*view, setLayerContentsPlacement: 11isize];
-        }
+        view.setLayer(Some(&layer));
+        view.setWantsLayer(true);
+        view.setLayerContentsPlacement(NSViewLayerContentsPlacement::TopLeft);
         let mask = Atlas::new(&gpu, 1024, false);
         let color = Atlas::new(&gpu, 256, true);
         let overlays = CALayer::new();
@@ -838,42 +810,28 @@ impl Renderer {
     /// mientras macOS agranda la ventana (zoom, redimensionar) y el último frame, pegado arriba a
     /// la izquierda, aún no la cubre; sin esto asomaría el gris de la ventana.
     fn set_backdrop(&self, c: Color) {
-        // SAFETY: la vista, su ventana y su pantalla viven mientras exista la ventana, y esto
-        // corre en el hilo principal.
-        unsafe {
-            let window: *mut AnyObject = msg_send![&*self.view, window];
-            let Some(window) = window.as_ref() else { return };
-            let screen: *mut AnyObject = msg_send![window, screen];
-            let key = (c.0, screen as usize);
-            if self.backdrop.get() == Some(key) {
-                return;
-            }
-            self.backdrop.set(Some(key));
-            // En el espacio de color de la pantalla, igual que lo que pinta Metal (la capa no
-            // tiene uno propio): en sRGB el borde se notaría en pantallas P3.
-            let [r, g, b, a] = c.0.map(|v| v.clamp(0.0, 1.0) as f64);
-            let space: *mut AnyObject = match screen.as_ref() {
-                Some(s) => msg_send![s, colorSpace],
-                None => std::ptr::null_mut(),
-            };
-            let color: Option<Retained<AnyObject>> = match space.as_ref() {
-                Some(space) => {
-                    let comps = [r, g, b, a];
-                    msg_send![class!(NSColor), colorWithColorSpace: space, components: comps.as_ptr(), count: 4isize]
-                }
-                None => msg_send![class!(NSColor), colorWithSRGBRed: r, green: g, blue: b, alpha: a],
-            };
-            let Some(color) = color else { return };
-            let cg: *const CGColor = msg_send![&*color, CGColor];
-            // Sin la animación implícita de Core Animation: el cambio de tema es instantáneo.
-            let _: () = msg_send![class!(CATransaction), begin];
-            let _: () = msg_send![class!(CATransaction), setDisableActions: true];
-            let _: () = msg_send![&*self.layer, setBackgroundColor: cg];
-            let _: () = msg_send![class!(CATransaction), commit];
-            // Translúcida, winit deja la ventana sin fondo: con él se vería dos veces.
-            if self.layer.isOpaque() {
-                let _: () = msg_send![window, setBackgroundColor: &*color];
-            }
+        let Some(window) = self.view.window() else { return };
+        let screen = window.screen();
+        let key = (c.0, screen.as_ref().map_or(0, |s| Retained::as_ptr(s) as usize));
+        if self.backdrop.get() == Some(key) {
+            return;
+        }
+        self.backdrop.set(Some(key));
+        // En el espacio de color de la pantalla, igual que lo que pinta Metal (la capa no tiene
+        // uno propio): en sRGB el borde se notaría en pantallas P3.
+        let [r, g, b, a] = c.0.map(|v| v.clamp(0.0, 1.0) as f64);
+        let space = screen.and_then(|s| s.colorSpace());
+        let color = space
+            .and_then(|space| ffi::appkit::color_in(&space, [r, g, b, a]))
+            .unwrap_or_else(|| NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, a));
+        // Sin la animación implícita de Core Animation: el cambio de tema es instantáneo.
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        self.layer.setBackgroundColor(Some(&color.CGColor()));
+        CATransaction::commit();
+        // Translúcida, winit deja la ventana sin fondo: con él se vería dos veces.
+        if self.layer.isOpaque() {
+            window.setBackgroundColor(Some(&color));
         }
     }
 
@@ -1000,7 +958,7 @@ impl Renderer {
         // Textura nueva cada vez (cambia poco): la anterior puede estar en un frame en vuelo.
         let (w, h) = (w as usize, h as usize);
         let Some(tex) = self.gpu.texture(MTLPixelFormat::RGBA8Unorm, w, h, MTLTextureUsage::ShaderRead) else { return };
-        write_texture(&tex, 0, 0, w, h, 4, rgba);
+        write_texture(&tex, 0, 0, w, h, rgba);
         self.image = Some((key, tex));
     }
 
@@ -1097,13 +1055,10 @@ impl Renderer {
             slot.buf = self.gpu.device.newBufferWithLength_options(len, MTLResourceOptions::StorageModeShared);
         }
         let Some(buf) = &slot.buf else { return offsets };
-        let base = buf.contents().as_ptr().cast::<u8>();
         let lists = frame.layers.iter().zip(&offsets.layers).flat_map(|(l, &(r, g))| [(&l.rects, r), (&l.glyphs, g)]);
         for (data, off) in lists.chain([(&frame.sprite_rects, offsets.sprites)]) {
-            // SAFETY: el buffer tiene `total` bytes y ningún frame en vuelo lo usa.
-            unsafe {
-                std::ptr::copy_nonoverlapping(data.as_ptr().cast::<u8>(), base.add(off), data.len() * 4);
-            }
+            // Ningún frame en vuelo usa el buffer.
+            ffi::metal::write_buffer_f32(buf, off, data);
         }
         offsets
     }
@@ -1164,30 +1119,25 @@ impl Renderer {
         sprites: Sprites,
     ) {
         let Some(buf) = &slot.buf else { return };
-        unsafe {
-            let vp = NonNull::new(vp.as_ptr() as *mut c_void).expect("viewport");
-            enc.setVertexBytes_length_atIndex(vp, 4 * 4, 1);
-            enc.setFragmentTexture_atIndex(Some(&self.mask.tex), 0);
-            enc.setFragmentTexture_atIndex(Some(&self.color.tex), 1);
-            // Sin imagen se enlaza otra textura cualquiera: el shader solo la lee con kind 2.
-            let image = self.image.as_ref().map_or(&self.color.tex, |(_, t)| t);
-            enc.setFragmentTexture_atIndex(Some(image), 2);
-        }
-        let draw = |pipe: &Pipeline, off: usize, n: usize| {
+        ffi::metal::set_vertex_bytes(enc, &vp, 1);
+        ffi::metal::set_fragment_texture(enc, &self.mask.tex, 0);
+        ffi::metal::set_fragment_texture(enc, &self.color.tex, 1);
+        // Sin imagen se enlaza otra textura cualquiera: el shader solo la lee con kind 2.
+        let image = self.image.as_ref().map_or(&self.color.tex, |(_, t)| t);
+        ffi::metal::set_fragment_texture(enc, image, 2);
+        // `n` instancias de `stride` floats desde el byte `off` del buffer.
+        let draw = |pipe: &Pipeline, off: usize, stride: usize, n: usize| {
             if n == 0 {
                 return;
             }
             enc.setRenderPipelineState(pipe);
-            unsafe {
-                enc.setVertexBuffer_offset_atIndex(Some(buf), off, 0);
-                enc.drawPrimitives_vertexStart_vertexCount_instanceCount(MTLPrimitiveType::TriangleStrip, 0, 4, n);
-            }
+            ffi::metal::draw_instances(enc, buf, off, stride * 4, n, 0);
         };
         for (i, (l, &(r, g))) in frame.layers.iter().zip(&offsets.layers).enumerate() {
             if i == L_CURSOR && !cursor {
                 continue;
             }
-            draw(&self.gpu.rect_pipe, r, l.rects.len() / RECT_STRIDE);
+            draw(&self.gpu.rect_pipe, r, RECT_STRIDE, l.rects.len() / RECT_STRIDE);
             for (k, s) in frame.sprites.iter().enumerate().filter(|(_, s)| s.layer == i) {
                 let step = match sprites {
                     Sprites::Now => s.now,
@@ -1195,10 +1145,10 @@ impl Renderer {
                     _ => continue,
                 };
                 if let Some(&(a, b)) = frame.sprite_steps[s.steps.clone()].get(step) {
-                    draw(&self.gpu.rect_pipe, offsets.sprites + a * 4, (b - a) / RECT_STRIDE);
+                    draw(&self.gpu.rect_pipe, offsets.sprites + a * 4, RECT_STRIDE, (b - a) / RECT_STRIDE);
                 }
             }
-            draw(&self.gpu.glyph_pipe, g, l.glyphs.len() / GLYPH_STRIDE);
+            draw(&self.gpu.glyph_pipe, g, GLYPH_STRIDE, l.glyphs.len() / GLYPH_STRIDE);
         }
     }
 
@@ -1302,8 +1252,7 @@ impl Renderer {
         });
         let (px, py, lw, lh) = (x as f64 / scale, y as f64 / scale, w as f64 / scale, h as f64 / scale);
         ov.layer.setFrame(NSRect::new(NSPoint::new(px, py), CGSize::new(lw, lh)));
-        // SAFETY: una IOSurface vale como contenido de una capa.
-        unsafe { ov.layer.setContents(Some(surface.object())) };
+        surface.show_in(&ov.layer);
         ov.surface = Some(surface);
         ov.painted = Some(key);
         true
@@ -1406,8 +1355,7 @@ impl Renderer {
             self.cpu.layer.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), CGSize::new(w as f64 / scale, h as f64 / scale)));
             self.cpu.layer.setHidden(false);
         }
-        // SAFETY: una IOSurface vale como contenido de una capa.
-        unsafe { self.cpu.layer.setContents(Some(buf.object())) };
+        buf.show_in(&self.cpu.layer);
         restore(&mut self.cpu.bufs, buf);
         if let Some(b) = front.and_then(|f| self.cpu.bufs.get_mut(f)) {
             b.idle_since = now;
@@ -1439,8 +1387,7 @@ impl Renderer {
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         self.cpu.layer.setHidden(true);
-        // SAFETY: sin contenido.
-        unsafe { self.cpu.layer.setContents(None) };
+        ffi::surface::clear_contents(&self.cpu.layer);
         CATransaction::commit();
         // Dejan de contar como memoria nuestra en `trim`, cuando el compositor las suelte.
         let now = Instant::now();
@@ -1474,8 +1421,8 @@ impl Renderer {
         let mut shot = std::mem::take(&mut self.cpu.shot);
         shot.clear();
         shot.resize(w * h * 4, 0);
-        let t = soft::Target { ptr: shot.as_mut_ptr(), stride: w * 4, w, h };
-        soft::paint(&t, [0, 0, w, h], [0.0, 0.0], &self.scene(frame, clear), true, Sprites::Now);
+        let mut t = soft::Target { px: &mut shot, stride: w * 4, w, h };
+        soft::paint(&mut t, [0, 0, w, h], [0.0, 0.0], &self.scene(frame, clear), true, Sprites::Now);
         self.cpu.shot = shot;
     }
 
@@ -1654,9 +1601,7 @@ impl Renderer {
             return buf;
         }
         let Some(tex) = self.shot.as_ref().filter(|t| t.width() == w && t.height() == h) else { return buf };
-        let region = MTLRegion { origin: MTLOrigin { x: 0, y: 0, z: 0 }, size: MTLSize { width: w, height: h, depth: 1 } };
-        let bytes = NonNull::new(buf.as_mut_ptr().cast::<c_void>()).expect("buffer");
-        unsafe { tex.getBytes_bytesPerRow_fromRegion_mipmapLevel(bytes, w * 4, region, 0) };
+        ffi::metal::read_texture(tex, [0, 0, w, h], &mut buf);
         for px in buf.chunks_exact_mut(4) {
             px.swap(0, 2); // BGRA → RGBA
         }
@@ -1668,13 +1613,11 @@ impl Renderer {
 /// `t`, que se ha repintado por zonas, no coinciden.
 fn verify(t: &soft::Target, scene: &soft::Scene, cursor: bool) {
     let mut full = vec![0u8; t.w * t.h * 4];
-    let whole = soft::Target { ptr: full.as_mut_ptr(), stride: t.w * 4, w: t.w, h: t.h };
-    soft::paint(&whole, [0, 0, t.w, t.h], [0.0, 0.0], scene, cursor, Sprites::None);
+    let mut whole = soft::Target { px: &mut full, stride: t.w * 4, w: t.w, h: t.h };
+    soft::paint(&mut whole, [0, 0, t.w, t.h], [0.0, 0.0], scene, cursor, Sprites::None);
     let mut n = 0usize;
     for (y, row) in full.chunks_exact(t.w * 4).enumerate() {
-        // SAFETY: la fila `y` está dentro de `t`.
-        let shown = unsafe { std::slice::from_raw_parts(t.ptr.add(y * t.stride), t.w * 4) };
-        n += row.chunks_exact(4).zip(shown.chunks_exact(4)).filter(|(a, b)| a != b).count();
+        n += row.chunks_exact(4).zip(t.row(y).chunks_exact(4)).filter(|(a, b)| a != b).count();
     }
     eprintln!("verify: {n} distintos");
 }
@@ -1682,7 +1625,7 @@ fn verify(t: &soft::Target, scene: &soft::Scene, cursor: bool) {
 /// Pasada que pinta en `target` desde `clear`.
 fn pass(target: &ProtocolObject<dyn MTLTexture>, clear: Color) -> Retained<MTLRenderPassDescriptor> {
     let pass = MTLRenderPassDescriptor::renderPassDescriptor();
-    let att = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
+    let att = ffi::metal::pass_color(&pass);
     att.setTexture(Some(target));
     att.setLoadAction(MTLLoadAction::Clear);
     att.setStoreAction(MTLStoreAction::Store);
@@ -1710,8 +1653,7 @@ fn blink_animation(epoch: Instant) -> Retained<CAKeyframeAnimation> {
     use crate::blink::{CYCLES, KEYFRAMES, PERIOD_MS};
     let a = CAKeyframeAnimation::animationWithKeyPath(Some(&NSString::from_str("opacity")));
     let values = numbers(KEYFRAMES.iter().map(|&(_, v)| v as f64));
-    // SAFETY: un NSArray de NSNumber es un NSArray de objetos.
-    unsafe { a.setValues(Some(&Retained::cast_unchecked::<NSArray>(values))) };
+    ffi::quartz::set_numbers(&a, &values);
     a.setKeyTimes(Some(&numbers(KEYFRAMES.iter().map(|&(ms, _)| ms as f64 / PERIOD_MS as f64))));
     // Los fundidos, con la misma curva suave que el resto de la app (3x² − 2x³).
     let smooth = CAMediaTimingFunction::functionWithControlPoints(1.0 / 3.0, 0.0, 2.0 / 3.0, 1.0);
@@ -1729,12 +1671,10 @@ fn blink_animation(epoch: Instant) -> Retained<CAKeyframeAnimation> {
 fn strip_animation(n: usize, step_ms: u64, epoch: Instant) -> Retained<CAKeyframeAnimation> {
     let a = CAKeyframeAnimation::animationWithKeyPath(Some(&NSString::from_str("contentsRect")));
     let w = 1.0 / n as f64;
-    let tiles: Vec<_> =
-        (0..n).map(|k| unsafe { NSValue::valueWithRect(NSRect::new(NSPoint::new(k as f64 * w, 0.0), CGSize::new(w, 1.0))) }).collect();
-    // SAFETY: un NSArray de NSValue es un NSArray de objetos.
-    unsafe { a.setValues(Some(&Retained::cast_unchecked::<NSArray>(NSArray::from_retained_slice(&tiles)))) };
+    let tiles: Vec<_> = (0..n).map(|k| NSValue::new(NSRect::new(NSPoint::new(k as f64 * w, 0.0), CGSize::new(w, 1.0)))).collect();
+    ffi::quartz::set_rects(&a, &NSArray::from_retained_slice(&tiles));
     a.setKeyTimes(Some(&numbers((0..=n).map(|k| k as f64 / n as f64))));
-    a.setCalculationMode(unsafe { kCAAnimationDiscrete });
+    a.setCalculationMode(ffi::quartz::discrete());
     a.setDuration((n as u64 * step_ms) as f64 / 1000.0);
     a.setRepeatCount(f32::INFINITY);
     a.setBeginTime(media_time(epoch));

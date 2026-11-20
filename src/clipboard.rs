@@ -4,10 +4,9 @@
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use objc2::rc::{Retained, autoreleasepool};
-use objc2::runtime::AnyObject;
-use objc2::{class, msg_send};
-use objc2_foundation::NSString;
+use objc2::rc::autoreleasepool;
+use objc2_app_kit::{NSPasteboard, NSPasteboardItem};
+use objc2_foundation::{NSString, NSURL};
 
 const TEXT: &str = "public.utf8-plain-text";
 const FILE_URL: &str = "public.file-url";
@@ -29,20 +28,20 @@ pub struct Clipboard;
 
 impl Clipboard {
     pub fn set(&self, text: &str) {
-        autoreleasepool(|_| unsafe {
-            let pb = general();
-            let _: isize = msg_send![&*pb, clearContents];
-            let _: bool = msg_send![&*pb, setString: &*NSString::from_str(text), forType: &*NSString::from_str(TEXT)];
+        autoreleasepool(|_| {
+            let pb = NSPasteboard::generalPasteboard();
+            pb.clearContents();
+            pb.setString_forType(&NSString::from_str(text), &NSString::from_str(TEXT));
         });
     }
 
     pub fn get(&self) -> String {
-        autoreleasepool(|_| unsafe { string(&general(), TEXT) }).unwrap_or_default()
+        autoreleasepool(|_| string(&NSPasteboard::generalPasteboard(), TEXT)).unwrap_or_default()
     }
 
     pub fn paste(&self) -> Paste {
-        autoreleasepool(|_| unsafe {
-            let pb = general();
+        autoreleasepool(|_| {
+            let pb = NSPasteboard::generalPasteboard();
             let files = file_paths(&pb);
             if !files.is_empty() {
                 return Paste::Files(files);
@@ -50,50 +49,28 @@ impl Clipboard {
             if let Some(text) = string(&pb, TEXT).filter(|t| !t.is_empty()) {
                 return Paste::Text(text);
             }
-            let types: Option<Retained<AnyObject>> = msg_send![&*pb, types];
-            let has_image = types.is_some_and(|t| strings(&t).iter().any(|t| IMAGES.contains(&t.as_str())));
+            let has_image = pb.types().is_some_and(|t| t.iter().any(|t| IMAGES.contains(&t.to_string().as_str())));
             if has_image { Paste::Image } else { Paste::Empty }
         })
     }
 }
 
-unsafe fn general() -> Retained<AnyObject> {
-    unsafe { msg_send![class!(NSPasteboard), generalPasteboard] }
+/// `stringForType:` del portapapeles.
+fn string(pb: &NSPasteboard, ty: &str) -> Option<String> {
+    pb.stringForType(&NSString::from_str(ty)).map(|s| s.to_string())
 }
 
-/// `stringForType:` de un NSPasteboard o de un NSPasteboardItem.
-unsafe fn string(obj: &AnyObject, ty: &str) -> Option<String> {
-    let s: Option<Retained<NSString>> = unsafe { msg_send![obj, stringForType: &*NSString::from_str(ty)] };
-    s.map(|s| s.to_string())
-}
-
-/// Los elementos de un NSArray de NSString.
-unsafe fn strings(array: &AnyObject) -> Vec<String> {
-    let n: usize = unsafe { msg_send![array, count] };
-    (0..n)
-        .map(|i| {
-            let s: Retained<NSString> = unsafe { msg_send![array, objectAtIndex: i] };
-            s.to_string()
-        })
-        .collect()
+/// Ruta del fichero de un elemento del portapapeles que tenga URL de fichero.
+fn file_path(item: &NSPasteboardItem) -> Option<PathBuf> {
+    let url = item.stringForType(&NSString::from_str(FILE_URL))?;
+    // Finder puede dar URLs de referencia (file:///.file/id=…): `filePathURL` las resuelve.
+    let path = NSURL::URLWithString(&url)?.filePathURL()?.path()?;
+    Some(PathBuf::from(path.to_string()))
 }
 
 /// Rutas de los ficheros copiados (una por elemento del portapapeles que tenga URL de fichero).
-unsafe fn file_paths(pb: &AnyObject) -> Vec<PathBuf> {
-    let items: Option<Retained<AnyObject>> = unsafe { msg_send![pb, pasteboardItems] };
-    let Some(items) = items else { return Vec::new() };
-    let n: usize = unsafe { msg_send![&*items, count] };
-    (0..n)
-        .filter_map(|i| unsafe {
-            let item: Retained<AnyObject> = msg_send![&*items, objectAtIndex: i];
-            let url = string(&item, FILE_URL)?;
-            let url: Option<Retained<AnyObject>> = msg_send![class!(NSURL), URLWithString: &*NSString::from_str(&url)];
-            // Finder puede dar URLs de referencia (file:///.file/id=…): `filePathURL` las resuelve.
-            let url: Option<Retained<AnyObject>> = msg_send![&*url?, filePathURL];
-            let path: Option<Retained<NSString>> = msg_send![&*url?, path];
-            Some(PathBuf::from(path?.to_string()))
-        })
-        .collect()
+fn file_paths(pb: &NSPasteboard) -> Vec<PathBuf> {
+    pb.pasteboardItems().map(|items| items.iter().filter_map(|i| file_path(&i)).collect()).unwrap_or_default()
 }
 
 /// Abre una URL o un fichero con la aplicación por defecto.
@@ -120,7 +97,8 @@ mod tests {
         let pid = spawn_reaped(&mut Command::new("/usr/bin/true")).unwrap() as i32;
         let until = Instant::now() + Duration::from_secs(5);
         // Un zombi sigue existiendo para `kill(pid, 0)`; recogido, ya no.
-        while unsafe { libc::kill(pid, 0) } == 0 {
+        let pid = rustix::process::Pid::from_raw(pid).unwrap();
+        while rustix::process::test_kill_process(pid).is_ok() {
             assert!(Instant::now() < until, "el proceso {pid} no se ha recogido");
             std::thread::sleep(Duration::from_millis(10));
         }

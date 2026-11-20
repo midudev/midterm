@@ -6,13 +6,7 @@
 //! sueltos (un spinner, teclear, un panel que se refresca) se pintan aquí, y solo las baldosas de
 //! la ventana que han cambiado; Metal queda para las ráfagas (ver `Renderer::draw`).
 
-use std::ffi::c_void;
-
-use core_foundation::base::{CFType, CFTypeRef, TCFType};
-use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
-use core_foundation::number::CFNumber;
-use core_foundation::string::{CFString, CFStringRef};
-use objc2::runtime::AnyObject;
+use objc2_quartz_core::CALayer;
 
 use super::{Frame, Sprites, GLYPH_STRIDE, L_CURSOR, RECT_STRIDE};
 
@@ -20,34 +14,9 @@ use super::{Frame, Sprites, GLYPH_STRIDE, L_CURSOR, RECT_STRIDE};
 pub const BAND: usize = 32;
 pub const TILE: usize = 128;
 
-#[link(name = "IOSurface", kind = "framework")]
-extern "C" {
-    static kIOSurfaceWidth: CFStringRef;
-    static kIOSurfaceHeight: CFStringRef;
-    static kIOSurfaceBytesPerElement: CFStringRef;
-    static kIOSurfacePixelFormat: CFStringRef;
-    static kIOSurfaceColorSpace: CFStringRef;
-    fn IOSurfaceCreate(properties: CFDictionaryRef) -> *mut c_void;
-    fn IOSurfaceLock(s: *mut c_void, options: u32, seed: *mut u32) -> i32;
-    fn IOSurfaceUnlock(s: *mut c_void, options: u32, seed: *mut u32) -> i32;
-    fn IOSurfaceGetBaseAddress(s: *mut c_void) -> *mut c_void;
-    fn IOSurfaceGetBytesPerRow(s: *mut c_void) -> usize;
-    fn IOSurfaceIsInUse(s: *mut c_void) -> u8;
-    fn IOSurfaceSetPurgeable(s: *mut c_void, new: u32, old: *mut u32) -> i32;
-    fn IOSurfaceSetValue(s: *mut c_void, key: CFStringRef, value: CFTypeRef);
-}
-
-#[link(name = "CoreGraphics", kind = "framework")]
-extern "C" {
-    fn CGColorSpaceCopyICCData(space: CFTypeRef) -> CFTypeRef;
-    fn CGColorSpaceCopyPropertyList(space: CFTypeRef) -> CFTypeRef;
-    fn CGColorSpaceCreateWithName(name: CFStringRef) -> CFTypeRef;
-    static kCGColorSpaceSRGB: CFStringRef;
-}
-
 /// Una imagen BGRA premultiplicada, fila de arriba primero, que Core Animation enseña sin copiarla.
 pub struct Surface {
-    raw: *mut c_void,
+    inner: ffi::surface::Surface,
     pub w: usize,
     pub h: usize,
     /// Resumen de lo que hay pintado en cada baldosa (ver `tiles`); vacío si no hay nada.
@@ -57,62 +26,20 @@ pub struct Surface {
     volatile: bool,
 }
 
-impl Drop for Surface {
-    fn drop(&mut self) {
-        // SAFETY: `raw` es una IOSurface con una referencia nuestra.
-        unsafe { core_foundation::base::CFRelease(self.raw as CFTypeRef) };
-    }
-}
-
 impl Surface {
     pub fn new(w: usize, h: usize) -> Option<Surface> {
-        let num = |v: usize| CFNumber::from(v as i64).as_CFType();
-        // SAFETY: las claves son constantes de IOSurface.framework.
-        let key = |k: CFStringRef| unsafe { CFString::wrap_under_get_rule(k) };
-        let props: CFDictionary<CFString, CFType> = unsafe {
-            CFDictionary::from_CFType_pairs(&[
-                (key(kIOSurfaceWidth), num(w)),
-                (key(kIOSurfaceHeight), num(h)),
-                (key(kIOSurfaceBytesPerElement), num(4)),
-                (key(kIOSurfacePixelFormat), num(u32::from_be_bytes(*b"BGRA") as usize)),
-            ])
-        };
-        // SAFETY: el diccionario vive durante la llamada; devuelve una referencia nuestra o nulo.
-        let raw = unsafe { IOSurfaceCreate(props.as_concrete_TypeRef()) };
-        if raw.is_null() {
-            return None;
-        }
-        // Con el mismo espacio de color que los drawables de una capa de Metal (sRGB), para que
-        // el sistema las trate igual al componer la ventana. Core Animation lo lee cada vez que
-        // la superficie pasa a ser el contenido de la capa: con el nombre del espacio lo tiene
-        // al momento; con el perfil ICC lo interpretaba entero en cada frame.
-        // SAFETY: `raw` es una IOSurface viva; el espacio y lo que se saca de él son nuestros
-        // hasta soltarlos.
-        unsafe {
-            let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-            let mut tag = CGColorSpaceCopyPropertyList(space);
-            if tag.is_null() {
-                tag = CGColorSpaceCopyICCData(space);
-            }
-            if !tag.is_null() {
-                IOSurfaceSetValue(raw, kIOSurfaceColorSpace, tag);
-                core_foundation::base::CFRelease(tag);
-            }
-            core_foundation::base::CFRelease(space);
-        }
-        Some(Surface { raw, w, h, tiles: Vec::new(), idle_since: std::time::Instant::now(), volatile: false })
+        let inner = ffi::surface::Surface::new(w, h)?;
+        Some(Surface { inner, w, h, tiles: Vec::new(), idle_since: std::time::Instant::now(), volatile: false })
     }
 
-    /// La superficie como objeto, para `CALayer.contents`.
-    pub fn object(&self) -> &AnyObject {
-        // SAFETY: IOSurfaceRef y la clase IOSurface son el mismo objeto.
-        unsafe { &*self.raw.cast::<AnyObject>() }
+    /// La pone como contenido de `layer`.
+    pub fn show_in(&self, layer: &CALayer) {
+        self.inner.show_in(layer);
     }
 
     /// ¿La está leyendo aún el compositor? (Sigue en pantalla o acaba de salir de ella.)
     pub fn in_use(&self) -> bool {
-        // SAFETY: `raw` es una IOSurface viva.
-        unsafe { IOSurfaceIsInUse(self.raw) != 0 }
+        self.inner.in_use()
     }
 
     /// Volátil, la memoria de la superficie no cuenta como nuestra y el sistema puede quedársela
@@ -123,13 +50,9 @@ impl Surface {
         if self.volatile == volatile {
             return;
         }
-        let mut old = 0u32;
-        // SAFETY: `raw` es una IOSurface viva. 0: no volátil, 1: volátil, 2: vaciada.
-        if unsafe { IOSurfaceSetPurgeable(self.raw, volatile as u32, &mut old) } != 0 {
-            return;
-        }
+        let Some(old) = self.inner.set_purgeable(volatile) else { return };
         self.volatile = volatile;
-        if !volatile && old == 2 {
+        if !volatile && old == ffi::surface::Purgeable::Emptied {
             self.tiles.clear();
         }
     }
@@ -139,24 +62,45 @@ impl Surface {
     }
 
     /// Da acceso a los píxeles mientras dura `f`.
-    pub fn with<R>(&mut self, f: impl FnOnce(&Target) -> R) -> R {
-        // SAFETY: entre Lock y Unlock la memoria de la superficie es nuestra.
-        unsafe {
-            IOSurfaceLock(self.raw, 0, std::ptr::null_mut());
-            let t = Target { ptr: IOSurfaceGetBaseAddress(self.raw).cast(), stride: IOSurfaceGetBytesPerRow(self.raw), w: self.w, h: self.h };
-            let r = f(&t);
-            IOSurfaceUnlock(self.raw, 0, std::ptr::null_mut());
-            r
-        }
+    pub fn with(&mut self, f: impl FnOnce(&mut Target)) {
+        let (w, h) = (self.w, self.h);
+        self.inner.with_pixels(|px, stride| f(&mut Target { px, stride, w, h }));
     }
 }
 
 /// Dónde se pinta: `w`×`h` píxeles BGRA premultiplicados, con `stride` bytes por fila.
-pub struct Target {
-    pub ptr: *mut u8,
+pub struct Target<'a> {
+    pub px: &'a mut [u8],
     pub stride: usize,
     pub w: usize,
     pub h: usize,
+}
+
+impl Target<'_> {
+    /// Los bytes de los píxeles `x0..x1` de la fila `y`.
+    #[inline(always)]
+    fn span(&mut self, y: usize, x0: usize, x1: usize) -> &mut [u8] {
+        let at = y * self.stride;
+        &mut self.px[at + x0 * 4..at + x1 * 4]
+    }
+
+    /// Los cuatro bytes del píxel `x, y`.
+    #[inline(always)]
+    fn pixel(&mut self, x: usize, y: usize) -> &mut [u8; 4] {
+        &mut self.span(y, x, x + 1).as_chunks_mut::<4>().0[0]
+    }
+
+    /// La fila `y` entera.
+    pub fn row(&self, y: usize) -> &[u8] {
+        let at = y * self.stride;
+        &self.px[at..at + self.w * 4]
+    }
+}
+
+/// Rellena los píxeles de `span` con `px` (B G R A en memoria).
+#[inline(always)]
+fn fill(span: &mut [u8], px: u32) {
+    span.as_chunks_mut::<4>().0.fill(px.to_le_bytes());
 }
 
 /// Lo que hay que pintar: el frame, los atlas de glifos (bytes y lado) y el color de fondo.
@@ -257,15 +201,14 @@ impl Damage {
 /// Repinta en `t` las baldosas de `dmg` con lo que el frame tiene en ellas, como `paint`: el
 /// fondo y las capas en orden. El resto de `t` no se toca: con un panel al lado de otro, lo que
 /// pasa en uno no repinta el otro, y las zonas vacías que siguen vacías tampoco se rellenan.
-pub fn repaint(t: &Target, dmg: &Damage, sc: &Scene, cursor: bool) {
+pub fn repaint(t: &mut Target, dmg: &Damage, sc: &Scene, cursor: bool) {
     let size = (t.w, t.h);
     let whole = [0.0, 0.0, t.w as f32, t.h as f32];
     let c = sc.clear;
     let bg = u32::from_le_bytes([quant(c[2]), quant(c[1]), quant(c[0]), quant(c[3])]);
     dmg.each(size, whole, |clip| {
         for y in clip[1]..clip[3] {
-            // SAFETY: la fila está dentro de `t` y las filas de una IOSurface están alineadas a 4.
-            unsafe { std::slice::from_raw_parts_mut(t.ptr.add(y * t.stride + clip[0] * 4).cast::<u32>(), clip[2] - clip[0]).fill(bg) };
+            fill(t.span(y, clip[0], clip[2]), bg);
         }
     });
     let area = |i: &[f32]| [i[0], i[1], i[0] + i[2], i[1] + i[3]];
@@ -306,15 +249,12 @@ const UNORM: [f32; 256] = {
 /// (comprobado bit a bit con `MIDTERM_RENDER=check`): `dst·(1 − a) + src` en una sola operación
 /// (`mul_add`) de `f32`.
 #[inline(always)]
-unsafe fn blend(p: *mut u8, src: [f32; 4]) {
+fn blend(p: &mut [u8; 4], src: [f32; 4]) {
     let k = 1.0 - src[3];
-    // SAFETY: `p` apunta a un píxel (4 bytes) del destino.
-    unsafe {
-        *p = quant(UNORM[*p as usize].mul_add(k, src[2]));
-        *p.add(1) = quant(UNORM[*p.add(1) as usize].mul_add(k, src[1]));
-        *p.add(2) = quant(UNORM[*p.add(2) as usize].mul_add(k, src[0]));
-        *p.add(3) = quant(UNORM[*p.add(3) as usize].mul_add(k, src[3]));
-    }
+    p[0] = quant(UNORM[p[0] as usize].mul_add(k, src[2]));
+    p[1] = quant(UNORM[p[1] as usize].mul_add(k, src[1]));
+    p[2] = quant(UNORM[p[2] as usize].mul_add(k, src[0]));
+    p[3] = quant(UNORM[p[3] as usize].mul_add(k, src[3]));
 }
 
 /// Primer píxel cuyo centro queda a la derecha de `v` (o debajo): la regla de la GPU para
@@ -327,7 +267,7 @@ fn edge(v: f32, lo: usize, hi: usize) -> usize {
 /// Pinta en la zona `clip` (x0, y0, x1, y1) de `t` lo que el frame tiene ahí, siendo `origin`
 /// el punto del frame que cae en la esquina de `t`: primero el fondo y luego las capas en orden.
 /// El cursor de `L_CURSOR`, solo con `cursor`; de los dibujos animados, lo que diga `sprites`.
-pub fn paint(t: &Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, cursor: bool, sprites: Sprites) {
+pub fn paint(t: &mut Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, cursor: bool, sprites: Sprites) {
     let clip = [clip[0].min(t.w), clip[1].min(t.h), clip[2].min(t.w), clip[3].min(t.h)];
     if clip[0] >= clip[2] || clip[1] >= clip[3] {
         return;
@@ -335,8 +275,7 @@ pub fn paint(t: &Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, cursor:
     let c = sc.clear;
     let bg = u32::from_le_bytes([quant(c[2]), quant(c[1]), quant(c[0]), quant(c[3])]);
     for y in clip[1]..clip[3] {
-        // SAFETY: la fila está dentro de `t` y las filas de una IOSurface están alineadas a 4.
-        unsafe { std::slice::from_raw_parts_mut(t.ptr.add(y * t.stride + clip[0] * 4).cast::<u32>(), clip[2] - clip[0]).fill(bg) };
+        fill(t.span(y, clip[0], clip[2]), bg);
     }
     // Zona del frame que se ve, para saltarse lo que cae fuera.
     let (fy0, fy1) = (clip[1] as f32 + origin[1], clip[3] as f32 + origin[1]);
@@ -403,43 +342,35 @@ impl Flat {
     }
 
     /// Mezcla el color sobre los píxeles `x0..x1` de la fila `py`.
-    ///
-    /// # Safety
-    /// El tramo tiene que estar dentro de `t`.
-    unsafe fn span(&self, t: &Target, py: usize, x0: usize, x1: usize) {
+    fn span(&self, t: &mut Target, py: usize, x0: usize, x1: usize) {
         if x0 >= x1 {
             return;
         }
-        // SAFETY: el tramo está dentro de `t` y las filas de una IOSurface están alineadas a 4.
-        unsafe {
-            let p = t.ptr.add(py * t.stride + x0 * 4);
-            if let Some(px) = self.solid {
-                std::slice::from_raw_parts_mut(p.cast::<u32>(), x1 - x0).fill(px);
-            } else if let Some(lut) = &self.lut {
-                // Casi todo son tramos del mismo color (el fondo): se aprovecha el último.
-                let row = std::slice::from_raw_parts_mut(p.cast::<u32>(), x1 - x0);
-                let (mut last, mut out) = (row[0], 0u32);
-                let mut known = false;
-                for d in row {
-                    if !known || *d != last {
-                        let b = d.to_le_bytes();
-                        last = *d;
-                        out = u32::from_le_bytes([lut[0][b[0] as usize], lut[1][b[1] as usize], lut[2][b[2] as usize], lut[3][b[3] as usize]]);
-                        known = true;
-                    }
-                    *d = out;
+        let row = t.span(py, x0, x1).as_chunks_mut::<4>().0;
+        if let Some(px) = self.solid {
+            row.fill(px.to_le_bytes());
+        } else if let Some(lut) = &self.lut {
+            // Casi todo son tramos del mismo color (el fondo): se aprovecha el último.
+            let (mut last, mut out) = ([0u8; 4], [0u8; 4]);
+            let mut known = false;
+            for d in row {
+                if !known || *d != last {
+                    last = *d;
+                    out = [lut[0][last[0] as usize], lut[1][last[1] as usize], lut[2][last[2] as usize], lut[3][last[3] as usize]];
+                    known = true;
                 }
-            } else {
-                for i in 0..x1 - x0 {
-                    blend(p.add(i * 4), self.src);
-                }
+                *d = out;
+            }
+        } else {
+            for p in row {
+                blend(p, self.src);
             }
         }
     }
 }
 
 /// Un rectángulo (x y w h r g b a radio), como `rect_fs`; `flat` es su color (`Flat::of`).
-fn rect(t: &Target, clip: [usize; 4], origin: [f32; 2], r: &[f32], flat: &Flat) {
+fn rect(t: &mut Target, clip: [usize; 4], origin: [f32; 2], r: &[f32], flat: &Flat) {
     let (x, y, w, h) = (r[0] - origin[0], r[1] - origin[1], r[2], r[3]);
     let (x0, x1) = (edge(x, clip[0], clip[2]), edge(x + w, clip[0], clip[2]));
     let (y0, y1) = (edge(y, clip[1], clip[3]), edge(y + h, clip[1], clip[3]));
@@ -450,8 +381,7 @@ fn rect(t: &Target, clip: [usize; 4], origin: [f32; 2], r: &[f32], flat: &Flat) 
     let radius = r[8];
     if radius <= 0.0 {
         for py in y0..y1 {
-            // SAFETY: dentro de `clip`, que está dentro de `t`.
-            unsafe { flat.span(t, py, x0, x1) };
+            flat.span(t, py, x0, x1);
         }
         return;
     }
@@ -465,10 +395,9 @@ fn rect(t: &Target, clip: [usize; 4], origin: [f32; 2], r: &[f32], flat: &Flat) 
             let d = (mx * mx + my * my).sqrt() + qx.max(qy).min(0.0) - radius;
             (0.5 - d).clamp(0.0, 1.0)
         };
-        let edge_px = |px: usize, c: f32| {
+        let mut edge_px = |px: usize, c: f32| {
             if c > 0.0 {
-                // SAFETY: dentro de `clip`.
-                unsafe { blend(t.ptr.add(py * t.stride + px * 4), src.map(|v| v * c)) };
+                blend(t.pixel(px, py), src.map(|v| v * c));
             }
         };
         // La cobertura crece hasta el centro de la fila y luego baja: los píxeles cubiertos del
@@ -491,14 +420,13 @@ fn rect(t: &Target, clip: [usize; 4], origin: [f32; 2], r: &[f32], flat: &Flat) 
             edge_px(xb - 1, c);
             xb -= 1;
         }
-        // SAFETY: dentro de `clip`.
-        unsafe { flat.span(t, py, xa, xb) };
+        flat.span(t, py, xa, xb);
     }
 }
 
 /// Un glifo (x y w h u0 v0 u1 v1 r g b a tipo a_derecha), como `glyph_fs`. Las imágenes (tipo 2)
 /// no se pintan aquí: los frames que las llevan van por Metal.
-fn glyph(t: &Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, g: &[f32]) {
+fn glyph(t: &mut Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, g: &[f32]) {
     let (x, y, w, h) = (g[0] - origin[0], g[1] - origin[1], g[2], g[3]);
     let (x0, x1) = (edge(x, clip[0], clip[2]), edge(x + w, clip[0], clip[2]));
     let (y0, y1) = (edge(y, clip[1], clip[3]), edge(y + h, clip[1], clip[3]));
@@ -525,26 +453,25 @@ fn glyph(t: &Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, g: &[f32]) 
         let fits = |t: isize, lo: usize, hi: usize| lo as isize + t >= 0 && hi as isize + t <= size as isize;
         if fits(tu, x0, x1) && fits(tv, y0, y1) {
             let solid = (a0 >= 1.0).then(|| [quant(rgb[2]), quant(rgb[1]), quant(rgb[0]), 255]);
+            let n = x1 - x0;
             for py in y0..y1 {
                 let row = (py as isize + tv) as usize * size + (x0 as isize + tu) as usize;
-                for i in 0..x1 - x0 {
-                    // SAFETY: `fits` deja la fila dentro del atlas y el píxel está dentro de `clip`.
-                    unsafe {
-                        let p = t.ptr.add(py * t.stride + (x0 + i) * 4);
-                        if colored {
-                            let c = atlas.get_unchecked((row + i) * 4..(row + i) * 4 + 4);
-                            if c[3] != 0 {
-                                blend(p, [UNORM[c[0] as usize] * a0, UNORM[c[1] as usize] * a0, UNORM[c[2] as usize] * a0, UNORM[c[3] as usize] * a0]);
-                            }
-                        } else {
-                            match (*atlas.get_unchecked(row + i), solid) {
-                                (0, _) => {},
-                                (255, Some(px)) => p.cast::<[u8; 4]>().write_unaligned(px),
-                                (m, _) => {
-                                    let a = UNORM[m as usize] * a0;
-                                    blend(p, [rgb[0] * a, rgb[1] * a, rgb[2] * a, a]);
-                                },
-                            }
+                let dst = t.span(py, x0, x1).as_chunks_mut::<4>().0;
+                if colored {
+                    for (p, c) in dst.iter_mut().zip(atlas[row * 4..(row + n) * 4].as_chunks::<4>().0) {
+                        if c[3] != 0 {
+                            blend(p, [UNORM[c[0] as usize] * a0, UNORM[c[1] as usize] * a0, UNORM[c[2] as usize] * a0, UNORM[c[3] as usize] * a0]);
+                        }
+                    }
+                } else {
+                    for (p, &m) in dst.iter_mut().zip(&atlas[row..row + n]) {
+                        match (m, solid) {
+                            (0, _) => {},
+                            (255, Some(px)) => *p = px,
+                            (m, _) => {
+                                let a = UNORM[m as usize] * a0;
+                                blend(p, [rgb[0] * a, rgb[1] * a, rgb[2] * a, a]);
+                            },
                         }
                     }
                 }
@@ -559,20 +486,16 @@ fn glyph(t: &Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, g: &[f32]) 
             let (cu, cv) = if rotated { (fy, 1.0 - fx) } else { (fx, fy) };
             let at = texel(v0 + dv * cv) * size + texel(u0 + du * cu);
             let alpha = a0 + (a1 - a0) * fx;
-            // SAFETY: `at` está dentro del atlas (texel lo acota) y el píxel, dentro de `clip`.
-            unsafe {
-                let p = t.ptr.add(py * t.stride + px * 4);
-                if colored {
-                    let c = atlas.get_unchecked(at * 4..at * 4 + 4);
-                    if c[3] != 0 {
-                        blend(p, [UNORM[c[0] as usize] * alpha, UNORM[c[1] as usize] * alpha, UNORM[c[2] as usize] * alpha, UNORM[c[3] as usize] * alpha]);
-                    }
-                } else {
-                    let m = *atlas.get_unchecked(at);
-                    if m != 0 {
-                        let a = UNORM[m as usize] * alpha;
-                        blend(p, [rgb[0] * a, rgb[1] * a, rgb[2] * a, a]);
-                    }
+            if colored {
+                let c = &atlas[at * 4..at * 4 + 4];
+                if c[3] != 0 {
+                    blend(t.pixel(px, py), [UNORM[c[0] as usize] * alpha, UNORM[c[1] as usize] * alpha, UNORM[c[2] as usize] * alpha, UNORM[c[3] as usize] * alpha]);
+                }
+            } else {
+                let m = atlas[at];
+                if m != 0 {
+                    let a = UNORM[m as usize] * alpha;
+                    blend(t.pixel(px, py), [rgb[0] * a, rgb[1] * a, rgb[2] * a, a]);
                 }
             }
         }
@@ -604,8 +527,7 @@ mod tests {
                     (0.5 - ((mx * mx + my * my).sqrt() + qx.max(qy).min(0.0) - radius)).clamp(0.0, 1.0)
                 };
                 if cov > 0.0 {
-                    // SAFETY: el píxel está dentro de `px`.
-                    unsafe { blend(px.as_mut_ptr().add((py * w + x) * 4), src.map(|v| v * cov)) };
+                    blend(&mut px.as_chunks_mut::<4>().0[py * w + x], src.map(|v| v * cov));
                 }
             }
         }
@@ -624,8 +546,7 @@ mod tests {
         ];
         for r in &rects {
             let (mut got, mut want) = (canvas(w, h), canvas(w, h));
-            let t = Target { ptr: got.as_mut_ptr(), stride: w * 4, w, h };
-            rect(&t, [0, 0, w, h], [0.0, 0.0], r, &Flat::of(r));
+            rect(&mut Target { px: &mut got, stride: w * 4, w, h }, [0, 0, w, h], [0.0, 0.0], r, &Flat::of(r));
             reference(&mut want, w, h, r);
             assert!(got == want, "{r:?}");
         }

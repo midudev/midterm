@@ -7,7 +7,6 @@
 //! macOS no deja leerlos sin privilegios (`ps` es setuid) y tampoco se podrían parar.
 
 use std::collections::HashMap;
-use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
@@ -124,7 +123,6 @@ struct Fixed {
 struct Sampler {
     /// `mach_timebase_info`: los tiempos de CPU van en ticks de `mach_absolute_time`.
     timebase: (u64, u64),
-    host: libc::mach_port_t,
     /// Por pid y hora de arranque (un pid se puede reutilizar).
     fixed: HashMap<(u32, u64), Fixed>,
     cpu_ns: HashMap<(u32, u64), u64>,
@@ -141,13 +139,9 @@ fn cpu_percent(ns: u64, previous_ns: Option<u64>, elapsed_ns: Option<f64>) -> f3
 
 impl Sampler {
     fn new() -> Sampler {
-        let mut tb = mac::Timebase { numer: 1, denom: 1 };
-        // SAFETY: rellena la estructura que se le pasa.
-        unsafe { mac::mach_timebase_info(&mut tb) };
+        let (numer, denom) = ffi::proc::timebase();
         Sampler {
-            timebase: (tb.numer.max(1) as u64, tb.denom.max(1) as u64),
-            // SAFETY: sin argumentos; el puerto se guarda para todas las lecturas.
-            host: unsafe { mac::mach_host_self() },
+            timebase: (numer as u64, denom as u64),
             fixed: HashMap::new(),
             cpu_ns: HashMap::new(),
             at: None,
@@ -166,7 +160,7 @@ impl Sampler {
     fn read(&mut self) -> Snapshot {
         let now = Instant::now();
         let elapsed = self.at.map(|t| now.duration_since(t).as_nanos() as f64).filter(|e| *e > 0.0);
-        let me = unsafe { libc::getuid() };
+        let me = rustix::process::getuid().as_raw();
         let mut raw = Vec::new();
         for pid in mac::all_pids() {
             // Falla con los procesos de otros usuarios.
@@ -217,7 +211,7 @@ impl Sampler {
     }
 
     fn system(&mut self) -> System {
-        let ticks = mac::cpu_ticks(self.host);
+        let ticks = ffi::proc::cpu_ticks();
         let cpu = match (self.ticks, ticks) {
             (Some(a), Some(b)) => {
                 let d: Vec<u64> = (0..4).map(|i| b[i].wrapping_sub(a[i]) as u64).collect();
@@ -234,7 +228,7 @@ impl Sampler {
             _ => 0.0,
         };
         self.ticks = ticks.or(self.ticks);
-        let (mem_used, mem_total) = mac::memory(self.host);
+        let (mem_used, mem_total) = mac::memory();
         let pressure = match mac::sysctl_int("kern.memorystatus_vm_pressure_level") {
             Some(4) => Pressure::Critical,
             Some(2) => Pressure::Warn,
@@ -277,142 +271,38 @@ fn app_name(path: &str) -> Option<String> {
 }
 
 mod mac {
-    use super::c_void;
-
-    // Las de `libc` están marcadas como obsoletas (remiten al crate `mach2`): son dos funciones.
-    #[repr(C)]
-    pub(super) struct Timebase {
-        pub(super) numer: u32,
-        pub(super) denom: u32,
-    }
-
-    extern "C" {
-        pub(super) fn mach_timebase_info(info: *mut Timebase) -> libc::c_int;
-        pub(super) fn mach_host_self() -> libc::mach_port_t;
-    }
-
     pub(super) fn all_pids() -> Vec<u32> {
-        // SAFETY: primero se pregunta cuántos hay y luego se le da sitio de sobra.
-        unsafe {
-            let n = libc::proc_listallpids(std::ptr::null_mut(), 0);
-            if n <= 0 {
-                return Vec::new();
-            }
-            let mut pids = vec![0 as libc::pid_t; n as usize + 64];
-            let bytes = (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
-            let n = libc::proc_listallpids(pids.as_mut_ptr() as *mut c_void, bytes);
-            if n <= 0 {
-                return Vec::new();
-            }
-            pids.truncate(n as usize);
-            pids.into_iter().filter(|&p| p > 0).map(|p| p as u32).collect()
-        }
+        ffi::proc::all_pids()
     }
 
     /// `PROC_PIDTASKALLINFO`: el proceso (padre, usuario, estado, arranque) y su tarea (tiempo de
     /// CPU, hilos, memoria residente) en una sola llamada.
-    pub(super) fn task_info(pid: u32) -> Option<libc::proc_taskallinfo> {
-        let size = std::mem::size_of::<libc::proc_taskallinfo>() as libc::c_int;
-        // SAFETY: estructura de C sin punteros; el kernel la rellena entera o falla.
-        unsafe {
-            let mut info: libc::proc_taskallinfo = std::mem::zeroed();
-            let r = libc::proc_pidinfo(
-                pid as libc::c_int,
-                libc::PROC_PIDTASKALLINFO,
-                0,
-                &mut info as *mut _ as *mut c_void,
-                size,
-            );
-            (r == size).then_some(info)
-        }
+    pub(super) fn task_info(pid: u32) -> Option<ffi::proc::TaskAllInfo> {
+        ffi::proc::task_all_info(pid as i32)
     }
 
-    pub(super) fn bsd_info(pid: u32) -> Option<libc::proc_bsdinfo> {
-        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-        // SAFETY: como en `task_info`.
-        unsafe {
-            let mut info: libc::proc_bsdinfo = std::mem::zeroed();
-            let r = libc::proc_pidinfo(
-                pid as libc::c_int,
-                libc::PROC_PIDTBSDINFO,
-                0,
-                &mut info as *mut _ as *mut c_void,
-                size,
-            );
-            (r == size).then_some(info)
-        }
+    pub(super) fn bsd_info(pid: u32) -> Option<ffi::proc::BsdInfo> {
+        ffi::proc::bsd_info(pid as i32)
     }
 
     /// Huella física (`ri_phys_footprint`): la memoria que el Monitor de Actividad le atribuye.
     pub(super) fn footprint(pid: u32) -> Option<u64> {
-        // SAFETY: `rusage_info_v2` es la estructura que pide `RUSAGE_INFO_V2`.
-        unsafe {
-            let mut ru: libc::rusage_info_v2 = std::mem::zeroed();
-            let r = libc::proc_pid_rusage(
-                pid as libc::c_int,
-                libc::RUSAGE_INFO_V2,
-                &mut ru as *mut _ as *mut libc::rusage_info_t,
-            );
-            (r == 0).then_some(ru.ri_phys_footprint)
-        }
-    }
-
-    pub(super) fn cpu_ticks(host: libc::mach_port_t) -> Option<[u32; 4]> {
-        // SAFETY: `host_cpu_load_info` con su tamaño en `natural_t`.
-        unsafe {
-            let mut info: libc::host_cpu_load_info = std::mem::zeroed();
-            let mut count = libc::HOST_CPU_LOAD_INFO_COUNT;
-            let r = libc::host_statistics(
-                host,
-                libc::HOST_CPU_LOAD_INFO,
-                &mut info as *mut _ as libc::host_info_t,
-                &mut count,
-            );
-            (r == libc::KERN_SUCCESS).then_some(info.cpu_ticks)
-        }
+        ffi::proc::footprint(pid as i32)
     }
 
     /// Memoria usada y total, como el Monitor de Actividad: la de las apps (anónima menos la
     /// purgable), la fija del kernel y la comprimida.
-    pub(super) fn memory(host: libc::mach_port_t) -> (u64, u64) {
-        let total = sysctl_u64("hw.memsize").unwrap_or(0);
-        // SAFETY: `vm_statistics64` con su tamaño en `natural_t`.
-        let used = unsafe {
-            let mut vm: libc::vm_statistics64 = std::mem::zeroed();
-            let mut count = libc::HOST_VM_INFO64_COUNT;
-            let r = libc::host_statistics64(
-                host,
-                libc::HOST_VM_INFO64,
-                &mut vm as *mut _ as libc::host_info64_t,
-                &mut count,
-            );
-            if r != libc::KERN_SUCCESS {
-                return (0, total);
-            }
-            let page = libc::sysconf(libc::_SC_PAGESIZE).max(0) as u64;
-            let app = (vm.internal_page_count as u64).saturating_sub(vm.purgeable_count as u64);
-            (app + vm.wire_count as u64 + vm.compressor_page_count as u64) * page
-        };
+    pub(super) fn memory() -> (u64, u64) {
+        let total = ffi::proc::sysctl_u64("hw.memsize").unwrap_or(0);
+        let Some(vm) = ffi::proc::vm_stats() else { return (0, total) };
+        let page = rustix::param::page_size() as u64;
+        let app = (vm.internal_page_count as u64).saturating_sub(vm.purgeable_count as u64);
+        let used = (app + vm.wire_count as u64 + vm.compressor_page_count as u64) * page;
         (used.min(total.max(used)), total)
     }
 
-    fn sysctl_raw<T: Copy + Default>(name: &str) -> Option<T> {
-        let name = std::ffi::CString::new(name).ok()?;
-        let mut v = T::default();
-        let mut size = std::mem::size_of::<T>();
-        // SAFETY: `v` tiene el tamaño que se le dice.
-        let r = unsafe {
-            libc::sysctlbyname(name.as_ptr(), &mut v as *mut T as *mut c_void, &mut size, std::ptr::null_mut(), 0)
-        };
-        (r == 0 && size == std::mem::size_of::<T>()).then_some(v)
-    }
-
     pub(super) fn sysctl_int(name: &str) -> Option<i32> {
-        sysctl_raw::<i32>(name)
-    }
-
-    fn sysctl_u64(name: &str) -> Option<u64> {
-        sysctl_raw::<u64>(name)
+        ffi::proc::sysctl_i32(name)
     }
 
     pub(super) fn cstr(b: &[libc::c_char]) -> Option<String> {

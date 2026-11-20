@@ -226,67 +226,36 @@ impl App {
     /// bucle de eventos; lo elegido llega como `UserEvent::Picked`.
     fn pick(&self, pane: Option<usize>, folder: bool, dir: Option<&Path>) {
         use block2::RcBlock;
-        use objc2::rc::Retained;
-        use objc2::runtime::AnyObject;
-        use objc2::{class, msg_send};
-        use objc2_foundation::NSString;
-        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::{NSModalResponse, NSModalResponseOK, NSOpenPanel};
+        use objc2_foundation::{NSString, NSURL};
 
-        let ns_window: Option<&AnyObject> = self.gfx.as_ref().and_then(|g| {
-            let handle = g.window.window_handle().ok()?;
-            let RawWindowHandle::AppKit(h) = handle.as_raw() else { return None };
-            let view = h.ns_view.as_ptr().cast::<AnyObject>();
-            // SAFETY: la vista y su ventana viven lo que `g.window`; hilo principal.
-            unsafe {
-                let w: *mut AnyObject = msg_send![&*view, window];
-                w.as_ref()
+        // Los eventos (y la respuesta del diálogo) llegan en el hilo principal.
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        let ns_window = self.gfx.as_ref().and_then(|g| ffi::appkit::view(&g.window)).and_then(|v| v.window());
+        let proxy = self.proxy.clone();
+        let panel = NSOpenPanel::openPanel(mtm);
+        panel.setCanChooseFiles(!folder);
+        panel.setCanChooseDirectories(folder);
+        panel.setAllowsMultipleSelection(!folder);
+        panel.setCanCreateDirectories(folder);
+        if let Some(dir) = dir.and_then(Path::to_str) {
+            panel.setDirectoryURL(Some(&NSURL::fileURLWithPath_isDirectory(&NSString::from_str(dir), true)));
+        }
+        let p = panel.clone();
+        let done = RcBlock::new(move |response: NSModalResponse| {
+            // Cancelar no hace nada.
+            if response != NSModalResponseOK {
+                return;
+            }
+            let paths: Vec<PathBuf> = p.URLs().iter().filter_map(|u| u.path()).map(|s| PathBuf::from(s.to_string())).collect();
+            if !paths.is_empty() {
+                let _ = proxy.send_event(UserEvent::Picked { pane, folder, paths });
             }
         });
-        let proxy = self.proxy.clone();
-        // SAFETY: mensajes de AppKit en el hilo principal (el de los eventos), con los tipos de
-        // `NSOpenPanel`; la respuesta también llega en él.
-        unsafe {
-            let Some(panel): Option<Retained<AnyObject>> = msg_send![class!(NSOpenPanel), openPanel] else { return };
-            let _: () = msg_send![&*panel, setCanChooseFiles: !folder];
-            let _: () = msg_send![&*panel, setCanChooseDirectories: folder];
-            let _: () = msg_send![&*panel, setAllowsMultipleSelection: !folder];
-            let _: () = msg_send![&*panel, setCanCreateDirectories: folder];
-            if let Some(dir) = dir.and_then(Path::to_str) {
-                let path = NSString::from_str(dir);
-                let url: Option<Retained<AnyObject>> =
-                    msg_send![class!(NSURL), fileURLWithPath: &*path, isDirectory: true];
-                if let Some(url) = url {
-                    let _: () = msg_send![&*panel, setDirectoryURL: &*url];
-                }
-            }
-            let p = panel.clone();
-            let done = RcBlock::new(move |response: isize| {
-                // NSModalResponseOK; cancelar no hace nada.
-                if response != 1 {
-                    return;
-                }
-                let urls: Option<Retained<AnyObject>> = msg_send![&*p, URLs];
-                let Some(urls) = urls else { return };
-                let n: usize = msg_send![&*urls, count];
-                let paths: Vec<PathBuf> = (0..n)
-                    .filter_map(|i| {
-                        let url: *mut AnyObject = msg_send![&*urls, objectAtIndex: i];
-                        let path: Option<Retained<NSString>> = msg_send![url.as_ref()?, path];
-                        path.map(|s| PathBuf::from(s.to_string()))
-                    })
-                    .collect();
-                if !paths.is_empty() {
-                    let _ = proxy.send_event(UserEvent::Picked { pane, folder, paths });
-                }
-            });
-            match ns_window {
-                Some(w) => {
-                    let _: () = msg_send![&*panel, beginSheetModalForWindow: w, completionHandler: &*done];
-                },
-                None => {
-                    let _: () = msg_send![&*panel, beginWithCompletionHandler: &*done];
-                },
-            }
+        match ns_window {
+            Some(w) => panel.beginSheetModalForWindow_completionHandler(&w, &done),
+            None => panel.beginWithCompletionHandler(&done),
         }
     }
 
@@ -354,7 +323,7 @@ impl App {
         let (x, y) = self.mouse.pos;
         let Some(id) = self.home_at(x, y) else { return false };
         if state == ElementState::Pressed && button == MouseButton::Left {
-            if let Some(d) = self.diff.as_mut().filter(|d| d.focused) {
+            if let Some(d) = self.active_reader_mut().filter(|d| d.focused) {
                 d.focused = false;
             }
             self.focus_pane(id);

@@ -156,7 +156,7 @@ pub fn scan(cache: &mut HashMap<(u32, u16), Option<Http>>) -> Vec<Port> {
 
 fn listeners() -> Vec<Port> {
     let procs = mac::processes();
-    let me = unsafe { libc::getuid() };
+    let me = rustix::process::getuid().as_raw();
     let parent: HashMap<u32, u32> = procs.iter().map(|p| (p.pid, p.ppid)).collect();
     let mut out: Vec<Port> = Vec::new();
     for p in procs.iter().filter(|p| p.uid == me && p.pid != 0) {
@@ -302,8 +302,10 @@ fn refresh_http(ports: &mut [Port], cache: &mut HashMap<(u32, u16), Option<Http>
 /// Para un proceso con SIGTERM (como `kill`).
 /// Pide al proceso que termine (`SIGTERM`) o, con `force`, lo mata (`SIGKILL`).
 pub fn stop(pid: u32, force: bool) -> bool {
-    let sig = if force { libc::SIGKILL } else { libc::SIGTERM };
-    pid > 1 && unsafe { libc::kill(pid as libc::pid_t, sig) } == 0
+    use rustix::process::{kill_process, Pid, Signal};
+    let sig = if force { Signal::KILL } else { Signal::TERM };
+    let pid = Pid::from_raw(pid as i32).filter(|_| pid > 1);
+    pid.is_some_and(|p| kill_process(p, sig).is_ok())
 }
 
 /// El proceso sigue escuchando en algún puerto. Uno que ha terminado (o es un zombi a la espera
@@ -533,19 +535,15 @@ struct Sock {
 
 mod mac {
     use super::{IpAddr, Ipv4Addr, Ipv6Addr, Proc, Sock};
-    use std::ffi::c_void;
 
-    const PROC_PIDFDSOCKETINFO: libc::c_int = 3;
-    const PROX_FDTYPE_SOCKET: u32 = 2;
     const SOCKINFO_TCP: i32 = 2;
     const TSI_S_LISTEN: i32 = 1;
     const INI_IPV4: u8 = 0x1;
     const INI_IPV6: u8 = 0x2;
 
-    /// `struct socket_fdinfo` de `<sys/proc_info.h>` (792 bytes en arm64 y x86_64). Solo se
-    /// leen unos campos, por su posición: un `proc_fileinfo` (24 bytes) y luego `socket_info`,
-    /// cuyo `soi_proto` (la unión con `tcp_sockinfo`) empieza en el byte 240.
-    pub(super) const FDINFO_SIZE: usize = 792;
+    // `struct socket_fdinfo` de `<sys/proc_info.h>` (`ffi::proc::socket_info`). Solo se leen
+    // unos campos, por su posición: un `proc_fileinfo` (24 bytes) y luego `socket_info`, cuyo
+    // `soi_proto` (la unión con `tcp_sockinfo`) empieza en el byte 240.
     const OFF_FAMILY: usize = 24 + 160;
     const OFF_KIND: usize = 24 + 232;
     const PROTO: usize = 24 + 240;
@@ -555,58 +553,22 @@ mod mac {
     const OFF_LADDR: usize = PROTO + 48;
     const OFF_TCP_STATE: usize = PROTO + 80;
 
-    #[repr(C, align(8))]
-    struct FdInfo([u8; FDINFO_SIZE]);
-
     fn i32_at(b: &[u8], off: usize) -> i32 {
         i32::from_ne_bytes(b[off..off + 4].try_into().unwrap())
     }
 
     pub(super) fn processes() -> Vec<Proc> {
-        unsafe {
-            let n = libc::proc_listallpids(std::ptr::null_mut(), 0);
-            if n <= 0 {
-                return Vec::new();
-            }
-            let mut pids = vec![0 as libc::pid_t; n as usize + 64];
-            let bytes = (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
-            let n = libc::proc_listallpids(pids.as_mut_ptr() as *mut c_void, bytes);
-            if n <= 0 {
-                return Vec::new();
-            }
-            pids.truncate(n as usize);
-            let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-            pids.iter()
-                .filter_map(|&pid| {
-                    let mut info: libc::proc_bsdinfo = std::mem::zeroed();
-                    let r =
-                        libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, &mut info as *mut _ as *mut c_void, size);
-                    if r != size {
-                        return None;
-                    }
-                    let name = cstr(&info.pbi_name).filter(|s| !s.is_empty()).or_else(|| cstr(&info.pbi_comm))?;
-                    Some(Proc { pid: pid as u32, ppid: info.pbi_ppid, uid: info.pbi_uid, name })
-                })
-                .collect()
-        }
+        let procs = ffi::proc::all_pids().into_iter().filter_map(|pid| {
+            let info = ffi::proc::bsd_info(pid as i32)?;
+            let name = cstr(&info.pbi_name).filter(|s| !s.is_empty()).or_else(|| cstr(&info.pbi_comm))?;
+            Some(Proc { pid, ppid: info.pbi_ppid, uid: info.pbi_uid, name })
+        });
+        procs.collect()
     }
 
     /// Hijos directos del proceso.
     pub(super) fn children(pid: u32) -> Vec<u32> {
-        let mut buf = vec![0 as libc::pid_t; 256];
-        loop {
-            let bytes = (buf.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
-            // Devuelve cuántos ha escrito (no bytes, a diferencia de `proc_listpids`).
-            let n = unsafe { libc::proc_listchildpids(pid as libc::pid_t, buf.as_mut_ptr() as *mut c_void, bytes) };
-            if n <= 0 {
-                return Vec::new();
-            }
-            if (n as usize) < buf.len() || buf.len() >= 16384 {
-                buf.truncate(n as usize);
-                return buf.into_iter().filter(|&p| p > 0).map(|p| p as u32).collect();
-            }
-            buf.resize(buf.len() * 4, 0);
-        }
+        ffi::proc::children(pid)
     }
 
     fn cstr(b: &[libc::c_char]) -> Option<String> {
@@ -616,44 +578,9 @@ mod mac {
 
     /// Sockets TCP en `LISTEN` del proceso.
     pub(super) fn listening(pid: u32) -> Vec<Sock> {
-        let pid = pid as libc::c_int;
-        let mut out = Vec::new();
-        unsafe {
-            let need = libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0);
-            if need <= 0 {
-                return out;
-            }
-            let fd_size = std::mem::size_of::<libc::proc_fdinfo>();
-            let mut fds: Vec<libc::proc_fdinfo> = vec![std::mem::zeroed(); need as usize / fd_size + 16];
-            let got = libc::proc_pidinfo(
-                pid,
-                libc::PROC_PIDLISTFDS,
-                0,
-                fds.as_mut_ptr() as *mut c_void,
-                (fds.len() * fd_size) as libc::c_int,
-            );
-            if got <= 0 {
-                return out;
-            }
-            fds.truncate(got as usize / fd_size);
-            let mut info = FdInfo([0; FDINFO_SIZE]);
-            for fd in fds.iter().filter(|f| f.proc_fdtype == PROX_FDTYPE_SOCKET) {
-                let r = libc::proc_pidfdinfo(
-                    pid,
-                    fd.proc_fd,
-                    PROC_PIDFDSOCKETINFO,
-                    info.0.as_mut_ptr() as *mut c_void,
-                    FDINFO_SIZE as libc::c_int,
-                );
-                if r as usize != FDINFO_SIZE {
-                    continue;
-                }
-                if let Some(s) = parse_socket(&info.0) {
-                    out.push(s);
-                }
-            }
-        }
-        out
+        let pid = pid as i32;
+        let infos = ffi::proc::socket_fds(pid).into_iter().filter_map(|fd| ffi::proc::socket_info(pid, fd));
+        infos.filter_map(|info| parse_socket(&info)).collect()
     }
 
     pub(super) fn parse_socket(b: &[u8]) -> Option<Sock> {
@@ -695,28 +622,14 @@ mod mac {
     }
 
     pub(super) fn pid_path(pid: u32) -> Option<String> {
-        let mut buf = vec![0u8; 4 * libc::MAXPATHLEN as usize];
-        let n = unsafe { libc::proc_pidpath(pid as libc::c_int, buf.as_mut_ptr() as *mut c_void, buf.len() as u32) };
-        if n <= 0 {
-            return None;
-        }
-        buf.truncate(n as usize);
-        String::from_utf8(buf).ok()
+        ffi::proc::path(pid as i32)
     }
 
     /// Argumentos del proceso (`KERN_PROCARGS2`): `argc`, la ruta del ejecutable, relleno y
     /// luego `argv`.
     pub(super) fn args(pid: u32) -> Vec<String> {
-        let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
-        let mut buf = vec![0u8; 256 * 1024];
-        let mut size = buf.len();
-        let r = unsafe {
-            libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr() as *mut c_void, &mut size, std::ptr::null_mut(), 0)
-        };
-        if r != 0 || size < 4 {
-            return Vec::new();
-        }
-        parse_procargs(&buf[..size])
+        let raw = ffi::proc::args(pid as i32, 256 * 1024).unwrap_or_default();
+        parse_procargs(&raw)
     }
 
     pub(super) fn parse_procargs(b: &[u8]) -> Vec<String> {

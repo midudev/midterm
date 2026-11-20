@@ -157,13 +157,8 @@ fn run(exe: &Path, args: &[&str], path: &std::ffi::OsStr, mut out: &File) -> boo
         .stdout(stdout)
         .stderr(stderr)
         .process_group(0);
-    // SAFETY: después del fork solo se llama a setpriority, que es seguro en ese punto.
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::setpriority(libc::PRIO_DARWIN_PROCESS, 0, libc::PRIO_DARWIN_BG);
-            Ok(())
-        });
-    }
+    // Prioridad de segundo plano de macOS (CPU, disco y red al mínimo).
+    ffi::proc::background(&mut cmd, None);
     let Ok(mut child) = cmd.spawn() else {
         let _ = writeln!(out, "→ no se pudo lanzar\n");
         return false;
@@ -179,11 +174,9 @@ fn run(exe: &Path, args: &[&str], path: &std::ffi::OsStr, mut out: &File) -> boo
             Err(_) => break,
         }
     }
-    // SAFETY: el hijo tiene su propio grupo y aún no se ha recogido, así que su ID no se ha
-    // podido reutilizar.
-    unsafe {
-        libc::kill(-(child.id() as i32), libc::SIGKILL);
-    }
+    // El hijo tiene su propio grupo y aún no se ha recogido, así que su ID no se ha podido
+    // reutilizar.
+    let _ = rustix::process::kill_process_group(rustix::process::Pid::from_child(&child), rustix::process::Signal::KILL);
     let _ = child.wait();
     let _ = writeln!(out, "→ cortada por tardar demasiado\n");
     false

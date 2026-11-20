@@ -14,18 +14,67 @@ fn next_gen() -> u64 {
 }
 
 impl App {
+    fn active_reader(&self) -> Option<&DiffView> {
+        self.file_panel.as_ref().or(self.diff.as_ref())
+    }
+
+    pub(super) fn active_reader_mut(&mut self) -> Option<&mut DiffView> {
+        self.file_panel.as_mut().or(self.diff.as_mut())
+    }
+
+    pub(super) fn open_source(&mut self, pane: usize, path: PathBuf, line: Option<usize>) {
+        self.peek.clear();
+        self.search = None;
+        self.history = None;
+        self.hovered_block = None;
+        self.hovered_link = None;
+        self.sidebar.blur();
+        self.file_panel = Some(DiffView::for_source(pane, path, line));
+        self.relayout();
+        self.load_source();
+    }
+
+    fn load_source(&mut self) {
+        let Some(view) = self.file_panel.as_mut() else { return };
+        if view.loading {
+            return;
+        }
+        let Some(file) = view.file.as_ref() else { return };
+        view.loading = true;
+        let path = file.path.clone();
+        let lang = file.lang;
+        let gen = next_gen();
+        view.gen = gen;
+        let proxy = self.proxy.clone();
+        if let Err(e) = std::thread::Builder::new().name("file-view".into()).spawn(move || {
+            let result = crate::source::load(&path, lang);
+            let _ = proxy.send_event(UserEvent::Source(gen, result));
+        }) {
+            view.source_loaded(Err(e.to_string()));
+        }
+        self.redraw();
+    }
+
+    fn reload_reader(&mut self) {
+        if self.file_panel.is_some() {
+            self.load_source();
+        } else {
+            self.reload_diff();
+        }
+    }
+
     pub(super) fn diff_focused(&self) -> bool {
-        self.diff.as_ref().is_some_and(|d| d.focused)
+        self.active_reader().is_some_and(|d| d.focused)
     }
 
     /// El panel ocupa todo el contenido: no hace falta dibujar el terminal.
     pub(super) fn diff_covers(&self) -> bool {
-        self.diff.as_ref().is_some_and(|d| d.covers)
+        self.active_reader().is_some_and(|d| d.covers)
     }
 
     /// Área para los paneles del terminal dentro de `content` (descontando el panel acoplado).
     pub(super) fn diff_split(&self, content: Rect) -> Rect {
-        match (&self.diff, &self.gfx) {
+        match (self.active_reader(), &self.gfx) {
             (Some(d), Some(g)) => d.split(content, g.fonts.cell_w, draw::fold_width(&g.fonts, g.scale)).1,
             _ => content,
         }
@@ -33,6 +82,10 @@ impl App {
 
     /// ⌘E: lo abre; si ya está abierto, le da el foco (desplegándolo); si ya lo tenía, lo cierra.
     pub(super) fn toggle_diff(&mut self) {
+        if self.file_panel.is_some() {
+            self.open_diff();
+            return;
+        }
         match self.diff.as_mut() {
             Some(d) if d.focused => self.close_diff(),
             Some(d) => {
@@ -60,6 +113,9 @@ impl App {
     }
 
     pub(super) fn open_diff(&mut self) {
+        if self.file_panel.take().is_some() {
+            self.relayout();
+        }
         match self.diff.as_mut() {
             Some(d) => {
                 if d.unfold() == Intent::Relayout {
@@ -80,7 +136,7 @@ impl App {
     }
 
     pub(super) fn close_diff(&mut self) {
-        if self.diff.take().is_some() {
+        if self.file_panel.take().is_some() || self.diff.take().is_some() {
             self.relayout();
             self.set_cursor_icon(CursorIcon::Default);
             self.redraw();
@@ -145,9 +201,9 @@ impl App {
                 self.clipboard.set(&path);
                 self.toast(crate::i18n::tf(crate::i18n::S::PathCopied, &[&path]));
             },
-            Intent::Reload => self.reload_diff(),
+            Intent::Reload => self.reload_reader(),
             Intent::Unfocus => {
-                if let Some(d) = self.diff.as_mut() {
+                if let Some(d) = self.active_reader_mut() {
                     d.focused = false;
                 }
                 self.redraw();
@@ -165,7 +221,7 @@ impl App {
             return false;
         }
         let mods = self.mods;
-        let Some(d) = self.diff.as_mut() else { return false };
+        let Some(d) = self.active_reader_mut() else { return false };
         let i = d.key(ev, mods);
         self.diff_intent(i);
         true
@@ -186,13 +242,13 @@ impl App {
             self.toggle_diff();
             return true;
         }
-        let Some(d) = self.diff.as_ref() else { return false };
+        let Some(d) = self.active_reader() else { return false };
         if !d.focused {
             // ⌘⌥→ desde el panel del terminal más a la derecha: al panel de cambios.
             let edge =
                 self.focused_id().is_some_and(|id| layout::neighbor(&self.layout.panes, id, Dir::Right).is_none());
             if key == "→" && alt && !ctrl && !d.covers && edge {
-                let i = self.diff.as_mut().map_or(Intent::None, |d| d.unfold());
+                let i = self.active_reader_mut().map_or(Intent::None, |d| d.unfold());
                 self.diff_intent(i);
                 return true;
             }
@@ -206,7 +262,7 @@ impl App {
                 }
             },
             "↑" | "↓" if !alt && !ctrl && !shift => {
-                let i = self.diff.as_mut().map(|d| d.edge(key == "↓")).unwrap_or(Intent::None);
+                let i = self.active_reader_mut().map(|d| d.edge(key == "↓")).unwrap_or(Intent::None);
                 self.diff_intent(i);
             },
             "c" if !shift => {
@@ -214,7 +270,7 @@ impl App {
                     self.diff_intent(Intent::Copy(p));
                 }
             },
-            "r" => self.reload_diff(),
+            "r" => self.reload_reader(),
             // Acciones del terminal que no pintan nada con el panel enfocado.
             "v" | "k" | "a" | "f" | "g" | "↑" | "↓" | "→" | "←" => {},
             _ => return false,
@@ -225,7 +281,7 @@ impl App {
     /// Botón del ratón. true si era para el panel.
     pub(super) fn diff_mouse_button(&mut self, state: ElementState, button: MouseButton) -> bool {
         let (x, y) = self.mouse.pos;
-        let Some(d) = self.diff.as_mut() else { return false };
+        let Some(d) = self.active_reader_mut() else { return false };
         if state == ElementState::Released {
             if button == MouseButton::Left && d.release() {
                 self.on_mouse_move(x, y);
@@ -263,7 +319,7 @@ impl App {
         if busy {
             return false;
         }
-        let Some(d) = self.diff.as_mut() else { return false };
+        let Some(d) = self.active_reader_mut() else { return false };
         let Some((intent, icon)) = d.mouse_move(x, y) else { return false };
         let inside = d.contains(x, y) || d.dragging();
         self.diff_intent(intent);
@@ -284,7 +340,7 @@ impl App {
         let (x, y) = self.mouse.pos;
         let shift = self.mods.shift_key();
         let (cw, ch) = self.gfx.as_ref().map(|g| (g.fonts.cell_w, g.fonts.cell_h)).unwrap_or((8.0, 16.0));
-        let Some(d) = self.diff.as_mut() else { return false };
+        let Some(d) = self.active_reader_mut() else { return false };
         if !d.rect.contains(x, y) || d.folded {
             return false;
         }

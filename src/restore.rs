@@ -16,7 +16,6 @@
 
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -174,9 +173,9 @@ pub fn owned() -> bool {
             .mode(0o600)
             .open(base.join("session.lock"))
             .ok()?;
-        // SAFETY: el descriptor es de `f`, que vive mientras el proceso (está en el `static`).
-        let r = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        (r == 0).then_some(f)
+        // `flock` exclusivo y sin esperar: lo suelta el sistema al acabar el proceso.
+        rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive).ok()?;
+        Some(f)
     })
     .is_some()
 }
@@ -226,18 +225,15 @@ pub fn now_secs() -> u64 {
 
 /// La fecha `secs` (segundos desde 1970) en hora local con el formato de `strftime`.
 pub fn local_time(secs: u64, format: &str) -> String {
-    let Ok(format) = std::ffi::CString::new(format) else { return String::new() };
-    let t = secs as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    let mut buf = [0u8; 64];
-    // SAFETY: `tm` y `buf` son nuestros y `strftime` no escribe más de `buf.len()` bytes.
-    let n = unsafe {
-        if libc::localtime_r(&t, &mut tm).is_null() {
-            return String::new();
-        }
-        libc::strftime(buf.as_mut_ptr().cast(), buf.len(), format.as_ptr(), &tm)
-    };
-    String::from_utf8_lossy(&buf[..n]).into_owned()
+    use chrono::TimeZone;
+    use std::fmt::Write;
+    let Some(t) = chrono::Local.timestamp_opt(secs as i64, 0).single() else { return String::new() };
+    let mut out = String::new();
+    // Un formato que chrono no entiende da error (con `to_string` sería un pánico).
+    match write!(out, "{}", t.format(format)) {
+        Ok(()) => out,
+        Err(_) => String::new(),
+    }
 }
 
 // ───────────────────────── Terminal ─────────────────────────
@@ -501,14 +497,20 @@ pub fn dump<T: EventListener>(term: &Term<T>, end: i32) -> Vec<u8> {
 
 // ───────────────────────── Claude Code ─────────────────────────
 
-/// La conversación de Claude Code que lleva alguno de estos procesos (los del primer plano del
-/// panel). Claude Code apunta la suya en `~/.claude/sessions/<pid>.json` mientras corre.
-pub fn claude_session(pids: &[i32]) -> Option<String> {
+/// Carpetas de Claude Code: la de `CLAUDE_CONFIG_DIR`, si la hay, y `~/.claude`.
+pub(crate) fn claude_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(d) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
         dirs.push(PathBuf::from(d));
     }
     dirs.push(config::home_dir().join(".claude"));
+    dirs
+}
+
+/// La conversación de Claude Code que lleva alguno de estos procesos (los del primer plano del
+/// panel). Claude Code apunta la suya en `~/.claude/sessions/<pid>.json` mientras corre.
+pub fn claude_session(pids: &[i32]) -> Option<String> {
+    let dirs = claude_dirs();
     pids.iter().find_map(|pid| {
         dirs.iter().find_map(|d| {
             let text = std::fs::read_to_string(d.join("sessions").join(format!("{pid}.json"))).ok()?;

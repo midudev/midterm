@@ -11,8 +11,8 @@
 
 use std::collections::HashSet;
 
-use objc2::runtime::AnyObject;
-use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use objc2::rc::Retained;
+use objc2_app_kit::NSView;
 
 use super::*;
 use crate::ports::{Port, Watcher};
@@ -39,11 +39,8 @@ pub(super) struct AutoState {
 }
 
 /// La vista de winit de la ventana, donde se ponen las páginas.
-fn host_view(window: &Window) -> Option<&AnyObject> {
-    let handle = window.window_handle().ok()?;
-    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return None };
-    // SAFETY: la vista vive mientras exista la ventana (a la que va atada la referencia).
-    unsafe { h.ns_view.as_ptr().cast::<AnyObject>().as_ref() }
+fn host_view(window: &Window) -> Option<Retained<NSView>> {
+    ffi::appkit::view(window)
 }
 
 /// El puerto de una dirección `http(s)://servidor:puerto/…`.
@@ -159,7 +156,7 @@ impl App {
         for (id, w) in self.webs.iter_mut() {
             if covered || !visible.contains(id) {
                 // Solo las de esta ventana (una pestaña puede haberse llevado a otra).
-                if let Some(v) = w.view.as_ref().filter(|v| v.in_host(host)) {
+                if let Some(v) = w.view.as_ref().filter(|v| v.in_host(&host)) {
                     v.hide();
                 }
                 continue;
@@ -180,7 +177,7 @@ impl App {
                 v.hide();
             } else {
                 let f = [b.x as f64 / scale, b.y as f64 / scale, b.w as f64 / scale, b.h as f64 / scale];
-                v.place(host, f.map(|v| (v * 2.0).round() / 2.0));
+                v.place(&host, f.map(|v| (v * 2.0).round() / 2.0));
             }
             if Some(*id) == focus && !w.editing() {
                 v.focus();
@@ -227,7 +224,7 @@ impl App {
                 if self.focused_id() == Some(pane) && !self.diff_focused() {
                     return;
                 }
-                if let Some(d) = self.diff.as_mut().filter(|d| d.focused) {
+                if let Some(d) = self.active_reader_mut().filter(|d| d.focused) {
                     d.focused = false;
                 }
                 if let Some(w) = self.webs.get_mut(&pane) {
@@ -421,7 +418,7 @@ impl App {
         if state != ElementState::Pressed || button != MouseButton::Left {
             return true;
         }
-        if let Some(d) = self.diff.as_mut().filter(|d| d.focused) {
+        if let Some(d) = self.active_reader_mut().filter(|d| d.focused) {
             d.focused = false;
         }
         if self.focused_id() != Some(id) {
@@ -558,7 +555,7 @@ impl App {
     /// por `+`) como `NSEvent` a la ventana actual, por el mismo camino que una de verdad pero sin
     /// salir del proceso.
     pub(super) fn bench_webkey(&mut self, key: &str, mods: &str) {
-        use objc2::{class, msg_send};
+        use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
         use objc2_foundation::{NSPoint, NSString};
         let (code, chars): (u16, &str) = match key {
             "t" => (17, "t"),
@@ -581,17 +578,22 @@ impl App {
         }
         let Some(g) = self.gfx.as_ref() else { return };
         let Some(host) = host_view(&g.window) else { return };
-        // SAFETY: AppKit en el hilo principal, con la ventana viva.
-        unsafe {
-            let window: *mut AnyObject = msg_send![host, window];
-            let Some(window) = window.as_ref() else { return };
-            let number: isize = msg_send![window, windowNumber];
-            let s = NSString::from_str(chars);
-            let none: *mut AnyObject = std::ptr::null_mut();
-            let ev: *mut AnyObject = msg_send![class!(NSEvent), keyEventWithType: 10usize, location: NSPoint::new(0.0, 0.0), modifierFlags: flags, timestamp: 0.0f64, windowNumber: number, context: none, characters: &*s, charactersIgnoringModifiers: &*s, isARepeat: false, keyCode: code];
-            if let Some(ev) = ev.as_ref() {
-                let _: () = msg_send![window, sendEvent: ev];
-            }
+        let Some(window) = host.window() else { return };
+        let s = NSString::from_str(chars);
+        let ev = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown,
+            NSPoint::new(0.0, 0.0),
+            NSEventModifierFlags(flags),
+            0.0,
+            window.windowNumber(),
+            None,
+            &s,
+            &s,
+            false,
+            code,
+        );
+        if let Some(ev) = ev {
+            window.sendEvent(&ev);
         }
     }
 
@@ -604,15 +606,10 @@ impl App {
 
     /// Banco: el estado del navegador, en stderr.
     pub(super) fn bench_webstate(&self) {
-        use objc2::msg_send;
         let focused = self.focused_id();
         if let Some(host) = self.gfx.as_ref().and_then(|g| host_view(&g.window)) {
-            // SAFETY: vista y ventana vivas, hilo principal.
-            let occ: usize = unsafe {
-                let w: *mut AnyObject = msg_send![host, window];
-                w.as_ref().map_or(0, |w| msg_send![w, occlusionState])
-            };
-            eprintln!("webstate window_visible={}", occ & 2 != 0);
+            let visible = host.window().is_some_and(|w| w.occlusionState().contains(objc2_app_kit::NSWindowOcclusionState::Visible));
+            eprintln!("webstate window_visible={visible}");
         }
         for (id, w) in &self.webs {
             let v = w.view.as_ref();

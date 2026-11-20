@@ -17,7 +17,7 @@ LOG="$HOME/Library/Logs/midterm-watch.log"
 DOMAIN="gui/$(id -u)"
 APP_BIN="/Applications/Midterm.app/Contents/MacOS/midterm"
 STAMP="target/.watch-stamp"
-WATCHED=(src assets Cargo.toml Cargo.lock .cargo/config.toml scripts/bundle.sh scripts/install.sh)
+WATCHED=(src crates assets Cargo.toml Cargo.lock .cargo/config.toml scripts/bundle.sh scripts/install.sh)
 
 log() { echo "[$(date '+%H:%M:%S')] $*"; }
 

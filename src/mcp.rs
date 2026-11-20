@@ -15,7 +15,7 @@
 //! lo decide la App en el hilo principal (`app/mcpglue.rs`), que contesta por `Reply`.
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -249,13 +249,7 @@ pub fn start(proxy: EventLoopProxy<UserEvent>) {
 /// La carpeta temporal de tu usuario (la de `TMPDIR`), preguntada al sistema: así la app y el
 /// puente dan con la misma aunque a uno le falte la variable.
 fn temp_dir() -> PathBuf {
-    let mut buf = [0u8; 1024];
-    // SAFETY: `confstr` escribe como mucho `len` bytes, con el nulo final.
-    let n = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, buf.as_mut_ptr().cast(), buf.len()) };
-    match n {
-        1..=1024 => PathBuf::from(String::from_utf8_lossy(&buf[..n - 1]).into_owned()),
-        _ => std::env::temp_dir(),
-    }
+    ffi::proc::user_temp_dir().unwrap_or_else(std::env::temp_dir)
 }
 
 fn socket_of(dir: &Path, pid: u32) -> PathBuf {
@@ -288,8 +282,9 @@ fn clean_stale(dir: &Path) {
         else {
             continue;
         };
-        // SAFETY: `kill` con la señal 0 solo comprueba si el proceso existe.
-        let dead = unsafe { libc::kill(pid, 0) } != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        // `kill` con la señal 0 solo comprueba si el proceso existe.
+        let dead = rustix::process::Pid::from_raw(pid)
+            .is_some_and(|p| rustix::process::test_kill_process(p) == Err(rustix::io::Errno::SRCH));
         if dead {
             let _ = std::fs::remove_file(e.path());
         }
@@ -378,19 +373,8 @@ fn navigate_report(pane: u64, state: &Value, busy: bool) -> String {
 
 /// El pid de quien se conecta, si es de tu usuario.
 fn peer(s: &UnixStream) -> Option<u32> {
-    let fd = s.as_raw_fd();
-    let (mut uid, mut gid) = (0, 0);
-    // SAFETY: un socket abierto y variables donde escribir.
-    if unsafe { libc::getpeereid(fd, &mut uid, &mut gid) } != 0 || uid != unsafe { libc::getuid() } {
-        return None;
-    }
-    let mut pid: libc::pid_t = 0;
-    let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
-    // SAFETY: `LOCAL_PEERPID` escribe un `pid_t`.
-    let r = unsafe {
-        libc::getsockopt(fd, libc::SOL_LOCAL, libc::LOCAL_PEERPID, (&mut pid as *mut libc::pid_t).cast(), &mut len)
-    };
-    (r == 0 && pid > 0).then_some(pid as u32)
+    let (uid, pid) = ffi::proc::peer(s.as_fd())?;
+    (uid == rustix::process::getuid().as_raw()).then_some(pid)
 }
 
 /// El proceso y sus antecesores, hasta `launchd`.
@@ -410,13 +394,7 @@ fn ancestors(pid: u32) -> Vec<u32> {
 }
 
 fn parent(pid: u32) -> Option<u32> {
-    // SAFETY: `proc_pidinfo` escribe como mucho `size` bytes en `info`.
-    unsafe {
-        let mut info: libc::proc_bsdinfo = std::mem::zeroed();
-        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-        let r = libc::proc_pidinfo(pid as i32, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size);
-        (r == size).then_some(info.pbi_ppid)
-    }
+    ffi::proc::bsd_info(pid as i32).map(|info| info.pbi_ppid)
 }
 
 // ───────────────────────── El puente (`midterm mcp`) ─────────────────────────
@@ -559,6 +537,6 @@ mod tests {
         let chain = ancestors(me);
         assert_eq!(chain[0], me);
         // SAFETY: getppid no falla.
-        assert_eq!(chain.get(1).copied(), Some(unsafe { libc::getppid() } as u32));
+        assert_eq!(chain.get(1).copied(), Some(std::os::unix::process::parent_id()));
     }
 }

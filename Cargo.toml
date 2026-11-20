@@ -6,15 +6,22 @@ edition = "2021"
 rust-version = "1.88"
 description = "Una terminal mínima, rápida y ligera para macOS"
 
+[workspace]
+members = ["crates/ffi"]
+
 [dependencies]
 alacritty_terminal = "0.26"
 crossfont = "0.9"
 winit = "0.30"
 serde_json = "1"
-chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 libc = "0.2"
+# Todo el código `unsafe` (llamadas a C y Objective-C) va en este crate, tras funciones seguras.
+midterm-ffi = { path = "crates/ffi" }
+# Llamadas al sistema (señales, terminal, descriptores) con tipos seguros. Ya viene con alacritty.
+rustix = { version = "1", features = ["process", "termios", "fs", "param"] }
 memchr = "2"
 unicode-width = "0.2"
 # Renderizado con Metal. winit 0.30 y crossfont siguen en objc2 0.5 (winit 0.31 ya usa esta):
@@ -23,7 +30,18 @@ objc2 = "0.6"
 # Bloques de Objective-C: la respuesta del diálogo para elegir ficheros (`NSOpenPanel`).
 block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
-    "std", "NSArray", "NSError", "NSGeometry", "NSString", "NSValue", "objc2-core-foundation",
+    "std", "NSArray", "NSBundle", "NSError", "NSGeometry", "NSProcessInfo", "NSString", "NSURL", "NSUserDefaults", "NSValue",
+    "objc2-core-foundation",
+] }
+# AppKit con tipos: los mensajes van comprobados al compilar y la mayoría son seguros.
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "bitflags", "block2", "NSApplication", "NSButton", "NSColor", "NSColorSpace", "NSControl", "NSEvent", "NSGraphics", "NSGraphicsContext",
+    "NSOpenPanel", "NSPanel", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSSavePanel", "NSScreen", "NSView",
+    "NSWindow", "NSWorkspace", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core",
+] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = [
+    "std", "bitflags", "block2", "UNNotificationContent", "UNNotificationRequest", "UNNotificationSound",
+    "UNNotificationTrigger", "UNUserNotificationCenter",
 ] }
 objc2-metal = { version = "0.3", default-features = false, features = [
     "std",
@@ -53,6 +71,7 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = [
     "CAMetalLayer",
     "CATransaction",
     "objc2-core-foundation",
+    "objc2-core-graphics",
     "objc2-metal",
 ] }
 # Tipos de CoreFoundation para las pocas llamadas directas a CoreText, Quick Look y las

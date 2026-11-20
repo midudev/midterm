@@ -13,25 +13,16 @@
 //! nada. Si la tarea acaba sola (el límite del servidor, un silencio largo), se abre otra con el
 //! micrófono en marcha.
 
-use std::ffi::CStr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use block2::RcBlock;
-use objc2::msg_send;
-use objc2::rc::{Allocated, Retained};
-use objc2::runtime::{AnyClass, AnyObject, Bool};
-use objc2_foundation::{NSArray, NSError, NSString};
+use ffi::speech::Recognized;
+use objc2_app_kit::NSWorkspace;
+use objc2_foundation::{NSBundle, NSString, NSURL};
 use winit::event_loop::EventLoopProxy;
 
 use crate::pane::UserEvent;
-
-#[link(name = "Speech", kind = "framework")]
-extern "C" {}
-
-#[link(name = "AVFoundation", kind = "framework")]
-extern "C" {}
 
 /// Sin texto nuevo durante este tiempo, se deja de escuchar (como el dictado de macOS).
 const SILENCE: Duration = Duration::from_secs(20);
@@ -44,10 +35,6 @@ const TICK: Duration = Duration::from_millis(250);
 const SPEECH_AUTHORIZED: isize = 3;
 const MIC_AUTHORIZED: isize = 3;
 const NOT_DETERMINED: isize = 0;
-/// `SFSpeechRecognitionTaskHintDictation`.
-const HINT_DICTATION: isize = 1;
-/// `AVMediaTypeAudio`.
-const MEDIA_AUDIO: &str = "soun";
 
 static GEN: AtomicU64 = AtomicU64::new(1);
 
@@ -259,51 +246,21 @@ fn strip_words<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     Some(rest.trim_start_matches(|c: char| !c.is_alphanumeric()))
 }
 
-fn class(name: &CStr) -> Option<&'static AnyClass> {
-    AnyClass::get(name)
-}
-
-fn nsstring(s: &str) -> Retained<NSString> {
-    NSString::from_str(s)
-}
-
 /// Midterm.app explica para qué quiere el micrófono y el reconocimiento de voz. Sin esos textos
 /// (el binario suelto), macOS cerraría la app al pedir los permisos.
 fn bundled() -> bool {
-    // SAFETY: `NSBundle` es seguro desde cualquier hilo; los tipos son los de su cabecera.
-    unsafe {
-        let Some(cls) = class(c"NSBundle") else { return false };
-        let bundle: Option<Retained<AnyObject>> = msg_send![cls, mainBundle];
-        let Some(bundle) = bundle else { return false };
-        ["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"].iter().all(|k| {
-            let v: Option<Retained<AnyObject>> = msg_send![&*bundle, objectForInfoDictionaryKey: &*nsstring(k)];
-            v.is_some()
-        })
-    }
+    let bundle = NSBundle::mainBundle();
+    ["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"]
+        .iter()
+        .all(|k| bundle.objectForInfoDictionaryKey(&NSString::from_str(k)).is_some())
 }
 
 /// Abre una URL (los Ajustes del Sistema por el permiso que falta).
 pub fn open_url(url: &str) {
-    // SAFETY: `NSWorkspace` y `NSURL` en el hilo principal, con los tipos de su cabecera.
-    unsafe {
-        let (Some(ws), Some(nsurl)) = (class(c"NSWorkspace"), class(c"NSURL")) else { return };
-        let url: Option<Retained<AnyObject>> = msg_send![nsurl, URLWithString: &*nsstring(url)];
-        let ws: Option<Retained<AnyObject>> = msg_send![ws, sharedWorkspace];
-        if let (Some(ws), Some(url)) = (ws, url) {
-            let _: bool = msg_send![&*ws, openURL: &*url];
-        }
+    if let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) {
+        NSWorkspace::sharedWorkspace().openURL(&url);
     }
 }
-
-/// La petición de reconocimiento en curso, compartida con el hilo del audio (que le da el
-/// micrófono). Cambia cuando se abre otra tarea.
-struct Current(Mutex<Option<Retained<AnyObject>>>);
-
-// SAFETY: `SFSpeechAudioBufferRecognitionRequest` está hecha para recibir audio desde el hilo de la
-// escucha del micrófono (`appendAudioPCMBuffer:`) mientras el principal la crea y la cierra; el
-// cerrojo ordena el cambio de una petición a otra.
-unsafe impl Send for Current {}
-unsafe impl Sync for Current {}
 
 pub struct Voice {
     gen: u64,
@@ -319,11 +276,11 @@ pub struct Voice {
     asked_mic: bool,
     /// Palabras que el reconocedor debe esperar (agentes, el proyecto, términos de programación).
     context: Vec<String>,
-    recognizer: Option<Retained<AnyObject>>,
-    engine: Option<Retained<AnyObject>>,
+    recognizer: Option<ffi::speech::Recognizer>,
+    engine: Option<ffi::speech::Mic>,
     /// La petición en curso: el hilo del audio le da el micrófono. Cambia al abrir otra tarea.
-    request: Arc<Current>,
-    task: Option<Retained<AnyObject>>,
+    request: Arc<ffi::speech::Feed>,
+    task: Option<ffi::speech::Task>,
     task_id: u32,
     task_start: Instant,
     /// Tareas seguidas que han fallado nada más empezar (para no abrir otra sin fin).
@@ -359,7 +316,7 @@ impl Voice {
             context,
             recognizer: None,
             engine: None,
-            request: Arc::new(Current(Mutex::new(None))),
+            request: Arc::new(ffi::speech::Feed::default()),
             task: None,
             task_id: 0,
             task_start: now,
@@ -455,10 +412,7 @@ impl Voice {
                 self.phase = Phase::Finishing;
                 self.stop_at = Some(Instant::now());
                 self.stop_audio();
-                if let Some(r) = self.request.0.lock().ok().and_then(|g| g.clone()) {
-                    // SAFETY: método de `SFSpeechAudioBufferRecognitionRequest`.
-                    let _: () = unsafe { msg_send![&*r, endAudio] };
-                }
+                self.request.end_audio();
                 Update { phase: Some(Phase::Finishing), ..Update::default() }
             },
             Phase::Finishing => Update::default(),
@@ -469,45 +423,37 @@ impl Voice {
 
     /// Comprueba los permisos (y pide el primero que falte) y, con los dos, abre el micrófono.
     fn proceed(&mut self) -> Result<(), Problem> {
-        let speech = class(c"SFSpeechRecognizer").ok_or(Problem::Unavailable)?;
-        let capture = class(c"AVCaptureDevice").ok_or(Problem::NoMic)?;
-        // SAFETY: métodos de clase de `SFSpeechRecognizer` y `AVCaptureDevice` con los tipos de
-        // sus cabeceras. Las respuestas llegan en otro hilo y solo mandan un evento.
-        unsafe {
-            let status: isize = msg_send![speech, authorizationStatus];
-            vlog!("permiso del reconocimiento de voz: {status}");
-            if status != SPEECH_AUTHORIZED {
-                if status != NOT_DETERMINED || self.asked_speech {
-                    return Err(Problem::SpeechDenied);
-                }
-                self.asked_speech = true;
-                let (proxy, gen) = (self.proxy.clone(), self.gen);
-                let done = RcBlock::new(move |_status: isize| {
-                    let _ = proxy.send_event(UserEvent::Voice(gen, Event::Permission));
-                });
-                let _: () = msg_send![speech, requestAuthorization: &*done];
-                return Ok(());
+        // Las respuestas llegan en otro hilo y solo mandan un evento.
+        let status = ffi::speech::speech_permission().ok_or(Problem::Unavailable)?;
+        vlog!("permiso del reconocimiento de voz: {status}");
+        if status != SPEECH_AUTHORIZED {
+            if status != NOT_DETERMINED || self.asked_speech {
+                return Err(Problem::SpeechDenied);
             }
-            // El banco con audio de un fichero no necesita el micrófono.
-            #[cfg(feature = "bench")]
-            if std::env::var_os("MIDTERM_VOICE_FILE").is_some() {
-                return self.begin();
+            self.asked_speech = true;
+            let (proxy, gen) = (self.proxy.clone(), self.gen);
+            ffi::speech::ask_speech_permission(move || {
+                let _ = proxy.send_event(UserEvent::Voice(gen, Event::Permission));
+            });
+            return Ok(());
+        }
+        // El banco con audio de un fichero no necesita el micrófono.
+        #[cfg(feature = "bench")]
+        if std::env::var_os("MIDTERM_VOICE_FILE").is_some() {
+            return self.begin();
+        }
+        let status = ffi::speech::mic_permission().ok_or(Problem::NoMic)?;
+        vlog!("permiso del micrófono: {status}");
+        if status != MIC_AUTHORIZED {
+            if status != NOT_DETERMINED || self.asked_mic {
+                return Err(Problem::MicDenied);
             }
-            let media = nsstring(MEDIA_AUDIO);
-            let status: isize = msg_send![capture, authorizationStatusForMediaType: &*media];
-            vlog!("permiso del micrófono: {status}");
-            if status != MIC_AUTHORIZED {
-                if status != NOT_DETERMINED || self.asked_mic {
-                    return Err(Problem::MicDenied);
-                }
-                self.asked_mic = true;
-                let (proxy, gen) = (self.proxy.clone(), self.gen);
-                let done = RcBlock::new(move |_granted: Bool| {
-                    let _ = proxy.send_event(UserEvent::Voice(gen, Event::Permission));
-                });
-                let _: () = msg_send![capture, requestAccessForMediaType: &*media, completionHandler: &*done];
-                return Ok(());
-            }
+            self.asked_mic = true;
+            let (proxy, gen) = (self.proxy.clone(), self.gen);
+            ffi::speech::ask_mic_permission(move || {
+                let _ = proxy.send_event(UserEvent::Voice(gen, Event::Permission));
+            });
+            return Ok(());
         }
         self.begin()
     }
@@ -515,57 +461,23 @@ impl Voice {
     /// El reconocedor del primero de los idiomas del sistema (Ajustes › General › Idioma) que
     /// tenga reconocimiento de voz. No vale el de por defecto: sigue al idioma en el que se abre
     /// la app, que no tiene por qué ser el que se habla.
-    fn make_recognizer() -> Option<Retained<AnyObject>> {
-        let cls = class(c"SFSpeechRecognizer")?;
-        let locale_cls = class(c"NSLocale")?;
-        // SAFETY: métodos de clase de `SFSpeechRecognizer` y `NSLocale` e inicializadores, con los
-        // tipos de sus cabeceras; `initWithLocale:` devuelve nil si el idioma no se reconoce.
-        unsafe {
-            let preferred: Option<Retained<NSArray<NSString>>> = msg_send![locale_cls, preferredLanguages];
-            let preferred: Vec<String> =
-                preferred.map(|l| l.iter().map(|s| s.to_string()).collect()).unwrap_or_default();
-            let set: Option<Retained<AnyObject>> = msg_send![cls, supportedLocales];
-            let all: Option<Retained<NSArray<AnyObject>>> = set.and_then(|s| msg_send![&*s, allObjects]);
-            let supported: Vec<String> = all
-                .map(|l| {
-                    l.iter()
-                        .filter_map(|loc| {
-                            let id: Option<Retained<NSString>> = msg_send![&*loc, localeIdentifier];
-                            id.map(|s| s.to_string())
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let id = choose_locale(&preferred, &supported);
-            vlog!("idioma del dictado: {id} (preferidos {preferred:?})");
-            let locale: Option<Retained<AnyObject>> =
-                msg_send![locale_cls, localeWithLocaleIdentifier: &*nsstring(&id)];
-            let a: Allocated<AnyObject> = msg_send![cls, alloc];
-            let r: Option<Retained<AnyObject>> = msg_send![a, initWithLocale: &*locale?];
-            r.or_else(|| msg_send![cls, new])
-        }
+    fn make_recognizer() -> Option<ffi::speech::Recognizer> {
+        let preferred = ffi::speech::preferred_languages();
+        let id = choose_locale(&preferred, &ffi::speech::supported_locales());
+        vlog!("idioma del dictado: {id} (preferidos {preferred:?})");
+        ffi::speech::Recognizer::new(&id)
     }
 
     /// Prepara el reconocedor y abre el micrófono (con la primera tarea).
     fn begin(&mut self) -> Result<(), Problem> {
         let recognizer = Self::make_recognizer().ok_or(Problem::Unavailable)?;
-        // SAFETY: métodos de `SFSpeechRecognizer` y `NSOperationQueue` con los tipos de sus
-        // cabeceras.
-        unsafe {
-            let available: bool = msg_send![&*recognizer, isAvailable];
-            if !available {
-                return Err(Problem::Unavailable);
-            }
-            self.on_device = msg_send![&*recognizer, supportsOnDeviceRecognition];
-            vlog!("reconocedor listo; en el equipo: {}", self.on_device);
-            // Las respuestas, en el hilo principal (el del bucle de eventos).
-            if let Some(q) = class(c"NSOperationQueue") {
-                let main: Option<Retained<AnyObject>> = msg_send![q, mainQueue];
-                if let Some(main) = main {
-                    let _: () = msg_send![&*recognizer, setQueue: &*main];
-                }
-            }
+        if !recognizer.available() {
+            return Err(Problem::Unavailable);
         }
+        self.on_device = recognizer.on_device();
+        vlog!("reconocedor listo; en el equipo: {}", self.on_device);
+        // Las respuestas, en el hilo principal (el del bucle de eventos).
+        recognizer.answer_on_main();
         self.recognizer = Some(recognizer);
         #[cfg(feature = "bench")]
         if let Some(path) = std::env::var_os("MIDTERM_VOICE_FILE") {
@@ -587,147 +499,47 @@ impl Voice {
     /// curso. Con varios canales (las interfaces de audio dan 2, 4, 10…), solo el que tiene la
     /// voz, en mono: el reconocedor no sabe cuál es.
     fn open_mic(&mut self) -> Result<(), Problem> {
-        // SAFETY: métodos de `AVAudioEngine`, `AVAudioInputNode`, `AVAudioFormat` y
-        // `AVAudioPCMBuffer` con los tipos de sus cabeceras. El bloque de la escucha corre en el
-        // hilo del audio: solo lee el búfer que le dan, hace uno nuevo, toca la petición (hecha
-        // para eso, bajo el cerrojo) y los atómicos.
-        unsafe {
-            let engine: Option<Retained<AnyObject>> = msg_send![class(c"AVAudioEngine").ok_or(Problem::NoMic)?, new];
-            let engine = engine.ok_or(Problem::NoMic)?;
-            let input: Option<Retained<AnyObject>> = msg_send![&*engine, inputNode];
-            let input = input.ok_or(Problem::NoMic)?;
-            // Sin micrófono el formato viene vacío, y poner la escucha con él lanzaría una
-            // excepción de Objective-C (que aquí cerraría la app).
-            let mut channels: u32 = 0;
-            let mut rate: f64 = 0.0;
-            for f in [msg_send![&*input, inputFormatForBus: 0usize], msg_send![&*input, outputFormatForBus: 0usize]] {
-                let f: Option<Retained<AnyObject>> = f;
-                let f = f.ok_or(Problem::NoMic)?;
-                rate = msg_send![&*f, sampleRate];
-                channels = msg_send![&*f, channelCount];
-                if rate <= 0.0 || channels == 0 {
-                    return Err(Problem::NoMic);
-                }
+        let (mic, channels, rate) = ffi::speech::Mic::open().ok_or(Problem::NoMic)?;
+        vlog!("micrófono: {channels} canales a {rate} Hz");
+        let level = self.level.clone();
+        let chosen = AtomicUsize::new(0);
+        // En el hilo del audio: la potencia de cada canal elige el que tiene la voz.
+        mic.listen(rate, channels, self.request.clone(), move |frames| {
+            let n = frames.len();
+            let power: Vec<f32> = (0..frames.channels())
+                .map(|c| (0..n).map(|i| frames.sample(c, i).powi(2)).sum::<f32>() / n as f32)
+                .collect();
+            let c = pick_channel(&power, chosen.load(Ordering::Relaxed));
+            if chosen.swap(c, Ordering::Relaxed) != c {
+                vlog!("canal con voz: {c} ({:.0} dB)", 10.0 * power[c].max(1e-10).log10());
             }
-            vlog!("micrófono: {channels} canales a {rate} Hz");
-            let mono = if channels > 1 { mono_format(rate) } else { None };
-            let pcm = class(c"AVAudioPCMBuffer").ok_or(Problem::NoMic)?;
-            let (request, level) = (self.request.clone(), self.level.clone());
-            let chosen = AtomicUsize::new(0);
-            let tap = RcBlock::new(move |buffer: *mut AnyObject, _when: *mut AnyObject| {
-                let Some(buffer) = buffer.as_ref() else { return };
-                let n: u32 = msg_send![buffer, frameLength];
-                let data: *const *mut f32 = msg_send![buffer, floatChannelData];
-                if n == 0 || data.is_null() {
-                    return;
-                }
-                let (n, chans) = (n as usize, channels as usize);
-                // Intercalado: todo en el primer puntero, un canal tras otro.
-                let stride: usize = msg_send![buffer, stride];
-                let at = |c: usize, i: usize| -> f32 {
-                    if stride > 1 {
-                        *(*data).add(i * stride + c)
-                    } else {
-                        *(*data.add(c)).add(i)
-                    }
-                };
-                let power: Vec<f32> =
-                    (0..chans).map(|c| (0..n).map(|i| at(c, i).powi(2)).sum::<f32>() / n as f32).collect();
-                let c = pick_channel(&power, chosen.load(Ordering::Relaxed));
-                if chosen.swap(c, Ordering::Relaxed) != c {
-                    vlog!("canal con voz: {c} ({:.0} dB)", 10.0 * power[c].max(1e-10).log10());
-                }
-                let feed: Option<Retained<AnyObject>> = mono.as_ref().and_then(|fmt| {
-                    let a: Allocated<AnyObject> = msg_send![pcm, alloc];
-                    let out: Option<Retained<AnyObject>> =
-                        msg_send![a, initWithPCMFormat: &**fmt, frameCapacity: n as u32];
-                    let out = out?;
-                    let dst: *const *mut f32 = msg_send![&*out, floatChannelData];
-                    if dst.is_null() || (*dst).is_null() {
-                        return None;
-                    }
-                    for i in 0..n {
-                        *(*dst).add(i) = at(c, i);
-                    }
-                    let _: () = msg_send![&*out, setFrameLength: n as u32];
-                    Some(out)
-                });
-                if let Ok(r) = request.0.lock() {
-                    if let Some(r) = r.as_ref() {
-                        let b: &AnyObject = feed.as_deref().unwrap_or(buffer);
-                        let _: () = msg_send![&**r, appendAudioPCMBuffer: b];
-                    }
-                }
-                meter(&level, loudness(power[c]));
-            });
-            let none: Option<&AnyObject> = None;
-            let _: () = msg_send![&*input, installTapOnBus: 0usize, bufferSize: 1024u32, format: none, block: &*tap];
-            let _: () = msg_send![&*engine, prepare];
-            // Desde aquí `stop_audio` quita la escucha y para el motor.
-            self.engine = Some(engine);
-            self.open_task()?;
-            let engine = self.engine.clone().ok_or(Problem::NoMic)?;
-            let started: Result<(), Retained<NSError>> = msg_send![&*engine, startAndReturnError: _];
-            if let Err(e) = started {
-                return Err(Problem::Failed(e.localizedDescription().to_string()));
-            }
-        }
-        Ok(())
+            meter(&level, loudness(power[c]));
+            c
+        });
+        self.engine = Some(mic);
+        // La primera tarea, antes de encender el micrófono.
+        self.open_task()?;
+        let started = self.engine.as_ref().ok_or(Problem::NoMic)?.start();
+        started.map_err(Problem::Failed)
     }
 
     /// Una petición nueva para el micrófono y su tarea de reconocimiento.
     fn open_task(&mut self) -> Result<(), Problem> {
-        let recognizer = self.recognizer.clone().ok_or(Problem::Unavailable)?;
-        let cls = class(c"SFSpeechAudioBufferRecognitionRequest").ok_or(Problem::Unavailable)?;
+        let recognizer = self.recognizer.as_ref().ok_or(Problem::Unavailable)?;
         self.task_id += 1;
         self.task_start = Instant::now();
         let (proxy, gen, task) = (self.proxy.clone(), self.gen, self.task_id);
-        // SAFETY: métodos de `SFSpeechAudioBufferRecognitionRequest`, `SFSpeechRecognizer`,
-        // `SFSpeechRecognitionResult` y `SFTranscription` con los tipos de sus cabeceras. El
-        // bloque corre en la cola principal y solo manda eventos.
-        unsafe {
-            let request: Option<Retained<AnyObject>> = msg_send![cls, new];
-            let request = request.ok_or(Problem::Unavailable)?;
-            let _: () = msg_send![&*request, setShouldReportPartialResults: true];
-            let _: () = msg_send![&*request, setTaskHint: HINT_DICTATION];
-            let _: () = msg_send![&*request, setAddsPunctuation: true];
-            if self.on_device {
-                let _: () = msg_send![&*request, setRequiresOnDeviceRecognition: true];
-            }
-            if !self.context.is_empty() {
-                let words: Vec<Retained<NSString>> = self.context.iter().map(|w| nsstring(w)).collect();
-                let list = NSArray::from_retained_slice(&words);
-                let _: () = msg_send![&*request, setContextualStrings: &*list];
-            }
-            let handler = RcBlock::new(move |result: *mut AnyObject, error: *mut AnyObject| {
-                if let Some(r) = result.as_ref() {
-                    let best: Option<Retained<AnyObject>> = msg_send![r, bestTranscription];
-                    let text: Option<Retained<NSString>> = best.and_then(|b| msg_send![&*b, formattedString]);
-                    let last: bool = msg_send![r, isFinal];
-                    // Con los datos de la frase (duración, ritmo…) es que el reconocedor la ha cerrado.
-                    let meta: Option<Retained<AnyObject>> = msg_send![r, speechRecognitionMetadata];
-                    let text = text.map(|t| t.to_string()).unwrap_or_default();
-                    let ev = Event::Heard { task, text, last, closes: meta.is_some() };
-                    let _ = proxy.send_event(UserEvent::Voice(gen, ev));
-                }
-                if let Some(e) = error.as_ref() {
-                    let e: &NSError = &*(e as *const AnyObject).cast::<NSError>();
-                    let ev = Event::Failed {
-                        task,
-                        code: e.code(),
-                        domain: e.domain().to_string(),
-                        message: e.localizedDescription().to_string(),
-                    };
-                    let _ = proxy.send_event(UserEvent::Voice(gen, ev));
-                }
-            });
-            let t: Option<Retained<AnyObject>> =
-                msg_send![&*recognizer, recognitionTaskWithRequest: &*request, resultHandler: &*handler];
-            if let Ok(mut r) = self.request.0.lock() {
-                *r = Some(request);
-            }
-            self.task = Some(t.ok_or(Problem::Unavailable)?);
-        }
+        let request = ffi::speech::Request::new(self.on_device, &self.context).ok_or(Problem::Unavailable)?;
+        // Las respuestas llegan en la cola principal y solo mandan eventos.
+        let t = recognizer.recognize(&request, move |r| {
+            let ev = match r {
+                Recognized::Heard { text, last, closes } => Event::Heard { task, text, last, closes },
+                Recognized::Failed { code, domain, message } => Event::Failed { task, code, domain, message },
+            };
+            let _ = proxy.send_event(UserEvent::Voice(gen, ev));
+        });
+        self.request.set(request);
+        self.task = Some(t.ok_or(Problem::Unavailable)?);
         Ok(())
     }
 
@@ -772,14 +584,7 @@ impl Voice {
 
     fn stop_audio(&mut self) {
         if let Some(engine) = self.engine.take() {
-            // SAFETY: métodos de `AVAudioEngine` y `AVAudioNode`.
-            unsafe {
-                let input: Option<Retained<AnyObject>> = msg_send![&*engine, inputNode];
-                if let Some(input) = input {
-                    let _: () = msg_send![&*input, removeTapOnBus: 0usize];
-                }
-                let _: () = msg_send![&*engine, stop];
-            }
+            engine.stop();
         }
         self.level.store(0, Ordering::Relaxed);
     }
@@ -788,15 +593,9 @@ impl Voice {
     fn teardown(&mut self) {
         self.alive.store(false, Ordering::Relaxed);
         self.stop_audio();
-        if let Ok(mut r) = self.request.0.lock() {
-            if let Some(r) = r.take() {
-                // SAFETY: método de `SFSpeechAudioBufferRecognitionRequest`.
-                let _: () = unsafe { msg_send![&*r, endAudio] };
-            }
-        }
+        self.request.close();
         if let Some(t) = self.task.take() {
-            // SAFETY: método de `SFSpeechRecognitionTask`.
-            let _: () = unsafe { msg_send![&*t, cancel] };
+            t.cancel();
         }
         self.recognizer = None;
     }
@@ -829,15 +628,6 @@ fn pick_channel(power: &[f32], current: usize) -> usize {
     match power.get(current) {
         Some(&p) if power[best] <= p * 4.0 => current,
         _ => best,
-    }
-}
-
-/// Formato de un canal (flotante, sin intercalar) a la frecuencia `rate`.
-fn mono_format(rate: f64) -> Option<Retained<AnyObject>> {
-    // SAFETY: inicializador de `AVAudioFormat` con los tipos de su cabecera.
-    unsafe {
-        let a: Allocated<AnyObject> = msg_send![class(c"AVAudioFormat")?, alloc];
-        msg_send![a, initStandardFormatWithSampleRate: rate, channels: 1u32]
     }
 }
 
@@ -959,58 +749,10 @@ mod bench {
     /// en trozos de 1024 muestras al ritmo real. Luego, silencio.
     pub(super) fn from_file(v: &mut Voice, path: std::path::PathBuf) -> Result<(), Problem> {
         v.open_task()?;
-        let request = v.request.clone();
-        let (level, alive) = (v.level.clone(), v.alive.clone());
-        std::thread::spawn(move || {
-            // SAFETY: métodos de `NSURL`, `AVAudioFile` y `AVAudioPCMBuffer` con los tipos de
-            // sus cabeceras; los objetos se hacen y se usan en este hilo.
-            unsafe {
-                let Some(path) = path.to_str() else { return };
-                let url: Option<Retained<AnyObject>> =
-                    msg_send![class(c"NSURL").unwrap(), fileURLWithPath: &*nsstring(path)];
-                let a: Allocated<AnyObject> = msg_send![class(c"AVAudioFile").unwrap(), alloc];
-                let file: Result<Retained<AnyObject>, Retained<NSError>> =
-                    msg_send![a, initForReading: &*url.unwrap(), error: _];
-                let file = match file {
-                    Ok(f) => f,
-                    Err(e) => {
-                        eprintln!("voice: no se puede leer {path}: {}", e.localizedDescription());
-                        return;
-                    },
-                };
-                let format: Retained<AnyObject> = msg_send![&*file, processingFormat];
-                let rate: f64 = msg_send![&*format, sampleRate];
-                let pcm = class(c"AVAudioPCMBuffer").unwrap();
-                let mut eof = false;
-                while alive.load(Ordering::Relaxed) {
-                    let a: Allocated<AnyObject> = msg_send![pcm, alloc];
-                    let buf: Option<Retained<AnyObject>> =
-                        msg_send![a, initWithPCMFormat: &*format, frameCapacity: 1024u32];
-                    let Some(buf) = buf else { return };
-                    if !eof {
-                        let read: Result<(), Retained<NSError>> = msg_send![&*file, readIntoBuffer: &*buf, error: _];
-                        let n: u32 = msg_send![&*buf, frameLength];
-                        eof = read.is_err() || n == 0;
-                    }
-                    if eof {
-                        // Silencio: el reconocedor sigue esperando, como con el micrófono.
-                        let _: () = msg_send![&*buf, setFrameLength: 1024u32];
-                        let data: *const *mut f32 = msg_send![&*buf, floatChannelData];
-                        std::ptr::write_bytes(*data, 0, 1024);
-                    }
-                    let n: u32 = msg_send![&*buf, frameLength];
-                    let data: *const *mut f32 = msg_send![&*buf, floatChannelData];
-                    let samples = std::slice::from_raw_parts(*data, n as usize);
-                    let power = samples.iter().map(|s| s * s).sum::<f32>() / n.max(1) as f32;
-                    meter(&level, loudness(power));
-                    if let Ok(r) = request.0.lock() {
-                        if let Some(r) = r.as_ref() {
-                            let _: () = msg_send![&**r, appendAudioPCMBuffer: &*buf];
-                        }
-                    }
-                    std::thread::sleep(Duration::from_secs_f64(f64::from(n) / rate));
-                }
-            }
+        let level = v.level.clone();
+        ffi::speech::feed_file(&path, v.request.clone(), v.alive.clone(), move |samples| {
+            let power = samples.iter().map(|s| s * s).sum::<f32>() / samples.len().max(1) as f32;
+            meter(&level, loudness(power));
         });
         Ok(())
     }

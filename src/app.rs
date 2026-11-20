@@ -79,7 +79,7 @@ struct Mouse {
     divider: Option<(usize, f32)>,
     last_divider_click: Option<(Instant, usize)>,
     /// Ruta de la salida sobre la que se ha pulsado: al soltar sin arrastrar, se abre.
-    path_click: Option<PathBuf>,
+    path_click: Option<(PathBuf, Option<usize>)>,
     /// Panel plegado (pestaña vertical) bajo el ratón.
     folded: Option<usize>,
     /// El ratón ha salido de la ventana (`pos` es donde estaba).
@@ -215,6 +215,7 @@ pub struct App {
     exit: bool,
     /// Panel de cambios (git diff), si está abierto.
     diff: Option<crate::diffview::DiffView>,
+    file_panel: Option<crate::diffview::DiffView>,
     /// Vista previa del fichero bajo el ratón.
     peek: crate::peek::Peeker,
     /// Las demás ventanas (la actual vive en los campos de arriba) y las que hay que abrir.
@@ -306,6 +307,10 @@ fn label_parts(p: &Pane) -> (&str, Option<String>, Option<&str>, Option<String>)
         .as_deref()
         .map(crate::agentstatus::display_name)
         .or_else(|| p.agent.map(crate::agentstatus::agent_name));
+    // Claude Code no resume el tema de lo que empieza con `/goal` (se queda en su nombre): dice
+    // más el objetivo.
+    let generic = title.is_none_or(|t| agent.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(t.trim())));
+    let title = p.goal.goal().filter(|_| generic && agent.is_some()).or(title);
     let path = if p.cwd_path.is_empty() { &p.shell_name } else { &p.cwd_path };
     (path, cmd, title, agent)
 }
@@ -409,6 +414,7 @@ impl App {
             scrollbar_drawn: None,
             exit: false,
             diff: None,
+            file_panel: None,
             peek: Default::default(),
             others: Vec::new(),
             focus_pane: None,
@@ -639,6 +645,9 @@ impl App {
     }
 
     fn write_focused(&mut self, bytes: impl Into<Vec<u8>>) {
+        if self.file_panel.as_ref().is_some_and(|view| view.focused) {
+            return;
+        }
         if let Some(p) = self.focused_pane() {
             {
                 let mut s = p.shared.lock();
@@ -665,7 +674,7 @@ impl App {
         let bar = draw::tab_bar_layout(&g.fonts, g.scale, w, x0, inset, &infos);
         windows::center_window_buttons(&g.window, bar.height / g.scale);
         let full = Rect::new(x0, bar.height, (w - x0).max(1.0), (h - bar.height).max(1.0));
-        let content = match self.diff.as_mut() {
+        let content = match self.file_panel.as_mut().or(self.diff.as_mut()) {
             Some(d) => d.layout(full, g.fonts.cell_w, draw::fold_width(&g.fonts, g.scale)),
             None => full,
         };
@@ -805,6 +814,9 @@ impl App {
     }
 
     fn structure_changed(&mut self) {
+        if self.file_panel.as_ref().and_then(|v| v.file.as_ref()).is_some_and(|f| !self.pane_visible(f.pane)) {
+            self.file_panel = None;
+        }
         if self.search.as_ref().is_some_and(|s| !self.panes.contains_key(&s.pane) || !self.pane_visible(s.pane)) {
             self.search = None;
         }
@@ -1389,8 +1401,11 @@ impl App {
     /// Code reconozca la imagen soltada.
     fn drop_file(&mut self, path: PathBuf) {
         let at = self.gfx.as_ref().and_then(|g| windows::mouse_in_window(&g.window));
+        if at.is_some_and(|(x, y)| self.file_panel.as_ref().is_some_and(|view| view.contains(x, y))) {
+            return;
+        }
         if let Some(id) = at.and_then(|(x, y)| self.pane_at(x, y).map(|(id, _)| id).or_else(|| self.folded_at(x, y))) {
-            if let Some(d) = self.diff.as_mut().filter(|d| d.focused) {
+            if let Some(d) = self.active_reader_mut().filter(|d| d.focused) {
                 d.focused = false;
                 self.redraw();
             }
@@ -2410,7 +2425,7 @@ impl App {
                         p.shared.lock().term.selection = None;
                     }
                     match path.filter(|_| self.mouse.click_count == 1) {
-                        Some(path) => self.open_path(spid, &path),
+                        Some((path, line)) => self.open_path(spid, &path, line),
                         None => self.click_move_cursor(spid, pt),
                     }
                 } else if self.cfg.copy_on_select {
@@ -2423,7 +2438,7 @@ impl App {
 
     /// Ruta subrayada bajo `pt` que se abre con un clic. No vale la de lo que se está escribiendo
     /// en el prompt, donde el clic mueve el cursor.
-    fn clickable_path(&self, pid: usize, pt: Point) -> Option<PathBuf> {
+    fn clickable_path(&self, pid: usize, pt: Point) -> Option<(PathBuf, Option<usize>)> {
         let h = self.peek.on(pid)?;
         let runs = &h.hit.runs;
         if !runs.iter().any(|r| r.line == pt.line.0 && (r.start..=r.end).contains(&pt.column.0)) {
@@ -2436,12 +2451,12 @@ impl App {
             && runs.iter().any(|r| {
                 r.line == cursor || current.is_some_and(|id| blocks::row_mark(&s.term, Line(r.line)) == Some(id))
             });
-        (!typing).then(|| h.hit.path.clone())
+        (!typing).then(|| (h.hit.path.clone(), h.hit.line_no))
     }
 
     /// Clic en una ruta de la salida. En una carpeta entra (`cd`) si la shell espera un comando;
-    /// si hay algo en marcha, o es un fichero, la abre con su app.
-    fn open_path(&self, pid: usize, path: &std::path::Path) {
+    /// el código y el texto se leen en el visor de la ventana.
+    fn open_path(&mut self, pid: usize, path: &std::path::Path, line: Option<usize>) {
         let Some(p) = self.panes.get(&pid) else { return };
         if path.is_dir() {
             let ready = {
@@ -2457,6 +2472,9 @@ impl App {
                 p.write(bytes);
                 return;
             }
+        } else if crate::source::supported(path) && path.is_file() {
+            self.open_source(pid, path.to_owned(), line);
+            return;
         }
         crate::peek::reveal(path, true);
     }
@@ -3137,7 +3155,7 @@ impl App {
             if !diff_covers {
                 draw::draw_dividers(&mut ctx, &self.layout.dividers, active_divider);
             }
-            if let Some(d) = self.diff.as_mut() {
+            if let Some(d) = self.file_panel.as_mut().or(self.diff.as_mut()) {
                 d.draw(&mut ctx);
             }
             let bar = draw::tab_bar_layout(ctx.fonts, g.scale, w, bar_x0, inset, &infos);
@@ -3355,8 +3373,9 @@ impl ApplicationHandler<UserEvent> for App {
                     let (x, y) = self.mouse.pos;
                     self.update_peek(x, y, true);
                 }
-                // Ha arrancado o terminado un agente: cambia el logo de su pestaña.
-                if self.panes.get_mut(&pid).is_some_and(|p| p.refresh_agent()) && self.switch_to_pane(pid) {
+                // Ha arrancado o terminado un agente (cambia el logo de su pestaña) o Claude Code
+                // ha fijado un objetivo (su nombre).
+                if self.panes.get_mut(&pid).is_some_and(|p| p.refresh_agent() | p.refresh_goal()) && self.switch_to_pane(pid) {
                     self.redraw();
                 }
             },
@@ -3378,6 +3397,14 @@ impl ApplicationHandler<UserEvent> for App {
                     self.reload_diff();
                 }
                 self.redraw();
+            },
+            UserEvent::Source(gen, result) => {
+                if self.switch_to_diff(gen) {
+                    if let Some(d) = self.file_panel.as_mut().filter(|d| d.gen == gen) {
+                        d.source_loaded(result);
+                        self.redraw();
+                    }
+                }
             },
             UserEvent::Diff(set) => {
                 if self.switch_to_diff(set.gen) {
@@ -3863,61 +3890,15 @@ mod bench {
     /// permiso de grabación de pantalla.
     #[cfg(feature = "bench")]
     pub fn window_shot(window: &winit::window::Window, path: &str) {
-        use objc2::msg_send;
-        use objc2::runtime::AnyObject;
-        use std::ffi::c_void;
-        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        #[repr(C)]
-        struct Rect([f64; 4]);
-        type Create = unsafe extern "C" fn(Rect, u32, u32, u32) -> *mut c_void;
-        #[link(name = "CoreGraphics", kind = "framework")]
-        extern "C" {
-            fn CGImageGetWidth(i: *mut c_void) -> usize;
-            fn CGImageGetHeight(i: *mut c_void) -> usize;
-            fn CGImageGetBytesPerRow(i: *mut c_void) -> usize;
-            fn CGImageGetDataProvider(i: *mut c_void) -> *mut c_void;
-            fn CGDataProviderCopyData(p: *mut c_void) -> *const c_void;
-            fn CFDataGetBytePtr(d: *const c_void) -> *const u8;
-            fn CFDataGetLength(d: *const c_void) -> isize;
-            fn CFRelease(o: *const c_void);
-        }
-        let Ok(handle) = window.window_handle() else { return };
-        let RawWindowHandle::AppKit(h) = handle.as_raw() else { return };
-        // SAFETY: la vista y su ventana están vivas; las funciones de CoreGraphics reciben lo que
-        // ellas mismas han devuelto.
-        unsafe {
-            let view = h.ns_view.as_ptr().cast::<AnyObject>();
-            let win: *mut AnyObject = msg_send![view, window];
-            if win.is_null() {
-                return;
-            }
-            let number: isize = msg_send![win, windowNumber];
-            let sym = libc::dlsym(libc::RTLD_DEFAULT, c"CGWindowListCreateImage".as_ptr());
-            if sym.is_null() {
-                eprintln!("shot: no hay CGWindowListCreateImage");
-                return;
-            }
-            let create: Create = std::mem::transmute(sym);
-            // CGRectNull; kCGWindowListOptionIncludingWindow; kCGWindowImageBoundsIgnoreFraming |
-            // kCGWindowImageBestResolution.
-            let img = create(Rect([f64::INFINITY, f64::INFINITY, 0.0, 0.0]), 1 << 3, number as u32, 1 | (1 << 3));
-            if img.is_null() {
-                eprintln!("shot: sin imagen");
-                return;
-            }
-            let (w, hh, stride) = (CGImageGetWidth(img), CGImageGetHeight(img), CGImageGetBytesPerRow(img));
-            let data = CGDataProviderCopyData(CGImageGetDataProvider(img));
-            let bytes = std::slice::from_raw_parts(CFDataGetBytePtr(data), CFDataGetLength(data) as usize);
-            let mut out = format!("P6\n{w} {hh}\n255\n").into_bytes();
-            for row in bytes.chunks(stride).take(hh) {
-                for px in row[..w * 4].chunks_exact(4) {
-                    out.extend_from_slice(&[px[2], px[1], px[0]]);
-                }
-            }
-            let _ = std::fs::write(path, out);
-            CFRelease(data);
-            CFRelease(img.cast());
-            eprintln!("shot: {w}x{hh}");
+        let Some(ns_window) = ffi::appkit::view(window).and_then(|v| v.window()) else { return };
+        match ffi::shot::window(ns_window.windowNumber()) {
+            Ok((w, h, rgb)) => {
+                let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+                out.extend_from_slice(&rgb);
+                let _ = std::fs::write(path, out);
+                eprintln!("shot: {w}x{h}");
+            },
+            Err(e) => eprintln!("shot: {e}"),
         }
     }
 }

@@ -218,16 +218,7 @@ pub fn codex_session(pids: &[i32]) -> Option<String> {
 
 /// Cuándo arrancó el proceso.
 fn start_time(pid: i32) -> Option<SystemTime> {
-    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-    // SAFETY: `info` es nuestro y del tamaño que se le dice.
-    let info = unsafe {
-        let mut info: libc::proc_bsdinfo = std::mem::zeroed();
-        let r = libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, &mut info as *mut _ as *mut libc::c_void, size);
-        if r != size {
-            return None;
-        }
-        info
-    };
+    let info = ffi::proc::bsd_info(pid)?;
     Some(UNIX_EPOCH + Duration::from_secs(info.pbi_start_tvsec))
 }
 

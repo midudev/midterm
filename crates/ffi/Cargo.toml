@@ -1,0 +1,35 @@
+[package]
+name = "midterm-ffi"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+description = "La frontera de midterm con C y Objective-C: el único código con `unsafe`, tras funciones seguras"
+publish = false
+
+[lib]
+name = "ffi"
+
+[dependencies]
+libc = "0.2"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std", "NSArray", "NSEnumerator", "NSError", "NSGeometry", "NSString", "NSValue", "objc2-core-foundation",
+] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "NSColor", "NSColorSpace", "NSResponder", "NSView", "NSWindow", "objc2-core-foundation",
+] }
+raw-window-handle = "0.6"
+core-foundation = "0.10"
+core-text = "21"
+block2 = "0.6"
+objc2-user-notifications = { version = "0.3", default-features = false, features = [
+    "std", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse",
+    "UNUserNotificationCenter",
+] }
+objc2-metal = { version = "0.3", default-features = false, features = [
+    "std", "MTLBuffer", "MTLCommandEncoder", "MTLPixelFormat", "MTLRenderCommandEncoder", "MTLRenderPass",
+    "MTLRenderPipeline", "MTLResource", "MTLTexture", "MTLTypes",
+] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = [
+    "std", "CAAnimation", "CALayer", "objc2-core-foundation",
+] }
