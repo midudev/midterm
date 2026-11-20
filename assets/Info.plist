@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
     <key>CFBundleName</key>
     <string>Midterm</string>
     <key>CFBundleDisplayName</key>
@@ -32,5 +34,10 @@
     <true/>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
+    <!-- Dictado por voz de la pantalla de inicio (src/voice.rs). En español, en es.lproj. -->
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Midterm listens to the microphone only while you dictate a message for the agent.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Midterm turns what you dictate into text for the agent, on your Mac whenever the language allows it.</string>
 </dict>
 </plist>

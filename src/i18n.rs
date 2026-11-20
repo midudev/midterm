@@ -450,18 +450,25 @@ strings! {
     HomeTitleBefore => "What should we build in ", "¿Qué construimos en ";
     HomeTitleAfter => "?", "?";
     HomeTitleAlone => "What should we build?", "¿Qué construimos?";
-    HomeOpenTerminal => "or open a terminal", "o abre una terminal";
-    HomePlaceholder => "Ask anything. @ files, / commands", "Pide lo que quieras. @ ficheros, / comandos";
+    HomeOpenTerminal => "Open terminal", "Abrir terminal";
     HomeFullAccess => "Full access", "Acceso total";
     HomeAskFirst => "Ask before acting", "Pregunta antes";
     HomeChooseFolder => "Choose folder…", "Elegir carpeta…";
-    HomeNoDictation => "Turn on Dictation in System Settings › Keyboard", "Activa el dictado en Ajustes del Sistema › Teclado";
+    HomeListening => "Listening…", "Te escucho…";
+    VoiceNeedsApp => "Voice input works in Midterm.app", "El dictado por voz funciona en Midterm.app";
+    VoiceSpeechDenied => "Allow Speech Recognition for Midterm in System Settings", "Permite el reconocimiento de voz a Midterm en Ajustes del Sistema";
+    VoiceMicDenied => "Allow the microphone for Midterm in System Settings", "Permite el micrófono a Midterm en Ajustes del Sistema";
+    VoiceNoMic => "No microphone found", "No hay ningún micrófono";
+    VoiceUnavailable => "Speech recognition isn't available for your language", "El reconocimiento de voz no está disponible para tu idioma";
+    VoiceFailed => "Voice input stopped: {}", "El dictado se ha parado: {}";
     // ── Browser ──
     WebTab => "Browser", "Navegador";
     WebAddress => "Enter an address or a port", "Escribe una dirección o un puerto";
     WebCantOpen => "Can't open {}", "No se puede abrir {}";
     WebRetry => "Try again", "Reintentar";
     WebNoWebKit => "Couldn't load WebKit", "No se ha podido cargar WebKit";
+    McpConnected => "Connected to {}: new sessions can read your panes and use the browser",
+        "Conectado a {}: las sesiones nuevas ya ven tus paneles y el navegador";
     WebNoInspector => "This version of WebKit has no inspector", "Esta versión de WebKit no tiene inspector";
     WebZoom => "Page zoom {}%", "Zoom de la página {} %";
 }

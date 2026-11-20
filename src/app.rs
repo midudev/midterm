@@ -428,10 +428,12 @@ impl App {
             flash: None,
             homes: HashMap::new(),
             home_pending: HashMap::new(),
+            voice: None,
             webs: HashMap::new(),
             web_auto: Default::default(),
             web_hover: None,
             sidebar: crate::sidebar::Sidebar::new(),
+            account_usage: Default::default(),
             archive: crate::archive::Archive::load(),
         }
     }

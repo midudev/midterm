@@ -89,7 +89,7 @@ impl App {
             },
             HomeIntent::Attach => self.home_pick(id, false),
             HomeIntent::ChooseFolder => self.home_pick(id, true),
-            HomeIntent::Dictate => self.home_dictate(),
+            HomeIntent::Dictate => self.home_dictate(id),
             HomeIntent::FolderMenu => {
                 let list = self.home_projects(id);
                 if let Some(h) = self.homes.get_mut(&id) {
@@ -305,28 +305,14 @@ impl App {
         }
     }
 
-    /// El dictado de macOS (como Edición › Iniciar dictado): lo dictado llega como el texto de
-    /// un método de entrada.
-    fn home_dictate(&mut self) {
-        use objc2::runtime::AnyObject;
-        use objc2::{class, msg_send, sel};
-        let none: *mut AnyObject = std::ptr::null_mut();
-        // SAFETY: mensajes de AppKit en el hilo principal; `sendAction:to:from:` con destino nulo
-        // recorre la cadena de respondedores.
-        let ok: bool = unsafe {
-            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-            msg_send![app, sendAction: sel!(startDictation:), to: none, from: none]
-        };
-        if !ok {
-            self.toast(i18n::t(S::HomeNoDictation));
-        }
-    }
-
     // ───────────────────────── Teclado y ratón ─────────────────────────
 
     /// Teclas sin ⌘ con la pantalla enfocada. true si se las queda.
     pub(super) fn home_key(&mut self, ev: &KeyEvent) -> bool {
         let Some(id) = self.home_focused() else { return false };
+        if self.voice_key(id, ev) {
+            return true;
+        }
         let mods = self.mods;
         let Some(h) = self.homes.get_mut(&id) else { return false };
         let i = h.key(ev, mods);
@@ -337,6 +323,7 @@ impl App {
     /// Atajos con ⌘ de la edición del mensaje. true si se ha encargado.
     pub(super) fn home_cmd(&mut self, ev: &KeyEvent) -> bool {
         let Some(id) = self.home_focused() else { return false };
+        self.voice_commit(id);
         let mods = self.mods;
         let Some(i) = self.homes.get_mut(&id).and_then(|h| h.cmd_key(ev, mods)) else { return false };
         self.home_intent(id, i);
@@ -345,7 +332,9 @@ impl App {
 
     /// Texto (método de entrada, dictado, pegado) para la pantalla enfocada. true si era suyo.
     pub(super) fn home_text(&mut self, text: &str) -> bool {
-        let Some(h) = self.home_focused().and_then(|id| self.homes.get_mut(&id)) else { return false };
+        let Some(id) = self.home_focused() else { return false };
+        self.voice_commit(id);
+        let Some(h) = self.homes.get_mut(&id) else { return false };
         h.insert(text);
         self.redraw();
         true
@@ -353,7 +342,9 @@ impl App {
 
     /// Ficheros (pegados o soltados) para la pantalla enfocada. true si era suya.
     pub(super) fn home_paths(&mut self, paths: &[PathBuf]) -> bool {
-        let Some(h) = self.home_focused().and_then(|id| self.homes.get_mut(&id)) else { return false };
+        let Some(id) = self.home_focused() else { return false };
+        self.voice_commit(id);
+        let Some(h) = self.homes.get_mut(&id) else { return false };
         h.add_paths(paths);
         self.redraw();
         true
@@ -367,6 +358,10 @@ impl App {
                 d.focused = false;
             }
             self.focus_pane(id);
+            // Pulsar otra cosa que el micrófono deja lo dictado como está y deja de escuchar.
+            if !self.homes.get(&id).is_some_and(|h| h.mic_at(x, y)) {
+                self.voice_cancel();
+            }
             let i = self.homes.get_mut(&id).map_or(HomeIntent::None, |h| h.press(x, y));
             self.home_intent(id, i);
             self.redraw();

@@ -15,6 +15,8 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "target/$profile/midterm" "$APP/Contents/MacOS/midterm"
 cp assets/Info.plist "$APP/Contents/Info.plist"
+# Textos traducidos del Info.plist (los de los permisos del dictado por voz)
+cp -R assets/*.lproj "$APP/Contents/Resources/"
 
 # Icono (.icns) a partir del PNG de 1024 px
 ICONSET="target/midterm.iconset"

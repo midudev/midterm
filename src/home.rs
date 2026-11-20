@@ -7,6 +7,8 @@
 //! hay que hacer vuelve como `Intent` y lo hace la App (`app/homeglue.rs`).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use winit::event::{KeyEvent, MouseScrollDelta};
@@ -22,6 +24,7 @@ use crate::i18n::{t, S};
 use crate::icons::Icon;
 use crate::layout::Rect;
 use crate::renderer::{L_CURSOR, L_TERM, L_TOP};
+use crate::voice::Phase as VoicePhase;
 
 /// Cómo recibe cada agente el primer mensaje de una sesión interactiva.
 #[derive(Clone, Copy)]
@@ -295,9 +298,10 @@ pub enum Intent {
     Terminal,
     /// Elegir ficheros: sus rutas se añaden al mensaje (`add_paths`).
     Attach,
-    /// Empezar el dictado de macOS (el texto llega como el de un método de entrada).
+    /// Empezar a dictar por voz o, si ya se está dictando, parar (`voice_begin`…).
     Dictate,
-    /// Ha abierto el menú de carpetas: hay que darle las de los paneles abiertos (`set_projects`).
+    /// Ha abierto el menú de carpetas: hay que darle las recientes y las de los paneles abiertos
+    /// (`set_projects`).
     FolderMenu,
     /// Elegir otra carpeta en el diálogo de macOS.
     ChooseFolder,
@@ -313,6 +317,8 @@ enum Hit {
     Attach,
     Mic,
     Agent,
+    /// El logo del agente, que hace de prompt: también abre el menú de agentes.
+    Logo,
     Send,
     Folder,
     Access,
@@ -336,9 +342,14 @@ struct Line {
     xs: Vec<(usize, f32)>,
 }
 
-/// Líneas que se ven del mensaje, como poco y como mucho (luego se desplaza).
-const MIN_LINES: usize = 2;
+/// El mensaje se escribe en grande mientras ocupe estas líneas; más largo, a tamaño de lectura.
+const BIG_LINES: usize = 2;
+/// Líneas que se ven del mensaje a tamaño de lectura, como mucho (luego se desplaza).
 const MAX_LINES: usize = 10;
+
+/// La letra de la pantalla: la del sistema y, para el mensaje corto, la del título.
+const BODY: u8 = font::UI;
+const HERO: u8 = font::UI | font::HERO;
 
 /// Lo que tarda la vista en deslizarse hasta el cursor (o lo que pide la rueda de un ratón).
 const GLIDE_MS: u64 = 160;
@@ -348,6 +359,21 @@ const FRAME_MS: u64 = 8;
 /// los terminales).
 const BAR_HOLD_MS: u64 = 700;
 const BAR_FADE_MS: u64 = 220;
+
+/// Un paso de la animación del botón del micrófono mientras se dicta (30 Hz: el nivel de la voz
+/// no necesita más y cada frame cuesta).
+const VOICE_FRAME_MS: u64 = 33;
+
+/// El dictado por voz en marcha: dónde va lo dictado y cómo se dibuja el micrófono.
+struct Dictation {
+    phase: VoicePhase,
+    since: Instant,
+    /// El nivel del micrófono (los bits de un `f32` de 0 a 1), que deja el hilo del audio.
+    level: Arc<AtomicU32>,
+    /// Lo dictado ocupa `text[at..at + len]`, con los espacios que lo separan de lo de alrededor.
+    at: usize,
+    len: usize,
+}
 
 /// La vista deslizándose sola de `from` a `to` (en píxeles), desde `start`.
 #[derive(Clone, Copy)]
@@ -389,9 +415,12 @@ pub struct Home {
     scrolled_at: Option<Instant>,
     /// Columna (x) que se mantiene al subir y bajar de línea.
     goal_x: Option<f32>,
-    /// Botones de los menús, para colgarlos de ellos.
+    /// Botones de los menús, para colgarlos de ellos, y si el de agentes se abrió desde el logo.
     agent_chip: Rect,
     folder_chip: Rect,
+    logo_rect: Rect,
+    menu_at_logo: bool,
+    dictation: Option<Dictation>,
 }
 
 impl Home {
@@ -431,6 +460,9 @@ impl Home {
             goal_x: None,
             agent_chip: Rect::default(),
             folder_chip: Rect::default(),
+            logo_rect: Rect::default(),
+            menu_at_logo: false,
+            dictation: None,
         }
     }
 
@@ -477,6 +509,72 @@ impl Home {
     /// no hay. Si cambia, el parpadeo vuelve a empezar visible.
     pub fn caret(&self) -> Option<(usize, usize)> {
         (!self.all).then_some((self.cursor, self.text.len()))
+    }
+
+    // ───────────────────────── Dictado ─────────────────────────
+
+    /// Empieza a dictar: lo que se diga irá donde está el cursor (o sustituirá a todo, si está
+    /// seleccionado, como lo que se escribe).
+    pub fn voice_begin(&mut self, level: Arc<AtomicU32>) {
+        if self.all {
+            self.text.clear();
+            self.cursor = 0;
+            self.all = false;
+        }
+        self.menu = None;
+        let since = Instant::now();
+        self.dictation = Some(Dictation { phase: VoicePhase::Asking, since, level, at: self.cursor, len: 0 });
+    }
+
+    pub fn voice_phase(&mut self, phase: VoicePhase) {
+        if let Some(d) = self.dictation.as_mut() {
+            d.phase = phase;
+        }
+    }
+
+    /// Todo lo dictado hasta ahora (sustituye a lo de antes), separado por espacios de lo que
+    /// haya alrededor. El cursor queda al final de lo dictado.
+    pub fn voice_text(&mut self, said: &str) {
+        let Some(d) = self.dictation.as_mut() else { return };
+        let said: String = said.chars().filter(|c| !c.is_control()).collect();
+        let said = said.trim();
+        let (before, after) = (&self.text[..d.at], &self.text[d.at + d.len..]);
+        let mut s = String::new();
+        if !said.is_empty() && !before.is_empty() && !before.ends_with(char::is_whitespace) {
+            s.push(' ');
+        }
+        s.push_str(said);
+        let end = s.len();
+        if !said.is_empty() && after.starts_with(char::is_alphanumeric) {
+            s.push(' ');
+        }
+        self.text.replace_range(d.at..d.at + d.len, &s);
+        d.len = s.len();
+        self.cursor = d.at + end;
+        self.goal_x = None;
+    }
+
+    /// Se ha dejado de dictar: lo dictado ya es texto normal.
+    pub fn voice_end(&mut self) {
+        self.dictation = None;
+    }
+
+    pub fn dictating(&self) -> bool {
+        self.dictation.is_some()
+    }
+
+    /// El botón del micrófono está en `x, y` (pulsarlo no corta el dictado: lo para él).
+    pub fn mic_at(&self, x: f32, y: f32) -> bool {
+        self.menu.is_none() && self.hit_at(x, y) == Some(Hit::Mic)
+    }
+
+    /// Lo dictado, sin los espacios de alrededor (para subrayarlo mientras se oye).
+    fn dictated(&self) -> Option<(usize, usize)> {
+        let d = self.dictation.as_ref().filter(|d| d.len > 0)?;
+        let s = &self.text[d.at..d.at + d.len];
+        let lead = s.len() - s.trim_start().len();
+        let trail = s.len() - s.trim_end().len();
+        Some((d.at + lead, d.at + d.len - trail)).filter(|(a, b)| a < b)
     }
 
     // ───────────────────────── Edición ─────────────────────────
@@ -833,8 +931,9 @@ impl Home {
             Some(Hit::Attach) => Intent::Attach,
             Some(Hit::Mic) => Intent::Dictate,
             Some(Hit::Send) => self.submit(),
-            Some(Hit::Agent) => {
+            Some(h @ (Hit::Agent | Hit::Logo)) => {
                 self.open_menu(Menu::Agent);
+                self.menu_at_logo = h == Hit::Logo;
                 Intent::Redraw
             },
             Some(Hit::Folder) => {
@@ -919,6 +1018,16 @@ impl Home {
     /// La vista deslizándose o la barra desvaneciéndose: un número que cambia con cada paso y
     /// cuándo toca el siguiente (como `Pane::scrollbar`). `None` si está quieta.
     pub fn scroll_wake(&self) -> Option<(u64, Instant)> {
+        let scroll = self.scroll_only_wake();
+        // Mientras se dicta, el micrófono se mueve con la voz: un frame por paso.
+        let Some(d) = &self.dictation else { return scroll };
+        let ms = d.since.elapsed().as_millis() as u64;
+        let step = ms / VOICE_FRAME_MS + 1;
+        let voice = ((step << 32) | 1, d.since + Duration::from_millis(step * VOICE_FRAME_MS));
+        Some(scroll.map_or(voice, |(a, t)| (a.wrapping_add(voice.0), t.min(voice.1))))
+    }
+
+    fn scroll_only_wake(&self) -> Option<(u64, Instant)> {
         let now = Instant::now();
         if let Some(g) = self.glide {
             let step = now.saturating_duration_since(g.start).as_millis() as u64 / FRAME_MS + 1;
@@ -939,6 +1048,11 @@ impl Home {
     // ───────────────────────── Dibujo ─────────────────────────
 
     /// Dibuja la pantalla en `rect`. Devuelve dónde está el cursor (para el método de entrada).
+    ///
+    /// No hay caja de mensaje: el título es el mensaje. Se escribe en grande donde pone
+    /// «¿Qué construimos en …?» y el logo del agente hace de prompt, colgado a la izquierda del
+    /// texto como el `$` de la shell. Encima, dónde se trabaja (carpeta y rama) y la salida a la
+    /// terminal; debajo, cómo se lanza (agente y permisos), adjuntar, dictar y la tecla ⏎.
     pub fn draw(&mut self, ctx: &mut Ctx, rect: Rect, focused: bool, preedit: Option<&str>) -> Option<(f32, f32)> {
         self.hits.clear();
         let theme = ctx.theme;
@@ -948,20 +1062,15 @@ impl Home {
         if rect.w < cw * 16.0 || rect.h < ctx.fonts.cell_h * 6.0 {
             return None;
         }
-        const BODY: u8 = font::UI;
-        const HERO: u8 = font::UI | font::HERO;
-        let ui = ctx.fonts.cell(BODY);
-        let u = ui.h;
-        let line = (s * 0.5).round().max(1.0);
+        let u = ctx.fonts.cell(BODY).h;
+        let hero = ctx.fonts.cell(HERO);
 
+        // La columna del texto, centrada; el canal del prompt (logo e iconos) cuelga a su izquierda.
+        let logo_big = (hero.h * 0.6).round();
+        let gutter = (logo_big + u * 0.7).round();
         let margin = (cw * 3.0).round();
-        let col_w = (cw * 92.0).min(rect.w - 2.0 * margin).round();
-        let x0 = (rect.x + (rect.w - col_w) / 2.0).round();
-        let pad_x = u.round();
-        let pad_top = (u * 0.8).round();
-        let line_h = (u * 1.2).round();
-        let bar_h = (u * 2.0).round();
-        let pad_bottom = (u * 0.5).round();
+        let text_w = (cw * 80.0).min(rect.w - 2.0 * margin - gutter).round();
+        let tx = (rect.x + (rect.w - text_w) / 2.0).max(rect.x + margin + gutter).round();
 
         // El mensaje, con lo que se esté componiendo (acentos, el dictado…) en su sitio.
         let pre = preedit.filter(|p| !p.is_empty());
@@ -970,60 +1079,44 @@ impl Home {
             None => self.text.clone(),
         };
         let caret = self.cursor + pre.map_or(0, str::len);
-        let text_w = col_w - 2.0 * pad_x;
-        let wrapped = wrap(ctx.fonts, &shown, text_w, BODY);
-        let n = wrapped.len().clamp(MIN_LINES, MAX_LINES);
-        let box_h = pad_top + n as f32 * line_h + (u * 0.3).round() + bar_h + pad_bottom;
 
-        let hero_h = ctx.fonts.cell(HERO).h;
-        let (gap1, gap2, gap3) = ((u * 0.45).round(), (u * 1.5).round(), (u * 0.5).round());
-        let foot_h = (u * 1.5).round();
-        let below = gap3 + foot_h;
-        let heading = hero_h + gap1 + u + gap2;
-        let show_heading = heading + box_h + below + 2.0 * u <= rect.h;
-        let group = box_h + below + if show_heading { heading } else { 0.0 };
-        let mut y = (rect.y + ((rect.h - group) * 0.42).max(u * 0.5)).round();
-
-        if show_heading {
-            self.draw_heading(ctx, rect, y, col_w);
-            y += hero_h + gap1;
-            // «o abre una terminal»
-            let sub = t(S::HomeOpenTerminal);
-            let sw = ctx.text_width_in(sub, BODY);
-            let sx = (rect.x + (rect.w - sw) / 2.0).round();
-            let over = self.hover == Some(Hit::Terminal);
-            ctx.text(L_TERM, sx, y, sub, if over { theme.fg } else { theme.muted }, BODY);
-            if over {
-                ctx.frame.rect(L_TERM, sx, y + ui.baseline + (2.0 * s).round(), sw, line, theme.fg.alpha(0.6));
-            }
-            let pad = (u * 0.3).round();
-            self.hits.push((Rect::new(sx - pad, y - pad, sw + 2.0 * pad, u + 2.0 * pad), Hit::Terminal));
-            y += u + gap2;
-        }
-
-        // La caja del mensaje.
-        let boxr = Rect::new(x0, y, col_w, box_h);
-        let radius = (u * 0.85).round();
-        let (fill, edge) = if theme.dark {
-            (bg.mix(theme.fg, 0.05), bg.mix(theme.fg, if focused { 0.17 } else { 0.11 }))
+        let row_h = (u * 1.5).round();
+        let bar_h = (u * 2.0).round();
+        let (gap_top, gap_bottom) = ((u * 1.3).round(), (u * 1.5).round());
+        let fixed = row_h + gap_top + gap_bottom + bar_h;
+        let hero_line = (hero.h * 1.1).round();
+        // En grande mientras quepa en `BIG_LINES` líneas (y en el panel); si no, a tamaño de lectura.
+        let big_lines = wrap(ctx.fonts, &shown, text_w, HERO);
+        let big = big_lines.len() <= BIG_LINES && fixed + BIG_LINES as f32 * hero_line + u <= rect.h;
+        let (style, wrapped, line_h) = if big {
+            (HERO, big_lines, hero_line)
         } else {
-            (bg.mix(theme.fg, 0.015), bg.mix(theme.fg, if focused { 0.24 } else { 0.15 }))
+            (BODY, wrap(ctx.fonts, &shown, text_w, BODY), (u * 1.3).round())
         };
-        ctx.rounded(L_TERM, boxr, radius, edge);
-        ctx.rounded(
-            L_TERM,
-            Rect::new(boxr.x + line, boxr.y + line, boxr.w - 2.0 * line, boxr.h - 2.0 * line),
-            radius - line,
-            fill,
-        );
-        let input_h = pad_top + n as f32 * line_h + (u * 0.3).round();
-        self.hits.push((Rect::new(boxr.x, boxr.y, boxr.w, input_h), Hit::Input));
+        let cell = ctx.fonts.cell(style);
+        let fit_lines = ((rect.h - fixed - u) / line_h).floor().max(1.0) as usize;
+        let n = wrapped.len().clamp(1, MAX_LINES.min(fit_lines));
+        let input_h = n as f32 * line_h;
+
+        // Arriba queda donde estaría con una línea en grande: al escribir, crece hacia abajo (y
+        // sube solo si no cabe).
+        let nominal = fixed + hero_line;
+        let group = fixed + input_h;
+        let top = rect.y + ((rect.h - nominal) * 0.42).max(u * 0.5);
+        let y0 = top.min(rect.y + rect.h - u * 0.5 - group).max(rect.y + u * 0.5).round();
+
+        // El eje del canal: el centro del logo en grande.
+        let axis = tx - (gutter - logo_big) - logo_big / 2.0;
+        self.draw_context(ctx, tx, text_w, axis, y0, row_h);
+        let iy = y0 + row_h + gap_top;
+        let pad = (u * 0.4).round();
+        self.hits.push((Rect::new(tx - gutter, iy - pad, text_w + gutter, input_h + 2.0 * pad), Hit::Input));
 
         // El texto, desplazado por píxeles. Si el cursor o el texto han cambiado, la vista se
         // desliza hasta la línea del cursor; si no, se queda donde la deje la rueda.
         let now = Instant::now();
         self.content_h = wrapped.len() as f32 * line_h;
-        self.view_h = n as f32 * line_h;
+        self.view_h = input_h;
         self.line_h = line_h;
         let cl = line_of(&wrapped, caret);
         if (caret, shown.len()) != self.seen {
@@ -1048,12 +1141,10 @@ impl Home {
         let scroll = self.scroll_now(now).clamp(0.0, max);
         self.scroll = scroll;
 
-        let tx = boxr.x + pad_x;
-        let ty0 = boxr.y + pad_top;
-        let dy = ((line_h - u) / 2.0).round();
-        // Lo que se ve del texto: entra en los márgenes de la caja y, por el lado en el que queda
-        // texto escondido, se desvanece contra el borde (más cuanto más queda, hasta una línea).
-        let band = ((boxr.y + u * 0.2).round(), (ty0 + self.view_h + u * 0.2).round());
+        let dy = ((line_h - cell.h) / 2.0).round();
+        // Lo que se ve del texto y, por el lado en el que queda texto escondido, cómo se
+        // desvanece contra el borde (más cuanto más queda, hasta una línea).
+        let band = ((iy - pad).round(), (iy + self.view_h + pad).round());
         let (ft, fb) = (line_h.min(scroll), line_h.min(max - scroll));
         let ease = |d: f32, w: f32| {
             if w < 0.5 {
@@ -1068,16 +1159,21 @@ impl Home {
             let (a, b) = (y.max(band.0), (y + h).min(band.1));
             (b > a).then_some((a, b - a))
         };
+        let line = (s * 0.5).round().max(1.0);
+        let under = match pre {
+            Some(p) => Some((self.cursor, self.cursor + p.len(), theme.fg)),
+            None => self.dictated().map(|(a, b)| (a, b, theme.muted.alpha(0.7))),
+        };
         let mut lines = Vec::with_capacity(wrapped.len());
         let mut caret_at = None;
         for (i, &(a, b)) in wrapped.iter().enumerate() {
-            let ly = (ty0 + i as f32 * line_h - scroll).round();
+            let ly = (iy + i as f32 * line_h - scroll).round();
             let visible = ly + line_h > band.0 && ly < band.1;
             let mut xs = Vec::with_capacity(b - a + 1);
             let mut x = tx;
             for (j, c) in shown[a..b].char_indices() {
                 xs.push((a + j, x));
-                x += ctx.fonts.advance(c, BODY);
+                x += ctx.fonts.advance(c, style);
             }
             xs.push((b, x));
             if visible {
@@ -1087,15 +1183,15 @@ impl Home {
                         ctx.frame.rect(L_TERM, tx, y, w, h, faded(theme.selection, y + h / 2.0));
                     }
                 }
-                ctx.text_band(L_TERM, tx, ly + dy, &shown[a..b], theme.fg, BODY, band, fade);
-                // Lo que se compone, subrayado.
-                if let Some(p) = pre {
-                    let (pa, pb) = (self.cursor.max(a), (self.cursor + p.len()).min(b));
-                    let uy = ly + dy + ui.baseline + line;
-                    if let (true, Some((y, h))) = (pa < pb, clip(uy, line)) {
-                        let xa = Self::x_in(&Line { start: a, end: b, y: ly, xs: xs.clone() }, pa);
-                        let xb = Self::x_in(&Line { start: a, end: b, y: ly, xs: xs.clone() }, pb);
-                        ctx.frame.rect(L_TERM, xa, y, xb - xa, h, faded(theme.fg, y));
+                ctx.text_band(L_TERM, tx, ly + dy, &shown[a..b], theme.fg, style, band, fade);
+                // Lo que se compone, subrayado (y lo que se dicta, más suave, mientras se oye).
+                if let Some((ua, ub, ink)) = under {
+                    let (pa, pb) = (ua.max(a), ub.min(b));
+                    let uy = ly + dy + cell.baseline + 2.0 * line;
+                    if let (true, Some((y, h))) = (pa < pb, clip(uy, 2.0 * line)) {
+                        let l = Line { start: a, end: b, y: ly, xs: xs.clone() };
+                        let (xa, xb) = (Self::x_in(&l, pa), Self::x_in(&l, pb));
+                        ctx.frame.rect(L_TERM, xa, y, xb - xa, h, faded(ink, y));
                     }
                 }
                 if i == cl {
@@ -1111,60 +1207,68 @@ impl Home {
             self.lines = lines;
         }
         if shown.is_empty() {
-            let ph = ctx.fit(t(S::HomePlaceholder), text_w, BODY);
-            ctx.text(L_TERM, tx, ty0 + dy, &ph, theme.muted, BODY);
+            let listening = self.dictation.as_ref().is_some_and(|d| d.phase != VoicePhase::Finishing);
+            let ph = if listening {
+                ctx.fit(t(S::HomeListening), text_w, style)
+            } else {
+                self.placeholder(ctx, text_w, style)
+            };
+            ctx.text(L_TERM, tx, iy + dy, &ph, theme.muted, style);
         }
         if let (true, Some((cx, cy))) = (focused && !self.all, caret_at) {
-            let ch = (u * 1.05).round();
+            let ch = (cell.h * if big { 0.92 } else { 1.05 }).round();
             if let Some((y, h)) = clip(cy + ((line_h - ch) / 2.0).round(), ch) {
-                let (x, w) = (cx.round(), s.round().max(1.0));
+                let (x, w) = (cx.round(), (s * if big { 1.5 } else { 1.0 }).round().max(1.0));
                 ctx.frame.rect(L_CURSOR, x, y, w, h, faded(theme.fg, y + h / 2.0));
                 ctx.frame.cursor_cell = Some([x, y, w, h]);
             }
         }
 
-        // La barra de desplazamiento: fina, en el margen derecho y solo un momento tras moverse.
+        // El prompt: el logo del agente, en el canal, a la altura de las mayúsculas de la
+        // primera línea que se ve.
+        let logo = if big { logo_big } else { (u * 0.95).round() };
+        let cap = ctx.renderer.glyph(ctx.fonts, 'H', style).map_or(cell.h * 0.6, |g| g.top);
+        let lx = (axis - logo / 2.0).round();
+        let ly = (iy + dy + cell.baseline - cap / 2.0 - logo / 2.0).round();
+        let lr = Rect::new(lx - pad / 2.0, ly - pad / 2.0, logo + pad, logo + pad);
+        if !self.hover_bg(ctx, lr, Hit::Logo) && self.menu == Some(Menu::Agent) && self.menu_at_logo {
+            ctx.rounded(L_TERM, lr, (lr.h * 0.3).round(), theme.fg.alpha(0.08));
+        }
+        let agent = LAUNCHERS[self.agent].agent;
+        let (ink, own) = ctx.renderer.logo(agent, logo as u32);
+        for g in [ink, own].into_iter().flatten() {
+            ctx.frame.glyph(L_TERM, &g, lx, ly, theme.fg);
+        }
+        self.logo_rect = lr;
+        self.hits.push((lr, Hit::Logo));
+
+        // La barra de desplazamiento: fina, a la derecha del texto y solo un momento tras moverse.
         let alpha = self.bar_alpha(now);
         if max > 0.0 && alpha > 0.0 {
-            let (w, edge) = ((4.0 * s).round(), (6.0 * s).round());
-            let track_h = self.view_h;
-            let thumb_h = (track_h * self.view_h / self.content_h).max(20.0 * s).min(track_h);
-            let y = (ty0 + (track_h - thumb_h) * (scroll / max)).round();
-            let thumb = Rect::new(boxr.x + boxr.w - edge - w, y, w, thumb_h.round());
+            let w = (4.0 * s).round();
+            let thumb_h = (self.view_h * self.view_h / self.content_h).max(20.0 * s).min(self.view_h);
+            let y = (iy + (self.view_h - thumb_h) * (scroll / max)).round();
+            let thumb = Rect::new(tx + text_w + (u * 0.6).round(), y, w, thumb_h.round());
             ctx.rounded(L_TERM, thumb, w / 2.0, theme.fg.alpha(0.3 * alpha));
         }
 
-        self.draw_toolbar(ctx, boxr, bar_h, pad_bottom, bg);
-        self.draw_footer(ctx, boxr, gap3, foot_h, pad_x);
+        self.draw_controls(ctx, tx, text_w, iy + input_h + gap_bottom, bar_h, bg);
         if let Some(m) = self.menu {
             self.draw_menu(ctx, rect, m, bg);
         }
         caret_at.map(|(x, y)| (x, y + dy))
     }
 
-    /// «¿Qué construimos en **proyecto**?», centrado y con el nombre recortado si no cabe.
-    fn draw_heading(&self, ctx: &mut Ctx, rect: Rect, y: f32, col_w: f32) {
-        const HERO: u8 = font::UI | font::HERO;
-        const HERO_B: u8 = HERO | font::BOLD;
-        let theme = ctx.theme;
-        let alone = || vec![(ctx.fit(t(S::HomeTitleAlone), col_w, HERO), HERO)];
-        let parts = match self.project() {
-            Some(name) => {
-                let (before, after) = (t(S::HomeTitleBefore), t(S::HomeTitleAfter));
-                let room = col_w - ctx.text_width_in(before, HERO) - ctx.text_width_in(after, HERO);
-                if room < ctx.fonts.cell_w * 12.0 {
-                    alone()
-                } else {
-                    vec![(before.to_string(), HERO), (ctx.fit(&name, room, HERO_B), HERO_B), (after.to_string(), HERO)]
-                }
-            },
-            None => alone(),
-        };
-        let total: f32 = parts.iter().map(|(p, st)| ctx.text_width_in(p, *st)).sum();
-        let mut x = (rect.x + (rect.w - total) / 2.0).round();
-        for (p, st) in &parts {
-            x = ctx.text(L_TERM, x, y, p, theme.fg, *st);
+    /// «¿Qué construimos en proyecto?», con el nombre recortado si no cabe.
+    fn placeholder(&self, ctx: &Ctx, w: f32, style: u8) -> String {
+        if let Some(name) = self.project() {
+            let (before, after) = (t(S::HomeTitleBefore), t(S::HomeTitleAfter));
+            let room = w - ctx.text_width_in(before, style) - ctx.text_width_in(after, style);
+            if room >= ctx.fonts.cell_w * 12.0 {
+                return format!("{before}{}{after}", ctx.fit(&name, room, style));
+            }
         }
+        ctx.fit(t(S::HomeTitleAlone), w, style)
     }
 
     /// Fondo de un botón bajo el ratón.
@@ -1176,6 +1280,62 @@ impl Home {
         over
     }
 
+    /// El micrófono. Mientras se dicta deja de ser un icono: una tecla roja encendida con las
+    /// ondas de lo que oye (se mueven con la voz) y un pulso que sale de ella. Pidiendo permiso,
+    /// las ondas esperan; al acabar, se aplanan.
+    fn mic_button(&mut self, ctx: &mut Ctx, r: Rect, bg: Color) {
+        let Some(d) = &self.dictation else { return self.icon_button(ctx, r, Icon::Mic, Hit::Mic) };
+        let theme = ctx.theme;
+        let t = d.since.elapsed().as_secs_f32();
+        let level = f32::from_bits(d.level.load(Ordering::Relaxed)).clamp(0.0, 1.0);
+        let over = self.hover == Some(Hit::Mic) && self.menu.is_none();
+        let red = Color([theme.error.0[0], theme.error.0[1], theme.error.0[2], 1.0]);
+        let radius = (r.h * 0.28).round();
+        let grow = |r: Rect, g: f32| Rect::new(r.x - g, r.y - g, r.w + 2.0 * g, r.h + 2.0 * g);
+        let (fill, ink) = match d.phase {
+            VoicePhase::Listening => {
+                // El pulso: un anillo que sale cada 1,6 s y se desvanece al alejarse.
+                let p = (t / 1.6).fract();
+                let g = (r.h * 0.42 * p).round();
+                ctx.rounded(L_TERM, grow(r, g), radius + g, red.alpha(0.3 * (1.0 - p).powi(2)));
+                // Y el halo, que crece con la voz.
+                let g = (r.h * 0.2 * level).round();
+                if g >= 1.0 {
+                    ctx.rounded(L_TERM, grow(r, g), radius + g, red.alpha(0.22));
+                }
+                (if over { red.mix(bg, 0.18) } else { red }, Color([1.0, 1.0, 1.0, 1.0]))
+            },
+            VoicePhase::Asking => (bg.mix(red, 0.22), red),
+            VoicePhase::Finishing => (bg.mix(red, 0.4), Color([1.0, 1.0, 1.0, 0.9])),
+        };
+        ctx.rounded(L_TERM, r, radius, fill);
+        // Cuatro barras: las de dentro más altas, cada una con su fase.
+        const WEIGHT: [f32; 4] = [0.62, 1.0, 0.86, 0.55];
+        let bw = (r.w * 0.09).round().max(2.0);
+        let gap = (bw * 0.9).round().max(1.0);
+        let total = 4.0 * bw + 3.0 * gap;
+        let (min_h, max_h) = (bw, (r.h * 0.56).round());
+        let x0 = (r.x + (r.w - total) / 2.0).round();
+        let cy = r.y + r.h / 2.0;
+        for (i, w) in WEIGHT.iter().enumerate() {
+            let f = i as f32;
+            let a = match d.phase {
+                VoicePhase::Listening => {
+                    let voice = level.powf(0.8) * w * (0.6 + 0.4 * (t * 9.0 + f * 1.7).sin());
+                    // En silencio, una ola lenta recorre las barras: se ve que espera a que hables.
+                    let idle = 0.25 * (0.5 + 0.5 * (t * 4.0 - f * 1.1).sin()).powi(2);
+                    voice.max(idle)
+                },
+                VoicePhase::Asking => 0.3 * (0.5 + 0.5 * (t * 5.0 - f * 0.8).sin()),
+                VoicePhase::Finishing => 0.0,
+            };
+            let h = (min_h + (max_h - min_h) * a.clamp(0.0, 1.0)).round();
+            let bx = x0 + f * (bw + gap);
+            ctx.rounded(L_TERM, Rect::new(bx, (cy - h / 2.0).round(), bw, h), bw / 2.0, ink);
+        }
+        self.hits.push((r, Hit::Mic));
+    }
+
     fn icon_button(&mut self, ctx: &mut Ctx, r: Rect, icon: Icon, hit: Hit) {
         let over = self.hover_bg(ctx, r, hit);
         let px = (r.h * 0.56).round() as u32;
@@ -1183,126 +1343,157 @@ impl Home {
             let ix = (r.x + (r.w - px as f32) / 2.0).round();
             let iy = (r.y + (r.h - px as f32) / 2.0).round();
             let theme = ctx.theme;
-            ctx.frame.glyph(L_TERM, &g, ix, iy, if over { theme.fg } else { theme.fg.alpha(0.72) });
+            ctx.frame.glyph(L_TERM, &g, ix, iy, if over { theme.fg } else { theme.muted });
         }
         self.hits.push((r, hit));
     }
 
-    /// Abajo, dentro de la caja: adjuntar, a la izquierda; el agente, el dictado y enviar, a la derecha.
-    fn draw_toolbar(&mut self, ctx: &mut Ctx, boxr: Rect, bar_h: f32, pad_bottom: f32, bg: Color) {
+    /// Una etiqueta con su icono (y su fondo al pasar el ratón, si se puede pulsar). `x` es donde
+    /// empieza el icono y `igap`, lo que lo separa del texto (`None`: lo de siempre); el fondo
+    /// sobresale `cp` por cada lado.
+    #[allow(clippy::too_many_arguments)]
+    fn chip(
+        &mut self,
+        ctx: &mut Ctx,
+        x: f32,
+        y: f32,
+        h: f32,
+        icon: Option<Icon>,
+        igap: Option<f32>,
+        text: &str,
+        hit: Option<Hit>,
+    ) -> Rect {
         let theme = ctx.theme;
-        let u = ctx.fonts.cell(font::UI).h;
-        let bar_y = boxr.y + boxr.h - pad_bottom - bar_h;
-        let ib = (bar_h * 0.9).round();
-        let iy = (bar_y + (bar_h - ib) / 2.0).round();
-        let edge = (u * 0.45).round();
-
-        self.icon_button(ctx, Rect::new(boxr.x + edge, iy, ib, ib), Icon::Paperclip, Hit::Attach);
-
-        // Enviar: el círculo se enciende cuando hay algo escrito.
-        let send = Rect::new(boxr.x + boxr.w - edge - bar_h, bar_y, bar_h, bar_h);
-        let ready = !self.text.trim().is_empty();
-        let over = self.hover == Some(Hit::Send) && self.menu.is_none();
-        let (fill, ink) = if ready {
-            (if over { theme.fg.mix(bg, 0.12) } else { theme.fg }, bg)
-        } else {
-            (bg.mix(theme.fg, if over { 0.24 } else { 0.16 }), theme.fg.alpha(0.8))
-        };
-        ctx.rounded(L_TERM, send, bar_h / 2.0, fill);
-        let px = (bar_h * 0.5).round() as u32;
-        if let Some(g) = ctx.renderer.icon(Icon::ArrowUp, px) {
-            let o = ((bar_h - px as f32) / 2.0).round();
-            ctx.frame.glyph(L_TERM, &g, send.x + o, send.y + o, ink);
-        }
-        self.hits.push((send, Hit::Send));
-
-        let mic = Rect::new(send.x - (u * 0.35).round() - ib, iy, ib, ib);
-        self.icon_button(ctx, mic, Icon::Mic, Hit::Mic);
-
-        // El agente: su logo, su nombre y la flecha del menú.
-        let agent = LAUNCHERS[self.agent].agent;
-        let name = crate::agentstatus::agent_name(agent);
-        let logo = (u * 0.95).round();
-        let chev = (u * 0.75).round();
-        let (cp, gap) = ((u * 0.45).round(), (u * 0.35).round());
-        let left_edge = boxr.x + edge + ib + u;
-        let room = (mic.x - (u * 0.25).round() - left_edge - 2.0 * cp - logo - chev - 2.0 * gap).max(0.0);
-        let name = ctx.fit(&name, room, font::UI);
-        let chip_w = 2.0 * cp + logo + gap + ctx.text_width_in(&name, font::UI) + gap + chev;
-        let chip = Rect::new((mic.x - (u * 0.25).round() - chip_w).round(), iy, chip_w.round(), ib);
-        let open = self.menu == Some(Menu::Agent);
-        if !self.hover_bg(ctx, chip, Hit::Agent) && open {
-            ctx.rounded(L_TERM, chip, (chip.h * 0.3).round(), theme.fg.alpha(0.08));
-        }
-        let mut x = chip.x + cp;
-        let ly = (chip.y + (chip.h - logo) / 2.0).round();
-        let (ink, own) = ctx.renderer.logo(agent, logo as u32);
-        if let Some(g) = ink {
-            ctx.frame.glyph(L_TERM, &g, x, ly, theme.fg);
-        }
-        if let Some(g) = own {
-            ctx.frame.glyph(L_TERM, &g, x, ly, theme.fg);
-        }
-        x += logo + gap;
-        let ty = (chip.y + (chip.h - u) / 2.0).round();
-        x = ctx.text(L_TERM, x, ty, &name, theme.fg, font::UI) + gap;
-        if let Some(g) = ctx.renderer.icon(Icon::ChevronDown, chev as u32) {
-            ctx.frame.glyph(L_TERM, &g, x.round(), (chip.y + (chip.h - chev) / 2.0).round(), theme.muted);
-        }
-        self.agent_chip = chip;
-        self.hits.push((chip, Hit::Agent));
-    }
-
-    /// Debajo de la caja: la carpeta, a la izquierda; la rama y los permisos, a la derecha.
-    fn draw_footer(&mut self, ctx: &mut Ctx, boxr: Rect, gap: f32, foot_h: f32, pad_x: f32) {
-        let theme = ctx.theme;
-        let u = ctx.fonts.cell(font::UI).h;
-        let y = boxr.y + boxr.h + gap;
-        let cp = (u * 0.4).round();
-        let icon = (u * 0.85).round();
-        let igap = (u * 0.35).round();
-        let left = boxr.x + (pad_x * 0.55).round() - cp;
-        let right = boxr.x + boxr.w - (pad_x * 0.55).round() + cp;
-
-        // Ancho de una etiqueta con su icono.
-        let chip_w = |ctx: &Ctx, text: &str| 2.0 * cp + icon + igap + ctx.text_width_in(text, font::UI);
-        let chip = |me: &mut Home, ctx: &mut Ctx, x: f32, ic: Icon, text: &str, hit: Option<Hit>| -> Rect {
-            let r = Rect::new(x.round(), y, chip_w(ctx, text).round(), foot_h);
-            let over = hit.is_some_and(|h| me.hover_bg(ctx, r, h));
-            let color = if over { theme.fg } else { theme.muted };
-            if let Some(g) = ctx.renderer.icon(ic, icon as u32) {
-                ctx.frame.glyph(L_TERM, &g, r.x + cp, (y + (foot_h - icon) / 2.0).round(), color);
-            }
-            ctx.text(L_TERM, r.x + cp + icon + igap, (y + (foot_h - u) / 2.0).round(), text, color, font::UI);
-            if let Some(h) = hit {
-                me.hits.push((r, h));
-            }
-            r
-        };
-
-        // Derecha: permisos y, antes, la rama.
-        let access = t(if self.full { S::HomeFullAccess } else { S::HomeAskFirst });
-        let ai = if self.full { Icon::ShieldOff } else { Icon::Shield };
-        let aw = chip_w(ctx, access);
-        let ar = chip(self, ctx, right - aw, ai, access, Some(Hit::Access));
-        let mut right_end = ar.x;
-        if let Some(b) = self.branch.clone() {
-            let room = (right_end - left) * 0.4 - 2.0 * cp - icon - igap;
-            let b = ctx.fit(&b, room.max(u), font::UI);
-            let bw = chip_w(ctx, &b);
-            let br = chip(self, ctx, right_end - bw, Icon::Branch, &b, None);
-            right_end = br.x;
-        }
-        // Izquierda: la carpeta, recortada por delante (lo que importa es el final).
-        let home = config::home_dir();
-        let path = crate::pane::tilde_path(&self.cwd, &home);
-        let room = right_end - left - u - 2.0 * cp - icon - igap;
-        let path = ctx.fit_tail(&path, room.max(u), font::UI);
-        self.folder_chip = chip(self, ctx, left, Icon::Folder, &path, Some(Hit::Folder));
-        if self.menu == Some(Menu::Folder) && self.hover != Some(Hit::Folder) {
-            let r = self.folder_chip;
+        let u = ctx.fonts.cell(BODY).h;
+        let (cp, isz) = ((u * 0.4).round(), (u * 0.85).round());
+        let igap = igap.unwrap_or((u * 0.35).round());
+        let iw = icon.map_or(0.0, |_| isz + igap);
+        let r = Rect::new((x - cp).round(), y, (2.0 * cp + iw + ctx.text_width_in(text, BODY)).round(), h);
+        let over = hit.is_some_and(|h| self.hover_bg(ctx, r, h));
+        let open = self.menu == Some(Menu::Folder) && hit == Some(Hit::Folder);
+        if open {
             ctx.rounded(L_TERM, r, (r.h * 0.3).round(), theme.fg.alpha(0.08));
         }
+        let color = if over || open { theme.fg } else { theme.muted };
+        if let Some(g) = icon.and_then(|i| ctx.renderer.icon(i, isz as u32)) {
+            ctx.frame.glyph(L_TERM, &g, r.x + cp, (y + (h - isz) / 2.0).round(), color);
+        }
+        ctx.text(L_TERM, r.x + cp + iw, (y + (h - u) / 2.0).round(), text, color, BODY);
+        if let Some(h) = hit {
+            self.hits.push((r, h));
+        }
+        r
+    }
+
+    /// Ancho de lo que dibuja `chip`, sin los márgenes del fondo.
+    fn chip_w(ctx: &Ctx, icon: bool, text: &str) -> f32 {
+        let u = ctx.fonts.cell(BODY).h;
+        let iw = if icon { (u * 0.85).round() + (u * 0.35).round() } else { 0.0 };
+        iw + ctx.text_width_in(text, BODY)
+    }
+
+    /// Encima del mensaje: la carpeta (con el icono colgado en el canal, centrado bajo el logo,
+    /// en `axis`) y la rama; a la derecha, abrir la terminal.
+    fn draw_context(&mut self, ctx: &mut Ctx, tx: f32, text_w: f32, axis: f32, y: f32, h: f32) {
+        let u = ctx.fonts.cell(BODY).h;
+        let isz = (u * 0.85).round();
+        let icon_w = (u * 0.85).round() + (u * 0.35).round();
+        let right = tx + text_w;
+        let term = t(S::HomeOpenTerminal);
+        let term_x = right - Self::chip_w(ctx, true, term);
+        self.chip(ctx, term_x, y, h, Some(Icon::Terminal), None, term, Some(Hit::Terminal));
+
+        let room = term_x - u * 1.5 - tx;
+        let branch = self.branch.clone().map(|b| ctx.fit(&b, (room * 0.4 - icon_w).max(u), BODY));
+        let bw = branch.as_deref().map_or(0.0, |b| u + Self::chip_w(ctx, true, b));
+        let path = crate::pane::tilde_path(&self.cwd, &config::home_dir());
+        let path = ctx.fit_tail(&path, (room - bw).max(u), BODY);
+        let ix = (axis - isz / 2.0).round();
+        let folder = self.chip(ctx, ix, y, h, Some(Icon::Folder), Some(tx - ix - isz), &path, Some(Hit::Folder));
+        self.folder_chip = folder;
+        if let Some(b) = branch {
+            let x = folder.x + folder.w + (u * 0.6).round();
+            self.chip(ctx, x, y, h, Some(Icon::Branch), None, &b, None);
+        }
+    }
+
+    /// Debajo del mensaje: el agente y los permisos, alineados con el texto; adjuntar, dictar y
+    /// la tecla ⏎ (enviar), al final de la línea.
+    fn draw_controls(&mut self, ctx: &mut Ctx, tx: f32, text_w: f32, y: f32, bar_h: f32, bg: Color) {
+        let theme = ctx.theme;
+        let (u, s) = (ctx.fonts.cell(BODY).h, ctx.scale);
+        let line = (s * 0.5).round().max(1.0);
+        let right = tx + text_w;
+
+        // ⏎: una tecla. Hundida y apagada sin nada escrito; encendida cuando hay qué enviar.
+        let (kh, kw) = ((u * 1.6).round(), (u * 2.5).round());
+        let key = Rect::new(right - kw, (y + (bar_h - kh) / 2.0).round(), kw, kh);
+        let ready = !self.text.trim().is_empty();
+        let over = self.hover == Some(Hit::Send) && self.menu.is_none();
+        let radius = (kh * 0.28).round();
+        let ink = if ready {
+            ctx.rounded(L_TERM, key, radius, if over { theme.fg.mix(bg, 0.12) } else { theme.fg });
+            bg
+        } else {
+            ctx.rounded(L_TERM, key, radius, bg.mix(theme.fg, if over { 0.24 } else { 0.16 }));
+            // Borde de abajo más grueso: relieve de tecla.
+            let inner = Rect::new(key.x + line, key.y + line, key.w - 2.0 * line, key.h - 3.0 * line);
+            ctx.rounded(L_TERM, inner, radius - line, bg.mix(theme.fg, if over { 0.1 } else { 0.05 }));
+            if over {
+                theme.fg
+            } else {
+                theme.muted
+            }
+        };
+        let px = (kh * 0.55).round();
+        if let Some(g) = ctx.renderer.icon(Icon::Return, px as u32) {
+            let gx = (key.x + (key.w - px) / 2.0).round();
+            let gy = (key.y + (key.h - px) / 2.0 - if ready { 0.0 } else { line }).round();
+            ctx.frame.glyph(L_TERM, &g, gx, gy, ink);
+        }
+        self.hits.push((key, Hit::Send));
+
+        let ib = kh;
+        let iy = key.y;
+        let mic = Rect::new(key.x - (u * 0.5).round() - ib, iy, ib, ib);
+        self.mic_button(ctx, mic, bg);
+        let clip = Rect::new(mic.x - (u * 0.2).round() - ib, iy, ib, ib);
+        self.icon_button(ctx, clip, Icon::Paperclip, Hit::Attach);
+        // Escuchando, la tecla que para (como ⇥ junto al agente).
+        let mut end = clip.x;
+        if self.dictation.as_ref().is_some_and(|d| d.phase == VoicePhase::Listening) {
+            let right = (clip.x - (u * 0.4).round()).round();
+            ctx.keys(L_TERM, "esc", right, iy + ib / 2.0, bg, theme.muted);
+            end = right - ctx.keys_width("esc");
+        }
+
+        // El agente (su nombre: el logo ya está en el prompt) y, al lado, los permisos.
+        let ch = (u * 1.5).round();
+        let cy = (y + (bar_h - ch) / 2.0).round();
+        let access = t(if self.full { S::HomeFullAccess } else { S::HomeAskFirst });
+        let aw = Self::chip_w(ctx, true, access);
+        let tab = ctx.keys_width("⇥");
+        let gap = (u * 0.5).round();
+        let room = end - u - tx - gap - tab - u * 1.2 - aw;
+        let name = crate::agentstatus::agent_name(LAUNCHERS[self.agent].agent);
+        let name = ctx.fit(&name, room.max(u), BODY);
+        let nw = Self::chip_w(ctx, false, &name);
+        // El fondo del agente abarca también su tecla: ⇥ cambia de agente.
+        let chip = Rect::new(tx - (u * 0.4).round(), cy, (nw + gap + tab + 2.0 * (u * 0.4)).round(), ch);
+        let over = self.hover_bg(ctx, chip, Hit::Agent);
+        let open = self.menu == Some(Menu::Agent) && !self.menu_at_logo;
+        if open {
+            ctx.rounded(L_TERM, chip, (chip.h * 0.3).round(), theme.fg.alpha(0.08));
+        }
+        let lit = over || open;
+        ctx.text(L_TERM, tx, (cy + (ch - u) / 2.0).round(), &name, theme.fg, BODY);
+        let key_bg = if lit { bg.mix(theme.fg, 0.08) } else { bg };
+        ctx.keys(L_TERM, "⇥", chip.x + chip.w - (u * 0.4).round(), cy + ch / 2.0, key_bg, theme.muted);
+        self.agent_chip = chip;
+        self.hits.push((chip, Hit::Agent));
+
+        let ai = if self.full { Icon::ShieldOff } else { Icon::Shield };
+        self.chip(ctx, chip.x + chip.w + (u * 0.8).round(), cy, ch, Some(ai), None, access, Some(Hit::Access));
     }
 
     /// El menú abierto (agentes o carpetas), colgado de su botón: debajo si cabe, si no encima.
@@ -1334,13 +1525,17 @@ impl Home {
         let check = (u * 0.8).round();
         let sep = if m == Menu::Folder { (u * 0.6).round() } else { 0.0 };
         let text_max = items.iter().map(|(_, _, l, _)| ctx.text_width_in(l, font::UI)).fold(0.0, f32::max);
-        let w =
-            (2.0 * pad + ip + icon + igap + text_max + igap + check + ip).max(u * 9.0).min(area.w - 2.0 * u).round();
+        // Hacia arriba: redondeada hacia abajo, a la etiqueta más ancha le faltaría medio píxel y
+        // se recortaría.
+        let w = (2.0 * pad + ip + icon + igap + text_max + igap + check + ip).max(u * 9.0).min(area.w - 2.0 * u).ceil();
         let h = 2.0 * pad + items.len() as f32 * row_h + sep;
-        let anchor = if m == Menu::Agent { self.agent_chip } else { self.folder_chip };
+        let anchor = match m {
+            Menu::Agent if self.menu_at_logo => self.logo_rect,
+            Menu::Agent => self.agent_chip,
+            Menu::Folder => self.folder_chip,
+        };
         let gap = (u * 0.3).round();
-        let x = if m == Menu::Agent { anchor.x + anchor.w - w } else { anchor.x };
-        let x = x.clamp(area.x + u, (area.x + area.w - u - w).max(area.x)).round();
+        let x = anchor.x.clamp(area.x + u, (area.x + area.w - u - w).max(area.x)).round();
         let y = if anchor.y + anchor.h + gap + h <= area.y + area.h {
             anchor.y + anchor.h + gap
         } else {
@@ -1447,6 +1642,31 @@ mod tests {
         assert_eq!(claude.command("it's", false), "claude 'it'\\''s'");
         let gemini = LAUNCHERS.iter().find(|l| l.agent == Agent::Gemini).unwrap();
         assert_eq!(gemini.command("hola", false), "gemini -i 'hola'");
+    }
+
+    #[test]
+    fn dictation_goes_where_the_cursor_was() {
+        let mut h = Home::new(PathBuf::from("/"));
+        h.insert("arregla el bug");
+        h.cursor = "arregla".len();
+        h.voice_begin(Arc::new(AtomicU32::new(0)));
+        // Cada resultado sustituye al anterior, con espacios a los lados.
+        h.voice_text("del");
+        assert_eq!(h.text, "arregla del el bug");
+        h.voice_text("de verdad");
+        assert_eq!(h.text, "arregla de verdad el bug");
+        assert_eq!(h.cursor, "arregla de verdad".len());
+        assert_eq!(h.dictated().map(|(a, b)| &h.text[a..b]), Some("de verdad"));
+        h.voice_end();
+        assert_eq!(h.dictated(), None);
+
+        // Con todo seleccionado, lo dictado lo sustituye; sin nada oído, no queda nada.
+        h.all = true;
+        h.voice_begin(Arc::new(AtomicU32::new(0)));
+        assert_eq!(h.text, "");
+        h.voice_text("Hola.");
+        h.voice_text("");
+        assert_eq!((h.text.as_str(), h.cursor), ("", 0));
     }
 
     #[test]

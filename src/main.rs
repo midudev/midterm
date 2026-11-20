@@ -41,7 +41,11 @@ mod sidebar;
 mod smart;
 mod sort;
 mod syntax;
+mod techs;
 mod themes;
+mod updates;
+mod usage;
+mod voice;
 mod web;
 mod webpane;
 

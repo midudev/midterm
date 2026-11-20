@@ -1,0 +1,3 @@
+/* Textos de los permisos que pide macOS, en español (los de Info.plist son los ingleses). */
+"NSMicrophoneUsageDescription" = "Midterm escucha el micrófono solo mientras dictas un mensaje para el agente.";
+"NSSpeechRecognitionUsageDescription" = "Midterm convierte en texto lo que dictas para el agente, en tu Mac siempre que el idioma lo permite.";
