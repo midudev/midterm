@@ -194,6 +194,8 @@ pub struct Shared {
     pub program: Vec<(String, ProgramState)>,
     /// Desde cuándo trabaja la tarea principal (para la duración del turno).
     pub program_since: Option<Instant>,
+    /// Cuánto duró el último turno terminado de la tarea principal (si lo vimos empezar).
+    pub program_turn: Option<Duration>,
     /// Hay una barra de progreso en marcha (OSC 9;4).
     pub progress: bool,
     /// Lo que cuenta el programa de sí mismo (OSC 7501), para el panel de agentes: quién es,
@@ -274,6 +276,7 @@ impl Shared {
     fn forget_program(&mut self) {
         self.program.clear();
         self.program_since = None;
+        self.program_turn = None;
         self.progress = false;
         self.program_app = None;
         self.program_msg = None;
@@ -297,11 +300,14 @@ impl Shared {
             }
             if state == ProgramState::Working && prev != Some(ProgramState::Working) {
                 self.program_since = Some(Instant::now());
+                self.program_turn = None;
             } else if state != ProgramState::Working {
                 // Solo si lo vimos trabajar: al reanudar una sesión ya llega como `done`.
                 if let Some(since) = self.program_since.take() {
                     if matches!(state, ProgramState::Done | ProgramState::Error) {
-                        finished = Some((state == ProgramState::Done, since.elapsed().as_secs_f32()));
+                        let turn = since.elapsed();
+                        self.program_turn = Some(turn);
+                        finished = Some((state == ProgramState::Done, turn.as_secs_f32()));
                     }
                 }
             }
@@ -424,6 +430,7 @@ impl Pane {
             input_at: None,
             program: Vec::new(),
             program_since: None,
+            program_turn: None,
             progress: false,
             program_app: None,
             program_msg: None,

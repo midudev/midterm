@@ -46,6 +46,8 @@ pub struct Status {
     pub state: State,
     /// Desde cuándo está en ese estado (si se sabe).
     pub since: Option<Instant>,
+    /// Si ha terminado su turno, cuánto trabajó en él (si se le vio empezar).
+    pub turn: Option<Duration>,
     /// Lo que dice que hace («Leyendo ficheros»…), si lo cuenta.
     pub msg: Option<String>,
     /// Qué espera, si espera: `permission`, `question`…
@@ -84,6 +86,7 @@ pub fn status(s: &Shared, agent: Option<Agent>, now: Instant) -> Option<Status> 
             agent: agent.or_else(|| (s.program_app.as_deref() == Some("claude-code")).then_some(Agent::Claude)),
             state,
             since,
+            turn: s.program_turn.filter(|_| matches!(state, State::Done(_))),
             msg: s.program_msg.clone().filter(|_| state != State::Idle),
             kind: s.program_kind.clone().filter(|_| state == State::Waiting),
             background,
@@ -98,6 +101,7 @@ pub fn status(s: &Shared, agent: Option<Agent>, now: Instant) -> Option<Status> 
         agent: Some(agent),
         state,
         since,
+        turn: None,
         msg: None,
         kind: None,
         background: 0,

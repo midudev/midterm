@@ -793,9 +793,16 @@ impl SmartPane {
                 text_end = bx + bs - cw;
             }
 
-            // Cuánto lleva (si cabe y no están los botones).
-            if let (None, Some(since)) = (show_buttons, st.since) {
-                let when = agentstatus::duration(data.now.saturating_duration_since(since));
+            // Cuánto lleva trabajando o esperándote o, si ha terminado, cuánto trabajó (si cabe y
+            // no están los botones). Parado a la espera del siguiente mensaje no cuenta: ese
+            // tiempo no dice nada.
+            let took = match st.state {
+                State::Working | State::Waiting => st.since.map(|since| data.now.saturating_duration_since(since)),
+                State::Done(_) => st.turn,
+                State::Idle => None,
+            };
+            if let (None, Some(took)) = (show_buttons, took) {
+                let when = agentstatus::duration(took);
                 let tx = (info_end - ctx.text_width_in(&when, font::UI | font::SMALL)).round();
                 if tx - text_x0 >= 8.0 * cw {
                     ctx.text(L_TERM, tx, line1 + small_dy, &when, theme.muted, font::UI | font::SMALL);
@@ -1550,6 +1557,7 @@ mod tests {
             agent: None,
             state,
             since: None,
+            turn: None,
             msg: None,
             kind: None,
             background: 0,
