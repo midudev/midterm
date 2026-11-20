@@ -103,7 +103,7 @@ Las rutas relativas se buscan en la carpeta de la shell y en las que recibe el c
 
 - **Tapa los secretos** con una pastilla gris, en la salida y en lo que escribes: claves con formato conocido (`sk-…` de OpenAI y Anthropic, `ghp_…` de GitHub, `AKIA…` de AWS, Stripe, Slack, Google, Hugging Face, npm…), JWT, `Bearer …`, la contraseña de una URL (`postgres://usuario:CONTRASEÑA@…`), los valores con nombre de secreto (`API_KEY=…`, `"password": "…"`, `--token …`), todos los valores de un `.env` volcado en pantalla (`cat .env`, `env`, también con los bordes de `bat` o en un diff) y el cuerpo de una clave privada (`-----BEGIN … PRIVATE KEY-----`). También en la vista previa de ficheros (un `.env` o un `id_ed25519` salen tapados), el panel de cambios, el menú de historial, la paleta, las pestañas y el panel de procesos. Prefiere tapar de más: `max_tokens: 4096` o un hash de git se ven, pero algún `token: valor` de código puede salir tapado.
 - **Agranda el texto** a `stream_font_size` (18 pt por defecto) mientras dure.
-- **Enseña las teclas que pulsas** abajo en el centro, como KeyCastr: los atajos como teclas (`⌘` `T`, `⌃` `C` ×2, `esc`) y lo que escribes en el prompt como texto, que se desvanece a los 1,6 s. Lo que tecleas dentro de un programa no sale (puede ser una contraseña que no se ve), y mientras un programa lee una contraseña (`sudo`, `ssh`: sin eco) no sale nada.
+- **Enseña las teclas que pulsas** abajo en el centro, como KeyCastr: los atajos como teclas (`⌘` `T`, `⌃` `C` ×2, `esc`) y lo que escribes en el prompt como texto, que se desvanece a los 1,6 s. Lo que tecleas dentro de un programa no sale (puede ser una contraseña que no se ve), y mientras un programa lee una contraseña (`sudo`, `ssh`: sin eco) no sale nada. Se apaga sin salir del modo directo con «Enseñar las teclas» en Preferencias → Directo o «Enseñar/ocultar las teclas» en la paleta (`stream_keys = false`).
 
 **Preferencias** (`⌘,`): idioma (inglés por defecto o español, `language = "en" | "es"`), tema, fuente, tamaño, interlineado, margen, cursor (forma y parpadeo), opacidad y desenfoque del fondo, historial, sugerencias, Option como Alt, copiar al seleccionar, atenuar paneles, vista previa de ficheros y aviso al terminar. Los cambios se ven al momento y se guardan en `config.toml` tocando solo la línea de cada opción, así que tus comentarios se quedan como están. En Tema y Fuente, `↩` abre una lista con buscador: con `↑↓` pruebas cada opción en vivo, `↩` la elige y `Esc` deja la que tenías. La lista de fuentes son las monoespaciadas que tienes instaladas.
 
@@ -173,6 +173,7 @@ open_servers = true        # un servidor web que arranca un terminal se abre sol
 background_opacity = 1.0   # 0.3–1.0
 background_blur = false    # desenfoca lo que hay detrás (con opacidad < 1)
 stream_mode = false        # modo directo: tapa secretos, agranda el texto y enseña las teclas
+stream_keys = true         # con el modo directo, enseña las teclas que pulsas
 stream_font_size = 18.0    # tamaño del texto con el modo directo
 
 [colors]                   # opcional, sobre el tema elegido

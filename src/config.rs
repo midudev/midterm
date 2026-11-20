@@ -73,6 +73,8 @@ pub struct Config {
     /// Modo directo, para vídeos y directos: tapa los secretos (claves de API, valores de un
     /// .env, claves privadas), usa `stream_font_size` y enseña las teclas que pulsas.
     pub stream_mode: bool,
+    /// Con el modo directo, enseñar las teclas que pulsas (el visor de abajo en el centro).
+    pub stream_keys: bool,
     /// Tamaño del texto con el modo directo, en puntos (en lugar de `font_size`).
     pub stream_font_size: f32,
     pub colors: ColorOverrides,
@@ -231,6 +233,11 @@ impl Config {
         } else {
             self.font_size
         }
+    }
+
+    /// Si se enseñan las teclas pulsadas: modo directo con `stream_keys`.
+    pub fn show_keys(&self) -> bool {
+        self.stream_mode && self.stream_keys
     }
 
     fn sanitized(mut self) -> Self {

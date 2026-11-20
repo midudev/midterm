@@ -1072,6 +1072,7 @@ impl App {
                 self.redraw_all();
             },
             Action::ToggleStream => self.toggle_stream(),
+            Action::ToggleStreamKeys => self.toggle_stream_keys(),
             Action::Preferences => self.toggle_prefs(),
             Action::OpenConfig => {
                 let path = Config::ensure_file();
@@ -1196,7 +1197,7 @@ impl App {
             });
         }
         self.apply_window_opacity();
-        if !self.cfg.stream_mode {
+        if !self.cfg.show_keys() {
             self.keycast.clear();
         }
         let font_changed = old.font_family != self.cfg.font_family
@@ -1219,6 +1220,24 @@ impl App {
         let on = cfg.stream_mode;
         self.prefs_intent(prefs::Intent::Apply { cfg, save_from: Some(self.cfg.clone()) });
         self.toast(i18n::t(if on { S::StreamOn } else { S::StreamOff }));
+    }
+
+    /// Enseña u oculta las teclas pulsadas en el modo directo y lo guarda. Si el modo directo
+    /// estaba apagado y se piden las teclas, lo enciende también.
+    fn toggle_stream_keys(&mut self) {
+        let mut cfg = self.cfg.clone();
+        let on = !cfg.show_keys();
+        cfg.stream_keys = on;
+        let stream_on = on && !cfg.stream_mode;
+        if stream_on {
+            cfg.stream_mode = true;
+        }
+        self.prefs_intent(prefs::Intent::Apply { cfg, save_from: Some(self.cfg.clone()) });
+        self.toast(i18n::t(match (on, stream_on) {
+            (true, true) => S::StreamOn,
+            (true, false) => S::StreamKeysOn,
+            (false, _) => S::StreamKeysOff,
+        }));
     }
 
     /// Modo directo: apunta la tecla en el visor de teclas. Lo escrito solo sale si ya se ve
@@ -1887,7 +1906,7 @@ impl App {
         {
             return;
         }
-        if self.cfg.stream_mode {
+        if self.cfg.show_keys() {
             if let Some(cast) = crate::keycast::classify(&ev, self.mods) {
                 self.cast_key(cast);
             }
@@ -3564,7 +3583,7 @@ impl ApplicationHandler<UserEvent> for App {
                 },
                 Ime::Commit(text) => {
                     self.preedit = None;
-                    if self.cfg.stream_mode {
+                    if self.cfg.show_keys() {
                         self.cast_key(crate::keycast::Cast::Text(text.clone()));
                     }
                     if let Some(p) = self.prefs.as_mut() {
@@ -4106,6 +4125,7 @@ impl App {
                             Some("find") => Action::Find,
                             Some("theme") => Action::ToggleTheme,
                             Some("stream") => Action::ToggleStream,
+                            Some("streamkeys") => Action::ToggleStreamKeys,
                             Some("zoomin") => Action::ZoomIn,
                             Some("selectall") => Action::SelectAll,
                             _ => continue,

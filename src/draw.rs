@@ -252,20 +252,32 @@ impl Ctx<'_> {
         KeyMetrics { side, gap: (3.0 * self.scale).round(), cap, icon: icon as u32 }
     }
 
-    /// Ancho de un atajo dibujado con `keys`.
-    pub fn keys_width(&mut self, keys: &str) -> f32 {
-        let m = self.key_metrics();
-        let n = keys.chars().count() as f32;
-        if n == 0.0 {
-            0.0
+    /// Ancho de una tecla: las de un carácter son cuadradas; las de nombre ("esc"), tan anchas
+    /// como su palabra.
+    fn key_width(&self, m: &KeyMetrics, key: &str) -> f32 {
+        if key.chars().nth(1).is_none() {
+            m.side
         } else {
-            n * m.side + (n - 1.0) * m.gap
+            (self.text_width_in(key, KEY_NAME) + m.cap * 1.3).round().max(m.side)
         }
     }
 
-    /// Dibuja un atajo ("⇧⌘D") como una fila de teclas que acaba en `right`, centrada en
+    /// Ancho de un atajo dibujado con `keys`.
+    pub fn keys_width(&mut self, keys: &str) -> f32 {
+        let m = self.key_metrics();
+        let keys: Vec<&str> = key_names(keys).collect();
+        let n = keys.len() as f32;
+        if n == 0.0 {
+            0.0
+        } else {
+            keys.iter().map(|k| self.key_width(&m, k)).sum::<f32>() + (n - 1.0) * m.gap
+        }
+    }
+
+    /// Dibuja un atajo ("⇧⌘D", "esc") como una fila de teclas que acaba en `right`, centrada en
     /// vertical en `mid_y`. Las teclas son opacas: `bg` es el color que tienen debajo.
-    /// Los modificadores y las flechas son iconos; el resto, glifos centrados en la tecla.
+    /// Los modificadores y las flechas son iconos; una palabra en minúsculas ("esc", "tab") es
+    /// una sola tecla con su nombre; el resto, glifos centrados en la tecla.
     pub fn keys(&mut self, layer: usize, keys: &str, right: f32, mid_y: f32, bg: Color, fg: Color) {
         let m = self.key_metrics();
         let theme = self.theme;
@@ -274,13 +286,31 @@ impl Ctx<'_> {
         let fill = bg.mix(theme.fg, if theme.dark { 0.07 } else { 0.035 });
         let radius = (m.side * 0.22).round();
         let y = (mid_y - m.side / 2.0).round();
+        // Letras, cifras y puntuación baja sobre una línea base común (la de las mayúsculas
+        // centradas).
+        let baseline = (y + (m.side + m.cap) / 2.0).round();
         let mut x = (right - self.keys_width(keys)).round();
-        for c in keys.chars() {
-            let r = Rect::new(x, y, m.side, m.side);
+        for key in key_names(keys) {
+            let w = self.key_width(&m, key);
+            let r = Rect::new(x, y, w, m.side);
             self.rounded(layer, r, radius, edge);
             // Borde inferior un poco más grueso: da relieve de tecla.
             let inner = Rect::new(r.x + line, r.y + line, r.w - 2.0 * line, r.h - 3.0 * line);
             self.rounded(layer, inner, radius - line, fill);
+            let mut chars = key.chars();
+            let (Some(c), None) = (chars.next(), chars.next()) else {
+                // Glifo a glifo y no con `text`: el nombre de una tecla no se enmascara. Va
+                // centrado por la altura de las minúsculas, que es toda su tinta.
+                let xh = self.renderer.glyph(self.fonts, 'x', KEY_NAME).map(|g| g.top).unwrap_or(m.cap * 0.7);
+                let top = (y + (m.side + xh) / 2.0).round() - self.fonts.cell(KEY_NAME).baseline;
+                let mut tx = x + (w - self.text_width_in(key, KEY_NAME)) / 2.0;
+                for c in key.chars() {
+                    self.glyph(layer, c, KEY_NAME, tx.round(), top, fg);
+                    tx += self.fonts.advance(c, KEY_NAME);
+                }
+                x += w + m.gap;
+                continue;
+            };
             if let Some(icon) = Icon::for_key(c) {
                 if let Some(g) = self.renderer.icon(icon, m.icon) {
                     let o = ((m.side - m.icon as f32) / 2.0).round();
@@ -288,18 +318,36 @@ impl Ctx<'_> {
                 }
             } else if let Some(g) = self.renderer.glyph(self.fonts, c, font::REGULAR) {
                 let gx = (x + (m.side - g.w) / 2.0 - g.left).round();
-                // Letras, cifras y puntuación baja sobre una línea base común (la de las
-                // mayúsculas centradas); los demás símbolos (+ - =), centrados por su tinta.
+                // Los símbolos que no son letras ni puntuación baja (+ - =), centrados por su
+                // tinta.
                 let baseline = if c.is_alphanumeric() || ",.;:'`[]()".contains(c) {
-                    (y + (m.side + m.cap) / 2.0).round()
+                    baseline
                 } else {
                     (y + (m.side - g.h) / 2.0 + g.top).round()
                 };
                 self.frame.glyph(layer, &g, gx, baseline, fg);
             }
-            x += m.side + m.gap;
+            x += w + m.gap;
         }
     }
+}
+
+/// Fuente del nombre de una tecla ("esc"): la pequeña del sistema, como en un teclado de Mac. La
+/// del terminal la llenaba entera.
+const KEY_NAME: u8 = font::UI | font::SMALL;
+
+/// Las teclas de un atajo: cada carácter es una, salvo una palabra en minúsculas ("esc",
+/// "tab"), que es una sola tecla con nombre.
+fn key_names(keys: &str) -> impl Iterator<Item = &str> {
+    let mut rest = keys;
+    std::iter::from_fn(move || {
+        let c = rest.chars().next()?;
+        let word = rest.find(|c: char| !c.is_ascii_lowercase()).unwrap_or(rest.len());
+        let n = if word >= 2 { word } else { c.len_utf8() };
+        let (key, tail) = rest.split_at(n);
+        rest = tail;
+        Some(key)
+    })
 }
 
 pub fn truncate(s: &str, max: usize) -> String {

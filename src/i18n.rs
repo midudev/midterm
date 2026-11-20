@@ -133,6 +133,7 @@ strings! {
     ActZoomReset => "Reset text size", "Tamaño de texto original";
     ActToggleTheme => "Toggle light/dark theme", "Cambiar tema claro/oscuro";
     ActToggleStream => "Toggle stream mode (hide secrets, show keys)", "Modo directo (tapar secretos, enseñar teclas)";
+    ActToggleStreamKeys => "Show/hide keystrokes (stream mode)", "Enseñar/ocultar las teclas (modo directo)";
     ActSelectAll => "Select all", "Seleccionar todo";
     ActToggleFullscreen => "Toggle full screen", "Pantalla completa";
     ActPreferences => "Preferences: theme, font, size…", "Preferencias: tema, fuente, tamaño…";

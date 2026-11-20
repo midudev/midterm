@@ -1072,7 +1072,9 @@ pub fn draw(ctx: &mut Ctx, p: &mut Prefs, cfg: &Config, win: (f32, f32), top: f3
             match f.kind() {
                 Kind::Toggle => {
                     let on = toggle_get(cfg, f);
-                    let off_effect = f == Field::Blur && cfg.background_opacity >= 1.0;
+                    // Sin efecto ahora: desenfoque con la ventana opaca, teclas sin modo directo.
+                    let off_effect = (f == Field::Blur && cfg.background_opacity >= 1.0)
+                        || (f == Field::StreamKeys && !cfg.stream_mode);
                     let (tw, th) = ((2.6 * cw).round(), (ch * 0.72).round());
                     let track = Rect::new(xr - tw, row.y + ((row_h - th) / 2.0).round(), tw, th);
                     let mut color = if on { theme.accent } else { theme.muted.alpha(0.4) };
