@@ -1,5 +1,6 @@
 //! Panel de cambios: el `git diff` del repositorio del panel activo, acoplado a la derecha de
-//! la ventana o a pantalla completa.
+//! la ventana o a pantalla completa. Al arrastrar su borde hacia la derecha se pliega en una
+//! pestaña vertical, como los paneles del terminal; un clic en ella lo vuelve a abrir.
 //!
 //! Se dibuja con el mismo renderer que el terminal y solo las filas que se ven: abrirlo y
 //! desplazarse cuesta lo mismo con 10 líneas cambiadas que con 100 000. Las filas se guardan
@@ -34,6 +35,9 @@ const END: f32 = 4.0;
 /// Al saltar a un cambio, cuántas líneas quedan por encima.
 const LEAD: f32 = 4.0;
 const TAB: usize = 4;
+/// Anchos mínimos, en columnas: del panel abierto y de lo que deja al terminal.
+const MIN_PANEL: f32 = 60.0;
+const MIN_TERM: f32 = 36.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Row {
@@ -84,11 +88,14 @@ enum Hit {
     Thumb,
     Track,
     Divider,
+    /// La pestaña vertical del panel plegado.
+    Fold,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Drag {
-    Divider,
+    /// `from`: la fracción al empezar a arrastrar, la que recupera al plegarse y desplegarse.
+    Divider { from: f32 },
     Thumb { grab: f32 },
 }
 
@@ -116,8 +123,12 @@ pub struct DiffView {
     pub cwd: Option<PathBuf>,
     pub focused: bool,
     pub maximized: bool,
+    /// Plegado en una pestaña vertical a la derecha (nunca a la vez que `maximized`).
+    pub folded: bool,
     /// Fracción del ancho que ocupa acoplado.
     frac: f32,
+    /// Ancho de la pestaña plegada (lo fija `layout`).
+    fold_w: f32,
     /// Área del panel y de todo el contenido (los fija `layout`).
     pub rect: Rect,
     content: Rect,
@@ -155,7 +166,9 @@ impl DiffView {
             cwd: None,
             focused: true,
             maximized: false,
+            folded: false,
             frac: 0.5,
+            fold_w: 0.0,
             rect: Rect::default(),
             content: Rect::default(),
             covers: false,
@@ -186,9 +199,15 @@ impl DiffView {
 
     /// Reparte `content` entre el panel y los paneles del terminal: (panel, terminal, tapa).
     /// Si el panel lo tapa todo, el terminal conserva su tamaño (no se redimensiona al maximizar).
-    pub fn split(&self, content: Rect, cell_w: f32) -> (Rect, Rect, bool) {
-        let min_panel = 60.0 * cell_w;
-        let min_term = 36.0 * cell_w;
+    /// Plegado, se queda con `fold_w` a la derecha.
+    pub fn split(&self, content: Rect, cell_w: f32, fold_w: f32) -> (Rect, Rect, bool) {
+        if self.folded {
+            let w = fold_w.min(content.w);
+            let panel = Rect::new(content.x + content.w - w, content.y, w, content.h);
+            return (panel, Rect::new(content.x, content.y, content.w - w, content.h), false);
+        }
+        let min_panel = MIN_PANEL * cell_w;
+        let min_term = MIN_TERM * cell_w;
         // Sin `clamp`: en una ventana estrecha el mínimo supera al máximo (y `clamp` haría panic).
         let w = (content.w * self.frac).round().max(min_panel).min(content.w - min_term);
         if self.maximized || w < min_panel || content.w - w < min_term {
@@ -199,13 +218,57 @@ impl DiffView {
     }
 
     /// Coloca el panel y devuelve el área que queda para el terminal.
-    pub fn layout(&mut self, content: Rect, cell_w: f32) -> Rect {
-        let (panel, term, covers) = self.split(content, cell_w);
+    pub fn layout(&mut self, content: Rect, cell_w: f32, fold_w: f32) -> Rect {
+        let (panel, term, covers) = self.split(content, cell_w, fold_w);
         self.content = content;
+        self.fold_w = fold_w;
+        self.cell.0 = cell_w;
         self.rect = panel;
         self.covers = covers;
         self.clamp();
         term
+    }
+
+    /// Lo despliega (si estaba plegado) y le da el foco.
+    pub fn unfold(&mut self) -> Intent {
+        self.focused = true;
+        if std::mem::take(&mut self.folded) {
+            self.hover = None;
+            Intent::Relayout
+        } else {
+            Intent::Redraw
+        }
+    }
+
+    /// Al arrastrar el borde, el panel debería medir `want`: si no llega al mínimo, se pliega;
+    /// plegado, se abre en cuanto lo pasa. Salta en el punto medio entre los dos anchos, como
+    /// los paneles del terminal, así no tiembla. `from`: la fracción que recupera al plegarse.
+    fn drag_to(&mut self, want: f32, from: f32) -> Intent {
+        let c = self.content;
+        if c.w <= 0.0 {
+            return Intent::None;
+        }
+        let mid = (MIN_PANEL * self.cell.0 + self.fold_w) / 2.0;
+        let unfolded = self.folded;
+        if self.folded {
+            if want <= mid {
+                return Intent::None;
+            }
+            self.folded = false;
+            self.focused = true;
+        } else if want < mid {
+            self.folded = true;
+            self.focused = false;
+            self.hover = None;
+            self.frac = from;
+            return Intent::Relayout;
+        }
+        let frac = (want / c.w).clamp(0.2, 0.85);
+        if unfolded || (frac - self.frac).abs() > f32::EPSILON {
+            self.frac = frac;
+            return Intent::Relayout;
+        }
+        Intent::None
     }
 
     /// ⌘↑ / ⌘↓ con el panel enfocado.
@@ -579,16 +642,9 @@ impl DiffView {
     /// Movimiento del ratón: `None` si no tiene que ver con el panel.
     pub fn mouse_move(&mut self, x: f32, y: f32) -> Option<(Intent, CursorIcon)> {
         match self.drag {
-            Some(Drag::Divider) => {
-                let c = self.content;
-                if c.w > 0.0 {
-                    let frac = ((c.x + c.w - x) / c.w).clamp(0.2, 0.85);
-                    if (frac - self.frac).abs() > f32::EPSILON {
-                        self.frac = frac;
-                        return Some((Intent::Relayout, CursorIcon::ColResize));
-                    }
-                }
-                return Some((Intent::None, CursorIcon::ColResize));
+            Some(Drag::Divider { from }) => {
+                let want = self.content.x + self.content.w - x;
+                return Some((self.drag_to(want, from), CursorIcon::ColResize));
             },
             Some(Drag::Thumb { grab }) => {
                 let (track_y, track_h, thumb_h) = self.thumb_geometry();
@@ -605,7 +661,7 @@ impl DiffView {
         let hit = self.hit_at(x, y);
         let icon = match hit {
             Some(Hit::Divider) => CursorIcon::ColResize,
-            Some(Hit::Close | Hit::Maximize | Hit::Header(_) | Hit::Side(_)) => CursorIcon::Pointer,
+            Some(Hit::Close | Hit::Maximize | Hit::Header(_) | Hit::Side(_) | Hit::Fold) => CursorIcon::Pointer,
             Some(Hit::Gap(f, _)) => {
                 let expandable =
                     self.set.as_ref().and_then(|s| s.files.get(f as usize)).is_some_and(|f| f.source.is_some());
@@ -631,11 +687,21 @@ impl DiffView {
         if !self.contains(x, y) {
             return None;
         }
+        if self.folded {
+            // Plegado: el borde se arrastra para abrirlo; un clic en la pestaña lo abre.
+            return Some(match self.hit_at(x, y) {
+                Some(Hit::Divider) => {
+                    self.drag = Some(Drag::Divider { from: self.frac });
+                    Intent::None
+                },
+                _ => self.unfold(),
+            });
+        }
         let was_focused = std::mem::replace(&mut self.focused, true);
         let focus = if was_focused { Intent::None } else { Intent::Redraw };
         Some(match self.hit_at(x, y) {
             Some(Hit::Divider) => {
-                self.drag = Some(Drag::Divider);
+                self.drag = Some(Drag::Divider { from: self.frac });
                 focus
             },
             Some(Hit::Close) => Intent::Close,
@@ -667,7 +733,8 @@ impl DiffView {
                 self.drag = Some(Drag::Thumb { grab: thumb_h / 2.0 });
                 Intent::Redraw
             },
-            None => focus,
+            // Solo se registra plegado (y plegado ya ha vuelto antes).
+            Some(Hit::Fold) | None => focus,
         })
     }
 
@@ -726,6 +793,12 @@ impl DiffView {
             return;
         }
 
+        let divider = matches!(self.hover, Some(Hit::Divider)) || matches!(self.drag, Some(Drag::Divider { .. }));
+        if self.folded {
+            self.draw_folded(ctx, divider);
+            return;
+        }
+
         // Fondo opaco: el contenido que pasa por debajo de las barras no se transparenta.
         ctx.rect(L_TERM, r, pal.bg);
 
@@ -745,10 +818,7 @@ impl DiffView {
 
         self.draw_bar(ctx, &pal, Rect::new(r.x, r.y, r.w, bar_h));
         if !self.covers {
-            let active = matches!(self.hover, Some(Hit::Divider)) || self.drag == Some(Drag::Divider);
-            let c = if active { theme.accent } else { theme.border };
-            let w = if active { 2.0 * line } else { line };
-            ctx.frame.rect(L_UI, r.x, r.y, w, r.h, c);
+            draw_edge(ctx, r, divider);
         }
         if foot_h > 0.0 {
             self.draw_footer(ctx, &pal, Rect::new(r.x, r.y + r.h - foot_h, r.w, foot_h));
@@ -970,6 +1040,28 @@ impl DiffView {
             self.hits.push((track, Hit::Track));
             self.hits.push((Rect::new(track.x, thumb.y, track.w, thumb.h), Hit::Thumb));
         }
+    }
+
+    /// Plegado: una pestaña vertical como la de los paneles del terminal, con el icono de git y
+    /// el resumen de los cambios.
+    fn draw_folded(&mut self, ctx: &mut Ctx, divider: bool) {
+        let r = self.rect;
+        let mut label = i18n::t(S::DiffTitle).to_string();
+        if let Some(set) = self.set.as_ref().filter(|s| s.error.is_none() && !s.files.is_empty()) {
+            label = format!("{label}  +{} −{}", set.added, set.removed);
+        }
+        let f = crate::draw::Folded {
+            rect: r,
+            label: &label,
+            agent: None,
+            icon: Icon::Branch,
+            status: Default::default(),
+            done: None,
+            hovered: self.hover == Some(Hit::Fold),
+        };
+        crate::draw::draw_folded(ctx, &f, 0);
+        draw_edge(ctx, r, divider);
+        self.hits.push((r, Hit::Fold));
     }
 
     fn draw_bar(&mut self, ctx: &mut Ctx, pal: &Pal, bar: Rect) {
@@ -1245,6 +1337,14 @@ impl Geom {
             clip: (card_x + card_w - cw).round(),
         }
     }
+}
+
+/// El borde izquierdo del panel acoplado: resaltado bajo el ratón o al arrastrarlo.
+fn draw_edge(ctx: &mut Ctx, r: Rect, active: bool) {
+    let line = ctx.scale.round().max(1.0);
+    let c = if active { ctx.theme.accent } else { ctx.theme.border };
+    let w = if active { 2.0 * line } else { line };
+    ctx.frame.rect(L_UI, r.x, r.y, w, r.h, c);
 }
 
 fn clip(r: Rect, to: Rect) -> Rect {
@@ -1658,16 +1758,64 @@ new file mode 100644
     fn layout_split() {
         let mut v = DiffView::new();
         let content = Rect::new(0.0, 30.0, 1600.0, 900.0);
-        let term = v.layout(content, 10.0);
+        let term = v.layout(content, 10.0, 30.0);
         assert!(!v.covers);
         assert_eq!(term.w + v.rect.w, 1600.0);
         // Ventana estrecha: el panel lo tapa todo y el terminal conserva su tamaño.
-        let term = v.layout(Rect::new(0.0, 30.0, 800.0, 900.0), 10.0);
+        let term = v.layout(Rect::new(0.0, 30.0, 800.0, 900.0), 10.0, 30.0);
         assert!(v.covers);
         assert_eq!(term.w, 800.0);
         v.maximized = true;
-        v.layout(content, 10.0);
+        v.layout(content, 10.0, 30.0);
         assert!(v.covers && v.rect.w == 1600.0);
+    }
+
+    /// Arrastra el borde del panel desde donde está hasta `x` (y suelta).
+    fn drag(v: &mut DiffView, x: f32) -> Intent {
+        let (bx, by) = (v.rect.x, v.rect.y + 100.0);
+        v.press(bx, by).expect("el borde es del panel");
+        let i = v.mouse_move(x, by).map_or(Intent::None, |(i, _)| i);
+        v.release();
+        let c = v.content;
+        v.layout(c, 10.0, 30.0);
+        i
+    }
+
+    #[test]
+    fn folds_into_a_vertical_tab() {
+        let mut v = DiffView::new();
+        let content = Rect::new(0.0, 30.0, 1600.0, 900.0);
+        v.layout(content, 10.0, 30.0);
+        assert_eq!(v.rect.w, 800.0);
+
+        // Hasta el mínimo (600) se queda abierto; pasado el punto medio con la pestaña, se pliega.
+        assert_eq!(drag(&mut v, 1600.0 - 400.0), Intent::Relayout);
+        assert!(!v.folded && v.rect.w == 600.0);
+        assert_eq!(drag(&mut v, 1600.0 - 200.0), Intent::Relayout);
+        assert!(v.folded && !v.focused && !v.covers);
+        assert_eq!(v.rect, Rect::new(1570.0, 30.0, 30.0, 900.0));
+        let term = v.layout(content, 10.0, 30.0);
+        assert_eq!(term.w, 1570.0);
+
+        // Un clic en la pestaña lo abre con el ancho que tenía antes de plegarlo, y con el foco.
+        assert_eq!(v.press(1590.0, 300.0), Some(Intent::Relayout));
+        v.layout(content, 10.0, 30.0);
+        assert!(!v.folded && v.focused && v.rect.w == 600.0);
+
+        // Plegado, arrastrar su borde hacia la izquierda también lo abre.
+        drag(&mut v, 1600.0 - 100.0);
+        assert!(v.folded);
+        assert_eq!(drag(&mut v, 1600.0 - 250.0), Intent::None);
+        assert!(v.folded);
+        assert_eq!(drag(&mut v, 1600.0 - 640.0), Intent::Relayout);
+        assert!(!v.folded && v.focused && v.rect.w == 640.0);
+
+        // ⌘E (o ⌘⌥→) también lo despliega.
+        drag(&mut v, 1590.0);
+        assert!(v.folded);
+        assert_eq!(v.unfold(), Intent::Relayout);
+        assert!(!v.folded && v.focused);
+        assert_eq!(v.unfold(), Intent::Redraw);
     }
 
     #[test]

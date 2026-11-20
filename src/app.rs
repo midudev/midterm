@@ -661,7 +661,7 @@ impl App {
         windows::center_window_buttons(&g.window, bar.height / g.scale);
         let full = Rect::new(x0, bar.height, (w - x0).max(1.0), (h - bar.height).max(1.0));
         let content = match self.diff.as_mut() {
-            Some(d) => d.layout(full, g.fonts.cell_w),
+            Some(d) => d.layout(full, g.fonts.cell_w, draw::fold_width(&g.fonts, g.scale)),
             None => full,
         };
         let sizes = self.sizes();

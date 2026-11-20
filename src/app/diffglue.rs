@@ -26,18 +26,18 @@ impl App {
     /// Área para los paneles del terminal dentro de `content` (descontando el panel acoplado).
     pub(super) fn diff_split(&self, content: Rect) -> Rect {
         match (&self.diff, &self.gfx) {
-            (Some(d), Some(g)) => d.split(content, g.fonts.cell_w).1,
+            (Some(d), Some(g)) => d.split(content, g.fonts.cell_w, draw::fold_width(&g.fonts, g.scale)).1,
             _ => content,
         }
     }
 
-    /// ⌘E: lo abre; si ya está abierto, le da el foco; si ya lo tenía, lo cierra.
+    /// ⌘E: lo abre; si ya está abierto, le da el foco (desplegándolo); si ya lo tenía, lo cierra.
     pub(super) fn toggle_diff(&mut self) {
         match self.diff.as_mut() {
             Some(d) if d.focused => self.close_diff(),
             Some(d) => {
-                d.focused = true;
-                self.redraw();
+                let i = d.unfold();
+                self.diff_intent(i);
             },
             None => self.open_diff(),
         }
@@ -61,7 +61,11 @@ impl App {
 
     pub(super) fn open_diff(&mut self) {
         match self.diff.as_mut() {
-            Some(d) => d.focused = true,
+            Some(d) => {
+                if d.unfold() == Intent::Relayout {
+                    self.relayout();
+                }
+            },
             None => {
                 self.diff = Some(DiffView::new());
                 self.hovered_block = None;
@@ -188,10 +192,8 @@ impl App {
             let edge =
                 self.focused_id().is_some_and(|id| layout::neighbor(&self.layout.panes, id, Dir::Right).is_none());
             if key == "→" && alt && !ctrl && !d.covers && edge {
-                self.diff_intent(Intent::Redraw);
-                if let Some(d) = self.diff.as_mut() {
-                    d.focused = true;
-                }
+                let i = self.diff.as_mut().map_or(Intent::None, |d| d.unfold());
+                self.diff_intent(i);
                 return true;
             }
             return false;
@@ -283,7 +285,7 @@ impl App {
         let shift = self.mods.shift_key();
         let (cw, ch) = self.gfx.as_ref().map(|g| (g.fonts.cell_w, g.fonts.cell_h)).unwrap_or((8.0, 16.0));
         let Some(d) = self.diff.as_mut() else { return false };
-        if !d.rect.contains(x, y) {
+        if !d.rect.contains(x, y) || d.folded {
             return false;
         }
         let (mut dx, mut dy) = match delta {
