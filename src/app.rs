@@ -2132,6 +2132,9 @@ impl App {
             self.on_mouse_move(x, y);
             return;
         }
+        if button == MouseButton::Left && !pressed && self.sidebar_release() {
+            return;
+        }
 
         if let Some(p) = self.prefs.as_mut() {
             if pressed && button == MouseButton::Left {

@@ -6,28 +6,65 @@ use crate::sidebar::{self, Intent as SideIntent};
 use crate::smart;
 
 impl App {
-    /// Ancho de la barra lateral en la ventana actual (0 si está plegada). En una ventana muy
-    /// estrecha no se pone, aunque esté abierta: no dejaría sitio al terminal.
+    /// Ancho de la barra lateral en la ventana actual (0 si está plegada). Si se le dio uno más
+    /// ancho que el de siempre, se estrecha con la ventana hasta ese; en una ventana más estrecha
+    /// no se pone, aunque esté abierta: no dejaría sitio al terminal. Arrastrando su borde, el
+    /// que lleve.
     pub(super) fn sidebar_width(&self) -> f32 {
         let Some(g) = self.gfx.as_ref().filter(|_| self.sidebar.open) else { return 0.0 };
-        let w = sidebar::width(&g.fonts, g.scale);
-        if (g.window.inner_size().width as f32) < w * 2.4 {
+        if let Some(r) = self.sidebar.resize {
+            return r.live;
+        }
+        let want = sidebar::width(&g.fonts, g.scale, self.sidebar.chosen);
+        let w = want.min(self.sidebar_room());
+        if w < want.min(sidebar::width(&g.fonts, g.scale, None)) {
             return 0.0;
         }
         w
     }
 
+    /// Lo más ancha que puede ser la barra sin quitarle el sitio al terminal.
+    fn sidebar_room(&self) -> f32 {
+        self.gfx.as_ref().map_or(0.0, |g| (g.window.inner_size().width as f32 / 2.4).floor())
+    }
+
+    /// El borde derecho de la barra abierta, si (`x`, `y`) cae lo bastante cerca para agarrarlo
+    /// (bajo la franja de las pestañas, que es de ellas y de mover la ventana).
+    fn sidebar_edge_at(&self, x: f32, y: f32) -> Option<f32> {
+        let g = self.gfx.as_ref()?;
+        let side = self.sidebar_width();
+        let tol = (4.0 * g.scale).round();
+        let below_bar = y >= draw::bar_height(&g.fonts, g.scale);
+        (side > 0.0 && below_bar && (x - side).abs() <= tol).then_some(side)
+    }
+
+    /// Suelta el borde de la barra, si se estaba arrastrando: con lo de dentro ya fundido, se
+    /// pliega (como con su botón); si no, se queda con el ancho nuevo. true si se arrastraba.
+    pub(super) fn sidebar_release(&mut self) -> bool {
+        if self.sidebar.resize.is_none() {
+            return false;
+        }
+        let scale = self.gfx.as_ref().map_or(1.0, |g| g.scale);
+        if self.sidebar.end_resize(scale) {
+            self.sidebar.open = false;
+            self.sidebar.blur();
+        }
+        self.sidebar.leave();
+        self.relayout();
+        self.redraw();
+        let (x, y) = self.mouse.pos;
+        self.on_mouse_move(x, y);
+        true
+    }
+
     /// Dónde empieza la barra de pestañas y dónde la primera pestaña: tras la barra lateral o,
-    /// plegada, tras los botones de la ventana y el de desplegarla.
+    /// plegada (o casi, arrastrando su borde), tras los botones de la ventana y el de desplegarla.
     pub(super) fn bar_origin(&self) -> (f32, f32) {
         let inset = self.bar_inset();
         let side = self.sidebar_width();
-        if side > 0.0 {
-            return (side, side);
-        }
-        let Some(g) = &self.gfx else { return (0.0, inset) };
+        let Some(g) = &self.gfx else { return (side, side.max(inset)) };
         let t = sidebar::toggle_rect(&g.fonts, g.scale, inset);
-        (0.0, t.x + t.w + (4.0 * g.scale).round())
+        (side, side.max(t.x + t.w + (4.0 * g.scale).round()))
     }
 
     /// El botón de desplegar, con la barra plegada (abierta, lo pone ella).
@@ -54,11 +91,16 @@ impl App {
     /// dura, y cuándo toca el siguiente.
     pub(super) fn sidebar_wake(&mut self) -> Option<Instant> {
         let now = Instant::now();
-        if self.occluded || self.sidebar_width() == 0.0 || !self.sidebar.animating(now) {
+        if self.occluded || self.sidebar_width() == 0.0 {
             return None;
         }
-        self.redraw();
-        Some(now + Duration::from_millis(16))
+        let refresh = self.account_usage.tick(&self.proxy, now);
+        if self.sidebar.animating(now) {
+            self.redraw();
+            Some(now + Duration::from_millis(16))
+        } else {
+            refresh
+        }
     }
 
     /// ⇧⌘A: la abre (con el foco); abierta, le da el foco; con el foco, la pliega.
@@ -176,6 +218,16 @@ impl App {
             }
             return true;
         }
+        // Un arrastre del borde que no recibió el soltar.
+        if pressed {
+            self.sidebar_release();
+        }
+        if let Some(edge) = self.sidebar_edge_at(x, y).filter(|_| pressed && button == MouseButton::Left) {
+            self.sidebar.start_resize(x, edge);
+            self.set_cursor_icon(CursorIcon::ColResize);
+            self.redraw();
+            return true;
+        }
         let side = self.sidebar_width();
         if x >= side || !pressed {
             if pressed && self.sidebar.focused {
@@ -194,9 +246,29 @@ impl App {
 
     /// Ratón encima de la barra o de su botón de desplegar. true si era para ellos.
     pub(super) fn sidebar_mouse_move(&mut self, x: f32, y: f32) -> bool {
+        // Arrastrando su borde: cambia de ancho con el terminal y las pestañas detrás.
+        if self.sidebar.resize.is_some() {
+            let (scale, room) = (self.gfx.as_ref().map_or(1.0, |g| g.scale), self.sidebar_room());
+            if self.sidebar.drag_resize(x, scale, room) {
+                self.relayout();
+                self.redraw();
+            }
+            self.set_cursor_icon(CursorIcon::ColResize);
+            return true;
+        }
         // Una selección o un divisor que se arrastran siguen siendo suyos aunque pasen por encima.
         if self.mouse.left_down && (self.mouse.selecting.is_some() || self.mouse.divider.is_some()) {
             return false;
+        }
+        if self.sidebar_edge_at(x, y).is_some() {
+            if self.sidebar.leave() | !std::mem::replace(&mut self.sidebar.edge_hover, true) {
+                self.redraw();
+            }
+            self.set_cursor_icon(CursorIcon::ColResize);
+            return true;
+        }
+        if std::mem::take(&mut self.sidebar.edge_hover) {
+            self.redraw();
         }
         let over_toggle = self.sidebar_toggle_rect().is_some_and(|r| r.contains(x, y));
         if over_toggle != self.sidebar.toggle_hover {
@@ -226,16 +298,16 @@ impl App {
 
     /// Rueda sobre la barra. true si era para ella.
     pub(super) fn sidebar_scroll(&mut self, delta: MouseScrollDelta) -> bool {
-        let (x, _) = self.mouse.pos;
+        let (x, y) = self.mouse.pos;
         if x >= self.sidebar_width() {
             return false;
         }
         let ch = self.gfx.as_ref().map_or(16.0, |g| g.fonts.cell_h);
-        let dy = match delta {
-            MouseScrollDelta::LineDelta(_, dy) => dy * 3.0 * ch,
-            MouseScrollDelta::PixelDelta(p) => p.y as f32,
+        let (dx, dy) = match delta {
+            MouseScrollDelta::LineDelta(dx, dy) => (dx * 3.0 * ch, dy * 3.0 * ch),
+            MouseScrollDelta::PixelDelta(p) => (p.x as f32, p.y as f32),
         };
-        if self.sidebar.wheel(dy) {
+        if self.sidebar.wheel(x, y, dx, dy) {
             self.redraw();
         }
         true

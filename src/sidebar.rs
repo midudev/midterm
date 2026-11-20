@@ -140,9 +140,34 @@ pub enum Intent {
     EmptyArchive,
 }
 
-/// Ancho de la barra abierta, en píxeles.
-pub fn width(fonts: &Fonts, scale: f32) -> f32 {
-    (fonts.cell_w * 36.0).clamp(250.0 * scale, 340.0 * scale).round()
+/// Lo más estrecha y lo más ancha que se queda la barra al arrastrar su borde, en puntos.
+const MIN_W: f32 = 220.0;
+const MAX_W: f32 = 560.0;
+/// Arrastrando el borde por debajo de `MIN_W`, lo de dentro se va fundiendo hasta desaparecer
+/// aquí (justo tras el botón de plegar): soltarlo a partir de ahí la pliega.
+const CLOSE_W: f32 = 110.0;
+
+/// Ancho de la barra abierta, en píxeles: el que se le dio arrastrando su borde (`chosen`, en
+/// puntos) o, sin él, uno a la medida de la letra.
+pub fn width(fonts: &Fonts, scale: f32, chosen: Option<f32>) -> f32 {
+    match chosen {
+        Some(pt) => (pt * scale).clamp(MIN_W * scale, MAX_W * scale).round(),
+        None => (fonts.cell_w * 36.0).clamp(250.0 * scale, 340.0 * scale).round(),
+    }
+}
+
+/// Cuánto se ve lo de dentro con la barra a `w` píxeles: entero desde `MIN_W`, nada en `CLOSE_W`.
+fn presence(w: f32, scale: f32) -> f32 {
+    ((w - CLOSE_W * scale) / ((MIN_W - CLOSE_W) * scale)).clamp(0.0, 1.0)
+}
+
+/// Arrastrando el borde derecho de la barra.
+#[derive(Clone, Copy, Debug)]
+pub struct Resize {
+    /// Dónde se agarró, respecto al borde.
+    grab: f32,
+    /// El ancho que lleva, en píxeles: sigue al ratón también por debajo de `MIN_W`.
+    pub live: f32,
 }
 
 /// El botón de plegar y desplegar: justo después de los botones de la ventana (`inset`), del
@@ -190,6 +215,12 @@ pub fn draw_toggle(ctx: &mut Ctx, r: Rect, open: bool, over: bool, badge: Option
 
 pub struct Sidebar {
     pub open: bool,
+    /// El ancho que se le dio arrastrando su borde, en puntos (sin él, `width` elige).
+    pub chosen: Option<f32>,
+    /// Se está arrastrando su borde.
+    pub resize: Option<Resize>,
+    /// El ratón está sobre su borde (se resalta: se puede agarrar).
+    pub edge_hover: bool,
     /// Tiene el teclado (se le ha hecho clic o se ha llegado con ⇧⌘A).
     pub focused: bool,
     list: SmartPane,
@@ -228,13 +259,14 @@ impl Sidebar {
     pub fn new() -> Sidebar {
         Sidebar {
             open: open_by_default(),
+            chosen: None,
+            resize: None,
+            edge_hover: false,
             focused: false,
             list: SmartPane::new(Kind::Agents),
             query: String::new(),
             searching: false,
             filter: Filter::All,
-            menu: false,
-            menu_sel: 0,
             hits: Vec::new(),
             hover: None,
             list_rect: Rect::default(),
@@ -552,10 +584,47 @@ impl Sidebar {
     }
 
     pub fn leave(&mut self) -> bool {
-        self.hover.take().is_some() | self.list.leave() | self.archived.leave() | std::mem::take(&mut self.armed)
+        self.hover.take().is_some()
+            | self.list.leave()
+            | self.archived.leave()
+            | std::mem::take(&mut self.armed)
+            | std::mem::take(&mut self.edge_hover)
     }
 
-    pub fn wheel(&mut self, dy: f32) -> bool {
+    // ───────────────────────── Ancho ─────────────────────────
+
+    /// Agarra el borde, que está en `edge`, con el ratón en `x`.
+    pub fn start_resize(&mut self, x: f32, edge: f32) {
+        self.leave();
+        self.account = None;
+        self.resize = Some(Resize { grab: x - edge, live: edge });
+    }
+
+    /// El borde agarrado sigue al ratón (`x`) hasta `room`, lo más ancha que cabe; por debajo del
+    /// mínimo también, para ir fundiendo lo de dentro. true si ha cambiado el ancho.
+    pub fn drag_resize(&mut self, x: f32, scale: f32, room: f32) -> bool {
+        let Some(r) = self.resize.as_mut() else { return false };
+        let live = (x - r.grab).min((MAX_W * scale).min(room)).max(1.0).round();
+        std::mem::replace(&mut r.live, live) != live
+    }
+
+    /// Suelta el borde. true si lo de dentro ya se había fundido del todo: hay que plegarla (y al
+    /// abrirla vuelve con el ancho de antes). Si no, se queda el nuevo, como poco el mínimo.
+    pub fn end_resize(&mut self, scale: f32) -> bool {
+        let Some(r) = self.resize.take() else { return false };
+        if presence(r.live, scale) == 0.0 {
+            return true;
+        }
+        self.chosen = Some((r.live / scale).max(MIN_W));
+        false
+    }
+
+    /// Rueda o gesto en (`x`, `y`): sobre la fila de cuentas la desplaza de lado; en el resto,
+    /// la lista. true si se ha movido algo.
+    pub fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
+        if let Some(moved) = self.strip.wheel(x, y, dx, dy) {
+            return moved;
+        }
         match self.view {
             View::Agents => self.list.wheel(dy),
             View::Archived => self.archived.wheel(dy),
@@ -575,7 +644,13 @@ impl Sidebar {
         let bg = theme.chrome.mix(theme.fg, 0.04);
         let bg = Color([bg.0[0], bg.0[1], bg.0[2], 1.0]);
         ctx.rect(L_TERM, rect, bg);
-        ctx.frame.rect(L_UI, rect.x + rect.w - line, rect.y, line, rect.h, theme.border);
+        // El borde, que se agarra para cambiar el ancho: resaltado (como un divisor) al pasar por
+        // encima o arrastrándolo.
+        if self.resize.is_some() || self.edge_hover {
+            ctx.frame.rect(L_UI, rect.x + rect.w - 2.0 * line, rect.y, 3.0 * line, rect.h, theme.accent);
+        } else {
+            ctx.frame.rect(L_UI, rect.x + rect.w - line, rect.y, line, rect.h, theme.border);
+        }
         let bar_h = crate::draw::bar_height(ctx.fonts, s);
         if self.view == View::Archived && archived.is_empty() {
             self.armed = false;

@@ -99,7 +99,8 @@ impl App {
                 }
                 let active = keep.iter().rposition(|&i| i <= self.active).unwrap_or(0);
                 let tabs = keep.iter().map(|&i| self.save_tab(i, &mut screens)).collect();
-                wins.push((self.stamp, WinState { frame, zoom: self.zoom, active, tabs }));
+                let sidebar = self.sidebar.chosen.unwrap_or(0.0);
+                wins.push((self.stamp, WinState { frame, zoom: self.zoom, sidebar, active, tabs }));
             }
             if let Some(h) = home {
                 self.switch_to(h);
@@ -175,6 +176,7 @@ impl App {
                     continue;
                 }
             }
+            self.sidebar.chosen = (w.sidebar > 0.0).then_some(w.sidebar);
             for t in &w.tabs {
                 self.restore_tab(t, s.saved);
             }

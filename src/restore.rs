@@ -74,6 +74,9 @@ pub struct WinState {
     pub frame: Option<Frame>,
     /// ⌘+ / ⌘- de la ventana.
     pub zoom: f32,
+    /// El ancho que se le dio a la barra lateral arrastrando su borde, en puntos (0: el de siempre).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub sidebar: f32,
     pub active: usize,
     pub tabs: Vec<TabState>,
 }
@@ -621,6 +624,7 @@ mod tests {
             windows: vec![WinState {
                 frame: None,
                 zoom: 0.0,
+                sidebar: 300.0,
                 active: 0,
                 tabs: vec![TabState {
                     focused: 1,
