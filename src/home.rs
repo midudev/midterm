@@ -178,6 +178,44 @@ fn load_prefs() -> (Option<String>, bool) {
     (get("agent").map(str::to_string), get("full") == Some("1"))
 }
 
+/// Carpetas recientes que se recuerdan.
+const RECENT_MAX: usize = 10;
+
+/// Las carpetas en las que se ha trabajado, la última primero: una ruta por línea.
+fn recent_path() -> PathBuf {
+    config::data_dir().join("recent")
+}
+
+fn parse_recent(s: &str) -> Vec<PathBuf> {
+    s.lines().filter(|l| l.starts_with('/')).map(PathBuf::from).collect()
+}
+
+/// `dir` pasa a ser la más reciente (sin repetirla y sin pasar de `RECENT_MAX`).
+fn push_recent(list: &mut Vec<PathBuf>, dir: &Path) {
+    list.retain(|p| p != dir);
+    list.insert(0, dir.to_path_buf());
+    list.truncate(RECENT_MAX);
+}
+
+/// Las carpetas recientes que aún existen, la última primero.
+pub fn recent_folders() -> Vec<PathBuf> {
+    let s = std::fs::read_to_string(recent_path()).unwrap_or_default();
+    parse_recent(&s).into_iter().filter(|p| p.is_dir()).collect()
+}
+
+/// Se ha trabajado en `dir`: sube al principio de las recientes. La home no se guarda: el menú
+/// la ofrece siempre, al final.
+pub fn remember_folder(dir: &Path) {
+    if !dir.is_absolute() || dir == config::home_dir() || dir.to_str().is_none_or(|s| s.contains('\n')) {
+        return;
+    }
+    let mut list = parse_recent(&std::fs::read_to_string(recent_path()).unwrap_or_default());
+    push_recent(&mut list, dir);
+    let body: String = list.iter().map(|p| format!("{}\n", p.display())).collect();
+    let _ = std::fs::create_dir_all(config::data_dir());
+    let _ = std::fs::write(recent_path(), body);
+}
+
 /// Si el texto lleva un salto de línea o no cabe en una línea, ¿por dónde se parte? Devuelve el
 /// principio y el fin (sin el salto) de cada línea. Se parte por el último espacio que quepa; una
 /// palabra más larga que la línea, por donde llegue.
@@ -1360,8 +1398,12 @@ impl Home {
             }
             let tx = ix + icon + igap;
             let room = row.x + row.w - ip - check - igap - tx;
-            let label =
-                if m == Menu::Folder { ctx.fit_tail(&label, room, font::UI) } else { ctx.fit(&label, room, font::UI) };
+            // Las rutas se recortan por delante (lo que importa es el final); «Elegir carpeta…», no.
+            let label = if m == Menu::Folder && i + 1 < n {
+                ctx.fit_tail(&label, room, font::UI)
+            } else {
+                ctx.fit(&label, room, font::UI)
+            };
             ctx.text(L_TOP, tx, (ry + (row_h - u) / 2.0).round(), &label, theme.fg, font::UI);
             if chosen {
                 if let Some(g) = ctx.renderer.icon(Icon::Check, check as u32) {
@@ -1383,6 +1425,19 @@ impl Home {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_folders_are_most_recent_first() {
+        let mut list = parse_recent("/a\n/b\nrelativa\n\n/c\n");
+        assert_eq!(list, [PathBuf::from("/a"), "/b".into(), "/c".into()]);
+        push_recent(&mut list, Path::new("/c"));
+        assert_eq!(list, [PathBuf::from("/c"), "/a".into(), "/b".into()]);
+        for i in 0..20 {
+            push_recent(&mut list, &PathBuf::from(format!("/n{i}")));
+        }
+        assert_eq!(list.len(), RECENT_MAX);
+        assert_eq!(list[0], PathBuf::from("/n19"));
+    }
 
     #[test]
     fn commands() {

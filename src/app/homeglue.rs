@@ -108,7 +108,9 @@ impl App {
     /// Escribe la orden del agente en la shell del panel y quita la pantalla. Si la shell aún
     /// no está editando la línea, espera a que lo esté (`home_flush`).
     pub(super) fn home_launch(&mut self, id: usize, cmd: String) {
-        self.homes.remove(&id);
+        if let Some(h) = self.homes.remove(&id) {
+            crate::home::remember_folder(h.cwd());
+        }
         let Some(p) = self.panes.get(&id) else { return };
         // Sin la integración de zsh no llegan las marcas del prompt: se escribe ya.
         let marks = self.cfg.shell_integration && p.shell_name == "zsh";
@@ -168,20 +170,27 @@ impl App {
             }
         }
         self.panes.remove(&id);
+        crate::home::remember_folder(&dir);
         home.set_cwd(dir);
         self.homes.insert(new, home);
         self.structure_changed();
         self.redraw();
     }
 
-    /// Carpetas para el menú: la de la pantalla, las de los terminales abiertos (de todas las
-    /// ventanas) y la home, para empezar sin proyecto.
+    /// Carpetas para el menú: la de la pantalla, las últimas en las que se ha trabajado, las de
+    /// los terminales abiertos (de todas las ventanas) y la home, para empezar sin proyecto.
     fn home_projects(&self, id: usize) -> Vec<PathBuf> {
+        const MAX: usize = 12;
         let mut out: Vec<PathBuf> = self.homes.get(&id).map(|h| h.cwd().to_path_buf()).into_iter().collect();
+        for c in crate::home::recent_folders() {
+            if !out.contains(&c) {
+                out.push(c);
+            }
+        }
         for win in self.windows() {
             for tab in win.tabs {
                 tab.root.visit_panes(&mut |pid| {
-                    if self.homes.contains_key(&pid) || out.len() >= 12 {
+                    if self.homes.contains_key(&pid) || out.len() >= MAX {
                         return;
                     }
                     if let Some(c) = self.panes.get(&pid).and_then(|p| p.cwd()) {
@@ -199,53 +208,86 @@ impl App {
         out
     }
 
-    /// Diálogo de macOS para elegir ficheros (o una carpeta), en otro hilo: lo elegido vuelve
-    /// como `UserEvent::Picked`.
+    /// Diálogo de macOS para elegir ficheros (o una carpeta), empezando en la carpeta de la
+    /// pantalla: lo elegido vuelve como `UserEvent::Picked`.
     fn home_pick(&self, id: usize, folder: bool) {
-        self.pick(Some(id), folder);
+        let dir = self.homes.get(&id).map(|h| h.cwd().to_path_buf());
+        self.pick(Some(id), folder, dir.as_deref());
     }
 
     /// Proyecto nuevo (botón de la barra lateral): elegir su carpeta y abrir allí una sesión.
     pub(super) fn pick_project(&self) {
-        self.pick(None, true);
+        self.pick(None, true, None);
     }
 
     /// Diálogo de macOS para elegir ficheros o una carpeta, para la pantalla de inicio `pane`
-    /// (o, sin pantalla, para abrir una sesión en la carpeta).
-    fn pick(&self, pane: Option<usize>, folder: bool) {
-        let script: &[&str] = if folder {
-            &["activate", "POSIX path of (choose folder)"]
-        } else {
-            &[
-                "activate",
-                "set out to \"\"",
-                "repeat with f in (choose file with multiple selections allowed)",
-                "set out to out & POSIX path of f & linefeed",
-                "end repeat",
-                "out",
-            ]
-        };
-        let proxy = self.proxy.clone();
-        let _ = std::thread::Builder::new().name("picker".into()).spawn(move || {
-            let mut cmd = std::process::Command::new("/usr/bin/osascript");
-            for line in script {
-                cmd.arg("-e").arg(line);
-            }
-            // Cancelar es un error (-128): no hay nada que hacer.
-            let Ok(out) = cmd.output() else { return };
-            if !out.status.success() {
-                return;
-            }
-            let paths: Vec<PathBuf> = String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .filter(|l| !l.trim().is_empty())
-                // Sin la barra final que pone a las carpetas.
-                .map(|l| std::path::Path::new(l.trim_end()).components().collect())
-                .collect();
-            if !paths.is_empty() {
-                let _ = proxy.send_event(UserEvent::Picked { pane, folder, paths });
+    /// (o, sin pantalla, para abrir una sesión en la carpeta). Un `NSOpenPanel` colgado de la
+    /// ventana: aparece al momento (con `osascript` tardaba más de 2 s en salir) y no bloquea el
+    /// bucle de eventos; lo elegido llega como `UserEvent::Picked`.
+    fn pick(&self, pane: Option<usize>, folder: bool, dir: Option<&Path>) {
+        use block2::RcBlock;
+        use objc2::rc::Retained;
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        use objc2_foundation::NSString;
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+        let ns_window: Option<&AnyObject> = self.gfx.as_ref().and_then(|g| {
+            let handle = g.window.window_handle().ok()?;
+            let RawWindowHandle::AppKit(h) = handle.as_raw() else { return None };
+            let view = h.ns_view.as_ptr().cast::<AnyObject>();
+            // SAFETY: la vista y su ventana viven lo que `g.window`; hilo principal.
+            unsafe {
+                let w: *mut AnyObject = msg_send![&*view, window];
+                w.as_ref()
             }
         });
+        let proxy = self.proxy.clone();
+        // SAFETY: mensajes de AppKit en el hilo principal (el de los eventos), con los tipos de
+        // `NSOpenPanel`; la respuesta también llega en él.
+        unsafe {
+            let Some(panel): Option<Retained<AnyObject>> = msg_send![class!(NSOpenPanel), openPanel] else { return };
+            let _: () = msg_send![&*panel, setCanChooseFiles: !folder];
+            let _: () = msg_send![&*panel, setCanChooseDirectories: folder];
+            let _: () = msg_send![&*panel, setAllowsMultipleSelection: !folder];
+            let _: () = msg_send![&*panel, setCanCreateDirectories: folder];
+            if let Some(dir) = dir.and_then(Path::to_str) {
+                let path = NSString::from_str(dir);
+                let url: Option<Retained<AnyObject>> =
+                    msg_send![class!(NSURL), fileURLWithPath: &*path, isDirectory: true];
+                if let Some(url) = url {
+                    let _: () = msg_send![&*panel, setDirectoryURL: &*url];
+                }
+            }
+            let p = panel.clone();
+            let done = RcBlock::new(move |response: isize| {
+                // NSModalResponseOK; cancelar no hace nada.
+                if response != 1 {
+                    return;
+                }
+                let urls: Option<Retained<AnyObject>> = msg_send![&*p, URLs];
+                let Some(urls) = urls else { return };
+                let n: usize = msg_send![&*urls, count];
+                let paths: Vec<PathBuf> = (0..n)
+                    .filter_map(|i| {
+                        let url: *mut AnyObject = msg_send![&*urls, objectAtIndex: i];
+                        let path: Option<Retained<NSString>> = msg_send![url.as_ref()?, path];
+                        path.map(|s| PathBuf::from(s.to_string()))
+                    })
+                    .collect();
+                if !paths.is_empty() {
+                    let _ = proxy.send_event(UserEvent::Picked { pane, folder, paths });
+                }
+            });
+            match ns_window {
+                Some(w) => {
+                    let _: () = msg_send![&*panel, beginSheetModalForWindow: w, completionHandler: &*done];
+                },
+                None => {
+                    let _: () = msg_send![&*panel, beginWithCompletionHandler: &*done];
+                },
+            }
+        }
     }
 
     /// Lo elegido en el diálogo: la carpeta de trabajo o ficheros para el mensaje.
