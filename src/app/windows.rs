@@ -458,16 +458,19 @@ impl App {
         Some(LogicalPosition::new(p.x + 24.0, p.y + 24.0))
     }
 
-    /// Cierra la ventana actual y sus shells (se suelta en `reap_windows`).
+    /// Cierra la ventana actual y sus shells (se suelta en `reap_windows`). Los agentes en marcha
+    /// se archivan antes (ver `archive_on_close`).
     pub(super) fn close_window(&mut self) {
-        for tab in std::mem::take(&mut self.tabs) {
-            let mut ids = Vec::new();
+        let mut ids = Vec::new();
+        for tab in &self.tabs {
             tab.root.panes(&mut ids);
-            for id in ids {
-                self.panes.remove(&id);
-                self.smart.remove(&id);
-                self.webs.remove(&id);
-            }
+        }
+        self.archive_on_close(&ids);
+        self.tabs.clear();
+        for id in ids {
+            self.panes.remove(&id);
+            self.smart.remove(&id);
+            self.webs.remove(&id);
         }
         self.search = None;
         self.history = None;

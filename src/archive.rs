@@ -1,6 +1,7 @@
-//! Conversaciones archivadas: un agente que se archiva desde la barra lateral deja de estar en
-//! marcha (su panel se cierra), pero se apunta qué agente era, en qué carpeta, de qué iba, lo
-//! que se veía en su terminal y, si se sabe, el id de su conversación. Desde el archivo se puede
+//! Conversaciones archivadas: un agente que se archiva desde la barra lateral (o cuyo panel se
+//! cierra a mano con él en marcha) deja de estar en marcha, pero se apunta qué agente era, en
+//! qué carpeta, de qué iba, lo que se veía en su terminal y, si se sabe, el id de su
+//! conversación. Desde el archivo se puede
 //! recuperar (una pestaña nueva con lo que se veía y la conversación reanudada: `claude --resume`,
 //! `codex resume`) o borrar del todo.
 //!

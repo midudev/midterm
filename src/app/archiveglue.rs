@@ -1,6 +1,7 @@
 //! Archivar agentes y recuperarlos dentro de la App (los datos están en `crate::archive`; la
-//! lista, en la barra lateral). Archivar apunta la conversación y cierra su panel; recuperarla
-//! abre una pestaña con lo que se veía y la reanuda.
+//! lista, en la barra lateral). Archivar apunta la conversación y cierra su panel (cerrar a mano
+//! un panel con un agente en marcha también lo archiva); recuperarla abre una pestaña con lo que
+//! se veía y la reanuda.
 
 use super::*;
 use crate::agents::Agent;
@@ -16,37 +17,8 @@ impl App {
         if !self.switch_to_pane(pane) {
             return;
         }
-        // La carpeta del panel solo se pone al día en cada prompt: el agente puede haber
-        // arrancado tras un `cd`.
-        if let Some(p) = self.panes.get_mut(&pane) {
-            p.refresh_cwd_label();
-        }
-        let saved = self.panes.get(&pane).map(|p| {
-            let status = crate::agentstatus::status(&p.shared.lock(), p.agent, Instant::now());
-            let pids = p.foreground_pids();
-            let mut agent = p.agent.or(status.as_ref().and_then(|s| s.agent));
-            let mut session = None;
-            if let Some(id) = restore::claude_session(&pids) {
-                (agent, session) = (Some(Agent::Claude), Some(id));
-            } else if agent == Some(Agent::Codex) {
-                session = crate::archive::codex_session(&pids);
-            }
-            let cwd = p.cwd();
-            let entry = Entry {
-                agent: agent.map(|a| format!("{a:?}")),
-                name: status.map(|s| s.name).or_else(|| agent.map(|a| format!("{a:?}"))).unwrap_or_default(),
-                title: super::pane_topic(p),
-                cwd: cwd.as_ref().map(|c| c.to_string_lossy().into_owned()),
-                project: p.cwd_label.clone(),
-                archived: restore::now_secs(),
-                session,
-                ..Default::default()
-            };
-            // Lo que se reanuda vuelve a contarse solo: su bloque no se guarda (ver `capture`).
-            let (screen, blocks) = restore::capture(&mut p.shared.lock(), entry.command().is_some());
-            (Entry { blocks, ..entry }, screen, cwd)
-        });
-        if let Some((entry, screen, cwd)) = saved {
+        if let Some((entry, screen)) = self.archive_snapshot(pane, false) {
+            let cwd = entry.cwd.as_ref().map(PathBuf::from);
             match self.archive.add(entry, &screen) {
                 Ok(_) => {
                     self.close_pane(pane);
@@ -62,6 +34,62 @@ impl App {
             self.switch_to(id);
         }
         self.redraw_all();
+    }
+
+    /// Antes de cerrar a mano paneles de la ventana actual (⌘W, la pestaña, la ventana): los que
+    /// tienen un agente en marcha se archivan, para poder recuperar luego su conversación. Si no
+    /// se puede, se avisa, pero se cierran igual.
+    pub(super) fn archive_on_close(&mut self, ids: &[usize]) {
+        let mut any = false;
+        for &id in ids {
+            let Some((entry, screen)) = self.archive_snapshot(id, true) else { continue };
+            match self.archive.add(entry, &screen) {
+                Ok(_) => {
+                    crate::notify::clear(id);
+                    any = true;
+                },
+                Err(e) => self.toast(i18n::tf(S::ArchiveFailed, &[&e])),
+            }
+        }
+        // La cuenta de las archivadas está en la barra lateral de todas las ventanas.
+        if any {
+            self.redraw_all();
+        }
+    }
+
+    /// Lo que se apunta en el archivo del panel `pane` (de la ventana actual): qué agente era, su
+    /// conversación y lo que se veía. Con `running`, solo si tiene un agente en marcha.
+    fn archive_snapshot(&mut self, pane: usize, running: bool) -> Option<(Entry, Vec<u8>)> {
+        let p = self.panes.get_mut(&pane)?;
+        let status = crate::agentstatus::status(&p.shared.lock(), p.agent, Instant::now());
+        let pids = p.foreground_pids();
+        let mut agent = p.agent.or(status.as_ref().and_then(|s| s.agent));
+        let mut session = None;
+        if let Some(id) = restore::claude_session(&pids) {
+            (agent, session) = (Some(Agent::Claude), Some(id));
+        } else if agent == Some(Agent::Codex) {
+            session = crate::archive::codex_session(&pids);
+        }
+        if running && (pids.is_empty() || agent.is_none() && status.is_none()) {
+            return None;
+        }
+        // La carpeta del panel solo se pone al día en cada prompt: el agente puede haber
+        // arrancado tras un `cd`.
+        p.refresh_cwd_label();
+        let cwd = p.cwd();
+        let entry = Entry {
+            agent: agent.map(|a| format!("{a:?}")),
+            name: status.map(|s| s.name).or_else(|| agent.map(|a| format!("{a:?}"))).unwrap_or_default(),
+            title: super::pane_topic(p),
+            cwd: cwd.as_ref().map(|c| c.to_string_lossy().into_owned()),
+            project: p.cwd_label.clone(),
+            archived: restore::now_secs(),
+            session,
+            ..Default::default()
+        };
+        // Lo que se reanuda vuelve a contarse solo: su bloque no se guarda (ver `capture`).
+        let (screen, blocks) = restore::capture(&mut p.shared.lock(), entry.command().is_some());
+        Some((Entry { blocks, ..entry }, screen))
     }
 
     /// Recupera la conversación archivada `id` en una pestaña nueva de la ventana actual: lo que

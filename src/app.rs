@@ -947,13 +947,15 @@ impl App {
         }
     }
 
+    /// Los agentes en marcha de la pestaña se archivan antes (ver `archive_on_close`).
     fn close_tab(&mut self, ti: usize) {
         if ti >= self.tabs.len() {
             return;
         }
-        let tab = self.tabs.remove(ti);
         let mut ids = Vec::new();
-        tab.root.panes(&mut ids);
+        self.tabs[ti].root.panes(&mut ids);
+        self.archive_on_close(&ids);
+        self.tabs.remove(ti);
         for id in ids {
             self.panes.remove(&id);
             self.smart.remove(&id);
@@ -1033,6 +1035,7 @@ impl App {
             Action::CloseTab => self.close_tab(self.active),
             Action::ClosePane => {
                 if let Some(id) = self.focused_id() {
+                    self.archive_on_close(&[id]);
                     self.close_pane(id);
                 }
             },
