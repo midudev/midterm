@@ -174,9 +174,11 @@ strings! {
     FieldFilePreview => "File preview on hover", "Vista previa de ficheros";
     FieldNotify => "Notify when done", "Avisar al terminar";
     FieldAgentNotify => "Agent notifications", "Avisos de los agentes";
+    FieldUpdateAgents => "Keep agents updated", "Agentes al día";
     FieldRestoreSession => "Restore session", "Recuperar la sesión";
     FieldStreamMode => "Stream mode", "Modo directo";
     FieldStreamFontSize => "Font size when streaming", "Tamaño en directo";
+    FieldStreamKeys => "Show keystrokes", "Enseñar las teclas";
     FieldOpenFile => "Edit config.toml", "Editar config.toml";
     HelpLanguage => "Menus, panels and messages of the app.", "Menús, paneles y mensajes de la app.";
     HelpTheme => "“System” follows macOS light or dark mode.", "«Sistema» sigue el modo claro u oscuro de macOS.";
@@ -198,11 +200,15 @@ strings! {
     HelpFilePreview => "Hover a path to peek at it; click to enter or open it.", "Pasa el ratón por una ruta para verla; clic para entrar o abrirla.";
     HelpNotify => "Bounces the Dock if a long command ends while unfocused.", "Rebota el Dock si un comando largo acaba sin foco.";
     HelpAgentNotify => "macOS notification when an agent needs you or finishes.", "Aviso de macOS cuando un agente te necesita o termina.";
+    HelpUpdateAgents => "Every few hours, installed agents update themselves in the background.", "Cada pocas horas, los agentes instalados se actualizan en segundo plano.";
     HelpRestoreSession => "Reopens windows, tabs and their output; Claude Code resumes.", "Reabre ventanas, pestañas y su salida; Claude Code se reanuda.";
     HelpStreamMode => "Hides secrets and .env values, enlarges text, shows keystrokes.", "Tapa claves y valores de .env, agranda el texto y enseña tus teclas.";
     HelpStreamFontSize => "Replaces Font size while stream mode is on.", "Sustituye al tamaño de fuente con el modo directo.";
+    HelpStreamKeys => "With stream mode, the keys you press appear at the bottom.", "Con el modo directo, las teclas que pulsas salen abajo.";
     StreamOn => "Stream mode on: secrets are hidden", "Modo directo activado: secretos tapados";
     StreamOff => "Stream mode off", "Modo directo desactivado";
+    StreamKeysOn => "Keystrokes shown", "Teclas a la vista";
+    StreamKeysOff => "Keystrokes hidden", "Teclas ocultas";
     HelpOpenFile => "Custom colors, shell and every other option.", "Colores a medida, shell y el resto de opciones.";
     CursorBlock => "Block", "Bloque";
     CursorBeam => "Bar", "Barra";
