@@ -22,6 +22,8 @@ mod input;
 mod keycast;
 mod layout;
 mod logos;
+mod mcp;
+mod mcpsetup;
 mod notify;
 mod palette;
 mod pane;
@@ -93,6 +95,11 @@ fn use_config_language() {
 }
 
 fn main() {
+    // `midterm mcp`: el servidor MCP que lanzan los agentes (ver `mcp`), sin ventanas. Antes de
+    // quitar `MIDTERM_SOCKET`, que es donde se conecta.
+    if std::env::args().nth(1).as_deref() == Some("mcp") {
+        std::process::exit(mcp::bridge());
+    }
     // Viene del Info.plist (LSEnvironment): con ella, malloc devuelve al sistema la memoria que se
     // libera (scrollback que se vacía, pestañas cerradas, la vista de cambios), que en macOS 27 si
     // no se queda en el proceso. Ya la ha leído al arrancar: se quita para que no la hereden las
@@ -113,6 +120,8 @@ fn main() {
         "CLAUDE_CODE_EXECPATH",
         "CLAUDE_CODE_MESSAGING_SOCKET",
         "CLAUDE_CODE_MESSAGING_TOKEN",
+        // El socket de la midterm desde la que se ha abierto esta.
+        mcp::ENV,
     ] {
         std::env::remove_var(v);
     }
@@ -158,7 +167,12 @@ fn main() {
         },
     };
     event_loop.set_control_flow(ControlFlow::Wait);
+    if config::Config::load().0.agent_tools {
+        mcp::start(event_loop.create_proxy());
+        mcpsetup::start(event_loop.create_proxy());
+    }
     let mut app = app::App::new(event_loop.create_proxy(), cwd);
+    updates::start();
     if diff {
         app.start_with_diff();
     }

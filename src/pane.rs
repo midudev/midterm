@@ -74,6 +74,12 @@ pub enum UserEvent {
     Web(usize, crate::web::Event),
     /// Puertos de los procesos que han lanzado los paneles (para abrir sus servidores solos).
     WebPorts(Vec<crate::ports::Port>),
+    /// Algo del dictado por voz de la sesión `u64` (ver `crate::voice`).
+    Voice(u64, crate::voice::Event),
+    /// Un agente llama a una herramienta de midterm (ver `crate::mcp`).
+    Mcp(Box<crate::mcp::Call>),
+    /// midterm se ha registrado como servidor MCP en estos agentes (ver `crate::mcpsetup`).
+    McpConnected(Vec<crate::agents::Agent>),
 }
 
 #[derive(Clone)]
@@ -504,6 +510,10 @@ impl Pane {
         // el entorno. Aquí funcionan los dos (el motor es el de Alacritty, que sí está en su lista).
         // Es una variable interna suya: si cambia, la respuesta a XTVERSION sigue dando la 2026.
         env.insert("CLAUDE_CODE_FORCE_SYNC_OUTPUT".into(), "1".into());
+        // Las herramientas de midterm para los agentes (`midterm mcp` se conecta aquí).
+        if let Some(sock) = crate::mcp::socket_path() {
+            env.insert(crate::mcp::ENV.into(), sock.to_string_lossy().into_owned());
+        }
         if std::env::var_os("LANG").is_none() && std::env::var_os("LC_ALL").is_none() {
             env.insert("LANG".into(), default_lang().to_string());
         }

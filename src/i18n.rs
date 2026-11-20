@@ -261,8 +261,8 @@ strings! {
     MetalFailed => "Metal: {}", "Metal: {}";
     NoMonospaceFont => "no monospace font found", "no se encontró ninguna fuente monoespaciada";
     StartFailed => "couldn't start: {}", "no se pudo iniciar: {}";
-    CliHelp => "Usage: midterm [--cwd <directory>] [--diff] [--agents] [--ports] [--procs]\n\n  --diff    also opens the changes panel (git diff)\n  --agents  also opens the agents panel\n  --ports   also opens the ports panel (web servers)\n  --procs   also opens the processes panel (CPU and memory)",
-        "Uso: midterm [--cwd <directorio>] [--diff] [--agents] [--ports] [--procs]\n\n  --diff    abre también el panel de cambios (git diff)\n  --agents  abre también el panel de agentes\n  --ports   abre también el panel de puertos (servidores web)\n  --procs   abre también el panel de procesos (CPU y memoria)";
+    CliHelp => "Usage: midterm [--cwd <directory>] [--diff] [--agents] [--ports] [--procs]\n       midterm mcp\n\n  --diff    also opens the changes panel (git diff)\n  --agents  also opens the agents panel\n  --ports   also opens the ports panel (web servers)\n  --procs   also opens the processes panel (CPU and memory)\n  mcp       MCP server (stdio) for the coding agents running in midterm",
+        "Uso: midterm [--cwd <directorio>] [--diff] [--agents] [--ports] [--procs]\n     midterm mcp\n\n  --diff    abre también el panel de cambios (git diff)\n  --agents  abre también el panel de agentes\n  --ports   abre también el panel de puertos (servidores web)\n  --procs   abre también el panel de procesos (CPU y memoria)\n  mcp       servidor MCP (stdio) para los agentes que corren en midterm";
 
     // ── Command blocks ──
     BlockRunning => "● running", "● en curso";

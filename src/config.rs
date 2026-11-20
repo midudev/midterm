@@ -54,9 +54,15 @@ pub struct Config {
     /// Aviso de macOS cuando un agente (Claude Code…) te necesita o termina con la app en
     /// segundo plano. Con la app delante, el aviso sale dentro de la ventana.
     pub agent_notifications: bool,
+    /// Cada pocas horas, en segundo plano, cada agente instalado se actualiza con su propia
+    /// orden (`claude update`, `codex update`…). Ver `updates`.
+    pub update_agents: bool,
     /// Un servidor web que lanza un terminal (`npm run dev`, un agente…) se abre solo en el
     /// navegador de midterm, a la derecha de su pestaña.
     pub open_servers: bool,
+    /// Herramientas de midterm para los agentes (ver `mcp`): el socket y registrarse solo en los
+    /// agentes instalados (`mcpsetup`).
+    pub agent_tools: bool,
     /// Al salir se guardan las ventanas (y su sitio), las pestañas, los paneles y lo que se veía
     /// en cada terminal, y al abrir se recupera todo; las conversaciones de Claude Code se reanudan.
     pub restore_session: bool,
@@ -108,11 +114,14 @@ impl Default for Config {
             cursor_blink: true,
             notify_after_secs: 10.0,
             agent_notifications: true,
+            update_agents: true,
             open_servers: true,
+            agent_tools: true,
             restore_session: true,
             background_opacity: 1.0,
             background_blur: false,
             stream_mode: false,
+            stream_keys: true,
             stream_font_size: 18.0,
             colors: ColorOverrides::default(),
         }
@@ -143,11 +152,14 @@ cursor_color = "theme"    # "theme": each theme's own | "#rrggbb" for every them
 cursor_blink = true       # smooth fade; stops after 30 s idle, programs can ask for a steady one
 notify_after_secs = 10.0
 agent_notifications = true # macOS notification when an agent needs you or finishes (in-window while midterm is in front)
+update_agents = true      # every few hours, in the background, each installed agent runs its own update (claude update…)
 open_servers = true       # a web server started from a terminal (npm run dev, an agent…) opens in midterm's browser
+agent_tools = true        # agents (Claude Code, Codex…) can read other panes and use midterm's browser; midterm registers itself in them
 restore_session = true    # on quit, keep windows, tabs, panes and their scrollback; Claude Code conversations resume
 background_opacity = 1.0  # 0.3–1.0; below 1 the window is translucent
 background_blur = false   # blurs what's behind the window (with opacity < 1)
 stream_mode = false       # for videos and streams: hides secrets (API keys, .env values, private keys), larger text, shows the keys you press
+stream_keys = true        # with stream_mode: show the keys you press at the bottom of the window
 stream_font_size = 18.0   # text size while stream_mode is on
 # Themes: "system" (follows macOS), "dark", "light", "dracula", "nord", "one-dark", "tokyo-night",
 #         "catppuccin-mocha", "catppuccin-latte", "gruvbox-dark", "gruvbox-light". ⌘, opens Preferences.

@@ -101,7 +101,7 @@ impl App {
     }
 
     /// Un navegador nuevo en la pestaña `ti`, como columna a la derecha de todo (la mitad del ancho).
-    fn web_insert(&mut self, ti: usize, url: String, auto: Option<(usize, u16)>) -> usize {
+    pub(super) fn web_insert(&mut self, ti: usize, url: String, auto: Option<(usize, u16)>) -> usize {
         self.ensure_web_notify();
         let id = self.next_id;
         self.next_id += 1;
@@ -113,7 +113,7 @@ impl App {
         id
     }
 
-    fn web_navigate(&mut self, id: usize, url: &str) {
+    pub(super) fn web_navigate(&mut self, id: usize, url: &str) {
         let Some(w) = self.webs.get_mut(&id) else { return };
         w.url = url.to_string();
         w.stop_editing();

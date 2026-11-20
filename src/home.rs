@@ -112,7 +112,7 @@ fn quote(s: &str) -> String {
 
 /// Carpetas donde suelen estar los agentes. La app abierta desde el Dock no tiene el `PATH` de
 /// la shell, así que además del suyo se miran las de los instaladores habituales.
-fn bin_dirs() -> Vec<PathBuf> {
+pub(crate) fn bin_dirs() -> Vec<PathBuf> {
     let home = config::home_dir();
     let mut dirs: Vec<PathBuf> =
         std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
@@ -124,6 +124,7 @@ fn bin_dirs() -> Vec<PathBuf> {
         ".cargo/bin",
         ".grok/bin",
         ".opencode/bin",
+        ".kimi-code/bin",
         "Library/pnpm",
     ] {
         dirs.push(home.join(d));
@@ -136,7 +137,7 @@ fn bin_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-fn is_exec(p: &Path) -> bool {
+pub(crate) fn is_exec(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }

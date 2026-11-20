@@ -73,6 +73,22 @@ Solo dibuja las líneas que se ven, así que desplazarse por 200 000 líneas cue
 
 **Navegador**: cuando un terminal arranca un servidor web (`npm run dev`, `python -m http.server`, un agente que lo lanza…), se abre solo en un panel de navegador a la derecha de su pestaña, sin quitarle el foco al terminal. Si la pestaña ya tiene uno, lo lleva allí; si es el mismo puerto (el servidor se ha reiniciado), lo recarga. Si lo cierras, ese servidor ya no se vuelve a abrir solo desde ese terminal. Es un `WKWebView`: el motor de Safari, que ya viene con macOS (0 MB en el `.app`, frente a los ~250 de Chromium). La vista y sus procesos (WebContent, GPU y red, unos 50 MB con una página sencilla) no existen hasta que se abre el primero. Para saber qué servidores aparecen solo se miran los procesos de los terminales que tienen algo en marcha, cada 2 s; sin ninguno, no se mira nada. La barra tiene atrás, adelante, recargar, la dirección (clic o `⌘L` para escribir otra: `3000` o `:3000` es `localhost:3000` y `/ruta` va al mismo servidor), abrir en tu navegador y cerrar. Con la página enfocada, los atajos con `⌘` siguen siendo de midterm salvo los de editar texto (`⌘C`, `⌘V`, `⌘X`, `⌘A`, `⌘Z`); además `⌘R` recarga, `⌘.` detiene, `⌘+` / `⌘-` / `⌘0` cambian el zoom de la página y `⌥⌘I` abre el inspector web. Los enlaces con `target="_blank"` a esta máquina se abren en el mismo panel y los de fuera, en tu navegador. `open_servers = false` lo desactiva.
 
+**Herramientas para los agentes** (MCP): los agentes que corren en midterm pueden ver lo que tienes al lado. Pueden leer la salida de otro panel, por ejemplo los errores del `npm run dev` de la columna de al lado, y usar el navegador integrado para comprobar sus cambios sin abrir otro navegador.
+
+No hay que configurar nada. Al abrir la app, midterm se registra como servidor MCP en los agentes que tengas instalados (Claude Code, Codex, Grok, Antigravity, Copilot CLI y opencode). Usa la orden de cada uno (`claude mcp add --scope user midterm -- …/midterm mcp`), para tu usuario y no para un proyecto, y te avisa al terminar. Lo hace una vez por agente, en segundo plano. Si luego quitas el servidor de un agente, no se vuelve a añadir; solo se repite si mueves la app. Lo hecho queda en `mcp-agents.json` y `mcp-agents.log`, en `~/Library/Application Support/midterm/`. Las sesiones que ya estaban abiertas lo ven al reiniciarlas. En otros agentes, añade un servidor MCP por stdio con `/Applications/Midterm.app/Contents/MacOS/midterm mcp`. `agent_tools = false` lo desactiva todo: midterm no abre el socket ni registra nada, y lo ya registrado deja de ofrecer herramientas.
+
+Las herramientas son estas:
+
+- `list_panes`: los paneles de todas las ventanas, con su carpeta, lo que ejecutan y la dirección de los navegadores.
+- `read_pane`: los últimos bloques de un terminal (comando, código de salida, duración y salida; lo que sigue en marcha, con lo que lleva) o sus últimas líneas.
+- `browser_navigate`: carga una dirección (o recarga) y espera a que termine. Si no hay navegador en la pestaña del agente, abre uno a su lado sin quitarte el foco.
+- `browser_snapshot`: un esquema en texto de lo que se ve (encabezados, texto, enlaces, botones, campos e imágenes), o el HTML de un selector.
+- `browser_screenshot`: una captura de lo que se ve de la página, en píxeles CSS.
+- `browser_console`: la consola de la página: `console.*`, errores sin capturar, promesas rechazadas y recursos que no cargan.
+- `browser_eval`: ejecuta JavaScript en la página (con `await`) y devuelve el resultado en JSON.
+
+midterm escucha en un socket Unix de tu carpeta temporal, solo legible por tu usuario. Cada panel lo recibe en `MIDTERM_SOCKET`. Solo atiende a procesos que descienden de la shell de un panel, y por eso sabe desde qué panel llama cada agente. Fuera de midterm, `midterm mcp` no ofrece ninguna herramienta, así que tenerlo registrado no molesta en otros terminales.
+
 **Vista previa de ficheros** (como Quick Peek de better-claude): pasa el ratón por una ruta que exista en la salida (`ls`, `git status`, un error del compilador, una respuesta de Claude Code…) y se subraya; al momento se abre a su lado una tarjeta con lo que hay dentro, sin quitarte el foco:
 
 - **Código o texto**: las primeras 20 líneas, numeradas y coloreadas, sin la sangría que comparten, con el lenguaje, las líneas y el tamaño. Con `ruta:42` (o `ruta:42:7`) enseña las de alrededor y resalta la 42.

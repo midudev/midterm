@@ -3383,12 +3383,19 @@ impl ApplicationHandler<UserEvent> for App {
             },
             UserEvent::Picked { pane: None, paths, .. } => {
                 if let Some(dir) = paths.into_iter().next() {
+                    crate::home::remember_folder(&dir);
                     self.new_home_tab(Some(dir));
                     self.focus_window();
                 }
             },
             UserEvent::Web(pane, ev) => self.web_event(pane, ev),
             UserEvent::WebPorts(list) => self.web_ports_loaded(list),
+            UserEvent::Voice(gen, ev) => self.voice_event(gen, ev),
+            UserEvent::Mcp(call) => self.mcp_call(*call),
+            UserEvent::McpConnected(agents) => {
+                let names: Vec<String> = agents.into_iter().map(crate::agentstatus::agent_name).collect();
+                self.toast(i18n::tf(S::McpConnected, &[&names.join(", ")]));
+            },
             UserEvent::AgentWaiting(pane) => self.agent_event(pane, None),
             UserEvent::AgentDone { pane, ok, secs } => self.agent_event(pane, Some((ok, secs))),
             UserEvent::CommandDone { pane, exit, secs } => {
@@ -3648,8 +3655,10 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
+        crate::mcp::cleanup();
         self.save_session();
-        // Cierra los PTYs (SIGHUP a cada shell) antes de soltar las ventanas.
+        // Cierra los PTYs (SIGHUP a cada shell, sin esperar a que acaben: ver `Drop for Pane`)
+        // antes de soltar las ventanas.
         self.panes.clear();
     }
 }
