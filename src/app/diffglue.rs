@@ -303,35 +303,4 @@ impl App {
         self.diff_intent(i);
         true
     }
-
-    /// ¿Cae ese punto (en píxeles) sobre un chip de git del prompt (rama o cambios)? Va por
-    /// píxeles y no por celda porque el chip no coincide con su fila: baja hasta la vacía de
-    /// debajo y se corre a la izquierda (ver `draw`).
-    pub(super) fn git_chip_at(&self, pid: usize, rect: Rect, x: f32, y: f32) -> bool {
-        use crate::draw::{CHIP_DROP, CHIP_INSET, CHIP_TOP};
-        let Some(g) = self.gfx.as_ref() else { return false };
-        let Some(p) = self.panes.get(&pid) else { return false };
-        let pad = (self.cfg.padding * g.scale).round();
-        let (cw, ch) = (g.fonts.cell_w, g.fonts.cell_h);
-        let s = p.shared.lock();
-        let t = &s.term;
-        let (ox, oy) = crate::draw::grid_origin(t, rect, pad, ch);
-        let fx = (x - ox + (cw * CHIP_INSET).round()) / cw;
-        let fy = (y - oy) / ch;
-        if fx < 0.0 || fy < 0.0 {
-            return false;
-        }
-        let col = Column(fx as usize);
-        if col.0 >= t.columns() {
-            return false;
-        }
-        let row = fy.floor() as i32 - t.grid().display_offset() as i32;
-        // Un chip partido no se dibuja, así que tampoco se puede pulsar.
-        let is_git = |line: i32| {
-            let Some(link) = crate::draw::whole_chip_at(t, Line(line), col.0) else { return false };
-            matches!(crate::scanner::parse_mark(link.uri()), Some((_, Some("git" | "diff"))))
-        };
-        let frac = fy.fract();
-        (frac <= CHIP_DROP && is_git(row - 1)) || (frac >= CHIP_TOP && is_git(row))
-    }
 }

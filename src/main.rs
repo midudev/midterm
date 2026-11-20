@@ -7,6 +7,7 @@ mod archive;
 mod blink;
 mod blocks;
 mod boxdraw;
+mod branches;
 mod clipboard;
 mod config;
 mod diff;

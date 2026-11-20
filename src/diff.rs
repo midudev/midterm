@@ -246,7 +246,7 @@ fn git_bin() -> Option<&'static str> {
     })
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let bin = git_bin().ok_or(t(S::GitMissing))?;
     let out = Command::new(bin)
         .arg("--no-optional-locks")

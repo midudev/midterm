@@ -289,6 +289,11 @@ strings! {
     HistRun => "run", "ejecutar";
     HistEdit => "edit", "editar";
 
+    // ── Branches (click on the prompt's branch chip) ──
+    BranchSearch => "Switch branch…", "Cambiar de rama…";
+    BranchNoMatch => "No branch contains “{}”", "Ninguna rama contiene «{}»";
+    BranchNone => "No other branches", "No hay más ramas";
+
     // ── Changes (git diff) ──
     GitMissing => "git isn't available (install the Command Line Tools)", "git no está disponible (instala las Command Line Tools)";
     NotARepo => "Not a git repository", "No es un repositorio git";

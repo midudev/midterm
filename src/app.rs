@@ -35,8 +35,11 @@ use crate::renderer::{Frame, Renderer};
 use crate::themes;
 
 mod archiveglue;
+mod branchglue;
 mod diffglue;
 mod homeglue;
+mod mcpglue;
+mod voiceglue;
 mod procglue;
 mod sessionglue;
 mod sideglue;
@@ -167,12 +170,18 @@ pub struct App {
     history_drawn: Option<history::Drawn>,
     history_hover: Option<usize>,
     history_wheel: f64,
+    /// Menú de ramas, abierto desde el chip de la rama del prompt (`app/branchglue.rs`).
+    branches: Option<crate::branches::BranchMenu>,
+    /// El chip del que cuelga el menú de ramas: sigue resaltado mientras está abierto.
+    branch_chip: Option<alacritty_terminal::term::cell::Hyperlink>,
     prefs: Option<Prefs>,
     prefs_wheel: f64,
     preedit: Option<String>,
     hovered_block: Option<(usize, u64)>,
     hovered_link: Option<(usize, LinkHit)>,
     hovered_divider: Option<usize>,
+    /// Chip del prompt que se puede pulsar (rama o cambios) bajo el ratón, por panel.
+    hovered_chip: Option<(usize, alacritty_terminal::term::cell::Hyperlink)>,
     toast: Option<(String, Instant)>,
     /// Modo directo: las últimas teclas pulsadas (ver `keycast`).
     keycast: crate::keycast::Keycast,
@@ -366,12 +375,15 @@ impl App {
             history_drawn: None,
             history_hover: None,
             history_wheel: 0.0,
+            branches: None,
+            branch_chip: None,
             prefs: None,
             prefs_wheel: 0.0,
             preedit: None,
             hovered_block: None,
             hovered_link: None,
             hovered_divider: None,
+            hovered_chip: None,
             toast: None,
             keycast: Default::default(),
             keycast_drawn: None,
@@ -1886,6 +1898,9 @@ impl App {
             self.palette_key(&ev);
             return;
         }
+        if self.branches.is_some() && self.branch_key(&ev) {
+            return;
+        }
         if self.diff_key(&ev) || self.sidebar_key(&ev) {
             return;
         }
@@ -2139,6 +2154,11 @@ impl App {
             return;
         }
 
+        // Menú de ramas: un clic dentro elige; fuera, lo cierra.
+        if pressed && self.branch_press(x, y, button == MouseButton::Left) {
+            return;
+        }
+
         // Menú de historial: clic en un comando lo deja escrito; fuera, lo cierra (y el clic sigue).
         if pressed && self.history.is_some() {
             if let Some(d) = self.history_drawn.as_ref().filter(|d| d.rect.contains(x, y)) {
@@ -2274,10 +2294,16 @@ impl App {
             if self.peek.clear() {
                 self.redraw();
             }
-            // Clic en el chip de la rama o de los cambios del prompt: abre el panel de cambios.
-            if button == MouseButton::Left && !reporting && !self.cmd_held() && self.git_chip_at(pid, rect, x, y) {
-                self.open_diff();
-                return;
+            // Clic en el chip de la rama del prompt: el menú de ramas; en el de los cambios, su panel.
+            if button == MouseButton::Left && !reporting && !self.cmd_held() {
+                if let Some(chip) = self.git_chip_hit(pid, rect, x, y) {
+                    if chip.branch {
+                        self.open_branches(pid, chip);
+                    } else {
+                        self.open_diff();
+                    }
+                    return;
+                }
             }
             if reporting {
                 self.mouse.reporting = Some((pid, code));
@@ -2581,6 +2607,15 @@ impl App {
     }
 
     fn on_mouse_move(&mut self, x: f32, y: f32) {
+        // El chip del prompt bajo el ratón solo sigue resaltado si esta vez se vuelve a encontrar.
+        let chip = self.hovered_chip.take();
+        self.track_mouse(x, y);
+        if self.hovered_chip != chip {
+            self.redraw();
+        }
+    }
+
+    fn track_mouse(&mut self, x: f32, y: f32) {
         self.mouse.pos = (x, y);
         self.mouse.outside = false;
         if self.tab_drag_move(x, y) {
@@ -2674,6 +2709,9 @@ impl App {
             }
             return;
         }
+        if self.branch_mouse_move(x, y) {
+            return;
+        }
         let over_history = self.history.as_ref().and(self.history_drawn.as_ref()).filter(|d| d.rect.contains(x, y));
         let row = over_history.and_then(|d| d.rows.iter().position(|(_, r)| r.contains(x, y)));
         if row != self.history_hover {
@@ -2765,7 +2803,10 @@ impl App {
             self.redraw();
         }
         let over_path = (self.cmd_held() && self.peek.on(pid).is_some()) || self.clickable_path(pid, pt).is_some();
-        let icon = if self.hovered_link.is_some() || over_path || self.git_chip_at(pid, rect, x, y) {
+        // Como al pulsar: sin ⌘ ni un programa que use el ratón.
+        let chip = self.git_chip_hit(pid, rect, x, y).filter(|_| !self.cmd_held() && !mode.intersects(TermMode::MOUSE_MODE));
+        self.hovered_chip = chip.map(|c| (pid, c.link));
+        let icon = if self.hovered_link.is_some() || over_path || self.hovered_chip.is_some() {
             CursorIcon::Pointer
         } else if mode.intersects(TermMode::MOUSE_MODE) {
             CursorIcon::Default
@@ -2783,7 +2824,8 @@ impl App {
     }
 
     fn on_scroll(&mut self, delta: MouseScrollDelta) {
-        if self.peek.clear() {
+        // El chip resaltado se iría con el texto: hasta que se mueva el ratón, ninguno.
+        if self.peek.clear() | self.hovered_chip.take().is_some() {
             self.redraw();
         }
         if let Some(p) = self.prefs.as_mut() {
@@ -2799,6 +2841,9 @@ impl App {
                 p.wheel(n);
                 self.redraw();
             }
+            return;
+        }
+        if self.branch_wheel(delta) {
             return;
         }
         if self.palette.is_none() && self.diff_scroll(delta) {
@@ -3021,6 +3066,10 @@ impl App {
                 let search = self.search.as_mut().filter(|s| s.pane == *pid);
                 let link = self.hovered_link.as_ref().filter(|(p, _)| p == pid).map(|(_, l)| l);
                 let hovered_block = self.hovered_block.filter(|(p, _)| p == pid).map(|(_, b)| b);
+                // El chip resaltado: el de la rama mientras su menú está abierto o, si no, el que se
+                // puede pulsar bajo el ratón.
+                let chip = self.branches.as_ref().filter(|m| m.pane == *pid).and(self.branch_chip.as_ref());
+                let chip = chip.or(self.hovered_chip.as_ref().filter(|(p, _)| p == pid).map(|(_, l)| l));
                 let drawn = draw::draw_pane(
                     &mut ctx,
                     pane,
@@ -3034,6 +3083,7 @@ impl App {
                         hovered_block,
                         link,
                         preedit: if focused && !diff_focus { self.preedit.as_deref() } else { None },
+                        chip,
                     },
                 );
                 if focused {
@@ -3112,6 +3162,9 @@ impl App {
                     crate::peek::draw_card(&mut ctx, p, hv.mouse, row, area);
                 }
             }
+            let pane = self.branches.as_ref().and_then(|m| self.layout.rect_of(m.pane)).filter(|_| !diff_covers);
+            let area = Rect::new(0.0, bar.height, w, h - bar.height);
+            branchglue::draw_branches(&mut ctx, &mut self.branches, pane, area);
             if let Some(pal) = &self.palette {
                 let top = bar.height + 40.0 * g.scale;
                 let n = pal.results.len().saturating_sub(self.palette_scroll);
@@ -3527,7 +3580,8 @@ impl ApplicationHandler<UserEvent> for App {
                 let fold = self.mouse.folded.take().is_some();
                 let palette = self.palette_hover.take().is_some();
                 let search = self.search.as_mut().is_some_and(|s| s.hover.take().is_some());
-                if self.hovered_block.take().is_some() || divider || peek || fold || palette || search || over_bar {
+                let chip = self.hovered_chip.take().is_some();
+                if self.hovered_block.take().is_some() || divider || peek || fold || palette || search || over_bar || chip {
                     self.redraw();
                 }
             },

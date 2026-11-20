@@ -422,6 +422,8 @@ pub struct PaneDraw<'a> {
     pub hovered_block: Option<u64>,
     pub link: Option<&'a LinkHit>,
     pub preedit: Option<&'a str>,
+    /// Chip del prompt resaltado: el que se puede pulsar bajo el ratón o el de su menú abierto.
+    pub chip: Option<&'a Hyperlink>,
 }
 
 /// Destello sobre un panel (al ir a él): un velo y un borde del color de acento, con
@@ -1121,19 +1123,6 @@ fn chip_split<T>(term: &Term<T>, line: Line, start: usize, end: usize, link: &Hy
         && line > term.topmost_line()
         && wraps(Line(line.0 - 1))
         && chip_of(&grid[Line(line.0 - 1)][Column(cols - 1)]).as_ref() == Some(link)
-}
-
-/// Marca del chip entero (no partido) que pasa por la celda `col` de `line`, si lo hay.
-pub(crate) fn whole_chip_at<T>(term: &Term<T>, line: Line, col: usize) -> Option<Hyperlink> {
-    if line < term.topmost_line() || line > term.bottommost_line() || col >= term.columns() {
-        return None;
-    }
-    let row = &term.grid()[line];
-    let link = chip_of(&row[Column(col)])?;
-    let same = |c: usize| row[Column(c)].hyperlink().as_ref() == Some(&link);
-    let start = (0..col).rev().take_while(|&c| same(c)).last().unwrap_or(col);
-    let end = (col + 1..term.columns()).take_while(|&c| same(c)).last().unwrap_or(col);
-    (!chip_split(term, line, start, end, &link)).then_some(link)
 }
 
 /// Marca del chip al que pertenece la celda, si es de uno.
