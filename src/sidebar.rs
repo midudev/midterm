@@ -1,7 +1,8 @@
 //! Barra lateral de agentes: a la izquierda de la ventana y a toda altura (los botones de la
 //! ventana quedan arriba, en ella), con los agentes de todas las pestañas agrupados por carpeta.
 //! Arriba, el botón de plegarla (que sigue en su sitio, en la barra de pestañas, cuando está
-//! plegada), un buscador, el filtro, un proyecto nuevo y una sesión nueva.
+//! plegada) y la cabecera (`header`): sesión y proyecto nuevos, el buscador y los filtros, con el
+//! vocabulario de la pantalla de inicio.
 //!
 //! La lista es la del panel de agentes (`SmartPane::draw_list`); este módulo pone la cabecera,
 //! filtra y reparte el teclado y el ratón. Lo que hay que hacer vuelve como `Intent`.
@@ -10,7 +11,12 @@
 //! en `crate::archive`): se recuperan o se borran una a una, y la papelera de arriba las borra
 //! todas (pide un segundo clic).
 
+mod accounts;
 mod archived;
+mod header;
+
+use crate::agents::Agent;
+use crate::usage::Account;
 
 use std::time::{Duration, Instant};
 
@@ -27,7 +33,7 @@ use crate::font::{self, Fonts};
 use crate::i18n::{t, S};
 use crate::icons::Icon;
 use crate::layout::Rect;
-use crate::renderer::{L_CURSOR, L_PANE_UI, L_TERM, L_TOP, L_UI};
+use crate::renderer::{L_PANE_UI, L_TERM, L_TOP, L_UI};
 use crate::smart::{self, AgentRow, Kind, SmartPane, Vis};
 
 /// Lo que tarda una fila en entrar o salir de la lista al buscar o filtrar (ver `Vis`).
@@ -98,15 +104,20 @@ enum Hit {
     /// La franja de arriba (la de los botones de la ventana): arrastra la ventana.
     Top,
     Search,
-    Filter,
+    /// Mientras se busca: la tecla esc, que borra lo buscado.
+    Clear,
+    /// Uno de los filtros (en `FILTERS`).
+    Tab(usize),
     NewProject,
     NewSession,
-    Menu,
-    Item(usize),
+    /// Viendo las archivadas: volver a los agentes.
+    Back,
     /// Abajo: las conversaciones archivadas (o, viéndolas, volver a los agentes).
     Archive,
     /// Viendo las archivadas: borrarlas todas.
     EmptyArchive,
+    Account(Agent),
+    AccountDetail,
 }
 
 /// Lo que enseña la lista.
@@ -228,9 +239,6 @@ pub struct Sidebar {
     /// Lo que se escribe va al buscador.
     searching: bool,
     filter: Filter,
-    /// Menú del filtro abierto, y su opción elegida con el teclado.
-    menu: bool,
-    menu_sel: usize,
     hits: Vec<(Rect, Hit)>,
     hover: Option<Hit>,
     /// Dónde está la lista (lo de dentro lo atiende ella).
@@ -247,6 +255,9 @@ pub struct Sidebar {
     archived: archived::List,
     /// Se ha pulsado una vez la papelera: otro clic, sin salir de ella, borra todo.
     armed: bool,
+    /// La cuenta con el detalle abierto.
+    account: Option<Agent>,
+    strip: accounts::Strip,
 }
 
 impl Default for Sidebar {
@@ -277,6 +288,8 @@ impl Sidebar {
             view: View::Agents,
             archived: archived::List::default(),
             armed: false,
+            account: None,
+            strip: accounts::Strip::default(),
         }
     }
 
@@ -285,7 +298,6 @@ impl Sidebar {
         self.view = if self.view == View::Agents { View::Archived } else { View::Agents };
         self.query.clear();
         self.searching = false;
-        self.menu = false;
         self.armed = false;
         self.list.reset_selection();
         self.archived.reset();
@@ -314,9 +326,9 @@ impl Sidebar {
 
     /// Suelta el teclado (lo buscado se queda, filtrando).
     pub fn blur(&mut self) {
+        self.account = None;
         self.focused = false;
         self.searching = false;
-        self.menu = false;
     }
 
     /// El agente pasa el filtro y la búsqueda (sin distinguir mayúsculas: de qué va, la carpeta,
@@ -389,20 +401,27 @@ impl Sidebar {
             Key::Named(n) => Some(*n),
             _ => None,
         };
-        if self.menu {
-            let n = FILTERS.len();
-            match named {
-                Some(NamedKey::Escape) => self.menu = false,
-                Some(NamedKey::ArrowDown) => self.menu_sel = (self.menu_sel + 1) % n,
-                Some(NamedKey::ArrowUp) => self.menu_sel = (self.menu_sel + n - 1) % n,
-                Some(NamedKey::Enter | NamedKey::Space) => {
-                    self.filter = FILTERS[self.menu_sel];
-                    self.menu = false;
-                    return self.changed();
-                },
-                _ => return Intent::None,
-            }
+        if self.account.is_some() && named == Some(NamedKey::Escape) {
+            self.account = None;
             return Intent::Redraw;
+        }
+        if named == Some(NamedKey::Tab) {
+            if let Some(next) = self.strip.next(self.account, mods.shift_key()) {
+                self.account = Some(next);
+                self.searching = false;
+                return Intent::Redraw;
+            }
+        }
+        if self.account.is_some() {
+            return Intent::None;
+        }
+        // ← → cambian de filtro (también buscando: el buscador siempre escribe al final).
+        if let (Some(NamedKey::ArrowLeft | NamedKey::ArrowRight), View::Agents) = (named, self.view) {
+            let n = FILTERS.len();
+            let i = FILTERS.iter().position(|f| *f == self.filter).unwrap_or(0);
+            let step = if named == Some(NamedKey::ArrowRight) { 1 } else { n - 1 };
+            self.filter = FILTERS[(i + step) % n];
+            return self.changed();
         }
         let text_mods = !mods.control_key() && !mods.super_key();
         if self.searching {
@@ -469,6 +488,7 @@ impl Sidebar {
         }
         match ev.key_without_modifiers().as_ref() {
             Key::Character(c) if c.eq_ignore_ascii_case("f") => {
+                self.account = None;
                 self.searching = true;
                 Some(Intent::Redraw)
             },
@@ -494,17 +514,18 @@ impl Sidebar {
 
     pub fn press(&mut self, x: f32, y: f32) -> Intent {
         let hit = self.hit_at(x, y);
-        if self.menu {
-            self.menu = false;
-            return match hit {
-                Some(Hit::Item(i)) => {
-                    self.filter = FILTERS[i];
-                    self.changed()
-                },
-                _ => Intent::Redraw,
-            };
+        if hit != Some(Hit::AccountDetail) {
+            self.account = None;
         }
         match hit {
+            // El detalle sale al pasar por encima: el clic solo la trae entera a la vista.
+            Some(Hit::Account(a)) => {
+                self.strip.show(a);
+                self.focused = true;
+                self.searching = false;
+                Intent::Redraw
+            },
+            Some(Hit::AccountDetail) => Intent::None,
             Some(Hit::Toggle) => Intent::Toggle,
             Some(Hit::Top) => Intent::DragWindow,
             Some(Hit::Search) => {
@@ -512,16 +533,24 @@ impl Sidebar {
                 self.searching = true;
                 Intent::Redraw
             },
-            Some(Hit::Filter) => {
+            Some(Hit::Clear) => {
                 self.focused = true;
-                self.menu = true;
-                self.menu_sel = FILTERS.iter().position(|f| *f == self.filter).unwrap_or(0);
-                Intent::Redraw
+                if self.query.is_empty() {
+                    self.searching = false;
+                    Intent::Redraw
+                } else {
+                    self.query.clear();
+                    self.changed()
+                }
+            },
+            Some(Hit::Tab(i)) => {
+                self.focused = true;
+                self.filter = FILTERS[i];
+                self.changed()
             },
             Some(Hit::NewProject) => Intent::NewProject,
             Some(Hit::NewSession) => Intent::NewSession,
-            Some(Hit::Menu | Hit::Item(_)) => Intent::None,
-            Some(Hit::Archive) => {
+            Some(Hit::Archive | Hit::Back) => {
                 self.focused = true;
                 self.switch_view()
             },
@@ -565,7 +594,7 @@ impl Sidebar {
         }
         let mut icon = match hit {
             Some(Hit::Search) => CursorIcon::Text,
-            Some(Hit::Top | Hit::Menu) | None => CursorIcon::Default,
+            Some(Hit::Top | Hit::AccountDetail | Hit::Account(_)) | None => CursorIcon::Default,
             Some(_) => CursorIcon::Pointer,
         };
         let in_list = hit.is_none() && self.list_rect.contains(x, y);
@@ -636,7 +665,17 @@ impl Sidebar {
     /// Dibuja la barra en `rect` (desde arriba de la ventana). `inset`: dónde acaban los botones
     /// de la ventana. `data`: con todos los agentes; los que no pasan el filtro o la búsqueda se
     /// funden al salir (y al volver). `archived`: las conversaciones archivadas.
-    pub fn draw(&mut self, ctx: &mut Ctx, rect: Rect, inset: f32, data: &smart::Data, archived: &[Entry], win_w: f32) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(
+        &mut self,
+        ctx: &mut Ctx,
+        rect: Rect,
+        inset: f32,
+        data: &smart::Data,
+        archived: &[Entry],
+        accounts: &[Account],
+        win_w: f32,
+    ) {
         self.hits.clear();
         let theme = ctx.theme;
         let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
@@ -662,87 +701,33 @@ impl Sidebar {
         draw_toggle(ctx, tr, true, self.hover == Some(Hit::Toggle), None);
         self.hits.push((tr, Hit::Toggle));
 
-        // Cabecera: el buscador y, a la derecha, filtrar, proyecto nuevo y sesión nueva. Viendo
-        // las archivadas, solo la papelera (si hay algo que borrar).
+        // Arrastrando el borde por debajo del mínimo, lo de dentro no se estruja: se queda a su
+        // ancho mínimo, se va por la izquierda tras el borde y se funde. Fundido del todo, soltar
+        // la pliega. El botón de plegar no se mueve ni se funde: es lo que quedará.
+        let (rect, alpha) = match self.resize {
+            Some(_) => {
+                let full = rect.w.max((MIN_W * s).round());
+                // Al cuadrado: se nota en cuanto pasa del mínimo.
+                (Rect::new(rect.x + rect.w - full, rect.y, full, rect.h), presence(rect.w, s).powi(2))
+            },
+            None => (rect, 1.0),
+        };
+        let inside = ctx.frame.mark();
+
+        // La cabecera (`header`): sesión y proyecto nuevos, el buscador y los filtros.
+        let top = self.draw_header(ctx, rect, bar_h + ch * 0.35, data, archived.len(), bg);
+        // Medidas del pie (y de la fila de cuentas).
         let pad = (cw * 1.0).round();
         let hh = (ch * 1.9).round();
-        let hy = (bar_h + ch * 0.55).round();
-        let gap = (2.0 * s).round();
-        let mut bx = rect.x + rect.w - line - pad - hh;
-        let buttons: &[(Hit, Icon)] = match self.view {
-            View::Agents => {
-                &[(Hit::NewSession, Icon::SquarePen), (Hit::NewProject, Icon::FolderPlus), (Hit::Filter, Icon::Filter)]
-            },
-            View::Archived if archived.is_empty() => &[],
-            View::Archived => &[(Hit::EmptyArchive, Icon::Trash)],
-        };
-        for &(hit, icon) in buttons {
-            let r = Rect::new(bx, hy, hh, hh);
-            let over = self.hover == Some(hit);
-            let active = hit == Hit::Filter && (self.filter != Filter::All || self.menu);
-            // Pulsada una vez, en rojo: el segundo clic lo borra todo.
-            let armed = hit == Hit::EmptyArchive && self.armed;
-            if armed {
-                ctx.rounded(L_PANE_UI, r, (6.0 * s).round(), theme.error.alpha(0.16));
-            } else if over || (active && self.menu) {
-                ctx.rounded(L_PANE_UI, r, (6.0 * s).round(), theme.fg.alpha(0.08));
-            }
-            let px = (hh * 0.55).round();
-            if let Some(g) = ctx.renderer.icon(icon, px as u32) {
-                let o = ((hh - px) / 2.0).round();
-                let color = if armed {
-                    theme.error
-                } else if active {
-                    theme.accent
-                } else if over {
-                    theme.fg
-                } else {
-                    theme.muted
-                };
-                ctx.frame.glyph(L_PANE_UI, &g, r.x + o, r.y + o, color);
-            }
-            self.hits.push((r, hit));
-            bx -= hh + gap;
-        }
-        let search = Rect::new(rect.x + pad, hy, (bx + hh - (cw * 0.5).round() - (rect.x + pad)).max(hh), hh);
-        if self.searching && self.focused {
-            ctx.rounded(L_PANE_UI, search, (6.0 * s).round(), theme.fg.alpha(0.07));
-        } else if self.hover == Some(Hit::Search) {
-            ctx.rounded(L_PANE_UI, search, (6.0 * s).round(), theme.fg.alpha(0.04));
-        }
         let ui = ctx.fonts.cell(font::UI);
         let ipx = (hh * 0.5).round();
-        let ix = search.x + (cw * 0.5).round();
-        if let Some(g) = ctx.renderer.icon(Icon::Search, ipx as u32) {
-            ctx.frame.glyph(L_PANE_UI, &g, ix, (hy + (hh - ipx) / 2.0).round(), theme.muted);
-        }
-        let tx = ix + ipx + (cw * 0.7).round();
-        let ty = (hy + (hh - ui.h) / 2.0).round();
-        let room = search.x + search.w - tx - cw * 0.5;
-        if self.query.is_empty() {
-            let ph = if self.view == View::Archived { S::SideSearchArchived } else { S::SideSearch };
-            let ph = ctx.fit(t(ph), room, font::UI);
-            ctx.text(L_PANE_UI, tx, ty, &ph, theme.muted, font::UI);
-        } else {
-            let q = ctx.fit_tail(&self.query, room, font::UI);
-            ctx.text(L_PANE_UI, tx, ty, &q, theme.fg, font::UI);
-        }
-        if self.searching && self.focused {
-            // En la capa del cursor del terminal y con su celda: parpadea igual (ver `crate::blink`).
-            let shown = ctx.fit_tail(&self.query, room, font::UI);
-            let cx = (tx + ctx.text_width_in(&shown, font::UI)).round();
-            let caret_h = (ui.h * 1.05).round();
-            let cy = (hy + (hh - caret_h) / 2.0).round();
-            ctx.frame.rect(L_CURSOR, cx, cy, line, caret_h, theme.fg);
-            ctx.frame.cursor_cell = Some([cx, cy, line, caret_h]);
-        }
-        self.hits.push((search, Hit::Search));
 
         // La lista, entre la cabecera y el pie.
-        let top = (hy + hh + ch * 0.35).round();
         let fh = (ch * 2.6).round();
         let foot = Rect::new(rect.x, (rect.y + rect.h - fh).max(top), rect.w - line, fh);
-        let body = Rect::new(rect.x, top, rect.w - line, (foot.y - top).max(0.0));
+        let row_h = if accounts.is_empty() || foot.y - top < 2.0 * fh { 0.0 } else { fh };
+        let account_row = Rect::new(foot.x, foot.y - row_h, foot.w, row_h);
+        let body = Rect::new(rect.x, top, rect.w - line, (account_row.y - top).max(0.0));
         self.list_rect = body;
         match self.view {
             View::Agents => {
@@ -800,16 +785,25 @@ impl Sidebar {
             ctx.text(L_PANE_UI, count_x, cy, &count, theme.muted, font::UI | font::SMALL);
         }
         self.hits.push((fb, Hit::Archive));
-
-        if self.menu {
-            self.draw_menu(ctx, bg);
+        if row_h > 0.0 {
+            let open: Vec<Agent> = data.agents.iter().filter_map(|a| a.status.agent).collect();
+            self.draw_accounts(ctx, account_row, pad, hh, accounts, &open, bg);
+        } else {
+            self.account = None;
+            self.strip = Default::default();
         }
+        ctx.frame.fade_since(inside, alpha);
+        if self.resize.is_some() {
+            return;
+        }
+
         // Qué hace cada botón.
-        let tip = match self.hover.filter(|_| !self.menu) {
+        let tip = match self.hover {
             Some(Hit::Toggle) => Some((tr, t(S::SideHide), "⇧⌘A")),
-            Some(Hit::NewSession) => self.rect_of(Hit::NewSession).map(|r| (r, t(S::SideNewSession), "⇧⌘T")),
-            Some(Hit::NewProject) => self.rect_of(Hit::NewProject).map(|r| (r, t(S::SideNewProject), "")),
-            Some(Hit::Filter) => self.rect_of(Hit::Filter).map(|r| (r, t(S::SideFilter), "")),
+            // Sin nombre cuando no cabe: entonces lo dice al pasar el ratón.
+            Some(Hit::NewProject) => {
+                self.rect_of(Hit::NewProject).filter(|r| r.w < r.h * 1.5).map(|r| (r, t(S::SideNewProject), ""))
+            },
             Some(Hit::EmptyArchive) => {
                 let label = if self.armed { S::SideEmptyConfirm } else { S::SideEmptyArchive };
                 self.rect_of(Hit::EmptyArchive).map(|r| (r, t(label), ""))
@@ -836,47 +830,32 @@ impl Sidebar {
     fn rect_of(&self, hit: Hit) -> Option<Rect> {
         self.hits.iter().find(|(_, h)| *h == hit).map(|(r, _)| *r)
     }
+}
 
-    /// El menú del filtro, colgado de su botón.
-    fn draw_menu(&mut self, ctx: &mut Ctx, bg: Color) {
-        let Some(anchor) = self.rect_of(Hit::Filter) else { return };
-        let theme = ctx.theme;
-        let s = ctx.scale;
-        let u = ctx.fonts.cell(font::UI).h;
-        let row_h = (u * 1.7).round();
-        let pad = (u * 0.3).round();
-        let ip = (u * 0.55).round();
-        let check = (u * 0.8).round();
-        let text_w = FILTERS.iter().map(|f| ctx.text_width_in(f.label(), font::UI)).fold(0.0, f32::max);
-        let w = (2.0 * pad + ip + text_w + ip + check + ip).round();
-        let h = 2.0 * pad + FILTERS.len() as f32 * row_h;
-        let x = (anchor.x + anchor.w - w).max((6.0 * s).round());
-        let r = Rect::new(x, (anchor.y + anchor.h + 4.0 * s).round(), w, h);
-        let radius = (u * 0.5).round();
-        let line = (s * 0.5).round().max(1.0);
-        let shadow = Rect::new(r.x - line, r.y + (2.0 * s).round() - line, r.w + 2.0 * line, r.h + 2.0 * line);
-        ctx.rounded(L_TOP, shadow, radius + line, Color([0.0, 0.0, 0.0, if theme.dark { 0.35 } else { 0.12 }]));
-        ctx.rounded(L_TOP, r, radius, bg.mix(theme.fg, 0.16));
-        let fill = if theme.dark { bg.mix(theme.fg, 0.06) } else { bg.mix(Color([1.0, 1.0, 1.0, 1.0]), 0.7) };
-        ctx.rounded(L_TOP, Rect::new(r.x + line, r.y + line, r.w - 2.0 * line, r.h - 2.0 * line), radius - line, fill);
-        self.hits.push((r, Hit::Menu));
-        for (i, f) in FILTERS.iter().enumerate() {
-            let row = Rect::new(r.x + pad, r.y + pad + i as f32 * row_h, r.w - 2.0 * pad, row_h);
-            let hot = match self.hover {
-                Some(Hit::Item(j)) => j == i,
-                _ => self.menu_sel == i,
-            };
-            if hot {
-                ctx.rounded(L_TOP, row, (u * 0.35).round(), theme.fg.alpha(0.09));
-            }
-            ctx.text(L_TOP, row.x + ip, (row.y + (row_h - u) / 2.0).round(), f.label(), theme.fg, font::UI);
-            if *f == self.filter {
-                if let Some(g) = ctx.renderer.icon(Icon::Check, check as u32) {
-                    let cy = (row.y + (row_h - check) / 2.0).round();
-                    ctx.frame.glyph(L_TOP, &g, row.x + row.w - ip - check, cy, theme.fg);
-                }
-            }
-            self.hits.push((row, Hit::Item(i)));
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dragging_the_edge_closes_it_only_once_faded() {
+        let s = 2.0;
+        let mut bar = Sidebar::new();
+        // Entre el mínimo y donde se pliega: lo de dentro a medio fundir; al soltar, el mínimo.
+        bar.start_resize(600.0, 600.0);
+        assert!(bar.drag_resize(330.0, s, 2000.0));
+        assert!((presence(330.0, s) - 0.5).abs() < 1e-6);
+        assert!(!bar.end_resize(s));
+        assert_eq!(bar.chosen, Some(MIN_W));
+        // Fundido del todo: se pliega y se queda con el ancho de antes.
+        bar.start_resize(600.0, 600.0);
+        bar.drag_resize(2.0 * CLOSE_W, s, 2000.0);
+        assert!(bar.end_resize(s));
+        assert_eq!(bar.chosen, Some(MIN_W));
+        // Hacia fuera, hasta lo que cabe (el ancho se guarda en puntos).
+        bar.start_resize(605.0, 600.0);
+        bar.drag_resize(5000.0, s, 900.0);
+        assert_eq!(bar.resize.map(|r| r.live), Some(900.0));
+        assert!(!bar.end_resize(s));
+        assert_eq!(bar.chosen, Some(450.0));
     }
 }

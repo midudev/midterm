@@ -49,15 +49,16 @@ pub enum Icon {
     Shield,
     ShieldOff,
     Check,
-    // Barra lateral de agentes: plegarla y desplegarla, filtrar, nuevo proyecto y nueva sesión.
+    // Barra lateral de agentes: plegarla y desplegarla, nuevo proyecto y nueva sesión.
     PanelLeftClose,
     PanelLeftOpen,
-    Filter,
     FolderPlus,
     SquarePen,
     // Archivar un agente, recuperarlo del archivo.
     Archive,
     ArchiveRestore,
+    /// La tecla ⏎: enviar el mensaje de la pantalla de inicio.
+    Return,
 }
 
 /// Grosor del trazo, en unidades de la caja de 24.
@@ -83,6 +84,7 @@ impl Icon {
             '⇥' => Some(Icon::Tab),
             '↑' => Some(Icon::ArrowUp),
             '↓' => Some(Icon::ArrowDown),
+            '⏎' => Some(Icon::Return),
             _ => None,
         }
     }
@@ -277,9 +279,6 @@ impl Icon {
                 vec![(9.0, 3.0), (9.0, 21.0)],
                 vec![(14.0, 9.0), (17.0, 12.0), (14.0, 15.0)],
             ]),
-            Icon::Filter => {
-                lines(vec![vec![(3.0, 6.0), (21.0, 6.0)], vec![(7.0, 12.0), (17.0, 12.0)], vec![(10.0, 18.0), (14.0, 18.0)]])
-            },
             Icon::FolderPlus => {
                 let mut l = Icon::Folder.shape().lines;
                 l.push(vec![(12.0, 10.0), (12.0, 16.0)]);
@@ -302,6 +301,13 @@ impl Icon {
                 arc(&mut body, (18.0, 19.0), 2.0, 90.0, 0.0);
                 body.push((20.0, 8.0));
                 lines(vec![rounded_rect(2.0, 3.0, 20.0, 5.0, 1.0), body, vec![(10.0, 12.0), (14.0, 12.0)]])
+            },
+            Icon::Return => {
+                // Lucide `corner-down-left`: baja por la derecha, dobla y sale hacia la izquierda.
+                let mut stem = vec![(20.0, 4.0)];
+                arc(&mut stem, (16.0, 11.0), 4.0, 0.0, 90.0);
+                stem.push((4.0, 15.0));
+                lines(vec![stem, vec![(9.0, 10.0), (4.0, 15.0), (9.0, 20.0)]])
             },
             Icon::ArchiveRestore => {
                 // La caja abierta por delante, con una flecha que sale hacia arriba.
@@ -425,9 +431,53 @@ pub fn rasterize(icon: Icon, size: u32) -> Vec<u8> {
     out
 }
 
+/// Anillo de progreso de `size`×`size` px con un trazo de `stroke` px: el arco de `percent`
+/// (0 a 100) desde las doce en el sentido de las agujas del reloj, con los extremos redondos.
+/// Con 100 es la circunferencia entera (la pista sobre la que va el arco).
+pub fn ring(size: u32, stroke: f32, percent: u8) -> Vec<u8> {
+    let mut out = vec![0u8; (size * size) as usize];
+    if percent == 0 {
+        return out;
+    }
+    let c = size as f32 / 2.0;
+    let r = c - stroke / 2.0 - 0.5;
+    let sweep = 2.0 * PI * f32::from(percent.min(100)) / 100.0;
+    let ends = [(c, c - r), (c + r * sweep.sin(), c - r * sweep.cos())];
+    for py in 0..size {
+        for px in 0..size {
+            let (x, y) = (px as f32 + 0.5, py as f32 + 0.5);
+            let (dx, dy) = (x - c, y - c);
+            // Ángulo desde las doce, creciendo en el sentido de las agujas del reloj.
+            let a = dx.atan2(-dy).rem_euclid(2.0 * PI);
+            let d = if a <= sweep {
+                ((dx * dx + dy * dy).sqrt() - r).abs()
+            } else {
+                ends.iter().map(|e| ((x - e.0).powi(2) + (y - e.1).powi(2)).sqrt()).fold(f32::MAX, f32::min)
+            };
+            out[(py * size + px) as usize] = ((0.5 - (d - stroke / 2.0)).clamp(0.0, 1.0) * 255.0).round() as u8;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ring_fills_clockwise_from_twelve() {
+        let (size, stroke) = (20, 3.0);
+        let at = |m: &[u8], x: u32, y: u32| m[(y * size + x) as usize];
+        let full = ring(size, stroke, 100);
+        let quarter = ring(size, stroke, 25);
+        // Arriba, a la derecha, abajo y a la izquierda, sobre el trazo.
+        let points = [(10, 2), (17, 10), (10, 17), (2, 10)];
+        assert!(points.iter().all(|&(x, y)| at(&full, x, y) > 200));
+        assert!(at(&quarter, 13, 2) > 200 && at(&quarter, 17, 6) > 200);
+        assert_eq!((at(&quarter, 10, 17), at(&quarter, 2, 10), at(&quarter, 6, 2)), (0, 0, 0));
+        assert_eq!(at(&full, 10, 10), 0);
+        assert!(ring(size, stroke, 0).iter().all(|&a| a == 0));
+    }
 
     #[test]
     fn icons_have_ink() {
@@ -458,25 +508,25 @@ mod tests {
             Icon::Check,
             Icon::PanelLeftClose,
             Icon::PanelLeftOpen,
-            Icon::Filter,
             Icon::FolderPlus,
             Icon::SquarePen,
             Icon::Archive,
             Icon::ArchiveRestore,
+            Icon::Return,
         ] {
             let px = rasterize(icon, 32);
             let ink = px.iter().filter(|&&a| a > 128).count();
             // Trazo visible, pero sin rellenar la caja.
             assert!(ink > 40 && ink < 32 * 32 / 2, "{icon:?}: {ink}");
         }
-        for c in ['⌘', '⇧', '⌃', '⌥', '⇥', '↑', '↓'] {
+        for c in ['⌘', '⇧', '⌃', '⌥', '⇥', '↑', '↓', '⏎'] {
             let icon = Icon::for_key(c).unwrap();
             let ink = rasterize(icon, 32).iter().filter(|&&a| a > 128).count();
             assert!(ink > 25 && ink < 32 * 32 / 2, "{c}: {ink}");
         }
         assert_eq!(Icon::for_key('A'), None);
         // Cada icono tiene su clave en la caché (antes, a partir del 32 se repetían).
-        let keys = [Icon::Folder, Icon::Check, Icon::PanelLeftClose, Icon::Filter, Icon::SquarePen].map(|i| i.cache_key(40));
+        let keys = [Icon::Folder, Icon::Check, Icon::PanelLeftClose, Icon::FolderPlus, Icon::SquarePen].map(|i| i.cache_key(40));
         assert!(keys.iter().enumerate().all(|(i, k)| !keys[..i].contains(k)), "{keys:?}");
         // El centro de ⌘ es el hueco del cuadrado, no trazo.
         assert_eq!(rasterize(Icon::Command, 24)[12 * 24 + 12], 0);

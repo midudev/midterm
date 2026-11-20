@@ -1715,7 +1715,7 @@ pub fn draw_folded(ctx: &mut Ctx, f: &Folded, spin: u64) {
 /// Logo de `agent`, de `px` de lado, en (`x`, `y`): la tinta, de `color`; lo que tiene color
 /// propio, con opacidad `alpha` (se apaga un poco en las pestañas de fondo, como el título).
 #[allow(clippy::too_many_arguments)]
-fn draw_logo(ctx: &mut Ctx, layer: usize, agent: Agent, x: f32, y: f32, px: f32, color: Color, alpha: f32) {
+pub(crate) fn draw_logo(ctx: &mut Ctx, layer: usize, agent: Agent, x: f32, y: f32, px: f32, color: Color, alpha: f32) {
     let (ink, own) = ctx.renderer.logo(agent, px as u32);
     if let Some(g) = ink {
         ctx.frame.glyph(layer, &g, x, y, color);

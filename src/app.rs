@@ -247,12 +247,15 @@ pub struct App {
     flash: Option<(usize, Instant)>,
     /// Barra lateral de agentes (ver `crate::sidebar`).
     sidebar: crate::sidebar::Sidebar,
+    account_usage: crate::usage::Monitor,
     /// Conversaciones archivadas desde la barra lateral (de todas las ventanas).
     archive: crate::archive::Archive,
     /// Pantallas de inicio (ver `crate::home`), por el terminal que tapan, de todas las ventanas.
     homes: HashMap<usize, crate::home::Home>,
     /// Órdenes de agentes que esperan al primer prompt de su shell (ver `homeglue`).
     home_pending: HashMap<usize, (Vec<u8>, Instant)>,
+    /// El dictado por voz en marcha (de una pantalla de inicio), si lo hay.
+    voice: Option<crate::voice::Voice>,
     /// Paneles de navegador (ver `webglue`), de todas las ventanas.
     webs: HashMap<usize, crate::webpane::WebPane>,
     /// Servidores de los terminales que se abren solos en un navegador.
@@ -3129,7 +3132,7 @@ impl App {
             if side_w > 0.0 {
                 let r = Rect::new(0.0, 0.0, side_w, h);
                 // Con todos los agentes: los que no pasan su filtro o su búsqueda los funde ella.
-                self.sidebar.draw(&mut ctx, r, traffic, &smart_data, &self.archive.entries, w);
+                self.sidebar.draw(&mut ctx, r, traffic, &smart_data, &self.archive.entries, &self.account_usage.accounts, w);
             } else if let Some(t) = toggle {
                 crate::sidebar::draw_toggle(&mut ctx, t, false, self.sidebar.toggle_hover, toggle_badge);
             }
@@ -3367,6 +3370,10 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             },
             UserEvent::Activity => self.redraw_all(),
+            UserEvent::AgentAccounts(accounts) => {
+                self.account_usage.loaded(accounts);
+                self.redraw_all();
+            },
             UserEvent::Ports(list) => self.ports_loaded(list),
             UserEvent::Procs(snap) => self.procs_loaded(*snap),
             UserEvent::FocusPane(pane) => self.go_to_pane(pane),
