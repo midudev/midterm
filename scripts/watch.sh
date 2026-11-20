@@ -25,9 +25,10 @@ notify() {
   osascript -e "display notification \"$1\" with title \"Midterm\"" >/dev/null 2>&1 || true
 }
 
-# ¿Algún fichero vigilado es más reciente que $1?
+# ¿Algún fichero vigilado es más reciente que $1? Si $1 no existe (`cargo clean` borra target/
+# y con él $STAMP), sí: con `find -newer` de un fichero que falta no se vería nunca un cambio.
 newer_than() {
-  [ -n "$(find "${WATCHED[@]}" -newer "$1" ! -name .DS_Store -print -quit 2>/dev/null)" ]
+  [ ! -e "$1" ] || [ -n "$(find "${WATCHED[@]}" -newer "$1" ! -name .DS_Store -print -quit 2>/dev/null)" ]
 }
 
 build() {
@@ -52,7 +53,7 @@ watch() {
     sleep 1
     newer_than "$STAMP" || continue
     # Esperar a que pase 1 s sin cambios (guardados en ráfaga, varios ficheros…)
-    while touch "$STAMP"; sleep 1; newer_than "$STAMP"; do :; done
+    while mkdir -p target; touch "$STAMP"; sleep 1; newer_than "$STAMP"; do :; done
     # Lo que cambie durante la compilación queda más nuevo que $STAMP y dispara otra
     build
   done

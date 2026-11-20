@@ -19,6 +19,8 @@ O directamente `./scripts/install.sh`, que compila e instala (o actualiza) `/App
 
 Para probarla sin instalar durante el desarrollo, usa `cargo run --profile dev-fast`. Este perfil conserva optimizaciones y reutiliza la compilación anterior al editar código. Para probar la versión de distribución, usa `cargo run --release`.
 
+Los tests van en debug: `cargo test` recompila en menos de 1 s tras un cambio y los ~190 tests tardan 0,1 s. Con `--release` cada cambio cuesta ~20 s (LTO completa y una sola unidad de código, para el binario de distribución), así que `cargo build --release` y `cargo test --release` quedan para medir rendimiento o tamaño; para comprobar que compila, `cargo check` o `cargo build`.
+
 **Mientras desarrollas**, `./scripts/watch.sh start` deja un LaunchAgent que reinstala la app con `dev-fast` cada vez que cambia el código, los recursos o la configuración de compilación (también tras reiniciar el Mac). Avisa con una notificación cuando termina o si falla la compilación. Si Midterm está abierta no se cierra: la versión nueva se usa al reabrirla. `./scripts/watch.sh stop` lo desactiva, `status` dice si está activo y `log` muestra la salida. Sin argumentos vigila en primer plano.
 
 ## Lo que hace

@@ -3952,6 +3952,28 @@ impl App {
                         self.on_mouse_button(ElementState::Pressed, MouseButton::Left);
                         self.on_mouse_button(ElementState::Released, MouseButton::Left);
                     },
+                    // Arrastre con el botón izquierdo de (X0, Y0) a (X1, Y1), en puntos.
+                    Some("drag") => {
+                        let v: Vec<f32> = it.filter_map(|n| n.parse().ok()).collect();
+                        let [x0, y0, x1, y1] = v[..] else { continue };
+                        let s = self.gfx.as_ref().map_or(1.0, |g| g.scale);
+                        self.mouse.outside = false;
+                        self.on_mouse_move(x0 * s, y0 * s);
+                        self.on_mouse_button(ElementState::Pressed, MouseButton::Left);
+                        self.on_mouse_move(x1 * s, y1 * s);
+                        self.on_mouse_button(ElementState::Released, MouseButton::Left);
+                    },
+                    // Un arrastre a trozos, para ver cómo va a medias: `press X Y`, luego `hover`
+                    // las veces que haga falta y `release`.
+                    Some("press") => {
+                        let mut n = || it.next().and_then(|n| n.parse::<f32>().ok());
+                        let (Some(x), Some(y)) = (n(), n()) else { continue };
+                        let s = self.gfx.as_ref().map_or(1.0, |g| g.scale);
+                        self.mouse.outside = false;
+                        self.on_mouse_move(x * s, y * s);
+                        self.on_mouse_button(ElementState::Pressed, MouseButton::Left);
+                    },
+                    Some("release") => self.on_mouse_button(ElementState::Released, MouseButton::Left),
                     // Rueda donde esté el ratón: `wheel DY` (puntos, como el trackpad) o
                     // `wheel DY lines` (muescas de un ratón).
                     Some("wheel") => {

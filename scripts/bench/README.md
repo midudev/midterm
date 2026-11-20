@@ -16,6 +16,11 @@ scripts/bench/check.sh $BIN                     # CPU y Metal pintan lo mismo, p
 scripts/bench/pix.sh $BIN_A $BIN_B              # dos binarios pintan lo mismo
 ```
 
+Para medir, `--release`: es el binario que se distribuye, pero cada cambio cuesta ~25 s de compilación
+(LTO completa). Para comprobar que algo funciona en la app (capturas, órdenes por `cmd`) basta con
+`cargo build --profile dev-fast --features bench --target-dir target/bench` (~2 s tras un cambio) y
+`BIN=target/bench/dev-fast/midterm`.
+
 ## Piezas
 
 | Fichero | Qué hace |
