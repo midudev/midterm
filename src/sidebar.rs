@@ -329,6 +329,8 @@ impl Sidebar {
         self.account = None;
         self.focused = false;
         self.searching = false;
+        // Sin el teclado, lo resaltado es el agente que tienes delante, no la última fila elegida.
+        self.list.clear_selection();
     }
 
     /// El agente pasa el filtro y la búsqueda (sin distinguir mayúsculas: de qué va, la carpeta,
@@ -685,11 +687,12 @@ impl Sidebar {
         ctx.rect(L_TERM, rect, bg);
         // El borde, que se agarra para cambiar el ancho: resaltado (como un divisor) al pasar por
         // encima o arrastrándolo.
-        if self.resize.is_some() || self.edge_hover {
-            ctx.frame.rect(L_UI, rect.x + rect.w - 2.0 * line, rect.y, 3.0 * line, rect.h, theme.accent);
-        } else {
-            ctx.frame.rect(L_UI, rect.x + rect.w - line, rect.y, line, rect.h, theme.border);
-        }
+        let grip = match (self.resize.is_some(), self.edge_hover) {
+            (true, _) => crate::draw::Grip::Drag,
+            (_, true) => crate::draw::Grip::Hover,
+            _ => crate::draw::Grip::Rest,
+        };
+        crate::draw::draw_grip(ctx, Rect::new(rect.x + rect.w - line, rect.y, line, rect.h), grip);
         let bar_h = crate::draw::bar_height(ctx.fonts, s);
         if self.view == View::Archived && archived.is_empty() {
             self.armed = false;

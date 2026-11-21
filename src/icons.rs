@@ -59,6 +59,8 @@ pub enum Icon {
     ArchiveRestore,
     /// La tecla ⏎: enviar el mensaje de la pantalla de inicio.
     Return,
+    /// Uso de los agentes: unos ejes con tres barras (Lucide `chart-column`).
+    Chart,
 }
 
 /// Grosor del trazo, en unidades de la caja de 24.
@@ -301,6 +303,12 @@ impl Icon {
                 arc(&mut body, (18.0, 19.0), 2.0, 90.0, 0.0);
                 body.push((20.0, 8.0));
                 lines(vec![rounded_rect(2.0, 3.0, 20.0, 5.0, 1.0), body, vec![(10.0, 12.0), (14.0, 12.0)]])
+            },
+            Icon::Chart => {
+                let mut axis = vec![(3.0, 3.0), (3.0, 19.0)];
+                arc(&mut axis, (5.0, 19.0), 2.0, 180.0, 90.0);
+                axis.push((21.0, 21.0));
+                lines(vec![axis, vec![(18.0, 17.0), (18.0, 9.0)], vec![(13.0, 17.0), (13.0, 5.0)], vec![(8.0, 17.0), (8.0, 14.0)]])
             },
             Icon::Return => {
                 // Lucide `corner-down-left`: baja por la derecha, dobla y sale hacia la izquierda.

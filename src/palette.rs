@@ -38,6 +38,7 @@ pub enum Action {
     Agents,
     Ports,
     Procs,
+    Stats,
     JumpAgent,
     Quit,
 }
@@ -52,6 +53,7 @@ pub const ACTIONS: &[(Action, S, &str)] = &[
     (Action::Agents, S::ActAgents, "⇧⌘A"),
     (Action::Ports, S::ActPorts, "⇧⌘L"),
     (Action::Procs, S::ActProcs, "⇧⌘M"),
+    (Action::Stats, S::ActStats, "⇧⌘U"),
     (Action::JumpAgent, S::ActJumpAgent, "⌘J"),
     (Action::CopyLastOutput, S::ActCopyLastOutput, "⇧⌘O"),
     (Action::CopyLastCommand, S::ActCopyLastCommand, ""),

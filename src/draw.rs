@@ -1246,6 +1246,8 @@ pub struct TabBar {
     pub agents: Rect,
     pub ports: Rect,
     pub procs: Rect,
+    /// Uso de los agentes (la página de `crate::stats`), a la izquierda de los paneles.
+    pub stats: Rect,
 }
 
 #[derive(Clone)]
@@ -1439,7 +1441,8 @@ pub fn tab_bar_layout(fonts: &Fonts, scale: f32, width: f32, x0: f32, inset: f32
     let ports = Rect::new(width - right - pill_h, margin, pill_h, pill_h);
     let agents = Rect::default();
     let procs = Rect::new(ports.x - gap - pill_h, margin, pill_h, pill_h);
-    let tools = 2.0 * pill_h + 3.0 * gap;
+    let stats = Rect::new(procs.x - gap - pill_h, margin, pill_h, pill_h);
+    let tools = 3.0 * pill_h + 4.0 * gap;
     let n = tabs.len().max(1) as f32;
     let avail = width - inset - right - tools - pill_h - gap;
     let max_w = (cw * 26.0).max(180.0 * scale);
@@ -1456,7 +1459,7 @@ pub fn tab_bar_layout(fonts: &Fonts, scale: f32, width: f32, x0: f32, inset: f32
         x += tab_w;
     }
     let plus = Rect::new(x + gap, margin, pill_h, pill_h);
-    TabBar { x: x0, height, tabs: hits, plus, agents, ports, procs }
+    TabBar { x: x0, height, tabs: hits, plus, agents, ports, procs, stats }
 }
 
 /// Fuente de los títulos de las pestañas: la del sistema.
@@ -1815,22 +1818,44 @@ fn draw_badge(
     }
 }
 
-/// `active`: divisor bajo el ratón o que se está arrastrando, se resalta más grueso.
-pub fn draw_dividers(ctx: &mut Ctx, dividers: &[Divider], active: Option<usize>) {
+/// `hovered`: divisor bajo el ratón; `dragged`: el que se está arrastrando.
+pub fn draw_dividers(ctx: &mut Ctx, dividers: &[Divider], hovered: Option<usize>, dragged: Option<usize>) {
     for d in dividers {
-        if Some(d.index) == active {
-            let e = ctx.scale.round().max(1.0);
-            let r = d.rect;
-            let r = if d.horizontal {
-                Rect::new(r.x - e, r.y, r.w + 2.0 * e, r.h)
-            } else {
-                Rect::new(r.x, r.y - e, r.w, r.h + 2.0 * e)
-            };
-            ctx.rect(L_UI, r, ctx.theme.accent);
-        } else {
-            ctx.rect(L_UI, d.rect, ctx.theme.border);
-        }
+        let grip = match Some(d.index) {
+            i if i == dragged => Grip::Drag,
+            i if i == hovered => Grip::Hover,
+            _ => Grip::Rest,
+        };
+        draw_grip(ctx, d.rect, grip);
     }
+}
+
+/// Estado de un borde que se agarra para cambiar el tamaño de lo que separa.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Grip {
+    Rest,
+    Hover,
+    Drag,
+}
+
+/// La línea de un borde que se agarra (`line`, con el grosor de siempre). Al pasar por encima no
+/// engorda: toma el acento, suave, con un halo tenue a cada lado; arrastrándolo, el acento entero.
+pub fn draw_grip(ctx: &mut Ctx, line: Rect, grip: Grip) {
+    let (border, accent) = (ctx.theme.border, ctx.theme.accent);
+    let (core, halo) = match grip {
+        Grip::Rest => return ctx.rect(L_UI, line, border),
+        Grip::Hover => (border.mix(accent, 0.6), accent.alpha(0.08)),
+        Grip::Drag => (accent, accent.alpha(0.16)),
+    };
+    let e = ctx.scale.round().max(1.0);
+    let (a, b) = if line.h >= line.w {
+        (Rect::new(line.x - e, line.y, e, line.h), Rect::new(line.x + line.w, line.y, e, line.h))
+    } else {
+        (Rect::new(line.x, line.y - e, line.w, e), Rect::new(line.x, line.y + line.h, line.w, e))
+    };
+    ctx.rect(L_UI, a, halo);
+    ctx.rect(L_UI, b, halo);
+    ctx.rect(L_UI, line, core);
 }
 
 pub struct SearchLayout {

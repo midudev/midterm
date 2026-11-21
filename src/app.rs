@@ -44,6 +44,7 @@ mod procglue;
 mod sessionglue;
 mod sideglue;
 mod smartglue;
+mod statsglue;
 mod tabdrag;
 mod webglue;
 mod windows;
@@ -176,6 +177,11 @@ pub struct App {
     branch_chip: Option<alacritty_terminal::term::cell::Hyperlink>,
     prefs: Option<Prefs>,
     prefs_wheel: f64,
+    /// La página del uso de los agentes (⇧⌘U, ver `statsglue`) de esta ventana.
+    stats: Option<crate::stats::StatsView>,
+    /// La última lectura del uso (la comparten las ventanas, con su número) y la que está en marcha.
+    stats_data: Option<(u64, std::sync::Arc<crate::stats::Data>)>,
+    stats_progress: Option<std::sync::Arc<crate::stats::Progress>>,
     preedit: Option<String>,
     hovered_block: Option<(usize, u64)>,
     hovered_link: Option<(usize, LinkHit)>,
@@ -387,6 +393,9 @@ impl App {
             branch_chip: None,
             prefs: None,
             prefs_wheel: 0.0,
+            stats: None,
+            stats_data: None,
+            stats_progress: None,
             preedit: None,
             hovered_block: None,
             hovered_link: None,
@@ -439,7 +448,7 @@ impl App {
             web_auto: Default::default(),
             web_hover: None,
             sidebar: crate::sidebar::Sidebar::new(),
-            account_usage: Default::default(),
+            account_usage: crate::usage::Monitor::load(),
             archive: crate::archive::Archive::load(),
         }
     }
@@ -1088,6 +1097,7 @@ impl App {
             Action::ToggleStream => self.toggle_stream(),
             Action::ToggleStreamKeys => self.toggle_stream_keys(),
             Action::Preferences => self.toggle_prefs(),
+            Action::Stats => self.toggle_stats(),
             Action::OpenConfig => {
                 let path = Config::ensure_file();
                 if cfg!(target_os = "macos") {
@@ -1940,6 +1950,9 @@ impl App {
             self.palette_key(&ev);
             return;
         }
+        if self.stats_key(&ev) {
+            return;
+        }
         if self.branches.is_some() && self.branch_key(&ev) {
             return;
         }
@@ -2065,6 +2078,7 @@ impl App {
             "a" if shift => self.do_action(Action::Agents),
             "l" if shift => self.do_action(Action::Ports),
             "m" if shift => self.do_action(Action::Procs),
+            "u" if shift => self.do_action(Action::Stats),
             "j" => self.do_action(Action::JumpAgent),
             "a" => self.do_action(Action::SelectAll),
             "q" => self.do_action(Action::Quit),
@@ -2196,6 +2210,10 @@ impl App {
                 }
                 self.redraw();
             }
+            return;
+        }
+
+        if self.stats_mouse_button(state, button) {
             return;
         }
 
@@ -2545,6 +2563,12 @@ impl App {
             }
             return;
         }
+        if bar.stats.contains(x, y) {
+            if button == MouseButton::Left {
+                self.toggle_stats();
+            }
+            return;
+        }
         for hit in &bar.tabs {
             if hit.rect.contains(x, y) {
                 let i = hit.index;
@@ -2675,6 +2699,9 @@ impl App {
             }
             return;
         }
+        if self.stats_mouse_move(x, y) {
+            return;
+        }
         self.update_peek(x, y, false);
         if self.diff_mouse_move(x, y) {
             return;
@@ -2787,7 +2814,9 @@ impl App {
         }
 
         if y < bar_h {
-            let tool = self.layout.bar.as_ref().is_some_and(|b| b.agents.contains(x, y) || b.ports.contains(x, y));
+            let tool = self.layout.bar.as_ref().is_some_and(|b| {
+                [b.agents, b.ports, b.procs, b.stats].iter().any(|r| r.contains(x, y))
+            });
             self.set_cursor_icon(if tool { CursorIcon::Pointer } else { CursorIcon::Default });
             self.hovered_block = None;
             self.redraw();
@@ -2894,6 +2923,9 @@ impl App {
         if self.branch_wheel(delta) {
             return;
         }
+        if self.palette.is_none() && self.stats_scroll(delta) {
+            return;
+        }
         if self.palette.is_none() && self.diff_scroll(delta) {
             return;
         }
@@ -2988,6 +3020,7 @@ impl App {
         let window_focused = self.focused;
         let pad_pt = self.cfg.padding;
         let dim_inactive = self.cfg.dim_inactive_panes;
+        let stats_rect = self.stats_follow();
         let diff_covers = self.diff_covers();
         // Con la barra lateral enfocada, los paneles se dibujan como sin foco.
         let diff_focus = self.diff_focused() || self.sidebar.focused;
@@ -3151,12 +3184,16 @@ impl App {
                     draw::draw_flash(&mut ctx, r, a);
                 }
             }
-            let active_divider = self.mouse.divider.map(|(i, _)| i).or(self.hovered_divider);
+            let dragged_divider = self.mouse.divider.map(|(i, _)| i);
             if !diff_covers {
-                draw::draw_dividers(&mut ctx, &self.layout.dividers, active_divider);
+                draw::draw_dividers(&mut ctx, &self.layout.dividers, self.hovered_divider, dragged_divider);
             }
-            if let Some(d) = self.file_panel.as_mut().or(self.diff.as_mut()) {
-                d.draw(&mut ctx);
+            if let (Some(sv), Some(r)) = (self.stats.as_mut(), stats_rect) {
+                sv.draw(&mut ctx, r, spin, self.stats_progress.as_deref());
+            } else if let Some(d) = self.file_panel.as_mut().or(self.diff.as_mut()) {
+                if let Some(caret) = d.draw(&mut ctx, self.preedit.as_deref()) {
+                    cursor_px = Some(caret);
+                }
             }
             let bar = draw::tab_bar_layout(ctx.fonts, g.scale, w, bar_x0, inset, &infos);
             let hovered_tab = hover
@@ -3168,6 +3205,7 @@ impl App {
             marquee_wake = draw::draw_tab_bar(&mut ctx, &bar, &infos, w, hover, spin, &mut self.marquees, now);
             self.marquees.retain(|m| m.tab < infos.len() && (m.hovered || m.shift > 0.0));
             crate::smart::draw_bar_buttons(&mut ctx, [bar.agents, bar.ports, bar.procs], &bar_state, hover);
+            crate::stats::draw_bar_button(&mut ctx, bar.stats, self.stats.is_some(), hover);
             if side_w > 0.0 {
                 let r = Rect::new(0.0, 0.0, side_w, h);
                 // Con todos los agentes: los que no pasan su filtro o su búsqueda los funde ella.
@@ -3240,6 +3278,7 @@ impl App {
                     (bar.agents, crate::smart::Kind::Agents.title(), "⇧⌘A"),
                     (bar.ports, crate::smart::Kind::Ports.title(), "⇧⌘L"),
                     (bar.procs, crate::smart::Kind::Procs.title(), "⇧⌘M"),
+                    (bar.stats, i18n::t(S::StatsTitle), "⇧⌘U"),
                 ];
                 if let Some((r, label, keys)) = tips.iter().find(|(r, _, _)| r.contains(x, y)) {
                     crate::smart::draw_tooltip(&mut ctx, *r, label, keys, w);
@@ -3440,6 +3479,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::WebPorts(list) => self.web_ports_loaded(list),
             UserEvent::Voice(gen, ev) => self.voice_event(gen, ev),
             UserEvent::Mcp(call) => self.mcp_call(*call),
+            UserEvent::Stats(data) => self.stats_loaded(*data),
             UserEvent::McpConnected(agents) => {
                 let names: Vec<String> = agents.into_iter().map(crate::agentstatus::agent_name).collect();
                 self.toast(i18n::tf(S::McpConnected, &[&names.join(", ")]));
@@ -3626,8 +3666,8 @@ impl ApplicationHandler<UserEvent> for App {
                     } else if let Some(s) = self.search.as_mut() {
                         s.query.push_str(&text);
                         self.update_search();
-                    } else if self.diff_focused() || self.sidebar_text(&text) || self.home_text(&text) || self.web_text(&text) {
-                        // El panel de cambios no recibe texto; la pantalla de inicio se lo queda.
+                    } else if self.diff_text(&text) || self.sidebar_text(&text) || self.home_text(&text) || self.web_text(&text) {
+                        // El panel de cambios lo escribe si se está editando; si no, lo descarta.
                     } else {
                         self.write_focused(text.into_bytes());
                     }
@@ -3638,7 +3678,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::CursorLeft { .. } => {
                 self.mouse.outside = true;
                 let toggle = std::mem::take(&mut self.sidebar.toggle_hover);
-                if self.sidebar.leave() || toggle {
+                if self.sidebar.leave() | toggle | self.stats.as_mut().is_some_and(|s| s.leave()) {
                     self.redraw();
                 }
                 self.hover_notice(None);
@@ -3703,6 +3743,7 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
+        self.diff_save_on_exit();
         crate::mcp::cleanup();
         self.save_session();
         // Cierra los PTYs (SIGHUP a cada shell, sin esperar a que acaben: ver `Drop for Pane`)
@@ -3733,6 +3774,9 @@ impl App {
     fn window_wake(&mut self) -> Option<Instant> {
         let mut wake = self.smart_wake();
         if let Some(t) = self.sidebar_wake() {
+            wake = Some(wake.map_or(t, |w: Instant| w.min(t)));
+        }
+        if let Some(t) = self.stats_wake() {
             wake = Some(wake.map_or(t, |w: Instant| w.min(t)));
         }
         // Vista previa: se pide cuando el ratón lleva un momento sobre la ruta.
@@ -4064,10 +4108,11 @@ impl App {
                         };
                         self.on_scroll(delta);
                     },
-                    // Texto para la pantalla de inicio enfocada («\\n», salto de línea).
+                    // Texto para lo enfocado: la pantalla de inicio, el buscador de la barra lateral o
+                    // el fichero que se edita en el panel de cambios («\\n», salto de línea).
                     Some("hometext") => {
                         let t = it.collect::<Vec<_>>().join(" ").replace("\\n", "\n");
-                        if !self.sidebar_text(&t) {
+                        if !self.diff_text(&t) && !self.sidebar_text(&t) {
                             self.home_text(&t);
                         }
                     },
@@ -4104,6 +4149,7 @@ impl App {
                             Some("agents") => Action::Agents,
                             Some("ports") => Action::Ports,
                             Some("procs") => Action::Procs,
+                            Some("stats") => Action::Stats,
                             Some("changes") => Action::Changes,
                             Some("find") => Action::Find,
                             Some("theme") => Action::ToggleTheme,

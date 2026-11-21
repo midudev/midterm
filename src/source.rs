@@ -87,6 +87,11 @@ impl Source {
         self.starts.len() as u32
     }
 
+    /// El texto tal cual se leyó (con sus saltos de línea).
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     /// Línea `n` (desde 1), sin el salto final.
     pub fn line(&self, n: u32) -> &str {
         let i = (n as usize).saturating_sub(1);

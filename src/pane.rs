@@ -80,6 +80,8 @@ pub enum UserEvent {
     Mcp(Box<crate::mcp::Call>),
     /// midterm se ha registrado como servidor MCP en estos agentes (ver `crate::mcpsetup`).
     McpConnected(Vec<crate::agents::Agent>),
+    /// Uso de los agentes leído en otro hilo (ver `crate::stats`).
+    Stats(Box<crate::stats::Data>),
 }
 
 #[derive(Clone)]
@@ -508,6 +510,12 @@ impl Pane {
         // el entorno. Aquí funcionan los dos (el motor es el de Alacritty, que sí está en su lista).
         // Es una variable interna suya: si cambia, la respuesta a XTVERSION sigue dando la 2026.
         env.insert("CLAUDE_CODE_FORCE_SYNC_OUTPUT".into(), "1".into());
+        // Los programas con supports-hyperlinks (Claude Code entre ellos) solo mandan enlaces OSC 8
+        // a los terminales que conocen; sin esto, Claude Code pinta los enlaces markdown como
+        // «texto (url)» y no enlaza `#123` ni `[Image #1]`. Si el usuario ya la ha puesto, manda él.
+        if std::env::var_os("FORCE_HYPERLINK").is_none() {
+            env.insert("FORCE_HYPERLINK".into(), "1".into());
+        }
         // Las herramientas de midterm para los agentes (`midterm mcp` se conecta aquí).
         if let Some(sock) = crate::mcp::socket_path() {
             env.insert(crate::mcp::ENV.into(), sock.to_string_lossy().into_owned());

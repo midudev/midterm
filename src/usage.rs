@@ -8,6 +8,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Months};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use winit::event_loop::EventLoopProxy;
 
@@ -108,6 +109,13 @@ pub struct Monitor {
 }
 
 impl Monitor {
+    /// Starts with the accounts of the last reading (`accounts.json`): asking the CLIs takes
+    /// seconds, and the row waits for the slowest one. The first `tick` refreshes them.
+    pub fn load() -> Self {
+        let cached: Vec<Cached> = serde_json::from_value(file(cache_path())).unwrap_or_default();
+        Self { accounts: from_cache(cached, &read_history(), crate::restore::now_secs()), ..Default::default() }
+    }
+
     pub fn tick(&mut self, proxy: &EventLoopProxy<UserEvent>, now: Instant) -> Option<Instant> {
         if self.fetching {
             return None;
@@ -120,6 +128,9 @@ impl Monitor {
         std::thread::spawn(move || {
             let mut accounts = read_accounts();
             record(&mut accounts, crate::restore::now_secs());
+            if let Ok(json) = serde_json::to_vec(&to_cache(&accounts)) {
+                write_file(&cache_path(), &json);
+            }
             let _ = proxy.send_event(UserEvent::AgentAccounts(accounts));
         });
         None
@@ -528,12 +539,79 @@ fn push(samples: &mut Vec<Sample>, (at, used): Sample) {
     samples.push((at, used));
 }
 
+fn history_path() -> PathBuf {
+    crate::config::data_dir().join("usage.json")
+}
+
+fn read_history() -> BTreeMap<String, Vec<Sample>> {
+    serde_json::from_value(file(history_path())).unwrap_or_default()
+}
+
+/// Replaces `path` whole (through a temporary file), so a reader never sees half of it.
+fn write_file(path: &Path, data: &[u8]) {
+    let tmp = path.with_extension("json.tmp");
+    let saved = (|| {
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        std::fs::write(&tmp, data).ok()?;
+        std::fs::rename(&tmp, path).ok()
+    })();
+    if saved.is_none() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+/// The accounts of the last reading, as `accounts.json` keeps them (see `Monitor::load`).
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+struct Cached {
+    agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    left: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resets: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    monthly: bool,
+}
+
+fn cache_path() -> PathBuf {
+    crate::config::data_dir().join("accounts.json")
+}
+
+fn to_cache(accounts: &[Account]) -> Vec<Cached> {
+    accounts
+        .iter()
+        .map(|a| Cached {
+            agent: format!("{:?}", a.agent),
+            left: a.quota.map(|q| q.left),
+            resets: a.quota.and_then(|q| q.resets),
+            monthly: a.quota.is_some_and(|q| q.period == Period::Month),
+        })
+        .collect()
+}
+
+/// The cached accounts with their readings from `usage.json`. An allowance that has renewed
+/// since is no longer known (as in `Monitor::loaded`).
+fn from_cache(cached: Vec<Cached>, history: &BTreeMap<String, Vec<Sample>>, now: u64) -> Vec<Account> {
+    cached
+        .into_iter()
+        .filter_map(|c| {
+            let agent = Agent::ALL.into_iter().find(|a| format!("{a:?}") == c.agent)?;
+            let period = if c.monthly { Period::Month } else { Period::Week };
+            let quota = c
+                .left
+                .filter(|&left| left <= 100)
+                .map(|left| Quota { left, resets: c.resets, period })
+                .filter(|q| q.resets.is_none_or(|r| r > now));
+            let history = quota.and(history.get(&c.agent)).cloned().unwrap_or_default();
+            Some(Account { agent, quota, history })
+        })
+        .collect()
+}
+
 /// Keeps every reading of the allowance in `usage.json`, so the chart of the period survives
 /// restarts, and hands each account the readings of its current period. Several windows or
 /// processes may write it: the last one wins, losing a reading at most.
 fn record(accounts: &mut [Account], now: u64) {
-    let path = crate::config::data_dir().join("usage.json");
-    let mut all: BTreeMap<String, Vec<Sample>> = serde_json::from_value(file(path.clone())).unwrap_or_default();
+    let mut all = read_history();
     for account in accounts.iter_mut() {
         let samples = all.entry(format!("{:?}", account.agent)).or_default();
         if let Some(quota) = account.quota.filter(|q| q.resets.is_none_or(|r| r > now)) {
@@ -545,20 +623,38 @@ fn record(accounts: &mut [Account], now: u64) {
     }
     // Agents signed out for a month leave nothing behind.
     all.retain(|_, samples| samples.last().is_some_and(|&(t, _)| t + 31 * DAY > now));
-    let tmp = path.with_extension("json.tmp");
-    let saved = serde_json::to_vec(&all).ok().and_then(|json| {
-        std::fs::create_dir_all(path.parent()?).ok()?;
-        std::fs::write(&tmp, json).ok()?;
-        std::fs::rename(&tmp, &path).ok()
-    });
-    if saved.is_none() {
-        let _ = std::fs::remove_file(&tmp);
+    if let Ok(json) = serde_json::to_vec(&all) {
+        write_file(&history_path(), &json);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_accounts_come_back_with_their_history_until_the_allowance_renews() {
+        let now = 1_800_000_000;
+        let accounts = vec![
+            Account::new(Agent::Claude, Quota::weekly(30.0, Some(now + DAY))),
+            Account::new(Agent::Copilot, Quota::from_used(60.0, Some(now + DAY), Period::Month)),
+            Account::new(Agent::Grok, Quota::weekly(10.0, Some(now - 1))),
+            Account::new(Agent::Cursor, None),
+        ];
+        let json = serde_json::to_vec(&to_cache(&accounts)).unwrap();
+        let mut cached: Vec<Cached> = serde_json::from_slice(&json).unwrap();
+        cached.push(Cached { agent: "Gone".into(), left: None, resets: None, monthly: false });
+        let history = BTreeMap::from([("Claude".into(), vec![(now - 60, 30)]), ("Grok".into(), vec![(now - 60, 90)])]);
+        let back = from_cache(cached, &history, now);
+        let agents: Vec<_> = back.iter().map(|a| a.agent).collect();
+        assert_eq!(agents, [Agent::Claude, Agent::Copilot, Agent::Grok, Agent::Cursor]);
+        assert_eq!(back[0].quota, accounts[0].quota);
+        assert_eq!(back[0].history, [(now - 60, 30)]);
+        assert_eq!(back[1].quota, accounts[1].quota);
+        // Renewed since the reading: signed in, allowance unknown.
+        assert_eq!((back[2].quota, back[2].history.len()), (None, 0));
+        assert_eq!(back[3].quota, None);
+    }
 
     #[test]
     fn expired_week_keeps_the_account_and_discards_its_previous_allowance() {

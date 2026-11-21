@@ -261,6 +261,9 @@ impl Sidebar {
         let seg_w = ((row.w - 2.0 * lip) / segs).floor();
         let (mark, mark_gap, num_gap) = ((u * 0.62).round(), (u * 0.35).round(), (u * 0.3).round());
         let small_font = font::UI | font::SMALL;
+        // Las etiquetas, un punto más pequeñas que el resto de la interfaz.
+        let label_font = font::UI | font::COMPACT;
+        let label = ctx.fonts.cell(label_font);
         let items: Vec<(Filter, usize, f32, String, f32)> = FILTERS
             .iter()
             .map(|&f| {
@@ -271,7 +274,7 @@ impl Sidebar {
                 });
                 let num = if n > 0 { n.to_string() } else { String::new() };
                 let nw = if num.is_empty() { 0.0 } else { num_gap + ctx.text_width_in(&num, small_font) };
-                (f, n, ctx.text_width_in(f.label(), font::UI), num, nw)
+                (f, n, ctx.text_width_in(f.label(), label_font), num, nw)
             })
             .collect();
         let inner = seg_w - 2.0 * (u * 0.4).round();
@@ -288,7 +291,7 @@ impl Sidebar {
         } else {
             (false, false)
         };
-        let ty = (row.y + (row.h - u) / 2.0).round();
+        let ty = (row.y + (row.h - label.h) / 2.0).round();
         let mid = row.y + row.h / 2.0;
         for (i, (f, n, lw, num, nw)) in items.iter().enumerate() {
             let x0 = row.x + lip + i as f32 * seg_w;
@@ -335,10 +338,10 @@ impl Sidebar {
                 x += mark + mark_gap;
             }
             let lc = if on || over { theme.fg } else { theme.muted };
-            ctx.text(L_PANE_UI, x, ty, f.label(), lc, font::UI);
+            ctx.text(L_PANE_UI, x, ty, f.label(), lc, label_font);
             if nums && !num.is_empty() {
                 let nx = (x + lw + num_gap).round();
-                ctx.text(L_PANE_UI, nx, ty + (ui.baseline - small.baseline).round(), num, theme.muted, small_font);
+                ctx.text(L_PANE_UI, nx, ty + (label.baseline - small.baseline).round(), num, theme.muted, small_font);
             }
             self.hits.push((seg, Hit::Tab(i)));
         }

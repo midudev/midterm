@@ -25,6 +25,10 @@ pub const UI: u8 = 16;
 /// normal; con `BOLD`, la enfatizada.
 pub const HERO: u8 = 32;
 
+/// Con `UI`, la fuente del sistema un punto más pequeña que la normal: los filtros de la barra
+/// lateral.
+pub const COMPACT: u8 = 64;
+
 /// Tamaño de la fuente del sistema respecto a la del terminal: la normal y la pequeña.
 const UI_RATIO: f32 = 0.96;
 const UI_SMALL_RATIO: f32 = 0.86;
@@ -61,8 +65,9 @@ pub struct Fonts {
     badge_key: FontKey,
     badge_size: Size,
     badge: Cell,
-    /// La fuente del sistema: normal, enfatizada, pequeña y la grande (normal y enfatizada).
-    ui: [system::Face; 5],
+    /// La fuente del sistema: normal, enfatizada, pequeña, la grande (normal y enfatizada) y la
+    /// compacta.
+    ui: [system::Face; 6],
     /// Avances ya medidos de la fuente del sistema, por carácter y cara.
     advances: RefCell<HashMap<(char, u8), f32>>,
     /// Medidas de celda en píxeles físicos.
@@ -172,6 +177,7 @@ impl Fonts {
                 system::Face::new(false, (px * UI_SMALL_RATIO).round().max(1.0)),
                 system::Face::new(false, (px * HERO_RATIO).round().max(1.0)),
                 system::Face::new(true, (px * HERO_RATIO).round().max(1.0)),
+                system::Face::new(false, ((px * UI_RATIO).round() - scale).max(1.0)),
             ],
             advances: RefCell::new(HashMap::new()),
             cell_w,
@@ -237,6 +243,8 @@ impl Fonts {
 fn ui_face(style: u8) -> usize {
     if style & HERO != 0 {
         3 + (style & BOLD) as usize
+    } else if style & COMPACT != 0 {
+        5
     } else if style & SMALL != 0 {
         2
     } else {

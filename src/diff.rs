@@ -401,9 +401,62 @@ fn finish(root: &Path, f: &mut FileDiff) {
             | "Package.resolved"
     );
     f.heavy = lock || f.lines.len() > HEAVY_LINES;
+    set_digits(f);
+}
+
+fn set_digits(f: &mut FileDiff) {
     let max_line =
         f.lines.iter().map(|l| l.old.max(l.new)).chain(f.source.as_ref().map(|s| s.lines())).max().unwrap_or(1);
     f.digits = max_line.max(1).ilog10() + 1;
+}
+
+// ───────────────────────── Edición a mano ─────────────────────────
+
+/// Una línea de un fragmento recalculado al editar: tipo, números antes y después, texto.
+pub struct EditLine<'a> {
+    pub kind: Kind,
+    pub old: u32,
+    pub new: u32,
+    pub text: &'a str,
+}
+
+pub struct EditHunk<'a> {
+    pub new_start: u32,
+    pub new_len: u32,
+    pub context: String,
+    pub lines: Vec<EditLine<'a>>,
+}
+
+impl FileDiff {
+    /// El mismo fichero con el contenido editado en el panel (`source`) y sus fragmentos ya
+    /// calculados: conserva la ruta, el estado y el lenguaje.
+    pub fn edited(&self, source: Source, hunks: Vec<EditHunk>) -> FileDiff {
+        let mut f = FileDiff::new(self.path.clone(), self.status);
+        f.old_path = self.old_path.clone();
+        f.lang = self.lang;
+        f.heavy = self.heavy;
+        for h in hunks {
+            let first = f.lines.len();
+            for l in &h.lines {
+                f.push_line(l.kind, l.old, l.new, l.text);
+            }
+            f.hunks.push(Hunk {
+                new_start: h.new_start,
+                new_len: h.new_len,
+                first,
+                end: f.lines.len(),
+                context: h.context,
+            });
+        }
+        if f.lines.is_empty() {
+            f.note = Some(t(S::NoContentChanges).into());
+        }
+        f.source = Some(source);
+        highlight_states(&mut f);
+        word_diff(&mut f);
+        set_digits(&mut f);
+        f
+    }
 }
 
 /// Estado del resaltado al principio de cada línea del diff. Las del lado nuevo lo toman del

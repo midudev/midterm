@@ -1401,9 +1401,55 @@ fn markdown(line: &str, state: u8, out: &mut Vec<(u32, Tok)>) -> u8 {
     NORMAL
 }
 
+// ───────────────────────── Colores ─────────────────────────
+
+/// Los colores del tema Geist de Vercel: las variables `--shiki-token-*` de vercel.com/geist
+/// (`gray-1000`, `gray-900`, `pink-900`, `green-900`, `blue-900` y `purple-900`), claras u
+/// oscuras según el tema, repartidas como en el tema `css-variables` de Shiki. El estilo
+/// (cursiva, negrita) no es del tema: es el de siempre.
+pub fn paint(lang: &Lang, tok: Tok, dark: bool) -> (crate::config::Color, u8) {
+    let geist = |light: u32, night: u32| {
+        let v = if dark { night } else { light };
+        crate::config::Color::rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+    };
+    let text = geist(0x171717, 0xededed);
+    let keyword = geist(0xc41562, 0xff518d);
+    let string = geist(0x107d32, 0x00ca52);
+    let constant = geist(0x0064e2, 0x50a8ff);
+    let function = geist(0x7c00c9, 0xc472fb);
+    let color = match tok {
+        Tok::Plain | Tok::Punct | Tok::Heading => text,
+        Tok::Comment => geist(0x4d4d4d, 0xa1a1a1),
+        Tok::Keyword => keyword,
+        // Las claves de JSON y YAML van como palabras clave; los atributos de HTML, como funciones.
+        Tok::Attr if lang.keys && !lang.tags => keyword,
+        Tok::Func | Tok::Type | Tok::Attr => function,
+        Tok::Str | Tok::Tag => string,
+        Tok::Number | Tok::Const => constant,
+    };
+    let style = match tok {
+        Tok::Comment => crate::font::ITALIC,
+        Tok::Heading => crate::font::BOLD,
+        _ => crate::font::REGULAR,
+    };
+    (color, style)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geist_colors() {
+        let hex = |c: crate::config::Color| c.to_rgb();
+        let (kw, _) = paint(detect("a.ts"), Tok::Keyword, true);
+        assert_eq!(hex(kw), crate::config::Color::rgb(0xff, 0x51, 0x8d).to_rgb());
+        let (s, _) = paint(detect("a.ts"), Tok::Str, false);
+        assert_eq!(hex(s), crate::config::Color::rgb(0x10, 0x7d, 0x32).to_rgb());
+        // Claves de JSON en rosa; atributos de JSX en morado.
+        assert_eq!(paint(detect("a.json"), Tok::Attr, true).0, kw);
+        assert_ne!(paint(detect("a.tsx"), Tok::Attr, true).0, kw);
+    }
 
     fn toks(lang: &Lang, line: &str, state: u8) -> (Vec<(String, Tok)>, u8) {
         let mut out = Vec::new();

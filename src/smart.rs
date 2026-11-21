@@ -64,6 +64,9 @@ pub struct AgentRow {
     pub topic: Option<String>,
     /// Se ve ahora mismo (no hace falta ir).
     pub here: bool,
+    /// Es el que tienes delante: el del panel con el foco de la pestaña activa (o, con el foco
+    /// en un panel sin agente, los de esa pestaña). Su fila va resaltada.
+    pub current: bool,
 }
 
 /// Un puerto, con el panel de midterm que lo lanzó (si lo lanzó uno).
@@ -205,6 +208,8 @@ struct RowAct {
 pub struct SmartPane {
     pub kind: Kind,
     selected: Option<RowKey>,
+    /// La fila del agente que tienes delante (`AgentRow::current`): de ahí parte el teclado.
+    current: Option<RowKey>,
     /// Desplazamiento de la lista, en píxeles.
     scroll: f32,
     /// Hay que asegurarse de que la fila elegida se ve (tras moverse con el teclado).
@@ -226,6 +231,7 @@ impl SmartPane {
         SmartPane {
             kind,
             selected: None,
+            current: None,
             scroll: 0.0,
             reveal: false,
             hits: Vec::new(),
@@ -258,6 +264,11 @@ impl SmartPane {
         self.scroll = 0.0;
     }
 
+    /// Olvida la fila elegida con el teclado, sin moverse (se va el foco).
+    pub fn clear_selection(&mut self) {
+        self.selected = None;
+    }
+
     // ───────────────────────── Teclado y ratón ─────────────────────────
 
     pub fn key(&mut self, ev: &KeyEvent, mods: ModifiersState) -> Intent {
@@ -275,6 +286,8 @@ impl SmartPane {
         };
         let n = self.rows.len();
         let cur = self.selected.and_then(|k| self.rows.iter().position(|r| r.key == k));
+        // Sin fila elegida, ↑ ↓ empiezan por el agente que tienes delante.
+        let here = self.current.and_then(|k| self.rows.iter().position(|r| r.key == k));
         let select = |me: &mut SmartPane, i: usize| {
             me.selected = me.rows.get(i).map(|r| r.key);
             me.reveal = true;
@@ -283,8 +296,12 @@ impl SmartPane {
         let row = cur.and_then(|i| self.rows.get(i)).cloned();
         match &ev.logical_key {
             Key::Named(NamedKey::Escape) => return Intent::Unfocus,
-            Key::Named(NamedKey::ArrowDown) if n > 0 => return select(self, cur.map_or(0, |i| (i + 1).min(n - 1))),
-            Key::Named(NamedKey::ArrowUp) if n > 0 => return select(self, cur.map_or(n - 1, |i| i.saturating_sub(1))),
+            Key::Named(NamedKey::ArrowDown) if n > 0 => {
+                return select(self, cur.map_or(here.unwrap_or(0), |i| (i + 1).min(n - 1)));
+            },
+            Key::Named(NamedKey::ArrowUp) if n > 0 => {
+                return select(self, cur.map_or(here.unwrap_or(n - 1), |i| i.saturating_sub(1)));
+            },
             Key::Named(NamedKey::Home) if n > 0 => return select(self, 0),
             Key::Named(NamedKey::End) if n > 0 => return select(self, n - 1),
             Key::Named(NamedKey::PageDown) if n > 0 => return select(self, cur.map_or(0, |i| (i + 5).min(n - 1))),
@@ -303,8 +320,8 @@ impl SmartPane {
             _ => {},
         }
         match (self.kind, ch.as_str()) {
-            (_, "j") if n > 0 => select(self, cur.map_or(0, |i| (i + 1).min(n - 1))),
-            (_, "k") if n > 0 => select(self, cur.map_or(n - 1, |i| i.saturating_sub(1))),
+            (_, "j") if n > 0 => select(self, cur.map_or(here.unwrap_or(0), |i| (i + 1).min(n - 1))),
+            (_, "k") if n > 0 => select(self, cur.map_or(here.unwrap_or(n - 1), |i| i.saturating_sub(1))),
             (_, "g") => row.and_then(|r| r.pane).map_or(Intent::None, Intent::Go),
             (Kind::Agents, "s") => match row {
                 Some(RowAct { pane: Some(p), working: true, .. }) => Intent::Interrupt(p),
@@ -618,6 +635,7 @@ impl SmartPane {
         }
         let mut headers: Vec<(f32, f32, &str, f32)> = Vec::new();
         let mut place: Vec<Option<Place>> = Vec::with_capacity(data.agents.len());
+        self.current = None;
         let mut top = (ch * 0.3).round();
         // Cuánto se ve la cabecera más visible de las de encima: con una del todo, la siguiente
         // lleva el aire que separa los grupos.
@@ -638,6 +656,9 @@ impl SmartPane {
             let sub = if a.status.state == State::Idle { 0.0 } else { sub_gap + small.h };
             let full = ui.h + 2.0 * pad_v + sub;
             let h = full * v.room();
+            if a.current && v.live && self.current.is_none() {
+                self.current = Some(RowKey::Pane(a.pane));
+            }
             let slot = v.live.then(|| {
                 self.rows.push(RowAct {
                     key: RowKey::Pane(a.pane),
@@ -694,16 +715,30 @@ impl SmartPane {
             let r = Rect::new(body.x, y, body.w, h);
             let selected = self.selected == Some(RowKey::Pane(a.pane));
             let hovered = matches!(self.hover, Some(Hit::Row(j) | Hit::Button(j, _)) if Some(j) == slot);
+            // El agente que tienes delante va en relieve (como el filtro elegido de la barra
+            // lateral), también sin el foco en la lista; la fila elegida con el teclado, en el
+            // color de acento.
             let glow = match (selected, focused, hovered) {
                 (true, true, _) => Some((theme.accent, 0.12)),
-                (true, false, _) | (_, _, true) => Some((theme.fg, 0.05)),
+                (true, false, _) | (_, _, true) => Some((theme.fg, if a.current { 0.11 } else { 0.05 })),
+                _ if a.current => Some((theme.fg, 0.07)),
                 _ => None,
             };
-            if let Some((c, a)) = glow {
-                ctx.rounded(L_TERM, Rect::new(r.x + inset, y, r.w - 2.0 * inset, full), (6.0 * s).round(), c.alpha(a));
-            }
             // Fondo de la fila, para recortar el hueco de la insignia sobre el logo.
-            let row_bg = glow.map_or(opaque, |(c, a)| opaque.mix(c, a));
+            let row_bg = glow.map_or(opaque, |(c, k)| opaque.mix(c, k));
+            let (boxr, radius) = (Rect::new(r.x + inset, y, r.w - 2.0 * inset, full), (6.0 * s).round());
+            match glow {
+                Some((c, k)) if a.current => {
+                    // El borde, algo más marcado que el relleno.
+                    let edge = if selected && focused { 0.45 } else { k + if theme.dark { 0.06 } else { 0.1 } };
+                    let lip = (0.5 * s).round().max(1.0);
+                    ctx.rounded(L_TERM, boxr, radius, opaque.mix(c, edge));
+                    let inner = Rect::new(boxr.x + lip, boxr.y + lip, boxr.w - 2.0 * lip, boxr.h - 2.0 * lip);
+                    ctx.rounded(L_TERM, inner, radius - lip, row_bg);
+                },
+                Some((c, k)) => ctx.rounded(L_TERM, boxr, radius, c.alpha(k)),
+                None => {},
+            }
             if let Some(slot) = slot {
                 self.hits.push((r, Hit::Row(slot)));
             }
@@ -1563,7 +1598,7 @@ mod tests {
             background: 0,
             precise: false,
         };
-        AgentRow { pane, status, project: project.into(), topic: None, here: false }
+        AgentRow { pane, status, project: project.into(), topic: None, here: false, current: false }
     }
 
     #[test]

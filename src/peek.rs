@@ -23,7 +23,7 @@ use alacritty_terminal::Term;
 use unicode_width::UnicodeWidthChar;
 use winit::event_loop::EventLoopProxy;
 
-use crate::config::{Color, Theme};
+use crate::config::Color;
 use crate::draw::{truncate, Ctx};
 use crate::font;
 use crate::i18n::{self, S};
@@ -359,6 +359,7 @@ pub enum Body {
         first: usize,
         focus: Option<usize>,
         lines: Vec<CodeLine>,
+        lang: &'static syntax::Lang,
     },
     Entries {
         items: Vec<(String, bool)>,
@@ -513,7 +514,7 @@ fn code(path: &Path, text: &str, complete: bool, focus: Option<usize>) -> (Body,
             CodeLine { text, spans }
         })
         .collect();
-    (Body::Code { first, focus, lines: shown }, complete.then_some(total))
+    (Body::Code { first, focus, lines: shown, lang }, complete.then_some(total))
 }
 
 /// Primeras entradas por nombre (las ocultas al final) y cuántas hay.
@@ -839,26 +840,6 @@ pub fn draw_underline(ctx: &mut Ctx, hit: &PathHit, origin: (f32, f32), offset: 
     }
 }
 
-fn tok_style(t: &Theme, tok: Tok) -> (Color, u8) {
-    let color = match tok {
-        Tok::Plain => t.fg,
-        Tok::Keyword => t.ansi[5],
-        Tok::Str => t.ansi[2],
-        Tok::Comment => t.muted,
-        Tok::Number | Tok::Const => t.ansi[3],
-        Tok::Func | Tok::Heading => t.ansi[4],
-        Tok::Type | Tok::Tag => t.ansi[6],
-        Tok::Attr => t.ansi[if t.dark { 12 } else { 4 }],
-        Tok::Punct => t.fg.mix(t.bg, 0.3),
-    };
-    let style = match tok {
-        Tok::Comment => font::ITALIC,
-        Tok::Heading => font::BOLD,
-        _ => font::REGULAR,
-    };
-    (color, style)
-}
-
 /// Ancho en columnas de una línea con los tabuladores expandidos.
 fn columns(text: &str) -> usize {
     text.chars().fold(0, |col, c| col + if c == '\t' { TAB - col % TAB } else { c.width().unwrap_or(0) })
@@ -899,7 +880,7 @@ pub fn draw_card(ctx: &mut Ctx, p: &Preview, mouse: (f32, f32), row: (f32, f32),
     let mut code_win = (0, 0);
     let mut image = (0.0, 0.0);
     let (body_w, body_h) = match &p.body {
-        Body::Code { first, focus, lines } => {
+        Body::Code { first, focus, lines, .. } => {
             let fit = ((room / ch).floor() as usize).clamp(1, lines.len().max(1));
             // Si no caben todas, que se vea la línea de `:42`.
             let skip = focus.map_or(0, |f| (f - first).saturating_sub(fit / 3)).min(lines.len() - fit.min(lines.len()));
@@ -968,7 +949,7 @@ pub fn draw_card(ctx: &mut Ctx, p: &Preview, mouse: (f32, f32), row: (f32, f32),
     let clip = x + w - pad;
 
     match &p.body {
-        Body::Code { first, focus, lines } => {
+        Body::Code { first, focus, lines, lang } => {
             let digits = (first + lines.len()).to_string().len();
             let gutter = left + digits as f32 * cw;
             let code_x = gutter + 2.0 * cw;
@@ -1012,7 +993,8 @@ pub fn draw_card(ctx: &mut Ctx, p: &Preview, mouse: (f32, f32), row: (f32, f32),
                         break;
                     }
                     if c != ' ' && c != '\t' && cols > 0 {
-                        let (color, style) = tok_style(theme, l.spans.get(si).map_or(Tok::Plain, |s| s.1));
+                        let tok = l.spans.get(si).map_or(Tok::Plain, |s| s.1);
+                        let (color, style) = syntax::paint(lang, tok, theme.dark);
                         // Tapado, del mismo color: los del resaltado dirían qué forma tiene.
                         let (c, color) = if crate::redact::hides(hide, ci) { ('•', theme.muted) } else { (c, color) };
                         ctx.glyph(L_TOP, c, style, cx, ly, color);
@@ -1155,7 +1137,7 @@ mod tests {
         std::fs::write(dir.join("empty.txt"), "").unwrap();
 
         let p = load(&dir.join("main.js"), Some(30), (100, 100));
-        let Body::Code { first, focus, lines } = &p.body else { panic!("código") };
+        let Body::Code { first, focus, lines, .. } = &p.body else { panic!("código") };
         assert_eq!((*focus, lines.len()), (Some(30), CODE_LINES));
         assert!(*first <= 30 && first + lines.len() > 30);
         assert_eq!(lines[30 - first].text, "let a30 = 30;");

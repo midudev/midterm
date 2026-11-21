@@ -43,6 +43,7 @@ per_window! {
     history_wheel: f64 = 0.0,
     prefs: Option<Prefs> = None,
     prefs_wheel: f64 = 0.0,
+    stats: Option<crate::stats::StatsView> = None,
     preedit: Option<String> = None,
     hovered_block: Option<(usize, u64)> = None,
     hovered_link: Option<(usize, LinkHit)> = None,

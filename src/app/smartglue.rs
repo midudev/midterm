@@ -166,9 +166,17 @@ impl App {
                         unseen = true;
                     }
                     let here = win.current && ti == win.active && !tab.root.is_folded(id);
+                    let current = here && id == tab.focused;
                     let topic = super::pane_topic(p);
-                    out.push(AgentRow { pane: id, status, project: p.cwd_label.clone(), topic, here });
+                    out.push(AgentRow { pane: id, status, project: p.cwd_label.clone(), topic, here, current });
                 });
+            }
+        }
+        // Con el foco en un panel sin agente (un terminal al lado, el propio panel de agentes),
+        // los de la pestaña activa.
+        if !out.iter().any(|a| a.current) {
+            for a in out.iter_mut().filter(|a| a.here) {
+                a.current = true;
             }
         }
         smart::group_agents(&mut out);
@@ -534,7 +542,13 @@ impl App {
             Intent::None => {},
             Intent::Redraw => self.redraw(),
             Intent::Close => self.close_pane(id),
-            Intent::Go(pane) => self.go_to_pane(pane),
+            Intent::Go(pane) => {
+                // El foco se va al agente: su fila ya sale resaltada (`AgentRow::current`).
+                if let Some(sp) = self.smart.get_mut(&id) {
+                    sp.clear_selection();
+                }
+                self.go_to_pane(pane);
+            },
             Intent::Archive(pane) => self.archive_agent(pane),
             // Esc, como al pulsarlo en el panel del agente (Claude Code y Codex paran el turno).
             Intent::Interrupt(pane) => {

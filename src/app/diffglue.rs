@@ -67,9 +67,10 @@ impl App {
         self.active_reader().is_some_and(|d| d.focused)
     }
 
-    /// El panel ocupa todo el contenido: no hace falta dibujar el terminal.
+    /// El panel (o la página de uso de los agentes) ocupa todo el contenido: no hace falta
+    /// dibujar el terminal.
     pub(super) fn diff_covers(&self) -> bool {
-        self.active_reader().is_some_and(|d| d.covers)
+        self.active_reader().is_some_and(|d| d.covers) || self.stats.is_some()
     }
 
     /// Área para los paneles del terminal dentro de `content` (descontando el panel acoplado).
@@ -136,6 +137,11 @@ impl App {
     }
 
     pub(super) fn close_diff(&mut self) {
+        // Lo editado a mano se guarda; si no se puede, el panel sigue abierto con el aviso.
+        if let Some(Err(msg)) = self.diff.as_mut().map(DiffView::stop_edit) {
+            self.toast(msg);
+            return;
+        }
         if self.file_panel.take().is_some() || self.diff.take().is_some() {
             self.relayout();
             self.set_cursor_icon(CursorIcon::Default);
@@ -181,11 +187,48 @@ impl App {
             return;
         }
         d.loading = false;
-        d.set_data(set);
+        let notice = d.set_data(set);
         if std::mem::take(&mut d.pending) {
             self.reload_diff();
         }
+        if let Some(msg) = notice {
+            self.toast(msg);
+        }
         self.redraw();
+    }
+
+    /// Deja de editar a mano (guardando) al pasar el foco a otra cosa. false si no se ha podido.
+    pub(super) fn diff_stop_edit(&mut self) -> bool {
+        let Some(d) = self.active_reader_mut() else { return true };
+        match d.finish_edit() {
+            Intent::Toast(msg) => {
+                self.toast(msg);
+                false
+            },
+            i => {
+                self.diff_intent(i);
+                true
+            },
+        }
+    }
+
+    /// Al salir de la app: se guarda lo editado a mano.
+    pub(super) fn diff_save_on_exit(&mut self) {
+        if let Some(d) = self.diff.as_mut() {
+            let _ = d.stop_edit();
+        }
+    }
+
+    /// Texto del método de entrada con el panel enfocado. true si el panel se lo queda.
+    pub(super) fn diff_text(&mut self, text: &str) -> bool {
+        if !self.diff_focused() {
+            return false;
+        }
+        if let Some(d) = self.active_reader_mut().filter(|d| d.editing()) {
+            let i = d.edit_text(text);
+            self.diff_intent(i);
+        }
+        true
     }
 
     fn diff_intent(&mut self, i: Intent) {
@@ -201,8 +244,17 @@ impl App {
                 self.clipboard.set(&path);
                 self.toast(crate::i18n::tf(crate::i18n::S::PathCopied, &[&path]));
             },
+            Intent::Clipboard(text) => self.clipboard.set(&text),
             Intent::Reload => self.reload_reader(),
+            Intent::Toast(msg) => self.toast(msg),
+            Intent::Stale(msg) => {
+                self.toast(msg);
+                self.reload_reader();
+            },
             Intent::Unfocus => {
+                if !self.diff_stop_edit() {
+                    return;
+                }
                 if let Some(d) = self.active_reader_mut() {
                     d.focused = false;
                 }
@@ -236,8 +288,17 @@ impl App {
             Key::Named(NamedKey::ArrowRight) => "→".into(),
             Key::Named(NamedKey::ArrowUp) => "↑".into(),
             Key::Named(NamedKey::ArrowDown) => "↓".into(),
+            Key::Named(NamedKey::Backspace) => "⌫".into(),
             _ => return false,
         };
+        // Editando a mano: ⌘S, ⌘Z, ⌘C, ⌘V… son de la edición.
+        if !alt && !ctrl && self.active_reader().is_some_and(|d| d.focused && d.editing()) {
+            let paste = (key == "v").then(|| self.clipboard.get());
+            if let Some(i) = self.active_reader_mut().and_then(|d| d.edit_cmd(&key, shift, paste)) {
+                self.diff_intent(i);
+                return true;
+            }
+        }
         if key == "e" && !alt && !ctrl && !shift {
             self.toggle_diff();
             return true;
@@ -293,14 +354,19 @@ impl App {
         if button != MouseButton::Left {
             return d.contains(x, y);
         }
-        match d.press(x, y) {
+        let shift = self.mods.shift_key();
+        let Some(d) = self.active_reader_mut() else { return false };
+        match d.press(x, y, shift) {
             Some(i) => {
                 self.diff_intent(i);
                 true
             },
             None => {
-                // Clic en el terminal: el foco vuelve a él.
-                if d.focused {
+                // Clic en el terminal: lo editado se guarda y el foco vuelve a él.
+                if !self.diff_stop_edit() {
+                    return true;
+                }
+                if let Some(d) = self.active_reader_mut().filter(|d| d.focused) {
                     d.focused = false;
                     self.redraw();
                 }
