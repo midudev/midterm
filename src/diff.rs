@@ -66,6 +66,8 @@ pub struct Line {
 
 #[derive(Debug)]
 pub struct Hunk {
+    pub old_start: u32,
+    pub old_len: u32,
     pub new_start: u32,
     pub new_len: u32,
     /// Líneas `first..end` del fichero.
@@ -349,6 +351,8 @@ fn untracked_file(root: &Path, path: String) -> FileDiff {
                 f.push_line(Kind::Add, 0, i, &l);
             }
             f.hunks.push(Hunk {
+                old_start: 0,
+                old_len: 0,
                 new_start: if n == 0 { 0 } else { 1 },
                 new_len: n,
                 first: 0,
@@ -440,7 +444,11 @@ impl FileDiff {
             for l in &h.lines {
                 f.push_line(l.kind, l.old, l.new, l.text);
             }
+            let old_start = h.lines.iter().find(|l| l.old > 0).map_or(0, |l| l.old);
+            let old_len = h.lines.iter().filter(|l| !matches!(l.kind, Kind::Add)).count() as u32;
             f.hunks.push(Hunk {
+                old_start,
+                old_len,
                 new_start: h.new_start,
                 new_len: h.new_len,
                 first,
@@ -858,6 +866,8 @@ fn parse_unified(out: &str, files: &mut Vec<FileDiff>) {
             old_left = ol;
             new_left = nl;
             f.hunks.push(Hunk {
+                old_start: os,
+                old_len: ol,
                 new_start: ns,
                 new_len: nl,
                 first: f.lines.len(),
@@ -899,6 +909,75 @@ pub fn from_unified(text: &str, sources: &[(&str, &str)]) -> DiffSet {
         files,
         error: None,
         omitted: 0,
+    }
+}
+
+/// Construye un patch unificado válido para un único hunk de `file`.
+pub fn hunk_patch(file: &FileDiff, hi: usize) -> Option<String> {
+    let h = file.hunks.get(hi)?;
+    if h.first >= h.end || file.binary {
+        return None;
+    }
+    let old_path = file.old_path.as_deref().unwrap_or(&file.path);
+    let mut out = String::new();
+    out.push_str(&format!("diff --git a/{old_path} b/{}\n", file.path));
+    match file.status {
+        Status::Added | Status::Untracked => {
+            out.push_str("--- /dev/null\n");
+            out.push_str(&format!("+++ b/{}\n", file.path));
+        },
+        Status::Deleted => {
+            out.push_str(&format!("--- a/{old_path}\n"));
+            out.push_str("+++ /dev/null\n");
+        },
+        _ => {
+            out.push_str(&format!("--- a/{old_path}\n"));
+            out.push_str(&format!("+++ b/{}\n", file.path));
+        },
+    }
+    out.push_str(&format!("@@ -{},{} +{},{} @@\n", h.old_start, h.old_len, h.new_start, h.new_len));
+    for line in &file.lines[h.first..h.end] {
+        let prefix = match line.kind {
+            Kind::Ctx => ' ',
+            Kind::Add => '+',
+            Kind::Del => '-',
+        };
+        out.push(prefix);
+        out.push_str(file.text(line));
+        out.push('\n');
+    }
+    Some(out)
+}
+
+/// Acepta (`stage = true`, `git apply --cached`) o descarta (`stage = false`, `git apply --reverse`)
+/// un único hunk del diff.
+pub fn apply_hunk(root: &Path, file: &FileDiff, hi: usize, stage: bool) -> Result<(), String> {
+    use std::io::Write;
+    if file.status == Status::Untracked {
+        if stage {
+            git(root, &["add", "--", &file.path])?;
+            return Ok(());
+        } else {
+            return std::fs::remove_file(root.join(&file.path)).map_err(|e| e.to_string());
+        }
+    }
+    let patch = hunk_patch(file, hi).ok_or_else(|| "invalid hunk".to_string())?;
+    let mut cmd = Command::new("git");
+    cmd.current_dir(root)
+        .args(["apply", "--unidiff-zero", if stage { "--cached" } else { "--reverse" }, "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(patch.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        Err(if err.is_empty() { "git apply failed".into() } else { err })
     }
 }
 

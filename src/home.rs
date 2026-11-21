@@ -6,6 +6,7 @@
 //! Como los paneles inteligentes, este módulo es solo la vista y la edición del texto: lo que
 //! hay que hacer vuelve como `Intent` y lo hace la App (`app/homeglue.rs`).
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use crate::font::{self, Fonts};
 use crate::i18n::{t, S};
 use crate::icons::Icon;
 use crate::layout::Rect;
+use crate::models::{self, ModelOption};
 use crate::renderer::{L_CURSOR, L_TERM, L_TOP};
 use crate::voice::Phase as VoicePhase;
 
@@ -35,6 +37,17 @@ enum PromptArg {
     Flag(&'static str),
 }
 
+/// Cómo recibe cada agente el modelo elegido en modo interactivo.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModelFlag {
+    /// El CLI no acepta `--model` en modo interactivo.
+    None,
+    /// `--model 'id'`
+    Space(&'static str),
+    /// `--model='id'`
+    Equals(&'static str),
+}
+
 /// Cómo se abre cada agente (comprobado con el `--help` de cada uno).
 struct Launcher {
     agent: Agent,
@@ -42,6 +55,8 @@ struct Launcher {
     prompt: PromptArg,
     /// Opción para que actúe sin pedir permiso.
     full: &'static str,
+    /// Opción para elegir el modelo, si el modo interactivo la admite.
+    model: ModelFlag,
 }
 
 const LAUNCHERS: &[Launcher] = &[
@@ -50,34 +65,90 @@ const LAUNCHERS: &[Launcher] = &[
         bin: "claude",
         prompt: PromptArg::Positional,
         full: "--dangerously-skip-permissions",
+        model: ModelFlag::Space("--model"),
     },
     Launcher {
         agent: Agent::Codex,
         bin: "codex",
         prompt: PromptArg::Positional,
         full: "--dangerously-bypass-approvals-and-sandbox",
+        model: ModelFlag::Space("--model"),
     },
-    Launcher { agent: Agent::Gemini, bin: "gemini", prompt: PromptArg::Flag("-i"), full: "--yolo" },
-    Launcher { agent: Agent::Grok, bin: "grok", prompt: PromptArg::Positional, full: "--always-approve" },
+    Launcher {
+        agent: Agent::Gemini,
+        bin: "gemini",
+        prompt: PromptArg::Flag("-i"),
+        full: "--yolo",
+        model: ModelFlag::Space("--model"),
+    },
+    Launcher {
+        agent: Agent::Grok,
+        bin: "grok",
+        prompt: PromptArg::Positional,
+        full: "--always-approve",
+        model: ModelFlag::Space("--model"),
+    },
     Launcher {
         agent: Agent::Antigravity,
         bin: "agy",
         prompt: PromptArg::Flag("-i"),
         full: "--dangerously-skip-permissions",
+        model: ModelFlag::Space("--model"),
     },
-    Launcher { agent: Agent::Cursor, bin: "cursor-agent", prompt: PromptArg::Positional, full: "--force" },
-    Launcher { agent: Agent::Copilot, bin: "copilot", prompt: PromptArg::Flag("-i"), full: "--allow-all" },
-    Launcher { agent: Agent::OpenCode, bin: "opencode", prompt: PromptArg::Flag("--prompt"), full: "--auto" },
-    Launcher { agent: Agent::Junie, bin: "junie", prompt: PromptArg::Flag("--prompt"), full: "--brave" },
+    Launcher {
+        agent: Agent::Cursor,
+        bin: "cursor-agent",
+        prompt: PromptArg::Positional,
+        full: "--force",
+        model: ModelFlag::Space("--model"),
+    },
+    Launcher {
+        agent: Agent::Copilot,
+        bin: "copilot",
+        prompt: PromptArg::Flag("-i"),
+        full: "--allow-all",
+        model: ModelFlag::Space("--model"),
+    },
+    Launcher {
+        agent: Agent::OpenCode,
+        bin: "opencode",
+        prompt: PromptArg::Flag("--prompt"),
+        full: "--auto",
+        model: ModelFlag::None,
+    },
+    Launcher {
+        agent: Agent::Junie,
+        bin: "junie",
+        prompt: PromptArg::Flag("--prompt"),
+        full: "--brave",
+        model: ModelFlag::Equals("--model"),
+    },
 ];
 
 impl Launcher {
     /// La orden para la shell: el agente, sus opciones y el mensaje (si hay).
-    fn command(&self, prompt: &str, full: bool) -> String {
+    fn command(&self, prompt: &str, full: bool, model: Option<&str>) -> String {
         let mut cmd = self.bin.to_string();
         if full {
             cmd.push(' ');
             cmd.push_str(self.full);
+        }
+        if let Some(m) = model.filter(|m| !m.is_empty()) {
+            match self.model {
+                ModelFlag::None => {},
+                ModelFlag::Space(f) => {
+                    cmd.push(' ');
+                    cmd.push_str(f);
+                    cmd.push(' ');
+                    cmd.push_str(&quote(m));
+                },
+                ModelFlag::Equals(f) => {
+                    cmd.push(' ');
+                    cmd.push_str(f);
+                    cmd.push('=');
+                    cmd.push_str(&quote(m));
+                },
+            }
         }
         if !prompt.is_empty() {
             if let PromptArg::Flag(f) = self.prompt {
@@ -175,10 +246,21 @@ fn prefs_path() -> PathBuf {
     config::data_dir().join("home")
 }
 
-fn load_prefs() -> (Option<String>, bool) {
+fn load_prefs() -> (Option<String>, bool, HashMap<String, String>) {
     let s = std::fs::read_to_string(prefs_path()).unwrap_or_default();
     let get = |k: &str| s.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).map(str::trim);
-    (get("agent").map(str::to_string), get("full") == Some("1"))
+    let mut models = HashMap::new();
+    for line in s.lines() {
+        if let Some(rest) = line.strip_prefix("model.") {
+            if let Some((bin, id)) = rest.split_once('=') {
+                let (bin, id) = (bin.trim(), id.trim());
+                if !bin.is_empty() && !id.is_empty() {
+                    models.insert(bin.to_string(), id.to_string());
+                }
+            }
+        }
+    }
+    (get("agent").map(str::to_string), get("full") == Some("1"), models)
 }
 
 /// Carpetas recientes que se recuerdan.
@@ -303,6 +385,8 @@ pub enum Intent {
     /// Ha abierto el menú de carpetas: hay que darle las recientes y las de los paneles abiertos
     /// (`set_projects`).
     FolderMenu,
+    /// Hay que refrescar los modelos del agente en segundo plano (si usa subcomando CLI).
+    LoadModels(Agent),
     /// Elegir otra carpeta en el diálogo de macOS.
     ChooseFolder,
     /// Trabajar en otra carpeta: la shell de debajo se abre de nuevo allí (`set_cwd`).
@@ -317,6 +401,7 @@ enum Hit {
     Attach,
     Mic,
     Agent,
+    Model,
     /// El logo del agente, que hace de prompt: también abre el menú de agentes.
     Logo,
     Send,
@@ -330,6 +415,7 @@ enum Hit {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Menu {
     Agent,
+    Model,
     Folder,
 }
 
@@ -394,9 +480,16 @@ pub struct Home {
     /// Agentes instalados (índices de `LAUNCHERS`) y el elegido.
     agents: Vec<usize>,
     agent: usize,
+    /// Modelos disponibles por agente y modelo elegido por binario (`None` = por defecto).
+    models: HashMap<Agent, Vec<ModelOption>>,
+    selected_models: HashMap<String, String>,
+    models_loading: HashSet<Agent>,
     full: bool,
     menu: Option<Menu>,
     menu_sel: usize,
+    menu_scroll: usize,
+    menu_visible: usize,
+    menu_wheel_acc: f32,
     projects: Vec<PathBuf>,
     hits: Vec<(Rect, Hit)>,
     hover: Option<Hit>,
@@ -417,6 +510,7 @@ pub struct Home {
     goal_x: Option<f32>,
     /// Botones de los menús, para colgarlos de ellos, y si el de agentes se abrió desde el logo.
     agent_chip: Rect,
+    model_chip: Rect,
     folder_chip: Rect,
     logo_rect: Rect,
     menu_at_logo: bool,
@@ -432,8 +526,13 @@ impl Home {
         if agents.is_empty() {
             agents = (0..LAUNCHERS.len()).collect();
         }
-        let (saved, full) = load_prefs();
+        let (saved, full, selected_models) = load_prefs();
         let agent = saved.and_then(|b| agents.iter().copied().find(|&i| LAUNCHERS[i].bin == b)).unwrap_or(agents[0]);
+        let mut models = HashMap::new();
+        for &i in &agents {
+            let a = LAUNCHERS[i].agent;
+            models.insert(a, models::instant_models(a));
+        }
         let branch = git_branch(&cwd);
         Home {
             text: String::new(),
@@ -443,9 +542,15 @@ impl Home {
             branch,
             agents,
             agent,
+            models,
+            selected_models,
+            models_loading: HashSet::new(),
             full,
             menu: None,
             menu_sel: 0,
+            menu_scroll: 0,
+            menu_visible: 12,
+            menu_wheel_acc: 0.0,
             projects: Vec::new(),
             hits: Vec::new(),
             hover: None,
@@ -459,6 +564,7 @@ impl Home {
             scrolled_at: None,
             goal_x: None,
             agent_chip: Rect::default(),
+            model_chip: Rect::default(),
             folder_chip: Rect::default(),
             logo_rect: Rect::default(),
             menu_at_logo: false,
@@ -467,9 +573,67 @@ impl Home {
     }
 
     fn save_prefs(&self) {
-        let body = format!("agent={}\nfull={}\n", LAUNCHERS[self.agent].bin, u8::from(self.full));
+        let mut body = format!("agent={}\nfull={}\n", LAUNCHERS[self.agent].bin, u8::from(self.full));
+        let mut entries: Vec<(&String, &String)> = self.selected_models.iter().collect();
+        entries.sort_by(|a, b| a.0.cmp(b.0));
+        for (bin, id) in entries {
+            body.push_str(&format!("model.{bin}={id}\n"));
+        }
         let _ = std::fs::create_dir_all(config::data_dir());
         let _ = std::fs::write(prefs_path(), body);
+    }
+
+    pub fn current_agent(&self) -> Agent {
+        LAUNCHERS[self.agent].agent
+    }
+
+    pub fn set_models(&mut self, agent: Agent, list: Vec<ModelOption>) {
+        self.models_loading.remove(&agent);
+        if !list.is_empty() {
+            self.models.insert(agent, list);
+        }
+        if self.menu == Some(Menu::Model) && self.current_agent() == agent {
+            self.menu_sel = self.current_model_index();
+            self.clamp_menu_scroll();
+        }
+    }
+
+    pub fn set_models_loading(&mut self, agent: Agent, loading: bool) {
+        if loading {
+            self.models_loading.insert(agent);
+        } else {
+            self.models_loading.remove(&agent);
+        }
+    }
+
+    fn agent_supports_model(&self) -> bool {
+        LAUNCHERS[self.agent].model != ModelFlag::None
+    }
+
+    fn current_model_id(&self) -> Option<&str> {
+        self.selected_models.get(LAUNCHERS[self.agent].bin).map(String::as_str)
+    }
+
+    fn current_model_list(&self) -> &[ModelOption] {
+        self.models.get(&self.current_agent()).map_or(&[], Vec::as_slice)
+    }
+
+    fn current_model_index(&self) -> usize {
+        match self.current_model_id() {
+            None => 0,
+            Some(id) => self.current_model_list().iter().position(|m| m.id == id).map_or(0, |i| i + 1),
+        }
+    }
+
+    fn current_model_label(&self) -> String {
+        match self.current_model_id() {
+            None => t(S::HomeModelDefault).to_string(),
+            Some(id) => self
+                .current_model_list()
+                .iter()
+                .find(|m| m.id == id)
+                .map_or_else(|| id.to_string(), |m| m.label.clone()),
+        }
     }
 
     pub fn cwd(&self) -> &Path {
@@ -498,7 +662,7 @@ impl Home {
 
     /// La orden que abre el agente elegido con lo escrito.
     pub fn launch_command(&self) -> String {
-        LAUNCHERS[self.agent].command(self.text.trim(), self.full)
+        LAUNCHERS[self.agent].command(self.text.trim(), self.full, self.current_model_id())
     }
 
     fn submit(&mut self) -> Intent {
@@ -745,7 +909,8 @@ impl Home {
                 let i = self.agents.iter().position(|&a| a == self.agent).unwrap_or(0);
                 self.agent = self.agents[if shift { (i + n - 1) % n } else { (i + 1) % n }];
                 self.save_prefs();
-                return Intent::Redraw;
+                let a = self.current_agent();
+                return if models::supports_cli_fetch(a) { Intent::LoadModels(a) } else { Intent::Redraw };
             },
             Some(NamedKey::Space) if !ctrl => {
                 self.insert(" ");
@@ -829,20 +994,62 @@ impl Home {
         }
     }
 
+    /// Acciones de edición/navegación disparadas desde la barra de menús.
+    pub fn menu_edit(&mut self, cmd: &str) -> Option<Intent> {
+        if self.menu.is_some() {
+            return None;
+        }
+        match cmd {
+            "a" => {
+                self.all = !self.text.is_empty();
+                Some(Intent::Redraw)
+            },
+            "c" if self.all => Some(Intent::Copy(self.text.clone())),
+            "x" if self.all => {
+                let t = std::mem::take(&mut self.text);
+                self.cursor = 0;
+                self.all = false;
+                Some(Intent::Copy(t))
+            },
+            "up" => Some(self.move_to(0)),
+            "down" => Some(self.move_to(self.text.len())),
+            _ => None,
+        }
+    }
+
     fn menu_len(&self) -> usize {
         match self.menu {
             Some(Menu::Agent) => self.agents.len(),
+            Some(Menu::Model) => self.current_model_list().len() + 1,
             Some(Menu::Folder) => self.projects.len() + 1,
             None => 0,
         }
+    }
+
+    fn clamp_menu_scroll(&mut self) {
+        let len = self.menu_len();
+        let vis = self.menu_visible.max(1);
+        let max_scroll = len.saturating_sub(vis);
+        if self.menu_sel < self.menu_scroll {
+            self.menu_scroll = self.menu_sel;
+        } else if self.menu_sel >= self.menu_scroll + vis {
+            self.menu_scroll = self.menu_sel + 1 - vis;
+        }
+        self.menu_scroll = self.menu_scroll.min(max_scroll);
     }
 
     fn menu_key(&mut self, ev: &KeyEvent) -> Intent {
         let n = self.menu_len().max(1);
         match &ev.logical_key {
             Key::Named(NamedKey::Escape | NamedKey::Tab) => self.menu = None,
-            Key::Named(NamedKey::ArrowDown) => self.menu_sel = (self.menu_sel + 1) % n,
-            Key::Named(NamedKey::ArrowUp) => self.menu_sel = (self.menu_sel + n - 1) % n,
+            Key::Named(NamedKey::ArrowDown) => {
+                self.menu_sel = (self.menu_sel + 1) % n;
+                self.clamp_menu_scroll();
+            },
+            Key::Named(NamedKey::ArrowUp) => {
+                self.menu_sel = (self.menu_sel + n - 1) % n;
+                self.clamp_menu_scroll();
+            },
             Key::Named(NamedKey::Enter | NamedKey::Space) => return self.pick(self.menu_sel),
             _ => return Intent::None,
         }
@@ -851,10 +1058,14 @@ impl Home {
 
     fn open_menu(&mut self, m: Menu) {
         self.menu = Some(m);
+        self.menu_scroll = 0;
+        self.menu_wheel_acc = 0.0;
         self.menu_sel = match m {
             Menu::Agent => self.agents.iter().position(|&a| a == self.agent).unwrap_or(0),
+            Menu::Model => self.current_model_index(),
             Menu::Folder => self.projects.iter().position(|p| *p == self.cwd).unwrap_or(0),
         };
+        self.clamp_menu_scroll();
     }
 
     fn pick(&mut self, i: usize) -> Intent {
@@ -865,6 +1076,17 @@ impl Home {
                     self.agent = a;
                     self.save_prefs();
                 }
+                let a = self.current_agent();
+                if models::supports_cli_fetch(a) { Intent::LoadModels(a) } else { Intent::Redraw }
+            },
+            Some(Menu::Model) => {
+                let bin = LAUNCHERS[self.agent].bin;
+                if i == 0 {
+                    self.selected_models.remove(bin);
+                } else if let Some(opt) = self.current_model_list().get(i - 1) {
+                    self.selected_models.insert(bin.to_string(), opt.id.clone());
+                }
+                self.save_prefs();
                 Intent::Redraw
             },
             Some(Menu::Folder) => match self.projects.get(i) {
@@ -936,6 +1158,11 @@ impl Home {
                 self.menu_at_logo = h == Hit::Logo;
                 Intent::Redraw
             },
+            Some(Hit::Model) => {
+                self.open_menu(Menu::Model);
+                let a = self.current_agent();
+                if models::supports_cli_fetch(a) { Intent::LoadModels(a) } else { Intent::Redraw }
+            },
             Some(Hit::Folder) => {
                 self.open_menu(Menu::Folder);
                 Intent::FolderMenu
@@ -985,9 +1212,37 @@ impl Home {
         }
     }
 
-    /// Rueda o trackpad sobre la pantalla: mueve el mensaje si no cabe. true si hay que repintar.
+    /// Rueda o trackpad sobre la pantalla: mueve el menú abierto o el mensaje si no cabe.
+    /// true si hay que repintar.
     pub fn wheel(&mut self, delta: MouseScrollDelta) -> bool {
-        if self.menu.is_some() || self.max_scroll() <= 0.0 {
+        if self.menu.is_some() {
+            let max = self.menu_len().saturating_sub(self.menu_visible.max(1));
+            if max == 0 {
+                return false;
+            }
+            let step: isize = match delta {
+                MouseScrollDelta::LineDelta(_, dy) => {
+                    if dy > 0.0 { -1 } else if dy < 0.0 { 1 } else { 0 }
+                },
+                MouseScrollDelta::PixelDelta(p) => {
+                    self.menu_wheel_acc -= p.y as f32;
+                    let row = self.line_h.max(24.0);
+                    let s = (self.menu_wheel_acc / row).trunc() as isize;
+                    self.menu_wheel_acc -= s as f32 * row;
+                    s
+                },
+            };
+            if step == 0 {
+                return false;
+            }
+            let next = (self.menu_scroll as isize + step).clamp(0, max as isize) as usize;
+            if next != self.menu_scroll {
+                self.menu_scroll = next;
+                return true;
+            }
+            return false;
+        }
+        if self.max_scroll() <= 0.0 {
             return false;
         }
         let now = Instant::now();
@@ -1467,19 +1722,23 @@ impl Home {
             end = right - ctx.keys_width("esc");
         }
 
-        // El agente (su nombre: el logo ya está en el prompt) y, al lado, los permisos.
+        // El agente (su nombre: el logo ya está en el prompt), su modelo y, al lado, los permisos.
         let ch = (u * 1.5).round();
         let cy = (y + (bar_h - ch) / 2.0).round();
+        let cp = (u * 0.4).round();
         let access = t(if self.full { S::HomeFullAccess } else { S::HomeAskFirst });
         let aw = Self::chip_w(ctx, true, access);
         let tab = ctx.keys_width("⇥");
         let gap = (u * 0.5).round();
-        let room = end - u - tx - gap - tab - u * 1.2 - aw;
+        let chip_gap = (u * 0.8).round();
+        let has_model = self.agent_supports_model();
+        let model_reserve = if has_model { (u * 5.0).round() } else { 0.0 };
+        let room = end - u - tx - gap - tab - chip_gap - aw - model_reserve;
         let name = crate::agentstatus::agent_name(LAUNCHERS[self.agent].agent);
         let name = ctx.fit(&name, room.max(u), BODY);
         let nw = Self::chip_w(ctx, false, &name);
         // El fondo del agente abarca también su tecla: ⇥ cambia de agente.
-        let chip = Rect::new(tx - (u * 0.4).round(), cy, (nw + gap + tab + 2.0 * (u * 0.4)).round(), ch);
+        let chip = Rect::new(tx - cp, cy, (nw + gap + tab + 2.0 * cp).round(), ch);
         let over = self.hover_bg(ctx, chip, Hit::Agent);
         let open = self.menu == Some(Menu::Agent) && !self.menu_at_logo;
         if open {
@@ -1488,19 +1747,50 @@ impl Home {
         let lit = over || open;
         ctx.text(L_TERM, tx, (cy + (ch - u) / 2.0).round(), &name, theme.fg, BODY);
         let key_bg = if lit { bg.mix(theme.fg, 0.08) } else { bg };
-        ctx.keys(L_TERM, "⇥", chip.x + chip.w - (u * 0.4).round(), cy + ch / 2.0, key_bg, theme.muted);
+        ctx.keys(L_TERM, "⇥", chip.x + chip.w - cp, cy + ch / 2.0, key_bg, theme.muted);
         self.agent_chip = chip;
         self.hits.push((chip, Hit::Agent));
 
+        let mut next_x = chip.x + chip.w + chip_gap;
+        if has_model {
+            let chev = (u * 0.72).round();
+            let cgap = (u * 0.28).round();
+            let mroom = (end - u - next_x - chip_gap - aw - 2.0 * cp - cgap - chev).min(u * 14.0).max(u * 2.5);
+            let label = ctx.fit(&self.current_model_label(), mroom, BODY);
+            let lw = ctx.text_width_in(&label, BODY);
+            let mr = Rect::new((next_x - cp).round(), cy, (2.0 * cp + lw + cgap + chev).round(), ch);
+            let over = self.hover_bg(ctx, mr, Hit::Model);
+            let open = self.menu == Some(Menu::Model);
+            if open {
+                ctx.rounded(L_TERM, mr, (mr.h * 0.3).round(), theme.fg.alpha(0.08));
+            }
+            let color = if over || open { theme.fg } else { theme.muted };
+            ctx.text(L_TERM, mr.x + cp, (cy + (ch - u) / 2.0).round(), &label, color, BODY);
+            if let Some(g) = ctx.renderer.icon(Icon::ChevronDown, chev as u32) {
+                ctx.frame.glyph(
+                    L_TERM,
+                    &g,
+                    (mr.x + cp + lw + cgap).round(),
+                    (cy + (ch - chev) / 2.0).round(),
+                    color,
+                );
+            }
+            self.model_chip = mr;
+            self.hits.push((mr, Hit::Model));
+            next_x = mr.x + mr.w + chip_gap;
+        }
+
         let ai = if self.full { Icon::ShieldOff } else { Icon::Shield };
-        self.chip(ctx, chip.x + chip.w + (u * 0.8).round(), cy, ch, Some(ai), None, access, Some(Hit::Access));
+        self.chip(ctx, next_x, cy, ch, Some(ai), None, access, Some(Hit::Access));
     }
 
-    /// El menú abierto (agentes o carpetas), colgado de su botón: debajo si cabe, si no encima.
+    /// El menú abierto (agentes, modelos o carpetas), colgado de su botón: debajo si cabe, si no encima.
     fn draw_menu(&mut self, ctx: &mut Ctx, area: Rect, m: Menu, bg: Color) {
         let theme = ctx.theme;
         let (u, s) = (ctx.fonts.cell(font::UI).h, ctx.scale);
         let home = config::home_dir();
+        let agent = self.current_agent();
+        let selected_model = self.current_model_id().map(str::to_string);
         // (icono o logo, texto, es el elegido)
         let items: Vec<(Option<Agent>, Icon, String, bool)> = match m {
             Menu::Agent => self
@@ -1511,6 +1801,11 @@ impl Home {
                     (Some(a), Icon::Bot, crate::agentstatus::agent_name(a), i == self.agent)
                 })
                 .collect(),
+            Menu::Model => std::iter::once((None, Icon::Bot, t(S::HomeModelDefault).to_string(), selected_model.is_none()))
+                .chain(self.current_model_list().iter().map(|opt| {
+                    (None, Icon::Bot, opt.label.clone(), selected_model.as_deref() == Some(opt.id.as_str()))
+                }))
+                .collect(),
             Menu::Folder => self
                 .projects
                 .iter()
@@ -1518,20 +1813,47 @@ impl Home {
                 .chain(std::iter::once((None, Icon::Search, t(S::HomeChooseFolder).to_string(), false)))
                 .collect(),
         };
+        let loading_models =
+            m == Menu::Model && self.current_model_list().is_empty() && self.models_loading.contains(&agent);
+        let has_icon = m != Menu::Model;
         let row_h = (u * 1.75).round();
         let pad = (u * 0.35).round();
-        let icon = (u * 0.95).round();
+        let icon = if has_icon { (u * 0.95).round() } else { 0.0 };
         let (ip, igap) = ((u * 0.55).round(), (u * 0.5).round());
+        let icon_col = if has_icon { icon + igap } else { 0.0 };
         let check = (u * 0.8).round();
-        let sep = if m == Menu::Folder { (u * 0.6).round() } else { 0.0 };
-        let text_max = items.iter().map(|(_, _, l, _)| ctx.text_width_in(l, font::UI)).fold(0.0, f32::max);
+        let n = items.len();
+        let sep_h = (u * 0.6).round();
+        let max_vis = (((area.h - 2.0 * u - 2.0 * pad - sep_h) / row_h).floor() as usize).clamp(3, 12);
+        let vis = n.min(max_vis).max(1);
+        self.menu_visible = vis;
+        let max_scroll = n.saturating_sub(vis);
+        self.menu_scroll = self.menu_scroll.min(max_scroll);
+        let scroll = self.menu_scroll;
+        let show_sep = match m {
+            Menu::Folder => scroll + vis >= n && n > 1,
+            Menu::Model => scroll == 0 && (n > 1 || loading_models),
+            Menu::Agent => false,
+        };
+        let sep = if show_sep { sep_h } else { 0.0 };
+        let loading_h = if loading_models { row_h } else { 0.0 };
+        let text_max = items
+            .iter()
+            .map(|(_, _, l, _)| ctx.text_width_in(l, font::UI))
+            .chain(loading_models.then(|| ctx.text_width_in(t(S::HomeModelsLoading), font::UI)))
+            .fold(0.0, f32::max);
+        let bar_room = if max_scroll > 0 { (6.0 * s).round() } else { 0.0 };
         // Hacia arriba: redondeada hacia abajo, a la etiqueta más ancha le faltaría medio píxel y
         // se recortaría.
-        let w = (2.0 * pad + ip + icon + igap + text_max + igap + check + ip).max(u * 9.0).min(area.w - 2.0 * u).ceil();
-        let h = 2.0 * pad + items.len() as f32 * row_h + sep;
+        let w = (2.0 * pad + ip + icon_col + text_max + igap + check + ip + bar_room)
+            .max(u * 9.0)
+            .min(area.w - 2.0 * u)
+            .ceil();
+        let h = 2.0 * pad + vis as f32 * row_h + sep + loading_h;
         let anchor = match m {
             Menu::Agent if self.menu_at_logo => self.logo_rect,
             Menu::Agent => self.agent_chip,
+            Menu::Model => self.model_chip,
             Menu::Folder => self.folder_chip,
         };
         let gap = (u * 0.3).round();
@@ -1553,45 +1875,48 @@ impl Home {
         self.hits.push((r, Hit::Menu));
 
         let mut ry = r.y + pad;
-        let n = items.len();
-        for (i, (agent, ic, label, chosen)) in items.into_iter().enumerate() {
-            if m == Menu::Folder && i + 1 == n {
+        let end = (scroll + vis).min(n);
+        for (i, (agent, ic, label, chosen)) in items.into_iter().enumerate().skip(scroll).take(end - scroll) {
+            let draw_sep_before = (m == Menu::Folder && i + 1 == n && n > 1) || (m == Menu::Model && scroll == 0 && i == 1);
+            if draw_sep_before {
                 ctx.frame.rect(
                     L_TOP,
                     r.x + pad + ip,
-                    (ry + sep / 2.0).round(),
-                    r.w - 2.0 * (pad + ip),
+                    (ry + sep_h / 2.0).round(),
+                    r.w - 2.0 * (pad + ip) - bar_room,
                     line,
                     theme.border,
                 );
-                ry += sep;
+                ry += sep_h;
             }
-            let row = Rect::new(r.x + pad, ry, r.w - 2.0 * pad, row_h);
+            let row = Rect::new(r.x + pad, ry, r.w - 2.0 * pad - bar_room, row_h);
             let hot = self.hover == Some(Hit::Item(i))
                 || (self.hover.is_none_or(|h| !matches!(h, Hit::Item(_))) && self.menu_sel == i);
             if hot {
                 ctx.rounded(L_TOP, row, (u * 0.4).round(), theme.fg.alpha(0.09));
             }
-            let iy = (ry + (row_h - icon) / 2.0).round();
             let ix = row.x + ip;
-            match agent.map(|a| ctx.renderer.logo(a, icon as u32)) {
-                Some((ink, own)) => {
-                    if let Some(g) = ink {
-                        ctx.frame.glyph(L_TOP, &g, ix, iy, theme.fg);
-                    }
-                    if let Some(g) = own {
-                        ctx.frame.glyph(L_TOP, &g, ix, iy, theme.fg);
-                    }
-                },
-                None => {
-                    let px = (icon * 0.85).round();
-                    if let Some(g) = ctx.renderer.icon(ic, px as u32) {
-                        let o = ((icon - px) / 2.0).round();
-                        ctx.frame.glyph(L_TOP, &g, ix + o, iy + o, theme.muted);
-                    }
-                },
+            if has_icon {
+                let iy = (ry + (row_h - icon) / 2.0).round();
+                match agent.map(|a| ctx.renderer.logo(a, icon as u32)) {
+                    Some((ink, own)) => {
+                        if let Some(g) = ink {
+                            ctx.frame.glyph(L_TOP, &g, ix, iy, theme.fg);
+                        }
+                        if let Some(g) = own {
+                            ctx.frame.glyph(L_TOP, &g, ix, iy, theme.fg);
+                        }
+                    },
+                    None => {
+                        let px = (icon * 0.85).round();
+                        if let Some(g) = ctx.renderer.icon(ic, px as u32) {
+                            let o = ((icon - px) / 2.0).round();
+                            ctx.frame.glyph(L_TOP, &g, ix + o, iy + o, theme.muted);
+                        }
+                    },
+                }
             }
-            let tx = ix + icon + igap;
+            let tx = ix + icon_col;
             let room = row.x + row.w - ip - check - igap - tx;
             // Las rutas se recortan por delante (lo que importa es el final); «Elegir carpeta…», no.
             let label = if m == Menu::Folder && i + 1 < n {
@@ -1613,6 +1938,29 @@ impl Home {
             }
             self.hits.push((row, Hit::Item(i)));
             ry += row_h;
+        }
+        if loading_models {
+            ctx.frame.rect(
+                L_TOP,
+                r.x + pad + ip,
+                (ry + sep_h / 2.0).round(),
+                r.w - 2.0 * (pad + ip),
+                line,
+                theme.border,
+            );
+            ry += sep_h;
+            let room = r.w - 2.0 * (pad + ip);
+            let msg = ctx.fit(t(S::HomeModelsLoading), room, font::UI);
+            ctx.text(L_TOP, r.x + pad + ip, (ry + (row_h - u) / 2.0).round(), &msg, theme.muted, font::UI);
+        }
+        if max_scroll > 0 {
+            let track_y = r.y + pad;
+            let track_h = r.h - 2.0 * pad;
+            let bw = (3.0 * s).round().max(2.0);
+            let thumb_h = (track_h * (vis as f32 / n as f32)).max(16.0 * s).min(track_h);
+            let ty = (track_y + (track_h - thumb_h) * (scroll as f32 / max_scroll as f32)).round();
+            let bx = (r.x + r.w - pad - bw).round();
+            ctx.rounded(L_TOP, Rect::new(bx, ty, bw, thumb_h.round()), bw / 2.0, theme.fg.alpha(0.28));
         }
     }
 }
@@ -1637,11 +1985,19 @@ mod tests {
     #[test]
     fn commands() {
         let claude = &LAUNCHERS[0];
-        assert_eq!(claude.command("", false), "claude");
-        assert_eq!(claude.command("fix it", true), "claude --dangerously-skip-permissions 'fix it'");
-        assert_eq!(claude.command("it's", false), "claude 'it'\\''s'");
+        assert_eq!(claude.command("", false, None), "claude");
+        assert_eq!(claude.command("fix it", true, None), "claude --dangerously-skip-permissions 'fix it'");
+        assert_eq!(
+            claude.command("fix it", true, Some("opus")),
+            "claude --dangerously-skip-permissions --model 'opus' 'fix it'"
+        );
+        assert_eq!(claude.command("it's", false, None), "claude 'it'\\''s'");
         let gemini = LAUNCHERS.iter().find(|l| l.agent == Agent::Gemini).unwrap();
-        assert_eq!(gemini.command("hola", false), "gemini -i 'hola'");
+        assert_eq!(gemini.command("hola", false, None), "gemini -i 'hola'");
+        let junie = LAUNCHERS.iter().find(|l| l.agent == Agent::Junie).unwrap();
+        assert_eq!(junie.command("hola", false, Some("claude-opus-5-5")), "junie --model='claude-opus-5-5' --prompt 'hola'");
+        let opencode = LAUNCHERS.iter().find(|l| l.agent == Agent::OpenCode).unwrap();
+        assert_eq!(opencode.command("hola", false, Some("ignored")), "opencode --prompt 'hola'");
     }
 
     #[test]

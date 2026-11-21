@@ -245,7 +245,7 @@ pub struct App {
     /// Avisos de agentes dentro de la ventana enfocada, dónde se dibujaron y el que está bajo el ratón.
     notices: Vec<crate::smart::Notice>,
     notices_drawn: Vec<crate::smart::NoticeHit>,
-    notice_hover: Option<(usize, bool)>,
+    notice_hover: Option<(usize, crate::smart::NoticePart)>,
     /// Panel inteligente bajo el ratón.
     smart_hover: Option<usize>,
     /// Último repintado del panel de agentes para poner al día sus duraciones (de cada ventana).
@@ -257,10 +257,16 @@ pub struct App {
     account_usage: crate::usage::Monitor,
     /// Conversaciones archivadas desde la barra lateral (de todas las ventanas).
     archive: crate::archive::Archive,
+    /// Cola de prompts pendientes por panel (hasta 3 mensajes que se envían al terminar cada turno).
+    queue: crate::queue::PromptQueue,
     /// Pantallas de inicio (ver `crate::home`), por el terminal que tapan, de todas las ventanas.
     homes: HashMap<usize, crate::home::Home>,
     /// Órdenes de agentes que esperan al primer prompt de su shell (ver `homeglue`).
     home_pending: HashMap<usize, (Vec<u8>, Instant)>,
+    /// Modelos ya cargados en esta sesión y agentes que se están consultando ahora mismo.
+    home_models: HashMap<crate::agents::Agent, Vec<crate::models::ModelOption>>,
+    home_models_fetching: std::collections::HashSet<crate::agents::Agent>,
+    home_models_fetched: std::collections::HashSet<crate::agents::Agent>,
     /// El dictado por voz en marcha (de una pantalla de inicio), si lo hay.
     voice: Option<crate::voice::Voice>,
     /// Paneles de navegador (ver `webglue`), de todas las ventanas.
@@ -313,11 +319,11 @@ fn label_parts(p: &Pane) -> (&str, Option<String>, Option<&str>, Option<String>)
         .as_deref()
         .map(crate::agentstatus::display_name)
         .or_else(|| p.agent.map(crate::agentstatus::agent_name));
-    // Claude Code no resume el tema de lo que empieza con `/goal` (se queda en su nombre): dice
-    // más el objetivo.
-    let generic = title.is_none_or(|t| agent.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(t.trim())));
-    let title = p.goal.goal().filter(|_| generic && agent.is_some()).or(title);
     let path = if p.cwd_path.is_empty() { &p.shell_name } else { &p.cwd_path };
+    // Claude Code tras `/goal` y Antigravity no ponen el resumen en el título: se usa el suyo.
+    let cmd_line = cmd.as_deref().map(one_line).filter(|c| !c.is_empty());
+    let generic = useful_title(path, cmd_line.as_deref(), title, agent.as_deref()).is_none();
+    let title = p.goal.goal().filter(|_| generic && agent.is_some()).or(title);
     (path, cmd, title, agent)
 }
 
@@ -443,6 +449,9 @@ impl App {
             flash: None,
             homes: HashMap::new(),
             home_pending: HashMap::new(),
+            home_models: HashMap::new(),
+            home_models_fetching: std::collections::HashSet::new(),
+            home_models_fetched: std::collections::HashSet::new(),
             voice: None,
             webs: HashMap::new(),
             web_auto: Default::default(),
@@ -450,6 +459,7 @@ impl App {
             sidebar: crate::sidebar::Sidebar::new(),
             account_usage: crate::usage::Monitor::load(),
             archive: crate::archive::Archive::load(),
+            queue: crate::queue::PromptQueue::new(),
         }
     }
 
@@ -966,6 +976,7 @@ impl App {
         self.smart.remove(&id);
         self.web_closed(id);
         self.notices.retain(|n| n.pane != id);
+        self.queue.clear_pane(id);
         self.close_orphan_tab();
         // Una ventana sin pestañas se cierra en `reap_windows`.
         if !self.tabs.is_empty() {
@@ -1130,8 +1141,244 @@ impl App {
             Action::Ports => self.smart_shortcut(crate::smart::Kind::Ports),
             Action::Procs => self.smart_shortcut(crate::smart::Kind::Procs),
             Action::JumpAgent => self.jump_to_agent(),
+            Action::QueuePrompt => self.open_queue_composer(),
             Action::Quit => self.exit = true,
         }
+    }
+
+    fn handle_menu(&mut self, action: crate::menu::MenuAction) {
+        use crate::menu::MenuAction;
+
+        self.switch_to_front();
+        match action {
+            MenuAction::About => crate::menu::show_about(),
+            MenuAction::Preferences => self.do_action(Action::Preferences),
+            MenuAction::OpenConfig => self.do_action(Action::OpenConfig),
+            MenuAction::ReloadConfig => self.do_action(Action::ReloadConfig),
+            MenuAction::Quit => self.do_action(Action::Quit),
+
+            MenuAction::NewSession => self.do_action(Action::NewSession),
+            MenuAction::NewTab => self.do_action(Action::NewTab),
+            MenuAction::NewWindow => self.do_action(Action::NewWindow),
+            MenuAction::SplitRight => self.do_action(Action::SplitRight),
+            MenuAction::SplitDown => self.do_action(Action::SplitDown),
+            MenuAction::ClosePane => {
+                if self.active_reader().is_some_and(|d| d.focused) {
+                    self.close_diff();
+                } else {
+                    self.do_action(Action::ClosePane);
+                }
+            },
+            MenuAction::CloseTab => self.do_action(Action::CloseTab),
+            MenuAction::CloseWindow => self.close_window(),
+
+            MenuAction::Undo => {
+                if let Some(i) = self
+                    .active_reader_mut()
+                    .filter(|d| d.focused && d.editing())
+                    .and_then(|d| d.edit_cmd("z", false, None))
+                {
+                    self.diff_intent(i);
+                }
+            },
+            MenuAction::Redo => {
+                if let Some(i) = self
+                    .active_reader_mut()
+                    .filter(|d| d.focused && d.editing())
+                    .and_then(|d| d.edit_cmd("z", true, None))
+                {
+                    self.diff_intent(i);
+                }
+            },
+            MenuAction::Cut => {
+                if let Some(id) = self.home_focused() {
+                    if let Some(i) = self.homes.get_mut(&id).and_then(|h| h.menu_edit("x")) {
+                        self.home_intent(id, i);
+                    }
+                } else if self.web_address_edit("x") {
+                } else if let Some(i) = self
+                    .active_reader_mut()
+                    .filter(|d| d.focused && d.editing())
+                    .and_then(|d| d.edit_cmd("x", false, None))
+                {
+                    self.diff_intent(i);
+                }
+            },
+            MenuAction::Copy => {
+                if let Some(id) = self.home_focused() {
+                    if let Some(i) = self.homes.get_mut(&id).and_then(|h| h.menu_edit("c")) {
+                        self.home_intent(id, i);
+                    }
+                } else if self.web_address_edit("c") {
+                } else if self.active_reader().is_some_and(|d| d.focused) {
+                    if self.active_reader().is_some_and(|d| d.editing()) {
+                        if let Some(i) = self.active_reader_mut().and_then(|d| d.edit_cmd("c", false, None)) {
+                            self.diff_intent(i);
+                        }
+                    } else if let Some(path) = self.active_reader().and_then(|d| d.current_path()) {
+                        self.diff_intent(crate::diffview::Intent::Copy(path));
+                    }
+                } else if !self.copy_selection() && self.focused_pane().is_some_and(|p| p.selected_block.is_some()) {
+                    self.copy_block(true);
+                }
+            },
+            MenuAction::Paste => {
+                if self.web_address_edit("v") {
+                } else if self.active_reader().is_some_and(|d| d.focused && d.editing()) {
+                    let text = self.clipboard.get();
+                    if let Some(i) = self.active_reader_mut().and_then(|d| d.edit_cmd("v", false, Some(text))) {
+                        self.diff_intent(i);
+                    }
+                } else {
+                    self.paste();
+                }
+            },
+            MenuAction::SelectAll => {
+                if let Some(id) = self.home_focused() {
+                    if let Some(i) = self.homes.get_mut(&id).and_then(|h| h.menu_edit("a")) {
+                        self.home_intent(id, i);
+                    }
+                } else if self.web_address_edit("a") {
+                } else if let Some(i) = self
+                    .active_reader_mut()
+                    .filter(|d| d.focused && d.editing())
+                    .and_then(|d| d.edit_cmd("a", false, None))
+                {
+                    self.diff_intent(i);
+                } else {
+                    self.do_action(Action::SelectAll);
+                }
+            },
+            MenuAction::Find => {
+                if self.sidebar.focused {
+                    self.sidebar.focus_search();
+                    self.redraw();
+                } else if self.page_find(None) {
+                } else if self.home_focused().is_none() {
+                    self.open_search();
+                }
+            },
+            MenuAction::FindNext => {
+                if !self.page_find(Some(1)) && self.home_focused().is_none() {
+                    self.search_step(Direction::Left);
+                }
+            },
+            MenuAction::FindPrev => {
+                if !self.page_find(Some(-1)) && self.home_focused().is_none() {
+                    self.search_step(Direction::Right);
+                }
+            },
+            MenuAction::Clear => {
+                if self.home_focused().is_none() {
+                    self.do_action(Action::Clear);
+                }
+            },
+
+            MenuAction::Palette => {
+                if self.palette.is_some() {
+                    self.palette = None;
+                    self.redraw();
+                } else {
+                    self.open_palette();
+                }
+            },
+            MenuAction::Agents => self.do_action(Action::Agents),
+            MenuAction::Changes => self.do_action(Action::Changes),
+            MenuAction::Ports => self.do_action(Action::Ports),
+            MenuAction::Procs => self.do_action(Action::Procs),
+            MenuAction::Stats => self.do_action(Action::Stats),
+            MenuAction::ZoomIn => {
+                if !self.web_zoom(1) {
+                    self.do_action(Action::ZoomIn);
+                }
+            },
+            MenuAction::ZoomOut => {
+                if !self.web_zoom(-1) {
+                    self.do_action(Action::ZoomOut);
+                }
+            },
+            MenuAction::ZoomReset => {
+                if !self.web_zoom(0) {
+                    self.do_action(Action::ZoomReset);
+                }
+            },
+            MenuAction::ToggleTheme => self.do_action(Action::ToggleTheme),
+            MenuAction::ToggleStream => self.do_action(Action::ToggleStream),
+            MenuAction::ToggleStreamKeys => self.do_action(Action::ToggleStreamKeys),
+            MenuAction::ToggleFullscreen => self.do_action(Action::ToggleFullscreen),
+
+            MenuAction::JumpAgent => self.do_action(Action::JumpAgent),
+            MenuAction::QueuePrompt => self.do_action(Action::QueuePrompt),
+            MenuAction::PrevBlock => {
+                if let Some(id) = self.home_focused() {
+                    if let Some(i) = self.homes.get_mut(&id).and_then(|h| h.menu_edit("up")) {
+                        self.home_intent(id, i);
+                    }
+                } else if self.active_reader().is_some_and(|d| d.focused) {
+                    let i = self.active_reader_mut().map_or(crate::diffview::Intent::None, |d| d.edge(false));
+                    self.diff_intent(i);
+                } else {
+                    self.do_action(Action::PrevBlock);
+                }
+            },
+            MenuAction::NextBlock => {
+                if let Some(id) = self.home_focused() {
+                    if let Some(i) = self.homes.get_mut(&id).and_then(|h| h.menu_edit("down")) {
+                        self.home_intent(id, i);
+                    }
+                } else if self.active_reader().is_some_and(|d| d.focused) {
+                    let i = self.active_reader_mut().map_or(crate::diffview::Intent::None, |d| d.edge(true));
+                    self.diff_intent(i);
+                } else {
+                    self.do_action(Action::NextBlock);
+                }
+            },
+            MenuAction::CopyLastOutput => self.do_action(Action::CopyLastOutput),
+            MenuAction::CopyLastCommand => self.do_action(Action::CopyLastCommand),
+            MenuAction::RerunLast => self.do_action(Action::RerunLast),
+            MenuAction::EqualizePanes => self.do_action(Action::EqualizePanes),
+
+            MenuAction::NextTab => self.do_action(Action::NextTab),
+            MenuAction::PrevTab => self.do_action(Action::PrevTab),
+            MenuAction::MoveTabToWindow => self.do_action(Action::MoveTabToWindow),
+            MenuAction::NextPane => self.do_action(Action::NextPane),
+
+            MenuAction::OpenManual => clipboard::open(crate::menu::MANUAL_URL),
+            MenuAction::ReportIssue => clipboard::open(crate::menu::ISSUES_URL),
+            MenuAction::OpenGitHub => clipboard::open(crate::menu::REPO_URL),
+        }
+    }
+
+    fn open_queue_composer(&mut self) {
+        let Some(id) = self.focused_id().filter(|id| self.panes.contains_key(id)).or_else(|| self.agent_pane_in_active_tab()) else {
+            return;
+        };
+        if self.queue.len(id) >= crate::queue::MAX_QUEUED {
+            self.toast(i18n::t(S::QueueFull));
+            return;
+        }
+        self.queue.open(id);
+        self.redraw();
+    }
+
+    /// Panel con un agente en marcha en la pestaña activa, o el primer terminal de la pestaña.
+    pub(super) fn agent_pane_in_active_tab(&self) -> Option<usize> {
+        let tab = self.tabs.get(self.active)?;
+        let mut ids = Vec::new();
+        tab.root.panes(&mut ids);
+        ids.iter()
+            .copied()
+            .find(|id| {
+                self.panes.get(id).is_some_and(|p| p.agent.is_some() || !p.shared.lock().program.is_empty())
+            })
+            .or_else(|| ids.into_iter().find(|id| self.panes.contains_key(id)))
+    }
+
+    /// Envía un prompt a un panel concreto (ver `Pane::send_prompt`).
+    pub(super) fn send_prompt_to_pane(&self, pane: usize, text: &str) -> bool {
+        let Some(p) = self.panes.get(&pane) else { return false };
+        p.send_prompt(text);
+        true
     }
 
     fn set_zoom(&mut self, z: f32) {
@@ -1193,6 +1440,9 @@ impl App {
     /// Aplica `self.cfg` en vivo; `old` es la configuración anterior.
     fn apply_config(&mut self, old: &Config) {
         i18n::set_from(&self.cfg.language);
+        if self.cfg.language != old.language {
+            crate::menu::rebuild();
+        }
         self.theme = self.build_theme();
         let tc = pane::term_config(self.cfg.scrollback, cursor_shape(&self.cfg), self.cfg.cursor_blink);
         for p in self.panes.values() {
@@ -1688,7 +1938,13 @@ impl App {
     // ───────────────────────── Paleta ─────────────────────────
 
     fn open_palette(&mut self) {
-        self.palette = Some(Palette::new());
+        let cwd = self.focused_pane().and_then(|p| p.cwd()).or_else(|| {
+            let tab = self.tabs.get(self.active)?;
+            let mut ids = Vec::new();
+            tab.root.panes(&mut ids);
+            ids.into_iter().find_map(|id| self.panes.get(&id).and_then(|p| p.cwd()))
+        });
+        self.palette = Some(Palette::new(cwd.as_deref()));
         self.palette_scroll = 0;
         self.palette_hover = None;
         self.redraw();
@@ -1698,14 +1954,28 @@ impl App {
     fn palette_layout(&self) -> Option<draw::PaletteLayout> {
         let (g, pal) = (self.gfx.as_ref()?, self.palette.as_ref()?);
         let top = self.layout.bar.as_ref().map(|b| b.height).unwrap_or(0.0) + 40.0 * g.scale;
-        let n = pal.results.len().saturating_sub(self.palette_scroll);
-        Some(draw::palette_layout(&g.fonts, g.scale, g.window.inner_size().width as f32, top, n))
+        Some(draw::palette_layout(&g.fonts, g.scale, g.window.inner_size().width as f32, top, pal, self.palette_scroll))
     }
 
     fn run_palette_item(&mut self, item: Item) {
         self.palette = None;
         match item {
             Item::Action { action, .. } => self.do_action(action),
+            Item::Task(task) => {
+                let ok = self.focused_pane().is_some_and(|p| {
+                    let s = p.shared.lock();
+                    s.at_prompt || !s.integration
+                });
+                if ok {
+                    let mut bytes = vec![0x15];
+                    bytes.extend_from_slice(task.command.as_bytes());
+                    bytes.push(b'\r');
+                    self.write_focused(bytes);
+                } else {
+                    self.clipboard.set(&task.command);
+                    self.toast(i18n::t(S::CommandRunningCopied));
+                }
+            },
             Item::History(cmd) => {
                 let ok = self.focused_pane().is_some_and(|p| {
                     let s = p.shared.lock();
@@ -1963,6 +2233,14 @@ impl App {
         if self.history.is_some() && self.history_key(&ev) {
             return;
         }
+        if self.queue.is_editing() {
+            match self.queue.key(&ev, self.mods) {
+                crate::queue::Intent::None => {},
+                crate::queue::Intent::Redraw | crate::queue::Intent::Close => self.redraw(),
+                crate::queue::Intent::Enqueued(_) => self.redraw(),
+            }
+            return;
+        }
         if self.search.is_some() && !self.cmd_held() && self.search_key(&ev) {
             return;
         }
@@ -2059,6 +2337,9 @@ impl App {
         match key.as_str() {
             "t" if shift => self.do_action(Action::NewSession),
             "t" => self.do_action(Action::NewTab),
+            "n" if alt => {
+                self.respond_top_permission(false);
+            },
             "n" => self.do_action(Action::NewWindow),
             "w" => self.do_action(if shift { Action::CloseTab } else { Action::ClosePane }),
             "d" => self.do_action(if shift { Action::SplitDown } else { Action::SplitRight }),
@@ -2080,7 +2361,11 @@ impl App {
             "m" if shift => self.do_action(Action::Procs),
             "u" if shift => self.do_action(Action::Stats),
             "j" => self.do_action(Action::JumpAgent),
+            "y" if alt => {
+                self.respond_top_permission(true);
+            },
             "a" => self.do_action(Action::SelectAll),
+            "q" if shift => self.do_action(Action::QueuePrompt),
             "q" => self.do_action(Action::Quit),
             "," if alt => self.do_action(Action::OpenConfig),
             "," => self.do_action(Action::Preferences),
@@ -2268,6 +2553,10 @@ impl App {
 
         // Avisos de los agentes: van encima de todo (también de los divisores).
         if self.notice_click(state, button) {
+            return;
+        }
+        if state == ElementState::Pressed && button == MouseButton::Left && self.queue.click(self.mouse.pos.0, self.mouse.pos.1) {
+            self.redraw();
             return;
         }
 
@@ -3067,6 +3356,7 @@ impl App {
                 scale: g.scale,
                 redact: self.cfg.stream_mode,
             };
+            self.queue.begin_frame();
             for (pid, rect) in self.layout.panes.iter().filter(|_| !diff_covers) {
                 if let Some(wp) = self.webs.get_mut(pid) {
                     if self.layout.folded.contains(pid) {
@@ -3178,6 +3468,9 @@ impl App {
                     };
                     crate::peek::draw_underline(&mut ctx, &h.hit, origin, offset, rows);
                 }
+                if !diff_covers {
+                    self.queue.draw(&mut ctx, *pid, *rect, hover);
+                }
             }
             if let Some((pid, a)) = flash.filter(|_| !diff_covers) {
                 if let Some(r) = self.layout.rect_of(pid) {
@@ -3253,8 +3546,7 @@ impl App {
             branchglue::draw_branches(&mut ctx, &mut self.branches, pane, area);
             if let Some(pal) = &self.palette {
                 let top = bar.height + 40.0 * g.scale;
-                let n = pal.results.len().saturating_sub(self.palette_scroll);
-                let lay = draw::palette_layout(ctx.fonts, g.scale, w, top, n);
+                let lay = draw::palette_layout(ctx.fonts, g.scale, w, top, pal, self.palette_scroll);
                 draw::draw_palette(&mut ctx, &lay, pal, self.palette_scroll, self.palette_hover, (w, h));
             }
             if let Some(p) = self.prefs.as_mut() {
@@ -3376,6 +3668,7 @@ impl ApplicationHandler<UserEvent> for App {
         self.theme = self.build_theme();
         self.apply_window_opacity();
         self.init_notifications();
+        crate::menu::install(self.proxy.clone());
         let restored = session.is_some_and(|s| self.restore_windows(el, s));
         // Se entra por la pantalla de inicio: con la sesión recuperada, en una pestaña más de la
         // ventana de delante (en la carpeta de la pestaña que estaba delante, o en la de `--cwd`).
@@ -3412,9 +3705,21 @@ impl ApplicationHandler<UserEvent> for App {
                     let (x, y) = self.mouse.pos;
                     self.update_peek(x, y, true);
                 }
-                // Ha arrancado o terminado un agente (cambia el logo de su pestaña) o Claude Code
-                // ha fijado un objetivo (su nombre).
-                if self.panes.get_mut(&pid).is_some_and(|p| p.refresh_agent() | p.refresh_goal()) && self.switch_to_pane(pid) {
+                // Ha arrancado o terminado un agente (cambia el logo de su pestaña) o ha cambiado
+                // el tema de su conversación (Claude Code `/goal`, Antigravity).
+                let mut redraw = false;
+                let agy_query = self.panes.get_mut(&pid).and_then(|p| {
+                    redraw |= p.refresh_agent();
+                    p.refresh_goal(&mut redraw)
+                });
+                if let Some(query) = agy_query {
+                    let proxy = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        let title = crate::goal::read_antigravity(&query);
+                        let _ = proxy.send_event(UserEvent::AgentTopic(pid, query.id, title));
+                    });
+                }
+                if redraw && self.switch_to_pane(pid) {
                     self.redraw();
                 }
             },
@@ -3476,16 +3781,42 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             },
             UserEvent::Web(pane, ev) => self.web_event(pane, ev),
+            UserEvent::WebPickReady { pane, prompt } => self.web_pick_ready(pane, prompt),
             UserEvent::WebPorts(list) => self.web_ports_loaded(list),
             UserEvent::Voice(gen, ev) => self.voice_event(gen, ev),
             UserEvent::Mcp(call) => self.mcp_call(*call),
             UserEvent::Stats(data) => self.stats_loaded(*data),
+            UserEvent::HomeModels(agent, list) => self.home_models_loaded(agent, list),
+            UserEvent::AgentTopic(pid, id, title) => {
+                if self.panes.get_mut(&pid).is_some_and(|p| p.apply_agent_topic(&id, title)) && self.switch_to_pane(pid) {
+                    self.redraw();
+                }
+            },
+            UserEvent::Menu(action) => self.handle_menu(action),
             UserEvent::McpConnected(agents) => {
                 let names: Vec<String> = agents.into_iter().map(crate::agentstatus::agent_name).collect();
                 self.toast(i18n::tf(S::McpConnected, &[&names.join(", ")]));
             },
             UserEvent::AgentWaiting(pane) => self.agent_event(pane, None),
-            UserEvent::AgentDone { pane, ok, secs } => self.agent_event(pane, Some((ok, secs))),
+            UserEvent::AgentDone { pane, ok, secs } => {
+                // Si hay prompts encolados y el agente terminó bien (sin estar bloqueado pidiendo permiso),
+                // enviamos automáticamente el siguiente mensaje de la cola.
+                let blocked = self.panes.get(&pane).is_some_and(|p| {
+                    crate::agentstatus::status(&p.shared.lock(), p.agent, Instant::now())
+                        .is_some_and(|st| st.state == crate::agentstatus::State::Waiting)
+                });
+                if ok && !blocked {
+                    if let Some(next) = self.queue.pop_next(pane) {
+                        if self.send_prompt_to_pane(pane, &next) {
+                            let left = self.queue.len(pane);
+                            self.toast(i18n::tf(S::QueueSent, &[&left]));
+                            self.redraw_all();
+                            return;
+                        }
+                    }
+                }
+                self.agent_event(pane, Some((ok, secs)));
+            },
             UserEvent::CommandDone { pane, exit, secs } => {
                 self.switch_to_pane(pane);
                 let ok = exit.unwrap_or(0) == 0;
@@ -4041,6 +4372,8 @@ impl App {
                                 name: name.into(),
                                 place: place.into(),
                                 text: text.into(),
+                                permission: state == State::Waiting,
+                                detail: (state == State::Waiting).then(|| "rm -rf dist && npm run build".into()),
                                 state,
                                 until,
                                 born,

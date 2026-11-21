@@ -1,4 +1,6 @@
-//! Paleta de comandos: acciones + historial de la shell, con búsqueda difusa.
+//! Paleta de comandos: tareas del proyecto + acciones + historial de la shell, con búsqueda difusa.
+
+use std::path::Path;
 
 use crate::i18n::{t, S};
 
@@ -40,6 +42,7 @@ pub enum Action {
     Procs,
     Stats,
     JumpAgent,
+    QueuePrompt,
     Quit,
 }
 
@@ -55,6 +58,7 @@ pub const ACTIONS: &[(Action, S, &str)] = &[
     (Action::Procs, S::ActProcs, "⇧⌘M"),
     (Action::Stats, S::ActStats, "⇧⌘U"),
     (Action::JumpAgent, S::ActJumpAgent, "⌘J"),
+    (Action::QueuePrompt, S::ActQueuePrompt, "⇧⌘Q"),
     (Action::CopyLastOutput, S::ActCopyLastOutput, "⇧⌘O"),
     (Action::CopyLastCommand, S::ActCopyLastCommand, ""),
     (Action::RerunLast, S::ActRerunLast, ""),
@@ -83,8 +87,23 @@ pub const ACTIONS: &[(Action, S, &str)] = &[
     (Action::Quit, S::ActQuit, "⌘Q"),
 ];
 
+/// Una tarea ejecutable descubierta en el directorio del proyecto (`package.json`, `Makefile`,
+/// `justfile` o aliases de Cargo).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectTask {
+    /// Nombre corto de la tarea (`dev`, `build`, `test`…).
+    pub name: String,
+    /// Runner que la ejecuta (`pnpm`, `npm`, `yarn`, `bun`, `make`, `just`, `cargo`).
+    pub runner: &'static str,
+    /// Comando completo que se lanzará en la shell (`pnpm dev`, `make build`…).
+    pub command: String,
+    /// Pista opcional (cuerpo del script o expansión del alias).
+    pub detail: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub enum Item {
+    Task(ProjectTask),
     Action { action: Action, label: &'static str, hint: &'static str },
     History(String),
 }
@@ -92,34 +111,43 @@ pub enum Item {
 impl Item {
     pub fn label(&self) -> &str {
         match self {
+            Self::Task(task) => &task.name,
             Self::Action { label, .. } => label,
             Self::History(cmd) => cmd,
         }
     }
 
-    pub fn hint(&self) -> &'static str {
+    pub fn hint(&self) -> &str {
         match self {
+            Self::Task(task) => task.detail.as_deref().unwrap_or(&task.command),
             Self::Action { hint, .. } => hint,
             Self::History(_) => t(S::PaletteHistoryHint),
         }
+    }
+
+    pub fn is_task(&self) -> bool {
+        matches!(self, Self::Task(_))
     }
 }
 
 pub struct Palette {
     pub query: String,
     items: Vec<Item>,
+    task_count: usize,
     pub results: Vec<usize>,
     pub selected: usize,
 }
 
 impl Palette {
-    pub fn new() -> Palette {
-        let mut items: Vec<Item> = ACTIONS
-            .iter()
-            .map(|(action, label, hint)| Item::Action { action: *action, label: t(*label), hint })
-            .collect();
+    pub fn new(cwd: Option<&Path>) -> Palette {
+        let tasks = cwd.map(load_project_tasks).unwrap_or_default();
+        let task_count = tasks.len();
+        let mut items: Vec<Item> = tasks.into_iter().map(Item::Task).collect();
+        items.extend(
+            ACTIONS.iter().map(|(action, label, hint)| Item::Action { action: *action, label: t(*label), hint }),
+        );
         items.extend(load_history(3000).into_iter().map(Item::History));
-        let mut p = Palette { query: String::new(), items, results: Vec::new(), selected: 0 };
+        let mut p = Palette { query: String::new(), items, task_count, results: Vec::new(), selected: 0 };
         p.refilter();
         p
     }
@@ -136,30 +164,47 @@ impl Palette {
         self.selected = 0;
         if self.query.trim().is_empty() {
             self.results.clear();
-            self.results.extend(0..ACTIONS.len());
+            self.results.extend(0..self.task_count + ACTIONS.len());
             return;
         }
         let q = Fuzzy::new(&self.query);
-        let mut scored: Vec<(i32, usize)> = self
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(i, it)| {
-                let s = q.score(it.label())?;
-                let bonus = if matches!(it, Item::Action { .. }) { 6 } else { 0 };
-                Some((s + bonus, i))
-            })
-            .collect();
-        // El desempate por índice conserva el orden original, incluso al descartar los que
-        // no caben antes de ordenar.
-        let cmp = |a: &(i32, usize), b: &(i32, usize)| b.0.cmp(&a.0).then(a.1.cmp(&b.1));
-        if scored.len() > 200 {
-            scored.select_nth_unstable_by(200, cmp);
-            scored.truncate(200);
+        let mut task_scored: Vec<(i32, usize)> = Vec::new();
+        let mut other_scored: Vec<(i32, usize)> = Vec::new();
+        for (i, it) in self.items.iter().enumerate() {
+            match it {
+                Item::Task(task) => {
+                    // Busca por nombre, comando completo o cuerpo del script (con prioridad al nombre).
+                    let name_s = q.score(&task.name).map(|s| s + 10);
+                    let cmd_s = q.score(&task.command).map(|s| s + 4);
+                    let det_s = task.detail.as_deref().and_then(|d| q.score(d));
+                    if let Some(best) = [name_s, cmd_s, det_s].into_iter().flatten().max() {
+                        task_scored.push((best, i));
+                    }
+                },
+                Item::Action { label, .. } => {
+                    if let Some(s) = q.score(label) {
+                        other_scored.push((s + 6, i));
+                    }
+                },
+                Item::History(cmd) => {
+                    if let Some(s) = q.score(cmd) {
+                        other_scored.push((s, i));
+                    }
+                },
+            }
         }
-        crate::sort::by(&mut scored, cmp);
+        // El desempate por índice conserva el orden original, incluso al descartar los que
+        // no caben antes de ordenar. Las tareas del proyecto van siempre primero y separadas.
+        let cmp = |a: &(i32, usize), b: &(i32, usize)| b.0.cmp(&a.0).then(a.1.cmp(&b.1));
+        crate::sort::by(&mut task_scored, cmp);
+        if other_scored.len() > 200 {
+            other_scored.select_nth_unstable_by(200, cmp);
+            other_scored.truncate(200);
+        }
+        crate::sort::by(&mut other_scored, cmp);
         self.results.clear();
-        self.results.extend(scored.into_iter().map(|(_, i)| i));
+        self.results.extend(task_scored.into_iter().map(|(_, i)| i));
+        self.results.extend(other_scored.into_iter().map(|(_, i)| i));
     }
 
     pub fn move_selection(&mut self, delta: i32) {
@@ -295,6 +340,179 @@ fn recent_commands(text: &str, limit: usize) -> Vec<String> {
     out
 }
 
+// ───────────────────────── Tareas del proyecto ─────────────────────────
+
+const MAX_TASKS: usize = 100;
+const MAX_TASK_FILE: u64 = 512 * 1024;
+
+/// Lee sin lanzar procesos las tareas del directorio activo:
+/// `package.json` (scripts), `Makefile`, `justfile` y `[alias]` de Cargo.
+pub fn load_project_tasks(cwd: &Path) -> Vec<ProjectTask> {
+    let mut out = Vec::new();
+    load_package_json(cwd, &mut out);
+    load_makefile(cwd, &mut out);
+    load_justfile(cwd, &mut out);
+    load_cargo_aliases(cwd, &mut out);
+    out.truncate(MAX_TASKS);
+    out
+}
+
+fn read_small(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_TASK_FILE {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
+
+fn detect_js_runner(cwd: &Path, pkg: &serde_json::Value) -> (&'static str, &'static str) {
+    if let Some(pm) = pkg.get("packageManager").and_then(|v| v.as_str()) {
+        if pm.starts_with("bun@") || pm == "bun" {
+            return ("bun", "bun run");
+        }
+        if pm.starts_with("pnpm@") || pm == "pnpm" {
+            return ("pnpm", "pnpm");
+        }
+        if pm.starts_with("yarn@") || pm == "yarn" {
+            return ("yarn", "yarn");
+        }
+    }
+    // Busca lockfile en cwd y hasta 2 carpetas hacia arriba (monorepos).
+    for dir in cwd.ancestors().take(3) {
+        if dir.join("bun.lock").exists() || dir.join("bun.lockb").exists() {
+            return ("bun", "bun run");
+        }
+        if dir.join("pnpm-lock.yaml").exists() {
+            return ("pnpm", "pnpm");
+        }
+        if dir.join("yarn.lock").exists() {
+            return ("yarn", "yarn");
+        }
+        if dir.join("package-lock.json").exists() {
+            return ("npm", "npm run");
+        }
+    }
+    ("npm", "npm run")
+}
+
+fn load_package_json(cwd: &Path, out: &mut Vec<ProjectTask>) {
+    let Some(text) = read_small(&cwd.join("package.json")) else { return };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) else { return };
+    let Some(scripts) = val.get("scripts").and_then(|v| v.as_object()) else { return };
+    let (runner, prefix) = detect_js_runner(cwd, &val);
+    for (name, body) in scripts {
+        let Some(body) = body.as_str() else { continue };
+        let body = body.trim();
+        let command = format!("{prefix} {}", shell_arg(name));
+        out.push(ProjectTask {
+            name: name.clone(),
+            runner,
+            command,
+            detail: (!body.is_empty()).then(|| body.to_owned()),
+        });
+    }
+}
+
+fn load_makefile(cwd: &Path, out: &mut Vec<ProjectTask>) {
+    let text = ["Makefile", "makefile", "GNUmakefile"].iter().find_map(|f| read_small(&cwd.join(f)));
+    let Some(text) = text else { return };
+    let mut seen = std::collections::HashSet::new();
+    for line in text.lines() {
+        if line.is_empty() || line.starts_with([' ', '\t', '#', '.']) {
+            continue;
+        }
+        let Some((lhs, rhs)) = line.split_once(':') else { continue };
+        if rhs.starts_with('=') {
+            continue;
+        }
+        let target = lhs.trim();
+        if target.is_empty()
+            || target.contains([' ', '\t', '$', '%', '/', '='])
+            || !target.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        {
+            continue;
+        }
+        if seen.insert(target.to_owned()) {
+            out.push(ProjectTask {
+                name: target.to_owned(),
+                runner: "make",
+                command: format!("make {}", shell_arg(target)),
+                detail: None,
+            });
+        }
+    }
+}
+
+fn load_justfile(cwd: &Path, out: &mut Vec<ProjectTask>) {
+    let text = ["justfile", "Justfile", ".justfile"].iter().find_map(|f| read_small(&cwd.join(f)));
+    let Some(text) = text else { return };
+    let mut seen = std::collections::HashSet::new();
+    for line in text.lines() {
+        if line.is_empty() || line.starts_with([' ', '\t', '#', '@', '[']) {
+            continue;
+        }
+        if line.starts_with("set ") || line.starts_with("export ") || line.starts_with("alias ") || line.starts_with("import ") || line.starts_with("mod ") {
+            continue;
+        }
+        let Some((lhs, rhs)) = line.split_once(':') else { continue };
+        if rhs.starts_with('=') {
+            continue;
+        }
+        let name = lhs.split_whitespace().next().unwrap_or("");
+        if name.is_empty()
+            || name.starts_with('_')
+            || !name.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c))
+        {
+            continue;
+        }
+        if seen.insert(name.to_owned()) {
+            out.push(ProjectTask {
+                name: name.to_owned(),
+                runner: "just",
+                command: format!("just {}", shell_arg(name)),
+                detail: None,
+            });
+        }
+    }
+}
+
+fn load_cargo_aliases(cwd: &Path, out: &mut Vec<ProjectTask>) {
+    let mut seen = std::collections::HashSet::new();
+    let candidates = [cwd.join(".cargo/config.toml"), cwd.join(".cargo/config"), cwd.join("Cargo.toml")];
+    for path in &candidates {
+        let Some(text) = read_small(path) else { continue };
+        let Ok(val) = toml::from_str::<toml::Table>(&text) else { continue };
+        let Some(aliases) = val.get("alias").and_then(|v| v.as_table()) else { continue };
+        for (name, expansion) in aliases {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let detail = match expansion {
+                toml::Value::String(s) => Some(s.clone()),
+                toml::Value::Array(arr) => {
+                    let parts: Vec<&str> = arr.iter().filter_map(|v| v.as_str()).collect();
+                    (!parts.is_empty()).then(|| parts.join(" "))
+                },
+                _ => None,
+            };
+            out.push(ProjectTask {
+                name: name.clone(),
+                runner: "cargo",
+                command: format!("cargo {}", shell_arg(name)),
+                detail,
+            });
+        }
+    }
+}
+
+fn shell_arg(s: &str) -> String {
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-:/@+=".contains(c)) {
+        s.to_owned()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,5 +559,39 @@ mod tests {
         assert!(Fuzzy::new("nt").score("New tab").unwrap() > Fuzzy::new("nt").score("Next pane").unwrap_or(-100));
         assert!(Fuzzy::new("xyz").score("New tab").is_none());
         assert!(Fuzzy::new("git st").score("git status").is_some());
+    }
+
+    #[test]
+    fn loads_project_tasks_from_all_sources() {
+        let dir = std::env::temp_dir().join(format!("midterm-tasks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".cargo")).unwrap();
+        std::fs::write(dir.join("pnpm-lock.yaml"), "").unwrap();
+        std::fs::write(
+            dir.join("package.json"),
+            r#"{"scripts":{"dev":"vite --port 3000","build:web":"vite build"}}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("Makefile"), ".PHONY: all\nbuild:\n\techo hi\nVAR := 1\n").unwrap();
+        std::fs::write(dir.join("justfile"), "set shell := [\"zsh\"]\n_priv:\n\techo x\ndeploy env:\n\techo y\n").unwrap();
+        std::fs::write(dir.join(".cargo/config.toml"), "[alias]\nfast = \"run --profile dev-fast\"\n").unwrap();
+
+        let tasks = load_project_tasks(&dir);
+        assert!(tasks.iter().any(|t| t.name == "dev" && t.runner == "pnpm" && t.command == "pnpm dev"));
+        assert!(tasks.iter().any(|t| t.name == "build:web" && t.command == "pnpm build:web"));
+        assert!(tasks.iter().any(|t| t.name == "build" && t.runner == "make" && t.command == "make build"));
+        assert!(tasks.iter().any(|t| t.name == "deploy" && t.runner == "just" && t.command == "just deploy"));
+        assert!(!tasks.iter().any(|t| t.name == "_priv"));
+        assert!(tasks.iter().any(|t| t.name == "fast" && t.runner == "cargo" && t.command == "cargo fast"));
+
+        let mut pal = Palette::new(Some(&dir));
+        // Sin filtro, las tareas aparecen primero.
+        assert!(pal.item(0).unwrap().is_task());
+        // Al filtrar, las tareas que coinciden siguen agrupadas arriba.
+        pal.query = "build".into();
+        pal.refilter();
+        assert!(pal.item(0).unwrap().is_task());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

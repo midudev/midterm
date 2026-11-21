@@ -114,6 +114,7 @@ strings! {
     ActPorts => "Ports panel (web servers)", "Panel de puertos (servidores web)";
     ActProcs => "Processes panel (CPU and memory)", "Panel de procesos (CPU y memoria)";
     ActJumpAgent => "Go to the agent that needs you", "Ir al agente que te necesita";
+    ActQueuePrompt => "Queue next prompt for agent", "Encolar siguiente prompt para el agente";
     ActCopyLastOutput => "Copy last command output", "Copiar salida del último comando";
     ActCopyLastCommand => "Copy last command", "Copiar último comando";
     ActRerunLast => "Rerun last command", "Repetir último comando";
@@ -141,7 +142,39 @@ strings! {
     ActReloadConfig => "Reload configuration", "Recargar configuración";
     ActQuit => "Quit", "Salir";
     PaletteHistoryHint => "history", "historial";
-    PalettePlaceholder => "Type a command or search history…", "Escribe un comando o busca en el historial…";
+    PaletteTasksHeader => "PROJECT TASKS", "TAREAS DEL PROYECTO";
+    PaletteCommandsHeader => "COMMANDS", "COMANDOS";
+    PalettePlaceholder => "Type a task, command or search history…", "Escribe una tarea, comando o busca en el historial…";
+
+    // ── Quick permission approval on notices ──
+    NoticeApprove => "Approve", "Aprobar";
+    NoticeReject => "Reject", "Rechazar";
+    NoticeApproved => "Approved · {}", "Aprobado · {}";
+    NoticeRejected => "Rejected · {}", "Rechazado · {}";
+
+    // ── Prompt queue ──
+    QueueHeader => "Queued prompts ({}/{})", "Cola de prompts ({}/{})";
+    QueueAdd => "+ Queue", "+ Encolar";
+    QueuePlaceholder => "Queue next message for when the agent finishes… (Enter)", "Encola el siguiente mensaje para cuando termine… (Enter)";
+    QueueSent => "Sent queued prompt ({} left)", "Prompt de la cola enviado (quedan {})";
+    QueueFull => "Prompt queue is full (max 3)", "La cola está llena (máx. 3)";
+
+    // ── Diff review & hunk actions ──
+    DiffComment => "comment", "comentar";
+    DiffStageHunk => "stage hunk", "aceptar hunk";
+    DiffDiscardHunk => "discard hunk", "descartar hunk";
+    DiffCommentPlaceholder => "Write a review comment for the agent… (Enter to save, Esc to cancel)", "Escribe un comentario para el agente… (Enter guardar, Esc cancelar)";
+    DiffReviewChip => "{} comments · ⌘⏎ send", "{} comentarios · ⌘⏎ enviar";
+    DiffReviewChipOne => "1 comment · ⌘⏎ send", "1 comentario · ⌘⏎ enviar";
+    DiffReviewSent => "Sent {} review comments to agent", "{} comentarios enviados al agente";
+    DiffHunkStaged => "Hunk staged", "Hunk aceptado (staged)";
+    DiffHunkDiscarded => "Hunk discarded", "Hunk descartado";
+    DiffNoAgent => "No terminal pane available to send review", "No hay ningún panel de terminal al que enviar la revisión";
+
+    // ── Click-to-Prompt (browser picker) ──
+    WebPickActive => "Click an element or drag a box on the page (Esc to cancel)", "Haz clic en un elemento o dibuja una caja en la página (Esc para cancelar)";
+    WebPickSent => "Selection sent to agent", "Selección enviada al agente";
+    WebPickNoAgent => "No terminal pane in this tab to receive the selection", "No hay ningún terminal en esta pestaña para recibir la selección";
 
     // ── Find in output ──
     SearchPlaceholder => "Find in output", "Buscar en la salida";
@@ -336,6 +369,10 @@ strings! {
     DiffSave => "save", "guardar";
     DiffUndo => "undo", "deshacer";
     DiffEditing => "editing", "editando";
+    DiffFind => "find", "buscar";
+    DiffFindNext => "next", "siguiente";
+    DiffFindPrev => "previous", "anterior";
+    FileFindPlaceholder => "Find in file", "Buscar en el fichero";
     DiffUnsaved => "unsaved", "sin guardar";
     DiffChangedOnDisk => "{} has changed on disk: try again to overwrite it", "{} ha cambiado en disco: repítelo para sobrescribirlo";
     DiffSaveFailed => "Couldn't save {}: {}", "No se ha podido guardar {}: {}";
@@ -465,6 +502,8 @@ strings! {
     HomeFullAccess => "Full access", "Acceso total";
     HomeAskFirst => "Ask before acting", "Pregunta antes";
     HomeChooseFolder => "Choose folder…", "Elegir carpeta…";
+    HomeModelDefault => "Default", "Por defecto";
+    HomeModelsLoading => "Loading models…", "Cargando modelos…";
     HomeListening => "Listening…", "Te escucho…";
     VoiceNeedsApp => "Voice input works in Midterm.app", "El dictado por voz funciona en Midterm.app";
     VoiceSpeechDenied => "Allow Speech Recognition for Midterm in System Settings", "Permite el reconocimiento de voz a Midterm en Ajustes del Sistema";
@@ -529,7 +568,6 @@ strings! {
     StatsLines => "lines added · removed", "líneas añadidas · quitadas";
     StatsCost => "at API prices, as the agents count it", "a precio de API, según los agentes";
     StatsMedian => "tokens per task (median)", "tokens por tarea (mediana)";
-    StatsParallel => "agents working at once, on average", "agentes a la vez, de media";
     StatsActiveDays => "{} of {} days with agents", "{} de {} días con agentes";
     StatsFilterHint => "click one to see only its usage", "pulsa uno para ver solo lo suyo";
     StatsHow => "How this is counted", "Cómo se cuenta";
@@ -553,6 +591,103 @@ strings! {
     StatsProjectsN => "{} projects", "{} proyectos";
     StatsHourRange => "{}, {}–{} h", "{}, de {} a {} h";
     StatsOfAgent => "{} of agent time", "{} de agente";
+    StatsVsPrev => "{} vs prev. period", "{} vs periodo ant.";
+    StatsStreak => "days in a row (best {})", "días seguidos (mejor {})";
+    StatsStreak1 => "day in a row (best {})", "día seguido (mejor {})";
+    StatsBestStreak => "best streak (days in a row)", "mejor racha (días seguidos)";
+    StatsWallParallel => "real time ({}× in parallel)", "tiempo real ({}× en paralelo)";
+    StatsWallOnly => "real time with agents", "tiempo real con agentes";
+    StatsResponses => "model responses", "respuestas de modelos";
+    StatsResponsesN => "{} responses", "{} respuestas";
+    StatsBestDay => "busiest day ({})", "día más intenso ({})";
+    StatsAvgDay => "{}/day", "{}/día";
+    StatsAvgPerResp => "{}/resp.", "{}/resp.";
+    StatsShareOfTotal => "{}% of total", "{} % del total";
+    StatsFreshCached => "{} new · {} from cache", "{} nuevos · {} de caché";
+    StatsAvgTurns => "{} turns/task", "{} turnos/tarea";
+    StatsShowLess => "show less", "ver menos";
+    StatsClickFilter => "click to filter", "pulsa para filtrar";
+    StatsClickClear => "click to show all", "pulsa para ver todos";
+    StatsClickOpen => "click to open in new tab", "pulsa para abrir en nueva pestaña";
+    StatsToolsFailedRate => "{} failed ({}%)", "{} fallaron ({} %)";
+    StatsCallsShare => "{} calls · {}% of all", "{} llamadas · {} % del total";
+
+    // ── macOS menu bar & About panel ──
+    MenuAbout => "About Midterm", "Acerca de Midterm";
+    MenuPreferences => "Preferences…", "Preferencias…";
+    MenuOpenConfig => "Edit config.toml", "Editar config.toml";
+    MenuReloadConfig => "Reload Configuration", "Recargar configuración";
+    MenuServices => "Services", "Servicios";
+    MenuHide => "Hide Midterm", "Ocultar Midterm";
+    MenuHideOthers => "Hide Others", "Ocultar otros";
+    MenuShowAll => "Show All", "Mostrar todo";
+    MenuQuit => "Quit Midterm", "Salir de Midterm";
+
+    MenuFile => "File", "Archivo";
+    MenuNewSession => "New Agent Session", "Nueva sesión con un agente";
+    MenuNewTab => "New Tab", "Nueva pestaña";
+    MenuNewWindow => "New Window", "Nueva ventana";
+    MenuSplitRight => "Split Right", "Dividir a la derecha";
+    MenuSplitDown => "Split Down", "Dividir hacia abajo";
+    MenuClosePane => "Close Pane", "Cerrar panel";
+    MenuCloseTab => "Close Tab", "Cerrar pestaña";
+    MenuCloseWindow => "Close Window", "Cerrar ventana";
+
+    MenuEdit => "Edit", "Edición";
+    MenuUndo => "Undo", "Deshacer";
+    MenuRedo => "Redo", "Rehacer";
+    MenuCut => "Cut", "Cortar";
+    MenuCopy => "Copy", "Copiar";
+    MenuPaste => "Paste", "Pegar";
+    MenuSelectAll => "Select All", "Seleccionar todo";
+    MenuFind => "Find…", "Buscar…";
+    MenuFindNext => "Find Next", "Buscar siguiente";
+    MenuFindPrev => "Find Previous", "Buscar anterior";
+    MenuClear => "Clear Screen and Scrollback", "Limpiar pantalla e historial";
+
+    MenuView => "View", "Visualización";
+    MenuPalette => "Command Palette…", "Paleta de comandos…";
+    MenuAgents => "Agents Sidebar", "Barra de agentes";
+    MenuChanges => "Changes (git diff)", "Cambios (git diff)";
+    MenuPorts => "Ports Panel", "Panel de puertos";
+    MenuProcs => "Processes Panel", "Panel de procesos";
+    MenuStats => "Agent Usage", "Uso de los agentes";
+    MenuZoomIn => "Bigger Text", "Aumentar texto";
+    MenuZoomOut => "Smaller Text", "Reducir texto";
+    MenuZoomReset => "Actual Size", "Tamaño original";
+    MenuToggleTheme => "Toggle Light/Dark Theme", "Cambiar tema claro/oscuro";
+    MenuToggleStream => "Stream Mode", "Modo directo";
+    MenuToggleStreamKeys => "Show Keystrokes (Stream Mode)", "Enseñar teclas (modo directo)";
+    MenuFullscreen => "Toggle Full Screen", "Pantalla completa";
+
+    MenuShell => "Shell", "Shell";
+    MenuJumpAgent => "Go to Agent Needing Attention", "Ir al agente que te necesita";
+    MenuQueuePrompt => "Queue Prompt for Agent…", "Encolar prompt para el agente…";
+    MenuPrevBlock => "Previous Command Block", "Bloque anterior";
+    MenuNextBlock => "Next Command Block", "Bloque siguiente";
+    MenuCopyLastOutput => "Copy Last Command Output", "Copiar salida del último comando";
+    MenuCopyLastCommand => "Copy Last Command", "Copiar último comando";
+    MenuRerunLast => "Rerun Last Command", "Repetir último comando";
+    MenuEqualizePanes => "Equalize Pane Sizes", "Igualar tamaño de los paneles";
+
+    MenuWindow => "Window", "Ventana";
+    MenuMinimize => "Minimize", "Minimizar";
+    MenuZoom => "Zoom", "Zoom";
+    MenuNextTab => "Next Tab", "Pestaña siguiente";
+    MenuPrevTab => "Previous Tab", "Pestaña anterior";
+    MenuMoveTabToWindow => "Move Tab to New Window", "Mover pestaña a ventana nueva";
+    MenuNextPane => "Next Pane", "Panel siguiente";
+    MenuBringAllToFront => "Bring All to Front", "Traer todo al frente";
+
+    MenuHelp => "Help", "Ayuda";
+    MenuManual => "Midterm Manual", "Manual de Midterm";
+    MenuReportIssue => "Report an Issue…", "Informar de un problema…";
+    MenuGitHub => "Midterm on GitHub", "Midterm en GitHub";
+
+    AboutTagline => "The macOS terminal built for coding with agents.\nNative, fast and lightweight — Rust, Metal & Alacritty.",
+        "La terminal para macOS hecha para programar con agentes.\nNativa, rápida y ligera — Rust, Metal y Alacritty.";
+    AboutManual => "Manual", "Manual";
+    AboutIssues => "Report an Issue", "Informar de un problema";
 }
 
 #[cfg(test)]

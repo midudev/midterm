@@ -1299,6 +1299,15 @@ pub fn draw_tooltip(ctx: &mut Ctx, anchor: Rect, label: &str, keys: &str, win_w:
 
 // ───────────────────────── Avisos dentro de la ventana ─────────────────────────
 
+/// Parte interactiva de un aviso de agente bajo el ratón.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticePart {
+    Card,
+    Close,
+    Approve,
+    Reject,
+}
+
 /// Un aviso de un agente que no se ve (arriba a la derecha, bajo los botones).
 pub struct Notice {
     pub pane: usize,
@@ -1307,6 +1316,10 @@ pub struct Notice {
     pub name: String,
     pub place: String,
     pub text: String,
+    /// Si es un aviso de permiso que se puede aprobar/rechazar desde la propia tarjeta.
+    pub permission: bool,
+    /// Comando o acción concreta que el agente pide aprobar (si se pudo extraer).
+    pub detail: Option<String>,
     pub state: State,
     pub until: Instant,
     /// Cuándo ha salido: de ahí cuenta su entrada.
@@ -1316,10 +1329,12 @@ pub struct Notice {
     pub slot: Option<(f32, f32, Instant)>,
 }
 
-/// Dónde ha caído un aviso: la tarjeta (lleva al agente) y su X (lo quita).
+/// Dónde ha caído un aviso: la tarjeta (lleva al agente), su X (lo quita) y los botones de permiso.
 pub struct NoticeHit {
     pub card: Rect,
     pub close: Rect,
+    pub approve: Option<Rect>,
+    pub reject: Option<Rect>,
     pub pane: usize,
 }
 
@@ -1328,10 +1343,27 @@ impl NoticeHit {
     pub fn contains(&self, x: f32, y: f32) -> bool {
         self.card.contains(x, y) || self.close.contains(x, y)
     }
+
+    pub fn part(&self, x: f32, y: f32) -> Option<NoticePart> {
+        if self.close.contains(x, y) {
+            Some(NoticePart::Close)
+        } else if self.approve.is_some_and(|r| r.contains(x, y)) {
+            Some(NoticePart::Approve)
+        } else if self.reject.is_some_and(|r| r.contains(x, y)) {
+            Some(NoticePart::Reject)
+        } else if self.card.contains(x, y) {
+            Some(NoticePart::Card)
+        } else {
+            None
+        }
+    }
 }
 
 /// Cuánto se queda un aviso en pantalla.
 pub const NOTICE_FOR: Duration = Duration::from_secs(8);
+
+/// Un aviso de permiso se queda más tiempo para dar margen a aprobarlo desde la tarjeta.
+pub const NOTICE_PERM_FOR: Duration = Duration::from_secs(25);
 
 /// Con el ratón encima un aviso no caduca; al salir le queda al menos esto.
 pub const NOTICE_GRACE: Duration = Duration::from_secs(2);
@@ -1401,7 +1433,9 @@ pub fn draw_notices(
     let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
     const BODY: u8 = font::UI;
     const HEAD: u8 = font::UI | font::BOLD;
-    let (head_h, body_h) = (ctx.fonts.cell(HEAD).h, ctx.fonts.cell(BODY).h);
+    const SMALL: u8 = font::UI | font::SMALL;
+    let (head_h, body_h, small_h) =
+        (ctx.fonts.cell(HEAD).h, ctx.fonts.cell(BODY).h, ctx.fonts.cell(SMALL).h);
     let count = notices.len().min(3);
     let notices = &mut notices[..count];
     let line = s.round().max(1.0);
@@ -1411,12 +1445,14 @@ pub fn draw_notices(
     // El texto son dos líneas; el logo, como el icono de una app, casi tan alto como ellas.
     let rows = head_h + lead + body_h;
     let logo = (rows * 0.9).round();
-    let h = (2.0 * pad_y + rows).round();
+    let base_h = (2.0 * pad_y + rows).round();
+    let detail_h = (ch * 1.35).round();
+    let btn_h = (small_h + 8.0 * s).round();
     let text_x = pad + logo + (cw * 1.5).round();
     let keys_w = hint_width(ctx, NOTICE_KEYS);
     let gap_x = 2.0 * cw;
     let w = (cw * 44.0).min(right - (10.0 * s).round()).round();
-    let radius = (h * 0.3).round();
+    let radius = (base_h * 0.3).round();
     let gap = (10.0 * s).round();
     let black = Color::rgb(0, 0, 0);
     let base = if theme.dark { theme.bg.mix(theme.fg, 0.13) } else { theme.bg.mix(Color::rgb(255, 255, 255), 0.8) };
@@ -1427,7 +1463,11 @@ pub fn draw_notices(
     let travel = w + (40.0 * s).round();
     let mut out = Vec::new();
     let mut slot_y = top;
+    let mut first_perm = true;
     for (i, n) in notices.iter_mut().enumerate() {
+        let extra_detail = if n.permission && n.detail.is_some() { detail_h + (4.0 * s).round() } else { 0.0 };
+        let extra_btns = if n.permission { btn_h + (8.0 * s).round() } else { 0.0 };
+        let h = base_h + extra_detail + extra_btns;
         let y = n.settle(slot_y.round(), now).round();
         slot_y += h + gap;
         let home = Rect::new((right - w).round(), y, w, h);
@@ -1469,8 +1509,8 @@ pub fn draw_notices(
         let inner = Rect::new(r.x + line, r.y + line, r.w - 2.0 * line, r.h - 2.0 * line);
         ctx.rounded(L_TOP, inner, radius - line, bg);
 
-        // El logo (o el robot si no hay), sin fondo, centrado en la altura del texto.
-        let (lx, ly) = (r.x + pad, (r.y + (h - logo) / 2.0).round());
+        // El logo (o el robot si no hay), sin fondo, centrado en la cabecera.
+        let (lx, ly) = (r.x + pad, (r.y + (base_h - logo) / 2.0).round());
         let (a, b) = match n.agent {
             Some(agent) => ctx.renderer.logo(agent, logo as u32),
             None => (None, None),
@@ -1497,9 +1537,9 @@ pub fn draw_notices(
             ctx.rounded(L_TOP_BADGE, dot, d / 2.0, state_color(theme, n.state));
         }
 
-        // Las dos líneas, centradas en la tarjeta.
+        // Las dos líneas, centradas en la cabecera de la tarjeta.
         let tx = r.x + text_x;
-        let l1 = (r.y + (h - rows) / 2.0).round();
+        let l1 = (r.y + (base_h - rows) / 2.0).round();
         let l2 = l1 + head_h + lead;
         let end = r.x + r.w - pad;
 
@@ -1522,6 +1562,71 @@ pub fn draw_notices(
         let text = ctx.fit(&n.text, end - tx, BODY);
         ctx.text(L_TOP, tx, l2, &text, color, BODY);
 
+        // Si es un permiso: vista previa del comando/acción + botones Aprobar / Rechazar.
+        let mut approve_rect = None;
+        let mut reject_rect = None;
+        if n.permission {
+            let mut cy = r.y + base_h - (2.0 * s).round();
+            if let Some(detail) = &n.detail {
+                let box_r = Rect::new(r.x + pad, cy, r.w - 2.0 * pad, detail_h);
+                let box_bg = if theme.dark { bg.mix(black, 0.35) } else { bg.mix(theme.fg, 0.05) };
+                ctx.rounded(L_TOP, box_r, (5.0 * s).round(), box_bg);
+                let dpad = (6.0 * s).round();
+                let shown = ctx.fit(detail, box_r.w - 2.0 * dpad, font::SMALL);
+                let mono_h = ctx.fonts.cell(font::SMALL).h;
+                ctx.text(L_TOP, box_r.x + dpad, box_r.y + ((box_r.h - mono_h) / 2.0).round(), &shown, theme.fg.alpha(0.9), font::SMALL);
+                cy += detail_h + (6.0 * s).round();
+            } else {
+                cy += (2.0 * s).round();
+            }
+            let btn_gap = (8.0 * s).round();
+            let btn_w = ((r.w - 2.0 * pad - btn_gap) / 2.0).floor();
+            let br = (6.0 * s).round();
+            let app_r = Rect::new(r.x + pad, cy, btn_w, btn_h);
+            let rej_r = Rect::new(r.x + pad + btn_w + btn_gap, cy, btn_w, btn_h);
+            let over_app = hover.is_some_and(|(hx, hy)| app_r.contains(hx, hy));
+            let over_rej = hover.is_some_and(|(hx, hy)| rej_r.contains(hx, hy));
+
+            let app_bg = theme.accent.alpha(if over_app { 0.30 } else { 0.20 });
+            ctx.rounded(L_TOP, app_r, br, app_bg);
+            let app_label = if first_perm {
+                format!("{}  ⌥⌘Y", t(S::NoticeApprove))
+            } else {
+                t(S::NoticeApprove).to_string()
+            };
+            let app_w = ctx.text_width_in(&app_label, SMALL);
+            ctx.text(
+                L_TOP,
+                app_r.x + ((app_r.w - app_w) / 2.0).round(),
+                app_r.y + ((app_r.h - small_h) / 2.0).round(),
+                &app_label,
+                theme.accent,
+                SMALL,
+            );
+
+            let rej_bg = if over_rej { theme.error.alpha(0.24) } else { theme.fg.alpha(if theme.dark { 0.08 } else { 0.07 }) };
+            ctx.rounded(L_TOP, rej_r, br, rej_bg);
+            let rej_label = if first_perm {
+                format!("{}  ⌥⌘N", t(S::NoticeReject))
+            } else {
+                t(S::NoticeReject).to_string()
+            };
+            let rej_w = ctx.text_width_in(&rej_label, SMALL);
+            let rej_fg = if over_rej { theme.error } else { theme.fg.mix(theme.muted, 0.25) };
+            ctx.text(
+                L_TOP,
+                rej_r.x + ((rej_r.w - rej_w) / 2.0).round(),
+                rej_r.y + ((rej_r.h - small_h) / 2.0).round(),
+                &rej_label,
+                rej_fg,
+                SMALL,
+            );
+
+            approve_rect = Some(app_r);
+            reject_rect = Some(rej_r);
+            first_perm = false;
+        }
+
         // La X, solo con el ratón encima.
         let cr = Rect::new(home_knob.x + dx, home_knob.y, home_knob.w, home_knob.h);
         if over {
@@ -1538,7 +1643,7 @@ pub fn draw_notices(
                 ctx.frame.glyph(L_TOP, &g, c.x + o, c.y + o, ink);
             }
         }
-        out.push(NoticeHit { card: r, close: cr, pane: n.pane });
+        out.push(NoticeHit { card: r, close: cr, approve: approve_rect, reject: reject_rect, pane: n.pane });
     }
     out
 }

@@ -20,7 +20,7 @@ use crate::agents::Agent;
 mod claude;
 mod codex;
 mod others;
-mod summary;
+pub mod summary;
 mod view;
 
 pub use view::{draw_bar_button, Intent, StatsView};

@@ -43,6 +43,9 @@ const LOGO_COLOR_STYLE: u8 = 0xFD;
 /// Lo mismo para los logos de las tecnologías del chip del prompt (`techs`).
 const TECH_INK_STYLE: u8 = 0xFB;
 const TECH_COLOR_STYLE: u8 = 0xFA;
+/// Lo mismo para los logos de las empresas de modelos (estadísticas).
+const PROVIDER_INK_STYLE: u8 = 0xF9;
+const PROVIDER_COLOR_STYLE: u8 = 0xF8;
 /// Estilo de los anillos de progreso: la clave lleva el tamaño y el porcentaje.
 const RING_STYLE: u8 = 0xFC;
 /// Frames que pueden estar en vuelo a la vez (los mismos que drawables tiene la capa).
@@ -920,6 +923,17 @@ impl Renderer {
     pub fn tech_logo(&mut self, tech: crate::techs::Tech, size: u32) -> (Option<GlyphEntry>, Option<GlyphEntry>) {
         let c = tech.cache_key(size);
         self.logo_art([(c, TECH_INK_STYLE), (c, TECH_COLOR_STYLE)], tech.logo(), size)
+    }
+
+    /// Logo de la empresa/proveedor de un modelo (página de estadísticas), como `logo`.
+    pub fn family_logo(
+        &mut self,
+        family: crate::stats::summary::Family,
+        size: u32,
+    ) -> (Option<GlyphEntry>, Option<GlyphEntry>) {
+        let Some(logo) = crate::logos::of_family(family) else { return (None, None) };
+        let c = family.cache_key(size);
+        self.logo_art([(c, PROVIDER_INK_STYLE), (c, PROVIDER_COLOR_STYLE)], logo, size)
     }
 
     fn logo_art(

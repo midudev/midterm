@@ -73,6 +73,13 @@ per_window! {
     sidebar: crate::sidebar::Sidebar = crate::sidebar::Sidebar::new(),
 }
 
+impl Win {
+    /// Su panel de cambios y su visor de ficheros (para guardar lo editado al salir).
+    pub(super) fn readers_mut(&mut self) -> impl Iterator<Item = &mut crate::diffview::DiffView> {
+        [&mut self.diff, &mut self.file_panel].into_iter().flatten()
+    }
+}
+
 /// Una ventana vista desde fuera (para lo que junta todas: el panel de agentes, los puertos…).
 pub(super) struct WinView<'a> {
     /// Es la actual (la de los campos de `App`).
@@ -301,6 +308,24 @@ impl App {
         }
     }
 
+    /// Hace actual la ventana enfocada o más reciente (para acciones de la barra de menús).
+    pub(super) fn switch_to_front(&mut self) {
+        if self.focused {
+            return;
+        }
+        let cur_key = (self.focused, self.stamp);
+        let front = self
+            .others
+            .iter()
+            .filter_map(|w| w.gfx.as_ref().map(|g| ((w.focused, w.stamp), g.window.id())))
+            .max_by_key(|(k, _)| *k);
+        if let Some((k, id)) = front {
+            if k > cur_key {
+                self.switch_to(id);
+            }
+        }
+    }
+
     pub(super) fn redraw_all(&self) {
         self.redraw();
         for g in self.others.iter().filter_map(|w| w.gfx.as_ref()) {
@@ -395,6 +420,7 @@ impl App {
     /// Cierra la ventana actual y sus shells (se suelta en `reap_windows`). Los agentes en marcha
     /// se archivan antes (ver `archive_on_close`).
     pub(super) fn close_window(&mut self) {
+        self.save_window_edits();
         let mut ids = Vec::new();
         for tab in &self.tabs {
             tab.root.panes(&mut ids);

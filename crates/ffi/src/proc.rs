@@ -88,15 +88,19 @@ pub fn task_all_info(pid: i32) -> Option<TaskAllInfo> {
     unsafe { pid_info(pid, libc::PROC_PIDTASKALLINFO) }
 }
 
+fn vnode_path(v: &libc::vnode_info_path) -> Option<PathBuf> {
+    let path = &v.vip_path;
+    // SAFETY: `vip_path` es una matriz de `c_char` dentro de `v`; se mira con su tamaño.
+    let bytes: &[u8] = unsafe { std::slice::from_raw_parts(path.as_ptr().cast::<u8>(), std::mem::size_of_val(path)) };
+    let s = CStr::from_bytes_until_nul(bytes).ok()?.to_str().ok()?;
+    (!s.is_empty()).then(|| PathBuf::from(s))
+}
+
 /// Carpeta de trabajo del proceso.
 pub fn cwd(pid: i32) -> Option<PathBuf> {
     // SAFETY: `proc_vnodepathinfo` es la estructura de `PROC_PIDVNODEPATHINFO`.
     let info: libc::proc_vnodepathinfo = unsafe { pid_info(pid, libc::PROC_PIDVNODEPATHINFO)? };
-    let path = &info.pvi_cdir.vip_path;
-    // SAFETY: `vip_path` es una matriz de `c_char` dentro de `info`; se mira con su tamaño.
-    let bytes: &[u8] = unsafe { std::slice::from_raw_parts(path.as_ptr().cast::<u8>(), std::mem::size_of_val(path)) };
-    let s = CStr::from_bytes_until_nul(bytes).ok()?.to_str().ok()?;
-    (!s.is_empty()).then(|| PathBuf::from(s))
+    vnode_path(&info.pvi_cdir)
 }
 
 /// Huella física (`ri_phys_footprint`): la memoria que el Monitor de Actividad le atribuye.
@@ -108,9 +112,11 @@ pub fn footprint(pid: i32) -> Option<u64> {
     (r == 0).then(|| unsafe { ru.assume_init() }.ri_phys_footprint)
 }
 
-/// `proc_fdtype` de los sockets.
+/// `proc_fdtype` de los ficheros y carpetas (`PROX_FDTYPE_VNODE`) y de los sockets.
+const PROX_FDTYPE_VNODE: u32 = 1;
 const PROX_FDTYPE_SOCKET: u32 = 2;
-/// `PROC_PIDFDSOCKETINFO`.
+/// `PROC_PIDFDVNODEPATHINFO` y `PROC_PIDFDSOCKETINFO`.
+const PROC_PIDFDVNODEPATHINFO: c_int = 2;
 const PROC_PIDFDSOCKETINFO: c_int = 3;
 /// Tamaño de `struct socket_fdinfo` de `<sys/proc_info.h>` (en arm64 y x86_64).
 pub const SOCKET_FDINFO_SIZE: usize = 792;
@@ -118,8 +124,7 @@ pub const SOCKET_FDINFO_SIZE: usize = 792;
 #[repr(C, align(8))]
 struct SocketFdInfo([u8; SOCKET_FDINFO_SIZE]);
 
-/// Los descriptores de socket del proceso.
-pub fn socket_fds(pid: i32) -> Vec<i32> {
+fn fds_of(pid: i32, kind: u32) -> Vec<i32> {
     // SAFETY: con búfer nulo solo dice cuánto hace falta.
     let need = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
     if need <= 0 {
@@ -135,7 +140,47 @@ pub fn socket_fds(pid: i32) -> Vec<i32> {
         return Vec::new();
     }
     fds.truncate((got as usize / fd_size).min(fds.len()));
-    fds.iter().filter(|f| f.proc_fdtype == PROX_FDTYPE_SOCKET).map(|f| f.proc_fd).collect()
+    fds.iter().filter(|f| f.proc_fdtype == kind).map(|f| f.proc_fd).collect()
+}
+
+/// Los descriptores de socket del proceso.
+pub fn socket_fds(pid: i32) -> Vec<i32> {
+    fds_of(pid, PROX_FDTYPE_SOCKET)
+}
+
+#[repr(C)]
+struct ProcFileInfo {
+    fi_openflags: u32,
+    fi_status: u32,
+    fi_offset: libc::off_t,
+    fi_type: i32,
+    fi_guardflags: u32,
+}
+
+#[repr(C)]
+struct VnodeFdInfoWithPath {
+    pfi: ProcFileInfo,
+    pvip: libc::vnode_info_path,
+}
+
+/// Rutas de los ficheros y carpetas abiertos por el proceso (`PROX_FDTYPE_VNODE`).
+pub fn open_files(pid: i32) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let size = std::mem::size_of::<VnodeFdInfoWithPath>() as c_int;
+    for fd in fds_of(pid, PROX_FDTYPE_VNODE) {
+        let mut info = std::mem::MaybeUninit::<VnodeFdInfoWithPath>::zeroed();
+        // SAFETY: `VnodeFdInfoWithPath` tiene la distribución de `struct vnode_fdinfowithpath`
+        // (`<sys/proc_info.h>`), la estructura de `PROC_PIDFDVNODEPATHINFO`.
+        let r = unsafe { libc::proc_pidfdinfo(pid, fd, PROC_PIDFDVNODEPATHINFO, info.as_mut_ptr().cast(), size) };
+        if r == size {
+            // SAFETY: rellenada por el núcleo con `size` bytes.
+            let info = unsafe { info.assume_init() };
+            if let Some(p) = vnode_path(&info.pvip) {
+                out.push(p);
+            }
+        }
+    }
+    out
 }
 
 /// `struct socket_fdinfo` del descriptor `fd` del proceso, en bytes (ver `SOCKET_FDINFO_SIZE`).
@@ -340,5 +385,15 @@ mod tests {
         let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
         let me = std::process::id();
         assert_eq!(peer(a.as_fd()).map(|(_, pid)| pid), Some(me));
+    }
+
+    #[test]
+    fn lists_our_own_open_files() {
+        let path = std::env::temp_dir().join(format!("midterm-ffi-open-{}.tmp", std::process::id()));
+        let _f = std::fs::File::create(&path).unwrap();
+        let canon = std::fs::canonicalize(&path).unwrap();
+        let files = open_files(std::process::id() as i32);
+        let _ = std::fs::remove_file(&path);
+        assert!(files.iter().any(|p| p == &canon || p == &path));
     }
 }

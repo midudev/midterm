@@ -11,10 +11,41 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
+use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
 
 use objc2_app_kit::NSView;
+use serde::Deserialize;
+
+/// Datos recogidos por el selector visual «Apunta y pide» (Click-to-Prompt) en la página.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PickPayload {
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub selector: String,
+    #[serde(default)]
+    pub tag: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub viewport_w: f64,
+    #[serde(default)]
+    pub viewport_h: f64,
+    #[serde(default)]
+    pub x: f64,
+    #[serde(default)]
+    pub y: f64,
+    #[serde(default)]
+    pub w: f64,
+    #[serde(default)]
+    pub h: f64,
+    #[serde(default)]
+    pub styles: String,
+}
 
 /// Lo que cuenta una vista a la App.
 #[derive(Debug)]
@@ -26,6 +57,10 @@ pub enum Event {
     Focused,
     /// La página quiere abrir otra ventana (`target="_blank"`, `window.open`).
     Popup(String),
+    /// El usuario ha seleccionado un elemento o área con «Apunta y pide».
+    Picked(PickPayload),
+    /// El usuario ha cancelado el selector visual (Esc).
+    PickCancelled,
 }
 
 /// `NSURLErrorCancelled` (otra navegación ha sustituido a esta) y `WebKitErrorFrameLoadInterrupted`
@@ -141,8 +176,20 @@ fn on_event(id: usize, ev: ffi::web::Event) {
         },
         // Un mensaje de `CONSOLE_JS`: `[nivel, texto]` en JSON.
         E::Console(body) => {
-            if let (Some(s), Ok((level, text))) = (s, serde_json::from_str::<(String, String)>(&body)) {
-                s.log(&level, text);
+            if let Ok((level, text)) = serde_json::from_str::<(String, String)>(&body) {
+                if level == "__midterm_pick" {
+                    if let Ok(payload) = serde_json::from_str::<PickPayload>(&text) {
+                        send(id, Event::Picked(payload));
+                    }
+                    return;
+                }
+                if level == "__midterm_pick_cancel" {
+                    send(id, Event::PickCancelled);
+                    return;
+                }
+                if let Some(s) = s {
+                    s.log(&level, text);
+                }
             }
         },
         E::Focused => send(id, Event::Focused),
@@ -386,7 +433,198 @@ impl WebView {
     pub fn eval(&self, bodies: Vec<String>, done: impl FnOnce(Result<String, String>) + 'static) {
         self.view.eval(bodies, done);
     }
+
+    /// Activa el selector visual «Apunta y pide» sobre la página.
+    pub fn start_picker(&self) {
+        self.eval(vec![PICKER_START_JS.to_owned()], |_| {});
+    }
+
+    /// Desactiva el selector visual si estaba abierto.
+    pub fn stop_picker(&self) {
+        self.eval(vec![PICKER_STOP_JS.to_owned()], |_| {});
+    }
 }
+
+/// Formatea los datos de «Apunta y pide» en un bloque listo para enviar al agente.
+pub fn format_pick_prompt(p: &PickPayload, screenshot: Option<&Path>) -> String {
+    let mut out = format!("[Click-to-Prompt · {}]\n", p.url);
+    if !p.note.trim().is_empty() {
+        out.push_str(&format!("Nota: {}\n", p.note.trim()));
+    }
+    if !p.selector.is_empty() {
+        out.push_str(&format!("- Selector: `{}` (`<{}>`)\n", p.selector, p.tag.to_lowercase()));
+    }
+    if !p.text.trim().is_empty() {
+        out.push_str(&format!("- Texto: \"{}\"\n", p.text.trim()));
+    }
+    out.push_str(&format!(
+        "- Viewport: {}x{} | Área: x={}, y={}, {}x{}px\n",
+        p.viewport_w.round() as i32,
+        p.viewport_h.round() as i32,
+        p.x.round() as i32,
+        p.y.round() as i32,
+        p.w.round() as i32,
+        p.h.round() as i32,
+    ));
+    if !p.styles.is_empty() {
+        out.push_str(&format!("- Estilos: {}\n", p.styles));
+    }
+    if let Some(path) = screenshot {
+        out.push_str(&format!("- Captura recortada: `{}`\n", path.display()));
+    }
+    out
+}
+
+const PICKER_STOP_JS: &str = r#"if (window.__midtermPickerCleanup) { window.__midtermPickerCleanup(); } return "ok";"#;
+
+const PICKER_START_JS: &str = r#"
+if (window.__midtermPickerCleanup) { window.__midtermPickerCleanup(); }
+const send = (lvl, txt) => {
+  const h = window.webkit && webkit.messageHandlers && webkit.messageHandlers.midtermConsole;
+  if (h) h.postMessage(JSON.stringify([lvl, txt]));
+};
+const root = document.createElement('div');
+root.id = '__midterm_picker_root';
+root.style.cssText = 'position:fixed;inset:0;z-index:2147483647;cursor:crosshair;user-select:none;font-family:-apple-system,BlinkMacSystemFont,sans-serif;';
+const box = document.createElement('div');
+box.style.cssText = 'position:fixed;pointer-events:none;border:2px solid #52a9ff;background:rgba(82,169,255,0.14);border-radius:4px;display:none;box-sizing:border-box;';
+const tag = document.createElement('div');
+tag.style.cssText = 'position:fixed;pointer-events:none;background:#111;color:#fff;font-size:11px;padding:3px 7px;border-radius:4px;border:1px solid rgba(255,255,255,0.15);display:none;white-space:nowrap;';
+root.appendChild(box);
+root.appendChild(tag);
+document.documentElement.appendChild(root);
+
+const cssSelector = (el) => {
+  if (!el || el.nodeType !== 1) return '';
+  if (el.id) return '#' + CSS.escape(el.id);
+  const tid = el.getAttribute('data-testid');
+  if (tid) return `[data-testid="${tid}"]`;
+  const parts = [];
+  let cur = el;
+  while (cur && cur.nodeType === 1 && parts.length < 4) {
+    let s = cur.tagName.toLowerCase();
+    if (cur.id) { parts.unshift('#' + CSS.escape(cur.id)); break; }
+    const cls = Array.from(cur.classList || []).filter(c => c.length < 32).slice(0, 2);
+    if (cls.length) s += '.' + cls.map(c => CSS.escape(c)).join('.');
+    parts.unshift(s);
+    cur = cur.parentElement;
+  }
+  return parts.join(' > ');
+};
+
+const pickStyles = (el) => {
+  if (!el) return '';
+  const cs = getComputedStyle(el);
+  const keys = ['display','position','fontSize','color','backgroundColor','padding','margin','gap','zIndex','overflow'];
+  return keys.map(k => `${k}=${cs[k]}`).filter(s => !s.endsWith('=auto') && !s.endsWith('=0px') && !s.endsWith('=normal')).join(', ');
+};
+
+let dragging = null, hovered = null, popover = null;
+
+const elementAt = (x, y) => {
+  root.style.pointerEvents = 'none';
+  const el = document.elementFromPoint(x, y);
+  root.style.pointerEvents = 'auto';
+  return el;
+};
+
+const cleanup = () => {
+  document.removeEventListener('keydown', onKey, true);
+  root.remove();
+  delete window.__midtermPickerCleanup;
+};
+window.__midtermPickerCleanup = cleanup;
+
+const openPopover = (rect, el) => {
+  if (popover) popover.remove();
+  popover = document.createElement('div');
+  const px = Math.min(Math.max(8, rect.left), Math.max(8, innerWidth - 310));
+  const py = rect.bottom + 8 + 70 < innerHeight ? rect.bottom + 8 : Math.max(8, rect.top - 78);
+  popover.style.cssText = `position:fixed;left:${px}px;top:${py}px;width:300px;background:#141414;color:#fff;border:1px solid #52a9ff;border-radius:8px;padding:8px;box-shadow:0 10px 30px rgba(0,0,0,0.45);cursor:default;`;
+  const inp = document.createElement('input');
+  inp.placeholder = 'Nota para el agente… (Enter enviar, Esc cancelar)';
+  inp.style.cssText = 'width:100%;box-sizing:border-box;background:#1f1f1f;color:#fff;border:1px solid #333;border-radius:5px;padding:6px 8px;font-size:12px;outline:none;';
+  popover.appendChild(inp);
+  root.appendChild(popover);
+  inp.focus();
+  inp.addEventListener('keydown', (ev) => {
+    ev.stopPropagation();
+    if (ev.key === 'Escape') { cleanup(); send('__midterm_pick_cancel', ''); return; }
+    if (ev.key === 'Enter') {
+      const payload = {
+        url: location.href,
+        selector: cssSelector(el),
+        tag: el ? el.tagName : 'region',
+        text: el ? (el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 240) : '',
+        note: inp.value.trim(),
+        viewport_w: innerWidth,
+        viewport_h: innerHeight,
+        x: Math.max(0, rect.left),
+        y: Math.max(0, rect.top),
+        w: Math.max(1, rect.width),
+        h: Math.max(1, rect.height),
+        styles: pickStyles(el),
+      };
+      cleanup();
+      requestAnimationFrame(() => send('__midterm_pick', JSON.stringify(payload)));
+    }
+  });
+};
+
+const onKey = (ev) => {
+  if (ev.key === 'Escape') {
+    ev.preventDefault();
+    cleanup();
+    send('__midterm_pick_cancel', '');
+  }
+};
+document.addEventListener('keydown', onKey, true);
+
+root.addEventListener('mousemove', (ev) => {
+  if (popover) return;
+  if (dragging) {
+    const x = Math.min(dragging.x, ev.clientX), y = Math.min(dragging.y, ev.clientY);
+    const w = Math.abs(ev.clientX - dragging.x), h = Math.abs(ev.clientY - dragging.y);
+    box.style.display = 'block';
+    box.style.left = x + 'px'; box.style.top = y + 'px'; box.style.width = w + 'px'; box.style.height = h + 'px';
+    tag.style.display = 'block';
+    tag.textContent = `${Math.round(w)}×${Math.round(h)}`;
+    tag.style.left = x + 'px'; tag.style.top = Math.max(4, y - 24) + 'px';
+    return;
+  }
+  const el = elementAt(ev.clientX, ev.clientY);
+  hovered = el;
+  if (!el) return;
+  const r = el.getBoundingClientRect();
+  box.style.display = 'block';
+  box.style.left = r.left + 'px'; box.style.top = r.top + 'px'; box.style.width = r.width + 'px'; box.style.height = r.height + 'px';
+  tag.style.display = 'block';
+  tag.textContent = `${cssSelector(el)} · ${Math.round(r.width)}×${Math.round(r.height)}`;
+  tag.style.left = Math.max(4, r.left) + 'px'; tag.style.top = Math.max(4, r.top - 24) + 'px';
+});
+
+root.addEventListener('mousedown', (ev) => {
+  if (popover && popover.contains(ev.target)) return;
+  dragging = { x: ev.clientX, y: ev.clientY };
+});
+
+root.addEventListener('mouseup', (ev) => {
+  if (!dragging) return;
+  const d = dragging; dragging = null;
+  const w = Math.abs(ev.clientX - d.x), h = Math.abs(ev.clientY - d.y);
+  if (w > 8 && h > 8) {
+    const rect = { left: Math.min(d.x, ev.clientX), top: Math.min(d.y, ev.clientY), width: w, height: h, bottom: Math.max(d.y, ev.clientY) };
+    const el = elementAt(rect.left + w / 2, rect.top + h / 2);
+    openPopover(rect, el);
+  } else {
+    const el = hovered || elementAt(ev.clientX, ev.clientY);
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    openPopover(r, el);
+  }
+});
+return "ok";
+"#;
 
 #[cfg(feature = "bench")]
 impl WebView {
@@ -422,5 +660,28 @@ mod tests {
         // ⌃⇥ cambia de pestaña; el resto sin ⌘ es de la página.
         assert!(k(CTRL, VK_TAB, "\t") && k(CTRL | SHIFT, VK_TAB, "\t"));
         assert!(!k(0, VK_TAB, "\t") && !k(CTRL, 0, "a") && !k(0, 17, "t"));
+    }
+
+    #[test]
+    fn formats_click_to_prompt_payload() {
+        let p = PickPayload {
+            url: "http://localhost:3000/".into(),
+            selector: "header > button.cta".into(),
+            tag: "BUTTON".into(),
+            text: "Empezar".into(),
+            note: "se solapa en móvil".into(),
+            viewport_w: 390.0,
+            viewport_h: 844.0,
+            x: 20.0,
+            y: 12.0,
+            w: 140.0,
+            h: 40.0,
+            styles: "display=flex, fontSize=14px".into(),
+        };
+        let out = format_pick_prompt(&p, Some(Path::new("/tmp/pick.png")));
+        assert!(out.contains("se solapa en móvil"));
+        assert!(out.contains("header > button.cta"));
+        assert!(out.contains("390x844"));
+        assert!(out.contains("/tmp/pick.png"));
     }
 }

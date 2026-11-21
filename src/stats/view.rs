@@ -8,6 +8,7 @@
 //! tareas que más tokens gastan y, al final, proyectos, herramientas y contexto. Lo que no cabe
 //! se desplaza con la rueda o el teclado.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use chrono::{Datelike, Local, TimeZone};
@@ -39,17 +40,32 @@ enum Hit {
     Agent(Agent),
     Clear,
     Close,
+    /// Tarjeta de cifra principal (0..4).
+    Kpi(usize),
     /// Barra del gráfico por días (posición en `StatsView::bins`).
     Bin(usize),
     /// Casilla del mapa: día de la semana (lunes, 0) y hora.
     Heat(usize, usize),
+    /// Fila de un modelo (posición en `Summary::models`).
+    Model(usize),
+    /// Desplegar o plegar el resto de modelos.
+    ToggleModels,
     /// Fila de las tareas que más gastan.
     Task(usize),
+    /// Fila de un proyecto (posición en `Summary::projects`).
+    Project(usize),
+    /// Desplegar o plegar el resto de proyectos.
+    ToggleProjects,
+    /// Fila de una herramienta (posición en `Summary::tools`).
+    Tool(usize),
 }
 
 impl Hit {
     fn clickable(self) -> bool {
-        matches!(self, Hit::Period(_) | Hit::Agent(_) | Hit::Clear | Hit::Close)
+        matches!(
+            self,
+            Hit::Period(_) | Hit::Agent(_) | Hit::Clear | Hit::Close | Hit::ToggleModels | Hit::ToggleProjects
+        )
     }
 }
 
@@ -59,6 +75,8 @@ pub enum Intent {
     Close,
     /// Volver a leer los registros.
     Reload,
+    /// Abrir la carpeta de un proyecto en una pestaña nueva.
+    OpenProject(PathBuf),
 }
 
 /// Una barra del gráfico: un día o, si no caben, una semana.
@@ -94,6 +112,8 @@ pub struct StatsView {
     /// Dónde estaba el ratón al llegar a lo señalado (el detalle sale ahí y no lo sigue).
     mouse: Option<(f32, f32)>,
     bins: Vec<Bin>,
+    models_expanded: bool,
+    projects_expanded: bool,
 }
 
 impl Default for StatsView {
@@ -121,6 +141,8 @@ impl StatsView {
             hover: None,
             mouse: None,
             bins: Vec::new(),
+            models_expanded: false,
+            projects_expanded: false,
         }
     }
 
@@ -214,6 +236,17 @@ impl StatsView {
         matches!(self.scroll_by(dy), Intent::Redraw)
     }
 
+    fn shown(&self) -> Option<&Summary> {
+        self.one.as_ref().or(self.all.as_ref())
+    }
+
+    fn is_clickable(&self, hit: Hit) -> bool {
+        match hit {
+            Hit::Project(i) => self.shown().and_then(|s| s.projects.get(i)).is_some_and(|p| p.path.is_some()),
+            _ => hit.clickable(),
+        }
+    }
+
     fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
         self.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, h)| *h)
     }
@@ -226,7 +259,11 @@ impl StatsView {
             self.mouse = Some((x, y));
         }
         self.hover = hit;
-        let icon = if hit.is_some_and(Hit::clickable) { CursorIcon::Pointer } else { CursorIcon::Default };
+        let icon = if hit.is_some_and(|h| self.is_clickable(h)) {
+            CursorIcon::Pointer
+        } else {
+            CursorIcon::Default
+        };
         (changed, icon)
     }
 
@@ -241,6 +278,18 @@ impl StatsView {
             Some(Hit::Agent(a)) => self.set_only(Some(a)),
             Some(Hit::Clear) => self.set_only(None),
             Some(Hit::Close) => Intent::Close,
+            Some(Hit::ToggleModels) => {
+                self.models_expanded = !self.models_expanded;
+                Intent::Redraw
+            },
+            Some(Hit::Project(i)) => match self.shown().and_then(|s| s.projects.get(i)).and_then(|p| p.path.clone()) {
+                Some(path) => Intent::OpenProject(path),
+                None => Intent::None,
+            },
+            Some(Hit::ToggleProjects) => {
+                self.projects_expanded = !self.projects_expanded;
+                Intent::Redraw
+            },
             _ => Intent::None,
         }
     }
@@ -274,7 +323,19 @@ impl StatsView {
         match (shown, self.all.as_ref()) {
             (Some(s), Some(all)) if s.tasks > 0 => {
                 let mut out = Out { hits: &mut self.hits, bins: &mut self.bins, hover: self.hover };
-                y = sections(ctx, &m, &pal, &pen, &mut out, s, all, self.only, y);
+                y = sections(
+                    ctx,
+                    &m,
+                    &pal,
+                    &pen,
+                    &mut out,
+                    s,
+                    all,
+                    self.only,
+                    self.models_expanded,
+                    self.projects_expanded,
+                    y,
+                );
                 y += m.u * 2.0;
                 let sources = self.data.as_ref().map(|d| sources_text(&d.tasks)).unwrap_or_default();
                 y = how_counted(ctx, &m, &pal, &pen, &sources, y);
@@ -305,8 +366,8 @@ impl StatsView {
 
         // El detalle, bajo lo señalado (o encima, si no cabe).
         let target = self.hover.and_then(|h| self.hits.iter().find(|(_, x)| *x == h).map(|(r, _)| (*r, h)));
-        if let (Some((r, hit)), Some(mouse), Some(s)) = (target, self.mouse, shown) {
-            if let Some(lines) = tooltip(hit, s, &self.bins) {
+        if let (Some((r, hit)), Some(mouse), Some(s), Some(all)) = (target, self.mouse, shown, self.all.as_ref()) {
+            if let Some(lines) = tooltip(hit, s, all, self.only, &self.bins) {
                 draw_tooltip(ctx, &m, &pal, rect, (mouse.0, r.y, r.y + r.h), &lines);
             }
         }
@@ -469,6 +530,10 @@ struct Pal {
     /// Fila bajo el ratón.
     lit: Color,
     track: Color,
+    /// Subidas y líneas añadidas.
+    green: Color,
+    /// Líneas quitadas.
+    red: Color,
 }
 
 impl Pal {
@@ -483,6 +548,8 @@ impl Pal {
             input: bg.mix(theme.fg, if d { 0.62 } else { 0.55 }),
             lit: bg.mix(theme.fg, if d { 0.05 } else { 0.04 }),
             track: bg.mix(theme.fg, if d { 0.07 } else { 0.06 }),
+            green: if d { Color::rgb(0x4E, 0xB8, 0x7A) } else { Color::rgb(0x1E, 0x8E, 0x4E) },
+            red: if d { Color::rgb(0xE0, 0x6C, 0x75) } else { Color::rgb(0xC9, 0x3B, 0x45) },
         }
     }
 }
@@ -493,6 +560,11 @@ fn family_color(f: Family, theme: &Theme) -> Color {
         Family::OpenAi => Color::rgb(0x3E, 0xB4, 0x9A),
         Family::Google => Color::rgb(0x5B, 0x8D, 0xEF),
         Family::Xai => Color::rgb(0xA3, 0x8B, 0xF0),
+        Family::DeepSeek => Color::rgb(0x4D, 0x6B, 0xFE),
+        Family::Qwen => Color::rgb(0x7C, 0x6A, 0xF7),
+        Family::Mistral => Color::rgb(0xF5, 0x82, 0x20),
+        Family::Moonshot => Color::rgb(0x2E, 0x90, 0xFA),
+        Family::Meta => Color::rgb(0x00, 0x81, 0xFB),
         Family::Other => theme.muted,
     }
 }
@@ -542,6 +614,19 @@ impl Pen {
     fn logo(&self, ctx: &mut Ctx, a: Agent, x: f32, y: f32, size: f32) {
         if self.sees(y, size) {
             crate::draw::draw_logo(ctx, L_PANE_UI, a, x.round(), y.round(), size, ctx.theme.fg, 1.0);
+        }
+    }
+
+    /// Logo de la empresa de un modelo; si no tiene, un punto discreto centrado en el mismo hueco.
+    fn family_logo(&self, ctx: &mut Ctx, f: Family, x: f32, y: f32, size: f32) {
+        if !self.sees(y, size) {
+            return;
+        }
+        if !crate::draw::draw_family_logo(ctx, L_PANE_UI, f, x.round(), y.round(), size, ctx.theme.fg, 1.0) {
+            let d = (size * 0.48).round().max(2.0);
+            let off = ((size - d) / 2.0).round();
+            let c = family_color(f, ctx.theme);
+            self.rounded(ctx, Rect::new(x.round() + off, y.round() + off, d, d), d / 2.0, c);
         }
     }
 }
@@ -601,12 +686,14 @@ fn sections(
     s: &Summary,
     all: &Summary,
     only: Option<Agent>,
+    models_expanded: bool,
+    projects_expanded: bool,
     mut y: f32,
 ) -> f32 {
     let (x, w, gap) = (m.x0, m.w, m.gap);
     let section = (m.u * 2.1).round();
 
-    y = kpis(ctx, m, pal, pen, s, y);
+    y = kpis(ctx, m, pal, pen, out, s, y);
     y += section;
 
     // Tokens por día y cuándo trabajan: lado a lado si caben.
@@ -622,7 +709,7 @@ fn sections(
     let half = ((w - gap) / 2.0).round();
     let two = w >= m.cw * 104.0;
     let col_w = if two { half } else { w };
-    let y_models = models(ctx, m, pen, s, x, col_w, y);
+    let y_models = models(ctx, m, pal, pen, out, s, models_expanded, x, col_w, y);
     let (ax, ay) = if two { (x + half + gap, y) } else { (x, y_models + section) };
     let y_agents = agents(ctx, m, pal, pen, out, all, only, ax, if two { w - half - gap } else { w }, ay);
     y = y_models.max(y_agents) + section;
@@ -634,20 +721,39 @@ fn sections(
     let three = w >= m.cw * 108.0;
     if three {
         let cw3 = ((w - 2.0 * gap) / 3.0).floor();
-        let a = projects(ctx, m, pal, pen, s, x, cw3, y);
-        let b = tools(ctx, m, pal, pen, s, x + cw3 + gap, cw3, y);
-        let c = context(ctx, m, pen, s, x + 2.0 * (cw3 + gap), w - 2.0 * (cw3 + gap), y);
+        let a = projects(ctx, m, pal, pen, out, s, projects_expanded, x, cw3, y);
+        let b = tools(ctx, m, pal, pen, out, s, x + cw3 + gap, cw3, y);
+        let c = context(ctx, m, pal, pen, s, x + 2.0 * (cw3 + gap), w - 2.0 * (cw3 + gap), y);
         y = a.max(b).max(c);
     } else {
-        y = projects(ctx, m, pal, pen, s, x, w, y) + section;
-        y = tools(ctx, m, pal, pen, s, x, w, y) + section;
-        y = context(ctx, m, pen, s, x, w, y);
+        y = projects(ctx, m, pal, pen, out, s, projects_expanded, x, w, y) + section;
+        y = tools(ctx, m, pal, pen, out, s, x, w, y) + section;
+        y = context(ctx, m, pal, pen, s, x, w, y);
     }
     y
 }
 
-/// Las cuatro cifras, cada una con su evolución por días debajo.
-fn kpis(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, s: &Summary, y: f32) -> f32 {
+/// Variación porcentual respecto al periodo anterior (si hubo actividad en él).
+fn delta_pct(cur: u64, prev: u64) -> Option<i64> {
+    if prev == 0 {
+        return None;
+    }
+    let pct = ((cur as f64 - prev as f64) / prev as f64 * 100.0).round() as i64;
+    Some(pct.clamp(-999, 999))
+}
+
+fn delta_text(pct: i64) -> String {
+    if pct > 0 {
+        format!("+{pct}%")
+    } else if pct < 0 {
+        format!("−{}%", pct.unsigned_abs())
+    } else {
+        "0%".into()
+    }
+}
+
+/// Las cuatro cifras, cada una con su evolución por días y variación respecto al periodo anterior.
+fn kpis(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, out: &mut Out, s: &Summary, y: f32) -> f32 {
     let theme = ctx.theme;
     let cols = if m.w >= m.cw * 92.0 { 4 } else { 2 };
     let gap = (m.cw * 1.6).round();
@@ -661,6 +767,12 @@ fn kpis(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, s: &Summary, y: f32) -
     } else {
         tf(S::StatsActiveDays, &[&s.active_days(), &s.days.len()])
     };
+    let deltas = [
+        s.prev.and_then(|p| delta_pct(s.tokens.input_total(), p.input)),
+        s.prev.and_then(|p| delta_pct(s.tokens.output, p.output)),
+        s.prev.and_then(|p| delta_pct(u64::from(s.tasks), u64::from(p.tasks))),
+        s.prev.and_then(|p| delta_pct(s.secs, p.secs)),
+    ];
     let tiles: [(S, String, String, Vec<u64>); 4] = [
         (
             S::StatsInput,
@@ -678,16 +790,40 @@ fn kpis(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, s: &Summary, y: f32) -
         (S::StatsTime, duration(s.secs), peak, s.days.iter().map(|d| d.secs).collect()),
     ];
     let rows = 4 / cols;
+    let radius = (m.u * 0.55).round();
     for (i, (label, value, sub, series)) in tiles.iter().enumerate() {
         let (c, r) = (i % cols, i / cols);
         let tx = m.x0 + c as f32 * (tile_w + gap);
         let ty = y + r as f32 * (tile_h + gap);
         let tile = Rect::new(tx, ty, if c == cols - 1 { m.x0 + m.w - tx } else { tile_w }, tile_h);
-        pen.rounded(ctx, tile, (m.u * 0.55).round(), pal.card);
+        let hovered = out.hover == Some(Hit::Kpi(i));
+        pen.rounded(ctx, tile, radius, theme.border.alpha(if hovered { 0.85 } else { 0.45 }));
+        let inner = Rect::new(tile.x + m.line, tile.y + m.line, tile.w - 2.0 * m.line, tile.h - 2.0 * m.line);
+        pen.rounded(ctx, inner, (radius - m.line).max(1.0), if hovered { pal.lit } else { pal.card });
+        out.hit(pen, tile, Hit::Kpi(i));
         let ix = tile.x + pad;
         let iw = tile.w - 2.0 * pad;
         let mut ly = ty + pad;
-        let label = ctx.fit(&t(*label).to_uppercase(), iw, SMALL);
+        let mut label_max = iw;
+        if let Some(pct) = deltas[i] {
+            let badge = delta_text(pct);
+            let bw = ctx.text_width_in(&badge, SMALL);
+            let px = (m.cw * 0.55).round();
+            let pill_w = bw + 2.0 * px;
+            if pill_w + m.cw * 4.0 < iw {
+                let pill_h = m.small_h + m.line * 2.0;
+                let pill = Rect::new((ix + iw - pill_w).round(), (ly - m.line).round(), pill_w.round(), pill_h);
+                let (bg_c, fg_c) = if pct > 0 {
+                    (pal.green.alpha(0.14), pal.green)
+                } else {
+                    (pal.sunken, theme.muted)
+                };
+                pen.rounded(ctx, pill, pill.h / 2.0, bg_c);
+                pen.text(ctx, (pill.x + px).round(), ly, &badge, fg_c, SMALL);
+                label_max = iw - pill_w - m.cw * 0.8;
+            }
+        }
+        let label = ctx.fit(&t(*label).to_uppercase(), label_max, SMALL);
         pen.text(ctx, ix, ly, &label, theme.muted, SMALL);
         ly += m.small_h;
         pen.text(ctx, ix - m.s, ly, value, theme.fg, HERO);
@@ -746,7 +882,16 @@ fn days_chart(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, out: &mut Out, s
         bins.push(b);
     }
     let title = t(if weekly { S::StatsByWeek } else { S::StatsByDay });
-    let note = tf(S::StatsActiveDays, &[&s.active_days(), &s.days.len()]);
+    let active = s.active_days();
+    let note = if active > 0 {
+        format!(
+            "{} · {}",
+            tf(S::StatsActiveDays, &[&active, &s.days.len()]),
+            tf(S::StatsAvgDay, &[&compact(s.tokens.total() / active as u64)])
+        )
+    } else {
+        tf(S::StatsActiveDays, &[&active, &s.days.len()])
+    };
     let mut y = heading(ctx, m, pen, x, w, y, title, &note);
     let h_in = (m.u * 4.2).round();
     let h_out = (m.u * 2.2).round();
@@ -773,7 +918,12 @@ fn days_chart(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, out: &mut Out, s
         let vin = b.tokens.input_total();
         if vin > 0 {
             let h = ((vin as f32 / max_in as f32) * h_in).max(2.0 * m.line).round();
-            pen.rect(ctx, Rect::new(bx, axis - h, bw, h), pal.input);
+            // Caché más suave; la entrada nueva (no cacheada) abajo, más intensa.
+            pen.rect(ctx, Rect::new(bx, axis - h, bw, h), pal.input.alpha(0.48));
+            if b.tokens.input > 0 {
+                let hf = ((b.tokens.input as f32 / max_in as f32) * h_in).max(m.line).round().min(h);
+                pen.rect(ctx, Rect::new(bx, axis - hf, bw, hf), pal.input);
+            }
         }
         if b.tokens.output > 0 {
             let h = ((b.tokens.output as f32 / max_out as f32) * h_out).max(2.0 * m.line).round();
@@ -896,10 +1046,73 @@ fn columns(right: f32, widths: &[f32]) -> Vec<f32> {
 
 const MODEL_ROWS: usize = 6;
 
-fn models(ctx: &mut Ctx, m: &Metrics, pen: &Pen, s: &Summary, x: f32, w: f32, y: f32) -> f32 {
+#[allow(clippy::too_many_arguments)]
+fn models(
+    ctx: &mut Ctx,
+    m: &Metrics,
+    pal: &Pal,
+    pen: &Pen,
+    out: &mut Out,
+    s: &Summary,
+    expanded: bool,
+    x: f32,
+    w: f32,
+    y: f32,
+) -> f32 {
     let theme = ctx.theme;
     let note = if s.models.len() > 1 { tf(S::StatsModelsN, &[&s.models.len()]) } else { String::new() };
     let mut y = heading(ctx, m, pen, x, w, y, t(S::StatsModels), &note);
+
+    // Barra de reparto por empresa/proveedor cuando hay más de una casa.
+    let total_tok = s.tokens.total();
+    if s.families.len() >= 2 && total_tok > 0 {
+        let bar_h = (m.u * 0.38).round().max(3.0);
+        let gap = (m.line * 2.0).round();
+        let segs: Vec<(Family, f32)> = s
+            .families
+            .iter()
+            .filter_map(|(f, tok)| {
+                let share = tok.total() as f32 / total_tok as f32;
+                (share >= 0.005).then_some((*f, share))
+            })
+            .collect();
+        let avail = (w - gap * segs.len().saturating_sub(1) as f32).max(1.0);
+        let mut sx = x;
+        for (i, (f, share)) in segs.iter().enumerate() {
+            let sw = if i + 1 == segs.len() {
+                (x + w - sx).max(m.line * 2.0)
+            } else {
+                (avail * *share).max(m.line * 2.0).round()
+            };
+            let c = family_color(*f, theme);
+            pen.rounded(ctx, Rect::new(sx, y, sw, bar_h), (bar_h / 2.0).min(sw / 2.0), c.alpha(0.9));
+            sx += sw + gap;
+        }
+        y += bar_h + (m.u * 0.35).round();
+        // Leyenda compacta con el icono de cada casa y su porcentaje.
+        let icon = (m.small_h * 0.9).round();
+        let mut lx = x;
+        for (f, tok) in s.families.iter().take(5) {
+            let share = tok.total() as f64 / total_tok as f64;
+            if share < 0.01 {
+                break;
+            }
+            let name = f.label();
+            let text = if name.is_empty() {
+                format!("{}%", percent(share))
+            } else {
+                format!("{name} {}%", percent(share))
+            };
+            let item_w = icon + m.cw * 0.45 + ctx.text_width_in(&text, SMALL);
+            if lx > x && lx + item_w > x + w {
+                break;
+            }
+            pen.family_logo(ctx, *f, lx, y + (m.small_h - icon) / 2.0, icon);
+            lx = pen.text(ctx, lx + icon + m.cw * 0.45, y, &text, theme.muted, SMALL) + m.cw * 1.4;
+        }
+        y += m.small_h + (m.u * 0.55).round();
+    }
+
     let num = (m.cw * 7.5).round();
     let rights = columns(x + w, &[num, num, num]);
     let heads = [S::StatsColTasks, S::StatsOutputShort, S::StatsInputShort];
@@ -908,39 +1121,67 @@ fn models(ctx: &mut Ctx, m: &Metrics, pen: &Pen, s: &Summary, x: f32, w: f32, y:
     }
     y += m.small_h + (m.u * 0.3).round();
     let row_h = (m.u * 1.45).round();
-    let name_w = (w * 0.3).clamp(m.cw * 10.0, m.cw * 20.0).round();
-    let bar_x = x + m.u * 0.9 + name_w;
+    let logo = (m.u * 0.9).round();
+    let name_w = (w * 0.32).clamp(m.cw * 10.0, m.cw * 22.0).round();
+    let bar_x = x + logo + m.cw + name_w;
     let bar_w = (rights[2] - num - m.cw - bar_x).max(m.cw * 4.0);
     let max = s.models.first().map_or(1, |r| r.tokens.total()).max(1);
-    let mut rows: Vec<(Option<Family>, String, Tokens, u32)> =
-        s.models.iter().take(MODEL_ROWS).map(|r| (Some(r.family), r.name.clone(), r.tokens, r.tasks)).collect();
-    if s.models.len() > MODEL_ROWS {
-        let mut rest = Tokens::default();
-        let mut tasks = 0;
-        for r in &s.models[MODEL_ROWS..] {
-            rest.input += r.tokens.input;
-            rest.cached += r.tokens.cached;
-            rest.output += r.tokens.output;
-            tasks += r.tasks;
+    let limit = if expanded { s.models.len() } else { MODEL_ROWS.min(s.models.len()) };
+    for (i, r) in s.models.iter().take(limit).enumerate() {
+        let row = Rect::new(x - m.cw * 0.6, y, w + m.cw * 1.2, row_h);
+        if out.hover == Some(Hit::Model(i)) {
+            pen.rounded(ctx, row, (m.u * 0.35).round(), pal.lit);
         }
-        rows.push((None, tf(S::StatsMoreRows, &[&(s.models.len() - MODEL_ROWS)]), rest, tasks));
-    }
-    for (fam, name, tok, tasks) in rows {
+        out.hit(pen, row, Hit::Model(i));
         let mid = y + row_h / 2.0;
         let ty = (mid - m.ui_h / 2.0).round();
-        let c = fam.map_or(theme.muted, |f| family_color(f, theme));
-        if fam.is_some() {
-            let d = (m.u * 0.42).round();
-            pen.rounded(ctx, Rect::new(x, (mid - d / 2.0).round(), d, d), d / 2.0, c);
-        }
-        let name = ctx.fit(&name, name_w - m.cw, UI);
-        pen.text(ctx, x + m.u * 0.9, ty, &name, if fam.is_some() { theme.fg } else { theme.muted }, UI);
+        let c = family_color(r.family, theme);
+        pen.family_logo(ctx, r.family, x, (mid - logo / 2.0).round(), logo);
+        let name = ctx.fit(&r.name, name_w - m.cw, UI);
+        pen.text(ctx, x + logo + m.cw, ty, &name, theme.fg, UI);
         let bh = (m.u * 0.42).round();
-        let bw = (bar_w * tok.total() as f32 / max as f32).max(m.line * 2.0).round();
+        let bw = (bar_w * r.tokens.total() as f32 / max as f32).max(m.line * 2.0).round();
         pen.rounded(ctx, Rect::new(bar_x, (mid - bh / 2.0).round(), bw, bh), (bh / 2.0).min(bw / 2.0), c.alpha(0.85));
-        pen.text_right(ctx, rights[2], ty, &tokens_cell(tok.input_total()), theme.fg, UI);
-        pen.text_right(ctx, rights[1], ty, &tokens_cell(tok.output), theme.fg, UI);
-        pen.text_right(ctx, rights[0], ty, &int(u64::from(tasks)), theme.muted, UI);
+        pen.text_right(ctx, rights[2], ty, &tokens_cell(r.tokens.input_total()), theme.fg, UI);
+        pen.text_right(ctx, rights[1], ty, &tokens_cell(r.tokens.output), theme.fg, UI);
+        pen.text_right(ctx, rights[0], ty, &int(u64::from(r.tasks)), theme.muted, UI);
+        y += row_h;
+    }
+    if s.models.len() > MODEL_ROWS {
+        let row = Rect::new(x - m.cw * 0.6, y, w + m.cw * 1.2, row_h);
+        let over = out.hover == Some(Hit::ToggleModels);
+        if over {
+            pen.rounded(ctx, row, (m.u * 0.35).round(), pal.lit);
+        }
+        out.hit(pen, row, Hit::ToggleModels);
+        let mid = y + row_h / 2.0;
+        let ty = (mid - m.ui_h / 2.0).round();
+        let fg = if over { theme.fg } else { theme.muted };
+        if expanded {
+            pen.text(ctx, x + logo + m.cw, ty, t(S::StatsShowLess), fg, SMALL);
+        } else {
+            let mut rest = Tokens::default();
+            let mut tasks = 0;
+            for r in &s.models[MODEL_ROWS..] {
+                rest.input += r.tokens.input;
+                rest.cached += r.tokens.cached;
+                rest.output += r.tokens.output;
+                tasks += r.tasks;
+            }
+            let label = ctx.fit(&tf(S::StatsMoreRows, &[&(s.models.len() - MODEL_ROWS)]), name_w - m.cw, UI);
+            pen.text(ctx, x + logo + m.cw, ty, &label, fg, UI);
+            let bh = (m.u * 0.42).round();
+            let bw = (bar_w * rest.total() as f32 / max as f32).max(m.line * 2.0).round();
+            pen.rounded(
+                ctx,
+                Rect::new(bar_x, (mid - bh / 2.0).round(), bw, bh),
+                (bh / 2.0).min(bw / 2.0),
+                theme.muted.alpha(0.5),
+            );
+            pen.text_right(ctx, rights[2], ty, &tokens_cell(rest.input_total()), theme.muted, UI);
+            pen.text_right(ctx, rights[1], ty, &tokens_cell(rest.output), theme.muted, UI);
+            pen.text_right(ctx, rights[0], ty, &int(u64::from(tasks)), theme.muted, UI);
+        }
         y += row_h;
     }
     y
@@ -1010,7 +1251,7 @@ fn top_tasks(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, out: &mut Out, s:
     let wide = w >= m.cw * 100.0;
     let num = (m.cw * 7.5).round();
     let date_w = (m.cw * 9.0).round();
-    let model_w = (m.cw * 14.0).round();
+    let model_w = (m.cw * 16.5).round();
     let proj_w = (m.cw * 16.0).round();
     let mut widths = vec![];
     if wide {
@@ -1053,8 +1294,13 @@ fn top_tasks(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, out: &mut Out, s:
         let proj = ctx.fit(&r.project, proj_w - m.cw, UI);
         pen.text(ctx, proj_x, ty, &proj, theme.muted, UI);
         if wide {
-            let model = ctx.fit(&r.model, model_w - m.cw, UI);
-            pen.text(ctx, model_x, ty, &model, theme.muted, UI);
+            if !r.model.is_empty() {
+                let mlogo = (m.u * 0.78).round();
+                pen.family_logo(ctx, r.model_family, model_x, (mid - mlogo / 2.0).round(), mlogo);
+                let mx = model_x + mlogo + m.cw * 0.6;
+                let model = ctx.fit(&r.model, (model_w - mlogo - m.cw * 1.4).max(m.cw * 3.0), UI);
+                pen.text(ctx, mx, ty, &model, theme.muted, UI);
+            }
             pen.text_right(ctx, rights[0], ty, &date(r.start), theme.muted, UI);
         }
         pen.text_right(ctx, r_in, ty, &compact(r.tokens.input_total()), theme.fg, UI);
@@ -1065,8 +1311,21 @@ fn top_tasks(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, out: &mut Out, s:
     y
 }
 
+const PROJECT_ROWS: usize = 6;
+
 #[allow(clippy::too_many_arguments)]
-fn projects(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, s: &Summary, x: f32, w: f32, y: f32) -> f32 {
+fn projects(
+    ctx: &mut Ctx,
+    m: &Metrics,
+    pal: &Pal,
+    pen: &Pen,
+    out: &mut Out,
+    s: &Summary,
+    expanded: bool,
+    x: f32,
+    w: f32,
+    y: f32,
+) -> f32 {
     let theme = ctx.theme;
     let note = if s.projects.len() > 1 { tf(S::StatsProjectsN, &[&s.projects.len()]) } else { String::new() };
     let mut y = heading(ctx, m, pen, x, w, y, t(S::StatsProjects), &note);
@@ -1076,7 +1335,13 @@ fn projects(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, s: &Summary, x: f3
     let bar_x = x + name_w;
     let bar_w = (w - name_w - num - m.cw).max(m.cw * 2.0);
     let max = s.projects.first().map_or(1, |p| p.tokens.total()).max(1);
-    for p in s.projects.iter().take(6) {
+    let limit = if expanded { s.projects.len() } else { PROJECT_ROWS.min(s.projects.len()) };
+    for (i, p) in s.projects.iter().take(limit).enumerate() {
+        let row = Rect::new(x - m.cw * 0.5, y, w + m.cw, row_h);
+        if out.hover == Some(Hit::Project(i)) {
+            pen.rounded(ctx, row, (m.u * 0.3).round(), pal.lit);
+        }
+        out.hit(pen, row, Hit::Project(i));
         let mid = y + row_h / 2.0;
         let ty = (mid - m.ui_h / 2.0).round();
         let name = ctx.fit(&p.name, name_w - m.cw, UI);
@@ -1085,6 +1350,22 @@ fn projects(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, s: &Summary, x: f3
         let bw = (bar_w * p.tokens.total() as f32 / max as f32).max(m.line * 2.0).round();
         pen.rounded(ctx, Rect::new(bar_x, (mid - bh / 2.0).round(), bw, bh), (bh / 2.0).min(bw / 2.0), pal.input.alpha(0.7));
         pen.text_right(ctx, x + w, ty, &compact(p.tokens.total()), theme.muted, UI);
+        y += row_h;
+    }
+    if s.projects.len() > PROJECT_ROWS {
+        let row = Rect::new(x - m.cw * 0.5, y, w + m.cw, row_h);
+        let over = out.hover == Some(Hit::ToggleProjects);
+        if over {
+            pen.rounded(ctx, row, (m.u * 0.3).round(), pal.lit);
+        }
+        out.hit(pen, row, Hit::ToggleProjects);
+        let ty = (y + (row_h - m.small_h) / 2.0).round();
+        let label = if expanded {
+            t(S::StatsShowLess).to_string()
+        } else {
+            tf(S::StatsMoreRows, &[&(s.projects.len() - PROJECT_ROWS)])
+        };
+        pen.text(ctx, x, ty, &label, if over { theme.fg } else { theme.muted }, SMALL);
         y += row_h;
     }
     y
@@ -1102,63 +1383,95 @@ fn tool_label(name: &str) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn tools(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, s: &Summary, x: f32, w: f32, y: f32) -> f32 {
+fn tools(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, out: &mut Out, s: &Summary, x: f32, w: f32, y: f32) -> f32 {
     let theme = ctx.theme;
     let note = tf(S::StatsCalls, &[&int(s.tool_calls)]);
     let mut y = heading(ctx, m, pen, x, w, y, t(S::StatsTools), &note);
     let row_h = (m.u * 1.35).round();
     let num = (m.cw * 7.0).round();
     let max = s.tools.first().map_or(1, |t| t.1).max(1);
-    for (name, n) in s.tools.iter().take(6) {
+    for (i, (name, n)) in s.tools.iter().take(6).enumerate() {
+        let row = Rect::new(x - m.cw * 0.5, y, w + m.cw, row_h);
+        let over = out.hover == Some(Hit::Tool(i));
+        out.hit(pen, row, Hit::Tool(i));
         let mid = y + row_h / 2.0;
         let ty = (mid - m.ui_h / 2.0).round();
         // La barra va detrás del nombre, muy suave.
         let bw = ((w - num) * *n as f32 / max as f32).max(m.line).round();
-        pen.rounded(ctx, Rect::new(x - m.cw * 0.5, y + m.line, bw + m.cw * 0.5, row_h - 2.0 * m.line), (m.u * 0.25).round(), pal.track);
+        let fill = if over { pal.sunken } else { pal.track };
+        pen.rounded(ctx, Rect::new(x - m.cw * 0.5, y + m.line, bw + m.cw * 0.5, row_h - 2.0 * m.line), (m.u * 0.25).round(), fill);
         let label = ctx.fit(&tool_label(name), w - num - m.cw, UI);
         pen.text(ctx, x, ty, &label, theme.fg, UI);
-        pen.text_right(ctx, x + w, ty, &int(*n), theme.muted, UI);
+        pen.text_right(ctx, x + w, ty, &int(*n), if over { theme.fg } else { theme.muted }, UI);
         y += row_h;
     }
     if s.tool_errors > 0 {
         y += (m.u * 0.3).round();
-        pen.text(ctx, x, y, &tf(S::StatsToolsFailed, &[&int(s.tool_errors)]), theme.muted, SMALL);
+        let failed = if s.tool_calls > 0 {
+            let rate = s.tool_errors as f64 / s.tool_calls as f64 * 100.0;
+            tf(S::StatsToolsFailedRate, &[&int(s.tool_errors), &dec1(rate)])
+        } else {
+            tf(S::StatsToolsFailed, &[&int(s.tool_errors)])
+        };
+        pen.text(ctx, x, y, &failed, theme.muted, SMALL);
         y += m.small_h;
     }
     y
 }
 
-fn context(ctx: &mut Ctx, m: &Metrics, pen: &Pen, s: &Summary, x: f32, w: f32, y: f32) -> f32 {
+#[allow(clippy::too_many_arguments)]
+fn context(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, s: &Summary, x: f32, w: f32, y: f32) -> f32 {
     let theme = ctx.theme;
     let mut y = heading(ctx, m, pen, x, w, y, t(S::StatsContext), "");
-    let mut facts: Vec<(String, &str)> = Vec::new();
-    // Solo lo que dice algo: más de un agente a la vez, compactaciones que hubo…
-    let parallel = if s.wall > 0 { s.secs as f64 / s.wall as f64 } else { 0.0 };
-    if parallel >= 1.05 {
-        facts.push((format!("{}×", dec1(parallel)), t(S::StatsParallel)));
-    }
-    if s.median_task > 0 {
-        facts.push((compact(s.median_task), t(S::StatsMedian)));
-    }
-    if s.compactions > 0 {
-        facts.push((int(s.compactions), t(S::StatsCompactions)));
-    }
-    if s.subagents > 0 {
-        facts.push((int(s.subagents), t(S::StatsSubagents)));
-    }
-    if s.added + s.removed > 0 {
-        facts.push((format!("+{} · −{}", int(s.added), int(s.removed)), t(S::StatsLines)));
-    }
-    if s.cost >= 0.01 {
-        facts.push((money(s.cost), t(S::StatsCost)));
-    }
     let row_h = (m.u * 1.35).round();
-    for (value, label) in facts {
-        let ty = (y + (row_h - m.ui_h) / 2.0).round();
-        let vx = pen.text(ctx, x, ty, &value, theme.fg, BOLD);
+    let draw_fact = |ctx: &mut Ctx, y: &mut f32, value: &str, label: &str| {
+        let ty = (*y + (row_h - m.ui_h) / 2.0).round();
+        let vx = pen.text(ctx, x, ty, value, theme.fg, BOLD);
         let label = ctx.fit(label, (x + w - vx - m.cw).max(0.0), UI);
         pen.text(ctx, vx + m.cw, ty, &label, theme.muted, UI);
+        *y += row_h;
+    };
+    let parallel = if s.wall > 0 { s.secs as f64 / s.wall as f64 } else { 0.0 };
+    if s.wall > 0 {
+        let label = if parallel >= 1.05 {
+            tf(S::StatsWallParallel, &[&dec1(parallel)])
+        } else {
+            t(S::StatsWallOnly).to_string()
+        };
+        draw_fact(ctx, &mut y, &duration(s.wall), &label);
+    }
+    if s.streak > 0 {
+        let label = tf(if s.streak == 1 { S::StatsStreak1 } else { S::StatsStreak }, &[&s.best_streak]);
+        draw_fact(ctx, &mut y, &int(u64::from(s.streak)), &label);
+    } else if s.best_streak >= 2 {
+        draw_fact(ctx, &mut y, &int(u64::from(s.best_streak)), t(S::StatsBestStreak));
+    }
+    if let Some((day_t, day_tok)) = s.best_day {
+        draw_fact(ctx, &mut y, &compact(day_tok), &tf(S::StatsBestDay, &[&date(day_t)]));
+    }
+    if s.tokens.calls > 0 {
+        draw_fact(ctx, &mut y, &int(s.tokens.calls), t(S::StatsResponses));
+    }
+    if s.median_task > 0 {
+        draw_fact(ctx, &mut y, &compact(s.median_task), t(S::StatsMedian));
+    }
+    if s.compactions > 0 {
+        draw_fact(ctx, &mut y, &int(s.compactions), t(S::StatsCompactions));
+    }
+    if s.subagents > 0 {
+        draw_fact(ctx, &mut y, &int(s.subagents), t(S::StatsSubagents));
+    }
+    if s.added + s.removed > 0 {
+        let ty = (y + (row_h - m.ui_h) / 2.0).round();
+        let mut vx = pen.text(ctx, x, ty, &format!("+{}", int(s.added)), pal.green, BOLD);
+        vx = pen.text(ctx, vx, ty, " · ", theme.muted, UI);
+        vx = pen.text(ctx, vx, ty, &format!("−{}", int(s.removed)), pal.red, BOLD);
+        let label = ctx.fit(t(S::StatsLines), (x + w - vx - m.cw).max(0.0), UI);
+        pen.text(ctx, vx + m.cw, ty, &label, theme.muted, UI);
         y += row_h;
+    }
+    if s.cost >= 0.01 {
+        draw_fact(ctx, &mut y, &money(s.cost), t(S::StatsCost));
     }
     y
 }
@@ -1212,8 +1525,88 @@ fn wrap(ctx: &Ctx, text: &str, width: f32, style: u8) -> Vec<String> {
 
 // ───────────────────────── Detalle al señalar ─────────────────────────
 
-fn tooltip(hit: Hit, s: &Summary, bins: &[Bin]) -> Option<Vec<(String, bool)>> {
+fn tooltip(hit: Hit, s: &Summary, all: &Summary, only: Option<Agent>, bins: &[Bin]) -> Option<Vec<(String, bool)>> {
+    let share_of = |part: u64, total: u64| -> String {
+        let p = if total > 0 { part as f64 / total as f64 } else { 0.0 };
+        tf(S::StatsShareOfTotal, &[&percent(p)])
+    };
     Some(match hit {
+        Hit::Kpi(i) => {
+            let active = s.active_days().max(1) as u64;
+            match i {
+                0 => {
+                    let mut lines = vec![(t(S::StatsInput).to_string(), true)];
+                    lines.push((tf(S::StatsFreshCached, &[&compact(s.tokens.input), &compact(s.tokens.cached)]), false));
+                    lines.push((
+                        format!(
+                            "{} · {}",
+                            tf(S::StatsCacheShare, &[&percent(s.tokens.cache_share())]),
+                            tf(S::StatsAvgDay, &[&compact(s.tokens.input_total() / active)])
+                        ),
+                        false,
+                    ));
+                    if let Some(pct) = s.prev.and_then(|p| delta_pct(s.tokens.input_total(), p.input)) {
+                        lines.push((tf(S::StatsVsPrev, &[&delta_text(pct)]), false));
+                    }
+                    lines
+                },
+                1 => {
+                    let mut lines = vec![(t(S::StatsOutput).to_string(), true)];
+                    if let Some(per_resp) = s.tokens.output.checked_div(s.tokens.calls) {
+                        lines.push((
+                            format!(
+                                "{} · {}",
+                                tf(S::StatsResponsesN, &[&int(s.tokens.calls)]),
+                                tf(S::StatsAvgPerResp, &[&compact(per_resp)])
+                            ),
+                            false,
+                        ));
+                    }
+                    lines.push((tf(S::StatsAvgDay, &[&compact(s.tokens.output / active)]), false));
+                    if let Some(pct) = s.prev.and_then(|p| delta_pct(s.tokens.output, p.output)) {
+                        lines.push((tf(S::StatsVsPrev, &[&delta_text(pct)]), false));
+                    }
+                    lines
+                },
+                2 => {
+                    let mut lines = vec![(t(S::StatsTasks).to_string(), true)];
+                    let avg_turns = if s.tasks > 0 { s.turns as f64 / f64::from(s.tasks) } else { 0.0 };
+                    lines.push((
+                        format!(
+                            "{} · {}",
+                            tf(S::StatsTurns, &[&int(s.turns)]),
+                            tf(S::StatsAvgTurns, &[&dec1(avg_turns)])
+                        ),
+                        false,
+                    ));
+                    lines.push((tf(S::StatsActiveDays, &[&s.active_days(), &s.days.len()]), false));
+                    if let Some(pct) = s.prev.and_then(|p| delta_pct(u64::from(s.tasks), u64::from(p.tasks))) {
+                        lines.push((tf(S::StatsVsPrev, &[&delta_text(pct)]), false));
+                    }
+                    lines
+                },
+                3 => {
+                    let mut lines = vec![(t(S::StatsTime).to_string(), true)];
+                    if s.wall > 0 {
+                        let parallel = s.secs as f64 / s.wall as f64;
+                        let wall_line = if parallel >= 1.05 {
+                            format!("{} · {}", duration(s.wall), tf(S::StatsWallParallel, &[&dec1(parallel)]))
+                        } else {
+                            format!("{} · {}", duration(s.wall), t(S::StatsWallOnly))
+                        };
+                        lines.push((wall_line, false));
+                    }
+                    if s.peak.0 > 1 {
+                        lines.push((format!("{} · {}", tf(S::StatsPeak, &[&s.peak.0]), long_date(s.peak.1)), false));
+                    }
+                    if let Some(pct) = s.prev.and_then(|p| delta_pct(s.secs, p.secs)) {
+                        lines.push((tf(S::StatsVsPrev, &[&delta_text(pct)]), false));
+                    }
+                    lines
+                },
+                _ => return None,
+            }
+        },
         Hit::Bin(i) => {
             let b = bins.get(i)?;
             let title = if b.days > 1 {
@@ -1249,6 +1642,68 @@ fn tooltip(hit: Hit, s: &Summary, bins: &[Bin]) -> Option<Vec<(String, bool)>> {
                 (tf(S::StatsOfAgent, &[&duration(v)]), false),
             ]
         },
+        Hit::Model(i) => {
+            let r = s.models.get(i)?;
+            let fam = r.family.label();
+            let title = if fam.is_empty() { r.name.clone() } else { format!("{} · {fam}", r.name) };
+            let mut lines = vec![(title, true)];
+            lines.push((
+                format!(
+                    "{} · {} {}",
+                    share_of(r.tokens.total(), s.tokens.total()),
+                    tf(S::StatsTasksN, &[&r.tasks]),
+                    if r.tokens.calls > 0 {
+                        format!("· {}", tf(S::StatsResponsesN, &[&int(r.tokens.calls)]))
+                    } else {
+                        String::new()
+                    }
+                )
+                .trim_end()
+                .to_string(),
+                false,
+            ));
+            lines.push((
+                format!(
+                    "{} {} · {} · {} {}",
+                    compact(r.tokens.input_total()),
+                    t(S::StatsInputShort),
+                    tf(S::StatsCacheShare, &[&percent(r.tokens.cache_share())]),
+                    compact(r.tokens.output),
+                    t(S::StatsOutputShort)
+                ),
+                false,
+            ));
+            lines
+        },
+        Hit::Agent(a) => {
+            let r = all.agents.iter().find(|x| x.agent == a)?;
+            let mut lines = vec![(agent_name(r.agent), true)];
+            lines.push((
+                format!(
+                    "{} · {} · {}",
+                    share_of(r.tokens.total(), all.tokens.total()),
+                    tf(S::StatsTasksN, &[&r.tasks]),
+                    tf(S::StatsTurns, &[&int(r.turns)])
+                ),
+                false,
+            ));
+            if r.tokens.total() > 0 {
+                lines.push((
+                    format!(
+                        "{} {} · {} · {} {}",
+                        compact(r.tokens.input_total()),
+                        t(S::StatsInputShort),
+                        tf(S::StatsCacheShare, &[&percent(r.tokens.cache_share())]),
+                        compact(r.tokens.output),
+                        t(S::StatsOutputShort)
+                    ),
+                    false,
+                ));
+            }
+            let hint = if only == Some(a) { t(S::StatsClickClear) } else { t(S::StatsClickFilter) };
+            lines.push((format!("{} · {hint}", tf(S::StatsOfAgent, &[&duration(r.secs)])), false));
+            lines
+        },
         Hit::Task(i) => {
             let r = s.top.get(i)?;
             let title = if r.title.is_empty() { t(S::StatsUntitled).to_string() } else { r.title.clone() };
@@ -1256,6 +1711,9 @@ fn tooltip(hit: Hit, s: &Summary, bins: &[Bin]) -> Option<Vec<(String, bool)>> {
             let mut meta = vec![agent_name(r.agent), r.project.clone()];
             if !r.model.is_empty() {
                 meta.push(r.model.clone());
+            }
+            if r.cost >= 0.01 {
+                meta.push(money(r.cost));
             }
             lines.push((meta.join(" · "), false));
             lines.push((
@@ -1274,6 +1732,45 @@ fn tooltip(hit: Hit, s: &Summary, bins: &[Bin]) -> Option<Vec<(String, bool)>> {
                 false,
             ));
             lines
+        },
+        Hit::Project(i) => {
+            let p = s.projects.get(i)?;
+            let mut lines = vec![(p.name.clone(), true)];
+            lines.push((
+                format!(
+                    "{} · {} · {}",
+                    share_of(p.tokens.total(), s.tokens.total()),
+                    tf(S::StatsTasksN, &[&p.tasks]),
+                    tf(S::StatsOfAgent, &[&duration(p.secs)])
+                ),
+                false,
+            ));
+            if p.tokens.total() > 0 {
+                lines.push((
+                    format!(
+                        "{} {} · {} · {} {}",
+                        compact(p.tokens.input_total()),
+                        t(S::StatsInputShort),
+                        tf(S::StatsCacheShare, &[&percent(p.tokens.cache_share())]),
+                        compact(p.tokens.output),
+                        t(S::StatsOutputShort)
+                    ),
+                    false,
+                ));
+            }
+            if let Some(path) = &p.path {
+                let short = crate::pane::tilde_path(path, &crate::config::home_dir());
+                lines.push((format!("{short} · {}", t(S::StatsClickOpen)), false));
+            }
+            lines
+        },
+        Hit::Tool(i) => {
+            let (name, n) = s.tools.get(i)?;
+            let share = if s.tool_calls > 0 { *n as f64 / s.tool_calls as f64 } else { 0.0 };
+            vec![
+                (tool_label(name), true),
+                (tf(S::StatsCallsShare, &[&int(*n), &percent(share)]), false),
+            ]
         },
         _ => return None,
     })

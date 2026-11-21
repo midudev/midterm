@@ -106,6 +106,13 @@ impl App {
                 self.stats_reload();
                 self.redraw();
             },
+            StatsIntent::OpenProject(dir) => {
+                self.stats = None;
+                self.stats_data = None;
+                self.set_cursor_icon(CursorIcon::Default);
+                self.new_tab(Some(dir));
+                self.redraw();
+            },
         }
     }
 

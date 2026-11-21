@@ -1,11 +1,16 @@
-//! Objetivo de una sesión de Claude Code empezada con `/goal`. Claude Code solo resume el tema
-//! (el título que pone a la pestaña) de los mensajes normales: con un comando se queda en
-//! «Claude Code». El objetivo está en su transcripción (`~/.claude/projects/<carpeta>/<sesión>.jsonl`),
-//! como salida del comando: `<local-command-stdout>Goal set: …</local-command-stdout>`.
+//! Tema de un agente cuando no lo pone en el título de la pestaña:
+//!
+//! - **Claude Code** empezado con `/goal`: Claude Code solo resume el tema de los mensajes
+//!   normales; con un comando se queda en «Claude Code». El objetivo está en su transcripción
+//!   (`~/.claude/projects/<carpeta>/<sesión>.jsonl`), como salida del comando:
+//!   `<local-command-stdout>Goal set: …</local-command-stdout>`.
+//! - **Antigravity** (`agy`): genera un título resumido para cada conversación y lo guarda en
+//!   `~/.gemini/antigravity*/conversation_summaries.db` (`title`). Cada proceso mantiene abierto
+//!   `presence/<id>.lock`, que dice qué conversación lleva esa pestaña.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::restore;
 
@@ -23,17 +28,35 @@ const END: &[u8] = b"</local-command-stdout>\"";
 /// Largo máximo del tema, en caracteres (la pestaña lo recorta antes con «…»).
 const MAX_CHARS: usize = 120;
 
-/// Lo que se sabe del objetivo de la sesión de Claude Code de un panel.
+/// Marca (tamaño y fecha) de `conversation_summaries.db` y su `-wal` para no consultar SQLite
+/// cuando nada ha cambiado.
+type DbStamp = [(u64, u128); 2];
+
+/// Petición para leer en segundo plano el título de una conversación de Antigravity.
+pub struct AgyQuery {
+    pub id: String,
+    pub db: PathBuf,
+}
+
+struct AgyState {
+    id: String,
+    stamp: DbStamp,
+    pending: bool,
+}
+
+/// Lo que se sabe del tema del agente de un panel (Claude Code `/goal` o resumen de Antigravity).
 #[derive(Default)]
 pub struct GoalWatch {
-    /// Sesión (su id) y transcripción que se lee, y hasta dónde se ha leído.
+    /// Sesión de Claude Code (su id) y transcripción que se lee, y hasta dónde se ha leído.
     session: Option<(String, PathBuf, u64)>,
+    /// Conversación activa de Antigravity.
+    agy: Option<AgyState>,
     goal: Option<String>,
     last: Option<Instant>,
 }
 
 impl GoalWatch {
-    /// El último objetivo fijado, ya como tema de una línea.
+    /// El último tema conocido, ya en una línea.
     pub fn goal(&self) -> Option<&str> {
         self.goal.as_deref()
     }
@@ -43,7 +66,7 @@ impl GoalWatch {
         self.last.is_none_or(|t| t.elapsed() >= EVERY)
     }
 
-    /// Ya no hay Claude Code en el panel. Devuelve `true` si había objetivo.
+    /// Ya no hay un agente seguido en el panel. Devuelve `true` si había tema.
     pub fn forget(&mut self) -> bool {
         let had = self.goal.is_some();
         *self = GoalWatch { last: self.last, ..Default::default() };
@@ -54,6 +77,7 @@ impl GoalWatch {
     /// primer plano del panel). Devuelve `true` si cambia el objetivo.
     pub fn refresh(&mut self, pids: &[i32]) -> bool {
         self.last = Some(Instant::now());
+        self.agy = None;
         let Some((id, cwd)) = session(pids) else { return self.forget() };
         // Otra sesión (`/clear`, `/resume`) o aún sin transcripción: se busca la suya.
         if self.session.as_ref().is_none_or(|(s, _, _)| *s != id) {
@@ -74,6 +98,108 @@ impl GoalWatch {
             _ => false,
         }
     }
+
+    /// Comprueba qué conversación lleva el proceso `agy` del panel. Devuelve si ha cambiado el
+    /// tema ya visible (al cambiar de conversación o cerrarla) y, si hace falta consultar SQLite,
+    /// la petición para lanzarla en otro hilo (`read_antigravity`).
+    pub fn refresh_antigravity(&mut self, pids: &[i32]) -> (bool, Option<AgyQuery>) {
+        self.last = Some(Instant::now());
+        self.session = None;
+        let Some((db, id)) = antigravity_session(pids) else {
+            return (self.forget(), None);
+        };
+        let stamp = db_stamp(&db);
+        match self.agy.as_mut() {
+            Some(st) if st.id == id => {
+                if st.pending || st.stamp == stamp {
+                    return (false, None);
+                }
+                st.stamp = stamp;
+                st.pending = true;
+                (false, Some(AgyQuery { id, db }))
+            },
+            _ => {
+                let had = self.goal.take().is_some();
+                self.agy = Some(AgyState { id: id.clone(), stamp, pending: true });
+                (had, Some(AgyQuery { id, db }))
+            },
+        }
+    }
+
+    /// Recibe el título leído en otro hilo para la conversación `id` de Antigravity.
+    /// Devuelve `true` si cambia el tema del panel.
+    pub fn apply_antigravity(&mut self, id: &str, title: Option<String>) -> bool {
+        let Some(st) = self.agy.as_mut().filter(|s| s.id == id) else {
+            return false;
+        };
+        st.pending = false;
+        let next = title.as_deref().and_then(topic);
+        if next != self.goal {
+            self.goal = next;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Lee el título de la conversación en `conversation_summaries.db` (en solo lectura, viendo el
+/// `-wal`). Pensada para llamarse en segundo plano.
+pub fn read_antigravity(q: &AgyQuery) -> Option<String> {
+    if !restore::valid_id(&q.id) {
+        return None;
+    }
+    let uri = format!("file:{}?mode=ro", q.db.display());
+    let sql = format!("select title from conversation_summaries where conversation_id = '{}' limit 1", q.id);
+    let out = std::process::Command::new("/usr/bin/sqlite3")
+        .args(["-init", "/dev/null", "-readonly", "-json", &uri, &sql])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() || out.stdout.is_empty() {
+        return None;
+    }
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).ok()?;
+    rows.first()?.get("title")?.as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string)
+}
+
+/// Base `conversation_summaries.db` e id de la conversación que mantiene abierta alguno de estos
+/// procesos de Antigravity (su fichero `presence/<id>.lock`).
+fn antigravity_session(pids: &[i32]) -> Option<(PathBuf, String)> {
+    pids.iter().find_map(|&pid| {
+        ffi::proc::open_files(pid).into_iter().find_map(|path| {
+            let (db, id) = antigravity_lock(&path)?;
+            db.is_file().then_some((db, id))
+        })
+    })
+}
+
+/// Si `path` es `<root>/presence/<id>.lock`, devuelve `(<root>/conversation_summaries.db, id)`.
+fn antigravity_lock(path: &Path) -> Option<(PathBuf, String)> {
+    let name = path.file_name()?.to_str()?;
+    let id = name.strip_suffix(".lock")?;
+    if !restore::valid_id(id) {
+        return None;
+    }
+    let presence = path.parent()?;
+    if presence.file_name()?.to_str()? != "presence" {
+        return None;
+    }
+    let root = presence.parent()?;
+    Some((root.join("conversation_summaries.db"), id.to_string()))
+}
+
+fn file_stamp(path: &Path) -> (u64, u128) {
+    let Ok(m) = std::fs::metadata(path) else { return (0, 0) };
+    let t = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+    (m.len(), t)
+}
+
+fn db_stamp(db: &Path) -> DbStamp {
+    let mut wal = db.as_os_str().to_os_string();
+    wal.push("-wal");
+    [file_stamp(db), file_stamp(Path::new(&wal))]
 }
 
 /// Id y carpeta de la sesión de Claude Code que lleva alguno de estos procesos.
@@ -215,5 +341,58 @@ mod tests {
         assert!(goal.is_some_and(|g| g.starts_with("mejora")));
         assert_eq!(scan(&path, at).unwrap().0, None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn extracts_antigravity_lock_path() {
+        let p = Path::new("/Users/x/.gemini/antigravity-cli/presence/bb0bf267-f112-4214-b1fd-ab7709f594ea.lock");
+        let (db, id) = antigravity_lock(p).unwrap();
+        assert_eq!(db, PathBuf::from("/Users/x/.gemini/antigravity-cli/conversation_summaries.db"));
+        assert_eq!(id, "bb0bf267-f112-4214-b1fd-ab7709f594ea");
+        assert!(antigravity_lock(Path::new("/tmp/other/abc.lock")).is_none());
+        assert!(antigravity_lock(Path::new("/tmp/presence/bad'id.lock")).is_none());
+    }
+
+    #[test]
+    fn reads_antigravity_summary_from_wal_db_and_applies_to_watch() {
+        let dir = std::env::temp_dir().join(format!("midterm-agy-goal-{}", std::process::id()));
+        let presence = dir.join("presence");
+        std::fs::create_dir_all(&presence).unwrap();
+        let db = dir.join("conversation_summaries.db");
+        let id = "conv-1234-abcd";
+        let status = std::process::Command::new("/usr/bin/sqlite3")
+            .args([
+                "-init",
+                "/dev/null",
+                db.to_str().unwrap(),
+                "pragma journal_mode=wal; \
+                 create table conversation_summaries (conversation_id text primary key, title text); \
+                 insert into conversation_summaries values ('conv-1234-abcd', 'Resumen de prueba');",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let lock = presence.join(format!("{id}.lock"));
+        let _held = std::fs::File::create(&lock).unwrap();
+        let mut watch = GoalWatch::default();
+        let (changed, q) = watch.refresh_antigravity(&[std::process::id() as i32]);
+        assert!(!changed);
+        let q = q.expect("should detect active lock and request sqlite read");
+        assert_eq!(q.id, id);
+        // Mientras la lectura está pendiente, no se lanza otra.
+        assert!(watch.refresh_antigravity(&[std::process::id() as i32]).1.is_none());
+
+        let title = read_antigravity(&q);
+        assert_eq!(title.as_deref(), Some("Resumen de prueba"));
+        // Ignora respuestas de otra conversación.
+        assert!(!watch.apply_antigravity("other-id", title.clone()));
+        assert!(watch.apply_antigravity(id, title));
+        assert_eq!(watch.goal(), Some("Resumen de prueba"));
+        // Sin cambios en la base, no vuelve a consultar.
+        assert!(watch.refresh_antigravity(&[std::process::id() as i32]).1.is_none());
+
+        drop(_held);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

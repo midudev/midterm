@@ -33,6 +33,8 @@ pub enum Intent {
     Navigate(String),
     /// Abrir la dirección en el navegador del sistema.
     External(String),
+    /// Activar o desactivar «Apunta y pide» (Click-to-Prompt) en la página.
+    Pick,
     /// Devolver el foco a la página (se ha dejado de editar la dirección).
     Page,
 }
@@ -43,6 +45,7 @@ enum Hit {
     Forward,
     Reload,
     Address,
+    Pick,
     External,
     Close,
     Retry,
@@ -78,6 +81,8 @@ pub struct WebPane {
     pub view: Option<WebView>,
     /// No se ha podido crear (no hay WebKit).
     pub failed: bool,
+    /// Selector visual «Apunta y pide» activo sobre la página.
+    pub picking: bool,
     edit: Option<Edit>,
     hits: Vec<(Rect, Hit)>,
     hover: Option<Hit>,
@@ -87,7 +92,7 @@ pub struct WebPane {
 
 impl WebPane {
     pub fn new(url: String, auto: Option<(usize, u16)>) -> WebPane {
-        WebPane { url, auto, view: None, failed: false, edit: None, hits: Vec::new(), hover: None, body: Rect::default() }
+        WebPane { url, auto, view: None, failed: false, picking: false, edit: None, hits: Vec::new(), hover: None, body: Rect::default() }
     }
 
     pub fn info(&self) -> Info {
@@ -288,6 +293,7 @@ impl WebPane {
                 }
                 Intent::Redraw
             },
+            Some(Hit::Pick) => Intent::Pick,
             Some(Hit::External) => info.url.clone().map_or(Intent::None, Intent::External),
             Some(Hit::Close) => Intent::Close,
         }
@@ -339,11 +345,15 @@ impl WebPane {
             self.hits.push((r, hit));
             x += bs + gap;
         }
-        // Derecha: cerrar y abrir fuera.
+        // Derecha: cerrar, abrir fuera y «Apunta y pide» (Click-to-Prompt).
         let mut rx = bar.x + bar.w - bs - (6.0 * s).round();
-        for (hit, icon) in [(Hit::Close, Icon::Close), (Hit::External, Icon::ExternalLink)] {
+        for (hit, icon) in [(Hit::Close, Icon::Close), (Hit::External, Icon::ExternalLink), (Hit::Pick, Icon::Bot)] {
             let r = Rect::new(rx, by, bs, bs);
-            button(ctx, r, icon, self.hover == Some(hit), true, if icon == Icon::Close { 0.62 } else { 0.5 });
+            let active = hit == Hit::Pick && self.picking;
+            if active {
+                ctx.rounded(L_PANE_UI, r, (5.0 * s).round(), theme.accent.alpha(0.24));
+            }
+            button(ctx, r, icon, self.hover == Some(hit) || active, true, if icon == Icon::Close { 0.62 } else { 0.52 });
             self.hits.push((r, hit));
             rx -= bs + gap;
         }

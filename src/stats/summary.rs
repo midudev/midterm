@@ -1,6 +1,7 @@
 //! Lo leído, resumido para un periodo (y, si se elige, un solo agente): lo que enseña la vista.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use chrono::{Datelike, Local, TimeZone, Timelike};
 
@@ -102,6 +103,8 @@ pub struct AgentRow {
 #[derive(Clone, Debug)]
 pub struct ProjectRow {
     pub name: String,
+    /// Carpeta del proyecto en disco (si existe), para poder abrirlo en una pestaña nueva.
+    pub path: Option<PathBuf>,
     pub tokens: Tokens,
     pub tasks: u32,
     pub secs: u64,
@@ -113,20 +116,78 @@ pub struct TaskRow {
     pub title: String,
     pub project: String,
     pub model: String,
+    pub model_family: Family,
     pub tokens: Tokens,
     pub secs: u64,
     pub turns: u32,
     pub start: u64,
+    pub cost: f64,
 }
 
-/// De qué casa es un modelo: da el color de su punto.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// De qué casa es un modelo: da su icono y el color de su barra.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Family {
     Anthropic,
     OpenAi,
     Google,
     Xai,
+    DeepSeek,
+    Qwen,
+    Mistral,
+    Moonshot,
+    Meta,
     Other,
+}
+
+impl Family {
+    #[cfg(test)]
+    pub const ALL: [Family; 10] = [
+        Family::Anthropic,
+        Family::OpenAi,
+        Family::Google,
+        Family::Xai,
+        Family::DeepSeek,
+        Family::Qwen,
+        Family::Mistral,
+        Family::Moonshot,
+        Family::Meta,
+        Family::Other,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Family::Anthropic => "Anthropic",
+            Family::OpenAi => "OpenAI",
+            Family::Google => "Google",
+            Family::Xai => "xAI",
+            Family::DeepSeek => "DeepSeek",
+            Family::Qwen => "Qwen",
+            Family::Mistral => "Mistral",
+            Family::Moonshot => "Moonshot",
+            Family::Meta => "Meta",
+            Family::Other => "",
+        }
+    }
+
+    /// Clave para la caché de glifos (mismo esquema que `Agent::cache_key`).
+    pub fn cache_key(self, size: u32) -> char {
+        char::from_u32(0x10_0000 + self as u32 * 0x800 + size.min(0x7FF)).unwrap_or('\u{10_0000}')
+    }
+}
+
+/// Totales del periodo inmediatamente anterior (para calcular la variación en las cifras).
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Prev {
+    pub input: u64,
+    pub output: u64,
+    pub tasks: u32,
+    pub secs: u64,
+}
+
+impl Prev {
+    pub fn any(&self) -> bool {
+        self.input > 0 || self.output > 0 || self.tasks > 0 || self.secs > 0
+    }
 }
 
 #[derive(Debug, Default)]
@@ -143,6 +204,8 @@ pub struct Summary {
     /// Segundos de agente por día de la semana (lunes primero) y hora local.
     pub heat: [[u64; 24]; 7],
     pub models: Vec<ModelRow>,
+    /// Tokens repartidos por empresa/proveedor, de mayor a menor.
+    pub families: Vec<(Family, Tokens)>,
     pub agents: Vec<AgentRow>,
     pub projects: Vec<ProjectRow>,
     pub top: Vec<TaskRow>,
@@ -158,6 +221,14 @@ pub struct Summary {
     pub peak: (u32, u64),
     /// Tokens por tarea: la mediana.
     pub median_task: u64,
+    /// Racha actual de días seguidos con agentes (terminando hoy o ayer).
+    pub streak: u32,
+    /// Mejor racha de días seguidos en el periodo.
+    pub best_streak: u32,
+    /// Día con más tokens del periodo: `(medianoche, tokens totales)`.
+    pub best_day: Option<(u64, u64)>,
+    /// Periodo anterior equivalente (cuando el periodo tiene días fijos y hubo actividad).
+    pub prev: Option<Prev>,
 }
 
 /// Medianoche local del día de `t`.
@@ -223,12 +294,29 @@ pub fn family(raw: &str) -> Family {
     let has = |s: &str| r.contains(s);
     if has("claude") || has("opus") || has("sonnet") || has("haiku") || has("fable") {
         Family::Anthropic
-    } else if has("gpt") || r.starts_with("o3") || r.starts_with("o4") || has("codex") || has("openai") {
+    } else if has("gpt")
+        || r.starts_with("o1")
+        || r.starts_with("o3")
+        || r.starts_with("o4")
+        || has("codex")
+        || has("openai")
+        || has("chatgpt")
+    {
         Family::OpenAi
-    } else if has("gemini") || has("gemma") {
+    } else if has("gemini") || has("gemma") || has("google") {
         Family::Google
-    } else if has("grok") {
+    } else if has("grok") || has("xai") {
         Family::Xai
+    } else if has("deepseek") {
+        Family::DeepSeek
+    } else if has("qwen") {
+        Family::Qwen
+    } else if has("mistral") || has("codestral") || has("devstral") || has("pixtral") || has("ministral") {
+        Family::Mistral
+    } else if has("kimi") || has("moonshot") {
+        Family::Moonshot
+    } else if has("llama") || has("meta") {
+        Family::Meta
     } else {
         Family::Other
     }
@@ -242,6 +330,15 @@ pub fn project_name(cwd: &str) -> String {
         return "~".into();
     }
     p.rsplit('/').next().unwrap_or(p).to_string()
+}
+
+/// Carpeta del proyecto (sin barra final; vacía → home).
+fn project_path(cwd: &str) -> PathBuf {
+    let p = cwd.trim_end_matches('/');
+    if p.is_empty() {
+        return crate::config::home_dir();
+    }
+    PathBuf::from(p)
 }
 
 /// Lo que cae de un tramo `(a, b)` en `[from, to)`.
@@ -268,7 +365,7 @@ impl Summary {
         let (h_from, h_to) = ((from / 3600) as u32, (to / 3600 + 1) as u32);
         let mut models: HashMap<String, (ModelRow, Vec<usize>)> = HashMap::new();
         let mut agents: HashMap<String, AgentRow> = HashMap::new();
-        let mut projects: HashMap<String, ProjectRow> = HashMap::new();
+        let mut projects: HashMap<String, (ProjectRow, bool)> = HashMap::new();
         let mut tools: HashMap<&str, u64> = HashMap::new();
         let mut rows: Vec<TaskRow> = Vec::new();
         let mut edges: Vec<(u64, i32)> = Vec::new();
@@ -343,15 +440,16 @@ impl Summary {
                 s.removed += t.removed;
                 s.cost += t.cost;
             }
-            let mut main_model = (0u64, String::new());
+            let mut main_model = (0u64, String::new(), Family::Other);
             for (m, mt) in &by_model {
                 let raw = t.models.get(usize::from(*m)).map_or("", String::as_str);
                 let name = model_label(raw);
+                let fam = family(raw);
                 if mt.total() > main_model.0 {
-                    main_model = (mt.total(), name.clone());
+                    main_model = (mt.total(), name.clone(), fam);
                 }
                 let e = models.entry(name.clone()).or_insert_with(|| {
-                    (ModelRow { name, family: family(raw), tokens: Tokens::default(), tasks: 0 }, Vec::new())
+                    (ModelRow { name, family: fam, tokens: Tokens::default(), tasks: 0 }, Vec::new())
                 });
                 e.0.tokens.plus(mt);
                 if !e.1.contains(&ti) {
@@ -371,12 +469,25 @@ impl Summary {
             a.turns += u64::from(turns);
             a.secs += secs;
             let pname = project_name(&t.cwd);
-            let p = projects.entry(pname.clone()).or_insert(ProjectRow {
-                name: pname.clone(),
-                tokens: Tokens::default(),
-                tasks: 0,
-                secs: 0,
+            let ppath = project_path(&t.cwd);
+            let entry = projects.entry(pname.clone()).or_insert_with(|| {
+                let exists = ppath.is_dir();
+                (
+                    ProjectRow {
+                        name: pname.clone(),
+                        path: exists.then_some(ppath.clone()),
+                        tokens: Tokens::default(),
+                        tasks: 0,
+                        secs: 0,
+                    },
+                    exists,
+                )
             });
+            if !entry.1 && ppath.is_dir() {
+                entry.0.path = Some(ppath);
+                entry.1 = true;
+            }
+            let p = &mut entry.0;
             p.tokens.plus(&tok);
             p.tasks += 1;
             p.secs += secs;
@@ -385,10 +496,12 @@ impl Summary {
                 title: t.title.clone(),
                 project: pname,
                 model: main_model.1,
+                model_family: main_model.2,
                 tokens: tok,
                 secs,
                 turns: t.turns,
                 start: t.start(),
+                cost: t.cost,
             });
         }
         // Cuántas a la vez: se recorren los bordes de los tramos en orden (los finales primero).
@@ -404,13 +517,88 @@ impl Summary {
         crate::sort::ascending(&mut per_task);
         s.median_task = per_task.get(per_task.len() / 2).copied().unwrap_or(0);
 
+        // Rachas de días activos y día más intenso del periodo.
+        let mut run = 0u32;
+        let mut best_run = 0u32;
+        let mut best_day: Option<(u64, u64)> = None;
+        for d in &s.days {
+            let active = d.secs > 0 || d.tokens.total() > 0;
+            if active {
+                run += 1;
+                best_run = best_run.max(run);
+                let tot = d.tokens.total();
+                if best_day.is_none_or(|b| tot > b.1) && tot > 0 {
+                    best_day = Some((d.start, tot));
+                }
+            } else {
+                run = 0;
+            }
+        }
+        // Racha actual: cuenta hacia atrás desde hoy (o desde ayer si hoy aún no hubo actividad).
+        let mut cur_streak = 0u32;
+        let last_idx = s.days.len().checked_sub(1);
+        if let Some(mut i) = last_idx {
+            let is_active = |d: &Day| d.secs > 0 || d.tokens.total() > 0;
+            if !is_active(&s.days[i]) && i > 0 {
+                i -= 1;
+            }
+            while is_active(&s.days[i]) {
+                cur_streak += 1;
+                if i == 0 {
+                    break;
+                }
+                i -= 1;
+            }
+        }
+        s.streak = cur_streak;
+        s.best_streak = best_run;
+        s.best_day = best_day;
+
+        // Periodo anterior equivalente, para comparar las cifras principales.
+        if let Some(n) = period.days() {
+            let prev_from = midnight(from.saturating_sub(n * DAY).saturating_add(12 * 3600).max(1));
+            let prev_to = from;
+            let (ph_from, ph_to) = ((prev_from / 3600) as u32, (prev_to / 3600 + 1) as u32);
+            let mut prev = Prev::default();
+            for t in tasks {
+                if only.is_some_and(|a| a != t.agent) {
+                    continue;
+                }
+                let mut had = false;
+                for u in t.uses.iter().filter(|u| u.hour >= ph_from && u.hour < ph_to) {
+                    prev.input += u.input + u.cached;
+                    prev.output += u.output;
+                    had = true;
+                }
+                for &sp in &t.spans {
+                    if let Some((a, b)) = clip(sp, prev_from, prev_to) {
+                        prev.secs += b - a;
+                        had = true;
+                    }
+                }
+                if had || t.spans.iter().any(|&(a, b)| b >= prev_from && a < prev_to) {
+                    prev.tasks += 1;
+                }
+            }
+            if prev.any() {
+                s.prev = Some(prev);
+            }
+        }
+
         let mut models: Vec<ModelRow> = models.into_values().map(|m| m.0).collect();
         crate::sort::by_key(&mut models, |m| std::cmp::Reverse(m.tokens.total()));
+        let mut by_fam: HashMap<Family, Tokens> = HashMap::new();
+        for m in &models {
+            by_fam.entry(m.family).or_default().plus(&m.tokens);
+        }
+        let mut families: Vec<(Family, Tokens)> = by_fam.into_iter().collect();
+        crate::sort::by_key(&mut families, |f| std::cmp::Reverse(f.1.total()));
+        s.families = families;
         s.models = models;
         let mut agents: Vec<AgentRow> = agents.into_values().collect();
         crate::sort::by_key(&mut agents, |a| (std::cmp::Reverse(a.tokens.total()), std::cmp::Reverse(a.secs)));
         s.agents = agents;
-        let mut projects: Vec<ProjectRow> = projects.into_values().collect();
+        let mut projects: Vec<ProjectRow> = projects.into_values().map(|(p, _)| p).collect();
         crate::sort::by_key(&mut projects, |p| (std::cmp::Reverse(p.tokens.total()), std::cmp::Reverse(p.secs)));
         s.projects = projects;
         let mut tools: Vec<(String, u64)> = tools.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
@@ -445,6 +633,11 @@ mod tests {
         assert_eq!(family("gpt-6.2-astra"), Family::OpenAi);
         assert_eq!(family("gemini-3-pro"), Family::Google);
         assert_eq!(family("grok-5"), Family::Xai);
+        assert_eq!(family("deepseek-v4-flash"), Family::DeepSeek);
+        assert_eq!(family("Qwen3.6-27B-FP8"), Family::Qwen);
+        assert_eq!(family("mistral-large"), Family::Mistral);
+        assert_eq!(family("kimi-k2"), Family::Moonshot);
+        assert_eq!(family("llama-4-70b"), Family::Meta);
     }
 
     #[test]
@@ -477,7 +670,57 @@ mod tests {
         assert_eq!(s.days.len(), 7);
         assert_eq!(s.days.iter().map(|d| d.secs).sum::<u64>(), 1200);
         assert_eq!(s.heat.iter().flatten().sum::<u64>(), 1200);
+        assert_eq!(s.streak, 1);
+        assert_eq!(s.best_streak, 1);
+        assert!(s.best_day.is_some());
+        assert_eq!(s.families.len(), 2);
+        assert_eq!(s.families[0].0, Family::Anthropic);
+        assert!(s.prev.is_none());
         let only = Summary::new(&tasks, Period::All, Some(Agent::Codex), now);
         assert_eq!((only.tasks, only.tokens.output), (2, 1007));
+    }
+
+    #[test]
+    fn compares_against_previous_period() {
+        let now = 1_800_000_000;
+        let mut cur = Builder::new(Agent::Claude, "cur");
+        cur.add(now - 3600, "claude-opus-5-5", 100, 100, 50);
+        cur.at(now - 3000);
+        let mut prev = Builder::new(Agent::Claude, "prev");
+        prev.add(now - 10 * DAY, "claude-opus-5-5", 50, 50, 25);
+        prev.at(now - 10 * DAY + 300);
+        let tasks = vec![cur.finish(), prev.finish()];
+        let s = Summary::new(&tasks, Period::Week, None, now);
+        let p = s.prev.expect("previous week has activity");
+        assert_eq!((p.input, p.output, p.tasks, p.secs), (100, 25, 1, 300));
+    }
+
+    #[test]
+    fn project_rows_keep_existing_dir() {
+        let now = 1_800_000_000;
+        let existing = std::env::temp_dir();
+        let name = project_name(existing.to_str().unwrap());
+        let missing = format!("/nonexistent-midterm-test-dir/{name}");
+
+        let mut a = Builder::new(Agent::Claude, "a");
+        a.task().cwd = missing;
+        a.add(now - 600, "claude-opus-5-5", 10, 0, 5);
+
+        let mut b = Builder::new(Agent::Claude, "b");
+        b.task().cwd = existing.to_string_lossy().into_owned();
+        b.add(now - 300, "claude-opus-5-5", 10, 0, 5);
+
+        let mut c = Builder::new(Agent::Claude, "c");
+        c.task().cwd = "/nonexistent-midterm-test-dir/ghost-proj".into();
+        c.add(now - 200, "claude-opus-5-5", 10, 0, 5);
+
+        let tasks = vec![a.finish(), b.finish(), c.finish()];
+        let s = Summary::new(&tasks, Period::Week, None, now);
+
+        let found = s.projects.iter().find(|p| p.name == name).expect("existing project");
+        assert_eq!(found.path, Some(PathBuf::from(existing.to_string_lossy().trim_end_matches('/'))));
+
+        let ghost = s.projects.iter().find(|p| p.name == "ghost-proj").expect("missing project");
+        assert_eq!(ghost.path, None);
     }
 }

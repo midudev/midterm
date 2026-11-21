@@ -48,6 +48,29 @@ impl Needle {
         }
         Some(Needle { chars, fold, fallback })
     }
+
+    /// Pasa a `f` las coincidencias de una línea de texto (rangos de bytes, sin solaparse), hasta
+    /// que devuelve `false`. Lo usa el buscador del visor de ficheros.
+    pub fn each_in(&self, text: &str, f: &mut dyn FnMut(std::ops::Range<usize>) -> bool) -> bool {
+        let mut starts: VecDeque<usize> = VecDeque::new();
+        for (i, ch) in text.char_indices() {
+            let c = if self.fold { lower(ch) } else { ch };
+            while !starts.is_empty() && c != self.chars[starts.len()] {
+                let keep = self.fallback[starts.len() - 1];
+                starts.drain(..starts.len() - keep);
+            }
+            if c == self.chars[starts.len()] {
+                starts.push_back(i);
+                if starts.len() == self.chars.len() {
+                    if !f(starts[0]..i + ch.len_utf8()) {
+                        return false;
+                    }
+                    starts.clear();
+                }
+            }
+        }
+        true
+    }
 }
 
 fn lower(c: char) -> char {
@@ -234,6 +257,23 @@ mod tests {
         // Sin mayúsculas tampoco se distinguen fuera del ASCII.
         let t = term(20, 2, "CAMIÓN");
         assert_eq!(all(&t, "camión"), [pt(0, 0)..=pt(0, 5)]);
+    }
+
+    #[test]
+    fn matches_in_plain_text() {
+        let found = |q: &str, text: &str| {
+            let mut v = Vec::new();
+            Needle::new(q).unwrap().each_in(text, &mut |r| {
+                v.push((r.start, r.end));
+                true
+            });
+            v
+        };
+        assert_eq!(found("foo", "Foo foo FOO"), [(0, 3), (4, 7), (8, 11)]);
+        assert_eq!(found("Foo", "Foo foo"), [(0, 3)]);
+        assert_eq!(found("camión", "el CAMIÓN"), [(3, 10)]);
+        assert_eq!(found("aa", "aaaa"), [(0, 2), (2, 4)]);
+        assert_eq!(found("a漢a漢b", "za漢a漢a漢b"), [(5, 14)]);
     }
 
     #[test]

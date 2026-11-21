@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Boundary, Column, Line, Point};
@@ -496,6 +496,8 @@ pub fn draw(
         let max = ((rw - 2.4 * cw) / cw).max(4.0) as usize;
         ctx.text(L_UI, left, (list_y + (row_h - ch) / 2.0).round(), &truncate(&msg, max), theme.muted, font::REGULAR);
     }
+    let small = font::UI | font::SMALL;
+    let small_dy = (ctx.fonts.baseline - ctx.fonts.cell(small).baseline).round();
     for (i, pos) in (start..end).enumerate() {
         let row = Rect::new(rx, list_y + i as f32 * row_h, rw, row_h);
         rows.push((pos, row));
@@ -509,9 +511,12 @@ pub fn draw(
         }
         let ty = (row.y + (row_h - ch) / 2.0).round();
 
-        let when = entry.when.map(|t| ago(menu.now, t)).unwrap_or_default();
-        let tx = (row.x + row.w - ctx.text_width(&when) - 0.9 * cw).round();
-        ctx.text(L_UI, tx, ty, &when, theme.muted, font::REGULAR);
+        let when = entry
+            .when
+            .map(|t| crate::agentstatus::duration(Duration::from_secs(menu.now.saturating_sub(t))))
+            .unwrap_or_default();
+        let tx = (row.x + row.w - ctx.text_width_in(&when, small) - 0.9 * cw).round();
+        ctx.text(L_UI, tx, ty + small_dy, &when, theme.muted, small);
 
         // Alineado con la cabecera y el pie.
         let cx = left;

@@ -242,7 +242,63 @@ impl App {
                     clipboard::open(&url);
                 }
             },
+            web::Event::PickCancelled => {
+                if let Some(w) = self.webs.get_mut(&pane) {
+                    w.picking = false;
+                }
+                self.redraw_pane(pane);
+            },
+            web::Event::Picked(payload) => {
+                if let Some(w) = self.webs.get_mut(&pane) {
+                    w.picking = false;
+                }
+                self.redraw_pane(pane);
+                let proxy = self.proxy.clone();
+                if let Some(v) = self.webs.get(&pane).and_then(|w| w.view.as_ref()) {
+                    v.snapshot(move |res| {
+                        std::thread::spawn(move || {
+                            let shot = res.ok().and_then(|png| save_cropped_pick(&png, &payload));
+                            let prompt = web::format_pick_prompt(&payload, shot.as_deref());
+                            let _ = proxy.send_event(UserEvent::WebPickReady { pane, prompt });
+                        });
+                    });
+                } else {
+                    let prompt = web::format_pick_prompt(&payload, None);
+                    self.web_pick_ready(pane, prompt);
+                }
+            },
         }
+    }
+
+    pub(super) fn web_pick_ready(&mut self, web_pane: usize, prompt: String) {
+        self.switch_to_pane(web_pane);
+        if let Some(target) = self.agent_pane_in_active_tab() {
+            if self.send_prompt_to_pane(target, &prompt) {
+                self.focus_pane(target);
+                self.toast(i18n::t(S::WebPickSent));
+                self.redraw();
+                return;
+            }
+        }
+        self.toast(i18n::t(S::WebPickNoAgent));
+    }
+
+    fn toggle_web_pick(&mut self, id: usize) {
+        let Some(w) = self.webs.get_mut(&id) else { return };
+        w.picking = !w.picking;
+        let picking = w.picking;
+        if let Some(v) = &w.view {
+            if picking {
+                v.focus();
+                v.start_picker();
+            } else {
+                v.stop_picker();
+            }
+        }
+        if picking {
+            self.toast(i18n::t(S::WebPickActive));
+        }
+        self.redraw_pane(id);
     }
 
     fn web_intent(&mut self, id: usize, i: WebIntent) {
@@ -265,6 +321,10 @@ impl App {
                 return;
             },
             WebIntent::External(u) => clipboard::open(&u),
+            WebIntent::Pick => {
+                self.toggle_web_pick(id);
+                return;
+            },
             WebIntent::Page => {},
         }
         self.redraw();
@@ -334,6 +394,10 @@ impl App {
                     self.toast(i18n::t(S::WebNoInspector));
                 }
             },
+            "x" if shift && !alt && !ctrl => {
+                self.toggle_web_pick(id);
+                return true;
+            },
             "=" | "+" | "-" | "0" if !alt && !ctrl => {
                 let Some(v) = view else { return true };
                 let z = match key.as_str() {
@@ -350,6 +414,50 @@ impl App {
                     let z = ((v.zoom() + ZOOM_STEP).min(ZOOM_RANGE.1) * 10.0).round() / 10.0;
                     v.set_zoom(z);
                     self.toast(i18n::tf(S::WebZoom, &[&((z * 100.0).round() as i32)]));
+                }
+            },
+            _ => return false,
+        }
+        self.redraw();
+        true
+    }
+
+    /// Zoom del navegador enfocado (`delta`: 1 aumenta, -1 reduce, 0 restaura). false si no hay.
+    pub(super) fn web_zoom(&mut self, delta: i8) -> bool {
+        let Some(id) = self.web_focused() else { return false };
+        let Some(v) = self.webs.get(&id).and_then(|w| w.view.as_ref()) else { return true };
+        let z = match delta {
+            0 => 1.0,
+            d if d < 0 => v.zoom() - ZOOM_STEP,
+            _ => v.zoom() + ZOOM_STEP,
+        };
+        let z = (z.clamp(ZOOM_RANGE.0, ZOOM_RANGE.1) * 10.0).round() / 10.0;
+        v.set_zoom(z);
+        self.toast(i18n::tf(S::WebZoom, &[&((z * 100.0).round() as i32)]));
+        self.redraw();
+        true
+    }
+
+    /// Acciones de edición (`"a"`, `"c"`, `"x"`, `"v"`) cuando la barra de dirección está en edición.
+    pub(super) fn web_address_edit(&mut self, cmd: &str) -> bool {
+        let Some(id) = self.web_focused() else { return false };
+        if !self.webs.get(&id).is_some_and(|w| w.editing()) {
+            return false;
+        }
+        let w = self.webs.get_mut(&id).unwrap();
+        match cmd {
+            "a" => {
+                w.select_all();
+            },
+            "c" | "x" => {
+                if let Some(t) = w.copy(cmd == "x") {
+                    self.clipboard.set(&t);
+                }
+            },
+            "v" => {
+                let text = self.clipboard.get();
+                if let Some(w) = self.webs.get_mut(&id) {
+                    w.insert(text.trim());
                 }
             },
             _ => return false,
@@ -624,4 +732,33 @@ impl App {
             );
         }
     }
+}
+
+/// Guarda la captura PNG del `WKWebView` y la recorta al rectángulo seleccionado (+ margen)
+/// usando `sips` nativo de macOS. Devuelve la ruta al PNG temporal.
+fn save_cropped_pick(png: &[u8], p: &web::PickPayload) -> Option<PathBuf> {
+    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
+    let path = std::env::temp_dir().join(format!("midterm-pick-{ts}.png"));
+    std::fs::write(&path, png).ok()?;
+    let pad = 16.0;
+    let x = (p.x - pad).max(0.0).round() as u32;
+    let y = (p.y - pad).max(0.0).round() as u32;
+    let max_w = (p.viewport_w - x as f64).max(1.0);
+    let max_h = (p.viewport_h - y as f64).max(1.0);
+    let w = (p.w + 2.0 * pad).clamp(1.0, max_w).round() as u32;
+    let h = (p.h + 2.0 * pad).clamp(1.0, max_h).round() as u32;
+    if cfg!(target_os = "macos") && w >= 4 && h >= 4 {
+        let _ = std::process::Command::new("/usr/bin/sips")
+            .args([
+                "--cropOffset",
+                &y.to_string(),
+                &x.to_string(),
+                "--cropToHeightWidth",
+                &h.to_string(),
+                &w.to_string(),
+            ])
+            .arg(&path)
+            .output();
+    }
+    Some(path)
 }

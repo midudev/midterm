@@ -72,6 +72,8 @@ pub enum UserEvent {
     Picked { pane: Option<usize>, folder: bool, paths: Vec<std::path::PathBuf> },
     /// Algo ha pasado en el navegador del panel (ver `crate::web`).
     Web(usize, crate::web::Event),
+    /// Captura recortada y contexto de «Apunta y pide» listos para inyectar en el agente.
+    WebPickReady { pane: usize, prompt: String },
     /// Puertos de los procesos que han lanzado los paneles (para abrir sus servidores solos).
     WebPorts(Vec<crate::ports::Port>),
     /// Algo del dictado por voz de la sesión `u64` (ver `crate::voice`).
@@ -82,6 +84,12 @@ pub enum UserEvent {
     McpConnected(Vec<crate::agents::Agent>),
     /// Uso de los agentes leído en otro hilo (ver `crate::stats`).
     Stats(Box<crate::stats::Data>),
+    /// Modelos disponibles de un agente leídos en segundo plano (ver `crate::models`).
+    HomeModels(crate::agents::Agent, Vec<crate::models::ModelOption>),
+    /// Título resumido de una conversación de Antigravity leído en segundo plano (ver `crate::goal`).
+    AgentTopic(usize, String, Option<String>),
+    /// Elemento pulsado en la barra de menús de macOS (ver `crate::menu`).
+    Menu(crate::menu::MenuAction),
 }
 
 #[derive(Clone)]
@@ -692,6 +700,30 @@ impl Pane {
         }
     }
 
+    /// Envía un prompt completo (posiblemente multilínea) al agente o shell del panel y pulsa Enter.
+    /// Si la app usa bracketed paste (Claude Code, Codex…), envía el bloque pegado y, tras una
+    /// breve pausa, `\r` para que lo despache como mensaje.
+    pub fn send_prompt(&self, text: &str) {
+        let bracketed = self.shared.lock().term.mode().contains(TermMode::BRACKETED_PASTE);
+        if bracketed {
+            let mut buf = Vec::with_capacity(text.len() + 12);
+            buf.extend_from_slice(b"\x1b[200~");
+            buf.extend_from_slice(text.as_bytes());
+            buf.extend_from_slice(b"\x1b[201~");
+            let _ = self.tx.send(buf);
+            let tx = self.tx.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(35));
+                let _ = tx.send(vec![b'\r']);
+            });
+        } else {
+            let mut buf = Vec::with_capacity(text.len() + 1);
+            buf.extend_from_slice(text.as_bytes());
+            buf.push(b'\r');
+            let _ = self.tx.send(buf);
+        }
+    }
+
     /// El panel gana o pierde el foco. Si el programa lo ha pedido (modo 1004) se le cuenta,
     /// como hacen otros terminales al cambiar de pestaña o de panel: Claude Code, sin foco,
     /// anima a medio ritmo, deja quieto el título y no prepara la sugerencia del siguiente prompt.
@@ -796,19 +828,42 @@ impl Pane {
         changed
     }
 
-    /// Con Claude Code sin tema en el título («Claude Code», como tras un `/goal`), busca el
-    /// objetivo de su sesión (ver `goal`). Devuelve `true` si cambia.
-    pub fn refresh_goal(&mut self) -> bool {
-        if self.agent != Some(Agent::Claude) {
-            return self.goal.forget();
-        }
-        let name = crate::agentstatus::agent_name(Agent::Claude);
-        let generic = self.title.as_deref().is_none_or(|t| t.trim().is_empty() || t.trim().eq_ignore_ascii_case(&name));
+    /// Con Claude Code sin tema en el título («Claude Code», como tras un `/goal`) o con
+    /// Antigravity, busca el tema de su conversación (ver `goal`). Marca `redraw` si cambia al
+    /// instante y devuelve una petición si hace falta leer el resumen en segundo plano.
+    pub fn refresh_goal(&mut self, redraw: &mut bool) -> Option<crate::goal::AgyQuery> {
+        let Some(agent) = self.agent.filter(|a| matches!(a, Agent::Claude | Agent::Antigravity)) else {
+            *redraw |= self.goal.forget();
+            return None;
+        };
+        let name = crate::agentstatus::agent_name(agent);
+        let generic = self.title.as_deref().is_none_or(|t| {
+            let t = t.trim();
+            t.is_empty()
+                || t.eq_ignore_ascii_case(&name)
+                || (agent == Agent::Antigravity && t.eq_ignore_ascii_case("agy"))
+        });
         if !generic || !self.goal.due() {
-            return false;
+            return None;
         }
         let pids = self.foreground_pids();
-        self.goal.refresh(&pids)
+        match agent {
+            Agent::Claude => {
+                *redraw |= self.goal.refresh(&pids);
+                None
+            },
+            Agent::Antigravity => {
+                let (changed, query) = self.goal.refresh_antigravity(&pids);
+                *redraw |= changed;
+                query
+            },
+            _ => None,
+        }
+    }
+
+    /// Aplica el título de Antigravity leído en segundo plano. Devuelve `true` si cambia.
+    pub fn apply_agent_topic(&mut self, id: &str, title: Option<String>) -> bool {
+        self.agent == Some(Agent::Antigravity) && self.goal.apply_antigravity(id, title)
     }
 
     /// Directorio actual de la shell (vía el PID, no necesita integración).

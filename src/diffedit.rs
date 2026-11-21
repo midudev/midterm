@@ -182,8 +182,30 @@ impl Edit {
             lines.push(String::new());
             ops.push(Op::Ins);
         }
-        Ok(Edit {
-            path: f.path.clone(),
+        Ok(Edit::new(f.path.clone(), old, lines, ops, contexts, base))
+    }
+
+    /// Edita un fichero cualquiera (el visor de ficheros): `path` absoluta y lo leído de disco.
+    /// No hay versión de git; la alineación es con lo que había al abrirlo.
+    pub fn plain(path: String, src: &Source) -> Edit {
+        let mut lines: Vec<String> = (1..=src.lines()).map(|n| src.line(n).to_string()).collect();
+        if lines.is_empty() {
+            lines.push(String::new());
+        }
+        let ops = vec![Op::Eq; lines.len()];
+        Edit::new(path, lines.clone(), lines, ops, HashMap::new(), src.text().to_string())
+    }
+
+    fn new(
+        path: String,
+        old: Vec<String>,
+        lines: Vec<String>,
+        ops: Vec<Op>,
+        contexts: HashMap<u32, String>,
+        base: String,
+    ) -> Edit {
+        Edit {
+            path,
             indent: guess_indent(&lines),
             old,
             lines,
@@ -200,7 +222,26 @@ impl Edit {
             dirty: false,
             force: false,
             splices: Vec::new(),
-        })
+        }
+    }
+
+    /// Cuántas líneas tiene lo editado (al menos una).
+    pub fn lines(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// Lo editado como `Source`, para dibujarlo (todas las líneas acaban en salto).
+    pub fn source(&self, lang: &crate::syntax::Lang) -> Source {
+        let mut text = self.lines.join("\n");
+        text.push('\n');
+        Source::new(text, lang)
+    }
+
+    /// Selecciona de `a` a `b` con el cursor en `b` (una coincidencia del buscador).
+    pub fn select(&mut self, a: Pos, b: Pos) {
+        self.anchor = Some(self.clamp(a));
+        self.cur = self.clamp(b);
+        self.goal = None;
     }
 
     pub fn line(&self, i: usize) -> &str {
@@ -296,9 +337,7 @@ impl Edit {
             hunks.push(EditHunk { new_start, new_len: new_len as u32, context, lines });
         }
         // Para el visor, todas las líneas acaban en salto (también una última vacía).
-        let mut text = self.lines.join("\n");
-        text.push('\n');
-        f.edited(Source::new(text, f.lang), hunks)
+        f.edited(self.source(f.lang), hunks)
     }
 
     // ───────────────────────── Cambios ─────────────────────────
@@ -1078,6 +1117,24 @@ mod tests {
         assert_eq!(shape(&g), vec![(Kind::Add, "fn main() {}".to_string())]);
         assert_eq!(e.save(&root), Ok(true));
         assert_eq!(std::fs::read_to_string(root.join("n.rs")).unwrap(), "fn main() {}\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn plain_file_keeps_line_endings() {
+        let root = std::env::temp_dir().join(format!("midterm-diffedit-plain-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("w.txt");
+        std::fs::write(&path, "uno\r\ndos\r\n").unwrap();
+        let lang = crate::syntax::detect("w.txt");
+        let src = Source::new(std::fs::read_to_string(&path).unwrap(), lang);
+        let mut e = Edit::plain(path.to_string_lossy().into_owned(), &src);
+        assert_eq!((e.lines(), e.line(1)), (2, "dos"));
+        e.place(Pos::new(1, 3), false);
+        e.insert("!");
+        assert_eq!(e.source(lang).line(2), "dos!");
+        assert_eq!(e.save(Path::new("/")), Ok(true));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "uno\r\ndos!\r\n");
         let _ = std::fs::remove_dir_all(&root);
     }
 

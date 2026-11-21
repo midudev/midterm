@@ -14,7 +14,7 @@ fn next_gen() -> u64 {
 }
 
 impl App {
-    fn active_reader(&self) -> Option<&DiffView> {
+    pub(super) fn active_reader(&self) -> Option<&DiffView> {
         self.file_panel.as_ref().or(self.diff.as_ref())
     }
 
@@ -23,6 +23,10 @@ impl App {
     }
 
     pub(super) fn open_source(&mut self, pane: usize, path: PathBuf, line: Option<usize>) {
+        // Lo editado en el fichero que ya estaba abierto se guarda antes de cambiar de fichero.
+        if !self.save_page() {
+            return;
+        }
         self.peek.clear();
         self.search = None;
         self.history = None;
@@ -81,10 +85,32 @@ impl App {
         }
     }
 
+    /// Guarda lo editado en el visor de ficheros. false (con el aviso) si no se ha podido.
+    fn save_page(&mut self) -> bool {
+        match self.file_panel.as_mut().map(DiffView::stop_edit) {
+            Some(Err(msg)) => {
+                self.toast(msg);
+                self.redraw();
+                false
+            },
+            Some(Ok(true)) => {
+                self.redraw();
+                true
+            },
+            _ => true,
+        }
+    }
+
     /// ⌘E: lo abre; si ya está abierto, le da el foco (desplegándolo); si ya lo tenía, lo cierra.
+    /// Con el visor de ficheros enfocado, lo amplía o lo vuelve a acoplar.
     pub(super) fn toggle_diff(&mut self) {
-        if self.file_panel.is_some() {
-            self.open_diff();
+        if let Some(page) = self.file_panel.as_mut() {
+            if page.focused && !page.folded {
+                let i = page.toggle_maximized();
+                self.diff_intent(i);
+            } else {
+                self.open_diff();
+            }
             return;
         }
         match self.diff.as_mut() {
@@ -114,6 +140,9 @@ impl App {
     }
 
     pub(super) fn open_diff(&mut self) {
+        if !self.save_page() {
+            return;
+        }
         if self.file_panel.take().is_some() {
             self.relayout();
         }
@@ -138,7 +167,7 @@ impl App {
 
     pub(super) fn close_diff(&mut self) {
         // Lo editado a mano se guarda; si no se puede, el panel sigue abierto con el aviso.
-        if let Some(Err(msg)) = self.diff.as_mut().map(DiffView::stop_edit) {
+        if let Some(Err(msg)) = self.active_reader_mut().map(DiffView::stop_edit) {
             self.toast(msg);
             return;
         }
@@ -212,11 +241,32 @@ impl App {
         }
     }
 
-    /// Al salir de la app: se guarda lo editado a mano.
-    pub(super) fn diff_save_on_exit(&mut self) {
-        if let Some(d) = self.diff.as_mut() {
+    /// Al cerrar la ventana: se guarda lo editado a mano en su panel de cambios y su visor.
+    pub(super) fn save_window_edits(&mut self) {
+        for d in [&mut self.diff, &mut self.file_panel].into_iter().flatten() {
             let _ = d.stop_edit();
         }
+    }
+
+    /// Al salir de la app: lo mismo en todas las ventanas.
+    pub(super) fn diff_save_on_exit(&mut self) {
+        self.save_window_edits();
+        for d in self.others.iter_mut().flat_map(|w| w.readers_mut()) {
+            let _ = d.stop_edit();
+        }
+    }
+
+    /// ⌘F, ⌘G y ⌘⇧G con el visor de ficheros enfocado: su buscador (`step`: siguiente o
+    /// anterior). false si no es para él.
+    pub(super) fn page_find(&mut self, step: Option<i32>) -> bool {
+        let Some(d) = self.active_reader_mut().filter(|d| d.focused && d.is_page()) else { return false };
+        let i = match step {
+            None => d.open_find(),
+            Some(_) if !d.find_open() => return false,
+            Some(delta) => d.find_step(delta),
+        };
+        self.diff_intent(i);
+        true
     }
 
     /// Texto del método de entrada con el panel enfocado. true si el panel se lo queda.
@@ -224,14 +274,22 @@ impl App {
         if !self.diff_focused() {
             return false;
         }
-        if let Some(d) = self.active_reader_mut().filter(|d| d.editing()) {
-            let i = d.edit_text(text);
-            self.diff_intent(i);
+        if let Some(d) = self.active_reader_mut() {
+            if d.commenting() {
+                let i = d.comment_text(text);
+                self.diff_intent(i);
+            } else if d.finding() {
+                let i = d.find_text(text);
+                self.diff_intent(i);
+            } else if d.editing() {
+                let i = d.edit_text(text);
+                self.diff_intent(i);
+            }
         }
         true
     }
 
-    fn diff_intent(&mut self, i: Intent) {
+    pub(super) fn diff_intent(&mut self, i: Intent) {
         match i {
             Intent::None => {},
             Intent::Redraw => self.redraw(),
@@ -250,6 +308,35 @@ impl App {
             Intent::Stale(msg) => {
                 self.toast(msg);
                 self.reload_reader();
+            },
+            Intent::SendReview(prompt, count) => {
+                if let Some(pane) = self.agent_pane_in_active_tab() {
+                    if self.send_prompt_to_pane(pane, &prompt) {
+                        self.toast(crate::i18n::tf(crate::i18n::S::DiffReviewSent, &[&count]));
+                        self.redraw();
+                        return;
+                    }
+                }
+                self.toast(crate::i18n::t(crate::i18n::S::DiffNoAgent));
+            },
+            Intent::ApplyHunk { file, hunk, stage } => {
+                let res = self.diff.as_ref().and_then(|d| {
+                    let set = d.set.as_ref()?;
+                    let f = set.files.get(file)?;
+                    Some(crate::diff::apply_hunk(&set.root, f, hunk, stage))
+                });
+                match res {
+                    Some(Ok(())) => {
+                        self.toast(crate::i18n::t(if stage {
+                            crate::i18n::S::DiffHunkStaged
+                        } else {
+                            crate::i18n::S::DiffHunkDiscarded
+                        }));
+                        self.reload_diff();
+                    },
+                    Some(Err(e)) => self.toast(e),
+                    None => {},
+                }
             },
             Intent::Unfocus => {
                 if !self.diff_stop_edit() {
@@ -289,6 +376,7 @@ impl App {
             Key::Named(NamedKey::ArrowUp) => "↑".into(),
             Key::Named(NamedKey::ArrowDown) => "↓".into(),
             Key::Named(NamedKey::Backspace) => "⌫".into(),
+            Key::Named(NamedKey::Enter) => "⏎".into(),
             _ => return false,
         };
         // Editando a mano: ⌘S, ⌘Z, ⌘C, ⌘V… son de la edición.
@@ -331,7 +419,18 @@ impl App {
                     self.diff_intent(Intent::Copy(p));
                 }
             },
+            "⏎" if !alt && !ctrl && !shift => {
+                if let Some((prompt, count)) = self.active_reader_mut().and_then(DiffView::take_review_prompt) {
+                    self.diff_intent(Intent::SendReview(prompt, count));
+                }
+            },
             "r" => self.reload_reader(),
+            "f" if !alt && !ctrl && !shift && d.is_page() => {
+                self.page_find(None);
+            },
+            "g" if !alt && !ctrl && d.is_page() => {
+                self.page_find(Some(if shift { -1 } else { 1 }));
+            },
             // Acciones del terminal que no pintan nada con el panel enfocado.
             "v" | "k" | "a" | "f" | "g" | "↑" | "↓" | "→" | "←" => {},
             _ => return false,

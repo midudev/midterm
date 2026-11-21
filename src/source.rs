@@ -42,6 +42,11 @@ pub fn load(path: &Path, lang: &Lang) -> Result<Source, String> {
     Ok(Source::new(text, lang))
 }
 
+/// Se puede escribir (si no, el visor lo abre de solo lectura).
+pub fn writable(path: &Path) -> bool {
+    rustix::fs::access(path, rustix::fs::Access::WRITE_OK).is_ok()
+}
+
 /// Índices de línea y estado léxico al inicio de cada una.
 pub struct Source {
     text: String,

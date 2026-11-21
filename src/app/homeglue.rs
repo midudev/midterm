@@ -58,7 +58,16 @@ impl App {
         }
         let id = self.tabs[self.active].focused;
         let cwd = self.panes.get(&id).and_then(|p| p.cwd()).unwrap_or_else(config::home_dir);
-        self.homes.insert(id, Home::new(cwd));
+        let mut home = Home::new(cwd);
+        for (&agent, list) in &self.home_models {
+            home.set_models(agent, list.clone());
+        }
+        for &agent in &self.home_models_fetching {
+            home.set_models_loading(agent, true);
+        }
+        let agent = home.current_agent();
+        self.homes.insert(id, home);
+        self.home_ensure_models(agent);
         self.redraw();
     }
 
@@ -76,7 +85,7 @@ impl App {
 
     // ───────────────────────── Lo que pide la pantalla ─────────────────────────
 
-    fn home_intent(&mut self, id: usize, i: HomeIntent) {
+    pub(super) fn home_intent(&mut self, id: usize, i: HomeIntent) {
         match i {
             HomeIntent::None => {},
             HomeIntent::Redraw => self.redraw(),
@@ -97,12 +106,56 @@ impl App {
                 }
                 self.redraw();
             },
+            HomeIntent::LoadModels(agent) => {
+                self.home_ensure_models(agent);
+                self.redraw();
+            },
             HomeIntent::Cd(dir) => self.home_cd(id, dir),
             HomeIntent::Copy(text) => {
                 self.clipboard.set(&text);
                 self.redraw();
             },
         }
+    }
+
+    /// Lanza en segundo plano la consulta de modelos del CLI si hace falta (sin duplicar).
+    pub(super) fn home_ensure_models(&mut self, agent: crate::agents::Agent) {
+        if !crate::models::supports_cli_fetch(agent)
+            || self.home_models_fetching.contains(&agent)
+            || (self.home_models_fetched.contains(&agent) && crate::models::cache_is_fresh(agent))
+        {
+            return;
+        }
+        if crate::models::cache_is_fresh(agent) && !self.home_models.contains_key(&agent) {
+            let cached = crate::models::instant_models(agent);
+            if !cached.is_empty() {
+                self.home_models_fetched.insert(agent);
+                self.home_models.insert(agent, cached);
+                return;
+            }
+        }
+        self.home_models_fetching.insert(agent);
+        for h in self.homes.values_mut() {
+            h.set_models_loading(agent, true);
+        }
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let list = crate::models::fetch_cli_models(agent).unwrap_or_default();
+            let _ = proxy.send_event(UserEvent::HomeModels(agent, list));
+        });
+    }
+
+    /// Han llegado los modelos de `agent` desde el hilo de fondo.
+    pub(super) fn home_models_loaded(&mut self, agent: crate::agents::Agent, list: Vec<crate::models::ModelOption>) {
+        self.home_models_fetching.remove(&agent);
+        self.home_models_fetched.insert(agent);
+        if !list.is_empty() {
+            self.home_models.insert(agent, list.clone());
+        }
+        for h in self.homes.values_mut() {
+            h.set_models(agent, list.clone());
+        }
+        self.redraw();
     }
 
     /// Escribe la orden del agente en la shell del panel y quita la pantalla. Si la shell aún

@@ -355,32 +355,41 @@ fn antigravity(path: &Path, rd: &mut Lines) -> Vec<Task> {
     vec![b.finish()]
 }
 
-/// Las carpetas de las conversaciones de Antigravity, de su `conversation_summaries.db`.
+/// Las carpetas y títulos resumidos de las conversaciones de Antigravity, de su
+/// `conversation_summaries.db`.
 pub fn antigravity_cwds(home: &Path, tasks: &mut [Task]) {
     if !tasks.iter().any(|t| t.agent == Agent::Antigravity) {
         return;
     }
     let mut cwds: HashMap<String, String> = HashMap::new();
+    let mut titles: HashMap<String, String> = HashMap::new();
     for app in ["antigravity-cli", "antigravity"] {
         let db = home.join(".gemini").join(app).join("conversation_summaries.db");
         if !db.is_file() {
             continue;
         }
-        // Sin WAL: se puede abrir como inmutable (no toca nada ni espera cerrojos).
-        let uri = format!("file:{}?immutable=1", db.display());
-        for row in sqlite(&uri, "select conversation_id as id, workspace_uris as w from conversation_summaries") {
-            let (Some(id), Some(w)) = (row.get("id").and_then(Value::as_str), row.get("w").and_then(Value::as_str)) else {
-                continue;
-            };
-            let first: Option<String> = serde_json::from_str::<Vec<String>>(w).ok().and_then(|v| v.into_iter().next());
-            if let Some(dir) = first.as_deref().and_then(|u| u.strip_prefix("file://")) {
-                cwds.insert(id.to_string(), percent_decode(dir));
+        let uri = format!("file:{}?mode=ro", db.display());
+        for row in sqlite(&uri, "select conversation_id as id, workspace_uris as w, title from conversation_summaries") {
+            let Some(id) = row.get("id").and_then(Value::as_str) else { continue };
+            if let Some(w) = row.get("w").and_then(Value::as_str) {
+                let first: Option<String> = serde_json::from_str::<Vec<String>>(w).ok().and_then(|v| v.into_iter().next());
+                if let Some(dir) = first.as_deref().and_then(|u| u.strip_prefix("file://")) {
+                    cwds.insert(id.to_string(), percent_decode(dir));
+                }
+            }
+            if let Some(t) = row.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
+                titles.insert(id.to_string(), t.to_string());
             }
         }
     }
-    for t in tasks.iter_mut().filter(|t| t.agent == Agent::Antigravity && t.cwd.is_empty()) {
-        if let Some(c) = cwds.get(&t.id) {
-            t.cwd = c.clone();
+    for t in tasks.iter_mut().filter(|t| t.agent == Agent::Antigravity) {
+        if t.cwd.is_empty() {
+            if let Some(c) = cwds.get(&t.id) {
+                t.cwd = c.clone();
+            }
+        }
+        if let Some(title) = titles.get(&t.id) {
+            t.title = title.clone();
         }
     }
 }
@@ -484,10 +493,7 @@ fn junie(path: &Path, rd: &mut Lines) -> Vec<Task> {
 /// Lo que devuelve `sqlite3 -json` para la consulta, en solo lectura. Vacío si falla.
 fn sqlite(uri: &str, query: &str) -> Vec<HashMap<String, Value>> {
     let out = std::process::Command::new("/usr/bin/sqlite3")
-        .arg("-readonly")
-        .arg("-json")
-        .arg(uri)
-        .arg(query)
+        .args(["-init", "/dev/null", "-readonly", "-json", uri, query])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output();

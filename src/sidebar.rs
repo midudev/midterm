@@ -498,6 +498,12 @@ impl Sidebar {
         }
     }
 
+    /// Abre el buscador de agentes (como ⌘F con la barra enfocada).
+    pub fn focus_search(&mut self) {
+        self.account = None;
+        self.searching = true;
+    }
+
     /// Texto (método de entrada, pegado) para el buscador. true si lo está escribiendo.
     pub fn type_text(&mut self, s: &str) -> bool {
         if !self.searching {

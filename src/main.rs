@@ -30,6 +30,8 @@ mod layout;
 mod logos;
 mod mcp;
 mod mcpsetup;
+mod menu;
+mod models;
 mod notify;
 mod palette;
 mod pane;
@@ -37,6 +39,7 @@ mod peek;
 mod ports;
 mod procs;
 mod prefs;
+mod queue;
 mod quicklook;
 mod redact;
 mod renderer;
@@ -147,6 +150,7 @@ fn main() {
     #[cfg(target_os = "macos")]
     {
         use winit::platform::macos::EventLoopBuilderExtMacOS;
+        builder.with_default_menu(false);
         builder.with_activate_ignoring_other_apps(!app::background());
     }
     let event_loop = match builder.build() {

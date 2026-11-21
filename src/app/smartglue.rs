@@ -430,36 +430,67 @@ impl App {
         self.pane_at(x, y).map(|(id, _)| id).filter(|id| self.smart.contains_key(id))
     }
 
-    /// El aviso bajo `(x, y)` y si es su X.
-    fn notice_at(&self, x: f32, y: f32) -> Option<(usize, bool)> {
+    /// El aviso bajo `(x, y)` y qué parte de él.
+    fn notice_at(&self, x: f32, y: f32) -> Option<(usize, smart::NoticePart)> {
         if !self.focused {
             return None;
         }
         let hit = self.notices_drawn.iter().find(|h| h.contains(x, y))?;
-        Some((hit.pane, hit.close.contains(x, y)))
+        Some((hit.pane, hit.part(x, y)?))
     }
 
-    /// Clic en un aviso de agente: la X lo quita y el resto lleva a su panel. true si era
-    /// para un aviso.
+    /// Clic en un aviso de agente: la X lo quita, Aprobar/Rechazar contestan sin cambiar de foco,
+    /// y el resto lleva a su panel. true si era para un aviso.
     pub(super) fn notice_click(&mut self, state: ElementState, button: MouseButton) -> bool {
         let (x, y) = self.mouse.pos;
-        let Some((pane, close)) = self.notice_at(x, y).filter(|_| state == ElementState::Pressed) else {
+        let Some((pane, part)) = self.notice_at(x, y).filter(|_| state == ElementState::Pressed) else {
             return false;
         };
         if button == MouseButton::Left {
-            if close {
-                self.notices.retain(|n| n.pane != pane);
-                self.redraw_all();
-            } else {
-                self.go_to_pane(pane);
+            match part {
+                smart::NoticePart::Close => {
+                    self.notices.retain(|n| n.pane != pane);
+                    self.redraw_all();
+                },
+                smart::NoticePart::Approve => self.respond_permission(pane, true),
+                smart::NoticePart::Reject => self.respond_permission(pane, false),
+                smart::NoticePart::Card => self.go_to_pane(pane),
             }
         }
         true
     }
 
-    /// El ratón entra en un aviso, en su X o sale. Mientras está encima no caduca; al salir le
+    /// Aprueba (`Enter`) o rechaza (`Esc`) el permiso de un agente en segundo plano sin quitar
+    /// el foco de donde está el usuario.
+    pub(super) fn respond_permission(&mut self, pane: usize, approve: bool) {
+        let name = self.notices.iter().find(|n| n.pane == pane).map(|n| n.name.clone()).unwrap_or_default();
+        let bytes = if approve { vec![b'\r'] } else { vec![0x1b] };
+        let sent = if let Some(p) = self.panes.get(&pane) {
+            p.write(bytes);
+            true
+        } else {
+            false
+        };
+        self.notices.retain(|n| n.pane != pane);
+        crate::notify::clear(pane);
+        if sent && !name.is_empty() {
+            self.toast(i18n::tf(if approve { S::NoticeApproved } else { S::NoticeRejected }, &[&name]));
+        }
+        self.redraw_all();
+    }
+
+    /// Atajo rápido (`⌥⌘Y` / `⌥⌘N`): responde al primer aviso de permiso pendiente sin mover el foco.
+    pub(super) fn respond_top_permission(&mut self, approve: bool) -> bool {
+        let Some(pane) = self.notices.iter().find(|n| n.permission).map(|n| n.pane) else {
+            return false;
+        };
+        self.respond_permission(pane, approve);
+        true
+    }
+
+    /// El ratón entra en un aviso, en sus botones o sale. Mientras está encima no caduca; al salir le
     /// quedan unos segundos para no desaparecer de golpe.
-    pub(super) fn hover_notice(&mut self, h: Option<(usize, bool)>) {
+    pub(super) fn hover_notice(&mut self, h: Option<(usize, smart::NoticePart)>) {
         if h == self.notice_hover {
             return;
         }
@@ -645,9 +676,21 @@ impl App {
             return;
         }
         let Some(p) = self.panes.get(&pane) else { return };
-        let Some(st) = agentstatus::status(&p.shared.lock(), p.agent, Instant::now()) else { return };
+        let (st, screen_preview) = {
+            let sh = p.shared.lock();
+            let st = agentstatus::status(&sh, p.agent, Instant::now());
+            let preview = extract_permission_preview(&sh.term);
+            (st, preview)
+        };
+        let Some(st) = st else { return };
         let place = p.cwd_label.clone();
         let title = if place.is_empty() { st.name.clone() } else { format!("{} · {}", st.name, place) };
+        let permission = done.is_none() && st.state == State::Waiting && st.kind.as_deref() == Some("permission");
+        let detail = if permission {
+            screen_preview.or_else(|| st.msg.clone())
+        } else {
+            None
+        };
         let (state, text) = match done {
             Some((ok, secs)) => {
                 let d = agentstatus::duration(Duration::from_secs_f32(secs.max(0.0)));
@@ -656,7 +699,9 @@ impl App {
             None => {
                 let mut text = agentstatus::state_text(&st).to_string();
                 if let Some(msg) = &st.msg {
-                    text = format!("{text} · {msg}");
+                    if detail.as_deref() != Some(msg.as_str()) {
+                        text = format!("{text} · {msg}");
+                    }
                 }
                 (State::Waiting, text)
             },
@@ -665,9 +710,20 @@ impl App {
         if app_active {
             self.notices.retain(|n| n.pane != pane);
             let born = Instant::now();
-            let until = born + smart::NOTICE_FOR;
-            let notice =
-                Notice { pane, agent: st.agent, name: st.name.clone(), place, text, state, until, born, slot: None };
+            let until = born + if permission { smart::NOTICE_PERM_FOR } else { smart::NOTICE_FOR };
+            let notice = Notice {
+                pane,
+                agent: st.agent,
+                name: st.name.clone(),
+                place,
+                text,
+                permission,
+                detail,
+                state,
+                until,
+                born,
+                slot: None,
+            };
             self.notices.insert(0, notice);
             self.notices.truncate(3);
             self.redraw_all();
@@ -708,5 +764,99 @@ impl App {
                 let _ = p.send_event(UserEvent::FocusPane(pane));
             }
         });
+    }
+}
+
+/// Extrae una línea corta con el comando o acción que un agente pide aprobar en la pantalla visible.
+fn extract_permission_preview(term: &alacritty_terminal::Term<crate::pane::EventProxy>) -> Option<String> {
+    use alacritty_terminal::grid::Dimensions;
+    use alacritty_terminal::index::{Column, Line, Point};
+    let grid = term.grid();
+    let rows = grid.screen_lines();
+    let cols = grid.columns();
+    let mut lines: Vec<String> = Vec::new();
+    for r in 0..rows {
+        let mut s = String::new();
+        for c in 0..cols {
+            let ch = grid[Point::new(Line(r as i32), Column(c))].c;
+            s.push(ch);
+        }
+        let trimmed = s.trim_matches(|c: char| c.is_whitespace() || "│┃║╭╮╰╯┌┐└┘├┤┬┴┼─━═".contains(c)).trim();
+        if !trimmed.is_empty() {
+            lines.push(trimmed.to_owned());
+        }
+    }
+    pick_permission_line(&lines)
+}
+
+fn pick_permission_line(lines: &[String]) -> Option<String> {
+    let is_choice = |l: &str| {
+        let low = l.to_lowercase();
+        low.starts_with("do you want")
+            || low.starts_with("allow ")
+            || low.starts_with("esc to ")
+            || low.starts_with("❯ 1.")
+            || low.starts_with("> 1.")
+            || low.starts_with("1. yes")
+            || low.starts_with("2. yes")
+            || low.starts_with("3. no")
+            || low.starts_with("yes,")
+            || low.starts_with("no,")
+    };
+    // Si aparece una pregunta de confirmación, miramos las líneas inmediatamente anteriores.
+    let anchor = lines.iter().rposition(|l| {
+        let low = l.to_lowercase();
+        low.starts_with("do you want") || low.starts_with("❯ 1.") || low.starts_with("1. yes")
+    });
+    let search = match anchor {
+        Some(idx) if idx > 0 => &lines[idx.saturating_sub(8)..idx],
+        _ => &lines[lines.len().saturating_sub(8)..],
+    };
+    // Preferimos líneas de herramienta o comando (`Bash(...)`, `Edit(...)`, `$ ...`).
+    if let Some(hit) = search.iter().rev().find(|l| {
+        !is_choice(l)
+            && (l.starts_with("Bash")
+                || l.starts_with("Edit")
+                || l.starts_with("Write")
+                || l.starts_with("Read")
+                || l.starts_with("Run")
+                || l.starts_with("$ ")
+                || l.starts_with("❯ "))
+    }) {
+        return Some(hit.chars().take(100).collect());
+    }
+    search.iter().rev().find(|l| !is_choice(l) && l.len() >= 3).map(|l| l.chars().take(100).collect())
+}
+
+#[cfg(test)]
+mod permission_preview_tests {
+    use super::pick_permission_line;
+
+    #[test]
+    fn extracts_command_above_confirmation_prompt() {
+        let lines: Vec<String> = [
+            "Bash command",
+            "rm -rf dist && cargo test",
+            "Do you want to proceed?",
+            "❯ 1. Yes",
+            "2. No",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(pick_permission_line(&lines).as_deref(), Some("Bash command"));
+    }
+
+    #[test]
+    fn falls_back_to_nearest_action_line() {
+        let lines: Vec<String> = [
+            "npm run build -- --mode prod",
+            "Do you want to proceed?",
+            "1. Yes",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(pick_permission_line(&lines).as_deref(), Some("npm run build -- --mode prod"));
     }
 }

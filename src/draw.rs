@@ -1776,6 +1776,31 @@ pub(crate) fn draw_logo(ctx: &mut Ctx, layer: usize, agent: Agent, x: f32, y: f3
     }
 }
 
+/// Logo de la empresa de un modelo (`Family`), como `draw_logo`. Devuelve `false` si no tiene logo.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_family_logo(
+    ctx: &mut Ctx,
+    layer: usize,
+    family: crate::stats::summary::Family,
+    x: f32,
+    y: f32,
+    px: f32,
+    color: Color,
+    alpha: f32,
+) -> bool {
+    let (ink, own) = ctx.renderer.family_logo(family, px as u32);
+    if ink.is_none() && own.is_none() {
+        return false;
+    }
+    if let Some(g) = ink {
+        ctx.frame.glyph(layer, &g, x, y, color);
+    }
+    if let Some(g) = own {
+        ctx.frame.glyph(layer, &g, x, y, ctx.theme.fg.alpha(alpha));
+    }
+    true
+}
+
 /// Insignia de estado de una pestaña, centrada en (`mx`, `my`): el anillo que gira (`c` vacío)
 /// o un punto de color `c`. Sobre un logo, `bg` (el fondo de la pestaña) abre un hueco que la
 /// separa de él. `lit`: pestaña activa o bajo el ratón.
@@ -1885,9 +1910,24 @@ pub fn search_layout(fonts: &Fonts, scale: f32, pane: Rect) -> SearchLayout {
     SearchLayout { rect, buttons: [(SearchButton::Prev, prev), (SearchButton::Next, next), (SearchButton::Close, close)] }
 }
 
+pub fn draw_search(ctx: &mut Ctx, lay: &SearchLayout, s: &Search) {
+    let state = SearchBox { query: &s.query, count: s.count, index: s.index, hover: s.hover, caret: true };
+    draw_search_box(ctx, lay, &state, crate::i18n::t(crate::i18n::S::SearchPlaceholder));
+}
+
+/// Lo que enseña la tarjeta del buscador (el del terminal o el del visor de ficheros).
+pub struct SearchBox<'a> {
+    pub query: &'a str,
+    pub count: usize,
+    pub index: Option<usize>,
+    pub hover: Option<SearchButton>,
+    /// Las teclas van a él: se ve el cursor.
+    pub caret: bool,
+}
+
 /// La lupa, lo escrito, «3 de 12» y los botones, con la fuente del sistema. Sin resultados, el
 /// borde, la lupa y el aviso se ponen del color de error.
-pub fn draw_search(ctx: &mut Ctx, lay: &SearchLayout, s: &Search) {
+pub fn draw_search_box(ctx: &mut Ctx, lay: &SearchLayout, s: &SearchBox, placeholder: &str) {
     use crate::i18n::{t, tf, S};
     const UI: u8 = font::UI;
     let theme = ctx.theme;
@@ -1980,35 +2020,107 @@ pub fn draw_search(ctx: &mut Ctx, lay: &SearchLayout, s: &Search) {
     let room = (if status.is_empty() { sep_x } else { status_x } - cw - x).max(cw);
     let caret_w = (1.5 * sc).round().max(1.0);
     let caret_x = if s.query.is_empty() {
-        let hint = ctx.fit(t(S::SearchPlaceholder), room, UI);
+        let hint = ctx.fit(placeholder, room, UI);
         ctx.text(L_UI, x + caret_w + line, ty, &hint, theme.muted, UI);
         x
     } else {
-        let q = ctx.fit_tail(&s.query, room, UI);
+        let q = ctx.fit_tail(s.query, room, UI);
         ctx.text(L_UI, x, ty, &q, theme.fg, UI) + line
     };
-    let caret = Rect::new(caret_x.round(), ty + (ui.h * 0.1).round(), caret_w, (ui.h * 0.8).round());
-    ctx.rect(L_UI, caret, theme.accent);
+    if s.caret {
+        let caret = Rect::new(caret_x.round(), ty + (ui.h * 0.1).round(), caret_w, (ui.h * 0.8).round());
+        ctx.rect(L_UI, caret, theme.accent);
+    }
+}
+
+pub struct PaletteSection {
+    pub y: f32,
+    pub height: f32,
+    pub title: &'static str,
+    pub tasks: bool,
+    pub separator: bool,
 }
 
 pub struct PaletteLayout {
     pub rect: Rect,
     pub rows: Vec<Rect>,
+    pub sections: Vec<PaletteSection>,
+    /// Fondo suave opcional que envuelve el bloque de tareas del proyecto.
+    pub tasks_box: Option<Rect>,
 }
 
 pub const PALETTE_ROWS: usize = 10;
 
-pub fn palette_layout(fonts: &Fonts, scale: f32, win_w: f32, top: f32, results: usize) -> PaletteLayout {
+pub fn palette_layout(
+    fonts: &Fonts,
+    scale: f32,
+    win_w: f32,
+    top: f32,
+    pal: &Palette,
+    scroll: usize,
+) -> PaletteLayout {
     let (cw, ch) = (fonts.cell_w, fonts.cell_h);
     let w = (cw * 72.0).min(win_w - 32.0 * scale).max(cw * 20.0);
     let x = ((win_w - w) / 2.0).round();
     let row_h = (ch * 1.5).round();
+    let hdr_h = (ch * 1.15).round();
+    let sep_gap = (6.0 * scale).round();
     let input_h = (ch * 2.2).round();
-    let n = results.min(PALETTE_ROWS);
-    let h = input_h + n as f32 * row_h + if n > 0 { 8.0 * scale } else { 0.0 };
+    let n = pal.results.len().saturating_sub(scroll).min(PALETTE_ROWS);
+    let has_tasks = (0..n).any(|i| pal.item(scroll + i).is_some_and(Item::is_task));
+
+    let mut y = top + input_h + if n > 0 { 4.0 * scale } else { 0.0 };
+    let mut rows = Vec::with_capacity(n);
+    let mut sections = Vec::new();
+    let mut tasks_start: Option<f32> = None;
+    let mut tasks_end: Option<f32> = None;
+    let mut prev_was_task: Option<bool> = None;
+
+    for i in 0..n {
+        let is_task = pal.item(scroll + i).is_some_and(Item::is_task);
+        if has_tasks {
+            match (prev_was_task, is_task) {
+                (None, true) => {
+                    tasks_start = Some(y);
+                    sections.push(PaletteSection {
+                        y,
+                        height: hdr_h,
+                        title: crate::i18n::t(crate::i18n::S::PaletteTasksHeader),
+                        tasks: true,
+                        separator: false,
+                    });
+                    y += hdr_h;
+                },
+                (Some(true), false) => {
+                    tasks_end = Some(y + (2.0 * scale).round());
+                    y += sep_gap;
+                    sections.push(PaletteSection {
+                        y,
+                        height: hdr_h,
+                        title: crate::i18n::t(crate::i18n::S::PaletteCommandsHeader),
+                        tasks: false,
+                        separator: true,
+                    });
+                    y += hdr_h;
+                },
+                _ => {},
+            }
+        }
+        rows.push(Rect::new(x, y, w, row_h));
+        y += row_h;
+        if is_task {
+            tasks_end = Some(y + (2.0 * scale).round());
+        }
+        prev_was_task = Some(is_task);
+    }
+
+    let h = if n > 0 { (y - top) + 4.0 * scale } else { input_h };
     let rect = Rect::new(x, top, w, h);
-    let rows = (0..n).map(|i| Rect::new(x, top + input_h + 4.0 * scale + i as f32 * row_h, w, row_h)).collect();
-    PaletteLayout { rect, rows }
+    let tasks_box = match (tasks_start, tasks_end) {
+        (Some(y0), Some(y1)) if y1 > y0 => Some(Rect::new(x + 4.0 * scale, y0, w - 8.0 * scale, y1 - y0)),
+        _ => None,
+    };
+    PaletteLayout { rect, rows, sections, tasks_box }
 }
 
 /// `hover` es la fila (en pantalla) bajo el ratón: se tiñe más flojo que la seleccionada.
@@ -2022,9 +2134,11 @@ pub fn draw_palette(
     win: (f32, f32),
 ) {
     const UI: u8 = font::UI;
+    const UI_SM: u8 = font::UI | font::SMALL;
     let theme = ctx.theme;
     let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
     let ui = ctx.fonts.cell(UI);
+    let ui_sm = ctx.fonts.cell(UI_SM);
     ctx.frame.rect(L_TOP, 0.0, 0.0, win.0, win.1, Color([0.0, 0.0, 0.0, if theme.dark { 0.35 } else { 0.12 }]));
     let r = layout.rect;
     let bg = if theme.dark { Color::hex("#0a0a0a").unwrap() } else { theme.bg };
@@ -2045,10 +2159,37 @@ pub fn draw_palette(
     let end = ctx.text(L_TOP, text_x, ty, &shown, color, UI);
     let caret_x = if pal.query.is_empty() { text_x } else { end };
     ctx.frame.rect(L_TOP, caret_x.round() + 1.0, ty, (1.5 * ctx.scale).round(), ui.h, theme.accent);
+    let sep = ctx.scale.round().max(1.0);
     if !layout.rows.is_empty() {
-        let sep = ctx.scale.round().max(1.0);
         ctx.frame.rect(L_TOP, r.x, r.y + input_h, r.w, sep, theme.border);
     }
+    // Bloque destacado para las tareas del proyecto.
+    if let Some(tb) = layout.tasks_box {
+        let radius = (6.0 * ctx.scale).round();
+        ctx.rounded(L_TOP, tb, radius, theme.accent.alpha(if theme.dark { 0.07 } else { 0.06 }));
+    }
+    for sec in &layout.sections {
+        if sec.separator {
+            ctx.frame.rect(L_TOP, r.x + 8.0 * ctx.scale, sec.y - (3.0 * ctx.scale).round(), r.w - 16.0 * ctx.scale, sep, theme.border);
+        }
+        let sy = sec.y + ((sec.height - ui_sm.h) / 2.0).round();
+        let sc = if sec.tasks { theme.accent } else { theme.muted };
+        ctx.text(L_TOP, mark_x, sy, sec.title, sc, UI_SM);
+    }
+    // Delante de cada tarea, el logo de su runner (bun, pnpm, cargo…) o, si no tiene (make),
+    // una pastilla con su nombre. Los nombres empiezan todos en la misma columna.
+    let pad_x = (5.0 * ctx.scale).round();
+    let pill_h = (ui_sm.h + 4.0 * ctx.scale).round();
+    let logo_px = (ui.h * 0.9).round();
+    let lead_w = (0..layout.rows.len())
+        .filter_map(|i| match pal.item(scroll + i)? {
+            Item::Task(task) => Some(match crate::techs::of_runner(task.runner) {
+                Some(_) => logo_px,
+                None => (ctx.text_width_in(task.runner, UI_SM) + 2.0 * pad_x).round(),
+            }),
+            _ => None,
+        })
+        .fold(0.0, f32::max);
     for (i, row) in layout.rows.iter().enumerate() {
         let idx = scroll + i;
         let Some(item) = pal.item(idx) else { break };
@@ -2068,19 +2209,50 @@ pub fn draw_palette(
             );
         }
         let ty = row.y + ((row.h - ui.h) / 2.0).round();
-        let keys = matches!(item, Item::Action { .. });
-        let hint_w = if keys { ctx.keys_width(item.hint()) } else { ctx.text_width_in(item.hint(), UI) };
-        if !keys {
-            ctx.text(L_TOP, mark_x, ty, "$", theme.muted, UI);
-        }
-        let label = ctx.fit(item.label(), (right - hint_w - 2.0 * cw - text_x).max(cw), UI);
-        ctx.text(L_TOP, text_x, ty, &label, if tint > 0.0 { theme.fg } else { theme.fg.alpha(0.85) }, UI);
-        if keys {
-            let under = bg.mix(theme.accent, tint);
-            let fg = if tint > 0.0 { theme.fg.mix(theme.muted, 0.3) } else { theme.muted };
-            ctx.keys(L_TOP, item.hint(), right, row.y + row.h / 2.0, under, fg);
-        } else {
-            ctx.text(L_TOP, (right - hint_w).round(), ty, item.hint(), theme.muted, UI);
+        match item {
+            Item::Task(task) => {
+                if let Some(tech) = crate::techs::of_runner(task.runner) {
+                    let y = row.y + ((row.h - logo_px) / 2.0).round();
+                    let (ink, own) = ctx.renderer.tech_logo(tech, logo_px as u32);
+                    if let Some(g) = ink {
+                        ctx.frame.glyph(L_TOP, &g, mark_x, y, theme.fg);
+                    }
+                    if let Some(g) = own {
+                        ctx.frame.glyph(L_TOP, &g, mark_x, y, theme.fg);
+                    }
+                } else {
+                    let pill_w = (ctx.text_width_in(task.runner, UI_SM) + 2.0 * pad_x).round();
+                    let pill = Rect::new(mark_x, row.y + ((row.h - pill_h) / 2.0).round(), pill_w, pill_h);
+                    let fill = theme.accent.alpha(if theme.dark { 0.22 } else { 0.16 });
+                    ctx.rounded(L_TOP, pill, (4.0 * ctx.scale).round(), fill);
+                    let py = pill.y + ((pill_h - ui_sm.h) / 2.0).round();
+                    ctx.text(L_TOP, pill.x + pad_x, py, task.runner, theme.accent, UI_SM);
+                }
+
+                let name_x = (mark_x + lead_w + 8.0 * ctx.scale).round();
+                let hint = item.hint();
+                let max_hint = ((right - name_x) * 0.48).max(cw * 6.0);
+                let hint_fit = ctx.fit(hint, max_hint, UI_SM);
+                let hint_w = ctx.text_width_in(&hint_fit, UI_SM);
+                let label = ctx.fit(&task.name, (right - hint_w - 2.0 * cw - name_x).max(cw), UI);
+                ctx.text(L_TOP, name_x, ty, &label, theme.fg, UI);
+                ctx.text(L_TOP, (right - hint_w).round(), row.y + ((row.h - ui_sm.h) / 2.0).round(), &hint_fit, theme.muted, UI_SM);
+            },
+            Item::Action { .. } => {
+                let hint_w = ctx.keys_width(item.hint());
+                let label = ctx.fit(item.label(), (right - hint_w - 2.0 * cw - text_x).max(cw), UI);
+                ctx.text(L_TOP, text_x, ty, &label, if tint > 0.0 { theme.fg } else { theme.fg.alpha(0.85) }, UI);
+                let under = bg.mix(theme.accent, tint);
+                let fg = if tint > 0.0 { theme.fg.mix(theme.muted, 0.3) } else { theme.muted };
+                ctx.keys(L_TOP, item.hint(), right, row.y + row.h / 2.0, under, fg);
+            },
+            Item::History(_) => {
+                let hint_w = ctx.text_width_in(item.hint(), UI);
+                ctx.text(L_TOP, mark_x, ty, "$", theme.muted, UI);
+                let label = ctx.fit(item.label(), (right - hint_w - 2.0 * cw - text_x).max(cw), UI);
+                ctx.text(L_TOP, text_x, ty, &label, if tint > 0.0 { theme.fg } else { theme.fg.alpha(0.85) }, UI);
+                ctx.text(L_TOP, (right - hint_w).round(), ty, item.hint(), theme.muted, UI);
+            },
         }
     }
 }
