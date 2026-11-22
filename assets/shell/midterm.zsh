@@ -384,7 +384,8 @@ _midterm_highlight() {
 # Sugerencias mientras escribes (como fish): detrás del cursor sale, semitransparente, el comando
 # más reciente del historial que empieza por lo escrito. ⇥, → o ⌘→ la aceptan entera y ⌥→, palabra
 # a palabra. Si el historial no tiene nada y la última palabra es el principio de una sola ruta,
-# sugiere el resto (con `/` si es una carpeta). Sin procesos ni subshells: una búsqueda en
+# sugiere el resto (con `/` si es una carpeta). Tras `cd` solo salen carpetas que existen desde
+# aquí, y del historial se saltan los `cd` a las que no. Sin procesos ni subshells: una búsqueda en
 # `$history` (en C) y, como mucho, leer una carpeta, y solo cuando cambia lo escrito. ⇥ solo es
 # de la sugerencia mientras se ve; si no, hace lo de siempre (el completado de zsh, fzf-tab…), y
 # justo después de completar no sale, para que el segundo ⇥ abra el menú.
@@ -403,20 +404,33 @@ _midterm_suggest() {
   setopt extendedglob
   REPLY=
   (( $#1 <= 500 )) && [[ $1 == *[^[:space:]]* ]] || return 0
+  local w=${1##*[[:space:]]}
+  local before=${${1:0:$#1-$#w}%%[[:space:]]#}
+  # Tras `cd` o `pushd`, solo carpetas que existen desde aquí: lo del historial no cuenta.
+  local cmd=${${before##*[\|\&\;\(\{]}##[[:space:]]#}
+  if [[ $cmd == (cd|pushd)([[:space:]]##-[qsLP]##)# ]]; then
+    _midterm_suggest_dir "$w"
+    return 0
+  fi
   # `$history` va de lo más nuevo a lo más viejo: el primero que empieza por lo escrito, es más
-  # largo y cabe en una línea.
+  # largo y cabe en una línea. Si es un `cd` a una carpeta que aquí no existe, el siguiente.
   local nl=$'\n'
   local h=${history[(r)${(b)1}[^$nl]##]}
+  if [[ -n $h ]] && ! _midterm_cd_ok "$h"; then
+    h=
+    local c
+    for c in ${${history[(R)${(b)1}[^$nl]##]}[2,30]}; do
+      _midterm_cd_ok "$c" && { h=$c; break }
+    done
+  fi
   if [[ -n $h ]]; then
     REPLY=${h:$#1}
     return 0
   fi
   # Ruta: la última palabra, sin comillas, variables, comodines ni opciones. En posición de
   # comando solo si lleva `/`: los comandos salen del historial.
-  local w=${1##*[[:space:]]}
   [[ -n $w && $w != -* && $w != *[\'\"\\\$\`\*\?\[\]\(\)\{\}\<\>\|\;\&\#\!\=\^]* ]] || return 0
   [[ $w == '~'* && $w != '~/'* ]] && return 0
-  local before=${${1:0:$#1-$#w}%%[[:space:]]#}
   [[ $w == */* || ( -n $before && $before != *[\|\&\;\(] ) ]] || return 0
   local p=$w
   [[ $p == '~/'* ]] && p=$HOME/${p#'~/'}
@@ -424,9 +438,60 @@ _midterm_suggest() {
   m=($p*(NoN[1,2]))
   (( $#m == 1 )) || return 0
   local rest=${m[1]:$#p}
-  REPLY=${(q)rest}
+  REPLY=${rest:+${(q)rest}}
   [[ -d $m[1] ]] && REPLY+=/
   return 0
+}
+
+# Tras `cd`: la primera carpeta (por orden alfabético) que empieza por `$1`, con su `/`. Si no hay
+# por dónde elegir (`cd `, `cd src/`), solo cuando hay una. Como `cd`, también mira en `$cdpath`.
+_midterm_suggest_dir() {
+  emulate -L zsh
+  setopt extendedglob
+  local p=$1 base= d
+  [[ $p != -* && $p != *[\'\"\\\$\`\*\?\[\]\(\)\{\}\<\>\|\;\&\#\!\=\^]* ]] || return 0
+  [[ $p == '~'* && $p != '~/'* ]] && return 0
+  [[ $p == '~/'* ]] && p=$HOME/${p#'~/'}
+  local -a m
+  case ${p##*/} in
+    (.|..) return 0 ;;
+    ('') m=($p*(N-/[1,2])); (( $#m == 1 )) || return 0 ;;
+    (*)
+      m=($p*(N-/on[1]))
+      if (( ! $#m )) && [[ $p != (/|./|../)* ]]; then
+        for d in $cdpath; do
+          m=($d/$p*(N-/on[1]))
+          (( $#m )) && { base=$d/; break }
+        done
+      fi
+      (( $#m )) || return 0 ;;
+  esac
+  local rest=${m[1]:$#base+$#p}
+  REPLY=${rest:+${(q)rest}}/
+}
+
+# ¿Lleva la línea `$1` del historial a una carpeta que existe desde aquí? Solo mira un `cd` o
+# `pushd` al principio; lo que no se sabe sin ejecutar nada (variables, `~user`, `cd -`…) vale.
+_midterm_cd_ok() {
+  emulate -L zsh
+  setopt extendedglob
+  [[ $1 == [[:space:]]#(cd|pushd)([[:space:]]*|) ]] || return 0
+  local -a t=(${(z)1})
+  local i=2 d
+  while [[ $t[i] == -[qsLP]## ]]; do (( i++ )); done
+  local a=$t[i] ops='(;|&&|\|\||\||&)'
+  [[ -z $a || $a == ${~ops} || $a == (-|[-+]<->) ]] && return 0
+  [[ -n $t[i+1] && $t[i+1] != ${~ops} ]] && return 0   # `cd viejo nuevo`
+  [[ $a == *[\$\`\*\?\[\]\{\}\<\>]* ]] && return 0
+  a=${(Q)a}
+  [[ $a == '~' ]] && a=$HOME
+  [[ $a == '~/'* ]] && a=$HOME/${a#'~/'}
+  [[ $a == '~'* || -d $a ]] && return 0
+  [[ $a == (/|./|../)* ]] && return 1
+  for d in $cdpath; do
+    [[ -d $d/$a ]] && return 0
+  done
+  return 1
 }
 
 # Antes de pintar la línea: pone o quita la sugerencia, y ⇥ la acepta solo mientras se ve.
