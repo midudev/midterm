@@ -591,6 +591,17 @@ impl Sidebar {
         }
     }
 
+    /// Clic central: en un agente de la lista, archivarlo.
+    pub fn middle_press(&mut self, x: f32, y: f32) -> Intent {
+        if self.view != View::Agents || self.hit_at(x, y).is_some() || !self.list_rect.contains(x, y) {
+            return Intent::None;
+        }
+        match self.list.middle_press(x, y) {
+            smart::Intent::None => Intent::None,
+            i => Intent::Smart(i),
+        }
+    }
+
     /// Ratón encima: devuelve si hay que repintar y el cursor.
     pub fn mouse_move(&mut self, x: f32, y: f32) -> (bool, CursorIcon) {
         let hit = self.hit_at(x, y);

@@ -236,11 +236,13 @@ impl App {
             }
             return false;
         }
-        if pressed && button == MouseButton::Left {
-            let i = self.sidebar.press(x, y);
-            self.sidebar_intent(i);
-            self.redraw();
-        }
+        let i = match button {
+            MouseButton::Left => self.sidebar.press(x, y),
+            MouseButton::Middle => self.sidebar.middle_press(x, y),
+            _ => return true,
+        };
+        self.sidebar_intent(i);
+        self.redraw();
         true
     }
 

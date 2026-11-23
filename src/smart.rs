@@ -425,6 +425,14 @@ impl SmartPane {
         self.scroll = new;
         moved
     }
+    /// Clic central: en un agente (su fila o sus botones), archivarlo, como al cerrar una pestaña.
+    pub fn middle_press(&mut self, x: f32, y: f32) -> Intent {
+        let (Some(Hit::Row(i) | Hit::Button(i, _)), Kind::Agents) = (self.hit_at(x, y), self.kind) else {
+            return Intent::None;
+        };
+        self.rows.get(i).and_then(|r| r.pane).map_or(Intent::None, Intent::Archive)
+    }
+
 
     // ───────────────────────── Dibujo ─────────────────────────
 
@@ -751,11 +759,12 @@ impl SmartPane {
 
             // Logo del agente (sin él, un punto: el nombre va junto al título).
             let lx = body.x + pad;
-            let ly = (mid - logo_px / 2.0).round();
+            let ly = (row_mid - logo_px / 2.0).round();
             let has_logo = draw_logo(ctx, st.agent, lx, ly, logo_px as u32, theme.fg);
 
             // El estado, como en las pestañas: trabajando (anillo que gira), te espera (amarillo)
             // o ha terminado (verde si fue bien, rojo si no). Parado, nada. Sin logo, ocupa su
+            let row_mid = y + full / 2.0;
             // sitio.
             let mark = match st.state {
                 State::Working => Some((ring_px, None)),
@@ -765,7 +774,7 @@ impl SmartPane {
             let (mx, my) = if has_logo {
                 ((lx + logo_px - s).round(), (ly + s).round())
             } else {
-                ((lx + logo_px / 2.0).round(), mid.round())
+                ((lx + logo_px / 2.0).round(), row_mid.round())
             };
             match mark {
                 Some((size, c)) => {
@@ -1732,3 +1741,21 @@ mod tests {
         assert_eq!(got, [3, 4, 1, 5, 2]);
     }
 }
+    #[test]
+    fn middle_click_archives_an_agent() {
+        let mut list = SmartPane::new(Kind::Agents);
+        let act = |key, pane| RowAct { key, pane, url: None, working: false, top: 0.0, h: 20.0 };
+        list.rows = vec![act(RowKey::Pane(7), Some(7)), act(RowKey::Pane(0), None)];
+        list.hits = vec![
+            (Rect::new(0.0, 0.0, 100.0, 20.0), Hit::Row(0)),
+            (Rect::new(80.0, 0.0, 20.0, 20.0), Hit::Button(0, Btn::Go)),
+            (Rect::new(0.0, 20.0, 100.0, 20.0), Hit::Row(1)),
+        ];
+        assert_eq!(list.middle_press(10.0, 10.0), Intent::Archive(7));
+        assert_eq!(list.middle_press(90.0, 10.0), Intent::Archive(7));
+        assert_eq!(list.middle_press(10.0, 30.0), Intent::None);
+        assert_eq!(list.middle_press(10.0, 60.0), Intent::None);
+        list.kind = Kind::Ports;
+        assert_eq!(list.middle_press(10.0, 10.0), Intent::None);
+    }
+
