@@ -144,7 +144,8 @@ impl Monitor {
                 if reset <= now {
                     account.quota = None;
                 } else {
-                    refresh = refresh.min(reset - now);
+                    // Cota mínima de 60 s para no relanzar 10+ CLIs cada segundo cerca del reset.
+                    refresh = refresh.min((reset - now).max(60));
                 }
             }
         }

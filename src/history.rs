@@ -292,7 +292,19 @@ impl HistoryMenu {
 
     fn refilter(&mut self) {
         let q = self.query.as_str();
-        self.results = (0..self.entries.len()).filter(|&i| find_ci(&self.entries[i].cmd, q).is_some()).collect();
+        if q.is_empty() {
+            self.results = (0..self.entries.len()).collect();
+        } else if q.is_ascii() {
+            let nb = q.as_bytes();
+            self.results = (0..self.entries.len())
+                .filter(|&i| find_ci_ascii(self.entries[i].cmd.as_bytes(), nb).is_some())
+                .collect();
+        } else {
+            let n: Vec<char> = q.chars().map(lower).collect();
+            self.results = (0..self.entries.len())
+                .filter(|&i| find_ci_chars(&self.entries[i].cmd, &n).is_some())
+                .collect();
+        }
         self.selected = self.results.len().saturating_sub(1);
         self.view_end = self.results.len();
     }
@@ -342,9 +354,17 @@ fn lower(c: char) -> char {
     c.to_lowercase().next().unwrap_or(c)
 }
 
-/// Dónde está `needle` dentro de `hay` (en caracteres: inicio y longitud), sin distinguir mayúsculas.
-pub fn find_ci(hay: &str, needle: &str) -> Option<(usize, usize)> {
-    let n: Vec<char> = needle.chars().map(lower).collect();
+fn find_ci_ascii(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    if needle.len() > hay.len() {
+        return None;
+    }
+    hay.windows(needle.len()).position(|w| w.eq_ignore_ascii_case(needle))
+}
+
+fn find_ci_chars(hay: &str, n: &[char]) -> Option<(usize, usize)> {
     if n.is_empty() {
         return Some((0, 0));
     }
@@ -353,6 +373,18 @@ pub fn find_ci(hay: &str, needle: &str) -> Option<(usize, usize)> {
         return None;
     }
     (0..=h.len() - n.len()).find(|&i| h[i..i + n.len()] == n[..]).map(|i| (i, n.len()))
+}
+
+/// Dónde está `needle` dentro de `hay` (en caracteres: inicio y longitud), sin distinguir mayúsculas.
+pub fn find_ci(hay: &str, needle: &str) -> Option<(usize, usize)> {
+    if needle.is_empty() {
+        return Some((0, 0));
+    }
+    if hay.is_ascii() && needle.is_ascii() {
+        return find_ci_ascii(hay.as_bytes(), needle.as_bytes()).map(|i| (i, needle.len()));
+    }
+    let n: Vec<char> = needle.chars().map(lower).collect();
+    find_ci_chars(hay, &n)
 }
 
 /// «42 min ago», «1 hour ago», «just now»… (en el idioma de la interfaz).
@@ -402,12 +434,12 @@ fn command(ctx: &mut Ctx, x: f32, ty: f32, text: &str, query: &str) {
         ctx.text(L_UI, x, ty, text, theme.fg, font::REGULAR);
         return;
     };
-    let chars: Vec<char> = text.chars().collect();
-    let part = |r: std::ops::Range<usize>| chars[r].iter().collect::<String>();
+    let byte_at = |char_idx: usize| text.char_indices().nth(char_idx).map_or(text.len(), |(b, _)| b);
+    let (ba, bb) = (byte_at(a), byte_at(a + n));
     let dim = theme.fg.mix(theme.muted, 0.5);
-    let x = ctx.text(L_UI, x, ty, &part(0..a), dim, font::REGULAR);
-    let x = ctx.text(L_UI, x, ty, &part(a..a + n), theme.fg, font::BOLD);
-    ctx.text(L_UI, x, ty, &part(a + n..chars.len()), dim, font::REGULAR);
+    let x = ctx.text(L_UI, x, ty, &text[..ba], dim, font::REGULAR);
+    let x = ctx.text(L_UI, x, ty, &text[ba..bb], theme.fg, font::BOLD);
+    ctx.text(L_UI, x, ty, &text[bb..], dim, font::REGULAR);
 }
 
 /// Dibuja el menú pegado al prompt: encima si cabe y, si no, debajo de la línea del cursor.

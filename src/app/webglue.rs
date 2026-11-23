@@ -568,7 +568,7 @@ impl App {
             for tab in win.tabs {
                 tab.root.visit_panes(&mut |id| {
                     if let Some(p) = self.panes.get(&id) {
-                        if !p.foreground_pids().is_empty() {
+                        if p.has_foreground_process() {
                             roots.push(p.pid());
                         }
                     }

@@ -114,12 +114,13 @@ pub struct Scene<'a> {
 /// Resumen de lo que se pinta en cada baldosa de `TILE`×`BAND` píxeles de una ventana de `w`×`h`,
 /// por filas (`w.div_ceil(TILE)` en cada una): dos frames con el mismo resumen en una baldosa
 /// pintan allí lo mismo. `seed` cambia con todo lo demás que afecta al resultado (fondo, atlas,
-/// tamaño).
-pub fn tiles(frame: &Frame, w: usize, h: usize, seed: u64, cursor: bool) -> Vec<u64> {
+/// tamaño). Reutiliza el buffer `out`.
+pub fn tiles_into(out: &mut Vec<u64>, frame: &Frame, w: usize, h: usize, seed: u64, cursor: bool) {
     let (cols, rows) = (w.div_ceil(TILE), h.div_ceil(BAND));
-    let mut out = vec![seed | 1; cols * rows];
+    out.clear();
+    out.resize(cols * rows, seed | 1);
     if out.is_empty() {
-        return out;
+        return;
     }
     const K: u64 = 0x517c_c1b7_2722_0a95;
     for (i, l) in frame.layers.iter().enumerate() {
@@ -149,25 +150,38 @@ pub fn tiles(frame: &Frame, w: usize, h: usize, seed: u64, cursor: bool) -> Vec<
             }
         }
     }
-    out
 }
 
 /// Baldosas que hay que repintar para pasar de un frame a otro.
-pub struct Damage {
+pub struct Damage<'a> {
     cols: usize,
-    dirty: Vec<bool>,
+    dirty: &'a [bool],
     /// Cuántas son.
     pub changed: usize,
 }
 
-/// Las baldosas en las que `new` no resume lo mismo que `old` (lo que ya hay pintado).
-pub fn damage(old: &[u64], new: &[u64], cols: usize) -> Damage {
-    let dirty: Vec<bool> = new.iter().enumerate().map(|(i, h)| old.get(i) != Some(h)).collect();
-    let changed = dirty.iter().filter(|d| **d).count();
+/// Las baldosas en las que `new` no resume lo mismo que `old` (lo que ya hay pintado),
+/// reutilizando el buffer `dirty`.
+pub fn damage_into<'a>(dirty: &'a mut Vec<bool>, old: &[u64], new: &[u64], cols: usize) -> Damage<'a> {
+    dirty.clear();
+    dirty.reserve(new.len());
+    let mut changed = 0;
+    for (i, h) in new.iter().enumerate() {
+        let d = old.get(i) != Some(h);
+        dirty.push(d);
+        changed += d as usize;
+    }
     Damage { cols, dirty, changed }
 }
 
-impl Damage {
+#[cfg(test)]
+pub fn damage(old: &[u64], new: &[u64], cols: usize) -> (Vec<bool>, usize) {
+    let mut dirty = Vec::new();
+    let changed = damage_into(&mut dirty, old, new, cols).changed;
+    (dirty, changed)
+}
+
+impl Damage<'_> {
     /// Llama a `f` con cada tramo de baldosas seguidas (x0, y0, x1, y1 en píxeles de una
     /// superficie de `w`×`h`) que hay que repintar en la zona del frame `x0..x1` × `y0..y1`.
     fn each(&self, (w, h): (usize, usize), [x0, y0, x1, y1]: [f32; 4], mut f: impl FnMut([usize; 4])) {
@@ -315,7 +329,7 @@ struct Flat {
     src: [f32; 4],
     solid: Option<u32>,
     /// Por canal, en el orden de la memoria (B G R A): el byte que queda sobre cada byte.
-    lut: Option<Box<[[u8; 256]; 4]>>,
+    lut: Option<[[u8; 256]; 4]>,
 }
 
 impl Flat {
@@ -330,7 +344,7 @@ impl Flat {
         }
         let lut = (area >= 1024).then(|| {
             let k = 1.0 - src[3];
-            let mut lut = Box::new([[0u8; 256]; 4]);
+            let mut lut = [[0u8; 256]; 4];
             for (ch, s) in [src[2], src[1], src[0], src[3]].into_iter().enumerate() {
                 for (d, out) in lut[ch].iter_mut().enumerate() {
                     *out = quant(UNORM[d].mul_add(k, s));
@@ -556,12 +570,13 @@ mod tests {
     fn damage_is_the_tiles_that_differ() {
         let old = [1, 2, 3, 4, 5, 6];
         let new = [1, 9, 9, 4, 5, 8];
-        let d = damage(&old, &new, 3);
+        let mut buf = Vec::new();
+        let d = damage_into(&mut buf, &old, &new, 3);
         assert_eq!(d.changed, 3);
         let mut runs = Vec::new();
         d.each((3 * TILE, 2 * BAND), [0.0, 0.0, (3 * TILE) as f32, (2 * BAND) as f32], |c| runs.push(c));
         assert_eq!(runs, [[TILE, 0, 3 * TILE, BAND], [2 * TILE, BAND, 3 * TILE, 2 * BAND]]);
         // Sin nada pintado antes (o con otro tamaño), todo.
-        assert_eq!(damage(&[], &new, 3).changed, 6);
+        assert_eq!(damage(&[], &new, 3).1, 6);
     }
 }

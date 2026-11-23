@@ -335,14 +335,13 @@ impl Sidebar {
 
     /// El agente pasa el filtro y la búsqueda (sin distinguir mayúsculas: de qué va, la carpeta,
     /// quién es o lo que está haciendo).
-    pub fn keeps(&self, a: &AgentRow) -> bool {
+    fn keeps_with(&self, a: &AgentRow, q: &str) -> bool {
         let st = a.status.state;
         let shown = match self.filter {
             Filter::All => true,
             Filter::Waiting => st == State::Waiting,
             Filter::Working => st == State::Working,
         };
-        let q = self.query.trim().to_lowercase();
         shown
             && (q.is_empty()
                 || [
@@ -353,7 +352,7 @@ impl Sidebar {
                 ]
                 .into_iter()
                 .flatten()
-                .any(|s| s.to_lowercase().contains(&q)))
+                .any(|s| s.to_lowercase().contains(q)))
     }
 
     /// Dónde va el cursor del buscador, si es él quien recibe el teclado: tras tantos bytes de
@@ -376,9 +375,10 @@ impl Sidebar {
     /// el filtro o la búsqueda empiezan a entrar o a salir; los nuevos salen ya en su sitio.
     fn track(&mut self, agents: &[AgentRow], now: Instant) -> Vec<Vis> {
         self.fades.retain(|(pane, _)| agents.iter().any(|a| a.pane == *pane));
+        let q = self.query.trim().to_lowercase();
         let mut vis = Vec::with_capacity(agents.len());
         for a in agents {
-            let shown = self.keeps(a);
+            let shown = self.keeps_with(a, &q);
             let i = self.fades.iter().position(|(pane, _)| *pane == a.pane).unwrap_or_else(|| {
                 self.fades.push((a.pane, Fade::new(shown, now)));
                 self.fades.len() - 1

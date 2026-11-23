@@ -52,15 +52,15 @@ pub(super) struct List {
 /// Las entradas que pasan la búsqueda, juntas las de cada carpeta: primero la carpeta con la
 /// archivada más reciente y, dentro de cada una, de la más nueva a la más vieja.
 fn grouped<'a>(entries: &'a [Entry], query: &str) -> Vec<&'a Entry> {
-    let key = |e: &Entry| e.cwd.clone().unwrap_or_else(|| e.project.clone());
-    let mut order: HashMap<String, usize> = HashMap::new();
-    let mut out: Vec<&Entry> = Vec::new();
+    let key = |e: &'a Entry| e.cwd.as_deref().unwrap_or(e.project.as_str());
+    let mut order: HashMap<&'a str, usize> = HashMap::new();
+    let mut out: Vec<&'a Entry> = Vec::new();
     for e in entries.iter().filter(|e| e.matches(query)) {
         let n = order.len();
         order.entry(key(e)).or_insert(n);
         out.push(e);
     }
-    crate::sort::by_cached_key(&mut out, |e| order[&key(e)]);
+    crate::sort::by_cached_key(&mut out, |e| order[key(e)]);
     out
 }
 
@@ -229,7 +229,9 @@ impl List {
             ctx.text(L_TERM, body.x + pad, ty, &name, theme.muted, font::UI | font::SMALL);
         }
 
-        for (e, &(id, top, h)) in shown.iter().zip(self.rows.clone().iter()) {
+        for i in 0..self.rows.len().min(shown.len()) {
+            let e = shown[i];
+            let (id, top, h) = self.rows[i];
             let y = (body.y + top - self.scroll).round();
             if !visible(y, h) {
                 continue;

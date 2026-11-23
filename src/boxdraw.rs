@@ -109,8 +109,8 @@ fn draw_box(
         return true;
     }
 
-    let arms: Vec<u8> = spec.bytes().map(|b| b - b'0').collect();
-    let (up, right, down, left) = (arms[0], arms[1], arms[2], arms[3]);
+    let b = spec.as_bytes();
+    let (up, right, down, left) = (b[0] - b'0', b[1] - b'0', b[2] - b'0', b[3] - b'0');
     let thick = |k: u8| match k {
         1 | 4 => t1,
         2 | 5 => t2,

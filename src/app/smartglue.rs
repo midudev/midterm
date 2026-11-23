@@ -196,6 +196,45 @@ impl App {
             .collect()
     }
 
+    /// Versión ligera de `bar_state` cuando ni la barra lateral ni el panel de agentes están
+    /// visibles: evita clonar textos, construir `Vec<AgentRow>` y ordenarlos en cada frame.
+    pub(super) fn bar_state_fast(&self) -> (BarState, bool) {
+        let now = Instant::now();
+        let mut waiting = 0usize;
+        let mut unseen = false;
+        let mut working = false;
+        let mut any = false;
+        for win in self.windows() {
+            for tab in win.tabs {
+                tab.root.visit_panes(&mut |id| {
+                    let Some(p) = self.panes.get(&id) else { return };
+                    if !p.may_have_agent() {
+                        return;
+                    }
+                    let Some(status) = agentstatus::status(&p.shared.lock(), p.agent, now) else { return };
+                    any = true;
+                    match status.state {
+                        State::Waiting => waiting += 1,
+                        State::Working => working = true,
+                        State::Done(_) if tab.activity.is_some() => unseen = true,
+                        _ => {},
+                    }
+                });
+            }
+        }
+        (
+            BarState {
+                agents_open: self.smart_here(Kind::Agents).is_some(),
+                ports_open: self.smart_here(Kind::Ports).is_some(),
+                procs_open: self.smart_here(Kind::Procs).is_some(),
+                waiting,
+                unseen,
+                working,
+            },
+            any,
+        )
+    }
+
     pub(super) fn bar_state(&self, agents: &[AgentRow], unseen: bool) -> BarState {
         BarState {
             agents_open: self.smart_here(Kind::Agents).is_some(),
@@ -208,13 +247,13 @@ impl App {
     }
 
     /// Lo que dibuja un panel inteligente plegado (una pestaña vertical).
-    pub(super) fn smart_folded_status(kind: Kind, agents: &[AgentRow]) -> Activity {
+    pub(super) fn smart_folded_status(kind: Kind, bar: &BarState) -> Activity {
         if kind != Kind::Agents {
             return Activity::Idle;
         }
-        if agents.iter().any(|a| a.status.state == State::Waiting) {
+        if bar.waiting > 0 {
             Activity::Waiting
-        } else if agents.iter().any(|a| a.status.state == State::Working) {
+        } else if bar.working {
             Activity::Busy
         } else {
             Activity::Idle
@@ -256,9 +295,15 @@ impl App {
         }
     }
 
-    /// Hay que leer los puertos: se ve su panel en alguna ventana.
+    /// Hay que leer los puertos: se ve su panel (sin tapar ni plegar) en alguna ventana visible.
     pub(super) fn wants_ports(&self) -> bool {
-        self.windows().any(|w| w.tabs.get(w.active).is_some_and(|t| self.smart_in_tab(t, Kind::Ports).is_some()))
+        self.windows().any(|w| {
+            !w.occluded
+                && !w.diff_covers
+                && w.tabs
+                    .get(w.active)
+                    .is_some_and(|t| self.smart_in_tab(t, Kind::Ports).is_some_and(|id| !t.root.is_folded(id)))
+        })
     }
 
     // ───────────────────────── Puertos ─────────────────────────
@@ -332,14 +377,22 @@ impl App {
         }
         if !self.occluded
             && (self.smart_here(Kind::Agents).is_some() || self.sidebar_width() > 0.0)
-            && self.panes.values().any(|p| p.agent.is_some() || !p.shared.lock().program.is_empty())
+            && self.panes.values().any(|p| p.may_have_agent())
         {
-            // Las duraciones («Trabajando · 1 min») se ponen al día una vez por segundo.
-            let next = self.smart_tick.map_or(now, |t| t + Duration::from_secs(1));
+            // Las duraciones solo cambian cada segundo por debajo de 60 s (`52s`); a partir del
+            // minuto (`3m`, `2h`) basta con refrescar cada 30 s, salvo en agentes sin OSC que
+            // pasan a reposo tras `QUIET`.
+            let fast = self.panes.values().filter(|p| p.may_have_agent()).any(|p| {
+                let Some(st) = agentstatus::status(&p.shared.lock(), p.agent, now) else { return false };
+                (!st.precise && st.state == State::Working)
+                    || st.since.is_some_and(|s| now.saturating_duration_since(s) < Duration::from_secs(60))
+            });
+            let step = if fast { Duration::from_secs(1) } else { Duration::from_secs(30) };
+            let next = self.smart_tick.map_or(now, |t| t + step);
             if now >= next {
                 self.smart_tick = Some(now);
                 self.redraw();
-                at(now + Duration::from_secs(1));
+                at(now + step);
             } else {
                 at(next);
             }

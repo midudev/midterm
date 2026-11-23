@@ -430,6 +430,10 @@ pub struct Data {
 /// Lee los registros de todos los agentes (lo que no ha cambiado sale de `stats.json`) y guarda la
 /// caché al acabar. Tarda: va en otro hilo.
 pub fn load(home: &Path, progress: &Progress) -> Data {
+    load_inner(home, progress, true)
+}
+
+fn load_inner(home: &Path, progress: &Progress, full: bool) -> Data {
     let path = cache_path();
     let mut cache: Cache = std::fs::read(&path)
         .ok()
@@ -446,9 +450,24 @@ pub fn load(home: &Path, progress: &Progress) -> Data {
     }
     let mut tasks: Vec<Task> = cache.files.into_values().flat_map(|e| e.tasks).collect();
     tasks = join(tasks);
-    codex::titles(home, &mut tasks);
-    others::antigravity_cwds(home, &mut tasks);
-    Data { tasks, at: crate::restore::now_secs() }
+    let now = crate::restore::now_secs();
+    if full {
+        codex::titles(home, &mut tasks);
+        others::antigravity_cwds(home, &mut tasks);
+    } else {
+        // `WeekUsage` no usa los títulos de Codex; solo necesita `antigravity_cwds` si alguna
+        // tarea reciente de Antigravity no tiene `cwd`.
+        let week_ago = (now / 3600).saturating_sub(7 * 24) as u32;
+        let needs_agy = tasks.iter().any(|t| {
+            t.agent == crate::agents::Agent::Antigravity
+                && t.cwd.is_empty()
+                && t.uses.iter().any(|u| u.hour >= week_ago)
+        });
+        if needs_agy {
+            others::antigravity_cwds(home, &mut tasks);
+        }
+    }
+    Data { tasks, at: now }
 }
 
 /// Lee los ficheros nuevos o cambiados (en paralelo, los grandes primero) y los pone en la caché.
@@ -541,7 +560,7 @@ pub fn spawn_load(proxy: winit::event_loop::EventLoopProxy<crate::pane::UserEven
 pub fn spawn_load_week(proxy: winit::event_loop::EventLoopProxy<crate::pane::UserEvent>) {
     let home = crate::config::home_dir();
     let _ = std::thread::Builder::new().name("stats-week".into()).spawn(move || {
-        let data = load(&home, &Progress::default());
+        let data = load_inner(&home, &Progress::default(), false);
         let usage = WeekUsage::from_tasks(&data.tasks, data.at);
         let _ = proxy.send_event(crate::pane::UserEvent::SidebarUsage(usage));
     });

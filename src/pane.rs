@@ -792,6 +792,12 @@ impl Pane {
         self.pty.as_ref().expect("el PTY solo se suelta en `drop`")
     }
 
+    /// ¿Hay algún proceso en primer plano distinto de la shell? Solo `tcgetpgrp`, sin enumerar PIDs.
+    pub fn has_foreground_process(&self) -> bool {
+        let shell = self.pid() as i32;
+        agents::foreground_pgid(self.pty().file()).is_some_and(|g| g != shell)
+    }
+
     /// Procesos del grupo en primer plano (lo que se ejecuta), si no es la shell.
     pub fn foreground_pids(&self) -> Vec<i32> {
         let shell = self.pid() as i32;
@@ -1064,6 +1070,8 @@ fn reader_loop(
         }
 
         let mut notices = Vec::new();
+        let was_buffered = parser.sync_timeout().sync_timeout().is_some();
+        let buffered;
         {
             let mut s = shared.lock();
             s.last_output = Some(Instant::now());
@@ -1091,7 +1099,7 @@ fn reader_loop(
                 }
             }
             parser.advance(&mut s.term, &out[from..]);
-            let buffered = parser.sync_timeout().sync_timeout().is_some();
+            buffered = parser.sync_timeout().sync_timeout().is_some();
             marks.output(&s.term, &s.above_hint, scanner.take_marked(), buffered);
             report_blur(&s, &mut focus_mode, &reply);
             // Todo lo que entra en la etiqueta de la pestaña cambia aquí, con algún evento.
@@ -1199,7 +1207,10 @@ fn reader_loop(
         for n in notices {
             let _ = proxy.send_event(n);
         }
-        notify(&dirty);
+        // Dentro de DECSET 2026 la pantalla no cambia hasta el cierre (`?2026l`): no despertar en vano.
+        if !(was_buffered && buffered) {
+            notify(&dirty);
+        }
     }
     let _ = proxy.send_event(UserEvent::Exited(id));
 }

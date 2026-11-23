@@ -77,10 +77,27 @@ const MAX_SURFACES: usize = 4;
 /// Lo más que se espera a que el compositor suelte la superficie en la que toca pintar.
 const SURFACE_WAIT: Duration = Duration::from_millis(12);
 
-#[derive(Default)]
 pub struct Layer {
     rects: Vec<f32>,
     glyphs: Vec<f32>,
+    /// Caja mínima (x0, y0, x1, y1) de todo lo añadido a esta capa, para saltar capas enteras en `region_key`.
+    bounds: [f32; 4],
+}
+
+impl Default for Layer {
+    fn default() -> Self {
+        Self { rects: Vec::new(), glyphs: Vec::new(), bounds: [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY] }
+    }
+}
+
+impl Layer {
+    #[inline(always)]
+    fn grow(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        self.bounds[0] = self.bounds[0].min(x);
+        self.bounds[1] = self.bounds[1].min(y);
+        self.bounds[2] = self.bounds[2].max(x + w);
+        self.bounds[3] = self.bounds[3].max(y + h);
+    }
 }
 
 /// Una lista de capas que se dibujan en orden: en cada capa, primero rectángulos y luego texto.
@@ -161,6 +178,7 @@ impl Frame {
         for l in &mut self.layers {
             l.rects.clear();
             l.glyphs.clear();
+            l.bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
         }
         self.cursor_cell = None;
         self.blink = None;
@@ -234,7 +252,9 @@ impl Frame {
         if w <= 0.0 || h <= 0.0 || c.0[3] <= 0.0 {
             return;
         }
-        self.layers[layer].rects.extend_from_slice(&[x, y, w, h, c.0[0], c.0[1], c.0[2], c.0[3], 0.0]);
+        let l = &mut self.layers[layer];
+        l.grow(x, y, w, h);
+        l.rects.extend_from_slice(&[x, y, w, h, c.0[0], c.0[1], c.0[2], c.0[3], 0.0]);
     }
 
     /// Rectángulo con esquinas redondeadas (radio en píxeles), con antialiasing.
@@ -244,7 +264,9 @@ impl Frame {
             return;
         }
         let r = radius.min(w / 2.0).min(h / 2.0).max(0.0);
-        self.layers[layer].rects.extend_from_slice(&[x, y, w, h, c.0[0], c.0[1], c.0[2], c.0[3], r]);
+        let l = &mut self.layers[layer];
+        l.grow(x, y, w, h);
+        l.rects.extend_from_slice(&[x, y, w, h, c.0[0], c.0[1], c.0[2], c.0[3], r]);
     }
 
     /// La imagen subida con `Renderer::set_image`, estirada a `w`×`h`.
@@ -253,7 +275,9 @@ impl Frame {
             return;
         }
         self.has_image = true;
-        self.layers[layer].glyphs.extend_from_slice(&[x, y, w, h, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, alpha, 2.0, alpha]);
+        let l = &mut self.layers[layer];
+        l.grow(x, y, w, h);
+        l.glyphs.extend_from_slice(&[x, y, w, h, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, alpha, 2.0, alpha]);
     }
 
     pub fn glyph(&mut self, layer: usize, g: &GlyphEntry, x: f32, baseline_y: f32, c: Color) {
@@ -271,7 +295,9 @@ impl Frame {
         if a0 <= 0.0 && a1 <= 0.0 {
             return;
         }
-        self.layers[layer].glyphs.extend_from_slice(&[
+        let l = &mut self.layers[layer];
+        l.grow(gx, gy, g.w, g.h);
+        l.glyphs.extend_from_slice(&[
             gx, gy, g.w, g.h, g.uv[0], g.uv[1], g.uv[2], g.uv[3], c.0[0], c.0[1], c.0[2], a0, kind, a1,
         ]);
     }
@@ -305,7 +331,9 @@ impl Frame {
                 return;
             }
             let (v0, v1) = (g.uv[1] + (a - gy) * dv, g.uv[1] + (b - gy) * dv);
-            self.layers[layer].glyphs.extend_from_slice(&[
+            let l = &mut self.layers[layer];
+            l.grow(gx, a, g.w, b - a);
+            l.glyphs.extend_from_slice(&[
                 gx, a, g.w, b - a, g.uv[0], v0, g.uv[2], v1, c.0[0], c.0[1], c.0[2], alpha, kind, alpha,
             ]);
         };
@@ -337,7 +365,9 @@ impl Frame {
         let gx = baseline_x + g.top - g.h;
         let gy = pen_y + g.left;
         let kind = if g.color { 5.0 } else { 4.0 };
-        self.layers[layer].glyphs.extend_from_slice(&[
+        let l = &mut self.layers[layer];
+        l.grow(gx, gy, g.h, g.w);
+        l.glyphs.extend_from_slice(&[
             gx, gy, g.h, g.w, g.uv[0], g.uv[1], g.uv[2], g.uv[3], c.0[0], c.0[1], c.0[2], c.0[3], kind, c.0[3],
         ]);
     }
@@ -514,8 +544,10 @@ fn write_texture(tex: &ProtocolObject<dyn MTLTexture>, x: usize, y: usize, w: us
 }
 
 struct Atlas {
-    tex: Texture,
-    /// Los mismos bytes que la textura, para pintar por CPU (`soft`).
+    /// Textura de Metal: se crea al primer frame de Metal para no reservar memoria de GPU mientras
+    /// la ventana pinta por CPU.
+    tex: Option<Texture>,
+    /// Los bytes del atlas (CPU), y fuente para subir `tex` cuando hace falta.
     px: Vec<u8>,
     size: i32,
     rgba: bool,
@@ -525,11 +557,25 @@ struct Atlas {
 }
 
 impl Atlas {
-    fn new(gpu: &Gpu, size: i32, rgba: bool) -> Atlas {
-        let format = if rgba { MTLPixelFormat::RGBA8Unorm } else { MTLPixelFormat::R8Unorm };
-        let tex = gpu.texture(format, size as usize, size as usize, MTLTextureUsage::ShaderRead).expect("textura");
+    fn new(size: i32, rgba: bool) -> Atlas {
         let px = vec![0; (size * size) as usize * if rgba { 4 } else { 1 }];
-        Atlas { tex, px, size, rgba, x: 1, y: 1, row_h: 0 }
+        Atlas { tex: None, px, size, rgba, x: 1, y: 1, row_h: 0 }
+    }
+
+    /// Devuelve la textura de Metal, creándola y subiendo los píxeles pendientes si aún no existe.
+    fn texture(&mut self, gpu: &Gpu) -> &Texture {
+        if self.tex.is_none() {
+            let format = if self.rgba { MTLPixelFormat::RGBA8Unorm } else { MTLPixelFormat::R8Unorm };
+            let s = self.size as usize;
+            let tex = gpu.texture(format, s, s, MTLTextureUsage::ShaderRead).expect("textura");
+            let used_h = (self.y + self.row_h).min(self.size) as usize;
+            if used_h > 0 {
+                let bpp = if self.rgba { 4 } else { 1 };
+                write_texture(&tex, 0, 0, s, used_h, &self.px[..used_h * s * bpp]);
+            }
+            self.tex = Some(tex);
+        }
+        self.tex.as_ref().unwrap()
     }
 
     fn insert(&mut self, w: i32, h: i32, data: &[u8]) -> Option<[f32; 4]> {
@@ -549,7 +595,9 @@ impl Atlas {
         self.row_h = self.row_h.max(h);
         // Zona nueva del atlas: ningún frame en vuelo la está leyendo.
         let bpp = if self.rgba { 4 } else { 1 };
-        write_texture(&self.tex, x as usize, y as usize, w as usize, h as usize, data);
+        if let Some(tex) = &self.tex {
+            write_texture(tex, x as usize, y as usize, w as usize, h as usize, data);
+        }
         let row = w as usize * bpp;
         for (i, line) in data.chunks_exact(row).take(h as usize).enumerate() {
             let at = ((y as usize + i) * self.size as usize + x as usize) * bpp;
@@ -560,8 +608,8 @@ impl Atlas {
     }
 
     /// Duplica el tamaño (hasta MAX_ATLAS) o, si ya es máximo, vacía el atlas.
-    fn grow_or_reset(&mut self, gpu: &Gpu) {
-        *self = Atlas::new(gpu, (self.size * 2).min(MAX_ATLAS), self.rgba);
+    fn grow_or_reset(&mut self) {
+        *self = Atlas::new((self.size * 2).min(MAX_ATLAS), self.rgba);
     }
 }
 
@@ -668,6 +716,9 @@ struct Cpu {
     /// Pruebas (`MIDTERM_RENDER=check`): cada frame se pinta de las dos formas, sin enseñarlo, y
     /// se cuentan los píxeles que no coinciden.
     check: bool,
+    /// Buffers reutilizables para hashes y daño de baldosas (0 reservas por frame).
+    tiles_scratch: Vec<u64>,
+    dirty_scratch: Vec<bool>,
 }
 
 /// Una capa pequeña encima de la principal. Se pinta por CPU en los frames (lo que hay en su
@@ -743,8 +794,8 @@ impl Renderer {
         view.setLayer(Some(&layer));
         view.setWantsLayer(true);
         view.setLayerContentsPlacement(NSViewLayerContentsPlacement::TopLeft);
-        let mask = Atlas::new(&gpu, 1024, false);
-        let color = Atlas::new(&gpu, 256, true);
+        let mask = Atlas::new(1024, false);
+        let color = Atlas::new(256, true);
         let overlays = CALayer::new();
         layer.addSublayer(&overlays);
         let cpu_layer = CALayer::new();
@@ -792,6 +843,8 @@ impl Renderer {
                 verify: std::env::var("MIDTERM_RENDER").as_deref() == Ok("verify"),
                 shot: Vec::new(),
                 check: std::env::var("MIDTERM_RENDER").as_deref() == Ok("check"),
+                tiles_scratch: Vec::new(),
+                dirty_scratch: Vec::new(),
             },
             epoch: 1,
         })
@@ -842,9 +895,9 @@ impl Renderer {
     pub fn clear_glyphs(&mut self) {
         self.cache.clear();
         self.epoch += 1;
-        // Texturas nuevas: los frames en vuelo siguen leyendo las de antes.
-        self.mask = Atlas::new(&self.gpu, self.mask.size, false);
-        self.color = Atlas::new(&self.gpu, self.color.size, true);
+        // Texturas nuevas y tamaño inicial: los frames en vuelo siguen leyendo las de antes.
+        self.mask = Atlas::new(1024, false);
+        self.color = Atlas::new(256, true);
     }
 
     /// Devuelve true si durante el último frame hubo que rehacer el atlas (hay que repintar).
@@ -982,7 +1035,7 @@ impl Renderer {
         match atlas.insert(w, h, data) {
             Some(uv) => Some(uv),
             None => {
-                atlas.grow_or_reset(&self.gpu);
+                atlas.grow_or_reset();
                 self.epoch += 1;
                 self.cache.retain(|_, e| e.map(|e| e.color != color).unwrap_or(true));
                 self.atlas_reset = true;
@@ -1114,6 +1167,8 @@ impl Renderer {
         let (cursor, sprites) =
             if self.capture { (true, Sprites::Now) } else { (!self.paint_overlays(frame, clear), Sprites::None) };
         let enc = cb.renderCommandEncoderWithDescriptor(&pass(&target, clear))?;
+        self.mask.texture(&self.gpu);
+        self.color.texture(&self.gpu);
         self.draw_layers(&enc, slot, frame, offsets, [width as f32, height as f32, 0.0, 0.0], cursor, sprites);
         enc.endEncoding();
         Some((cb, drawable))
@@ -1133,11 +1188,12 @@ impl Renderer {
         sprites: Sprites,
     ) {
         let Some(buf) = &slot.buf else { return };
+        let (Some(mask_tex), Some(color_tex)) = (&self.mask.tex, &self.color.tex) else { return };
         ffi::metal::set_vertex_bytes(enc, &vp, 1);
-        ffi::metal::set_fragment_texture(enc, &self.mask.tex, 0);
-        ffi::metal::set_fragment_texture(enc, &self.color.tex, 1);
+        ffi::metal::set_fragment_texture(enc, mask_tex, 0);
+        ffi::metal::set_fragment_texture(enc, color_tex, 1);
         // Sin imagen se enlaza otra textura cualquiera: el shader solo la lee con kind 2.
-        let image = self.image.as_ref().map_or(&self.color.tex, |(_, t)| t);
+        let image = self.image.as_ref().map_or(color_tex, |(_, t)| t);
         ffi::metal::set_fragment_texture(enc, image, 2);
         // `n` instancias de `stride` floats desde el byte `off` del buffer.
         let draw = |pipe: &Pipeline, off: usize, stride: usize, n: usize| {
@@ -1306,7 +1362,8 @@ impl Renderer {
         let txn = Transaction::new();
         let cursor = !self.paint_overlays(frame, clear);
         let seed = clear.0.iter().fold(self.epoch, |s, f| (s.rotate_left(7) ^ f.to_bits() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-        let hashes = soft::tiles(frame, w, h, seed, cursor);
+        let mut hashes = std::mem::take(&mut self.cpu.tiles_scratch);
+        soft::tiles_into(&mut hashes, frame, w, h, seed, cursor);
         let cols = w.div_ceil(soft::TILE);
         if self.cpu.bufs.iter().any(|b| b.w != w || b.h != h) {
             self.cpu.bufs.clear();
@@ -1320,6 +1377,7 @@ impl Renderer {
         // pantalla: que la de detrás ya tenga el frame (al borrar se vuelve a uno de antes) no
         // quiere decir que se vea.
         if front.and_then(|f| self.cpu.bufs.get(f)).is_some_and(|b| b.tiles == hashes) {
+            self.cpu.tiles_scratch = hashes;
             drop(txn);
             bench::cpu_frame(now.elapsed(), 0, self.cpu.front, self.cpu.bufs.len());
             return;
@@ -1330,7 +1388,10 @@ impl Renderer {
         };
         let mut back = pick(&self.cpu.bufs);
         if back.is_none() && self.cpu.bufs.len() < MAX_SURFACES {
-            let Some(b) = soft::Surface::new(w, h) else { return };
+            let Some(b) = soft::Surface::new(w, h) else {
+                self.cpu.tiles_scratch = hashes;
+                return;
+            };
             self.cpu.bufs.push(b);
             back = Some(self.cpu.bufs.len() - 1);
         }
@@ -1349,7 +1410,8 @@ impl Renderer {
         };
         buf.set_volatile(false);
         // Solo se repintan las baldosas que han cambiado.
-        let dmg = soft::damage(&buf.tiles, &hashes, cols);
+        let mut dirty_buf = std::mem::take(&mut self.cpu.dirty_scratch);
+        let dmg = soft::damage_into(&mut dirty_buf, &buf.tiles, &hashes, cols);
         let changed = dmg.changed;
         if changed > 0 {
             let scene = self.scene(frame, clear);
@@ -1360,7 +1422,10 @@ impl Renderer {
                 }
             });
         }
-        buf.tiles = hashes;
+        drop(dmg);
+        self.cpu.dirty_scratch = dirty_buf;
+        std::mem::swap(&mut buf.tiles, &mut hashes);
+        self.cpu.tiles_scratch = hashes;
         // Aunque no se haya repintado nada en ella, se pone: tiene un frame distinto del que se ve.
         let scale = self.layer.contentsScale();
         // La colocación solo cambia con el tamaño, y entonces la capa empieza de cero.
@@ -1468,8 +1533,8 @@ impl Renderer {
     /// cambia su zona y así no se repintan sus pasos en cada uno.
     fn region_key(&self, frame: &Frame, area: [f32; 4], tiles: usize, (cursor, sprites): (bool, Sprites), clear: Color) -> u64 {
         use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        let floats = |h: &mut std::collections::hash_map::DefaultHasher, v: &[f32]| v.iter().for_each(|f| f.to_bits().hash(h));
+        let mut h = GlyphHasher::default();
+        let floats = |h: &mut GlyphHasher, v: &[f32]| v.iter().for_each(|f| h.write_u32(f.to_bits()));
         let [x0, y0, w, hh] = area;
         let (x1, y1) = (x0 + w, y0 + hh);
         floats(&mut h, &area);
@@ -1477,7 +1542,7 @@ impl Renderer {
         (tiles, cursor, self.layer.contentsScale().to_bits()).hash(&mut h);
         (self.epoch, self.image.as_ref().map(|(k, _)| *k)).hash(&mut h);
         for (i, l) in frame.layers.iter().enumerate() {
-            if i == L_CURSOR && !cursor {
+            if (i == L_CURSOR && !cursor) || l.bounds[0] >= x1 || l.bounds[2] <= x0 || l.bounds[1] >= y1 || l.bounds[3] <= y0 {
                 continue;
             }
             for (data, stride) in [(&l.rects, RECT_STRIDE), (&l.glyphs, GLYPH_STRIDE)] {
@@ -1569,6 +1634,14 @@ impl Renderer {
                     self.park_metal();
                     // Espaciados, para que cada uno llegue a la pantalla.
                     self.cpu.park_at = now + Duration::from_millis(100);
+                    if self.cpu.metal_live == 0 {
+                        // Al terminar de aparcar Metal, suelta buffers de instancias grandes.
+                        for slot in &mut self.slots {
+                            if slot.buf.as_ref().is_some_and(|b| b.length() > 256 * 1024) {
+                                slot.buf = None;
+                            }
+                        }
+                    }
                 }
                 if self.cpu.metal_live > 0 {
                     at(self.cpu.park_at);

@@ -205,12 +205,23 @@ impl Fonts {
     /// Lo que avanza la pluma tras `c`: en las fuentes del terminal, sus celdas; en la del
     /// sistema, lo que mida cada carácter (puede no ser un número entero de píxeles).
     pub fn advance(&self, c: char, style: u8) -> f32 {
-        let cells = c.width().unwrap_or(0) as f32;
         if style & UI == 0 {
+            let cells = if c.is_ascii() { if c.is_ascii_control() { 0.0 } else { 1.0 } } else { c.width().unwrap_or(0) as f32 };
             return cells * self.cell(style).w;
         }
         let face = ui_face(style);
-        *self.advances.borrow_mut().entry((c, face as u8)).or_insert_with(|| {
+        if (c as u32) < 128 {
+            let w = self.ui[face].ascii[c as usize];
+            if w >= 0.0 {
+                return w;
+            }
+        }
+        let cells = c.width().unwrap_or(0) as f32;
+        let mut map = self.advances.borrow_mut();
+        if map.len() > 4096 {
+            map.clear();
+        }
+        *map.entry((c, face as u8)).or_insert_with(|| {
             // Lo que no tiene la fuente del sistema (emojis, CJK…) sale con la pequeña del terminal.
             self.ui[face].advance(c).unwrap_or(cells * self.small.w)
         })
@@ -268,6 +279,8 @@ mod system {
     pub struct Face {
         font: CTFont,
         pub cell: Cell,
+        /// Avances precalculados para ASCII imprimible (-1.0 si no está en la fuente).
+        pub ascii: [f32; 128],
     }
 
     impl Face {
@@ -277,8 +290,14 @@ mod system {
             let font = new_ui_font_for_language(kind, px as f64, None);
             let (ascent, descent) = (font.ascent().round() as f32, font.descent().round() as f32);
             let h = ascent + descent + font.leading().round() as f32;
-            let mut face = Face { font, cell: Cell { w: 1.0, h: h.max(1.0), baseline: h - descent } };
-            face.cell.w = face.advance('0').unwrap_or(px * 0.6).round().max(1.0);
+            let mut face = Face { font, cell: Cell { w: 1.0, h: h.max(1.0), baseline: h - descent }, ascii: [-1.0; 128] };
+            for b in 32u8..127 {
+                if let Some(w) = face.advance(b as char) {
+                    face.ascii[b as usize] = w;
+                }
+            }
+            let zero = face.ascii[b'0' as usize];
+            face.cell.w = (if zero >= 0.0 { zero } else { px * 0.6 }).round().max(1.0);
             face
         }
 

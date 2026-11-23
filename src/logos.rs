@@ -203,17 +203,27 @@ pub fn rasterize(logo: &Logo, size: u32) -> Art {
     let k = size as f32 / 24.0;
     let mut ink: Option<Vec<f32>> = None;
     let mut color: Option<Vec<[f32; 4]>> = None;
+    // Varias capas seguidas comparten el mismo trazo y desenfoque (Gemini, Antigravity): se
+    // reutiliza la cobertura sin volver a rellenar ni desenfocar.
+    let mut prev: Option<(&str, bool, u32, Vec<f32>)> = None;
     for layer in logo.layers {
-        let cov = layer_coverage(layer, n, k);
+        let key = (layer.d, layer.evenodd, layer.blur.to_bits());
+        let cov = match &prev {
+            Some((d, eo, blur, buf)) if (*d, *eo, *blur) == key => buf.as_slice(),
+            _ => {
+                prev = Some((key.0, key.1, key.2, layer_coverage(layer, n, k)));
+                prev.as_ref().unwrap().3.as_slice()
+            },
+        };
         if let Paint::Ink = layer.paint {
             let dst = ink.get_or_insert_with(|| vec![0.0; n * n]);
-            for (d, &c) in dst.iter_mut().zip(&cov) {
+            for (d, &c) in dst.iter_mut().zip(cov) {
                 *d = c + *d * (1.0 - c);
             }
             continue;
         }
         let dst = color.get_or_insert_with(|| vec![[0.0; 4]; n * n]);
-        for (i, (d, &c)) in dst.iter_mut().zip(&cov).enumerate() {
+        for (i, (d, &c)) in dst.iter_mut().zip(cov).enumerate() {
             if c <= 0.0 {
                 continue;
             }

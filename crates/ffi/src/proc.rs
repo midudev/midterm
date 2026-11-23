@@ -230,6 +230,17 @@ pub fn arg_max() -> usize {
 /// `KERN_PROCARGS2` del proceso, en bruto (como mucho `max` bytes): argc (i32), la ruta del
 /// ejecutable, ceros de relleno y los argumentos separados por ceros (y después el entorno).
 pub fn args(pid: i32, max: usize) -> Option<Vec<u8>> {
+    // Primero con un buffer pequeño: casi todos los procesos caben en 16 KB, evitando reservar
+    // `ARG_MAX` (1 MB) en el hilo principal por cada PID.
+    let small = max.min(16 * 1024);
+    let mut buf = vec![0u8; small];
+    if let Some(n) = sysctl_mib(&mut [libc::CTL_KERN, libc::KERN_PROCARGS2, pid], &mut buf) {
+        buf.truncate(n);
+        return Some(buf);
+    }
+    if small >= max {
+        return None;
+    }
     // Reservada a ceros: el sistema no da memoria real hasta que el núcleo escribe en ella.
     let mut buf = vec![0u8; max];
     let n = sysctl_mib(&mut [libc::CTL_KERN, libc::KERN_PROCARGS2, pid], &mut buf)?;

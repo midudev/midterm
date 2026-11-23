@@ -164,16 +164,17 @@ fn listeners() -> Vec<Port> {
         if socks.is_empty() {
             continue;
         }
+        let pname = mac::pid_name(p.pid).unwrap_or_default();
         let path = mac::pid_path(p.pid).unwrap_or_default();
         let args = mac::args(p.pid);
-        let command = command_label(&args, &p.name);
+        let command = command_label(&args, &pname);
         // El nombre del proceso puede ser raro (Claude Code se llama como su versión): mejor el
         // del ejecutable con que se lanzó.
         let process = args
             .first()
             .and_then(|a| a.rsplit('/').next())
             .filter(|a| !a.is_empty() && !a.contains(' '))
-            .map_or_else(|| p.name.clone(), str::to_string);
+            .map_or_else(|| pname.clone(), str::to_string);
         let cwd = crate::pane::process_cwd(p.pid);
         let mut ancestors = vec![p.pid];
         while let Some(&pp) = parent.get(ancestors.last().unwrap()) {
@@ -524,7 +525,6 @@ struct Proc {
     pid: u32,
     ppid: u32,
     uid: u32,
-    name: String,
 }
 
 struct Sock {
@@ -558,12 +558,17 @@ mod mac {
     }
 
     pub(super) fn processes() -> Vec<Proc> {
+        // Sin reservar `name` para todos los procesos del sistema: solo se pide para los que escuchan.
         let procs = ffi::proc::all_pids().into_iter().filter_map(|pid| {
             let info = ffi::proc::bsd_info(pid as i32)?;
-            let name = cstr(&info.pbi_name).filter(|s| !s.is_empty()).or_else(|| cstr(&info.pbi_comm))?;
-            Some(Proc { pid, ppid: info.pbi_ppid, uid: info.pbi_uid, name })
+            Some(Proc { pid, ppid: info.pbi_ppid, uid: info.pbi_uid })
         });
         procs.collect()
+    }
+
+    pub(super) fn pid_name(pid: u32) -> Option<String> {
+        let info = ffi::proc::bsd_info(pid as i32)?;
+        cstr(&info.pbi_name).filter(|s| !s.is_empty()).or_else(|| cstr(&info.pbi_comm))
     }
 
     /// Hijos directos del proceso.

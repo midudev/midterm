@@ -78,6 +78,14 @@ impl Win {
     pub(super) fn readers_mut(&mut self) -> impl Iterator<Item = &mut crate::diffview::DiffView> {
         [&mut self.diff, &mut self.file_panel].into_iter().flatten()
     }
+
+    pub(super) fn has_stats(&self) -> bool {
+        self.stats.is_some()
+    }
+
+    fn diff_covers(&self) -> bool {
+        self.file_panel.as_ref().or(self.diff.as_ref()).is_some_and(|d| d.covers) || self.stats.is_some()
+    }
 }
 
 /// Una ventana vista desde fuera (para lo que junta todas: el panel de agentes, los puertos…).
@@ -87,6 +95,8 @@ pub(super) struct WinView<'a> {
     pub(super) tabs: &'a [Tab],
     pub(super) active: usize,
     pub(super) focused: bool,
+    pub(super) occluded: bool,
+    pub(super) diff_covers: bool,
 }
 
 /// Ventana por abrir: con una pestaña nueva en `cwd` o con una que ya existe.
@@ -236,12 +246,21 @@ impl App {
 
     /// Todas las ventanas, la actual primero.
     pub(super) fn windows(&self) -> impl Iterator<Item = WinView<'_>> {
-        let current = WinView { current: true, tabs: &self.tabs, active: self.active, focused: self.focused };
+        let current = WinView {
+            current: true,
+            tabs: &self.tabs,
+            active: self.active,
+            focused: self.focused,
+            occluded: self.occluded,
+            diff_covers: self.diff_covers(),
+        };
         std::iter::once(current).chain(self.others.iter().filter(|w| w.gfx.is_some()).map(|w| WinView {
             current: false,
             tabs: &w.tabs,
             active: w.active,
             focused: w.focused,
+            occluded: w.occluded,
+            diff_covers: w.diff_covers(),
         }))
     }
 

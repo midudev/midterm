@@ -93,7 +93,7 @@ pub fn start(proxy: EventLoopProxy<UserEvent>) {
     if cfg!(feature = "bench") {
         return;
     }
-    let _ = std::thread::Builder::new().name("agent-updates".into()).spawn(move || {
+    let _ = std::thread::Builder::new().name("agent-updates".into()).stack_size(256 * 1024).spawn(move || {
         std::thread::sleep(FIRST);
         loop {
             let log = log_path();

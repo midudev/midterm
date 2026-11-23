@@ -39,9 +39,15 @@ struct Stopping {
 }
 
 impl App {
-    /// Hay que leer los procesos: se ve su panel en alguna ventana.
+    /// Hay que leer los procesos: se ve su panel (sin tapar ni plegar) en alguna ventana visible.
     pub(super) fn wants_procs(&self) -> bool {
-        self.windows().any(|w| w.tabs.get(w.active).is_some_and(|t| self.smart_in_tab(t, Kind::Procs).is_some()))
+        self.windows().any(|w| {
+            !w.occluded
+                && !w.diff_covers
+                && w.tabs
+                    .get(w.active)
+                    .is_some_and(|t| self.smart_in_tab(t, Kind::Procs).is_some_and(|id| !t.root.is_folded(id)))
+        })
     }
 
     pub(super) fn request_procs(&mut self) {

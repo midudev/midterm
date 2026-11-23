@@ -150,9 +150,9 @@ impl Ctx<'_> {
     ) {
         let s = self.shown(s);
         let s = s.as_ref();
-        let over = self.label_overflow(l, r, s, style);
+        let w = self.text_width_in(s, style);
+        let over = (w - (r - l)).max(0.0);
         if over <= 0.0 {
-            let w = self.text_width_in(s, style);
             self.text(layer, (l + (r - l - w) / 2.0).round(), y_top, s, color, style);
             return;
         }
@@ -180,10 +180,27 @@ impl Ctx<'_> {
     /// Una línea desde `l`: si no cabe hasta `r`, el final se desvanece contra `r`.
     #[allow(clippy::too_many_arguments)]
     pub fn text_fade(&mut self, layer: usize, l: f32, r: f32, y_top: f32, s: &str, color: Color, style: u8) {
-        if self.label_overflow(l, r, s, style) <= 0.0 {
+        let s = self.shown(s);
+        let s = s.as_ref();
+        let w = self.text_width_in(s, style);
+        let over = (w - (r - l)).max(0.0);
+        if over <= 0.0 {
             self.text(layer, l, y_top, s, color, style);
-        } else {
-            self.label_fade(layer, l, r, y_top, s, color, style, 0.0);
+            return;
+        }
+        let cell = self.fonts.cell(style);
+        let fade_w = (2.5 * cell.w).min((r - l) / 3.0).max(1.0).min(over);
+        let fade = |x: f32| if fade_w < 0.5 { 1.0 } else { ((r - x) / fade_w).clamp(0.0, 1.0) };
+        let baseline = y_top + cell.baseline;
+        let mut x = l.round();
+        for c in s.chars() {
+            let adv = self.fonts.advance(c, style);
+            if c != ' ' && x < r {
+                if let Some(g) = self.renderer.glyph(self.fonts, c, style) {
+                    self.frame.glyph_fade(layer, &g, x.round(), baseline, color, fade);
+                }
+            }
+            x += adv;
         }
     }
 
@@ -262,16 +279,20 @@ impl Ctx<'_> {
         }
     }
 
+    fn keys_width_with(&self, m: &KeyMetrics, keys: &str) -> f32 {
+        let mut total = 0.0;
+        let mut n = 0usize;
+        for k in key_names(keys) {
+            total += self.key_width(m, k);
+            n += 1;
+        }
+        if n == 0 { 0.0 } else { total + (n - 1) as f32 * m.gap }
+    }
+
     /// Ancho de un atajo dibujado con `keys`.
     pub fn keys_width(&mut self, keys: &str) -> f32 {
         let m = self.key_metrics();
-        let keys: Vec<&str> = key_names(keys).collect();
-        let n = keys.len() as f32;
-        if n == 0.0 {
-            0.0
-        } else {
-            keys.iter().map(|k| self.key_width(&m, k)).sum::<f32>() + (n - 1.0) * m.gap
-        }
+        self.keys_width_with(&m, keys)
     }
 
     /// Dibuja un atajo ("⇧⌘D", "esc") como una fila de teclas que acaba en `right`, centrada en
@@ -289,7 +310,7 @@ impl Ctx<'_> {
         // Letras, cifras y puntuación baja sobre una línea base común (la de las mayúsculas
         // centradas).
         let baseline = (y + (m.side + m.cap) / 2.0).round();
-        let mut x = (right - self.keys_width(keys)).round();
+        let mut x = (right - self.keys_width_with(&m, keys)).round();
         for key in key_names(keys) {
             let w = self.key_width(&m, key);
             let r = Rect::new(x, y, w, m.side);
@@ -508,6 +529,9 @@ pub struct PaneDrawn {
 pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
     let theme = ctx.theme;
     let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
+    // Se limpia justo antes de leer el grid: así los trozos que lleguen antes de pintar se
+    // juntan en un solo `Wakeup`, y los paneles ocultos o plegados no despiertan el hilo principal.
+    pane.dirty.store(false, std::sync::atomic::Ordering::Release);
     let shared = pane.shared.lock();
     // Un agente lanzado desde la pantalla de inicio: hasta que empiece no se ve la shell.
     if shared.veiled() {

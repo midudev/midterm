@@ -151,10 +151,31 @@ impl Sampler {
 
     fn sample(&mut self) -> Snapshot {
         if self.at.is_none_or(|t| t.elapsed() > STALE) {
-            self.read();
+            self.warmup();
             std::thread::sleep(WARMUP);
         }
         self.read()
+    }
+
+    /// Toma solo los contadores base de CPU y del sistema para calcular deltas en `read`, sin
+    /// leer puertos, `cwd`, huella física ni argumentos que se descartarían.
+    fn warmup(&mut self) {
+        let now = Instant::now();
+        let me = rustix::process::getuid().as_raw();
+        let mut cpu_ns = HashMap::new();
+        for pid in mac::all_pids() {
+            let Some(info) = mac::task_info(pid) else { continue };
+            let b = &info.pbsd;
+            if b.pbi_uid != me || b.pbi_status == libc::SZOMB {
+                continue;
+            }
+            let start_us = b.pbi_start_tvsec * 1_000_000 + b.pbi_start_tvusec;
+            let ns = (info.ptinfo.pti_total_user + info.ptinfo.pti_total_system) * self.timebase.0 / self.timebase.1;
+            cpu_ns.insert((pid, start_us), ns);
+        }
+        self.cpu_ns = cpu_ns;
+        self.ticks = ffi::proc::cpu_ticks().or(self.ticks);
+        self.at = Some(now);
     }
 
     fn read(&mut self) -> Snapshot {
@@ -293,7 +314,8 @@ mod mac {
     /// Memoria usada y total, como el Monitor de Actividad: la de las apps (anónima menos la
     /// purgable), la fija del kernel y la comprimida.
     pub(super) fn memory() -> (u64, u64) {
-        let total = ffi::proc::sysctl_u64("hw.memsize").unwrap_or(0);
+        static TOTAL: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        let total = *TOTAL.get_or_init(|| ffi::proc::sysctl_u64("hw.memsize").unwrap_or(0));
         let Some(vm) = ffi::proc::vm_stats() else { return (0, total) };
         let page = rustix::param::page_size() as u64;
         let app = (vm.internal_page_count as u64).saturating_sub(vm.purgeable_count as u64);

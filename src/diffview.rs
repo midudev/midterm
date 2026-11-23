@@ -486,6 +486,9 @@ impl DiffView {
             self.scroll = 0.0;
             self.hscroll = 0.0;
             self.side_scroll = 0.0;
+        } else {
+            self.collapsed.retain(|p, _| set.files.iter().any(|f| f.path == *p));
+            self.expanded.retain(|p, _| set.files.iter().any(|f| f.path == *p));
         }
         self.set = Some(set);
         // Las zonas de clic eran del dibujo anterior: hasta el próximo no valen.
@@ -2598,27 +2601,37 @@ fn truncate_left(s: &str, max: usize) -> String {
     if max == 0 {
         return String::new();
     }
-    let mut out: Vec<char> = Vec::new();
+    let mut start = s.len();
     let mut used = 1;
-    for c in s.chars().rev() {
+    for (i, c) in s.char_indices().rev() {
         let cw = c.width().unwrap_or(0);
         if used + cw > max {
             break;
         }
         used += cw;
-        out.push(c);
+        start = i;
     }
+    let mut out = String::with_capacity('…'.len_utf8() + s.len() - start);
     out.push('…');
-    out.into_iter().rev().collect()
+    out.push_str(&s[start..]);
+    out
 }
 
 fn draw_number(ctx: &mut Ctx, g: &Geom, y: f32, n: u32, color: Color) {
     if n == 0 {
         return;
     }
-    let t = n.to_string();
-    let x = g.num_end - ctx.text_width(&t);
-    ctx.text(L_TERM, x, y, &t, color, font::REGULAR);
+    let mut buf = [0u8; 10];
+    let mut v = n;
+    let mut i = buf.len();
+    while v > 0 {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+    }
+    let t = std::str::from_utf8(&buf[i..]).unwrap_or("");
+    let x = g.num_end - ctx.text_width(t);
+    ctx.text(L_TERM, x, y, t, color, font::REGULAR);
 }
 
 /// `state`: (plegado, bajo el ratón, si se edita: con cambios sin guardar).

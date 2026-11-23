@@ -133,7 +133,7 @@ pub fn detect(pgid: i32) -> Option<Agent> {
     crate::sort::by_key(&mut pids, |&p| (p != pgid, p));
     pids.into_iter().take(32).find_map(|pid| {
         let (exec, argv) = proc_args(pid)?;
-        agent_of(&exec, &argv, &proc_path(pid).unwrap_or_default())
+        agent_of(&exec, &argv, "").or_else(|| agent_of(&exec, &argv, &proc_path(pid).unwrap_or_default()))
     })
 }
 

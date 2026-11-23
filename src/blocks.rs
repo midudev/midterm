@@ -216,21 +216,20 @@ pub fn link_at<T>(term: &Term<T>, p: Point) -> Option<LinkHit> {
     }
 
     // URL en texto plano.
-    let chars: Vec<char> = (0..cols).map(|c| row[Column(c)].c).collect();
     let is_delim = |c: char| c.is_whitespace() || "\"'<>`|{}[]()".contains(c) || c == '\0';
     let col = p.column.0;
-    if is_delim(chars[col]) {
+    if is_delim(row[Column(col)].c) {
         return None;
     }
     let mut start = col;
-    while start > 0 && !is_delim(chars[start - 1]) {
+    while start > 0 && !is_delim(row[Column(start - 1)].c) {
         start -= 1;
     }
     let mut end = col;
-    while end + 1 < cols && !is_delim(chars[end + 1]) {
+    while end + 1 < cols && !is_delim(row[Column(end + 1)].c) {
         end += 1;
     }
-    let mut token: String = chars[start..=end].iter().collect();
+    let mut token: String = (start..=end).map(|c| row[Column(c)].c).collect();
     while token.ends_with(['.', ',', ';', ':', '!', '?']) {
         token.pop();
         end -= 1;

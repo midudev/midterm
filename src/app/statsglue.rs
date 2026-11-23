@@ -64,10 +64,16 @@ impl App {
         self.refresh_home_projects();
         let gen = self.stats_data.as_ref().map_or(1, |d| d.0 + 1);
         let data = Arc::new(data);
+        let mut any_open = false;
         if let Some(view) = self.stats.as_mut() {
             view.sync(gen, &data);
+            any_open = true;
         }
-        self.stats_data = Some((gen, data));
+        any_open |= self.others.iter().any(|w| w.has_stats());
+        // Si el usuario cerró Estadísticas antes de terminar la carga, no retener `Data` en RAM.
+        if any_open {
+            self.stats_data = Some((gen, data));
+        }
         self.redraw_all();
     }
 

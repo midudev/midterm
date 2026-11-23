@@ -684,18 +684,23 @@ impl App {
         if self.file_panel.as_ref().is_some_and(|view| view.focused) {
             return;
         }
+        let mut scrolled = false;
         if let Some(p) = self.focused_pane() {
             {
                 let mut s = p.shared.lock();
                 if s.term.grid().display_offset() != 0 {
                     s.term.scroll_display(Scroll::Bottom);
+                    scrolled = true;
                 }
             }
             p.write(bytes);
         }
-        // Al escribir, el cursor se queda visible.
+        // Al escribir, el cursor se queda visible. Solo hace falta repintar ya si hemos vuelto
+        // abajo o si Core Animation llevaba el parpadeo; si no, el eco del PTY traerá el frame.
         self.blink_epoch = Instant::now();
-        self.redraw();
+        if scrolled || self.blink_drawn {
+            self.redraw();
+        }
     }
 
     // ───────────────────────── Paneles y pestañas ─────────────────────────
@@ -719,14 +724,17 @@ impl App {
         let pad = (pad_pt * g.scale).round();
         let mut active_layout = (Vec::new(), Vec::new(), Vec::new());
         let mut focus_moved = false;
-        for (i, tab) in self.tabs.iter_mut().enumerate() {
+        // Solo se reajusta la pestaña activa: las de fondo se ajustan al cambiar a ellas
+        // (`select_tab` → `structure_changed` → `relayout`), evitando reflotar todos los historiales
+        // en cada paso del redimensionado.
+        if let Some(tab) = self.tabs.get_mut(self.active) {
             // Una columna que se queda sin sitio para leerse (la ventana encoge, se abre otra al
             // lado…) se pliega, como al arrastrar el divisor, y el foco pasa a la abierta más cercana.
             tab.root.fit(content, &sizes, tab.focused);
             if tab.root.is_folded(tab.focused) {
                 if let Some(id) = tab.root.nearest_open(content, &sizes, tab.focused) {
                     tab.focused = id;
-                    focus_moved |= i == self.active;
+                    focus_moved = true;
                 }
             }
             let mut rects = Vec::new();
@@ -748,9 +756,7 @@ impl App {
                 let rows = ((r.h - 2.0 * pad) / cell.1).floor().max(1.0) as usize;
                 p.resize(Dims { cols, rows }, cell);
             }
-            if i == self.active {
-                active_layout = (rects, divs, folded);
-            }
+            active_layout = (rects, divs, folded);
         }
         let (panes, dividers, folded) = active_layout;
         self.layout = Layout { content, sizes, panes, folded, dividers, bar: Some(bar) };
@@ -1868,7 +1874,12 @@ impl App {
                 t.term.scroll_to_point(pt);
             }
         }
-        s.recount(&t.term);
+        if s.current.is_some() {
+            s.recount(&t.term);
+        } else {
+            s.count = 0;
+            s.index = None;
+        }
         drop(t);
         self.redraw();
     }
@@ -1889,7 +1900,12 @@ impl App {
             t.term.scroll_to_point(pt);
         }
         // Se vuelve a contar: puede haber salido texto nuevo desde la última vez.
-        s.recount(&t.term);
+        if s.current.is_some() {
+            s.recount(&t.term);
+        } else {
+            s.count = 0;
+            s.index = None;
+        }
         drop(t);
         self.redraw();
     }
@@ -2951,31 +2967,37 @@ impl App {
         let (pid, rect) = self.pane_at(x, y)?;
         let g = self.gfx.as_ref()?;
         let p = self.panes.get(&pid)?;
-        // Solo sobre el texto, no en el margen del panel.
+        // Solo sobre el texto, no en el margen del panel. Todo en un único bloqueo y sin tocar
+        // el disco mientras se sujeta el candado del terminal.
         let pad = (self.cfg.padding * g.scale).round();
-        let (ox, oy) = draw::grid_origin(&p.shared.lock().term, rect, pad, g.fonts.cell_h);
-        let (gw, gh) = (p.dims.cols as f32 * g.fonts.cell_w, p.dims.rows as f32 * g.fonts.cell_h);
-        if x < ox || y < oy || x >= ox + gw || y >= oy + gh {
-            return None;
-        }
-        let (pt, _) = self.grid_point(pid, rect, x, y)?;
-        if let Some(h) = self.peek.on(pid).filter(|_| !fresh) {
-            let on = h.hit.runs.iter().any(|r| r.line == pt.line.0 && (r.start..=r.end).contains(&pt.column.0));
-            if on {
-                return Some((pid, h.hit.clone()));
+        let (cw, ch) = (g.fonts.cell_w, g.fonts.cell_h);
+        let (extract, command) = {
+            let s = p.shared.lock();
+            if s.term.mode().intersects(TermMode::MOUSE_MODE) {
+                return None;
             }
-        }
-        let cwd = p.cwd();
-        let s = p.shared.lock();
-        // Si el programa usa el ratón (vim, htop…), el ratón es suyo.
-        if s.term.mode().intersects(TermMode::MOUSE_MODE) {
-            return None;
-        }
-        let block = blocks::row_mark(&s.term, pt.line)
-            .or_else(|| blocks::mark_above_cached(&s.term, pt.line.0, 3000, &s.above_hint, false));
-        let command = block.and_then(|id| s.block(id)).and_then(|b| b.command.as_deref());
-        let bases = crate::peek::bases(cwd, command);
-        crate::peek::path_at(&s.term, pt, &bases).map(|hit| (pid, hit))
+            let (ox, oy) = draw::grid_origin(&s.term, rect, pad, ch);
+            let (gw, gh) = (p.dims.cols as f32 * cw, p.dims.rows as f32 * ch);
+            if x < ox || y < oy || x >= ox + gw || y >= oy + gh {
+                return None;
+            }
+            let col = ((x - ox) / cw).floor().clamp(0.0, (p.dims.cols - 1) as f32) as usize;
+            let row = ((y - oy) / ch).floor().clamp(0.0, (p.dims.rows - 1) as f32) as i32;
+            let pt = Point::new(Line(row - s.term.grid().display_offset() as i32), Column(col));
+            if let Some(h) = self.peek.on(pid).filter(|_| !fresh) {
+                let on = h.hit.runs.iter().any(|r| r.line == pt.line.0 && (r.start..=r.end).contains(&pt.column.0));
+                if on {
+                    return Some((pid, h.hit.clone()));
+                }
+            }
+            let extract = crate::peek::extract_line(&s.term, pt)?;
+            let block = blocks::row_mark(&s.term, pt.line)
+                .or_else(|| blocks::mark_above_cached(&s.term, pt.line.0, 3000, &s.above_hint, false));
+            let command = block.and_then(|id| s.block(id)).and_then(|b| b.command.clone());
+            (extract, command)
+        };
+        let bases = crate::peek::bases(p.cwd(), command.as_deref());
+        crate::peek::path_from_extract(extract, &bases).map(|hit| (pid, hit))
     }
 
     /// Lado máximo de la miniatura de Quick Look, en píxeles.
@@ -3299,15 +3321,33 @@ impl App {
     /// Pinta la ventana actual. `sync`: al cambiar de tamaño, el frame sale junto con el tamaño
     /// nuevo de la ventana (ver `Renderer::submit`).
     fn render(&mut self, sync: bool) {
+        static SCREENSHOT_NOW: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        let screenshot_now = SCREENSHOT_NOW.get_or_init(|| std::env::var("MIDTERM_SCREENSHOT_NOW").ok()).as_deref();
+        if self.occluded && screenshot_now.is_none() {
+            return;
+        }
         self.prune_homes();
         self.check_history();
         self.prune_notices();
+        let diff_covers = self.diff_covers();
+        let side_w = self.sidebar_width();
+        let agents_vis =
+            !diff_covers && self.smart_here(crate::smart::Kind::Agents).is_some_and(|id| !self.layout.folded.contains(&id));
         // Datos de los paneles inteligentes (de todas las ventanas) y de los botones de la barra.
-        let (agent_rows, unseen) = self.agent_rows();
-        let bar_state = self.bar_state(&agent_rows, unseen);
+        // Solo se construye la lista completa de filas si se ve la barra lateral o el panel de agentes.
+        let need_agents = side_w > 0.0 || agents_vis;
+        let (agent_rows, bar_state, any_agent) = if need_agents {
+            let (rows, unseen) = self.agent_rows();
+            let bar = self.bar_state(&rows, unseen);
+            let any = !rows.is_empty();
+            (rows, bar, any)
+        } else {
+            let (bar, any) = self.bar_state_fast();
+            (Vec::new(), bar, any)
+        };
         // El permiso para los avisos de macOS se pide al ver el primer agente (el sistema pregunta
         // una sola vez), no al primer aviso, que si no se perdería.
-        if !agent_rows.is_empty() && self.cfg.agent_notifications {
+        if any_agent && self.cfg.agent_notifications {
             crate::notify::request_permission();
         }
         let infos = self.tab_infos();
@@ -3319,7 +3359,6 @@ impl App {
         self.scrollbar_drawn = self.scrollbars().map(|(step, _)| step);
         let (bar_x0, inset) = self.bar_origin();
         let traffic = self.bar_inset();
-        let side_w = self.sidebar_width();
         let toggle = self.sidebar_toggle_rect();
         let focused_id = self.focused_id();
         let title = infos.get(self.active).map_or("", |t| t.label.as_str());
@@ -3327,7 +3366,6 @@ impl App {
         let pad_pt = self.cfg.padding;
         let dim_inactive = self.cfg.dim_inactive_panes;
         let stats_rect = self.stats_follow();
-        let diff_covers = self.diff_covers();
         // Con la barra lateral enfocada, los paneles se dibujan como sin foco.
         let diff_focus = self.diff_focused() || self.sidebar.focused;
         let hover = (!self.mouse.outside).then_some(self.mouse.pos);
@@ -3402,7 +3440,7 @@ impl App {
                             label: sp.kind.title(),
                             agent: None,
                             icon: sp.kind.icon(),
-                            status: Self::smart_folded_status(sp.kind, &agent_rows),
+                            status: Self::smart_folded_status(sp.kind, &bar_state),
                             done: None,
                             hovered: self.mouse.folded == Some(*pid),
                         };
@@ -3608,7 +3646,7 @@ impl App {
         // Tapada del todo no se ve nada y la capa no devolvería drawables (esperaría hasta 1 s);
         // al destaparse se repinta.
         let clear = self.theme.bg.alpha(self.cfg.background_opacity);
-        if (!occluded || std::env::var_os("MIDTERM_SCREENSHOT_NOW").is_some())
+        if (!occluded || screenshot_now.is_some())
             && !g.renderer.draw(&self.frame, size.width, size.height, clear, sync)
         {
             g.window.request_redraw();
@@ -3645,7 +3683,7 @@ impl App {
         }
 
         // Prueba: volcar el frame a un PPM y salir (MIDTERM_SCREENSHOT=ruta).
-        if let Ok(path) = std::env::var("MIDTERM_SCREENSHOT_NOW") {
+        if let Some(path) = screenshot_now {
             let px = g.renderer.read_pixels(size.width, size.height);
             let mut out = format!("P6\n{} {}\n255\n", size.width, size.height).into_bytes();
             for p in px.chunks_exact(4) {
@@ -3712,8 +3750,16 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, _el: &ActiveEventLoop, ev: UserEvent) {
         match ev {
             UserEvent::Wakeup(pid) => {
-                if let Some(p) = self.panes.get(&pid) {
-                    p.dirty.store(false, std::sync::atomic::Ordering::Release);
+                if self.panes.contains_key(&pid) {
+                    // `p.dirty` se limpia en `draw_pane` al pintar: así en ráfagas hay como mucho
+                    // un `Wakeup` por frame, y las pestañas ocultas o tapadas no despiertan el hilo
+                    // principal hasta volver a verse. Solo si está pendiente de `home_flush` se
+                    // limpia ya para no perder el siguiente trozo.
+                    if self.home_pending.contains_key(&pid) {
+                        if let Some(p) = self.panes.get(&pid) {
+                            p.dirty.store(false, std::sync::atomic::Ordering::Release);
+                        }
+                    }
                     self.redraw_pane(pid);
                 }
                 self.home_flush(pid);
@@ -3878,7 +3924,7 @@ impl ApplicationHandler<UserEvent> for App {
                         // Los agentes animan el principio del título mientras trabajan: sin él,
                         // solo hay que repintar cuando cambia lo que dice.
                         let title = Some(crate::pane::clean_title(&t));
-                        let block = p.shared.lock().running().map(|b| b.id);
+                        let block = p.label_meta().1.map(|(id, _)| id);
                         if p.title != title || p.title_block != block {
                             p.title = title;
                             p.title_block = block;
@@ -4090,21 +4136,30 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(t) = self.bench_tick() {
             wake = Some(wake.map_or(t, |w: Instant| w.min(t)));
         }
-        let home = self.cur_id();
         // Ventana con el foco (la última activada, por si alguna no se ha enterado de perderlo)
         // y su panel enfocado.
         let mut front: Option<(u64, Option<usize>)> = None;
-        for id in self.window_ids() {
-            self.switch_to(id);
+        if self.others.is_empty() {
             if let Some(t) = self.window_wake() {
                 wake = Some(wake.map_or(t, |w: Instant| w.min(t)));
             }
-            if self.focused && front.is_none_or(|(stamp, _)| self.stamp > stamp) {
+            if self.focused {
                 front = Some((self.stamp, self.focused_id()));
             }
-        }
-        if let Some(h) = home {
-            self.switch_to(h);
+        } else {
+            let home = self.cur_id();
+            for id in self.window_ids() {
+                self.switch_to(id);
+                if let Some(t) = self.window_wake() {
+                    wake = Some(wake.map_or(t, |w: Instant| w.min(t)));
+                }
+                if self.focused && front.is_none_or(|(stamp, _)| self.stamp > stamp) {
+                    front = Some((self.stamp, self.focused_id()));
+                }
+            }
+            if let Some(h) = home {
+                self.switch_to(h);
+            }
         }
         self.report_focus(front.and_then(|(_, pane)| pane));
         el.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
@@ -4158,7 +4213,7 @@ impl App {
                     self.redraw();
                 }
             } else {
-                wake = Some(due);
+                wake = Some(wake.map_or(due, |w: Instant| w.min(due)));
             }
         }
         if let Some((_, until)) = &self.toast {

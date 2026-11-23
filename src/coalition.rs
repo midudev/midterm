@@ -61,14 +61,20 @@ fn send(pids: &[i32], sig: Signal) {
 /// el SIGHUP de antes tienen hasta entonces para guardar el historial. Vuelve en cuanto no queda
 /// nadie.
 pub fn close(grace: Duration) {
-    let Some(left) = leftovers().filter(|l| !l.is_empty()) else { return };
+    let Some(mut left) = leftovers().filter(|l| !l.is_empty()) else { return };
     send(&left, Signal::TERM);
     let until = Instant::now() + grace;
     loop {
         std::thread::sleep(Duration::from_millis(20));
-        let Some(left) = leftovers().filter(|l| !l.is_empty()) else { return };
+        left.retain(|&pid| born(pid).is_some());
+        if left.is_empty() {
+            return;
+        }
         if Instant::now() >= until {
-            send(&left, Signal::KILL);
+            // Un último barrido completo por si nació algún nieto antes de `SIGKILL`.
+            if let Some(final_left) = leftovers().filter(|l| !l.is_empty()) {
+                send(&final_left, Signal::KILL);
+            }
             return;
         }
     }

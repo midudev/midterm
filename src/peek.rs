@@ -83,8 +83,14 @@ pub struct PathHit {
     pub line_no: Option<usize>,
 }
 
-/// Ruta que existe bajo el punto `p`. Las relativas se buscan en `bases`, en orden.
-pub fn path_at<T>(term: &Term<T>, p: Point, bases: &[PathBuf]) -> Option<PathHit> {
+/// Datos extraídos de la línea lógica bajo el ratón para resolver rutas fuera del lock del terminal.
+pub enum LineExtract {
+    Link(PathHit),
+    Text { chars: Vec<char>, at: Vec<(i32, usize, bool)>, i: usize, a: usize, b: usize },
+}
+
+/// Extrae el enlace o la línea lógica bajo `p` sin tocar el sistema de ficheros.
+pub fn extract_line<T>(term: &Term<T>, p: Point) -> Option<LineExtract> {
     let cols = term.columns();
     let (top, bottom) = (term.topmost_line().0, term.bottommost_line().0);
     if cols == 0 || p.line.0 < top || p.line.0 > bottom || p.column.0 >= cols {
@@ -96,7 +102,13 @@ pub fn path_at<T>(term: &Term<T>, p: Point, bases: &[PathBuf]) -> Option<PathHit
         let (path, line_no) = local_source_url(link.uri())?;
         let hit = crate::blocks::link_at(term, p)?;
         let runs = vec![Run { line: hit.line, start: hit.start, end: hit.end }];
-        return Some(PathHit { runs, path, line_no });
+        return Some(LineExtract::Link(PathHit { runs, path, line_no }));
+    }
+    let cell = &grid[p.line][p.column];
+    if !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+        if !plain(cell) || matches!(cell.c, '\0' | '\t') || cell.c.is_whitespace() {
+            return None;
+        }
     }
     let wraps = |l: i32| grid[Line(l)][Column(cols - 1)].flags.contains(Flags::WRAPLINE);
     let mut first = p.line.0;
@@ -147,17 +159,32 @@ pub fn path_at<T>(term: &Term<T>, p: Point, bases: &[PathBuf]) -> Option<PathHit
     while b + 1 < chars.len() && !chars[b + 1].is_whitespace() {
         b += 1;
     }
-    let (s, e, path, line_no) = candidate(&chars, a, b, i, bases).or_else(|| spaced(&chars, a, b, i, bases))?;
+    Some(LineExtract::Text { chars, at, i, a, b })
+}
 
-    let mut runs: Vec<Run> = Vec::new();
-    for &(line, col, wide) in &at[s..=e] {
-        let end = col + wide as usize;
-        match runs.last_mut() {
-            Some(r) if r.line == line => r.end = end,
-            _ => runs.push(Run { line, start: col, end }),
-        }
+/// Resuelve la ruta a partir de una línea ya extraída (fuera del lock del terminal).
+pub fn path_from_extract(ext: LineExtract, bases: &[PathBuf]) -> Option<PathHit> {
+    match ext {
+        LineExtract::Link(hit) => Some(hit),
+        LineExtract::Text { chars, at, i, a, b } => {
+            let (s, e, path, line_no) = candidate(&chars, a, b, i, bases).or_else(|| spaced(&chars, a, b, i, bases))?;
+            let mut runs: Vec<Run> = Vec::new();
+            for &(line, col, wide) in &at[s..=e] {
+                let end = col + wide as usize;
+                match runs.last_mut() {
+                    Some(r) if r.line == line => r.end = end,
+                    _ => runs.push(Run { line, start: col, end }),
+                }
+            }
+            Some(PathHit { runs, path, line_no })
+        },
     }
-    Some(PathHit { runs, path, line_no })
+}
+
+/// Ruta que existe bajo el punto `p`. Las relativas se buscan en `bases`, en orden.
+#[cfg(test)]
+pub fn path_at<T>(term: &Term<T>, p: Point, bases: &[PathBuf]) -> Option<PathHit> {
+    path_from_extract(extract_line(term, p)?, bases)
 }
 
 /// El destino de un enlace OSC 8 local, incluidos espacios escapados y `#L42`.
