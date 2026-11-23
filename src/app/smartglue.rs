@@ -611,6 +611,10 @@ impl App {
 
     /// Trae al frente el panel: su ventana, su pestaña (desplegado) y el foco.
     pub(super) fn go_to_pane(&mut self, pane: usize) {
+        // El aviso de una versión nueva no es de ningún panel: lleva a sus notas.
+        if smart::is_news_key(pane) {
+            return self.open_news(pane);
+        }
         if !self.switch_to_pane(pane) {
             return;
         }
@@ -654,7 +658,7 @@ impl App {
 
     /// ⌘J: al agente del último aviso o, si no hay, al que más te necesita y no estás viendo.
     pub(super) fn jump_to_agent(&mut self) {
-        let target = self.notices.first().map(|n| n.pane).or_else(|| {
+        let target = self.notices.iter().find(|n| n.news.is_none()).map(|n| n.pane).or_else(|| {
             let (rows, _) = self.agent_rows();
             let pick = |f: &dyn Fn(&AgentRow) -> bool| rows.iter().find(|a| !a.here && f(a)).map(|a| a.pane);
             pick(&|a| a.status.state == State::Waiting).or_else(|| pick(&|a| matches!(a.status.state, State::Done(_))))
@@ -723,6 +727,7 @@ impl App {
                 until,
                 born,
                 slot: None,
+                news: None,
             };
             self.notices.insert(0, notice);
             self.notices.truncate(3);

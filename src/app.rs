@@ -39,6 +39,7 @@ mod branchglue;
 mod diffglue;
 mod homeglue;
 mod mcpglue;
+mod newsglue;
 mod voiceglue;
 mod procglue;
 mod sessionglue;
@@ -250,6 +251,8 @@ pub struct App {
     smart_hover: Option<usize>,
     /// Último repintado del panel de agentes para poner al día sus duraciones (de cada ventana).
     smart_tick: Option<Instant>,
+    /// Versiones nuevas de los agentes que aún no se han enseñado (llegaron con midterm detrás).
+    news: Vec<crate::updates::Updated>,
     /// Destello del panel al que se acaba de ir (desde el panel de agentes, un aviso o ⌘J).
     flash: Option<(usize, Instant)>,
     /// Barra lateral de agentes (ver `crate::sidebar`).
@@ -452,6 +455,7 @@ impl App {
             home_models: HashMap::new(),
             home_models_fetching: std::collections::HashSet::new(),
             home_models_fetched: std::collections::HashSet::new(),
+            news: Vec::new(),
             voice: None,
             webs: HashMap::new(),
             web_auto: Default::default(),
@@ -3818,6 +3822,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.agent_event(pane, Some((ok, secs)));
             },
             UserEvent::CommandDone { pane, exit, secs } => {
+            UserEvent::AgentsUpdated(list) => self.agents_updated(list),
                 self.switch_to_pane(pane);
                 let ok = exit.unwrap_or(0) == 0;
                 if self.tabs.iter().any(|t| t.root.is_folded(pane)) {
@@ -3980,6 +3985,7 @@ impl ApplicationHandler<UserEvent> for App {
                 Ime::Preedit(text, _) => {
                     self.preedit = (!text.is_empty()).then_some(text);
                     self.redraw();
+                    self.show_news();
                 },
                 Ime::Commit(text) => {
                     self.preedit = None;
@@ -4294,7 +4300,8 @@ impl App {
     /// `palette`, `web URL` (la abre en el navegador de la pestaña), `do ACCIÓN` (split, prefs, agents, ports, procs, changes, find, theme…),
     /// `search TEXTO` (abre el buscador con ese texto), `searchstep` (la coincidencia de encima),
     /// `tabdrag I X Y` (agarra la pestaña I y la lleva a X, Y en puntos), `tabcancel`,
-    /// `notices` (avisos de muestra que no caducan), `mouse X Y` (el ratón ahí, en puntos),
+    /// `notices` (avisos de muestra que no caducan), `news` (versiones nuevas de muestra; sin foco esperan a `focus 1`),
+    /// `mouse X Y` (el ratón ahí, en puntos),
     /// `shot RUTA` (la ventana tal como la compone el sistema, a un PPM),
     /// `resize N` (N cambios de tamaño, uno cada 30 ms), `size ANCHO ALTO` (en puntos),
     /// `cast MODS TECLA` o `cast text TEXTO` (una tecla en el visor del modo directo),
@@ -4341,6 +4348,7 @@ impl App {
                     Some("tabdrag") => {
                         // Agarra la pestaña I por el centro y la lleva a (X, Y), en puntos.
                         let mut n = || it.next().and_then(|n| n.parse::<f32>().ok());
+                            self.show_news();
                         let (Some(i), Some(x), Some(y)) = (n(), n(), n()) else { continue };
                         let (i, s) = (i as usize, self.gfx.as_ref().map_or(1.0, |g| g.scale));
                         let pill = self.layout.bar.as_ref().and_then(|b| b.tabs.get(i)).map(|h| h.pill);
@@ -4376,6 +4384,7 @@ impl App {
                                 place: place.into(),
                                 text: text.into(),
                                 permission: state == State::Waiting,
+                    Some("news") => self.agents_updated(newsglue::bench_news()),
                                 detail: (state == State::Waiting).then(|| "rm -rf dist && npm run build".into()),
                                 state,
                                 until,
@@ -4406,6 +4415,7 @@ impl App {
                         let (Some(x), Some(y)) = (n(), n()) else { continue };
                         let s = self.gfx.as_ref().map_or(1.0, |g| g.scale);
                         self.mouse.outside = false;
+                                news: None,
                         self.on_mouse_move(x * s, y * s);
                         self.on_mouse_button(ElementState::Pressed, MouseButton::Left);
                         self.on_mouse_button(ElementState::Released, MouseButton::Left);

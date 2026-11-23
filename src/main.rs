@@ -168,7 +168,7 @@ fn main() {
         mcpsetup::start(event_loop.create_proxy());
     }
     let mut app = app::App::new(event_loop.create_proxy(), cwd);
-    updates::start();
+    updates::start(event_loop.create_proxy());
     if diff {
         app.start_with_diff();
     }

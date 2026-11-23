@@ -152,6 +152,13 @@ strings! {
     NoticeApproved => "Approved · {}", "Aprobado · {}";
     NoticeRejected => "Rejected · {}", "Rechazado · {}";
 
+    // ── An agent has updated itself ──
+    NewsUpdatedTo => "Updated to version {}", "Actualizado a la versión {}";
+    NewsTitle => "{} {} is out", "Ya tienes {} {}";
+    NewsMore1 => "1 more change", "1 cambio más";
+    NewsMoreN => "{} more changes", "{} cambios más";
+    NewsOpen => "What's new", "Ver novedades";
+
     // ── Prompt queue ──
     QueueHeader => "Queued prompts ({}/{})", "Cola de prompts ({}/{})";
     QueueAdd => "+ Queue", "+ Encolar";
@@ -234,7 +241,7 @@ strings! {
     HelpFilePreview => "Hover a path to peek at it; click to enter or open it.", "Pasa el ratón por una ruta para verla; clic para entrar o abrirla.";
     HelpNotify => "Bounces the Dock if a long command ends while unfocused.", "Rebota el Dock si un comando largo acaba sin foco.";
     HelpAgentNotify => "macOS notification when an agent needs you or finishes.", "Aviso de macOS cuando un agente te necesita o termina.";
-    HelpUpdateAgents => "Every few hours, installed agents update themselves in the background.", "Cada pocas horas, los agentes instalados se actualizan en segundo plano.";
+    HelpUpdateAgents => "Every few hours, installed agents update themselves in the background, and you see what's new.", "Cada pocas horas, los agentes instalados se actualizan en segundo plano y te cuenta qué traen.";
     HelpRestoreSession => "Reopens windows, tabs and their output; Claude Code resumes.", "Reabre ventanas, pestañas y su salida; Claude Code se reanuda.";
     HelpStreamMode => "Hides secrets and .env values, enlarges text, shows keystrokes.", "Tapa claves y valores de .env, agranda el texto y enseña tus teclas.";
     HelpStreamFontSize => "Replaces Font size while stream mode is on.", "Sustituye al tamaño de fuente con el modo directo.";

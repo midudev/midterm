@@ -82,6 +82,8 @@ pub enum UserEvent {
     Mcp(Box<crate::mcp::Call>),
     /// midterm se ha registrado como servidor MCP en estos agentes (ver `crate::mcpsetup`).
     McpConnected(Vec<crate::agents::Agent>),
+    /// Agentes que han subido de versión, con sus novedades (ver `crate::updates`).
+    AgentsUpdated(Vec<crate::updates::Updated>),
     /// Uso de los agentes leído en otro hilo (ver `crate::stats`).
     Stats(Box<crate::stats::Data>),
     /// Modelos disponibles de un agente leídos en segundo plano (ver `crate::models`).

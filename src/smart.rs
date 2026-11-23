@@ -1344,6 +1344,19 @@ pub struct NoticeHit {
     pub close: Rect,
     pub approve: Option<Rect>,
     pub reject: Option<Rect>,
+    /// Si es el aviso de que el agente se ha actualizado: lo que trae la versión nueva. No es de
+    /// ningún panel (`pane` es `news_key`) y pulsarlo abre las notas.
+    pub news: Option<crate::updates::Updated>,
+}
+
+/// Clave de los avisos de versión nueva de cada agente en el sitio del panel: no choca con los
+/// de verdad, que se cuentan desde 1.
+pub fn news_key(agent: Agent) -> usize {
+    usize::MAX / 2 + agent as usize
+}
+
+pub fn is_news_key(pane: usize) -> bool {
+    Agent::ALL.iter().any(|&a| news_key(a) == pane)
     pub pane: usize,
 }
 
@@ -1381,6 +1394,12 @@ pub const NOTICE_GRACE: Duration = Duration::from_secs(2);
 const NOTICE_IN: Duration = Duration::from_millis(420);
 pub const NOTICE_OUT: Duration = Duration::from_millis(220);
 const NOTICE_MOVE: Duration = Duration::from_millis(300);
+
+/// El de una versión nueva, también: hay que leerlo.
+pub const NOTICE_NEWS_FOR: Duration = Duration::from_secs(30);
+
+/// Líneas de novedades que caben en el aviso de una versión nueva.
+const NEWS_LINES: usize = 4;
 
 /// Atajo de los avisos: el primero lo lleva.
 const NOTICE_KEYS: &str = "⌘J";
@@ -1476,11 +1495,24 @@ pub fn draw_notices(
     for (i, n) in notices.iter_mut().enumerate() {
         let extra_detail = if n.permission && n.detail.is_some() { detail_h + (4.0 * s).round() } else { 0.0 };
         let extra_btns = if n.permission { btn_h + (8.0 * s).round() } else { 0.0 };
-        let h = base_h + extra_detail + extra_btns;
+        // Una versión nueva: sus primeros cambios, con un punto cada uno, y debajo cuántos más
+        // hay y el enlace a las notas.
+        let news = n.news.as_ref().map(|u| {
+            let (lines, more) = news_lines(ctx, &u.notes, w - pad - text_x - bullet_w, BODY, NEWS_LINES);
+            let footer = more > 0 || u.url.is_some();
+            (lines, more, footer)
+        });
+        let extra_news = news.as_ref().map_or(0.0, |(lines, _, footer)| {
+            let rows = lines.len().max(1) - 1 + usize::from(*footer);
+            rows as f32 * step + if *footer { lead } else { 0.0 }
+        });
+        let h = base_h + extra_detail + extra_btns + extra_news;
         let y = n.settle(slot_y.round(), now).round();
         slot_y += h + gap;
         let home = Rect::new((right - w).round(), y, w, h);
         let home_knob = Rect::new(
+    let bullet_w = ctx.text_width_in("• ", BODY);
+    let step = body_h + lead;
             home.x - knob * 0.35 - reach,
             home.y - knob * 0.35 - reach,
             knob + 2.0 * reach,
@@ -1552,8 +1584,9 @@ pub fn draw_notices(
         let l2 = l1 + head_h + lead;
         let end = r.x + r.w - pad;
 
-        // Arriba: quién y desde dónde; a la derecha, donde iría la hora, el atajo.
-        let keys = i == 0;
+        // Arriba: quién y desde dónde; a la derecha, donde iría la hora, el atajo (que no lleva
+        // a las novedades).
+        let keys = i == 0 && n.news.is_none();
         if keys {
             draw_hint(ctx, NOTICE_KEYS, end, l1 + ctx.fonts.cell(HEAD).baseline, theme.muted);
         }
@@ -1568,8 +1601,30 @@ pub fn draw_notices(
         }
         // Debajo, lo que ha pasado, casi con el color del título (como el cuerpo de un aviso).
         let color = if n.state == State::Done(false) { theme.error } else { theme.fg.mix(theme.muted, 0.2) };
-        let text = ctx.fit(&n.text, end - tx, BODY);
-        ctx.text(L_TOP, tx, l2, &text, color, BODY);
+        match &news {
+            Some((lines, more, footer)) if !lines.is_empty() => {
+                let mut y = l2;
+                for (first, line) in lines {
+                    if *first {
+                        ctx.text(L_TOP, tx, y, "•", theme.muted, BODY);
+                    }
+                    ctx.text(L_TOP, tx + bullet_w, y, line, color, BODY);
+                    y += step;
+                }
+                if *footer {
+                    draw_news_footer(ctx, tx, y + lead, *more, n.news.as_ref().is_some_and(|u| u.url.is_some()));
+                }
+            },
+            Some((_, more, true)) => {
+                let text = ctx.fit(&n.text, end - tx, BODY);
+                ctx.text(L_TOP, tx, l2, &text, color, BODY);
+                draw_news_footer(ctx, tx, l2 + step + lead, *more, n.news.as_ref().is_some_and(|u| u.url.is_some()));
+            },
+            _ => {
+                let text = ctx.fit(&n.text, end - tx, BODY);
+                ctx.text(L_TOP, tx, l2, &text, color, BODY);
+            },
+        }
 
         // Si es un permiso: vista previa del comando/acción + botones Aprobar / Rechazar.
         let mut approve_rect = None;
@@ -1665,6 +1720,76 @@ fn hint_icon(ctx: &mut Ctx) -> (f32, f32) {
     let ch = ctx.fonts.cell_h;
     let cap = ctx.renderer.glyph(ctx.fonts, 'H', HINT_FONT).map(|g| g.top).unwrap_or((ch * 0.6).round());
     (cap, (cap * 1.4).round())
+/// Las primeras novedades de una versión en líneas de `width`: cada cambio en dos como mucho
+/// (`true` en la primera, que lleva el punto) y `max` en total. Devuelve también cuántos cambios
+/// se quedan fuera.
+fn news_lines(ctx: &Ctx, notes: &[String], width: f32, style: u8, max: usize) -> (Vec<(bool, String)>, usize) {
+    let mut out = Vec::new();
+    let mut shown = 0;
+    for note in notes {
+        if out.len() >= max {
+            break;
+        }
+        let room = (max - out.len()).min(2);
+        out.extend(wrap_fit(ctx, note, width, style, room).into_iter().enumerate().map(|(k, l)| (k == 0, l)));
+        shown += 1;
+    }
+    (out, notes.len() - shown)
+}
+
+/// `s` partido por palabras en `max` líneas de `width` como mucho; lo que no cabe se recorta
+/// con «…» en la última.
+fn wrap_fit(ctx: &Ctx, s: &str, width: f32, style: u8, max: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut rest = s.trim();
+    while !rest.is_empty() && lines.len() < max {
+        let last = lines.len() + 1 == max;
+        let (mut w, mut cut, mut over) = (0.0, None, false);
+        for (i, c) in rest.char_indices() {
+            if c == ' ' {
+                cut = Some(i);
+            }
+            w += ctx.fonts.advance(c, style);
+            if w > width {
+                over = true;
+                break;
+            }
+        }
+        if !over {
+            lines.push(rest.to_string());
+            break;
+        }
+        match cut.filter(|_| !last) {
+            Some(i) => {
+                lines.push(rest[..i].to_string());
+                rest = rest[i..].trim_start();
+            },
+            None => {
+                lines.push(ctx.fit(rest, width, style));
+                break;
+            },
+        }
+    }
+    lines
+}
+
+/// Debajo de las novedades: cuántos cambios más hay y el enlace a las notas, del color de los
+/// enlaces para que se vea que se puede pulsar.
+fn draw_news_footer(ctx: &mut Ctx, x: f32, y: f32, more: usize, link: bool) {
+    let theme = ctx.theme;
+    let mut x = x;
+    if more > 0 {
+        let text = i18n::plural(more, S::NewsMore1, S::NewsMoreN);
+        x = ctx.text(L_TOP, x, y, &text, theme.muted, font::UI);
+        if link {
+            x = ctx.text(L_TOP, x, y, " · ", theme.muted, font::UI);
+        }
+    }
+    if link {
+        ctx.text(L_TOP, x, y, t(S::NewsOpen), theme.accent, font::UI);
+    }
+}
+
 }
 
 /// Ancho de un atajo dibujado con `draw_hint`.
