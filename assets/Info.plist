@@ -44,10 +44,33 @@
         <key>NSAllowsLocalNetworking</key>
         <true/>
     </dict>
-    <!-- Dictado por voz de la pantalla de inicio (src/voice.rs). En español, en es.lproj. -->
+    <!-- Permisos (en español, en es.lproj). Los pide el dictado por voz (src/voice.rs), pero también
+         las páginas del navegador integrado y los programas de los terminales, a nombre de Midterm.
+         Si falta el texto de uno, macOS cierra la app de golpe al pedirlo (pasó con la cámara de
+         una página): por eso van todos, como en otros terminales. Ver `bundle_explains_permissions`. -->
     <key>NSMicrophoneUsageDescription</key>
-    <string>Midterm listens to the microphone only while you dictate a message for the agent.</string>
+    <string>Midterm listens to the microphone while you dictate a message for the agent. Programs and pages you open in Midterm may also ask to use it.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>Midterm turns what you dictate into text for the agent, on your Mac whenever the language allows it.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>A program or a page you opened in Midterm wants to use the camera.</string>
+    <key>NSLocationUsageDescription</key>
+    <string>A program or a page you opened in Midterm wants to know your location.</string>
+    <key>NSContactsUsageDescription</key>
+    <string>A program in Midterm wants to use your contacts.</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>A program in Midterm wants to use your calendars.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>A program in Midterm wants full access to your calendars.</string>
+    <key>NSRemindersUsageDescription</key>
+    <string>A program in Midterm wants to use your reminders.</string>
+    <key>NSRemindersFullAccessUsageDescription</key>
+    <string>A program in Midterm wants full access to your reminders.</string>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>A program in Midterm wants to use your photo library.</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>A program in Midterm wants to use Bluetooth.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>A program in Midterm wants to control another app with AppleScript.</string>
 </dict>
 </plist>

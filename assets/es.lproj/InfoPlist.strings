@@ -1,3 +1,13 @@
 /* Textos de los permisos que pide macOS, en español (los de Info.plist son los ingleses). */
-"NSMicrophoneUsageDescription" = "Midterm escucha el micrófono solo mientras dictas un mensaje para el agente.";
+"NSMicrophoneUsageDescription" = "Midterm escucha el micrófono mientras dictas un mensaje para el agente. Los programas y páginas que abras en Midterm también pueden pedirlo.";
 "NSSpeechRecognitionUsageDescription" = "Midterm convierte en texto lo que dictas para el agente, en tu Mac siempre que el idioma lo permite.";
+"NSCameraUsageDescription" = "Un programa o una página que has abierto en Midterm quiere usar la cámara.";
+"NSLocationUsageDescription" = "Un programa o una página que has abierto en Midterm quiere saber tu ubicación.";
+"NSContactsUsageDescription" = "Un programa de Midterm quiere usar tus contactos.";
+"NSCalendarsUsageDescription" = "Un programa de Midterm quiere usar tus calendarios.";
+"NSCalendarsFullAccessUsageDescription" = "Un programa de Midterm quiere acceso completo a tus calendarios.";
+"NSRemindersUsageDescription" = "Un programa de Midterm quiere usar tus recordatorios.";
+"NSRemindersFullAccessUsageDescription" = "Un programa de Midterm quiere acceso completo a tus recordatorios.";
+"NSPhotoLibraryUsageDescription" = "Un programa de Midterm quiere usar tu fototeca.";
+"NSBluetoothAlwaysUsageDescription" = "Un programa de Midterm quiere usar el Bluetooth.";
+"NSAppleEventsUsageDescription" = "Un programa de Midterm quiere controlar otra app con AppleScript.";

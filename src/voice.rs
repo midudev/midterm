@@ -762,6 +762,26 @@ mod bench {
 mod tests {
     use super::*;
 
+    /// Cada permiso que se puede pedir a nombre de Midterm (el dictado, las páginas del navegador
+    /// integrado, los programas de los terminales) lleva su texto, en inglés y en español: sin él,
+    /// macOS cierra la app de golpe al pedirlo.
+    #[test]
+    fn bundle_explains_permissions() {
+        let plist = include_str!("../assets/Info.plist");
+        let es = include_str!("../assets/es.lproj/InfoPlist.strings");
+        let keys: Vec<&str> = plist
+            .split("<key>")
+            .filter_map(|k| k.split_once("</key>").map(|(k, _)| k))
+            .filter(|k| k.ends_with("UsageDescription"))
+            .collect();
+        for k in ["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription", "NSCameraUsageDescription"] {
+            assert!(keys.contains(&k), "falta {k} en Info.plist");
+        }
+        for k in keys {
+            assert!(es.contains(&format!("\"{k}\" = \"")), "falta {k} en es.lproj");
+        }
+    }
+
     #[test]
     fn strips_repeated_sentences() {
         assert_eq!(strip_words("Hola, qué tal. Bien", "Hola, qué tal."), Some("Bien"));
