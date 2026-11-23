@@ -439,6 +439,18 @@ impl View {
         // de su API pública (lo que depende de la versión se pregunta antes).
         let view = unsafe {
             let config: Retained<AnyObject> = msg_send![config_cls, new];
+            // Configurar antes de `initWithFrame:configuration:` porque WebKit copia `config`.
+            // Añadir `Version/… Safari/…` al User-Agent evita que CDNs y proxies rechacen
+            // imágenes o fallen al negociar formatos (WebP/AVIF) con un WKWebView sin Safari.
+            if responds(&config, sel!(setApplicationNameForUserAgent:)) {
+                let ua = NSString::from_str("Version/18.4 Safari/605.1.15");
+                let _: () = msg_send![&*config, setApplicationNameForUserAgent: &*ua];
+            }
+            // No forzar HTTPS en servidores locales o recursos HTTP de desarrollo.
+            if responds(&config, sel!(setUpgradeKnownHostsToHTTPS:)) {
+                let _: () = msg_send![&*config, setUpgradeKnownHostsToHTTPS: false];
+            }
+            add_console(&config, &delegate, script, console);
             let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(320.0, 240.0));
             let alloc: Allocated<AnyObject> = msg_send![cls, alloc];
             let view: Option<Retained<AnyObject>> = msg_send![alloc, initWithFrame: frame, configuration: &*config];
@@ -462,7 +474,6 @@ impl View {
                 let _: () =
                     msg_send![&*view, addObserver: &*delegate, forKeyPath: &*key, options: 0usize, context: none];
             }
-            add_console(&config, &delegate, script, console);
             view
         };
         Some(View { view, console: console.to_string() })

@@ -34,6 +34,16 @@
     <true/>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
+    <!-- Navegador integrado (WKWebView): permitir imágenes y recursos HTTP o locales -->
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsArbitraryLoads</key>
+        <true/>
+        <key>NSAllowsArbitraryLoadsInWebContent</key>
+        <true/>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
     <!-- Dictado por voz de la pantalla de inicio (src/voice.rs). En español, en es.lproj. -->
     <key>NSMicrophoneUsageDescription</key>
     <string>Midterm listens to the microphone only while you dictate a message for the agent.</string>

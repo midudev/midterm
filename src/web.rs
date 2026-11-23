@@ -94,32 +94,92 @@ const CONSOLE_MAX: usize = 500;
 const CONSOLE_HANDLER: &str = "midtermConsole";
 
 /// Se inyecta al empezar cada documento: copia a midterm lo que la página escribe en la consola,
-/// sus errores sin capturar, las promesas rechazadas sin `catch` y lo que no se ha podido cargar.
+/// sus errores sin capturar, las promesas rechazadas sin `catch`, lo que no se ha podido cargar
+/// y sustituye el icono `[?]` de WebKit en imágenes rotas por un marcador discreto.
 const CONSOLE_JS: &str = r#"(() => {
   const h = window.webkit && webkit.messageHandlers && webkit.messageHandlers.midtermConsole;
-  if (!h || window.__midtermConsole) return;
-  window.__midtermConsole = true;
-  const fmt = (v) => {
-    if (typeof v === 'string') return v;
-    if (v instanceof Error) return v.stack ? `${v.name}: ${v.message}
+  if (!window.__midtermConsole) {
+    window.__midtermConsole = true;
+    if (h) {
+      const fmt = (v) => {
+        if (typeof v === 'string') return v;
+        if (v instanceof Error) return v.stack ? `${v.name}: ${v.message}
 ${v.stack}` : `${v.name}: ${v.message}`;
-    if (typeof Element !== 'undefined' && v instanceof Element) return v.outerHTML.slice(0, 300);
-    try { const s = JSON.stringify(v); return s === undefined ? String(v) : s; } catch { return String(v); }
-  };
-  const send = (level, args) => {
-    try { h.postMessage(JSON.stringify([level, Array.from(args, fmt).join(' ').slice(0, 4000)])); } catch {}
-  };
-  for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
-    const orig = console[level];
-    console[level] = function (...args) { send(level, args); return orig.apply(this, args); };
+        if (typeof Element !== 'undefined' && v instanceof Element) return v.outerHTML.slice(0, 300);
+        try { const s = JSON.stringify(v); return s === undefined ? String(v) : s; } catch { return String(v); }
+      };
+      const send = (level, args) => {
+        try { h.postMessage(JSON.stringify([level, Array.from(args, fmt).join(' ').slice(0, 4000)])); } catch {}
+      };
+      for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
+        const orig = console[level];
+        console[level] = function (...args) { send(level, args); return orig.apply(this, args); };
+      }
+      addEventListener('error', (e) => {
+        const t = e.target;
+        if (t && t !== window && (t.src || t.href)) send('error', ['Failed to load', t.src || t.href]);
+        // Sin fichero ni detalle: un script de otro origen o lo que ejecuta midterm (`eval`).
+        else if (!(e.message === 'Script error.' && !e.filename)) send('error', [e.error || `${e.message} (${e.filename}:${e.lineno})`]);
+      }, true);
+      addEventListener('unhandledrejection', (e) => send('error', ['Unhandled promise rejection:', e.reason]));
+    }
   }
+  if (window.__midtermImgFallback) return;
+  window.__midtermImgFallback = true;
+  const STYLE_ID = '__midterm_img_fallback_css';
+  const ATTR = 'data-midterm-broken-img';
+  const TITLE_ATTR = 'data-midterm-img-title';
+  const ensureStyle = () => {
+    if (document.getElementById(STYLE_ID)) return;
+    const s = document.createElement('style');
+    s.id = STYLE_ID;
+    s.textContent = `img[${ATTR}="1"]{` +
+      `content:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'/%3E")!important;` +
+      `background-color:rgba(128,128,128,0.12)!important;` +
+      `background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238e96a4' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10.4 3H19a2 2 0 0 1 2 2v8.6'/%3E%3Cpath d='M21 15l-3.1-3.1a2 2 0 0 0-2.8 0l-.6.6'/%3E%3Cpath d='M3 5a2 2 0 0 1 2-2'/%3E%3Cpath d='M3 8v11a2 2 0 0 0 2 2h11'/%3E%3Cpath d='M3 16l4-4a2 2 0 0 1 2.8 0L16 18'/%3E%3Cline x1='2' y1='2' x2='22' y2='22'/%3E%3C/svg%3E")!important;` +
+      `background-repeat:no-repeat!important;` +
+      `background-position:center!important;` +
+      `background-size:min(46%,24px) min(46%,24px)!important;` +
+      `box-shadow:inset 0 0 0 1px rgba(128,128,128,0.22)!important;` +
+      `box-sizing:border-box!important;` +
+      `color:transparent!important;` +
+      `}`;
+    (document.head || document.documentElement).appendChild(s);
+  };
+  const mark = (img) => {
+    if (!img || img.tagName !== 'IMG') return;
+    const src = img.currentSrc || img.getAttribute('src') || img.getAttribute('srcset');
+    if (!src) return;
+    ensureStyle();
+    img.setAttribute(ATTR, '1');
+    if (!img.hasAttribute('title')) {
+      const tip = img.alt ? `${img.alt} (${src})` : src;
+      img.setAttribute('title', tip);
+      img.setAttribute(TITLE_ATTR, '1');
+    }
+  };
+  const clear = (img) => {
+    if (!img || img.tagName !== 'IMG' || !img.hasAttribute(ATTR)) return;
+    img.removeAttribute(ATTR);
+    if (img.hasAttribute(TITLE_ATTR)) {
+      img.removeAttribute('title');
+      img.removeAttribute(TITLE_ATTR);
+    }
+  };
+  const scan = () => {
+    for (const img of document.querySelectorAll('img')) {
+      if (img.complete && img.naturalWidth === 0) mark(img);
+    }
+  };
   addEventListener('error', (e) => {
-    const t = e.target;
-    if (t && t !== window && (t.src || t.href)) send('error', ['Failed to load', t.src || t.href]);
-    // Sin fichero ni detalle: un script de otro origen o lo que ejecuta midterm (`eval`).
-    else if (!(e.message === 'Script error.' && !e.filename)) send('error', [e.error || `${e.message} (${e.filename}:${e.lineno})`]);
+    if (e.target && e.target.tagName === 'IMG') mark(e.target);
   }, true);
-  addEventListener('unhandledrejection', (e) => send('error', ['Unhandled promise rejection:', e.reason]));
+  addEventListener('load', (e) => {
+    if (e.target && e.target.tagName === 'IMG') clear(e.target);
+  }, true);
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', scan, { once: true });
+  else scan();
+  addEventListener('load', scan, { once: true });
 })();"#;
 
 thread_local! {
