@@ -23,6 +23,7 @@ mod others;
 pub mod summary;
 mod view;
 
+pub use summary::WeekUsage;
 pub use view::{draw_bar_button, Intent, StatsView};
 
 /// Entre dos registros de una tarea separados por más de esto, el agente no estaba trabajando
@@ -532,6 +533,17 @@ pub fn spawn_load(proxy: winit::event_loop::EventLoopProxy<crate::pane::UserEven
     let _ = std::thread::Builder::new().name("stats".into()).spawn(move || {
         let data = load(&home, &progress);
         let _ = proxy.send_event(crate::pane::UserEvent::Stats(Box::new(data)));
+    });
+}
+
+/// Carga el uso de los últimos 7 días en segundo plano (para ordenar la barra lateral):
+/// el resultado llega como `UserEvent::SidebarUsage` y las tareas completas se descartan en el hilo.
+pub fn spawn_load_week(proxy: winit::event_loop::EventLoopProxy<crate::pane::UserEvent>) {
+    let home = crate::config::home_dir();
+    let _ = std::thread::Builder::new().name("stats-week".into()).spawn(move || {
+        let data = load(&home, &Progress::default());
+        let usage = WeekUsage::from_tasks(&data.tasks, data.at);
+        let _ = proxy.send_event(crate::pane::UserEvent::SidebarUsage(usage));
     });
 }
 

@@ -59,6 +59,9 @@ impl App {
 
     pub(super) fn stats_loaded(&mut self, data: crate::stats::Data) {
         self.stats_progress = None;
+        self.sidebar_usage = crate::stats::WeekUsage::from_tasks(&data.tasks, data.at);
+        self.sidebar_usage_due = Some(Instant::now() + Duration::from_secs(300));
+        self.refresh_home_projects();
         let gen = self.stats_data.as_ref().map_or(1, |d| d.0 + 1);
         let data = Arc::new(data);
         if let Some(view) = self.stats.as_mut() {

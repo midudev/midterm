@@ -68,6 +68,7 @@ impl App {
         let agent = home.current_agent();
         self.homes.insert(id, home);
         self.home_ensure_models(agent);
+        self.tick_sidebar_usage(Instant::now());
         self.redraw();
     }
 
@@ -100,6 +101,7 @@ impl App {
             HomeIntent::ChooseFolder => self.home_pick(id, true),
             HomeIntent::Dictate => self.home_dictate(id),
             HomeIntent::FolderMenu => {
+                self.tick_sidebar_usage(Instant::now());
                 let list = self.home_projects(id);
                 if let Some(h) = self.homes.get_mut(&id) {
                     h.set_projects(list);
@@ -162,7 +164,7 @@ impl App {
     /// no está editando la línea, espera a que lo esté (`home_flush`).
     pub(super) fn home_launch(&mut self, id: usize, cmd: String) {
         if let Some(h) = self.homes.remove(&id) {
-            crate::home::remember_folder(h.cwd());
+            self.record_agent_project(h.cwd());
         }
         let Some(p) = self.panes.get(&id) else { return };
         // Sin la integración de zsh no llegan las marcas del prompt: se escribe ya.
@@ -230,31 +232,71 @@ impl App {
         self.redraw();
     }
 
-    /// Carpetas para el menú: la de la pantalla, las últimas en las que se ha trabajado, las de
-    /// los terminales abiertos (de todas las ventanas) y la home, para empezar sin proyecto.
+    /// Apunta que se ha usado un agente en `dir` durante esta sesión (además de guardarlo en `recent`).
+    pub(super) fn record_agent_project(&mut self, dir: &Path) {
+        if !dir.is_absolute() || dir == config::home_dir() {
+            return;
+        }
+        let now = crate::restore::now_secs();
+        self.live_agent_projects
+            .entry(dir.to_path_buf())
+            .and_modify(|ts| *ts = (*ts).max(now))
+            .or_insert(now);
+        crate::home::remember_folder(dir);
+    }
+
+    /// Actualiza la lista de carpetas en las pantallas de inicio abiertas (por si llegaron los
+    /// registros de agentes mientras el menú estaba abierto).
+    pub(super) fn refresh_home_projects(&mut self) {
+        let ids: Vec<usize> = self.homes.keys().copied().collect();
+        for id in ids {
+            let list = self.home_projects(id);
+            if let Some(h) = self.homes.get_mut(&id) {
+                h.set_projects(list);
+            }
+        }
+    }
+
+    /// Carpetas para el menú: la de la pantalla, los 7 últimos proyectos usados en la terminal
+    /// con agentes (del más reciente al más antiguo) y la home, para empezar sin proyecto.
     fn home_projects(&self, id: usize) -> Vec<PathBuf> {
-        const MAX: usize = 12;
-        let mut out: Vec<PathBuf> = self.homes.get(&id).map(|h| h.cwd().to_path_buf()).into_iter().collect();
-        for c in crate::home::recent_folders() {
-            if !out.contains(&c) {
-                out.push(c);
-            }
-        }
-        for win in self.windows() {
-            for tab in win.tabs {
-                tab.root.visit_panes(&mut |pid| {
-                    if self.homes.contains_key(&pid) || out.len() >= MAX {
-                        return;
-                    }
-                    if let Some(c) = self.panes.get(&pid).and_then(|p| p.cwd()) {
-                        if !out.contains(&c) {
-                            out.push(c);
-                        }
-                    }
-                });
-            }
-        }
+        const MAX_PROJECTS: usize = 7;
         let home = config::home_dir();
+        let mut out: Vec<PathBuf> = self.homes.get(&id).map(|h| h.cwd().to_path_buf()).into_iter().collect();
+
+        let mut by_dir: HashMap<PathBuf, u64> = HashMap::new();
+        for (dir, ts) in &self.sidebar_usage.recent_projects {
+            if dir != &home {
+                by_dir.entry(dir.clone()).and_modify(|t| *t = (*t).max(*ts)).or_insert(*ts);
+            }
+        }
+        for (dir, ts) in &self.live_agent_projects {
+            if dir != &home {
+                by_dir.entry(dir.clone()).and_modify(|t| *t = (*t).max(*ts)).or_insert(*ts);
+            }
+        }
+        let mut recent: Vec<(PathBuf, u64)> = by_dir.into_iter().collect();
+        crate::sort::by_key(&mut recent, |(p, ts)| (std::cmp::Reverse(*ts), p.clone()));
+
+        let project_count = |list: &[PathBuf]| list.iter().filter(|p| *p != &home).count();
+        for (dir, _) in recent {
+            if project_count(&out) >= MAX_PROJECTS {
+                break;
+            }
+            if !out.contains(&dir) && dir.is_dir() {
+                out.push(dir);
+            }
+        }
+        if project_count(&out) < MAX_PROJECTS {
+            for dir in crate::home::recent_folders() {
+                if project_count(&out) >= MAX_PROJECTS {
+                    break;
+                }
+                if dir != home && !out.contains(&dir) {
+                    out.push(dir);
+                }
+            }
+        }
         if !out.contains(&home) {
             out.push(home);
         }

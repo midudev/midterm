@@ -616,6 +616,80 @@ impl Summary {
     }
 }
 
+/// Uso de los últimos 7 días por carpeta y por `(carpeta, agente)`: `(tokens, tareas)`,
+/// para ordenar la lista de terminales de la barra lateral, más los últimos proyectos usados
+/// con algún agente (ordenados del más reciente al más antiguo).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WeekUsage {
+    pub projects: HashMap<String, (u64, u32)>,
+    pub agents: HashMap<String, HashMap<Agent, (u64, u32)>>,
+    /// Carpetas de proyectos usadas con agentes y su última marca temporal (segundos desde 1970),
+    /// de la más reciente a la más antigua.
+    pub recent_projects: Vec<(PathBuf, u64)>,
+}
+
+impl WeekUsage {
+    /// Resume el uso (tokens y tareas) de los últimos 7 días desde `tasks`, y recopila las
+    /// carpetas usadas con agentes ordenadas por fecha de último uso.
+    pub fn from_tasks(tasks: &[Task], now: u64) -> WeekUsage {
+        let to = now + 1;
+        let from = midnight(now).saturating_sub(6 * DAY).saturating_add(12 * 3600);
+        let from = midnight(from.max(1));
+        let (h_from, h_to) = ((from / 3600) as u32, (to / 3600 + 1) as u32);
+        let home = crate::config::home_dir();
+        let mut out = WeekUsage::default();
+        let mut latest: HashMap<PathBuf, u64> = HashMap::new();
+        for t in tasks {
+            let last = t
+                .spans
+                .iter()
+                .map(|s| s.1)
+                .chain(t.uses.iter().map(|u| u64::from(u.hour) * 3600))
+                .max()
+                .unwrap_or(0);
+            let raw = t.cwd.trim_end_matches('/');
+            if last > 0 && raw.starts_with('/') {
+                let path = PathBuf::from(raw);
+                if path != home {
+                    latest.entry(path).and_modify(|ts| *ts = (*ts).max(last)).or_insert(last);
+                }
+            }
+            let tokens: u64 = t
+                .uses
+                .iter()
+                .filter(|u| u.hour >= h_from && u.hour < h_to)
+                .map(|u| u.input + u.cached + u.output)
+                .sum();
+            let touched = t.spans.iter().any(|&(a, b)| b >= from && a < to);
+            if tokens == 0 && !touched {
+                continue;
+            }
+            let project = project_name(&t.cwd);
+            let p = out.projects.entry(project.clone()).or_default();
+            p.0 += tokens;
+            p.1 += 1;
+            let a = out.agents.entry(project).or_default().entry(t.agent).or_default();
+            a.0 += tokens;
+            a.1 += 1;
+        }
+        let mut recent: Vec<(PathBuf, u64)> = latest.into_iter().collect();
+        crate::sort::by_key(&mut recent, |(p, ts)| (std::cmp::Reverse(*ts), p.clone()));
+        out.recent_projects = recent;
+        out
+    }
+
+    /// `(tokens, tareas)` de una carpeta en los últimos 7 días.
+    pub fn project(&self, name: &str) -> (u64, u32) {
+        self.projects.get(name).copied().unwrap_or_default()
+    }
+
+    /// `(tokens, tareas)` de un agente dentro de una carpeta en los últimos 7 días.
+    pub fn agent(&self, project: &str, agent: Option<Agent>) -> (u64, u32) {
+        let Some(agent) = agent else { return (0, 0) };
+        self.agents.get(project).and_then(|m| m.get(&agent)).copied().unwrap_or_default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -722,5 +796,45 @@ mod tests {
 
         let ghost = s.projects.iter().find(|p| p.name == "ghost-proj").expect("missing project");
         assert_eq!(ghost.path, None);
+    }
+
+    #[test]
+    fn week_usage_counts_last_7_days_by_project_and_agent() {
+        let now = 1_800_000_000;
+        let mut recent_claude = Builder::new(Agent::Claude, "t1");
+        recent_claude.task().cwd = "/Users/me/Dev/alpha".into();
+        recent_claude.add(now - 3600, "claude-opus-5-5", 100, 200, 50);
+
+        let mut recent_codex = Builder::new(Agent::Codex, "t2");
+        recent_codex.task().cwd = "/Users/me/Dev/alpha".into();
+        recent_codex.add(now - 2 * DAY, "gpt-5", 40, 0, 10);
+
+        let mut span_only = Builder::new(Agent::Gemini, "t3");
+        span_only.task().cwd = "/Users/me/Dev/beta".into();
+        span_only.at(now - DAY);
+
+        let mut old = Builder::new(Agent::Claude, "t4");
+        old.task().cwd = "/Users/me/Dev/old".into();
+        old.add(now - 10 * DAY, "claude-opus-5-5", 999, 999, 999);
+
+        let tasks = vec![recent_claude.finish(), recent_codex.finish(), span_only.finish(), old.finish()];
+        let u = WeekUsage::from_tasks(&tasks, now);
+        assert_eq!(u.project("alpha"), (400, 2));
+        assert_eq!(u.agent("alpha", Some(Agent::Claude)), (350, 1));
+        assert_eq!(u.agent("alpha", Some(Agent::Codex)), (50, 1));
+        assert_eq!(u.project("beta"), (0, 1));
+        assert_eq!(u.agent("beta", Some(Agent::Gemini)), (0, 1));
+        assert_eq!(u.project("old"), (0, 0));
+        // `recent_projects` ordena todos los proyectos con agente del más reciente al más antiguo
+        // (incluidos los de hace más de 7 días) y sin duplicados.
+        let paths: Vec<PathBuf> = u.recent_projects.iter().map(|(p, _)| p.clone()).collect();
+        assert_eq!(
+            paths,
+            [
+                PathBuf::from("/Users/me/Dev/alpha"),
+                PathBuf::from("/Users/me/Dev/beta"),
+                PathBuf::from("/Users/me/Dev/old"),
+            ]
+        );
     }
 }

@@ -95,12 +95,29 @@ impl App {
             return None;
         }
         let refresh = self.account_usage.tick(&self.proxy, now);
+        let usage = self.tick_sidebar_usage(now);
+        let next = match (refresh, usage) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         if self.sidebar.animating(now) {
             self.redraw();
             Some(now + Duration::from_millis(16))
         } else {
-            refresh
+            next
         }
+    }
+
+    pub(super) fn tick_sidebar_usage(&mut self, now: Instant) -> Option<Instant> {
+        if self.sidebar_usage_loading || self.stats_progress.is_some() {
+            return None;
+        }
+        if self.sidebar_usage_due.is_some_and(|t| now < t) {
+            return self.sidebar_usage_due;
+        }
+        self.sidebar_usage_loading = true;
+        crate::stats::spawn_load_week(self.proxy.clone());
+        None
     }
 
     /// ⇧⌘A: la abre (con el foco); abierta, le da el foco; con el foco, la pliega.

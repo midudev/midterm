@@ -107,21 +107,29 @@ fn smooth(x: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 
-/// Ordena los agentes para el panel: juntos los de cada carpeta, primero la del que más te
-/// necesita y, dentro de cada una, lo que te necesita arriba. Los que no tienen carpeta van al
-/// principio (salen sin cabecera).
-pub fn group_agents(rows: &mut [AgentRow]) {
+/// Ordena los agentes para el panel: juntos los de cada carpeta, primero las carpetas más
+/// usadas en los últimos 7 días (tokens y tareas) y, dentro de cada una, por uso del agente y
+/// luego por estado (lo que te necesita arriba). Si empatan en uso, sube la carpeta con el agente
+/// que más te necesita. Los que no tienen carpeta van al principio (salen sin cabecera).
+pub fn group_agents(rows: &mut [AgentRow], usage: &crate::stats::WeekUsage) {
     if rows.len() < 2 {
         return;
     }
-    crate::sort::by_key(rows, |a| a.status.state.rank());
-    let mut order: Vec<String> = Vec::new();
+    crate::sort::by_key(rows, |a| {
+        (std::cmp::Reverse(usage.agent(&a.project, a.status.agent)), a.status.state.rank())
+    });
+    let mut groups: Vec<(String, u8)> = Vec::new();
     for a in rows.iter() {
-        if !order.contains(&a.project) {
-            order.push(a.project.clone());
+        let rank = a.status.state.rank();
+        match groups.iter_mut().find(|(p, _)| *p == a.project) {
+            Some(g) => g.1 = g.1.min(rank),
+            None => groups.push((a.project.clone(), rank)),
         }
     }
-    crate::sort::by_key(rows, |a| (!a.project.is_empty(), order.iter().position(|p| *p == a.project)));
+    crate::sort::by_key(&mut groups, |(p, rank)| (std::cmp::Reverse(usage.project(p)), *rank));
+    crate::sort::by_key(rows, |a| {
+        (!a.project.is_empty(), groups.iter().position(|(p, _)| *p == a.project))
+    });
 }
 
 pub struct Data<'a> {
@@ -417,14 +425,6 @@ impl SmartPane {
         }
     }
 
-    /// Rueda o trackpad (píxeles). Devuelve si se ha movido.
-    pub fn wheel(&mut self, dy: f32) -> bool {
-        let max = (self.content_h - self.body.h).max(0.0);
-        let new = (self.scroll - dy).clamp(0.0, max);
-        let moved = (new - self.scroll).abs() >= 0.5;
-        self.scroll = new;
-        moved
-    }
     /// Clic central: en un agente (su fila o sus botones), archivarlo, como al cerrar una pestaña.
     pub fn middle_press(&mut self, x: f32, y: f32) -> Intent {
         let (Some(Hit::Row(i) | Hit::Button(i, _)), Kind::Agents) = (self.hit_at(x, y), self.kind) else {
@@ -433,6 +433,14 @@ impl SmartPane {
         self.rows.get(i).and_then(|r| r.pane).map_or(Intent::None, Intent::Archive)
     }
 
+    /// Rueda o trackpad (píxeles). Devuelve si se ha movido.
+    pub fn wheel(&mut self, dy: f32) -> bool {
+        let max = (self.content_h - self.body.h).max(0.0);
+        let new = (self.scroll - dy).clamp(0.0, max);
+        let moved = (new - self.scroll).abs() >= 0.5;
+        self.scroll = new;
+        moved
+    }
 
     // ───────────────────────── Dibujo ─────────────────────────
 
@@ -756,6 +764,7 @@ impl SmartPane {
             let line1 = y + pad_v;
             let line2 = line1 + ui.h + sub_gap;
             let mid = line1 + ui.h / 2.0;
+            let row_mid = y + full / 2.0;
 
             // Logo del agente (sin él, un punto: el nombre va junto al título).
             let lx = body.x + pad;
@@ -764,7 +773,6 @@ impl SmartPane {
 
             // El estado, como en las pestañas: trabajando (anillo que gira), te espera (amarillo)
             // o ha terminado (verde si fue bien, rojo si no). Parado, nada. Sin logo, ocupa su
-            let row_mid = y + full / 2.0;
             // sitio.
             let mark = match st.state {
                 State::Working => Some((ring_px, None)),
@@ -1336,14 +1344,6 @@ pub struct Notice {
     /// Hueco de la pila: de qué `y` viene, a cuál va y desde cuándo. Lo lleva `draw_notices`
     /// para que, al irse o llegar otro aviso, los demás se deslicen a su sitio.
     pub slot: Option<(f32, f32, Instant)>,
-}
-
-/// Dónde ha caído un aviso: la tarjeta (lleva al agente), su X (lo quita) y los botones de permiso.
-pub struct NoticeHit {
-    pub card: Rect,
-    pub close: Rect,
-    pub approve: Option<Rect>,
-    pub reject: Option<Rect>,
     /// Si es el aviso de que el agente se ha actualizado: lo que trae la versión nueva. No es de
     /// ningún panel (`pane` es `news_key`) y pulsarlo abre las notas.
     pub news: Option<crate::updates::Updated>,
@@ -1357,6 +1357,14 @@ pub fn news_key(agent: Agent) -> usize {
 
 pub fn is_news_key(pane: usize) -> bool {
     Agent::ALL.iter().any(|&a| news_key(a) == pane)
+}
+
+/// Dónde ha caído un aviso: la tarjeta (lleva al agente), su X (lo quita) y los botones de permiso.
+pub struct NoticeHit {
+    pub card: Rect,
+    pub close: Rect,
+    pub approve: Option<Rect>,
+    pub reject: Option<Rect>,
     pub pane: usize,
 }
 
@@ -1387,6 +1395,12 @@ pub const NOTICE_FOR: Duration = Duration::from_secs(8);
 /// Un aviso de permiso se queda más tiempo para dar margen a aprobarlo desde la tarjeta.
 pub const NOTICE_PERM_FOR: Duration = Duration::from_secs(25);
 
+/// El de una versión nueva, también: hay que leerlo.
+pub const NOTICE_NEWS_FOR: Duration = Duration::from_secs(30);
+
+/// Líneas de novedades que caben en el aviso de una versión nueva.
+const NEWS_LINES: usize = 4;
+
 /// Con el ratón encima un aviso no caduca; al salir le queda al menos esto.
 pub const NOTICE_GRACE: Duration = Duration::from_secs(2);
 
@@ -1394,12 +1408,6 @@ pub const NOTICE_GRACE: Duration = Duration::from_secs(2);
 const NOTICE_IN: Duration = Duration::from_millis(420);
 pub const NOTICE_OUT: Duration = Duration::from_millis(220);
 const NOTICE_MOVE: Duration = Duration::from_millis(300);
-
-/// El de una versión nueva, también: hay que leerlo.
-pub const NOTICE_NEWS_FOR: Duration = Duration::from_secs(30);
-
-/// Líneas de novedades que caben en el aviso de una versión nueva.
-const NEWS_LINES: usize = 4;
 
 /// Atajo de los avisos: el primero lo lleva.
 const NOTICE_KEYS: &str = "⌘J";
@@ -1492,6 +1500,8 @@ pub fn draw_notices(
     let mut out = Vec::new();
     let mut slot_y = top;
     let mut first_perm = true;
+    let bullet_w = ctx.text_width_in("• ", BODY);
+    let step = body_h + lead;
     for (i, n) in notices.iter_mut().enumerate() {
         let extra_detail = if n.permission && n.detail.is_some() { detail_h + (4.0 * s).round() } else { 0.0 };
         let extra_btns = if n.permission { btn_h + (8.0 * s).round() } else { 0.0 };
@@ -1511,8 +1521,6 @@ pub fn draw_notices(
         slot_y += h + gap;
         let home = Rect::new((right - w).round(), y, w, h);
         let home_knob = Rect::new(
-    let bullet_w = ctx.text_width_in("• ", BODY);
-    let step = body_h + lead;
             home.x - knob * 0.35 - reach,
             home.y - knob * 0.35 - reach,
             knob + 2.0 * reach,
@@ -1712,14 +1720,6 @@ pub fn draw_notices(
     out
 }
 
-/// Fuente de las letras de `draw_hint`: la del sistema, como el resto del aviso.
-const HINT_FONT: u8 = font::UI;
-
-/// Tamaño de los iconos de `draw_hint`: un poco más que una mayúscula.
-fn hint_icon(ctx: &mut Ctx) -> (f32, f32) {
-    let ch = ctx.fonts.cell_h;
-    let cap = ctx.renderer.glyph(ctx.fonts, 'H', HINT_FONT).map(|g| g.top).unwrap_or((ch * 0.6).round());
-    (cap, (cap * 1.4).round())
 /// Las primeras novedades de una versión en líneas de `width`: cada cambio en dos como mucho
 /// (`true` en la primera, que lleva el punto) y `max` en total. Devuelve también cuántos cambios
 /// se quedan fuera.
@@ -1790,6 +1790,14 @@ fn draw_news_footer(ctx: &mut Ctx, x: f32, y: f32, more: usize, link: bool) {
     }
 }
 
+/// Fuente de las letras de `draw_hint`: la del sistema, como el resto del aviso.
+const HINT_FONT: u8 = font::UI;
+
+/// Tamaño de los iconos de `draw_hint`: un poco más que una mayúscula.
+fn hint_icon(ctx: &mut Ctx) -> (f32, f32) {
+    let ch = ctx.fonts.cell_h;
+    let cap = ctx.renderer.glyph(ctx.fonts, 'H', HINT_FONT).map(|g| g.top).unwrap_or((ch * 0.6).round());
+    (cap, (cap * 1.4).round())
 }
 
 /// Ancho de un atajo dibujado con `draw_hint`.
@@ -1825,10 +1833,10 @@ fn draw_hint(ctx: &mut Ctx, keys: &str, right: f32, baseline: f32, color: Color)
 mod tests {
     use super::*;
 
-    fn row(pane: usize, project: &str, state: State) -> AgentRow {
+    fn row_with_agent(pane: usize, project: &str, agent: Option<Agent>, state: State) -> AgentRow {
         let status = Status {
             name: "Codex".into(),
-            agent: None,
+            agent,
             state,
             since: None,
             turn: None,
@@ -1838,6 +1846,10 @@ mod tests {
             precise: false,
         };
         AgentRow { pane, status, project: project.into(), topic: None, here: false, current: false }
+    }
+
+    fn row(pane: usize, project: &str, state: State) -> AgentRow {
+        row_with_agent(pane, project, None, state)
     }
 
     #[test]
@@ -1852,20 +1864,6 @@ mod tests {
         assert!(at(0.5).alpha() < 0.03);
     }
 
-    #[test]
-    fn agents_grouped_by_folder_most_urgent_first() {
-        let mut rows = vec![
-            row(1, "web", State::Idle),
-            row(2, "core", State::Working),
-            row(3, "", State::Idle),
-            row(4, "web", State::Waiting),
-            row(5, "core", State::Done(true)),
-        ];
-        group_agents(&mut rows);
-        let got: Vec<usize> = rows.iter().map(|a| a.pane).collect();
-        assert_eq!(got, [3, 4, 1, 5, 2]);
-    }
-}
     #[test]
     fn middle_click_archives_an_agent() {
         let mut list = SmartPane::new(Kind::Agents);
@@ -1884,3 +1882,40 @@ mod tests {
         assert_eq!(list.middle_press(10.0, 10.0), Intent::None);
     }
 
+    #[test]
+    fn agents_grouped_by_folder_most_urgent_first() {
+        let mut rows = vec![
+            row(1, "web", State::Idle),
+            row(2, "core", State::Working),
+            row(3, "", State::Idle),
+            row(4, "web", State::Waiting),
+            row(5, "core", State::Done(true)),
+        ];
+        group_agents(&mut rows, &crate::stats::WeekUsage::default());
+        let got: Vec<usize> = rows.iter().map(|a| a.pane).collect();
+        assert_eq!(got, [3, 4, 1, 5, 2]);
+    }
+
+    #[test]
+    fn agents_grouped_by_7_day_usage_then_state() {
+        let mut usage = crate::stats::WeekUsage::default();
+        usage.projects.insert("web".into(), (50_000, 12));
+        usage.projects.insert("core".into(), (10_000, 5));
+        usage.agents.entry("web".into()).or_default().insert(Agent::Claude, (50_000, 12));
+        usage.agents.entry("core".into()).or_default().insert(Agent::Claude, (8_000, 3));
+        usage.agents.entry("core".into()).or_default().insert(Agent::Codex, (2_000, 2));
+
+        let mut rows = vec![
+            row_with_agent(1, "core", Some(Agent::Codex), State::Waiting),
+            row_with_agent(2, "core", Some(Agent::Claude), State::Idle),
+            row_with_agent(3, "web", Some(Agent::Claude), State::Idle),
+            row_with_agent(4, "newproj", Some(Agent::Claude), State::Waiting),
+            row_with_agent(5, "core", Some(Agent::Claude), State::Working),
+            row_with_agent(6, "", Some(Agent::Codex), State::Idle),
+        ];
+        group_agents(&mut rows, &usage);
+        let got: Vec<usize> = rows.iter().map(|a| a.pane).collect();
+        // "": 6; "web" (50k): 3; "core" (10k): Claude Working (5), Claude Idle (2), Codex Waiting (1); "newproj" (0): 4.
+        assert_eq!(got, [6, 3, 5, 2, 1, 4]);
+    }
+}

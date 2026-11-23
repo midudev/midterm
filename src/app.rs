@@ -183,6 +183,12 @@ pub struct App {
     /// La última lectura del uso (la comparten las ventanas, con su número) y la que está en marcha.
     stats_data: Option<(u64, std::sync::Arc<crate::stats::Data>)>,
     stats_progress: Option<std::sync::Arc<crate::stats::Progress>>,
+    /// Uso de los últimos 7 días por carpeta y agente (para ordenar las terminales de la barra lateral).
+    sidebar_usage: crate::stats::WeekUsage,
+    sidebar_usage_due: Option<Instant>,
+    sidebar_usage_loading: bool,
+    /// Proyectos donde se ha usado un agente durante esta sesión (carpeta -> última marca temporal).
+    live_agent_projects: HashMap<PathBuf, u64>,
     preedit: Option<String>,
     hovered_block: Option<(usize, u64)>,
     hovered_link: Option<(usize, LinkHit)>,
@@ -245,14 +251,14 @@ pub struct App {
     procs: procglue::ProcsState,
     /// Avisos de agentes dentro de la ventana enfocada, dónde se dibujaron y el que está bajo el ratón.
     notices: Vec<crate::smart::Notice>,
+    /// Versiones nuevas de los agentes que aún no se han enseñado (llegaron con midterm detrás).
+    news: Vec<crate::updates::Updated>,
     notices_drawn: Vec<crate::smart::NoticeHit>,
     notice_hover: Option<(usize, crate::smart::NoticePart)>,
     /// Panel inteligente bajo el ratón.
     smart_hover: Option<usize>,
     /// Último repintado del panel de agentes para poner al día sus duraciones (de cada ventana).
     smart_tick: Option<Instant>,
-    /// Versiones nuevas de los agentes que aún no se han enseñado (llegaron con midterm detrás).
-    news: Vec<crate::updates::Updated>,
     /// Destello del panel al que se acaba de ir (desde el panel de agentes, un aviso o ⌘J).
     flash: Option<(usize, Instant)>,
     /// Barra lateral de agentes (ver `crate::sidebar`).
@@ -405,6 +411,10 @@ impl App {
             stats: None,
             stats_data: None,
             stats_progress: None,
+            sidebar_usage: crate::stats::WeekUsage::default(),
+            sidebar_usage_due: None,
+            sidebar_usage_loading: false,
+            live_agent_projects: HashMap::new(),
             preedit: None,
             hovered_block: None,
             hovered_link: None,
@@ -445,6 +455,7 @@ impl App {
             ports: Default::default(),
             procs: Default::default(),
             notices: Vec::new(),
+            news: Vec::new(),
             notices_drawn: Vec::new(),
             notice_hover: None,
             smart_hover: None,
@@ -455,7 +466,6 @@ impl App {
             home_models: HashMap::new(),
             home_models_fetching: std::collections::HashSet::new(),
             home_models_fetched: std::collections::HashSet::new(),
-            news: Vec::new(),
             voice: None,
             webs: HashMap::new(),
             web_auto: Default::default(),
@@ -3712,10 +3722,18 @@ impl ApplicationHandler<UserEvent> for App {
                 // Ha arrancado o terminado un agente (cambia el logo de su pestaña) o ha cambiado
                 // el tema de su conversación (Claude Code `/goal`, Antigravity).
                 let mut redraw = false;
+                let mut agent_cwd = None;
                 let agy_query = self.panes.get_mut(&pid).and_then(|p| {
-                    redraw |= p.refresh_agent();
+                    let changed = p.refresh_agent();
+                    if changed && p.agent.is_some() {
+                        agent_cwd = p.cwd();
+                    }
+                    redraw |= changed;
                     p.refresh_goal(&mut redraw)
                 });
+                if let Some(dir) = agent_cwd {
+                    self.record_agent_project(&dir);
+                }
                 if let Some(query) = agy_query {
                     let proxy = self.proxy.clone();
                     std::thread::spawn(move || {
@@ -3790,6 +3808,13 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Voice(gen, ev) => self.voice_event(gen, ev),
             UserEvent::Mcp(call) => self.mcp_call(*call),
             UserEvent::Stats(data) => self.stats_loaded(*data),
+            UserEvent::SidebarUsage(usage) => {
+                self.sidebar_usage = usage;
+                self.sidebar_usage_loading = false;
+                self.sidebar_usage_due = Some(Instant::now() + Duration::from_secs(300));
+                self.refresh_home_projects();
+                self.redraw_all();
+            },
             UserEvent::HomeModels(agent, list) => self.home_models_loaded(agent, list),
             UserEvent::AgentTopic(pid, id, title) => {
                 if self.panes.get_mut(&pid).is_some_and(|p| p.apply_agent_topic(&id, title)) && self.switch_to_pane(pid) {
@@ -3797,6 +3822,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             },
             UserEvent::Menu(action) => self.handle_menu(action),
+            UserEvent::AgentsUpdated(list) => self.agents_updated(list),
             UserEvent::McpConnected(agents) => {
                 let names: Vec<String> = agents.into_iter().map(crate::agentstatus::agent_name).collect();
                 self.toast(i18n::tf(S::McpConnected, &[&names.join(", ")]));
@@ -3822,7 +3848,6 @@ impl ApplicationHandler<UserEvent> for App {
                 self.agent_event(pane, Some((ok, secs)));
             },
             UserEvent::CommandDone { pane, exit, secs } => {
-            UserEvent::AgentsUpdated(list) => self.agents_updated(list),
                 self.switch_to_pane(pane);
                 let ok = exit.unwrap_or(0) == 0;
                 if self.tabs.iter().any(|t| t.root.is_folded(pane)) {
@@ -3960,6 +3985,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 if f {
                     self.reload_config(false);
+                    self.show_news();
                     if self.diff.is_some() {
                         self.reload_diff();
                     }
@@ -3985,7 +4011,6 @@ impl ApplicationHandler<UserEvent> for App {
                 Ime::Preedit(text, _) => {
                     self.preedit = (!text.is_empty()).then_some(text);
                     self.redraw();
-                    self.show_news();
                 },
                 Ime::Commit(text) => {
                     self.preedit = None;
@@ -4323,6 +4348,7 @@ impl App {
                         self.focused = it.next() != Some("0");
                         if self.focused {
                             self.stamp = self.next_stamp();
+                            self.show_news();
                         }
                     },
                     Some("window") => self.do_action(Action::NewWindow),
@@ -4348,7 +4374,6 @@ impl App {
                     Some("tabdrag") => {
                         // Agarra la pestaña I por el centro y la lleva a (X, Y), en puntos.
                         let mut n = || it.next().and_then(|n| n.parse::<f32>().ok());
-                            self.show_news();
                         let (Some(i), Some(x), Some(y)) = (n(), n(), n()) else { continue };
                         let (i, s) = (i as usize, self.gfx.as_ref().map_or(1.0, |g| g.scale));
                         let pill = self.layout.bar.as_ref().and_then(|b| b.tabs.get(i)).map(|h| h.pill);
@@ -4359,6 +4384,7 @@ impl App {
                         }
                     },
                     Some("tabcancel") => self.cancel_tab_drag(),
+                    Some("news") => self.agents_updated(newsglue::bench_news()),
                     Some("notices") => {
                         // Avisos de muestra, ya entrados y sin caducar, para capturarlos: uno
                         // terminado, uno que espera y uno que ha fallado. Se pintan como en la
@@ -4384,12 +4410,12 @@ impl App {
                                 place: place.into(),
                                 text: text.into(),
                                 permission: state == State::Waiting,
-                    Some("news") => self.agents_updated(newsglue::bench_news()),
                                 detail: (state == State::Waiting).then(|| "rm -rf dist && npm run build".into()),
                                 state,
                                 until,
                                 born,
                                 slot: None,
+                                news: None,
                             })
                             .collect();
                     },
@@ -4415,7 +4441,6 @@ impl App {
                         let (Some(x), Some(y)) = (n(), n()) else { continue };
                         let s = self.gfx.as_ref().map_or(1.0, |g| g.scale);
                         self.mouse.outside = false;
-                                news: None,
                         self.on_mouse_move(x * s, y * s);
                         self.on_mouse_button(ElementState::Pressed, MouseButton::Left);
                         self.on_mouse_button(ElementState::Released, MouseButton::Left);

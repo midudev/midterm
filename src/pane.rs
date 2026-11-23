@@ -86,6 +86,8 @@ pub enum UserEvent {
     AgentsUpdated(Vec<crate::updates::Updated>),
     /// Uso de los agentes leído en otro hilo (ver `crate::stats`).
     Stats(Box<crate::stats::Data>),
+    /// Uso de los últimos 7 días para ordenar las terminales de la barra lateral.
+    SidebarUsage(crate::stats::WeekUsage),
     /// Modelos disponibles de un agente leídos en segundo plano (ver `crate::models`).
     HomeModels(crate::agents::Agent, Vec<crate::models::ModelOption>),
     /// Título resumido de una conversación de Antigravity leído en segundo plano (ver `crate::goal`).

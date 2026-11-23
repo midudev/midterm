@@ -179,7 +179,7 @@ impl App {
                 a.current = true;
             }
         }
-        smart::group_agents(&mut out);
+        smart::group_agents(&mut out, &self.sidebar_usage);
         (out, unseen)
     }
 
