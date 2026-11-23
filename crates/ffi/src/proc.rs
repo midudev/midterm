@@ -81,6 +81,18 @@ pub fn bsd_info(pid: i32) -> Option<BsdInfo> {
     unsafe { pid_info(pid, libc::PROC_PIDTBSDINFO) }
 }
 
+/// `PROC_PIDCOALITIONINFO` (no está en `libc`): `proc_pidcoalitioninfo`, los ids de las
+/// coaliciones del proceso (de recursos y de jetsam) y tres reservados.
+const PROC_PIDCOALITIONINFO: c_int = 20;
+
+/// Coalición (la de recursos) del proceso. macOS mete en la de una app todo lo que arranca desde
+/// ella, aunque acabe colgando de `launchd` (`nohup`, `setsid`, demonios).
+pub fn coalition(pid: i32) -> Option<u64> {
+    // SAFETY: `[u64; 5]` tiene la forma de `proc_pidcoalitioninfo`: cinco `uint64_t`.
+    let info: [u64; 5] = unsafe { pid_info(pid, PROC_PIDCOALITIONINFO) }?;
+    (info[0] != 0).then_some(info[0])
+}
+
 /// `PROC_PIDTASKALLINFO`: el proceso y su tarea (tiempo de CPU, hilos, memoria) de una vez.
 /// Falla con los procesos de otros usuarios.
 pub fn task_all_info(pid: i32) -> Option<TaskAllInfo> {
@@ -371,6 +383,9 @@ mod tests {
         let raw = args(me as i32, arg_max()).unwrap();
         assert!(i32::from_ne_bytes(raw[..4].try_into().unwrap()) >= 1);
         assert!(children(std::os::unix::process::parent_id()).contains(&me));
+        // El test va en la coalición de quien lo lanza (la terminal, cargo).
+        let parent = std::os::unix::process::parent_id() as i32;
+        assert!(coalition(me as i32).is_some_and(|c| Some(c) == coalition(parent)));
         assert!(sysctl_u64("hw.memsize").unwrap() > 0);
         assert!(cpu_ticks().is_some() && vm_stats().is_some());
         assert!(login_shell().is_some_and(|s| s.starts_with('/')));

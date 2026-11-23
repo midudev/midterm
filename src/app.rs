@@ -4080,6 +4080,9 @@ impl ApplicationHandler<UserEvent> for App {
         // Cierra los PTYs (SIGHUP a cada shell, sin esperar a que acaben: ver `Drop for Pane`)
         // antes de soltar las ventanas.
         self.panes.clear();
+        // Lo que siga corriendo (`nohup`, demonios de los agentes) dejaría la app en el Dock
+        // «en segundo plano» aunque este proceso ya haya acabado.
+        crate::coalition::close(crate::pane::HANGUP_GRACE);
     }
 }
 

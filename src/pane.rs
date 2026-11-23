@@ -401,14 +401,14 @@ pub struct Pane {
 }
 
 /// Lo que tiene la shell para acabar tras el SIGHUP (historial, `zshexit`…) antes del SIGKILL.
-const HANGUP_GRACE: Duration = Duration::from_secs(3);
+pub const HANGUP_GRACE: Duration = Duration::from_secs(3);
 
 impl Drop for Pane {
     /// Soltar el PTY de alacritty manda SIGHUP a la shell y espera a que acabe. En el hilo
     /// principal, una shell lenta en salir congelaba la app al cerrar la pestaña, y una que no
     /// muere con SIGHUP (`trap '' HUP`) la dejaba viva y sin ventanas tras ⌘Q (winit las cierra
     /// antes de llamar a `exiting`). El SIGHUP sale ya; la espera va en otro hilo, que pasado
-    /// `HANGUP_GRACE` la mata. Al salir de la app no se espera a nadie.
+    /// `HANGUP_GRACE` la mata. Al salir de la app no se espera aquí: ver `coalition::close`.
     fn drop(&mut self) {
         let Some(pty) = self.pty.take() else { return };
         // La shell es hija nuestra y no se ha recogido (solo la recoge `pty`): el pid es suyo.

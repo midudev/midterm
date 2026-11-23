@@ -13,6 +13,7 @@ mod blocks;
 mod boxdraw;
 mod branches;
 mod clipboard;
+mod coalition;
 mod config;
 mod diff;
 mod diffedit;
