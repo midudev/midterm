@@ -238,6 +238,8 @@ pub struct App {
     new_windows: Vec<windows::NewWindow>,
     /// Orden en que se activan las ventanas: `stamp` es el de esta.
     stamp_seq: u64,
+    /// La sesión se guarda sola cada poco (ver `sessionglue::Autosave`).
+    autosave: sessionglue::Autosave,
     stamp: u64,
     /// Pestaña que se está arrastrando y lo que dibuja esta ventana mientras tanto.
     tab_drag: Option<tabdrag::TabDrag>,
@@ -448,6 +450,7 @@ impl App {
             focus_pane: None,
             new_windows: Vec::new(),
             stamp_seq: 0,
+            autosave: Default::default(),
             stamp: 0,
             tab_drag: None,
             drag_hint: None,
@@ -4078,6 +4081,9 @@ impl ApplicationHandler<UserEvent> for App {
         }
         let mut wake = self.tab_drag_tick();
         if let Some(t) = self.web_auto_wake() {
+            wake = Some(wake.map_or(t, |w: Instant| w.min(t)));
+        }
+        if let Some(t) = self.autosave_tick() {
             wake = Some(wake.map_or(t, |w: Instant| w.min(t)));
         }
         #[cfg(feature = "bench")]

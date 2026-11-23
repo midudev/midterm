@@ -1,7 +1,8 @@
 //! Sesión guardada: al salir (⌘Q, o al apagar o cerrar la sesión de macOS) se apunta dónde estaba
 //! cada ventana, sus pestañas y paneles y lo que se veía en cada terminal; al volver a abrir
 //! midterm sale todo igual. Cerrar la última ventana no guarda nada (solo su sitio en la pantalla):
-//! es como en Terminal, cerrar es tirar.
+//! es como en Terminal, cerrar es tirar. Mientras está abierta también se guarda sola cada poco
+//! (`save_live`), así que si se cierra de golpe (un cuelgue, macOS que la mata) vuelve casi todo.
 //!
 //! Lo que había en cada terminal se guarda como texto con sus colores (secuencias ANSI), con las
 //! líneas partidas solo donde lo estaban de verdad: al recuperarlo a otro ancho se recoloca igual
@@ -219,6 +220,44 @@ pub fn save(session: &Session, screens: &[(String, Vec<u8>)]) -> std::io::Result
     Ok(())
 }
 
+/// Guarda la sesión con midterm abierta, sobre la que hay: escribe los terminales que han cambiado
+/// (`fresh`, con nombres que no se han usado), cambia `session.toml` de una vez y luego borra lo
+/// que ya no nombra. Si se corta a medias (el cuelgue que esto quiere cubrir), el `session.toml`
+/// que queda está entero y sus ficheros, en su sitio.
+pub fn save_live(session: &Session, fresh: &[(String, Vec<u8>)]) -> std::io::Result<()> {
+    write_live(&dir(), session, fresh)
+}
+
+fn write_live(cur: &std::path::Path, session: &Session, fresh: &[(String, Vec<u8>)]) -> std::io::Result<()> {
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(cur)?;
+    let write = |name: &str, bytes: &[u8]| -> std::io::Result<()> {
+        let mut f = OpenOptions::new().create_new(true).write(true).mode(0o600).open(cur.join(name))?;
+        f.write_all(bytes)
+    };
+    for (name, bytes) in fresh {
+        write(name, bytes)?;
+    }
+    let text = toml::to_string(session).map_err(std::io::Error::other)?;
+    let _ = std::fs::remove_file(cur.join("session.toml.new"));
+    write("session.toml.new", text.as_bytes())?;
+    std::fs::rename(cur.join("session.toml.new"), cur.join("session.toml"))?;
+    let used: std::collections::HashSet<&str> = session
+        .windows
+        .iter()
+        .flat_map(|w| &w.tabs)
+        .flat_map(|t| &t.nodes)
+        .filter_map(|n| n.screen.as_deref())
+        .collect();
+    for e in std::fs::read_dir(cur)?.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if name.ends_with(".ans") && !used.contains(&*name) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    Ok(())
+}
+
 pub fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -247,6 +286,15 @@ pub fn local_time(secs: u64, format: &str) -> String {
 pub fn capture(s: &mut Shared, resume: bool) -> (Vec<u8>, Vec<BlockState>) {
     if s.term.mode().contains(TermMode::ALT_SCREEN) {
         s.term.swap_alt();
+    }
+    snapshot(s, resume).unwrap_or_default()
+}
+
+/// Como `capture`, pero sin tocar el terminal, para guardar con midterm abierta. `None` si hay un
+/// programa a pantalla completa: lo de debajo no se puede leer sin quitarlo.
+pub fn snapshot(s: &Shared, resume: bool) -> Option<(Vec<u8>, Vec<BlockState>)> {
+    if s.term.mode().contains(TermMode::ALT_SCREEN) {
+        return None;
     }
     let cursor = s.term.grid().cursor.point.line.0;
     let skip = match s.blocks.back() {
@@ -283,7 +331,7 @@ pub fn capture(s: &mut Shared, resume: bool) -> (Vec<u8>, Vec<BlockState>) {
             started: b.started.is_some(),
         })
         .collect();
-    (screen, blocks)
+    Some((screen, blocks))
 }
 
 /// Primera fila del bloque `id` (la de más arriba con su marca), buscando desde `from` hacia
@@ -378,9 +426,14 @@ impl Pen {
 
 /// `base`: 38 (texto), 48 (fondo) o 58 (subrayado). Los colores por defecto no se escriben.
 fn sgr_color(out: &mut Vec<u8>, base: u8, c: Color) {
-    let s = match c {
-        Color::Spec(rgb) => format!(";{base};2;{};{};{}", rgb.r, rgb.g, rgb.b),
-        Color::Indexed(i) => format!(";{base};5;{i}"),
+    use std::io::Write;
+    match c {
+        Color::Spec(rgb) => {
+            let _ = write!(out, ";{base};2;{};{};{}", rgb.r, rgb.g, rgb.b);
+        },
+        Color::Indexed(i) => {
+            let _ = write!(out, ";{base};5;{i}");
+        },
         Color::Named(n) => {
             let n = n as usize;
             let dim = NamedColor::DimBlack as usize;
@@ -389,16 +442,15 @@ fn sgr_color(out: &mut Vec<u8>, base: u8, c: Color) {
                 _ if (dim..dim + 8).contains(&n) => n - dim,
                 _ => return,
             };
-            match base {
-                38 if i < 8 => format!(";{}", 30 + i),
-                38 => format!(";{}", 90 + i - 8),
-                48 if i < 8 => format!(";{}", 40 + i),
-                48 => format!(";{}", 100 + i - 8),
-                _ => format!(";{base};5;{i}"),
-            }
+            let _ = match base {
+                38 if i < 8 => write!(out, ";{}", 30 + i),
+                38 => write!(out, ";{}", 90 + i - 8),
+                48 if i < 8 => write!(out, ";{}", 40 + i),
+                48 => write!(out, ";{}", 100 + i - 8),
+                _ => write!(out, ";{base};5;{i}"),
+            };
         },
-    };
-    out.extend_from_slice(s.as_bytes());
+    }
 }
 
 /// ¿Se ve algo en la celda? Un espacio con fondo, subrayado o una marca de bloque (el prompt
@@ -411,8 +463,11 @@ fn visible(cell: &Cell) -> bool {
 }
 
 fn write_link(out: &mut Vec<u8>, link: Option<&Hyperlink>) {
+    use std::io::Write;
     match link {
-        Some(l) => out.extend_from_slice(format!("\x1b]8;id={};{}\x1b\\", l.id(), l.uri()).as_bytes()),
+        Some(l) => {
+            let _ = write!(out, "\x1b]8;id={};{}\x1b\\", l.id(), l.uri());
+        },
         None => out.extend_from_slice(b"\x1b]8;;\x1b\\"),
     }
 }
@@ -614,6 +669,32 @@ mod tests {
         assert_eq!(json_str(json, "sessionId"), Some("d8fa8fa6-c2aa-408d-beb5-71637c3c78fb"));
         assert_eq!(json_str(r#"{"sessionId" : "a b"}"#, "sessionId"), Some("a b"));
         assert!(!valid_id("a b") && !valid_id("$(rm)") && valid_id("d8fa8fa6-c2aa"));
+    }
+
+    #[test]
+    fn live_save_keeps_only_what_the_session_names() {
+        let dir = std::env::temp_dir().join(format!("midterm-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let node = |screen: &str| NodeState { kind: "term".into(), screen: Some(screen.into()), ..Default::default() };
+        let tab = |nodes| TabState { focused: 0, nodes };
+        let mut s = Session::new();
+        s.windows =
+            vec![WinState { tabs: vec![tab(vec![node("1-1.ans")]), tab(vec![node("1-2.ans")])], ..Default::default() }];
+        write_live(&dir, &s, &[("1-1.ans".into(), b"a".to_vec()), ("1-2.ans".into(), b"b".to_vec())]).unwrap();
+        // La segunda vez: un terminal ha cambiado (fichero nuevo), el otro sigue igual y se ha
+        // cerrado una pestaña que no tenía nada.
+        s.windows[0].tabs[1] = tab(vec![node("1-3.ans")]);
+        write_live(&dir, &s, &[("1-3.ans".into(), b"c".to_vec())]).unwrap();
+        let mut names: Vec<_> =
+            std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        crate::sort::ascending(&mut names);
+        assert_eq!(names, ["1-1.ans", "1-3.ans", "session.toml"]);
+        let back: Session = toml::from_str(&std::fs::read_to_string(dir.join("session.toml")).unwrap()).unwrap();
+        assert_eq!(back.windows[0].tabs[1].nodes[0].screen.as_deref(), Some("1-3.ans"));
+        // Un nombre ya usado no pisa lo que hay: falla y el session.toml de antes sigue entero.
+        assert!(write_live(&dir, &s, &[("1-1.ans".into(), b"x".to_vec())]).is_err());
+        assert_eq!(std::fs::read(dir.join("1-1.ans")).unwrap(), b"a");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
