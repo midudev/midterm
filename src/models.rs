@@ -231,7 +231,7 @@ fn gemini_models() -> Vec<ModelOption> {
 
 /// Menú de Copilot a partir de su catálogo (unos 30 modelos): `auto`, lo más reciente de cada
 /// familia y, al final, el modelo configurado y los últimos usados si se han quedado fuera
-/// (versiones antiguas, BYOK, locales…).
+/// (versiones antiguas, BYOK, locales…). Estos dos entran siempre; el resto, hasta `MENU_MAX`.
 fn copilot_menu(catalog: Vec<ModelOption>) -> Vec<ModelOption> {
     let mut out = vec![ModelOption::new("auto", "Auto")];
     for m in latest_per_family(catalog) {
@@ -253,10 +253,11 @@ fn copilot_menu(catalog: Vec<ModelOption>) -> Vec<ModelOption> {
         .into_iter()
         .flatten()
         .filter_map(serde_json::Value::as_str);
-    for id in configured.into_iter().chain(recent) {
-        push_unique(&mut out, id, &copilot_label(id.trim()));
+    let pinned: Vec<&str> = configured.into_iter().chain(recent).map(str::trim).collect();
+    for id in &pinned {
+        push_unique(&mut out, id, &copilot_label(id));
     }
-    out
+    top(&out, &pinned)
 }
 
 /// Deja solo la versión más alta de cada familia, conservando el orden del catálogo. La familia
@@ -387,24 +388,136 @@ fn parse_junie(s: &str) -> Vec<ModelOption> {
         push_unique(&mut out, id, label);
     }
     crate::sort::by_cached_key(&mut out, |m| {
-        let (line, version) = model_line(&m.label);
-        (line, std::cmp::Reverse(version))
+        let Line { words, version, .. } = model_line(&m.label);
+        (words, std::cmp::Reverse(version))
     });
     out
 }
 
-/// `GPT-6.2 Sol` → (`["gpt", "sol"]`, `[6, 2]`): las palabras sin la versión y la versión.
-fn model_line(label: &str) -> (Vec<String>, Vec<u32>) {
+/// Un nombre de modelo troceado: `GPT-6.2 Sol (High)` → línea `["gpt", "sol"]`, versión `[6, 2]`
+/// y variante `high` (lo que va entre paréntesis al final: esfuerzo, sabor…).
+struct Line {
+    words: Vec<String>,
+    version: Vec<u32>,
+    variant: String,
+}
+
+fn model_line(label: &str) -> Line {
+    let label = label.trim();
+    let (base, variant) = match label.strip_suffix(')').and_then(|s| s.rsplit_once('(')) {
+        Some((base, v)) => (base, v.trim().to_lowercase()),
+        None => (label, String::new()),
+    };
     let mut words = Vec::new();
     let mut version = Vec::new();
-    for w in label.split([' ', '-']).filter(|w| !w.is_empty()) {
-        if version.is_empty() && w.starts_with(|c: char| c.is_ascii_digit()) {
+    for w in base.split([' ', '-']).filter(|w| !w.is_empty()) {
+        // Solo dígitos y puntos: `120B` (GPT-OSS 120B) o `K3` (Kimi K3) son parte del nombre.
+        if version.is_empty()
+            && w.starts_with(|c: char| c.is_ascii_digit())
+            && w.chars().all(|c| c.is_ascii_digit() || c == '.')
+        {
             version = w.split('.').map(|n| n.parse().unwrap_or(0)).collect();
         } else {
             words.push(w.to_lowercase());
         }
     }
-    (words, version)
+    Line { words, version, variant }
+}
+
+/// Cuántos modelos enseña como mucho el selector de la pantalla de inicio.
+pub const MENU_MAX: usize = 10;
+
+/// Palabras de las líneas ligeras o de prueba, que ceden el sitio a las principales.
+const MINOR_WORDS: &[&str] = &["haiku", "flash", "lite", "mini", "nano", "preview"];
+
+/// Modelos gratuitos, que entran siempre en el menú (ocupan uno de los `MENU_MAX` huecos).
+const FREE: &[&str] = &["junie-lite"];
+
+/// Los `MENU_MAX` modelos más importantes de `list`, en el orden en que llegan. Los de `keep` (el
+/// elegido, los últimos usados…) y los gratuitos (`FREE`) entran siempre que estén en la lista,
+/// aunque se pase del tope.
+///
+/// De más a menos importante:
+/// 1. La versión más nueva de cada línea (`Claude Opus`, `GPT Sol`…), si es de la última
+///    generación de su marca y no es ligera (`Haiku`, `Flash`, `Lite`…). Se reparten por turnos
+///    entre marcas para que una sola no se quede con todo.
+/// 2. Las demás líneas al día (ligeras o de una generación anterior), también por turnos.
+/// 3. Versiones anteriores y el resto de variantes (`(Low)`, `(XHigh)`…), en el orden del CLI.
+pub fn top(list: &[ModelOption], keep: &[&str]) -> Vec<ModelOption> {
+    if list.len() <= MENU_MAX {
+        return list.to_vec();
+    }
+    let mut chosen: Vec<bool> =
+        list.iter().map(|m| keep.contains(&m.id.as_str()) || FREE.contains(&m.id.as_str())).collect();
+    let mut room = MENU_MAX.saturating_sub(chosen.iter().filter(|&&c| c).count());
+    for i in importance_order(list) {
+        if room == 0 {
+            break;
+        }
+        if !chosen[i] {
+            chosen[i] = true;
+            room -= 1;
+        }
+    }
+    list.iter().zip(chosen).filter(|(_, c)| *c).map(|(m, _)| m.clone()).collect()
+}
+
+/// Índices de `list` de más a menos importante (ver `top`).
+fn importance_order(list: &[ModelOption]) -> Vec<usize> {
+    let lines: Vec<Line> = list.iter().map(|m| model_line(&m.label)).collect();
+    let brand = |i: usize| lines[i].words.first().map_or("", String::as_str);
+    // Variante preferida de cada línea y versión: sin variante o `high`, luego `medium`, luego la
+    // primera que dé el CLI.
+    let variant_rank = |l: &Line| match l.variant.as_str() {
+        "" | "high" => 0,
+        "medium" => 1,
+        _ => 2,
+    };
+    let mut tiers: [Vec<usize>; 3] = Default::default();
+    for (i, l) in lines.iter().enumerate() {
+        let same_line = || lines.iter().enumerate().filter(|(_, o)| o.words == l.words);
+        let newest = same_line().all(|(_, o)| o.version <= l.version);
+        let preferred = same_line()
+            .filter(|(_, o)| o.version == l.version)
+            .min_by_key(|&(j, o)| (variant_rank(o), j))
+            .is_some_and(|(j, _)| j == i);
+        let brand_gen = lines
+            .iter()
+            .enumerate()
+            .filter(|&(j, _)| brand(j) == brand(i))
+            .filter_map(|(_, o)| o.version.first())
+            .max();
+        let current_gen = l.version.first().is_none_or(|g| Some(g) == brand_gen);
+        let minor = l.words.iter().any(|w| MINOR_WORDS.contains(&w.as_str()));
+        let tier = match (newest && preferred, current_gen && !minor) {
+            (false, _) => 2,
+            (true, false) => 1,
+            (true, true) => 0,
+        };
+        tiers[tier].push(i);
+    }
+    let [main, rest, old] = tiers;
+    let mut out = Vec::with_capacity(list.len());
+    for tier in [main, rest] {
+        // Por marcas, en el orden en que aparecen; dentro de cada una, de la versión más alta a
+        // la más baja y, a igualdad, en el orden del CLI.
+        let mut brands: Vec<Vec<usize>> = Vec::new();
+        for i in tier {
+            match brands.iter_mut().find(|b| brand(b[0]) == brand(i)) {
+                Some(b) => b.push(i),
+                None => brands.push(vec![i]),
+            }
+        }
+        for b in &mut brands {
+            crate::sort::by_key(b, |&i| (std::cmp::Reverse(lines[i].version.clone()), i));
+        }
+        let rounds = brands.iter().map(Vec::len).max().unwrap_or(0);
+        for r in 0..rounds {
+            out.extend(brands.iter().filter_map(|b| b.get(r)));
+        }
+    }
+    out.extend(old);
+    out
 }
 
 /// `cursor-agent models`: líneas `id - Nombre legible (default)` o `id`.
@@ -487,6 +600,77 @@ mod tests {
                 "gpt-5.6-sol",
             ]
         );
+    }
+
+    fn labels(list: &[ModelOption]) -> Vec<&str> {
+        list.iter().map(|m| m.label.as_str()).collect()
+    }
+
+    #[test]
+    fn top_keeps_newest_main_lines_shared_between_brands() {
+        let json = r#"{"models": [
+            {"id": "gemini-3-flash-preview", "displayName": "Gemini 3 Flash Preview"},
+            {"id": "grok-4.6", "displayName": "Grok 4.6"},
+            {"id": "grok-4.7", "displayName": "Grok 4.7"},
+            {"id": "claude-sonnet-5-5", "displayName": "Claude Sonnet 5.5"},
+            {"id": "claude-haiku-5-5", "displayName": "Claude Haiku 5.5"},
+            {"id": "claude-opus-4-8", "displayName": "Claude Opus 4.8"},
+            {"id": "claude-opus-5-5", "displayName": "Claude Opus 5.5"},
+            {"id": "claude-fable-5-2", "displayName": "Claude Fable 5.2"},
+            {"id": "gpt-5.5", "displayName": "GPT-5.5"},
+            {"id": "gpt-6.2-astra", "displayName": "GPT-6.2 Astra"},
+            {"id": "gpt-6-luna", "displayName": "GPT-6 Luna"},
+            {"id": "gpt-6.2-sol", "displayName": "GPT-6.2 Sol"},
+            {"id": "gpt-6.1-terra", "displayName": "GPT-6.1 Terra"},
+            {"id": "gemini-3.8-flash", "displayName": "Gemini 3.8 Flash"},
+            {"id": "gemini-4-argon", "displayName": "Gemini 4 Argon"},
+            {"id": "gemini-4-carbon", "displayName": "Gemini 4 Carbon"},
+            {"id": "gemini-4-hydrogen", "displayName": "Gemini 4 Hydrogen"},
+            {"id": "gemini-4-neon", "displayName": "Gemini 4 Neon"},
+            {"id": "junie-lite", "displayName": "Junie Lite"}
+        ]}"#;
+        let all = parse_junie(json);
+        // Junie Lite es gratis y entra siempre, aunque sea ligera.
+        assert_eq!(
+            labels(&top(&all, &[])),
+            [
+                "Claude Fable 5.2", "Claude Opus 5.5", "Claude Sonnet 5.5", "Gemini 4 Argon", "Gemini 4 Carbon",
+                "Gemini 4 Hydrogen", "GPT-6.2 Astra", "GPT-6.2 Sol", "Grok 4.7", "Junie Lite",
+            ]
+        );
+        // El modelo elegido entra aunque sea antiguo, y desplaza al último de los demás.
+        let kept = top(&all, &["claude-opus-4-8"]);
+        assert_eq!(kept.len(), MENU_MAX);
+        assert!(labels(&kept).contains(&"Claude Opus 4.8"));
+        assert!(labels(&kept).contains(&"Junie Lite"));
+        assert!(!labels(&kept).contains(&"Gemini 4 Hydrogen"));
+    }
+
+    #[test]
+    fn top_takes_one_effort_per_line_first() {
+        let out = "gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\n\
+            gemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-4-carbon-medium\tGemini 4 Carbon (Medium)\n\
+            gemini-4-carbon-high\tGemini 4 Carbon (High)\ngemini-4-carbon-low\tGemini 4 Carbon (Low)\n\
+            gemini-pro-orchestrator-neon\tOrchestrator (Neon)\ngemini-pro-orchestrator\tOrchestrator (Carbon)\n\
+            gemini-3.8-flash-high\tGemini 3.8 Flash (High)\ngemini-3.8-flash-low\tGemini 3.8 Flash (Low)\n\
+            claude-opus-5-5-low\tClaude Opus 5.5 (Low)\nclaude-opus-5-5-medium\tClaude Opus 5.5 (Medium)\n\
+            claude-opus-5-5-high\tClaude Opus 5.5 (High)\ngpt-oss-120b-medium\tGPT-OSS 120B (Medium)\n";
+        // Primero una variante de cada línea (`High`, o la primera); luego el resto, en el orden del
+        // CLI, hasta llenar: se quedan fuera la segunda Orchestrator, Flash (Low) y Opus (Low/Medium).
+        assert_eq!(
+            labels(&top(&parse_agy(out), &[])),
+            [
+                "Gemini 4 Neon (High)", "Gemini 4 Neon (XHigh)", "Gemini 4 Neon (Low)", "Gemini 4 Carbon (Medium)",
+                "Gemini 4 Carbon (High)", "Gemini 4 Carbon (Low)", "Orchestrator (Neon)", "Gemini 3.8 Flash (High)",
+                "Claude Opus 5.5 (High)", "GPT-OSS 120B (Medium)",
+            ]
+        );
+    }
+
+    #[test]
+    fn top_leaves_short_lists_alone() {
+        let list: Vec<_> = (1..=MENU_MAX).map(|i| ModelOption::new(format!("m-{i}"), format!("M {i}"))).collect();
+        assert_eq!(top(&list, &[]), list);
     }
 
     #[test]

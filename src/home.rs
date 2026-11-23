@@ -246,6 +246,13 @@ fn prefs_path() -> PathBuf {
     config::data_dir().join("home")
 }
 
+/// Lo que enseña el selector de modelos de `agent`: los `models::MENU_MAX` más importantes de
+/// `list` y, aunque no lo sea, el que ya se eligió (para que siga con su nombre y su marca).
+fn menu_models(agent: Agent, list: &[ModelOption], selected: &HashMap<String, String>) -> Vec<ModelOption> {
+    let chosen = LAUNCHERS.iter().filter(|l| l.agent == agent).filter_map(|l| selected.get(l.bin)).map(String::as_str);
+    models::top(list, &chosen.collect::<Vec<_>>())
+}
+
 fn load_prefs() -> (Option<String>, bool, HashMap<String, String>) {
     let s = std::fs::read_to_string(prefs_path()).unwrap_or_default();
     let get = |k: &str| s.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).map(str::trim);
@@ -531,7 +538,7 @@ impl Home {
         let mut models = HashMap::new();
         for &i in &agents {
             let a = LAUNCHERS[i].agent;
-            models.insert(a, models::instant_models(a));
+            models.insert(a, menu_models(a, &models::instant_models(a), &selected_models));
         }
         let branch = git_branch(&cwd);
         Home {
@@ -590,7 +597,7 @@ impl Home {
     pub fn set_models(&mut self, agent: Agent, list: Vec<ModelOption>) {
         self.models_loading.remove(&agent);
         if !list.is_empty() {
-            self.models.insert(agent, list);
+            self.models.insert(agent, menu_models(agent, &list, &self.selected_models));
         }
         if self.menu == Some(Menu::Model) && self.current_agent() == agent {
             self.menu_sel = self.current_model_index();
