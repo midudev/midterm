@@ -10,12 +10,13 @@
 //! Lo que pasa en una vista llega como `Event` a quien diga `set_handler`, con el `View::id`.
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use block2::RcBlock;
+use block2::{DynBlock, RcBlock};
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, AnyProtocol, Bool, ClassBuilder, Sel};
 use objc2::{class, msg_send, sel, MainThreadMarker};
@@ -51,10 +52,35 @@ type KeyFilter = fn(usize, u16, &str) -> bool;
 
 static KEYS: OnceLock<KeyFilter> = OnceLock::new();
 
+#[derive(Default)]
+struct NavState {
+    /// Última petición principal vista en `decidePolicyForNavigationAction:` (para conservar
+    /// método y cabeceras al reescribir una respuesta local con `upgrade-insecure-requests`).
+    last_request: Option<Retained<AnyObject>>,
+    /// Generación actual: al cambiar de navegación, parar o soltar la vista se incrementa para
+    /// descartar cualquier reescritura en curso.
+    gen: u64,
+    /// Hay una descarga en curso para reescribir la CSP local (mantiene `View::loading()` a true).
+    rewriting: bool,
+    /// Tarea `NSURLSessionDataTask` en curso para la reescritura.
+    task: Option<Retained<AnyObject>>,
+    /// URL que debe dejar pasar `decidePolicyForNavigationAction:` una vez sin interceptar
+    /// (por ejemplo, una descarga `Content-Disposition: attachment`).
+    bypass_once: Option<String>,
+}
+
 thread_local! {
     static HANDLER: RefCell<Option<Handler>> = const { RefCell::new(None) };
     /// El delegado, uno para todas las vistas (se crea con la primera).
     static DELEGATE: OnceCell<Option<Retained<AnyObject>>> = const { OnceCell::new() };
+    /// Estado de navegación por vista (para reescribir CSP local sin `upgrade-insecure-requests`).
+    static NAV: RefCell<HashMap<usize, NavState>> = RefCell::new(HashMap::new());
+    /// Orígenes locales `(host, puerto)` que sabemos que envían `upgrade-insecure-requests`:
+    /// en las navegaciones siguientes se interceptan antes de que WebKit abra la petición,
+    /// haciendo una sola petición al servidor local en lugar de dos.
+    static UIR_ORIGINS: RefCell<HashSet<(String, u16)>> = RefCell::new(HashSet::new());
+    /// Sesión efímera de `NSURLSession` que entrega las respuestas en el hilo principal.
+    static LOCAL_SESSION: OnceCell<Option<Retained<AnyObject>>> = const { OnceCell::new() };
 }
 
 /// Quién recibe lo que pasa en las vistas. Se llama en el hilo principal, mientras AppKit reparte
@@ -125,6 +151,18 @@ fn delegate() -> Option<Retained<AnyObject>> {
                     // SAFETY: las firmas son las de WKNavigationDelegate, WKUIDelegate,
                     // WKScriptMessageHandler y `observeValueForKeyPath:ofObject:change:context:`.
                     unsafe {
+                        b.add_method(
+                            sel!(webView:decidePolicyForNavigationAction:decisionHandler:),
+                            decide_nav_action as extern "C" fn(_, _, _, _, _),
+                        );
+                        b.add_method(
+                            sel!(webView:decidePolicyForNavigationResponse:decisionHandler:),
+                            decide_nav_response as extern "C" fn(_, _, _, _, _),
+                        );
+                        b.add_method(
+                            sel!(webView:didReceiveAuthenticationChallenge:completionHandler:),
+                            auth_challenge as extern "C" fn(_, _, _, _, _),
+                        );
                         b.add_method(
                             sel!(webView:didStartProvisionalNavigation:),
                             nav_started as extern "C" fn(_, _, _, _),
@@ -386,6 +424,925 @@ extern "C" fn script_message(_this: &AnyObject, _: Sel, _ucc: *mut AnyObject, me
     }
 }
 
+// ───────────────────────── Desarrollo local (CSP y TLS) ─────────────────────────
+
+/// Política de navegación: guarda la petición principal (método y cabeceras) y, si el origen
+/// local ya está en `UIR_ORIGINS`, intercepta la petición aquí mismo para hacer una sola
+/// descarga al servidor local en vez de dos.
+extern "C" fn decide_nav_action(
+    _this: &AnyObject,
+    _: Sel,
+    view: *mut AnyObject,
+    action: *mut AnyObject,
+    handler: &DynBlock<dyn Fn(isize)>,
+) {
+    // SAFETY: WebKit pasa objetos vivos en el hilo principal.
+    let preempt: Option<Retained<AnyObject>> = unsafe {
+        match (view.as_ref(), action.as_ref()) {
+            (Some(v), Some(a)) => handle_nav_action(v, a),
+            _ => None,
+        }
+    };
+    if let Some(url) = preempt {
+        // WKNavigationActionPolicyCancel = 0: evitamos que WebKit haga la primera petición.
+        handler.call((0,));
+        // SAFETY: `view` es vivo en el hilo principal y `url` está retenido.
+        unsafe {
+            if let Some(v) = view.as_ref() {
+                rewrite_local_page(v, &url, true);
+            }
+        }
+    } else {
+        // WKNavigationActionPolicyAllow = 1.
+        handler.call((1,));
+    }
+}
+
+/// Registra la última petición principal y decide si conviene anticiparse (petición única)
+/// porque el origen local ya está en `UIR_ORIGINS`.
+///
+/// # Safety
+/// `view` y `action` son objetos vivos de WebKit en el hilo principal.
+unsafe fn handle_nav_action(view: &AnyObject, action: &AnyObject) -> Option<Retained<AnyObject>> {
+    // SAFETY: métodos de WKNavigationAction, WKFrameInfo y NSURLRequest en el hilo principal.
+    unsafe {
+        let frame: *mut AnyObject = msg_send![action, targetFrame];
+        let is_main = frame.as_ref().is_some_and(|f| {
+            let m: bool = msg_send![f, isMainFrame];
+            m
+        });
+        if !is_main {
+            return None;
+        }
+        let req: *mut AnyObject = msg_send![action, request];
+        let retained = Retained::retain(req);
+        let id = view as *const AnyObject as usize;
+        cancel_rewrite(id);
+        let bypass = NAV.with(|nav| {
+            let mut map = nav.borrow_mut();
+            let st = map.entry(id).or_default();
+            st.last_request = retained;
+            st.bypass_once.take()
+        });
+        if !responds(view, sel!(loadSimulatedRequest:response:responseData:)) {
+            return None;
+        }
+        // WKNavigationTypeBackForward = 2: dejar el historial / bfcache nativo.
+        let nav_type: isize = msg_send![action, navigationType];
+        if nav_type == 2 {
+            return None;
+        }
+        let req_ref = req.as_ref()?;
+        if !is_idempotent_request(req_ref) {
+            return None;
+        }
+        let url: *mut AnyObject = msg_send![req_ref, URL];
+        let url_ref = url.as_ref()?;
+        let origin = local_http_origin(url_ref)?;
+        if !UIR_ORIGINS.with(|s| s.borrow().contains(&origin)) {
+            return None;
+        }
+        let target_str = url_string(url_ref)?;
+        if bypass.as_deref() == Some(target_str.as_str()) {
+            return None;
+        }
+        // WKNavigationTypeReload = 3 no es un salto de ancla aunque la URL tenga `#`.
+        if nav_type != 3 {
+            let cur: *mut AnyObject = msg_send![view, URL];
+            if let Some(cur_str) = cur.as_ref().and_then(|u| url_string(u)) {
+                if is_same_document_fragment(&cur_str, &target_str) {
+                    return None;
+                }
+            }
+        }
+        Retained::retain(url)
+    }
+}
+
+/// WebKit aplica la directiva CSP `upgrade-insecure-requests` también a `http://localhost`
+/// (a diferencia de Chrome y Firefox, WebKit bug 250776), haciendo que los scripts y recursos
+/// locales pasen a `https://` y fallen. Si una respuesta `http://` de desarrollo local trae
+/// esa directiva, cancelamos la respuesta, apuntamos su origen en `UIR_ORIGINS` (para que las
+/// siguientes cargas solo hagan una petición), descargamos limpio y cargamos con
+/// `loadSimulatedRequest`.
+extern "C" fn decide_nav_response(
+    _this: &AnyObject,
+    _: Sel,
+    view: *mut AnyObject,
+    nav_response: *mut AnyObject,
+    handler: &DynBlock<dyn Fn(isize)>,
+) {
+    // SAFETY: WebKit pasa objetos vivos en el hilo principal.
+    let rewrite = unsafe {
+        match (view.as_ref(), nav_response.as_ref()) {
+            (Some(v), Some(nr)) => should_rewrite_local_response(v, nr),
+            _ => None,
+        }
+    };
+    if let Some((url, origin)) = rewrite {
+        UIR_ORIGINS.with(|s| {
+            s.borrow_mut().insert(origin);
+        });
+        // WKNavigationResponsePolicyCancel = 0.
+        handler.call((0,));
+        // SAFETY: `view` es vivo en el hilo principal y `url` está retenido.
+        unsafe {
+            if let Some(v) = view.as_ref() {
+                rewrite_local_page(v, &url, false);
+            }
+        }
+    } else {
+        // WKNavigationResponsePolicyAllow = 1.
+        handler.call((1,));
+    }
+}
+
+/// Tipo opaco para `SecTrustRef` (`^{__SecTrust=}` en las firmas de Objective-C).
+#[repr(C)]
+struct SecTrust {
+    _private: [u8; 0],
+}
+
+// SAFETY: coincide con la codificación de Objective-C de `SecTrustRef` (`^{__SecTrust=}`).
+unsafe impl objc2::encode::RefEncode for SecTrust {
+    const ENCODING_REF: objc2::encode::Encoding =
+        objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("__SecTrust", &[]));
+}
+
+/// En desarrollo local (`https://localhost`, `127.0.0.1`, `[::1]`) acepta certificados
+/// autofirmados; para el resto de dominios deja la verificación estándar de WebKit.
+extern "C" fn auth_challenge(
+    _this: &AnyObject,
+    _: Sel,
+    _view: *mut AnyObject,
+    challenge: *mut AnyObject,
+    handler: &DynBlock<dyn Fn(isize, *mut AnyObject)>,
+) {
+    // SAFETY: WebKit pasa un NSURLAuthenticationChallenge vivo en el hilo principal.
+    let cred: Option<*mut AnyObject> = unsafe {
+        challenge.as_ref().and_then(|c| {
+            let space: *mut AnyObject = msg_send![c, protectionSpace];
+            let space = space.as_ref()?;
+            let method: *mut NSString = msg_send![space, authenticationMethod];
+            let method = method.as_ref()?.to_string();
+            if method != "NSURLAuthenticationMethodServerTrust" {
+                return None;
+            }
+            let host: *mut NSString = msg_send![space, host];
+            let host = host.as_ref()?.to_string();
+            if !is_loopback_host(&host) {
+                return None;
+            }
+            let trust: *mut SecTrust = msg_send![space, serverTrust];
+            if trust.is_null() {
+                return None;
+            }
+            let cred: *mut AnyObject = msg_send![class!(NSURLCredential), credentialForTrust: trust];
+            (!cred.is_null()).then_some(cred)
+        })
+    };
+    if let Some(cred) = cred {
+        // NSURLSessionAuthChallengeUseCredential = 0.
+        handler.call((0, cred));
+    } else {
+        // NSURLSessionAuthChallengePerformDefaultHandling = 1.
+        handler.call((1, std::ptr::null_mut()));
+    }
+}
+
+/// Comprueba si la respuesta es una página `http://` local con `upgrade-insecure-requests`
+/// en la cabecera `Content-Security-Policy` y podemos recargarla limpia sin efectos secundarios.
+/// En el camino normal (sin CSP) hace una única consulta O(1) con `valueForHTTPHeaderField:`.
+///
+/// # Safety
+/// `view` y `nav_response` son objetos vivos de WebKit en el hilo principal.
+unsafe fn should_rewrite_local_response(
+    view: &AnyObject,
+    nav_response: &AnyObject,
+) -> Option<(Retained<AnyObject>, (String, u16))> {
+    // SAFETY: métodos de WKWebView, WKNavigationResponse y NSHTTPURLResponse.
+    unsafe {
+        if !responds(view, sel!(loadSimulatedRequest:response:responseData:)) {
+            return None;
+        }
+        let is_main: bool = msg_send![nav_response, isForMainFrame];
+        let can_show: bool = msg_send![nav_response, canShowMIMEType];
+        if !is_main || !can_show {
+            return None;
+        }
+        let resp: *mut AnyObject = msg_send![nav_response, response];
+        let resp = resp.as_ref()?;
+        let is_http: bool = msg_send![resp, isKindOfClass: class!(NSHTTPURLResponse)];
+        if !is_http {
+            return None;
+        }
+        let url: *mut AnyObject = msg_send![resp, URL];
+        let url_ref = url.as_ref()?;
+        let origin = local_http_origin(url_ref)?;
+        // Consulta rápida O(1) antes de mirar el resto de cabeceras.
+        let csp = http_header_value(resp, "Content-Security-Policy")?;
+        if !csp_has_upgrade_insecure_requests(&csp) {
+            return None;
+        }
+        if http_header_value(resp, "Content-Disposition")
+            .is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("attachment"))
+        {
+            return None;
+        }
+        // Solo repetimos peticiones idempotentes (GET/HEAD) para no reenviar un POST.
+        let id = view as *const AnyObject as usize;
+        let is_idempotent = NAV.with(|nav| {
+            let map = nav.borrow();
+            map.get(&id).and_then(|s| s.last_request.as_ref()).is_none_or(|req| is_idempotent_request(req))
+        });
+        if !is_idempotent {
+            return None;
+        }
+        Some((Retained::retain(url)?, origin))
+    }
+}
+
+/// Descarga `url` con las cookies de `view`, elimina `upgrade-insecure-requests` de la cabecera
+/// `Content-Security-Policy` y de cualquier `<meta>` CSP del HTML, y carga el resultado con
+/// `loadSimulatedRequest:response:responseData:` (manteniendo origen, URL, cookies e historial).
+/// Si `from_action` es true, venimos de `decidePolicyForNavigationAction:` (petición única).
+///
+/// # Safety
+/// `view` y `url` son objetos vivos en el hilo principal.
+unsafe fn rewrite_local_page(view: &AnyObject, url: &AnyObject, from_action: bool) {
+    let Some(session) = local_session() else { return };
+    // SAFETY: objetos vivos en el hilo principal.
+    let Some(view_ret) = (unsafe { Retained::retain(view as *const AnyObject as *mut AnyObject) }) else { return };
+    let Some(url_ret) = (unsafe { Retained::retain(url as *const AnyObject as *mut AnyObject) }) else { return };
+    let id = view as *const AnyObject as usize;
+
+    let (gen, saved_headers) = NAV.with(|nav| {
+        let mut map = nav.borrow_mut();
+        let st = map.entry(id).or_default();
+        if let Some(old) = st.task.take() {
+            // SAFETY: tarea NSURLSessionDataTask viva.
+            unsafe {
+                let _: () = msg_send![&*old, cancel];
+            }
+        }
+        st.gen = st.gen.wrapping_add(1);
+        st.rewriting = true;
+        // SAFETY: petición guardada viva en el hilo principal.
+        let hdrs = unsafe {
+            st.last_request.as_ref().map(|req| {
+                let d: *mut AnyObject = msg_send![&**req, allHTTPHeaderFields];
+                d.as_ref().map(|d| dict_entries(d)).unwrap_or_default()
+            })
+        }
+        .unwrap_or_default();
+        (st.gen, hdrs)
+    });
+    emit(view, Event::Changed);
+
+    // SAFETY: `configuration.websiteDataStore.httpCookieStore.getAllCookies:` en el hilo principal.
+    unsafe {
+        let cfg: *mut AnyObject = msg_send![&*view_ret, configuration];
+        let ds: *mut AnyObject = cfg.as_ref().map_or(std::ptr::null_mut(), |c| msg_send![c, websiteDataStore]);
+        let store: *mut AnyObject = ds.as_ref().map_or(std::ptr::null_mut(), |d| msg_send![d, httpCookieStore]);
+        let Some(store) = store.as_ref() else {
+            fetch_and_load_clean(view_ret, url_ret, session, gen, saved_headers, None, from_action);
+            return;
+        };
+        let state = Cell::new(Some((view_ret, url_ret, session, saved_headers)));
+        let block = RcBlock::new(move |cookies: *mut AnyObject| {
+            let Some((view_ret, url_ret, session, saved_headers)) = state.take() else { return };
+            if !gen_is_current(id, gen) {
+                return;
+            }
+            let cookie_header = cookies.as_ref().and_then(|arr| matching_cookie_header(arr, &url_ret));
+            fetch_and_load_clean(view_ret, url_ret, session, gen, saved_headers, cookie_header, from_action);
+        });
+        let _: () = msg_send![store, getAllCookies: &*block];
+    }
+}
+
+/// Ejecuta la petición limpia con `NSURLSession` y, al volver en el hilo principal, llama a
+/// `loadSimulatedRequest:response:responseData:`.
+///
+/// # Safety
+/// Objetos vivos en el hilo principal.
+unsafe fn fetch_and_load_clean(
+    view: Retained<AnyObject>,
+    url: Retained<AnyObject>,
+    session: Retained<AnyObject>,
+    gen: u64,
+    saved_headers: Vec<(String, String)>,
+    cookie_header: Option<String>,
+    from_action: bool,
+) {
+    let id = &*view as *const AnyObject as usize;
+    // SAFETY: construcción de NSMutableURLRequest y NSURLSessionDataTask en el hilo principal.
+    unsafe {
+        // NSURLRequestReloadIgnoringLocalCacheData = 1.
+        let req: Option<Retained<AnyObject>> = msg_send![
+            class!(NSMutableURLRequest),
+            requestWithURL: &*url,
+            cachePolicy: 1usize,
+            timeoutInterval: 30.0f64
+        ];
+        let Some(req) = req else {
+            finish_rewrite(id, gen);
+            return;
+        };
+        let mut has_accept = false;
+        for (k, v) in saved_headers {
+            if k.eq_ignore_ascii_case("cookie")
+                || k.eq_ignore_ascii_case("host")
+                || k.eq_ignore_ascii_case("content-length")
+                || k.eq_ignore_ascii_case("accept-encoding")
+            {
+                continue;
+            }
+            if k.eq_ignore_ascii_case("accept") {
+                has_accept = true;
+            }
+            let ks = NSString::from_str(&k);
+            let vs = NSString::from_str(&v);
+            let _: () = msg_send![&*req, setValue: &*vs, forHTTPHeaderField: &*ks];
+        }
+        if !has_accept {
+            let ks = NSString::from_str("Accept");
+            let vs = NSString::from_str("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+            let _: () = msg_send![&*req, setValue: &*vs, forHTTPHeaderField: &*ks];
+        }
+        if let Some(cookie) = cookie_header {
+            let ks = NSString::from_str("Cookie");
+            let vs = NSString::from_str(&cookie);
+            let _: () = msg_send![&*req, setValue: &*vs, forHTTPHeaderField: &*ks];
+        }
+
+        let state = Cell::new(Some((view, url)));
+        let block = RcBlock::new(move |data: *mut AnyObject, resp: *mut AnyObject, err: *mut AnyObject| {
+            let Some((view, orig_url)) = state.take() else { return };
+            if !gen_is_current(id, gen) {
+                return;
+            }
+            NAV.with(|nav| {
+                if let Some(st) = nav.borrow_mut().get_mut(&id) {
+                    st.task = None;
+                }
+            });
+            if let Some(e) = err.as_ref() {
+                finish_rewrite(id, gen);
+                let code: isize = msg_send![e, code];
+                let desc: *mut NSString = msg_send![e, localizedDescription];
+                let text = desc.as_ref().map_or_else(|| format!("Error {code}"), |d| d.to_string());
+                emit(&*view, Event::Failed { code, text });
+                return;
+            }
+            let Some(resp_ref) = resp.as_ref() else {
+                finish_rewrite(id, gen);
+                return;
+            };
+            let is_http: bool = msg_send![resp_ref, isKindOfClass: class!(NSHTTPURLResponse)];
+            if !is_http {
+                finish_rewrite(id, gen);
+                return;
+            }
+            let final_url: *mut AnyObject = msg_send![resp_ref, URL];
+            let final_url_ref = final_url.as_ref().unwrap_or(&*orig_url);
+
+            // Si anticipamos una descarga (`Content-Disposition: attachment`), se la devolvemos a WebKit.
+            if from_action
+                && http_header_value(resp_ref, "Content-Disposition")
+                    .is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("attachment"))
+            {
+                if let Some(url_str) = url_string(final_url_ref) {
+                    NAV.with(|nav| {
+                        if let Some(st) = nav.borrow_mut().get_mut(&id) {
+                            st.bypass_once = Some(url_str);
+                        }
+                    });
+                }
+                finish_rewrite(id, gen);
+                let r: *mut AnyObject = msg_send![class!(NSURLRequest), requestWithURL: final_url_ref];
+                if let Some(r) = r.as_ref() {
+                    let _: *mut AnyObject = msg_send![&*view, loadRequest: r];
+                }
+                return;
+            }
+
+            let status: isize = msg_send![resp_ref, statusCode];
+            let raw_headers: *mut AnyObject = msg_send![resp_ref, allHeaderFields];
+            let entries = raw_headers.as_ref().map(|d| dict_entries(d)).unwrap_or_default();
+
+            let mut is_html = false;
+            let mut has_ct = false;
+            let mut had_uir = false;
+            let clean_dict: Retained<AnyObject> = msg_send![class!(NSMutableDictionary), new];
+            for (k, v) in entries {
+                if k.eq_ignore_ascii_case("content-encoding")
+                    || k.eq_ignore_ascii_case("transfer-encoding")
+                    || k.eq_ignore_ascii_case("content-length")
+                {
+                    continue;
+                }
+                if k.eq_ignore_ascii_case("content-type") {
+                    has_ct = true;
+                    let low = v.to_ascii_lowercase();
+                    if low.contains("text/html") || low.contains("application/xhtml+xml") {
+                        is_html = true;
+                    }
+                }
+                if k.eq_ignore_ascii_case("content-security-policy") {
+                    if csp_has_upgrade_insecure_requests(&v) {
+                        had_uir = true;
+                    }
+                    if let Some(clean) = strip_upgrade_insecure_requests(&v) {
+                        let ks = NSString::from_str(&k);
+                        let vs = NSString::from_str(&clean);
+                        let _: () = msg_send![&*clean_dict, setObject: &*vs, forKey: &*ks];
+                    }
+                    continue;
+                }
+                let ks = NSString::from_str(&k);
+                let vs = NSString::from_str(&v);
+                let _: () = msg_send![&*clean_dict, setObject: &*vs, forKey: &*ks];
+            }
+
+            let mut body_data: Option<Retained<AnyObject>> = data.as_ref().and_then(|_| Retained::retain(data));
+            if is_html || !has_ct {
+                if let Some(d) = body_data.as_ref() {
+                    let len: usize = msg_send![&**d, length];
+                    let ptr: *const c_void = msg_send![&**d, bytes];
+                    if !ptr.is_null() && len > 0 && len <= 2 * 1024 * 1024 {
+                        let bytes = std::slice::from_raw_parts(ptr.cast::<u8>(), len);
+                        if let Ok(html) = std::str::from_utf8(bytes) {
+                            if let Some(cleaned) = strip_meta_upgrade_insecure_requests(html) {
+                                had_uir = true;
+                                let b = cleaned.as_bytes();
+                                let nd: Option<Retained<AnyObject>> = msg_send![
+                                    class!(NSData),
+                                    dataWithBytes: b.as_ptr().cast::<c_void>(),
+                                    length: b.len()
+                                ];
+                                if nd.is_some() {
+                                    body_data = nd;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Si el servidor dejó de enviar `upgrade-insecure-requests`, olvidamos el origen para
+            // volver a cargar de forma nativa en las siguientes navegaciones.
+            if let Some(origin) = local_http_origin(&orig_url) {
+                UIR_ORIGINS.with(|s| {
+                    let mut set = s.borrow_mut();
+                    if had_uir {
+                        set.insert(origin);
+                    } else if from_action {
+                        set.remove(&origin);
+                    }
+                });
+            }
+            let body_data = match body_data {
+                Some(d) => d,
+                None => msg_send![class!(NSData), data],
+            };
+            let body_len: usize = msg_send![&*body_data, length];
+            let cl_k = NSString::from_str("Content-Length");
+            let cl_v = NSString::from_str(&body_len.to_string());
+            let _: () = msg_send![&*clean_dict, setObject: &*cl_v, forKey: &*cl_k];
+
+            let ver = NSString::from_str("HTTP/1.1");
+            let alloc: Allocated<AnyObject> = msg_send![class!(NSHTTPURLResponse), alloc];
+            let clean_resp: Option<Retained<AnyObject>> = msg_send![
+                alloc,
+                initWithURL: final_url_ref,
+                statusCode: status,
+                HTTPVersion: &*ver,
+                headerFields: &*clean_dict
+            ];
+            let sim_req: Option<Retained<AnyObject>> = msg_send![class!(NSURLRequest), requestWithURL: final_url_ref];
+            if let (Some(clean_resp), Some(sim_req)) = (clean_resp, sim_req) {
+                // `loadSimulatedRequest` vuelve a pasar por `decidePolicyForNavigationAction:`:
+                // marcar la URL evita interceptar la propia carga simulada.
+                let bypass_url = url_string(final_url_ref);
+                NAV.with(|nav| {
+                    if let Some(st) = nav.borrow_mut().get_mut(&id) {
+                        st.bypass_once = bypass_url;
+                    }
+                });
+                let _: *mut AnyObject = msg_send![
+                    &*view,
+                    loadSimulatedRequest: &*sim_req,
+                    response: &*clean_resp,
+                    responseData: &*body_data
+                ];
+            }
+            finish_rewrite(id, gen);
+            emit(&*view, Event::Changed);
+        });
+
+        let task: Option<Retained<AnyObject>> =
+            msg_send![&*session, dataTaskWithRequest: &*req, completionHandler: &*block];
+        if let Some(task) = task {
+            let _: () = msg_send![&*task, resume];
+            NAV.with(|nav| {
+                if let Some(st) = nav.borrow_mut().get_mut(&id) {
+                    if st.gen == gen {
+                        st.task = Some(task);
+                    }
+                }
+            });
+        } else {
+            finish_rewrite(id, gen);
+        }
+    }
+}
+
+fn local_session() -> Option<Retained<AnyObject>> {
+    LOCAL_SESSION.with(|cell| {
+        cell.get_or_init(|| {
+            // SAFETY: API pública de Foundation en el hilo principal.
+            unsafe {
+                let cfg: *mut AnyObject = msg_send![class!(NSURLSessionConfiguration), ephemeralSessionConfiguration];
+                let cfg = cfg.as_ref()?;
+                let _: () = msg_send![cfg, setHTTPShouldSetCookies: false];
+                let none: *mut AnyObject = std::ptr::null_mut();
+                let _: () = msg_send![cfg, setHTTPCookieStorage: none];
+                let _: () = msg_send![cfg, setURLCache: none];
+                let main_q: *mut AnyObject = msg_send![class!(NSOperationQueue), mainQueue];
+                let session: Option<Retained<AnyObject>> = msg_send![
+                    class!(NSURLSession),
+                    sessionWithConfiguration: cfg,
+                    delegate: none,
+                    delegateQueue: main_q
+                ];
+                session
+            }
+        })
+        .clone()
+    })
+}
+
+fn gen_is_current(id: usize, gen: u64) -> bool {
+    NAV.with(|nav| nav.borrow().get(&id).is_some_and(|s| s.gen == gen))
+}
+
+fn finish_rewrite(id: usize, gen: u64) {
+    NAV.with(|nav| {
+        if let Some(st) = nav.borrow_mut().get_mut(&id) {
+            if st.gen == gen {
+                st.rewriting = false;
+                st.task = None;
+            }
+        }
+    });
+}
+
+fn cancel_rewrite(id: usize) {
+    NAV.with(|nav| {
+        if let Some(st) = nav.borrow_mut().get_mut(&id) {
+            st.gen = st.gen.wrapping_add(1);
+            st.rewriting = false;
+            if let Some(task) = st.task.take() {
+                // SAFETY: tarea NSURLSessionDataTask viva.
+                unsafe {
+                    let _: () = msg_send![&*task, cancel];
+                }
+            }
+        }
+    });
+}
+
+fn is_rewriting(id: usize) -> bool {
+    NAV.with(|nav| nav.borrow().get(&id).is_some_and(|s| s.rewriting))
+}
+
+/// Devuelve `(host_en_minúsculas, puerto)` si `url` es `http://` hacia un host local de desarrollo.
+///
+/// # Safety
+/// `url` es un NSURL vivo.
+unsafe fn local_http_origin(url: &AnyObject) -> Option<(String, u16)> {
+    // SAFETY: `scheme`, `host` y `port` de NSURL.
+    unsafe {
+        let scheme: *mut NSString = msg_send![url, scheme];
+        if !scheme.as_ref()?.to_string().eq_ignore_ascii_case("http") {
+            return None;
+        }
+        let host: *mut NSString = msg_send![url, host];
+        let host = host.as_ref()?.to_string();
+        if !is_local_dev_host(&host) {
+            return None;
+        }
+        let port_num: *mut AnyObject = msg_send![url, port];
+        let port: u16 = match port_num.as_ref() {
+            Some(n) => msg_send![n, unsignedShortValue],
+            None => 80,
+        };
+        Some((host.to_ascii_lowercase(), port))
+    }
+}
+
+/// True si `req` es una petición GET o HEAD (idempotente).
+///
+/// # Safety
+/// `req` es un NSURLRequest vivo.
+unsafe fn is_idempotent_request(req: &AnyObject) -> bool {
+    // SAFETY: `HTTPMethod` de NSURLRequest.
+    unsafe {
+        let m: *mut NSString = msg_send![req, HTTPMethod];
+        m.as_ref().is_none_or(|s| {
+            let s = s.to_string();
+            s.eq_ignore_ascii_case("GET") || s.eq_ignore_ascii_case("HEAD")
+        })
+    }
+}
+
+/// Lee una cabecera HTTP sin distinción de mayúsculas en O(1) usando `valueForHTTPHeaderField:`.
+///
+/// # Safety
+/// `resp` es un NSHTTPURLResponse vivo.
+unsafe fn http_header_value(resp: &AnyObject, name: &str) -> Option<String> {
+    // SAFETY: `valueForHTTPHeaderField:` (macOS 10.15+) o respaldo por `allHeaderFields`.
+    unsafe {
+        if responds(resp, sel!(valueForHTTPHeaderField:)) {
+            let key = NSString::from_str(name);
+            let val: *mut NSString = msg_send![resp, valueForHTTPHeaderField: &*key];
+            return val.as_ref().map(|s| s.to_string());
+        }
+        let headers: *mut AnyObject = msg_send![resp, allHeaderFields];
+        let headers = headers.as_ref()?;
+        dict_entries(headers).into_iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v)
+    }
+}
+
+/// True si `target` es un salto a un `#ancla` dentro del mismo documento `current`.
+fn is_same_document_fragment(current: &str, target: &str) -> bool {
+    let Some((t_base, _)) = target.split_once('#') else { return false };
+    let c_base = current.split_once('#').map_or(current, |(b, _)| b);
+    t_base == c_base
+}
+
+/// Lee las parejas clave/valor de texto de un NSDictionary.
+///
+/// # Safety
+/// `dict` es un NSDictionary vivo.
+unsafe fn dict_entries(dict: &AnyObject) -> Vec<(String, String)> {
+    // SAFETY: `allKeys`, `count`, `objectAtIndex:`, `objectForKey:` de NSDictionary/NSArray.
+    unsafe {
+        let keys: *mut AnyObject = msg_send![dict, allKeys];
+        let Some(keys) = keys.as_ref() else { return Vec::new() };
+        let count: usize = msg_send![keys, count];
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            let k: *mut AnyObject = msg_send![keys, objectAtIndex: i];
+            let Some(k_ref) = k.as_ref() else { continue };
+            let v: *mut AnyObject = msg_send![dict, objectForKey: k_ref];
+            let Some(v_ref) = v.as_ref() else { continue };
+            if let (Some(ks), Some(vs)) = (ns_string(k_ref), ns_string(v_ref)) {
+                out.push((ks, vs));
+            }
+        }
+        out
+    }
+}
+
+/// Construye la cabecera `Cookie` para `url` filtrando los `NSHTTPCookie` de `cookies`.
+///
+/// # Safety
+/// `cookies` es un `NSArray<NSHTTPCookie>` vivo y `url` es un `NSURL` vivo.
+unsafe fn matching_cookie_header(cookies: &AnyObject, url: &AnyObject) -> Option<String> {
+    // SAFETY: API pública de NSArray, NSHTTPCookie y NSURL.
+    unsafe {
+        let host: *mut NSString = msg_send![url, host];
+        let host = host.as_ref()?.to_string();
+        let path: *mut NSString = msg_send![url, path];
+        let req_path = path.as_ref().map(|p| p.to_string()).filter(|p| !p.is_empty()).unwrap_or_else(|| "/".into());
+        let count: usize = msg_send![cookies, count];
+        let matched: Retained<AnyObject> = msg_send![class!(NSMutableArray), new];
+        for i in 0..count {
+            let c: *mut AnyObject = msg_send![cookies, objectAtIndex: i];
+            let Some(c_ref) = c.as_ref() else { continue };
+            let is_secure: bool = msg_send![c_ref, isSecure];
+            if is_secure {
+                continue;
+            }
+            let expires: *mut AnyObject = msg_send![c_ref, expiresDate];
+            if let Some(exp) = expires.as_ref() {
+                let remaining: f64 = msg_send![exp, timeIntervalSinceNow];
+                if remaining <= 0.0 {
+                    continue;
+                }
+            }
+            let domain: *mut NSString = msg_send![c_ref, domain];
+            let cpath: *mut NSString = msg_send![c_ref, path];
+            let Some(domain) = domain.as_ref().map(|s| s.to_string()) else { continue };
+            let cpath = cpath.as_ref().map(|s| s.to_string()).unwrap_or_else(|| "/".into());
+            if cookie_matches(&domain, &cpath, &host, &req_path) {
+                let _: () = msg_send![&*matched, addObject: c_ref];
+            }
+        }
+        let n: usize = msg_send![&*matched, count];
+        if n == 0 {
+            return None;
+        }
+        let fields: *mut AnyObject = msg_send![class!(NSHTTPCookie), requestHeaderFieldsWithCookies: &*matched];
+        let fields = fields.as_ref()?;
+        dict_entries(fields).into_iter().find(|(k, _)| k.eq_ignore_ascii_case("cookie")).map(|(_, v)| v)
+    }
+}
+
+/// Hosts de loopback de esta máquina (para aceptar certificados autofirmados de desarrollo).
+fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim_start_matches('[').trim_end_matches(']');
+    if h.eq_ignore_ascii_case("localhost") || h.eq_ignore_ascii_case("::1") {
+        return true;
+    }
+    if h.len() > 10 && h[h.len() - 10..].eq_ignore_ascii_case(".localhost") {
+        return true;
+    }
+    if let Ok(ip) = h.parse::<Ipv4Addr>() {
+        return ip.is_loopback() || ip.is_unspecified();
+    }
+    if let Ok(ip) = h.parse::<Ipv6Addr>() {
+        return ip.is_loopback() || ip.is_unspecified();
+    }
+    false
+}
+
+/// Hosts de desarrollo local en `http://` donde no debe aplicarse `upgrade-insecure-requests`.
+fn is_local_dev_host(host: &str) -> bool {
+    if is_loopback_host(host) {
+        return true;
+    }
+    let h = host.trim_end_matches('.');
+    (h.len() > 6 && h[h.len() - 6..].eq_ignore_ascii_case(".local"))
+        || (h.len() > 5 && h[h.len() - 5..].eq_ignore_ascii_case(".test"))
+}
+
+fn cookie_matches(cookie_domain: &str, cookie_path: &str, host: &str, req_path: &str) -> bool {
+    let d = cookie_domain.to_ascii_lowercase();
+    let h = host.to_ascii_lowercase();
+    let domain_ok = if let Some(bare) = d.strip_prefix('.') {
+        h == bare || h.ends_with(&d)
+    } else {
+        h == d
+    };
+    if !domain_ok {
+        return false;
+    }
+    let cp = if cookie_path.is_empty() { "/" } else { cookie_path };
+    req_path == cp
+        || (req_path.starts_with(cp)
+            && (cp.ends_with('/') || req_path.as_bytes().get(cp.len()) == Some(&b'/')))
+}
+
+fn is_upgrade_insecure_directive(directive: &str) -> bool {
+    directive.split_whitespace().next().is_some_and(|name| name.eq_ignore_ascii_case("upgrade-insecure-requests"))
+}
+
+fn csp_has_upgrade_insecure_requests(csp: &str) -> bool {
+    csp.split(',').any(|policy| policy.split(';').any(is_upgrade_insecure_directive))
+}
+
+/// Quita solo la directiva `upgrade-insecure-requests` de una cabecera `Content-Security-Policy`
+/// (que puede llevar varias políticas separadas por coma), conservando el resto intacto.
+/// Devuelve `None` si no queda ninguna directiva.
+fn strip_upgrade_insecure_requests(csp: &str) -> Option<String> {
+    let policies: Vec<String> = csp
+        .split(',')
+        .filter_map(|policy| {
+            let dirs: Vec<&str> = policy
+                .split(';')
+                .map(str::trim)
+                .filter(|d| !d.is_empty() && !is_upgrade_insecure_directive(d))
+                .collect();
+            (!dirs.is_empty()).then(|| dirs.join("; "))
+        })
+        .collect();
+    (!policies.is_empty()).then(|| policies.join(", "))
+}
+
+/// Quita `upgrade-insecure-requests` de cualquier `<meta http-equiv="Content-Security-Policy" ...>`
+/// en HTML. Devuelve `None` si el documento no cambia.
+fn strip_meta_upgrade_insecure_requests(html: &str) -> Option<String> {
+    const NEEDLE: &[u8] = b"upgrade-insecure-requests";
+    if !html.as_bytes().windows(NEEDLE.len()).any(|w| w.eq_ignore_ascii_case(NEEDLE)) {
+        return None;
+    }
+    let bytes = html.as_bytes();
+    let mut out = String::with_capacity(html.len());
+    let mut last = 0;
+    let mut changed = false;
+    let mut i = 0;
+    while i + 6 < bytes.len() {
+        if bytes[i] == b'<'
+            && bytes[i + 1..i + 5].eq_ignore_ascii_case(b"meta")
+            && bytes[i + 5].is_ascii_whitespace()
+        {
+            let tag_start = i;
+            let mut j = i + 5;
+            let mut quote: Option<u8> = None;
+            while j < bytes.len() {
+                let b = bytes[j];
+                if let Some(q) = quote {
+                    if b == q {
+                        quote = None;
+                    }
+                } else if b == b'"' || b == b'\'' {
+                    quote = Some(b);
+                } else if b == b'>' {
+                    break;
+                }
+                j += 1;
+            }
+            if j >= bytes.len() {
+                break;
+            }
+            let tag_end = j + 1;
+            let attrs = parse_html_attrs(html, tag_start + 5, j);
+            let is_csp = attrs.iter().any(|(name, vs, ve)| {
+                name.eq_ignore_ascii_case("http-equiv")
+                    && html[*vs..*ve].trim().eq_ignore_ascii_case("content-security-policy")
+            });
+            if is_csp {
+                if let Some((_, vs, ve)) = attrs.iter().find(|(name, _, _)| name.eq_ignore_ascii_case("content")) {
+                    let content = &html[*vs..*ve];
+                    if csp_has_upgrade_insecure_requests(content) {
+                        changed = true;
+                        match strip_upgrade_insecure_requests(content) {
+                            Some(cleaned) => {
+                                out.push_str(&html[last..*vs]);
+                                out.push_str(&cleaned);
+                                last = *ve;
+                            },
+                            None => {
+                                out.push_str(&html[last..tag_start]);
+                                last = tag_end;
+                            },
+                        }
+                    }
+                }
+            }
+            i = tag_end;
+            continue;
+        }
+        i += 1;
+    }
+    if !changed {
+        return None;
+    }
+    out.push_str(&html[last..]);
+    Some(out)
+}
+
+/// Atributos `(nombre, inicio_valor, fin_valor)` dentro del rango `start..end` de una etiqueta HTML.
+fn parse_html_attrs(html: &str, start: usize, end: usize) -> Vec<(&str, usize, usize)> {
+    let bytes = html.as_bytes();
+    let mut out = Vec::new();
+    let mut i = start;
+    while i < end {
+        while i < end && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
+            i += 1;
+        }
+        if i >= end {
+            break;
+        }
+        let name_start = i;
+        while i < end && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' && bytes[i] != b'/' {
+            i += 1;
+        }
+        let name = &html[name_start..i];
+        while i < end && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < end && bytes[i] == b'=' {
+            i += 1;
+            while i < end && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < end && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                let q = bytes[i];
+                i += 1;
+                let vs = i;
+                while i < end && bytes[i] != q {
+                    i += 1;
+                }
+                let ve = i;
+                if i < end {
+                    i += 1;
+                }
+                out.push((name, vs, ve));
+            } else {
+                let vs = i;
+                while i < end && !bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                out.push((name, vs, i));
+            }
+        }
+    }
+    out
+}
+
 /// El texto de un NSString (`None` si es otra cosa).
 ///
 /// # Safety
@@ -545,6 +1502,7 @@ impl View {
     }
 
     pub fn load(&self, url: &str) {
+        cancel_rewrite(self.id());
         // SAFETY: objetos de Foundation y WebKit vivos, hilo principal.
         unsafe {
             let s = NSString::from_str(url);
@@ -557,6 +1515,7 @@ impl View {
     }
 
     pub fn reload(&self) {
+        cancel_rewrite(self.id());
         // SAFETY: vista viva, hilo principal.
         unsafe {
             let _: *mut AnyObject = msg_send![&*self.view, reload];
@@ -564,6 +1523,7 @@ impl View {
     }
 
     pub fn stop(&self) {
+        cancel_rewrite(self.id());
         // SAFETY: vista viva, hilo principal.
         unsafe {
             let _: () = msg_send![&*self.view, stopLoading];
@@ -571,6 +1531,7 @@ impl View {
     }
 
     pub fn back(&self) {
+        cancel_rewrite(self.id());
         // SAFETY: vista viva, hilo principal.
         unsafe {
             let _: *mut AnyObject = msg_send![&*self.view, goBack];
@@ -578,6 +1539,7 @@ impl View {
     }
 
     pub fn forward(&self) {
+        cancel_rewrite(self.id());
         // SAFETY: vista viva, hilo principal.
         unsafe {
             let _: *mut AnyObject = msg_send![&*self.view, goForward];
@@ -602,7 +1564,8 @@ impl View {
 
     pub fn loading(&self) -> bool {
         // SAFETY: vista viva, hilo principal.
-        unsafe { msg_send![&*self.view, isLoading] }
+        let wk_loading: bool = unsafe { msg_send![&*self.view, isLoading] };
+        wk_loading || is_rewriting(self.id())
     }
 
     /// Lo cargado, de 0 a 1.
@@ -705,6 +1668,9 @@ impl View {
 
 impl Drop for View {
     fn drop(&mut self) {
+        let id = self.id();
+        cancel_rewrite(id);
+        NAV.with(|nav| nav.borrow_mut().remove(&id));
         // SAFETY: vista y delegado vivos, hilo principal: se deja de observar antes de soltarla.
         unsafe {
             if let Some(d) = DELEGATE.with(|d| d.get().cloned().flatten()) {
@@ -846,11 +1812,94 @@ unsafe fn error_text(e: &AnyObject) -> String {
 mod tests {
     use objc2::sel;
 
+    use super::*;
+
     #[test]
     fn webkit_classes_register() {
         let view = super::web_class().expect("MidtermWebView");
         assert!(view.instance_method(sel!(performKeyEquivalent:)).is_some());
         let delegate = super::delegate().expect("MidtermWebDelegate");
         assert!(delegate.class().instance_method(sel!(webView:didFinishNavigation:)).is_some());
+        assert!(delegate.class().instance_method(sel!(webView:decidePolicyForNavigationAction:decisionHandler:)).is_some());
+        assert!(delegate.class().instance_method(sel!(webView:decidePolicyForNavigationResponse:decisionHandler:)).is_some());
+        assert!(delegate.class().instance_method(sel!(webView:didReceiveAuthenticationChallenge:completionHandler:)).is_some());
+    }
+
+    #[test]
+    fn detects_local_and_loopback_hosts() {
+        for h in ["localhost", "LOCALHOST", "app.localhost", "127.0.0.1", "127.0.1.5", "0.0.0.0", "::1", "[::1]"] {
+            assert!(is_loopback_host(h), "{h} should be loopback");
+            assert!(is_local_dev_host(h), "{h} should be local dev");
+        }
+        for h in ["myapp.local", "myapp.test", "dev.example.test."] {
+            assert!(!is_loopback_host(h), "{h} should not be loopback");
+            assert!(is_local_dev_host(h), "{h} should be local dev");
+        }
+        for h in ["example.com", "localhost.evil.com", "127.evil.com", "test.com", "local.dev"] {
+            assert!(!is_loopback_host(h), "{h} should not be loopback");
+            assert!(!is_local_dev_host(h), "{h} should not be local dev");
+        }
+    }
+
+    #[test]
+    fn strips_upgrade_insecure_requests_from_csp_header() {
+        assert!(!csp_has_upgrade_insecure_requests("default-src 'self'; script-src 'self'"));
+        assert!(csp_has_upgrade_insecure_requests("upgrade-insecure-requests"));
+        assert!(csp_has_upgrade_insecure_requests("default-src 'self'; Upgrade-Insecure-Requests; img-src *"));
+        assert!(csp_has_upgrade_insecure_requests("default-src 'self', upgrade-insecure-requests"));
+
+        assert_eq!(strip_upgrade_insecure_requests("upgrade-insecure-requests"), None);
+        assert_eq!(strip_upgrade_insecure_requests("  Upgrade-Insecure-Requests ; "), None);
+        assert_eq!(
+            strip_upgrade_insecure_requests("default-src 'self'; upgrade-insecure-requests; script-src 'self'").as_deref(),
+            Some("default-src 'self'; script-src 'self'")
+        );
+        assert_eq!(
+            strip_upgrade_insecure_requests("default-src 'self', upgrade-insecure-requests").as_deref(),
+            Some("default-src 'self'")
+        );
+        assert_eq!(
+            strip_upgrade_insecure_requests("default-src 'self', script-src 'self'; upgrade-insecure-requests").as_deref(),
+            Some("default-src 'self', script-src 'self'")
+        );
+    }
+
+    #[test]
+    fn strips_upgrade_insecure_requests_from_meta_csp() {
+        let plain = "<html><head><title>Hi</title></head><body>ok</body></html>";
+        assert_eq!(strip_meta_upgrade_insecure_requests(plain), None);
+
+        let only_uir = r#"<html><head><meta http-equiv="Content-Security-Policy" content="upgrade-insecure-requests"><title>Hi</title></head></html>"#;
+        assert_eq!(
+            strip_meta_upgrade_insecure_requests(only_uir).as_deref(),
+            Some("<html><head><title>Hi</title></head></html>")
+        );
+
+        let mixed = r#"<meta content="default-src 'self'; upgrade-insecure-requests; script-src 'self'" http-equiv='content-security-policy' />"#;
+        assert_eq!(
+            strip_meta_upgrade_insecure_requests(mixed).as_deref(),
+            Some(r#"<meta content="default-src 'self'; script-src 'self'" http-equiv='content-security-policy' />"#)
+        );
+
+        // No toca texto del cuerpo ni otras etiquetas meta.
+        let body_text = r#"<meta name="description" content="upgrade-insecure-requests"><p>upgrade-insecure-requests</p>"#;
+        assert_eq!(strip_meta_upgrade_insecure_requests(body_text), None);
+    }
+
+    #[test]
+    fn matches_cookies_by_domain_and_path() {
+        assert!(cookie_matches("localhost", "/", "localhost", "/app/page"));
+        assert!(cookie_matches(".localhost", "/app", "sub.localhost", "/app/page"));
+        assert!(cookie_matches(".localhost", "/app", "localhost", "/app"));
+        assert!(!cookie_matches(".localhost", "/app", "localhost", "/apple"));
+        assert!(!cookie_matches("other.local", "/", "localhost", "/"));
+    }
+
+    #[test]
+    fn detects_same_document_fragment_navigation() {
+        assert!(is_same_document_fragment("http://localhost:3000/docs", "http://localhost:3000/docs#intro"));
+        assert!(is_same_document_fragment("http://localhost:3000/docs#a", "http://localhost:3000/docs#b"));
+        assert!(!is_same_document_fragment("http://localhost:3000/docs", "http://localhost:3000/docs"));
+        assert!(!is_same_document_fragment("http://localhost:3000/a", "http://localhost:3000/b#intro"));
     }
 }

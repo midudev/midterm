@@ -9,6 +9,10 @@ publish = false
 [lib]
 name = "ffi"
 
+[[test]]
+name = "local_csp"
+harness = false
+
 [dependencies]
 libc = "0.2"
 objc2 = "0.6"
