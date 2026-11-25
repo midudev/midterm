@@ -18,9 +18,12 @@ use super::*;
 use crate::ports::{Port, Watcher};
 use crate::web::{self, WebView};
 use crate::webpane::{Intent as WebIntent, WebPane};
+use crate::webpip::{Intent as PipIntent, WebPip};
 
 /// Cada cuánto se miran los puertos de los terminales con algo en marcha.
 const AUTO_EVERY: Duration = Duration::from_secs(2);
+/// Tiempo sin sesiones activas antes de cerrar automáticamente el PiP de `agent-browser`.
+const PIP_IDLE_CLOSE: Duration = Duration::from_secs(5);
 /// Zoom de la página: pasos y límites.
 const ZOOM_STEP: f64 = 0.1;
 const ZOOM_RANGE: (f64, f64) = (0.3, 3.0);
@@ -36,6 +39,8 @@ pub(super) struct AutoState {
     seen: HashSet<(u32, u16)>,
     /// Terminal y puerto cuyo navegador has cerrado: no se vuelve a abrir solo.
     dismissed: HashSet<(usize, u16)>,
+    /// Terminal y puerto de `agent-browser` cuyo PiP has cerrado a mano.
+    pip_dismissed: HashSet<(usize, u16)>,
 }
 
 /// La vista de winit de la ventana, donde se ponen las páginas.
@@ -127,6 +132,43 @@ impl App {
                 self.web_auto.dismissed.insert(a);
             }
         }
+        self.web_pip_close_owner(id);
+    }
+
+    /// Cierra cualquier PiP perteneciente al panel terminal `owner`.
+    pub(super) fn web_pip_close_owner(&mut self, owner: usize) {
+        self.web_pips.retain(|_, pip| pip.owner != owner);
+    }
+
+    /// El PiP visible en la pestaña activa de la ventana actual, si hay alguno.
+    fn active_pip_id(&self) -> Option<usize> {
+        let tab = self.tabs.get(self.active)?;
+        self.web_pips.iter().find(|(_, p)| tab.root.contains(p.owner)).map(|(id, _)| *id)
+    }
+
+    /// Área de contenido de la ventana actual (sin barra de pestañas ni barra lateral).
+    fn pip_area(&self) -> Option<Rect> {
+        let g = self.gfx.as_ref()?;
+        let size = g.window.inner_size();
+        let bar_h = self.layout.bar.as_ref().map(|b| b.height).unwrap_or(0.0);
+        let side_w = self.sidebar_width();
+        Some(Rect::new(side_w, bar_h, (size.width as f32 - side_w).max(0.0), (size.height as f32 - bar_h).max(0.0)))
+    }
+
+    pub(super) fn web_pip_unfocus(&mut self) {
+        let mut changed = false;
+        for pip in self.web_pips.values_mut() {
+            if pip.focused {
+                pip.focused = false;
+                if let Some(v) = &pip.view {
+                    v.unfocus();
+                }
+                changed = true;
+            }
+        }
+        if changed {
+            self.redraw();
+        }
     }
 
     // ───────────────────────── La página, encima de la ventana ─────────────────────────
@@ -134,7 +176,7 @@ impl App {
     /// Tras pintar la ventana actual: cada página de sus paneles en su sitio (o escondida), creadas
     /// la primera vez que se ven, y el foco del teclado en la del panel enfocado.
     pub(super) fn web_sync(&mut self) {
-        if self.webs.is_empty() {
+        if self.webs.is_empty() && self.web_pips.is_empty() {
             return;
         }
         // No se puede pintar encima de una vista nativa: con algo que tapa la ventana, se esconden.
@@ -147,7 +189,9 @@ impl App {
             .map(|(id, _)| *id)
             .filter(|id| self.webs.contains_key(id) && !self.layout.folded.contains(id))
             .collect();
-        let focus = self.web_focused().filter(|_| !covered);
+        let active_pip = if covered { None } else { self.active_pip_id() };
+        let pip_focused = active_pip.and_then(|id| self.web_pips.get(&id)).is_some_and(|p| p.focused);
+        let focus = self.web_focused().filter(|_| !covered && !pip_focused);
         let bg = self.theme.bg.0;
         let mut failed = false;
         let Some(g) = self.gfx.as_ref() else { return };
@@ -185,6 +229,38 @@ impl App {
                 v.unfocus();
             }
         }
+        // PiP de `agent-browser`: se coloca encima de los paneles y de cualquier otro `WebPane`.
+        for (id, pip) in self.web_pips.iter_mut() {
+            if Some(*id) != active_pip {
+                if let Some(v) = pip.view.as_ref().filter(|v| v.in_host(&host)) {
+                    v.hide();
+                }
+                continue;
+            }
+            if pip.view.is_none() && !pip.failed {
+                pip.view = WebView::new(*id, bg);
+                match &pip.view {
+                    Some(v) => v.load(&pip.url),
+                    None => {
+                        pip.failed = true;
+                        failed = true;
+                    },
+                }
+            }
+            let Some(v) = &pip.view else { continue };
+            let b = pip.body;
+            if v.error().is_some() || b.w < 1.0 || b.h < 1.0 {
+                v.hide();
+            } else {
+                let f = [b.x as f64 / scale, b.y as f64 / scale, b.w as f64 / scale, b.h as f64 / scale];
+                v.place(&host, f.map(|v| (v * 2.0).round() / 2.0));
+            }
+            if pip.focused {
+                v.focus();
+            } else {
+                v.unfocus();
+            }
+        }
         if failed {
             self.toast(i18n::t(S::WebNoWebKit));
         }
@@ -209,6 +285,37 @@ impl App {
     // ───────────────────────── Eventos de las páginas ─────────────────────────
 
     pub(super) fn web_event(&mut self, pane: usize, ev: web::Event) {
+        if self.web_pips.contains_key(&pane) {
+            match ev {
+                web::Event::Changed => {
+                    if let Some(v) = self.web_pips.get(&pane).and_then(|p| p.view.as_ref()) {
+                        v.ack();
+                    }
+                    self.redraw();
+                },
+                web::Event::Focused => {
+                    for (id, p) in self.web_pips.iter_mut() {
+                        p.focused = *id == pane;
+                    }
+                    self.redraw();
+                },
+                web::Event::Popup(url) => {
+                    if is_local(&url) {
+                        if let Some(p) = self.web_pips.get_mut(&pane) {
+                            p.url = url.clone();
+                            if let Some(v) = &p.view {
+                                v.load(&url);
+                            }
+                        }
+                        self.redraw();
+                    } else {
+                        clipboard::open(&url);
+                    }
+                },
+                web::Event::PickCancelled | web::Event::Picked(_) => {},
+            }
+            return;
+        }
         match ev {
             web::Event::Changed => {
                 if let Some(v) = self.webs.get(&pane).and_then(|w| w.view.as_ref()) {
@@ -336,6 +443,45 @@ impl App {
     /// detiene, ⌘+ ⌘- ⌘0 son el zoom de la página y ⌥⌘I abre el inspector. Escribiendo la
     /// dirección, también ⌘A, ⌘C, ⌘X y ⌘V. true si se la queda.
     pub(super) fn web_cmd_key(&mut self, ev: &KeyEvent) -> bool {
+        if let Some(pip_id) = self.active_pip_id().filter(|id| self.web_pips.get(id).is_some_and(|p| p.focused)) {
+            let (alt, ctrl) = (self.mods.alt_key(), self.mods.control_key());
+            let key = match ev.key_without_modifiers().as_ref() {
+                Key::Character(s) => s.to_lowercase(),
+                _ => return false,
+            };
+            if !alt && !ctrl {
+                match key.as_str() {
+                    "r" => {
+                        if let Some(p) = self.web_pips.get(&pip_id) {
+                            if let Some(v) = &p.view {
+                                v.reload(&p.url);
+                            }
+                        }
+                        self.redraw();
+                        return true;
+                    },
+                    "w" => {
+                        self.web_pip_dismiss(pip_id);
+                        return true;
+                    },
+                    "=" | "+" | "-" | "0" => {
+                        if let Some(v) = self.web_pips.get(&pip_id).and_then(|p| p.view.as_ref()) {
+                            let z = match key.as_str() {
+                                "0" => 1.0,
+                                "-" => v.zoom() - ZOOM_STEP,
+                                _ => v.zoom() + ZOOM_STEP,
+                            };
+                            let z = (z.clamp(ZOOM_RANGE.0, ZOOM_RANGE.1) * 10.0).round() / 10.0;
+                            v.set_zoom(z);
+                            self.toast(i18n::tf(S::WebZoom, &[&((z * 100.0).round() as i32)]));
+                            self.redraw();
+                            return true;
+                        }
+                    },
+                    _ => {},
+                }
+            }
+        }
         let Some(id) = self.web_focused() else { return false };
         let (shift, alt, ctrl) = (self.mods.shift_key(), self.mods.alt_key(), self.mods.control_key());
         let key = match ev.key_without_modifiers().as_ref() {
@@ -469,6 +615,14 @@ impl App {
     /// Teclas sin ⌘ con un navegador enfocado (llegan aquí cuando la página no tiene el foco:
     /// escribiendo la dirección o con un error). true: son suyas, aunque no hagan nada.
     pub(super) fn web_key(&mut self, ev: &KeyEvent) -> bool {
+        if matches!(ev.logical_key, Key::Named(winit::keyboard::NamedKey::Escape)) {
+            if let Some(pip_id) = self.active_pip_id() {
+                if self.web_pips.get(&pip_id).is_some_and(|p| p.expanded) {
+                    self.web_pip_toggle_expand(pip_id);
+                    return true;
+                }
+            }
+        }
         let Some(id) = self.web_focused() else { return false };
         let mods = self.mods;
         let i = self.webs.get_mut(&id).map_or(WebIntent::None, |w| w.key(ev, mods));
@@ -546,20 +700,206 @@ impl App {
         self.web_at(x, y).is_some()
     }
 
+    // ───────────────────────── PiP de agent-browser ─────────────────────────
+
+    fn web_pip_dismiss(&mut self, id: usize) {
+        if let Some(pip) = self.web_pips.remove(&id) {
+            self.web_auto.pip_dismissed.insert((pip.owner, pip.port));
+            self.redraw();
+        }
+    }
+
+    /// Amplía o reduce el PiP. Al desexpandirlo, si `agent-browser` ya no está en uso (sin
+    /// sesiones o servidor detenido), se cierra automáticamente.
+    fn web_pip_toggle_expand(&mut self, id: usize) {
+        let should_close = {
+            let Some(pip) = self.web_pips.get_mut(&id) else { return };
+            pip.toggle_expand();
+            !pip.expanded && (pip.server_gone || pip.idle_since.is_some_and(|t| t.elapsed() >= PIP_IDLE_CLOSE))
+        };
+        if should_close {
+            self.web_pips.remove(&id);
+        }
+        self.redraw();
+    }
+
+    fn web_pip_intent(&mut self, id: usize, intent: PipIntent) {
+        let Some(pip) = self.web_pips.get_mut(&id) else { return };
+        let url = pip.url.clone();
+        match intent {
+            PipIntent::None => return,
+            PipIntent::Redraw => {},
+            PipIntent::Close => {
+                self.web_pip_dismiss(id);
+                return;
+            },
+            PipIntent::Reload => {
+                if let Some(v) = &pip.view {
+                    v.reload(&url);
+                }
+            },
+            PipIntent::Stop => {
+                if let Some(v) = &pip.view {
+                    v.stop();
+                }
+            },
+            PipIntent::ToggleExpand => {
+                self.web_pip_toggle_expand(id);
+                return;
+            },
+            PipIntent::External(u) => clipboard::open(&u),
+            PipIntent::FocusPage => {
+                pip.focused = true;
+            },
+        }
+        self.redraw();
+    }
+
+    pub(super) fn web_pip_interacting(&self) -> bool {
+        let Some(id) = self.active_pip_id() else { return false };
+        self.web_pips.get(&id).is_some_and(|p| p.interacting())
+    }
+
+    pub(super) fn web_pip_contains(&self, x: f32, y: f32) -> bool {
+        if self.palette.is_some() || self.prefs.is_some() || self.diff_covers() {
+            return false;
+        }
+        let Some(id) = self.active_pip_id() else { return false };
+        let scale = self.gfx.as_ref().map(|g| g.scale).unwrap_or(1.0);
+        self.web_pips.get(&id).is_some_and(|p| p.contains_hit(x, y, scale))
+    }
+
+    pub(super) fn web_pip_release(&mut self) -> bool {
+        let Some(id) = self.active_pip_id() else { return false };
+        let released = self.web_pips.get_mut(&id).is_some_and(|p| p.release());
+        if released {
+            self.redraw();
+        }
+        released
+    }
+
+    pub(super) fn web_pip_leave(&mut self) -> bool {
+        let Some(id) = self.active_pip_id() else { return false };
+        let Some(pip) = self.web_pips.get_mut(&id) else { return false };
+        if pip.interacting() {
+            return false;
+        }
+        pip.leave()
+    }
+
+    pub(super) fn web_pip_mouse_move(&mut self, x: f32, y: f32) -> bool {
+        if self.palette.is_some() || self.prefs.is_some() || self.diff_covers() {
+            return false;
+        }
+        let Some(id) = self.active_pip_id() else { return false };
+        let Some(area) = self.pip_area() else { return false };
+        let scale = self.gfx.as_ref().map(|g| g.scale).unwrap_or(1.0);
+        let Some(pip) = self.web_pips.get_mut(&id) else { return false };
+        let inside = pip.contains_hit(x, y, scale);
+        if !inside {
+            if pip.leave() {
+                self.redraw();
+            }
+            return false;
+        }
+        let (changed, icon) = pip.mouse_move(x, y, area, scale);
+        let on_page = !pip.interacting()
+            && !pip.on_resize_edge()
+            && pip.view.as_ref().is_some_and(|v| v.shown())
+            && pip.body.contains(x, y);
+        if changed {
+            self.redraw();
+        }
+        if !on_page {
+            self.set_cursor_icon(icon);
+        }
+        if self.hovered_block.take().is_some() | self.hovered_link.take().is_some() | self.hovered_divider.take().is_some() {
+            self.redraw();
+        }
+        true
+    }
+
+    pub(super) fn web_pip_mouse_button(&mut self, state: ElementState, button: MouseButton) -> bool {
+        if self.palette.is_some() || self.prefs.is_some() || self.diff_covers() {
+            return false;
+        }
+        let Some(id) = self.active_pip_id() else { return false };
+        let (x, y) = self.mouse.pos;
+        if state == ElementState::Released {
+            let released = self.web_pips.get_mut(&id).is_some_and(|p| p.release());
+            if released {
+                self.redraw();
+                return true;
+            }
+            return false;
+        }
+        let Some(area) = self.pip_area() else { return false };
+        let scale = self.gfx.as_ref().map(|g| g.scale).unwrap_or(1.0);
+        let Some(pip) = self.web_pips.get_mut(&id) else { return false };
+        let inside = pip.contains_hit(x, y, scale);
+        if !inside {
+            return false;
+        }
+        if button != MouseButton::Left {
+            return true;
+        }
+        let info = pip.info();
+        let intent = pip.press(x, y, area, scale, &info);
+        self.web_pip_intent(id, intent);
+        true
+    }
+
+    pub(super) fn web_pip_scroll(&self) -> bool {
+        if self.palette.is_some() || self.prefs.is_some() || self.diff_covers() {
+            return false;
+        }
+        let Some(id) = self.active_pip_id() else { return false };
+        let (x, y) = self.mouse.pos;
+        self.web_pips.get(&id).is_some_and(|p| p.expanded || p.rect.contains(x, y))
+    }
+
+    fn web_open_pip(&mut self, owner: usize, pid: u32, port: u16, url: String) {
+        self.ensure_web_notify();
+        if let Some(pip) = self.web_pips.values_mut().find(|p| p.owner == owner && p.port == port) {
+            pip.pid = pid;
+            pip.idle_since = None;
+            pip.server_gone = false;
+            if pip.url != url {
+                pip.url = url.clone();
+                if let Some(v) = &pip.view {
+                    v.load(&url);
+                }
+            }
+            self.redraw();
+            return;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.web_pips.insert(id, WebPip::new(owner, pid, port, url));
+        self.redraw();
+    }
+
     // ───────────────────────── Servidores que se abren solos ─────────────────────────
 
     /// Cuándo volver a mirar los puertos de los terminales con algo en marcha (de todas las
     /// ventanas). Sin ninguno, no se mira nada.
     pub(super) fn web_auto_wake(&mut self) -> Option<Instant> {
+        // Si el terminal dueño de un PiP ya no existe, cerrarlo.
+        let before = self.web_pips.len();
+        self.web_pips.retain(|_, pip| self.panes.contains_key(&pip.owner));
+        if self.web_pips.len() != before {
+            self.redraw();
+        }
         if !self.cfg.open_servers || self.web_auto.in_flight {
             return None;
         }
         // Sin terminales ocupados no hay temporizador: lo que arranca un servidor escribe en su
-        // terminal, y cualquier evento vuelve a pasar por aquí.
+        // terminal, y cualquier evento vuelve a pasar por aquí. Con un PiP abierto se sigue
+        // comprobando para cerrarlo en cuanto `agent-browser` deje de usarse.
         let now = Instant::now();
         if let Some(last) = self.web_auto.last {
             if now < last + AUTO_EVERY {
-                return self.web_auto.busy.then_some(last + AUTO_EVERY);
+                return (self.web_auto.busy || !self.web_pips.is_empty()).then_some(last + AUTO_EVERY);
             }
         }
         self.web_auto.last = Some(now);
@@ -573,6 +913,17 @@ impl App {
                         }
                     }
                 });
+            }
+        }
+        // Incluir las shells que tienen un PiP abierto aunque ya no haya proceso en primer plano, y
+        // el propio servidor: `agent-browser` lo deja colgando de launchd en cuanto termina la
+        // orden que lo arrancó, y bajo la shell ya no se encuentra.
+        for pip in self.web_pips.values() {
+            let shell = self.panes.get(&pip.owner).map(|p| p.pid());
+            for pid in shell.into_iter().chain([pip.pid]) {
+                if !roots.contains(&pid) {
+                    roots.push(pid);
+                }
             }
         }
         self.web_auto.busy = !roots.is_empty();
@@ -599,18 +950,71 @@ impl App {
         self.web_auto.seen.retain(|k| list.iter().any(|p| (p.pid, p.port) == *k));
         let shells = self.pane_shells();
         let home = self.cur_id();
+        let mut agent_live: HashSet<(usize, u16)> = HashSet::new();
+        let mut pips_changed = false;
+
         for port in list.iter().filter(|p| !p.system && wanted(p)) {
+            let owner = port.ancestors.iter().find_map(|pid| shells.iter().find(|(s, _)| s == pid).map(|(_, id)| *id));
+            // El servidor de un PiP ya abierto, aunque ya no cuelgue de su shell.
+            let owner = owner.or_else(|| self.web_pips.values().find(|p| p.pid == port.pid).map(|p| p.owner));
+            let Some(owner) = owner else {
+                continue;
+            };
+            if port.is_agent_browser() {
+                agent_live.insert((owner, port.port));
+                match port.active_sessions {
+                    Some(false) => {
+                        // Sin sesiones activas: permitir que vuelva a abrirse cuando empiece otra,
+                        // y cerrar el PiP abierto tras el margen de inactividad (solo si no está
+                        // ampliado; si está ampliado, se cerrará al desexpandirlo).
+                        self.web_auto.pip_dismissed.remove(&(owner, port.port));
+                        if let Some(pip) = self.web_pips.values_mut().find(|p| p.owner == owner && p.port == port.port) {
+                            pip.server_gone = false;
+                            let since = *pip.idle_since.get_or_insert_with(Instant::now);
+                            if !pip.expanded && !pip.interacting() && since.elapsed() >= PIP_IDLE_CLOSE {
+                                let port_num = pip.port;
+                                self.web_pips.retain(|_, p| !(p.owner == owner && p.port == port_num));
+                                pips_changed = true;
+                            }
+                        }
+                    },
+                    _ => {
+                        // Con sesiones activas (o servidor sin `/api/sessions`): abrir o mantener PiP.
+                        if !self.web_auto.pip_dismissed.contains(&(owner, port.port)) {
+                            self.web_open_pip(owner, port.pid, port.port, port.url());
+                        }
+                    },
+                }
+                continue;
+            }
             if !self.web_auto.seen.insert((port.pid, port.port)) {
                 continue;
             }
-            let Some(owner) = port.ancestors.iter().find_map(|pid| shells.iter().find(|(s, _)| s == pid).map(|(_, id)| *id))
-            else {
-                continue;
-            };
             if self.web_auto.dismissed.contains(&(owner, port.port)) {
                 continue;
             }
             self.web_open_server(owner, &port.url(), port.port);
+        }
+
+        // Si el servidor de un PiP ha dejado de escuchar: cerrarlo al momento si está en PiP; si
+        // está ampliado, mantenerlo abierto y cerrarlo en cuanto se desexpanda.
+        let before = self.web_pips.len();
+        self.web_pips.retain(|_, pip| {
+            if agent_live.contains(&(pip.owner, pip.port)) {
+                true
+            } else if pip.expanded {
+                pip.server_gone = true;
+                true
+            } else {
+                false
+            }
+        });
+        self.web_auto.pip_dismissed.retain(|k| agent_live.contains(k));
+        if self.web_pips.len() != before {
+            pips_changed = true;
+        }
+        if pips_changed {
+            self.redraw();
         }
         if let Some(h) = home {
             self.switch_to(h);
@@ -729,6 +1133,17 @@ impl App {
                 v.is_some_and(|v| v.shown()),
                 v.and_then(|v| v.url()),
                 self.tabs.len(),
+            );
+        }
+        for (id, p) in &self.web_pips {
+            eprintln!(
+                "webstate pip={id} owner={} pid={} port={} expanded={} shown={} url={:?}",
+                p.owner,
+                p.pid,
+                p.port,
+                p.expanded,
+                p.view.as_ref().is_some_and(|v| v.shown()),
+                p.url,
             );
         }
     }

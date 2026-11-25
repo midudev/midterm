@@ -450,6 +450,7 @@ impl App {
             self.panes.remove(&id);
             self.smart.remove(&id);
             self.webs.remove(&id);
+            self.web_pip_close_owner(id);
         }
         self.search = None;
         self.history = None;

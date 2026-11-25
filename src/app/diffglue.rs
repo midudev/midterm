@@ -441,6 +441,9 @@ impl App {
     /// Botón del ratón. true si era para el panel.
     pub(super) fn diff_mouse_button(&mut self, state: ElementState, button: MouseButton) -> bool {
         let (x, y) = self.mouse.pos;
+        if state == ElementState::Pressed && self.web_pip_contains(x, y) {
+            return false;
+        }
         let Some(d) = self.active_reader_mut() else { return false };
         if state == ElementState::Released {
             if button == MouseButton::Left && d.release() {
@@ -482,6 +485,10 @@ impl App {
             || self.prefs.is_some()
             || self.palette.is_some();
         if busy {
+            return false;
+        }
+        let dragging = self.active_reader_mut().is_some_and(|d| d.dragging());
+        if !dragging && self.web_pip_contains(x, y) {
             return false;
         }
         let Some(d) = self.active_reader_mut() else { return false };

@@ -282,6 +282,8 @@ pub struct App {
     voice: Option<crate::voice::Voice>,
     /// Paneles de navegador (ver `webglue`), de todas las ventanas.
     webs: HashMap<usize, crate::webpane::WebPane>,
+    /// Visores flotantes PiP de `agent-browser`, de todas las ventanas.
+    web_pips: HashMap<usize, crate::webpip::WebPip>,
     /// Servidores de los terminales que se abren solos en un navegador.
     web_auto: webglue::AutoState,
     /// Navegador bajo el ratón.
@@ -471,6 +473,7 @@ impl App {
             home_models_fetched: std::collections::HashSet::new(),
             voice: None,
             webs: HashMap::new(),
+            web_pips: HashMap::new(),
             web_auto: Default::default(),
             web_hover: None,
             sidebar: crate::sidebar::Sidebar::new(),
@@ -1020,6 +1023,7 @@ impl App {
             self.panes.remove(&id);
             self.smart.remove(&id);
             self.webs.remove(&id);
+            self.web_pip_close_owner(id);
         }
         if ti < self.active {
             self.active -= 1;
@@ -2506,6 +2510,10 @@ impl App {
         if button == MouseButton::Left && !pressed && self.sidebar_release() {
             return;
         }
+        if button == MouseButton::Left && !pressed && self.web_pip_release() {
+            self.on_mouse_move(x, y);
+            return;
+        }
 
         if let Some(p) = self.prefs.as_mut() {
             if pressed && button == MouseButton::Left {
@@ -2587,6 +2595,13 @@ impl App {
         // Avisos de los agentes: van encima de todo (también de los divisores).
         if self.notice_click(state, button) {
             return;
+        }
+        // Visor PiP de `agent-browser`: flota encima de paneles y divisores.
+        if self.web_pip_mouse_button(state, button) {
+            return;
+        }
+        if pressed {
+            self.web_pip_unfocus();
         }
         if state == ElementState::Pressed && button == MouseButton::Left && self.queue.click(self.mouse.pos.0, self.mouse.pos.1) {
             self.redraw();
@@ -2964,6 +2979,9 @@ impl App {
         if self.history.is_some() && self.history_drawn.as_ref().is_some_and(|d| d.rect.contains(x, y)) {
             return None;
         }
+        if self.web_pip_contains(x, y) {
+            return None;
+        }
         let (pid, rect) = self.pane_at(x, y)?;
         let g = self.gfx.as_ref()?;
         let p = self.panes.get(&pid)?;
@@ -3019,6 +3037,9 @@ impl App {
         self.mouse.pos = (x, y);
         self.mouse.outside = false;
         if self.tab_drag_move(x, y) {
+            return;
+        }
+        if self.web_pip_interacting() && self.web_pip_mouse_move(x, y) {
             return;
         }
         if self.sidebar_mouse_move(x, y) || self.home_mouse_move(x, y) {
@@ -3126,6 +3147,9 @@ impl App {
             if self.hovered_block.take().is_some() || self.hovered_divider.take().is_some() {
                 self.redraw();
             }
+            return;
+        }
+        if self.web_pip_mouse_move(x, y) {
             return;
         }
         let over = if y < bar_h || self.palette.is_some() { None } else { self.divider_at(x, y) };
@@ -3280,7 +3304,7 @@ impl App {
             self.history = None;
             self.redraw();
         }
-        if self.palette.is_none() && (self.smart_scroll(delta) || self.web_scroll()) {
+        if self.palette.is_none() && (self.web_pip_scroll() || self.smart_scroll(delta) || self.web_scroll()) {
             return;
         }
         let Some((pid, rect)) = self.pane_at(x, y) else { return };
@@ -3599,6 +3623,17 @@ impl App {
             let pane = self.branches.as_ref().and_then(|m| self.layout.rect_of(m.pane)).filter(|_| !diff_covers);
             let area = Rect::new(0.0, bar.height, w, h - bar.height);
             branchglue::draw_branches(&mut ctx, &mut self.branches, pane, area);
+            if !diff_covers && self.palette.is_none() && self.prefs.is_none() && self.tab_drag.is_none() && self.drag_hint.is_none() {
+                if let Some(pip_id) = self.tabs.get(self.active).and_then(|t| {
+                    self.web_pips.iter().find(|(_, p)| t.root.contains(p.owner)).map(|(id, _)| *id)
+                }) {
+                    if let Some(pip) = self.web_pips.get_mut(&pip_id) {
+                        let pip_area = Rect::new(side_w, bar.height, (w - side_w).max(0.0), (h - bar.height).max(0.0));
+                        let info = pip.info();
+                        pip.draw(&mut ctx, pip_area, &info);
+                    }
+                }
+            }
             if let Some(pal) = &self.palette {
                 let top = bar.height + 40.0 * g.scale;
                 let lay = draw::palette_layout(ctx.fonts, g.scale, w, top, pal, self.palette_scroll);
@@ -4100,7 +4135,8 @@ impl ApplicationHandler<UserEvent> for App {
                 let palette = self.palette_hover.take().is_some();
                 let search = self.search.as_mut().is_some_and(|s| s.hover.take().is_some());
                 let chip = self.hovered_chip.take().is_some();
-                if self.hovered_block.take().is_some() || divider || peek || fold || palette || search || over_bar || chip {
+                let pip = self.web_pip_leave();
+                if self.hovered_block.take().is_some() || divider || peek || fold || palette || search || over_bar || chip || pip {
                     self.redraw();
                 }
             },

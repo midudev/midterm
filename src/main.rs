@@ -60,6 +60,7 @@ mod usage;
 mod voice;
 mod web;
 mod webpane;
+mod webpip;
 
 use std::path::PathBuf;
 
