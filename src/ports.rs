@@ -44,7 +44,13 @@ pub struct Port {
     pub system: bool,
     /// Dirección a la que conectarse para hablar con él.
     addr: IpAddr,
+    /// Las DevTools de un Chrome lanzado con `--remote-debugging-port` (el de `agent-browser`,
+    /// Puppeteer…): no se le pregunta nada ni es una página, aunque conteste 200 con HTML vacío.
+    pub devtools: bool,
     pub http: Option<Http>,
+    /// Para `agent-browser`: si tiene sesiones activas (`Some(true)`), ninguna (`Some(false)`) o
+    /// no se ha podido comprobar (`None`).
+    pub active_sessions: Option<bool>,
 }
 
 impl Port {
@@ -54,10 +60,19 @@ impl Port {
     /// 404 a `/` y se quedan en «otros».
     pub fn is_web(&self) -> bool {
         !self.system
+            && !self.devtools
             && self
                 .http
                 .as_ref()
                 .is_some_and(|h| h.tls || (200..400).contains(&h.status) || (h.html && h.status >= 500))
+    }
+
+    /// Es el panel de `agent-browser`: se abre como PiP y se cierra solo cuando deja de usarse.
+    pub fn is_agent_browser(&self) -> bool {
+        let has = |s: &str| s.to_ascii_lowercase().contains("agent-browser");
+        has(&self.process)
+            || has(&self.command)
+            || self.http.as_ref().and_then(|h| h.title.as_deref()).is_some_and(has)
     }
 
     pub fn url(&self) -> String {
@@ -107,6 +122,7 @@ impl Watcher {
                         Req::Under(roots) => {
                             let mut ports = listeners_under(&roots);
                             refresh_http(&mut ports, &mut cache);
+                            refresh_agent_sessions(&mut ports);
                             // Un servidor recién arrancado puede no contestar aún a tiempo (Next.js
                             // compila la primera página): lo que no parece web se vuelve a
                             // preguntar en las siguientes lecturas durante `RETRY_FOR`.
@@ -184,6 +200,7 @@ fn listeners() -> Vec<Port> {
             ancestors.push(pp);
         }
         let system = is_system(&path);
+        let devtools = is_devtools(&args);
         for s in socks {
             if let Some(existing) = out.iter_mut().find(|o| o.pid == p.pid && o.port == s.port) {
                 existing.public |= s.public;
@@ -203,7 +220,9 @@ fn listeners() -> Vec<Port> {
                 public: s.public,
                 system,
                 addr: s.addr,
+                devtools,
                 http: None,
+                active_sessions: None,
             });
         }
     }
@@ -248,6 +267,7 @@ fn listeners_under(roots: &[u32]) -> Vec<Port> {
             .map_or(fallback, str::to_string);
         let cwd = crate::pane::process_cwd(pid);
         let system = is_system(&path);
+        let devtools = is_devtools(&args);
         for s in socks {
             if let Some(existing) = out.iter_mut().find(|o| o.pid == pid && o.port == s.port) {
                 existing.public |= s.public;
@@ -266,7 +286,9 @@ fn listeners_under(roots: &[u32]) -> Vec<Port> {
                 public: s.public,
                 system,
                 addr: s.addr,
+                devtools,
                 http: None,
+                active_sessions: None,
             });
         }
     }
@@ -280,7 +302,7 @@ fn refresh_http(ports: &mut [Port], cache: &mut HashMap<(u32, u16), Option<Http>
     let fresh: Vec<(u32, u16, IpAddr)> = ports
         .iter()
         .filter(|p| !cache.contains_key(&(p.pid, p.port)))
-        .filter(|p| !p.system && probe_allowed(p.port))
+        .filter(|p| !p.system && !p.devtools && probe_allowed(p.port))
         .map(|p| (p.pid, p.port, p.addr))
         .collect();
     let answers: Vec<((u32, u16), Option<Http>)> = std::thread::scope(|sc| {
@@ -297,6 +319,93 @@ fn refresh_http(ports: &mut [Port], cache: &mut HashMap<(u32, u16), Option<Http>
     cache.extend(answers);
     for p in ports {
         p.http = cache.entry((p.pid, p.port)).or_insert(None).clone();
+    }
+}
+
+/// Comprueba en cada `agent-browser` si tiene sesiones activas (`GET /api/sessions`). No se
+/// cachea porque las sesiones se abren y se cierran mientras el servidor sigue escuchando.
+fn refresh_agent_sessions(ports: &mut [Port]) {
+    for p in ports.iter_mut().filter(|p| p.is_web() && p.is_agent_browser()) {
+        p.active_sessions = probe_agent_sessions(p.addr, p.port);
+    }
+}
+
+fn probe_agent_sessions(addr: IpAddr, port: u16) -> Option<bool> {
+    let target = SocketAddr::new(addr, port);
+    let mut s = TcpStream::connect_timeout(&target, Duration::from_millis(200)).ok()?;
+    let deadline = Instant::now() + Duration::from_millis(450);
+    s.set_write_timeout(Some(Duration::from_millis(200))).ok()?;
+    let req = format!(
+        "GET /api/sessions HTTP/1.1\r\nHost: localhost:{port}\r\nUser-Agent: midterm\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+    );
+    s.write_all(req.as_bytes()).ok()?;
+    let mut buf = Vec::with_capacity(4 * 1024);
+    let mut chunk = [0u8; 4 * 1024];
+    while buf.len() < 64 * 1024 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || s.set_read_timeout(Some(left)).is_err() {
+            break;
+        }
+        match s.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    }
+    parse_sessions_response(&buf)
+}
+
+fn parse_sessions_response(buf: &[u8]) -> Option<bool> {
+    let text = String::from_utf8_lossy(buf);
+    let (head, body) = text.split_once("\r\n\r\n")?;
+    let mut parts = head.lines().next()?.split_whitespace();
+    if !parts.next()?.starts_with("HTTP/") {
+        return None;
+    }
+    let status: u16 = parts.next()?.parse().ok()?;
+    if status != 200 {
+        return None;
+    }
+    let chunked = head
+        .lines()
+        .skip(1)
+        .any(|l| l.split_once(':').is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked")));
+    let decoded;
+    let json_str = if chunked {
+        decoded = decode_chunked(body)?;
+        decoded.as_str()
+    } else {
+        body.trim()
+    };
+    let val: serde_json::Value = serde_json::from_str(json_str).ok()?;
+    if let Some(arr) = val.as_array() {
+        return Some(!arr.is_empty());
+    }
+    if let Some(arr) = val.get("sessions").and_then(|v| v.as_array()) {
+        return Some(!arr.is_empty());
+    }
+    if let Some(arr) = val.get("data").and_then(|d| d.get("sessions")).and_then(|v| v.as_array()) {
+        return Some(!arr.is_empty());
+    }
+    if let Some(arr) = val.get("data").and_then(|v| v.as_array()) {
+        return Some(!arr.is_empty());
+    }
+    None
+}
+
+fn decode_chunked(mut s: &str) -> Option<String> {
+    let mut out = String::new();
+    loop {
+        let (len_line, rest) = s.split_once("\r\n")?;
+        let hex = len_line.split(';').next()?.trim();
+        let len = usize::from_str_radix(hex, 16).ok()?;
+        if len == 0 {
+            return Some(out);
+        }
+        if rest.len() < len + 2 {
+            return None;
+        }
+        out.push_str(&rest[..len]);
+        s = &rest[len + 2..];
     }
 }
 
@@ -344,6 +453,11 @@ fn is_system(path: &str) -> bool {
 
 /// Puertos de protocolos que no son HTTP: no se les pregunta (Redis, por ejemplo, avisa en su
 /// log de un posible ataque si le llega una petición HTTP).
+/// Chrome (o Chromium, Edge…) con el puerto de depuración abierto: lo que escucha son sus DevTools.
+fn is_devtools(args: &[String]) -> bool {
+    args.iter().skip(1).any(|a| a.starts_with("--remote-debugging-port="))
+}
+
 fn probe_allowed(port: u16) -> bool {
     const NOT_HTTP: &[u16] = &[
         21, 22, 23, 25, 53, 110, 111, 135, 139, 143, 389, 445, 465, 514, 587, 636, 993, 995, 1433, 1521, 1883, 2049,
@@ -839,5 +953,34 @@ mod tests {
         assert!(is_system("/usr/libexec/rapportd"));
         assert!(!is_system("/opt/homebrew/bin/node"));
         assert!(!probe_allowed(6379) && !probe_allowed(5432) && probe_allowed(3000) && probe_allowed(5173));
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(is_devtools(&a(&["/x/Google Chrome for Testing", "--remote-debugging-port=0", "--headless=new"])));
+        assert!(!is_devtools(&a(&["node", "server.js", "--port=9222"])));
+    }
+
+    #[test]
+    fn agent_browser_sessions_parsing() {
+        assert_eq!(parse_sessions_response(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n[]"), Some(false));
+        assert_eq!(
+            parse_sessions_response(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n[{\"id\":\"default\"}]"),
+            Some(true)
+        );
+        assert_eq!(
+            parse_sessions_response(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"sessions\":[]}"),
+            Some(false)
+        );
+        assert_eq!(
+            parse_sessions_response(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"success\":true,\"data\":{\"sessions\":[\"default\"]}}"
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            parse_sessions_response(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\n{\"sessions\":[]}\n\r\n0\r\n\r\n"
+            ),
+            Some(false)
+        );
+        assert_eq!(parse_sessions_response(b"HTTP/1.1 404 Not Found\r\n\r\nnot found"), None);
     }
 }
