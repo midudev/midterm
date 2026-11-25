@@ -2334,7 +2334,8 @@ impl DiffView {
         let line = s.round().max(1.0);
         ctx.rect(L_UI, r, pal.bg);
         ctx.frame.rect(L_UI, r.x, r.y, r.w, line, ctx.theme.border);
-        let ty = (r.y + (r.h - ch) / 2.0).round();
+        let mid_y = r.y + line + (r.h - line) / 2.0;
+        let ty = (mid_y - ch / 2.0).round();
         let editing = [("esc", i18n::t(S::DiffDone)), ("⌘S", i18n::t(S::DiffSave)), ("⌘Z", i18n::t(S::DiffUndo))];
         let browsing = [
             ("↑↓", i18n::t(S::DiffScroll)),
@@ -2391,12 +2392,14 @@ impl DiffView {
             end = pr.x - cw;
         }
         for &(k, v) in hints {
-            let w = ctx.text_width(k) + cw + ctx.text_width(v);
+            let kw = ctx.keys_width(k);
+            let gap = (cw * 0.7).round();
+            let w = kw + gap + ctx.text_width(v);
             if x + w > end {
                 break;
             }
-            let x2 = ctx.text(L_UI, x, ty, k, pal.fg.alpha(0.85), font::REGULAR);
-            x = ctx.text(L_UI, x2 + cw * 0.6, ty, v, pal.muted, font::REGULAR) + cw * 2.0;
+            ctx.keys(L_UI, k, x + kw, mid_y, pal.bg, pal.fg.alpha(0.85));
+            x = ctx.text(L_UI, (x + kw + gap).round(), ty, v, pal.muted, font::REGULAR) + (cw * 1.8).round();
         }
     }
 

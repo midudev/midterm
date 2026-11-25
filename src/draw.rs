@@ -358,10 +358,11 @@ impl Ctx<'_> {
 const KEY_NAME: u8 = font::UI | font::SMALL;
 
 /// Las teclas de un atajo: cada carácter es una, salvo una palabra en minúsculas ("esc",
-/// "tab"), que es una sola tecla con nombre.
+/// "tab"), que es una sola tecla con nombre. Los espacios separan teclas sueltas ("n p").
 fn key_names(keys: &str) -> impl Iterator<Item = &str> {
     let mut rest = keys;
     std::iter::from_fn(move || {
+        rest = rest.trim_start_matches(' ');
         let c = rest.chars().next()?;
         let word = rest.find(|c: char| !c.is_ascii_lowercase()).unwrap_or(rest.len());
         let n = if word >= 2 { word } else { c.len_utf8() };
@@ -2319,6 +2320,7 @@ mod tests {
         assert_eq!(key_names("⌘k").collect::<Vec<_>>(), ["⌘", "k"]);
         assert_eq!(key_names("⌥⌘,").collect::<Vec<_>>(), ["⌥", "⌘", ","]);
         assert_eq!(key_names("⇧tab").collect::<Vec<_>>(), ["⇧", "tab"]);
+        assert_eq!(key_names("n p").collect::<Vec<_>>(), ["n", "p"]);
     }
 
     #[test]
