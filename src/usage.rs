@@ -84,6 +84,50 @@ impl Quota {
     }
 }
 
+/// Usage credits: what is paid beyond the plan's allowance (Claude's fast mode always draws
+/// from them). Amounts are in minor units of `currency`: cents for `exponent` 2.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Credits {
+    /// Spent this month.
+    pub used: u64,
+    /// Monthly spend limit; `None` if unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+    /// What is left of the purchased credits, when the service says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance: Option<u64>,
+    pub exponent: u8,
+    pub currency: String,
+    pub enabled: bool,
+    /// Why they are off (`out_of_credits`…), as the service says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Why usage credits do not pay right now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CreditsState {
+    On,
+    /// The purchased balance is used up.
+    Empty,
+    /// This month's spend limit is reached.
+    Capped,
+    Off,
+}
+
+impl Credits {
+    pub fn state(&self) -> CreditsState {
+        let capped = self.limit.is_some_and(|l| self.used >= l);
+        match self.reason.as_deref() {
+            _ if self.enabled && !capped => CreditsState::On,
+            Some("out_of_credits") => CreditsState::Empty,
+            Some(r) if r.contains("limit") => CreditsState::Capped,
+            _ if capped => CreditsState::Capped,
+            _ => CreditsState::Off,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Account {
     pub agent: Agent,
@@ -91,12 +135,13 @@ pub struct Account {
     /// Readings of the current period, oldest first: when (seconds since 1970) and the percent
     /// used. The last one is `quota`.
     pub history: Vec<Sample>,
+    pub credits: Option<Credits>,
 }
 
 #[cfg(test)]
 impl Account {
     fn new(agent: Agent, quota: Option<Quota>) -> Self {
-        Self { agent, quota, history: Vec::new() }
+        Self { agent, quota, history: Vec::new(), credits: None }
     }
 }
 
@@ -134,6 +179,8 @@ enum Reading {
     SignedOut,
     /// Confirmed signed in, with fresh quota (or confirmed none: API key, unlimited, or unsupported).
     Fresh(Option<Quota>),
+    /// Like `Fresh`, with the usage credits that pay beyond the plan (Claude).
+    Credited(Option<Quota>, Option<Credits>),
     /// Confirmed signed in, but the quota query failed or timed out: keep previous non-expired quota.
     QuotaUnknown,
     /// Auth check itself failed or timed out: keep previous account as-is.
@@ -368,18 +415,65 @@ fn claude(path: &Path) -> Reading {
                         return None;
                     }
                     let week = &limits["seven_day"];
-                    return Some(
-                        week["utilization"].as_f64().and_then(|u| Quota::weekly(u, instant(&week["resets_at"]))),
-                    );
+                    let quota =
+                        week["utilization"].as_f64().and_then(|u| Quota::weekly(u, instant(&week["resets_at"])));
+                    return Some((quota, claude_credits(limits)));
                 }
             }
             None
         },
     );
     match quota {
-        Some(q) => Reading::Fresh(q),
+        Some((q, credits)) => Reading::Credited(q, credits),
         None => Reading::QuotaUnknown,
     }
+}
+
+/// Claude's usage credits, from `rate_limits` of `get_usage`: `spend` (amounts with their
+/// currency and exponent) or, in older replies, `extra_usage`. Undocumented: whatever is missing
+/// is simply not shown. `None` if they were never turned on.
+fn claude_credits(limits: &Value) -> Option<Credits> {
+    let legacy = &limits["extra_usage"];
+    let spend = &limits["spend"];
+    let credits = if spend.is_object() {
+        let used = &spend["used"];
+        let currency = used["currency"].as_str()?.to_owned();
+        let exponent = used["exponent"].as_u64().filter(|&e| e <= 6)?;
+        // Another currency or exponent would not add up with `used`.
+        let money = |v: &Value| {
+            (v["currency"].as_str() == Some(&currency) && v["exponent"].as_u64() == Some(exponent))
+                .then(|| v["amount_minor"].as_u64())
+                .flatten()
+        };
+        Credits {
+            used: money(used)?,
+            limit: money(&spend["limit"]),
+            balance: money(&spend["balance"]),
+            exponent: exponent as u8,
+            enabled: spend["enabled"].as_bool()?,
+            reason: spend["disabled_reason"].as_str().map(str::to_owned),
+            currency,
+        }
+    } else if legacy.is_object() {
+        let minor = |v: &Value| v.as_f64().filter(|x| x.is_finite() && *x >= 0.0).map(|x| x.round() as u64);
+        let reason = if legacy["spend_limit_reached"] == true {
+            Some("spend_limit_reached".to_owned())
+        } else {
+            legacy["disabled_reason"].as_str().map(str::to_owned)
+        };
+        Credits {
+            used: minor(&legacy["used_credits"])?,
+            limit: minor(&legacy["monthly_limit"]),
+            balance: None,
+            exponent: legacy["decimal_places"].as_u64().filter(|&e| e <= 6).unwrap_or(2) as u8,
+            currency: legacy["currency"].as_str()?.to_owned(),
+            enabled: legacy["is_enabled"].as_bool()?,
+            reason,
+        }
+    } else {
+        return None;
+    };
+    (credits.enabled || legacy["credits_ever_enabled"] != false).then_some(credits)
 }
 
 /// One request over the Content-Length framing of `copilot --headless --stdio`, skipping notifications.
@@ -717,6 +811,13 @@ fn apply_reading(
             .unwrap_or_default()
     };
 
+    // A failed reading keeps the credits of the last one, as it keeps the quota.
+    let prev_credits = prev_account.as_ref().and_then(|a| a.credits.clone());
+    let (reading, credits) = match reading {
+        Reading::Credited(quota, credits) => (Reading::Fresh(quota), credits),
+        r => (r, None),
+    };
+
     let mut history_changed = false;
     let next = match reading {
         Reading::SignedOut => None,
@@ -724,10 +825,15 @@ fn apply_reading(
             agent,
             quota: prev_valid_quota,
             history: samples_for(history, prev_valid_quota),
+            credits: prev_credits,
         }),
-        Reading::QuotaUnknown => {
-            Some(Account { agent, quota: prev_valid_quota, history: samples_for(history, prev_valid_quota) })
-        },
+        Reading::QuotaUnknown => Some(Account {
+            agent,
+            quota: prev_valid_quota,
+            history: samples_for(history, prev_valid_quota),
+            credits: prev_credits,
+        }),
+        Reading::Credited(..) => unreachable!("turned into `Fresh` above"),
         Reading::Fresh(quota) => {
             let quota = quota.filter(|q| q.resets.is_none_or(|r| r > now));
             if let Some(q) = quota {
@@ -738,7 +844,7 @@ fn apply_reading(
                 samples.retain(|&(t, _)| t >= from);
                 history_changed = *samples != before;
             }
-            Some(Account { agent, quota, history: samples_for(history, quota) })
+            Some(Account { agent, quota, history: samples_for(history, quota), credits })
         },
     };
 
@@ -817,6 +923,8 @@ struct Cached {
     resets: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     monthly: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credits: Option<Credits>,
 }
 
 fn cache_path() -> PathBuf {
@@ -831,6 +939,7 @@ fn to_cache(accounts: &[Account]) -> Vec<Cached> {
             left: a.quota.map(|q| q.left),
             resets: a.quota.and_then(|q| q.resets),
             monthly: a.quota.is_some_and(|q| q.period == Period::Month),
+            credits: a.credits.clone(),
         })
         .collect()
 }
@@ -854,7 +963,7 @@ fn from_cache(cached: Vec<Cached>, history: &BTreeMap<String, Vec<Sample>>, now:
                     Some(history.get(&c.agent)?.iter().copied().filter(|&(t, _)| t >= from).collect())
                 })
                 .unwrap_or_default();
-            Some(Account { agent, quota, history })
+            Some(Account { agent, quota, history, credits: c.credits })
         })
         .collect();
     crate::sort::by_key(&mut out, |a| provider_order(a.agent));
@@ -877,8 +986,8 @@ mod tests {
         ];
         let json = serde_json::to_vec(&to_cache(&accounts)).unwrap();
         let mut cached: Vec<Cached> = serde_json::from_slice(&json).unwrap();
-        cached.push(Cached { agent: "Claude".into(), left: Some(10), resets: None, monthly: false });
-        cached.push(Cached { agent: "Gone".into(), left: None, resets: None, monthly: false });
+        cached.push(Cached { agent: "Claude".into(), left: Some(10), resets: None, monthly: false, credits: None });
+        cached.push(Cached { agent: "Gone".into(), left: None, resets: None, monthly: false, credits: None });
         let history = BTreeMap::from([
             ("Claude".into(), vec![(now - 10 * DAY, 5), (now - 60, 30)]),
             ("Grok".into(), vec![(now - 60, 90)]),
@@ -925,8 +1034,8 @@ mod tests {
             ("Codex".into(), vec![(now - 120, 60)]),
         ]);
         let mut accounts = vec![
-            Account { agent: Agent::Claude, quota: Some(claude_q), history: vec![(now - 120, 30)] },
-            Account { agent: Agent::Codex, quota: Some(codex_q), history: vec![(now - 120, 60)] },
+            Account { agent: Agent::Claude, quota: Some(claude_q), history: vec![(now - 120, 30)], credits: None },
+            Account { agent: Agent::Codex, quota: Some(codex_q), history: vec![(now - 120, 60)], credits: None },
         ];
 
         // Transient timeout on auth keeps cached account + quota untouched without adding history.
@@ -1001,6 +1110,65 @@ mod tests {
         assert_eq!(codex_weekly(&json!({"primary":short})), None);
         assert_eq!(Quota::weekly(-1.0, None), None);
         assert_eq!(Quota::weekly(100.0, None).unwrap().left, 0);
+    }
+
+    #[test]
+    fn claude_usage_credits_come_from_spend_or_extra_usage() {
+        let money = |n: u64| json!({"amount_minor":n,"currency":"EUR","exponent":2});
+        let limits = json!({
+            "extra_usage":{"is_enabled":false,"monthly_limit":4250,"used_credits":207,"currency":"EUR","decimal_places":2,"disabled_reason":"out_of_credits","credits_ever_enabled":true},
+            "spend":{"used":money(207),"limit":money(4250),"enabled":false,"disabled_reason":"out_of_credits","balance":null},
+        });
+        let credits = claude_credits(&limits).unwrap();
+        assert_eq!((credits.used, credits.limit, credits.balance), (207, Some(4250), None));
+        assert_eq!((credits.currency.as_str(), credits.exponent), ("EUR", 2));
+        assert_eq!(credits.state(), CreditsState::Empty);
+        // A balance in another currency would not add up.
+        let mut other = limits.clone();
+        other["spend"]["balance"] = json!({"amount_minor":900,"currency":"USD","exponent":2});
+        assert_eq!(claude_credits(&other).unwrap().balance, None);
+        other["spend"]["balance"] = money(1830);
+        other["spend"]["enabled"] = json!(true);
+        let on = claude_credits(&other).unwrap();
+        assert_eq!((on.balance, on.state()), (Some(1830), CreditsState::On));
+        // Older replies: only `extra_usage`.
+        let legacy = json!({"extra_usage":{"is_enabled":true,"monthly_limit":null,"used_credits":27140.0,"currency":"USD"}});
+        let legacy = claude_credits(&legacy).unwrap();
+        assert_eq!((legacy.used, legacy.limit, legacy.exponent, legacy.state()), (27140, None, 2, CreditsState::On));
+        let capped = json!({"extra_usage":{"is_enabled":false,"monthly_limit":5000,"used_credits":5000,"currency":"USD","spend_limit_reached":true}});
+        assert_eq!(claude_credits(&capped).unwrap().state(), CreditsState::Capped);
+        // Never turned on, or not in the reply: nothing to show.
+        let never = json!({"extra_usage":{"is_enabled":false,"monthly_limit":null,"used_credits":0,"currency":"USD","credits_ever_enabled":false}});
+        assert_eq!(claude_credits(&never), None);
+        assert_eq!(claude_credits(&json!({"seven_day":{"utilization":5}})), None);
+    }
+
+    #[test]
+    fn a_failed_reading_keeps_the_last_credits() {
+        let now = 1_800_000_000;
+        let credits = Credits {
+            used: 207,
+            limit: Some(4250),
+            balance: None,
+            exponent: 2,
+            currency: "EUR".into(),
+            enabled: false,
+            reason: Some("out_of_credits".into()),
+        };
+        let (mut accounts, mut history) = (Vec::new(), BTreeMap::new());
+        let reading = Reading::Credited(Quota::weekly(50.0, Some(now + DAY)), Some(credits.clone()));
+        assert_eq!(apply_reading(&mut accounts, &mut history, Agent::Claude, reading, now), (true, true));
+        assert_eq!(accounts[0].credits.as_ref(), Some(&credits));
+        apply_reading(&mut accounts, &mut history, Agent::Claude, Reading::QuotaUnknown, now + 60);
+        apply_reading(&mut accounts, &mut history, Agent::Claude, Reading::Inconclusive, now + 120);
+        assert_eq!(accounts[0].credits.as_ref(), Some(&credits));
+        // And so does the cache.
+        let json = serde_json::to_vec(&to_cache(&accounts)).unwrap();
+        let back = from_cache(serde_json::from_slice(&json).unwrap(), &history, now);
+        assert_eq!(back[0].credits.as_ref(), Some(&credits));
+        // An API key login has no credits.
+        apply_reading(&mut accounts, &mut history, Agent::Claude, Reading::Fresh(None), now + 180);
+        assert_eq!(accounts[0].credits, None);
     }
 
     #[test]

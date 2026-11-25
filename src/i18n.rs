@@ -489,6 +489,16 @@ strings! {
     UsagePaceLasts => "At this pace, {}% used by the reset", "A este ritmo, {} % gastado al renovarse";
     UsagePaceRunsOut => "At this pace it runs out {}", "A este ritmo se agota el {}";
     UsageDays => "SMTWTFS", "DLMXJVS";
+    UsageCredits => "Usage credits", "Créditos de uso";
+    UsageCreditsOn => "On", "Activos";
+    UsageCreditsOff => "Off", "Desactivados";
+    UsageCreditsEmpty => "Out of credits", "Sin saldo";
+    UsageCreditsCapped => "Limit reached", "Límite alcanzado";
+    UsageCreditsOf => "{} of {} this month", "{} de {} este mes";
+    UsageCreditsNoLimit => "{} this month · no limit", "{} este mes · sin límite";
+    UsageCreditsLeft => "{} left", "Quedan {}";
+    UsageMoney => "¤{}", "{} ¤";
+    UsageDecimal => ".", ",";
     SideArchived => "Archived", "Archivadas";
     SideShowArchived => "Archived conversations", "Conversaciones archivadas";
     SideBackToAgents => "Back to agents", "Volver a los agentes";

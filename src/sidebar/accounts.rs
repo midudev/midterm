@@ -1,7 +1,7 @@
 use super::*;
 use crate::agentstatus::agent_name;
 use crate::i18n::tf;
-use crate::usage::{Pace, Period, Quota, Sample};
+use crate::usage::{Credits, CreditsState, Pace, Period, Quota, Sample};
 
 const SMALL: u8 = font::UI | font::SMALL;
 /// Alto de la gráfica de consumo de la tarjeta, en líneas de la interfaz.
@@ -9,7 +9,12 @@ const CHART: f32 = 3.4;
 const DAY: u64 = 24 * 60 * 60;
 
 fn tint(theme: &crate::config::Theme, quota: Option<Quota>) -> Color {
-    match quota.map(|w| w.left) {
+    level(theme, quota.map(|w| w.left))
+}
+
+/// El color de lo que queda, en porcentaje: rojo hasta el 10 %, amarillo hasta el 25 %.
+fn level(theme: &crate::config::Theme, left: Option<u8>) -> Color {
+    match left {
         None => theme.muted,
         Some(0..=10) => theme.error,
         Some(11..=25) => theme.ansi[3],
@@ -182,6 +187,92 @@ fn draw_chart(
         let ink = if (a..b).contains(&at) { theme.fg } else { theme.muted };
         ctx.text(L_TOP, ((xa + xb - lw) / 2.0).round(), labels, &label, ink, SMALL);
     }
+}
+
+/// `minor` unidades de `currency` (céntimos con `exponent` 2) como escribe el dinero el idioma:
+/// `pattern` con `¤` en el sitio del símbolo y `point` como separador decimal.
+fn money_in(minor: u64, exponent: u8, currency: &str, pattern: &str, point: &str) -> String {
+    let unit = 10u64.pow(exponent.into());
+    let mut n = (minor / unit).to_string();
+    if exponent > 0 {
+        n = format!("{n}{point}{:0w$}", minor % unit, w = exponent.into());
+    }
+    let symbol = match currency {
+        "EUR" => "€",
+        "USD" => "$",
+        "GBP" => "£",
+        _ => return format!("{n} {currency}"),
+    };
+    pattern.replace("{}", &n).replace('¤', symbol)
+}
+
+fn money(minor: u64, credits: &Credits) -> String {
+    money_in(minor, credits.exponent, &credits.currency, t(S::UsageMoney), t(S::UsageDecimal))
+}
+
+/// Alto del apartado de los créditos de uso al pie de la tarjeta.
+fn credits_height(ctx: &Ctx, credits: &Credits) -> f32 {
+    let u = ctx.fonts.cell(font::UI).h;
+    let gap = (u * 0.45).round();
+    let line = ctx.scale.round().max(1.0);
+    let track = if credits.limit.is_some() { (4.0 * ctx.scale).round() + gap } else { 0.0 };
+    gap + line + gap + u + gap + track + ctx.fonts.cell(SMALL).h
+}
+
+/// Los créditos de uso (lo que se paga aparte del plan) desde `y`: si pagan, cuánto se ha
+/// gastado del límite de este mes y, si se sabe, cuánto queda.
+fn draw_credits(ctx: &mut Ctx, credits: &Credits, x: f32, right: f32, y: f32, surface: Color) {
+    let theme = ctx.theme;
+    let s = ctx.scale;
+    let u = ctx.fonts.cell(font::UI).h;
+    let small = ctx.fonts.cell(SMALL).h;
+    let gap = (u * 0.45).round();
+    let line = s.round().max(1.0);
+    let mut ty = y + gap;
+    ctx.frame.rect(L_TOP, x, ty, right - x, line, theme.fg.alpha(0.1));
+    ty += line + gap;
+    let state = credits.state();
+    let (status, ink) = match state {
+        CreditsState::On => (S::UsageCreditsOn, theme.success),
+        CreditsState::Empty => (S::UsageCreditsEmpty, theme.error),
+        CreditsState::Capped => (S::UsageCreditsCapped, theme.error),
+        CreditsState::Off => (S::UsageCreditsOff, theme.muted),
+    };
+    let status = t(status);
+    let sw = ctx.text_width_in(status, SMALL);
+    ctx.text(L_TOP, right - sw, ty + (u - small) / 2.0, status, ink, SMALL);
+    let label = ctx.fit(t(S::UsageCredits), right - sw - gap - x, font::UI);
+    ctx.text(L_TOP, x, ty, &label, theme.fg, font::UI);
+    ty += u + gap;
+    if let Some(limit) = credits.limit {
+        let track = Rect::new(x, ty, right - x, (4.0 * s).round());
+        ctx.rounded(L_TOP, track, track.h / 2.0, surface.mix(theme.fg, 0.14));
+        let spent = if limit == 0 { 1.0 } else { (credits.used as f32 / limit as f32).min(1.0) };
+        let w = (track.w * spent).round();
+        if w > 0.0 {
+            let left = 100 - (spent * 100.0).round() as u8;
+            let fill = if state == CreditsState::On { level(theme, Some(left)) } else { theme.muted };
+            ctx.rounded(L_TOP, Rect::new(x, ty, w, track.h), track.h.min(w) / 2.0, fill);
+        }
+        ty += track.h + gap;
+    }
+    let spent = match credits.limit {
+        Some(limit) => tf(S::UsageCreditsOf, &[&money(credits.used, credits), &money(limit, credits)]),
+        None => tf(S::UsageCreditsNoLimit, &[&money(credits.used, credits)]),
+    };
+    // Lo que queda: el saldo si el servicio lo da; sin saldo, nada.
+    let left = match (credits.balance, state) {
+        (Some(balance), _) => Some(balance),
+        (None, CreditsState::Empty) => Some(0),
+        _ => None,
+    };
+    let left = left.map(|b| tf(S::UsageCreditsLeft, &[&money(b, credits)]));
+    let lw = left.as_ref().map_or(0.0, |l| ctx.text_width_in(l, SMALL) + gap);
+    if let Some(left) = &left {
+        ctx.text(L_TOP, right - lw + gap, ty, left, theme.fg, SMALL);
+    }
+    let spent = ctx.fit(&spent, right - x - lw, SMALL);
+    ctx.text(L_TOP, x, ty, &spent, theme.muted, SMALL);
 }
 
 /// Primero las cuentas de los agentes abiertos y las que dicen cuánto les queda; el resto,
@@ -397,7 +488,9 @@ impl Sidebar {
         if chart.is_some() {
             rows += gap + plot_h + days + if pace.is_some() { gap + small } else { 0.0 };
         }
-        let h = rows + 2.0 * pad;
+        let credits = account.credits.as_ref();
+        let credits_h = credits.map_or(0.0, |c| credits_height(ctx, c));
+        let h = rows + credits_h + 2.0 * pad;
         let y = (row.y - h - gap).max(0.0);
         let card = Rect::new(row.x + inset, y, row.w - 2.0 * inset, h);
         let radius = (u * 0.6).round();
@@ -415,6 +508,9 @@ impl Sidebar {
         }
         let x = card.x + pad;
         let right = card.x + card.w - pad;
+        if let Some(c) = credits {
+            draw_credits(ctx, c, x, right, y + h - pad - credits_h, surface);
+        }
         let mut ty = y + pad;
         crate::draw::draw_logo(ctx, L_TOP, account.agent, x, ty, u, theme.fg, 1.0);
         let name = agent_name(account.agent);
@@ -487,6 +583,14 @@ mod tests {
             max: (n as f32 * 30.0 - 2.0 - 100.0).max(0.0),
             scroll: 0.0,
         }
+    }
+
+    #[test]
+    fn money_is_written_as_each_language_does() {
+        assert_eq!(money_in(207, 2, "EUR", "{} ¤", ","), "2,07 €");
+        assert_eq!(money_in(4250, 2, "EUR", "¤{}", "."), "€42.50");
+        assert_eq!(money_in(5, 2, "USD", "¤{}", "."), "$0.05");
+        assert_eq!(money_in(1200, 0, "JPY", "¤{}", "."), "1200 JPY");
     }
 
     #[test]
