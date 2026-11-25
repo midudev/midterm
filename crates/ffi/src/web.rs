@@ -1628,6 +1628,12 @@ impl View {
     /// Captura lo que se ve de la página, en PNG con un píxel por píxel CSS. `done` se llama una
     /// vez, en el hilo principal.
     pub fn snapshot(&self, done: impl FnOnce(Result<Vec<u8>, String>) + 'static) {
+        self.snapshot_area(None, 1.0, done);
+    }
+
+    /// Como `snapshot`, de la parte `rect` de la vista (en puntos, desde arriba a la izquierda) y a
+    /// `scale` de su tamaño (1: un píxel por píxel CSS).
+    pub fn snapshot_area(&self, rect: Option<[f64; 4]>, scale: f64, done: impl FnOnce(Result<Vec<u8>, String>) + 'static) {
         let Some(cls) = AnyClass::get(c"WKSnapshotConfiguration") else {
             return done(Err("This WebKit cannot take snapshots.".into()));
         };
@@ -1649,10 +1655,17 @@ impl View {
         unsafe {
             let config: Retained<AnyObject> = msg_send![cls, new];
             let window: *mut AnyObject = msg_send![&*self.view, window];
-            let scale: f64 = window.as_ref().map_or(1.0, |w| msg_send![w, backingScaleFactor]);
+            let backing: f64 = window.as_ref().map_or(1.0, |w| msg_send![w, backingScaleFactor]);
             let bounds: NSRect = msg_send![&*self.view, bounds];
-            let width: *mut AnyObject =
-                msg_send![class!(NSNumber), numberWithDouble: bounds.size.width / scale.max(1.0)];
+            let mut wide = bounds.size.width;
+            if let Some([x, y, w, h]) = rect {
+                // `rect` va en el sistema de la vista, que en WKWebView va de arriba abajo.
+                let r = NSRect::new(NSPoint::new(x, y), NSSize::new(w.max(1.0), h.max(1.0)));
+                let _: () = msg_send![&*config, setRect: r];
+                wide = r.size.width;
+            }
+            let wide = (wide * scale.clamp(0.05, 1.0) / backing.max(1.0)).max(1.0);
+            let width: *mut AnyObject = msg_send![class!(NSNumber), numberWithDouble: wide];
             let _: () = msg_send![&*config, setSnapshotWidth: width];
             let _: () = msg_send![&*self.view, takeSnapshotWithConfiguration: &*config, completionHandler: &*block];
         }
