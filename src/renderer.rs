@@ -116,6 +116,21 @@ pub struct Frame {
     /// Inicio y fin, en `sprite_rects`, de los rectángulos de cada paso.
     sprite_steps: Vec<(usize, usize)>,
     sprite_rects: Vec<f32>,
+    /// Zona (x0, y0, x1, y1) fuera de la cual no se dibuja nada de lo que se añada (`set_clip`).
+    clip: Option<[f32; 4]>,
+    /// Cajas (x0, y0, x1, y1) que tapan lo que se añada (`set_occluders`).
+    occluders: Vec<[f32; 4]>,
+    /// Trozos visibles de lo que se está añadiendo (para no pedir memoria en cada uno).
+    pieces: Vec<[f32; 4]>,
+    /// El último dibujo animado no cabía entero en `clip` o lo tapaba algo: sus pasos no se añaden.
+    sprite_skip: bool,
+}
+
+/// Lo que queda de `[a, b]` tras quitar las fracciones `cut0` (por el lado de a) y `cut1`.
+#[inline(always)]
+fn trim(a: f32, b: f32, cut0: f32, cut1: f32) -> (f32, f32) {
+    let d = b - a;
+    (a + cut0 * d, b - cut1 * d)
 }
 
 /// Algo que se anima solo (los indicadores de actividad): sus pasos se pintan una vez, en una
@@ -171,6 +186,10 @@ impl Frame {
             has_image: false,
             sprite_steps: Vec::new(),
             sprite_rects: Vec::new(),
+            clip: None,
+            occluders: Vec::new(),
+            pieces: Vec::new(),
+            sprite_skip: false,
         }
     }
 
@@ -187,6 +206,122 @@ impl Frame {
         self.has_image = false;
         self.sprite_steps.clear();
         self.sprite_rects.clear();
+        self.clip = None;
+        self.occluders.clear();
+        self.sprite_skip = false;
+    }
+
+    /// A partir de ahora, nada de lo que se añada sale de `rect` (x, y, ancho, alto, en
+    /// píxeles); `None` lo quita. Se recorta aquí, al añadir, así que no cuesta nada en la GPU
+    /// ni al pintar por CPU: los rectángulos y los glifos se acortan (con su textura) y lo que
+    /// queda fuera no se añade. Los glifos girados y los dibujos animados que no caben enteros
+    /// no se dibujan.
+    pub fn set_clip(&mut self, rect: Option<[f32; 4]>) {
+        self.clip = rect.map(|[x, y, w, h]| [x, y, x + w, y + h]);
+    }
+
+    /// A partir de ahora, lo que se añada no se dibuja debajo de estas cajas (x, y, ancho, alto,
+    /// en píxeles): es lo que tapa un panel flotante. Como `set_clip`, se resuelve al añadir:
+    /// cada rectángulo o glifo se parte en los trozos que quedan a la vista (con su textura),
+    /// en todas las capas, así el orden de las capas no importa. Los glifos girados y los
+    /// dibujos animados que toquen una caja no se dibujan, y los rectángulos redondeados que se
+    /// parten pierden el redondeo.
+    pub fn set_occluders(&mut self, rects: &[[f32; 4]]) {
+        self.occluders.clear();
+        self.occluders.extend(rects.iter().map(|&[x, y, w, h]| [x, y, x + w, y + h]));
+    }
+
+    /// Algo de la caja (x0, y0, x1, y1) queda fuera de `clip` o debajo de una de `occluders`.
+    fn hidden_part(&self, b: [f32; 4]) -> bool {
+        let out = self.clip.is_some_and(|c| b[0] < c[0] || b[1] < c[1] || b[2] > c[2] || b[3] > c[3]);
+        out || self.occluders.iter().any(|o| o[0] < b[2] && o[2] > b[0] && o[1] < b[3] && o[3] > b[1])
+    }
+
+    /// Los trozos de la caja `b` (x, y, ancho, alto) que se ven: dentro de `clip` y fuera de
+    /// los `occluders` (como mucho cuatro más por cada uno que la toque), en (x0, y0, x1, y1).
+    fn visible(&self, b: [f32; 4], out: &mut Vec<[f32; 4]>) {
+        out.clear();
+        let mut first = [b[0], b[1], b[0] + b[2], b[1] + b[3]];
+        if let Some(c) = self.clip {
+            first = [first[0].max(c[0]), first[1].max(c[1]), first[2].min(c[2]), first[3].min(c[3])];
+        }
+        if first[2] <= first[0] || first[3] <= first[1] {
+            return;
+        }
+        out.push(first);
+        for o in &self.occluders {
+            let mut i = 0;
+            while i < out.len() {
+                let p = out[i];
+                if o[0] >= p[2] || o[2] <= p[0] || o[1] >= p[3] || o[3] <= p[1] {
+                    i += 1;
+                    continue;
+                }
+                out.swap_remove(i);
+                let (y0, y1) = (p[1].max(o[1]), p[3].min(o[3]));
+                for q in [
+                    [p[0], p[1], p[2], o[1]],
+                    [p[0], o[3], p[2], p[3]],
+                    [p[0], y0, o[0], y1],
+                    [o[2], y0, p[2], y1],
+                ] {
+                    if q[2] > q[0] && q[3] > q[1] {
+                        out.push(q);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Añade un rectángulo (x, y, ancho, alto), recortado y sin lo tapado.
+    fn push_rect(&mut self, layer: usize, b: [f32; 4], c: Color, radius: f32) {
+        let fit = |w: f32, h: f32| radius.min(w / 2.0).min(h / 2.0).max(0.0);
+        if self.clip.is_none() && self.occluders.is_empty() {
+            let l = &mut self.layers[layer];
+            l.grow(b[0], b[1], b[2], b[3]);
+            l.rects.extend_from_slice(&[b[0], b[1], b[2], b[3], c.0[0], c.0[1], c.0[2], c.0[3], fit(b[2], b[3])]);
+            return;
+        }
+        let mut pieces = std::mem::take(&mut self.pieces);
+        self.visible(b, &mut pieces);
+        // Partido por algo que lo tapa, el redondeo quedaría en los cortes: sin él.
+        let whole = pieces.len() == 1 && self.occluders.iter().all(|o| o[0] >= b[0] + b[2] || o[2] <= b[0] || o[1] >= b[1] + b[3] || o[3] <= b[1]);
+        let l = &mut self.layers[layer];
+        for p in &pieces {
+            let (w, h) = (p[2] - p[0], p[3] - p[1]);
+            l.grow(p[0], p[1], w, h);
+            let r = if whole { fit(w, h) } else { 0.0 };
+            l.rects.extend_from_slice(&[p[0], p[1], w, h, c.0[0], c.0[1], c.0[2], c.0[3], r]);
+        }
+        self.pieces = pieces;
+    }
+
+    /// Añade un glifo o una imagen (x, y, ancho, alto) con su textura `uv` y la opacidad en
+    /// sus bordes izquierdo y derecho, recortado y sin lo tapado.
+    #[allow(clippy::too_many_arguments)]
+    fn push_quad(&mut self, layer: usize, b: [f32; 4], uv: [f32; 4], rgb: [f32; 3], a: (f32, f32), kind: f32) {
+        if b[2] <= 0.0 || b[3] <= 0.0 {
+            return;
+        }
+        if self.clip.is_none() && self.occluders.is_empty() {
+            let l = &mut self.layers[layer];
+            l.grow(b[0], b[1], b[2], b[3]);
+            l.glyphs.extend_from_slice(&[b[0], b[1], b[2], b[3], uv[0], uv[1], uv[2], uv[3], rgb[0], rgb[1], rgb[2], a.0, kind, a.1]);
+            return;
+        }
+        let mut pieces = std::mem::take(&mut self.pieces);
+        self.visible(b, &mut pieces);
+        let l = &mut self.layers[layer];
+        for p in &pieces {
+            let cut = [(p[0] - b[0]) / b[2], (p[1] - b[1]) / b[3], (b[0] + b[2] - p[2]) / b[2], (b[1] + b[3] - p[3]) / b[3]];
+            let (u0, u1) = trim(uv[0], uv[2], cut[0], cut[2]);
+            let (v0, v1) = trim(uv[1], uv[3], cut[1], cut[3]);
+            let (a0, a1) = trim(a.0, a.1, cut[0], cut[2]);
+            let (w, h) = (p[2] - p[0], p[3] - p[1]);
+            l.grow(p[0], p[1], w, h);
+            l.glyphs.extend_from_slice(&[p[0], p[1], w, h, u0, v0, u1, v1, rgb[0], rgb[1], rgb[2], a0, kind, a1]);
+        }
+        self.pieces = pieces;
     }
 
     /// Hasta dónde va dibujado el frame, para atenuar luego lo que venga (`fade_since`).
@@ -222,12 +357,19 @@ impl Frame {
     /// `step_ms` contados desde `sprite_epoch`; `now` es el que toca ahora. Sus pasos se añaden
     /// con `sprite_step` y `sprite_rounded`.
     pub fn begin_sprite(&mut self, layer: usize, rect: [f32; 4], step_ms: u64, now: usize) {
+        self.sprite_skip = self.hidden_part([rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]]);
+        if self.sprite_skip {
+            return;
+        }
         let at = self.sprite_steps.len();
         self.sprites.push(Sprite { layer, rect, steps: at..at, step_ms, now });
     }
 
     /// Empieza el paso siguiente del último dibujo animado.
     pub fn sprite_step(&mut self) {
+        if self.sprite_skip {
+            return;
+        }
         let at = self.sprite_rects.len();
         self.sprite_steps.push((at, at));
         if let Some(s) = self.sprites.last_mut() {
@@ -238,7 +380,7 @@ impl Frame {
     /// Rectángulo redondeado (como `rounded`) en el paso actual del último dibujo animado.
     #[allow(clippy::too_many_arguments)]
     pub fn sprite_rounded(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, c: Color) {
-        if w <= 0.0 || h <= 0.0 || c.0[3] <= 0.0 {
+        if w <= 0.0 || h <= 0.0 || c.0[3] <= 0.0 || self.sprite_skip {
             return;
         }
         let r = radius.min(w / 2.0).min(h / 2.0).max(0.0);
@@ -252,9 +394,7 @@ impl Frame {
         if w <= 0.0 || h <= 0.0 || c.0[3] <= 0.0 {
             return;
         }
-        let l = &mut self.layers[layer];
-        l.grow(x, y, w, h);
-        l.rects.extend_from_slice(&[x, y, w, h, c.0[0], c.0[1], c.0[2], c.0[3], 0.0]);
+        self.push_rect(layer, [x, y, w, h], c, 0.0);
     }
 
     /// Rectángulo con esquinas redondeadas (radio en píxeles), con antialiasing.
@@ -263,10 +403,7 @@ impl Frame {
         if w <= 0.0 || h <= 0.0 || c.0[3] <= 0.0 {
             return;
         }
-        let r = radius.min(w / 2.0).min(h / 2.0).max(0.0);
-        let l = &mut self.layers[layer];
-        l.grow(x, y, w, h);
-        l.rects.extend_from_slice(&[x, y, w, h, c.0[0], c.0[1], c.0[2], c.0[3], r]);
+        self.push_rect(layer, [x, y, w, h], c, radius);
     }
 
     /// La imagen subida con `Renderer::set_image`, estirada a `w`×`h`.
@@ -275,9 +412,7 @@ impl Frame {
             return;
         }
         self.has_image = true;
-        let l = &mut self.layers[layer];
-        l.grow(x, y, w, h);
-        l.glyphs.extend_from_slice(&[x, y, w, h, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, alpha, 2.0, alpha]);
+        self.push_quad(layer, [x, y, w, h], [0.0, 0.0, 1.0, 1.0], [1.0, 1.0, 1.0], (alpha, alpha), 2.0);
     }
 
     pub fn glyph(&mut self, layer: usize, g: &GlyphEntry, x: f32, baseline_y: f32, c: Color) {
@@ -295,11 +430,7 @@ impl Frame {
         if a0 <= 0.0 && a1 <= 0.0 {
             return;
         }
-        let l = &mut self.layers[layer];
-        l.grow(gx, gy, g.w, g.h);
-        l.glyphs.extend_from_slice(&[
-            gx, gy, g.w, g.h, g.uv[0], g.uv[1], g.uv[2], g.uv[3], c.0[0], c.0[1], c.0[2], a0, kind, a1,
-        ]);
+        self.push_quad(layer, [gx, gy, g.w, g.h], g.uv, [c.0[0], c.0[1], c.0[2]], (a0, a1), kind);
     }
 
     /// Glifo recortado a las filas `band` (de arriba abajo) de la pantalla y con la opacidad que
@@ -331,11 +462,8 @@ impl Frame {
                 return;
             }
             let (v0, v1) = (g.uv[1] + (a - gy) * dv, g.uv[1] + (b - gy) * dv);
-            let l = &mut self.layers[layer];
-            l.grow(gx, a, g.w, b - a);
-            l.glyphs.extend_from_slice(&[
-                gx, a, g.w, b - a, g.uv[0], v0, g.uv[2], v1, c.0[0], c.0[1], c.0[2], alpha, kind, alpha,
-            ]);
+            let uv = [g.uv[0], v0, g.uv[2], v1];
+            self.push_quad(layer, [gx, a, g.w, b - a], uv, [c.0[0], c.0[1], c.0[2]], (alpha, alpha), kind);
         };
         let step = step.max(1.0);
         // El trozo que se va juntando: desde dónde y con qué opacidad.
@@ -365,6 +493,9 @@ impl Frame {
         let gx = baseline_x + g.top - g.h;
         let gy = pen_y + g.left;
         let kind = if g.color { 5.0 } else { 4.0 };
+        if self.hidden_part([gx, gy, gx + g.h, gy + g.w]) {
+            return;
+        }
         let l = &mut self.layers[layer];
         l.grow(gx, gy, g.h, g.w);
         l.glyphs.extend_from_slice(&[
@@ -1838,4 +1969,54 @@ mod bench {
     pub fn cpu_frame(_: Duration, _: usize, _: usize, _: usize) {}
     #[inline(always)]
     pub fn drawable(_: Duration, _: bool, _: bool) {}
+}
+
+#[cfg(test)]
+mod clip_tests {
+    use super::*;
+
+    #[test]
+    fn clip_trims_rects_and_glyph_textures() {
+        let mut f = Frame::new();
+        let c = Color([1.0, 1.0, 1.0, 1.0]);
+        f.set_clip(Some([10.0, 0.0, 10.0, 100.0]));
+        f.rect(L_TERM, 0.0, 0.0, 15.0, 5.0, c);
+        f.rect(L_TERM, 30.0, 0.0, 5.0, 5.0, c);
+        assert_eq!(&f.layers[L_TERM].rects[..4], &[10.0, 0.0, 5.0, 5.0]);
+        assert_eq!(f.layers[L_TERM].rects.len(), RECT_STRIDE);
+        // Un glifo de 8 px que empieza en 16: se queda la mitad izquierda, con media textura.
+        let g = GlyphEntry { left: 0.0, top: 0.0, w: 8.0, h: 8.0, uv: [0.0, 0.0, 0.5, 0.5], color: false };
+        f.glyph(L_TERM, &g, 16.0, 0.0, c);
+        let q = &f.layers[L_TERM].glyphs;
+        assert_eq!(&q[..8], &[16.0, 0.0, 4.0, 8.0, 0.0, 0.0, 0.25, 0.5]);
+        f.set_clip(None);
+        f.rect(L_TERM, 30.0, 0.0, 5.0, 5.0, c);
+        assert_eq!(f.layers[L_TERM].rects.len(), 2 * RECT_STRIDE);
+    }
+
+    #[test]
+    fn occluders_cut_a_hole() {
+        let mut f = Frame::new();
+        let c = Color([1.0, 1.0, 1.0, 1.0]);
+        f.set_occluders(&[[10.0, 10.0, 10.0, 10.0]]);
+        // Un rectángulo de 30×30 con el agujero en medio: arriba, abajo, izquierda y derecha.
+        f.rect(L_UI, 0.0, 0.0, 30.0, 30.0, c);
+        let r = &f.layers[L_UI].rects;
+        assert_eq!(r.len(), 4 * RECT_STRIDE);
+        let area: f32 = r.chunks_exact(RECT_STRIDE).map(|q| q[2] * q[3]).sum();
+        assert_eq!(area, 900.0 - 100.0);
+        // Del todo debajo: nada.
+        f.rect(L_TERM, 12.0, 12.0, 4.0, 4.0, c);
+        assert!(f.layers[L_TERM].rects.is_empty());
+        // Un glifo que asoma por la derecha del agujero: solo esa parte, con su textura.
+        let g = GlyphEntry { left: 0.0, top: 0.0, w: 10.0, h: 10.0, uv: [0.0, 0.0, 1.0, 1.0], color: false };
+        f.glyph(L_TERM, &g, 15.0, 10.0, c);
+        let q = &f.layers[L_TERM].glyphs;
+        assert_eq!(&q[..8], &[20.0, 10.0, 5.0, 10.0, 0.5, 0.0, 1.0, 1.0]);
+        // Los dibujos animados que toca se saltan enteros.
+        f.begin_sprite(L_UI, [5.0, 5.0, 10.0, 10.0], 100, 0);
+        f.sprite_step();
+        f.sprite_rounded(5.0, 5.0, 10.0, 10.0, 0.0, c);
+        assert!(f.sprites.is_empty() && f.sprite_rects.is_empty());
+    }
 }

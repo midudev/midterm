@@ -111,6 +111,8 @@ impl App {
         let (content, gap, cw) =
             (self.layout.content, self.layout.sizes.gap, self.gfx.as_ref().map_or(8.0, |g| g.fonts.cell_w));
         let tab = &mut self.tabs[self.active];
+        // Lo has abierto tú: con un panel ampliado se restaura la pestaña para que se vea.
+        tab.maximized = None;
         match other {
             Some((o, before)) => {
                 tab.root.insert(o, Node::leaf(id), false, before);
@@ -120,8 +122,8 @@ impl App {
                 let total = (content.w - gap).max(1.0);
                 let want = (total * 0.34).clamp(46.0 * cw, 64.0 * cw).min(total - 40.0 * cw);
                 let ratio = if want > 20.0 * cw { ((total - want) / total).clamp(0.3, 0.85) } else { 0.5 };
-                let old = std::mem::replace(&mut tab.root, Node::leaf(usize::MAX));
-                tab.root = Node::Split { horizontal: true, ratio, a: Box::new(old), b: Box::new(Node::leaf(id)) };
+                let old = std::mem::replace(&mut tab.root.tree, Node::leaf(usize::MAX));
+                tab.root.tree = Node::Split { horizontal: true, ratio, a: Box::new(old), b: Box::new(Node::leaf(id)) };
             },
         }
         tab.focused = id;

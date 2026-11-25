@@ -125,6 +125,9 @@ strings! {
     ActPrevTab => "Previous tab", "Pestaña anterior";
     ActNextPane => "Next pane", "Panel siguiente";
     ActEqualizePanes => "Equalize pane sizes", "Igualar tamaño de los paneles";
+    ActMaximizePane => "Maximize or restore pane", "Ampliar o restaurar el panel";
+    ActFloatPane => "Float pane or put it back", "Hacer flotar el panel o devolverlo al mosaico";
+    FloatNeedsAnother => "Another pane has to stay in the tab", "Tiene que quedar otro panel en la pestaña";
     ActClosePane => "Close pane", "Cerrar panel";
     ActCloseTab => "Close tab", "Cerrar pestaña";
     ActNewWindow => "New window", "Nueva ventana";
@@ -686,6 +689,8 @@ strings! {
     MenuCopyLastCommand => "Copy Last Command", "Copiar último comando";
     MenuRerunLast => "Rerun Last Command", "Repetir último comando";
     MenuEqualizePanes => "Equalize Pane Sizes", "Igualar tamaño de los paneles";
+    MenuMaximizePane => "Maximize Pane", "Ampliar panel";
+    MenuFloatPane => "Float Pane", "Hacer flotar el panel";
 
     MenuWindow => "Window", "Ventana";
     MenuMinimize => "Minimize", "Minimizar";

@@ -19,7 +19,7 @@ impl Rect {
     pub fn contains(&self, px: f32, py: f32) -> bool {
         px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
     }
-    fn center(&self) -> (f32, f32) {
+    pub fn center(&self) -> (f32, f32) {
         (self.x + self.w / 2.0, self.y + self.h / 2.0)
     }
 }
@@ -55,6 +55,12 @@ pub struct Divider {
     pub index: usize,
 }
 
+impl Divider {
+    /// `index` de un divisor que solo se dibuja: el de entre las tiras de una pestaña con un
+    /// panel ampliado (`Node::layout_maximized`), que no se arrastra.
+    pub const FIXED: usize = usize::MAX;
+}
+
 #[derive(Debug, Clone)]
 pub enum Node {
     /// Un panel. Plegado, es una pestaña vertical con el nombre de lo que ejecuta.
@@ -68,6 +74,140 @@ pub enum Node {
         a: Box<Node>,
         b: Box<Node>,
     },
+}
+
+/// Un panel que flota sobre los demás, dentro de la zona de los paneles de la pestaña.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Float {
+    pub id: usize,
+    /// Tamaño, en puntos.
+    pub size: (f32, f32),
+    /// De la esquina `anchor` de la zona a la misma esquina del panel, en puntos.
+    pub offset: (f32, f32),
+    /// Esquina a la que va pegado (derecha, abajo): la más cercana a donde se soltó, así sigue
+    /// en su sitio al cambiar el tamaño de la ventana.
+    pub anchor: (bool, bool),
+    /// Plegado en una píldora: solo se ve su cabecera.
+    pub pill: bool,
+    /// Fijado: se va con la pestaña que se activa.
+    pub pinned: bool,
+}
+
+impl Float {
+    /// Abajo a la derecha, a `margin` puntos de las dos esquinas.
+    pub fn new(id: usize, size: (f32, f32), margin: f32) -> Float {
+        Float { id, size, offset: (margin, margin), anchor: (true, true), pill: false, pinned: false }
+    }
+
+    /// Su caja en píxeles dentro de `area`, con `size` puntos (el suyo o el de la píldora): si no
+    /// cabe se encoge y nunca se sale.
+    pub fn rect(&self, area: Rect, scale: f32, size: (f32, f32)) -> Rect {
+        let w = (size.0 * scale).round().min(area.w).max(1.0);
+        let h = (size.1 * scale).round().min(area.h).max(1.0);
+        let (dx, dy) = (self.offset.0 * scale, self.offset.1 * scale);
+        let x = if self.anchor.0 { area.x + area.w - dx - w } else { area.x + dx };
+        let y = if self.anchor.1 { area.y + area.h - dy - h } else { area.y + dy };
+        Rect::new(x.clamp(area.x, area.x + area.w - w).round(), y.clamp(area.y, area.y + area.h - h).round(), w, h)
+    }
+
+    /// Lo deja en la caja `r` (píxeles) y lo pega a la esquina de `area` más cercana a su centro.
+    /// `keep_size`: solo se mueve (la píldora, que no tiene el tamaño del panel).
+    pub fn place(&mut self, r: Rect, area: Rect, scale: f32, keep_size: bool) {
+        let (cx, cy) = r.center();
+        self.anchor = (cx > area.x + area.w / 2.0, cy > area.y + area.h / 2.0);
+        if !keep_size {
+            self.size = (r.w / scale, r.h / scale);
+        }
+        let dx = if self.anchor.0 { area.x + area.w - (r.x + r.w) } else { r.x - area.x };
+        let dy = if self.anchor.1 { area.y + area.h - (r.y + r.h) } else { r.y - area.y };
+        self.offset = (dx.max(0.0) / scale, dy.max(0.0) / scale);
+    }
+}
+
+/// Los paneles de una pestaña: el árbol de los que se reparten el sitio y los que flotan encima
+/// (de abajo arriba). Para repartir el sitio se usa como el árbol (`Deref` a `Node`), pero
+/// `contains`, `panes`, `visit_panes` y `find_pane` cuentan también los que flotan: así el
+/// resto del código sabe de qué pestaña es cada panel sin distinguirlos.
+#[derive(Debug, Clone)]
+pub struct Root {
+    pub tree: Node,
+    pub floats: Vec<Float>,
+}
+
+impl From<Node> for Root {
+    fn from(tree: Node) -> Root {
+        Root { tree, floats: Vec::new() }
+    }
+}
+
+impl std::ops::Deref for Root {
+    type Target = Node;
+    fn deref(&self) -> &Node {
+        &self.tree
+    }
+}
+
+impl std::ops::DerefMut for Root {
+    fn deref_mut(&mut self) -> &mut Node {
+        &mut self.tree
+    }
+}
+
+impl Root {
+    pub fn contains(&self, id: usize) -> bool {
+        self.tree.contains(id) || self.floats.iter().any(|f| f.id == id)
+    }
+
+    /// Los del árbol en orden y luego los que flotan, de abajo arriba.
+    pub fn panes(&self, out: &mut Vec<usize>) {
+        self.tree.panes(out);
+        out.extend(self.floats.iter().map(|f| f.id));
+    }
+
+    pub fn visit_panes(&self, visit: &mut dyn FnMut(usize)) {
+        self.tree.visit_panes(visit);
+        for f in &self.floats {
+            visit(f.id);
+        }
+    }
+
+    pub fn find_pane(&self, test: &impl Fn(usize) -> bool) -> Option<usize> {
+        self.tree.find_pane(test).or_else(|| self.floats.iter().map(|f| f.id).find(|&id| test(id)))
+    }
+
+    pub fn float(&self, id: usize) -> Option<&Float> {
+        self.floats.iter().find(|f| f.id == id)
+    }
+
+    pub fn float_mut(&mut self, id: usize) -> Option<&mut Float> {
+        self.floats.iter_mut().find(|f| f.id == id)
+    }
+
+    /// Lo pone encima de los demás que flotan. false si no flota.
+    pub fn raise(&mut self, id: usize) -> bool {
+        let Some(i) = self.floats.iter().position(|f| f.id == id) else { return false };
+        let f = self.floats.remove(i);
+        self.floats.push(f);
+        true
+    }
+
+    /// Quita el panel `id`, flote o no. Si era el último del árbol, el que flota más abajo pasa a
+    /// ocupar la pestaña. None si la pestaña se queda vacía.
+    pub fn remove(self, id: usize) -> Option<Root> {
+        let Root { tree, mut floats } = self;
+        if let Some(i) = floats.iter().position(|f| f.id == id) {
+            floats.remove(i);
+            return Some(Root { tree, floats });
+        }
+        match tree.remove(id) {
+            Some(tree) => Some(Root { tree, floats }),
+            None if floats.is_empty() => None,
+            None => {
+                let first = floats.remove(0);
+                Some(Root { tree: Node::leaf(first.id), floats })
+            },
+        }
+    }
 }
 
 /// Lo que mide el lado a de un split horizontal de `total` píxeles (sin el divisor): las
@@ -140,6 +280,37 @@ fn refold_side(n: &mut Node, want: f32, right: bool, s: &Sizes) -> bool {
 impl Node {
     pub fn leaf(id: usize) -> Node {
         Node::Leaf { id, folded: false }
+    }
+
+    /// Con el panel `keep` ampliado: llena `r` y los demás quedan en tiras plegadas a sus lados,
+    /// en el orden del árbol (los que van antes, a la izquierda), sin tocar el árbol: al
+    /// restaurarlo todo vuelve a estar como estaba. Los divisores entre las piezas no se
+    /// arrastran (`Divider::FIXED`). false si `keep` no está.
+    pub fn layout_maximized(
+        &self,
+        keep: usize,
+        r: Rect,
+        s: &Sizes,
+        panes: &mut Vec<(usize, Rect)>,
+        dividers: &mut Vec<Divider>,
+    ) -> bool {
+        let mut ids = Vec::new();
+        self.panes(&mut ids);
+        let Some(at) = ids.iter().position(|&id| id == keep) else { return false };
+        let strips = (ids.len() - 1) as f32 * (s.fold + s.gap);
+        let main = (r.w - strips).max(1.0);
+        let mut x = r.x;
+        for (i, &id) in ids.iter().enumerate() {
+            let w = if i == at { main } else { s.fold };
+            panes.push((id, Rect::new(x, r.y, w, r.h)));
+            x += w;
+            if i + 1 < ids.len() {
+                let line = Rect::new(x, r.y, s.gap, r.h);
+                dividers.push(Divider { rect: line, area: r, horizontal: true, index: Divider::FIXED });
+                x += s.gap;
+            }
+        }
+        true
     }
 
     /// Calcula el rectángulo de cada panel y de los divisores.
@@ -932,6 +1103,70 @@ mod tests {
         let tiny = Rect::new(0.0, 0.0, 15.0, 100.0);
         n.fit(tiny, &S, 2);
         assert_eq!(folded(&n), vec![1]);
+    }
+
+    #[test]
+    fn maximized_keeps_the_others_as_strips_in_order() {
+        let s = S;
+        let r = Rect::new(0.0, 0.0, 1000.0, 600.0);
+        // 1 | (2 / 3) | 4: el 3 ampliado deja 1 y 2 a su izquierda y 4 a su derecha.
+        let mut n = Node::leaf(1);
+        n.split(1, 2, true);
+        n.split(2, 3, false);
+        n.split(2, 4, true);
+        let before = n.clone();
+        let (mut panes, mut divs) = (Vec::new(), Vec::new());
+        assert!(n.layout_maximized(3, r, &s, &mut panes, &mut divs));
+        let ids: Vec<usize> = panes.iter().map(|p| p.0).collect();
+        let mut order = Vec::new();
+        n.panes(&mut order);
+        assert_eq!(ids, order);
+        let main = panes.iter().find(|p| p.0 == 3).unwrap().1;
+        assert_eq!(main.w, 1000.0 - 3.0 * (s.fold + s.gap));
+        assert_eq!(main.h, 600.0);
+        for (id, rect) in &panes {
+            if *id != 3 {
+                assert_eq!(rect.w, s.fold);
+            }
+        }
+        let end = panes.last().unwrap().1;
+        assert_eq!(end.x + end.w, 1000.0);
+        assert_eq!(divs.len(), 3);
+        assert!(divs.iter().all(|d| d.index == Divider::FIXED));
+        // El árbol no cambia.
+        assert_eq!(format!("{n:?}"), format!("{before:?}"));
+        assert!(!n.layout_maximized(9, r, &s, &mut Vec::new(), &mut Vec::new()));
+    }
+
+    #[test]
+    fn floats_stay_in_their_corner_and_count_as_panes() {
+        let area = Rect::new(0.0, 0.0, 1000.0, 600.0);
+        let mut f = Float::new(9, (200.0, 100.0), 10.0);
+        // Abajo a la derecha, a 10 puntos (escala 2: 20 px).
+        assert_eq!(f.rect(area, 2.0, f.size), Rect::new(580.0, 380.0, 400.0, 200.0));
+        // Soltado arriba a la izquierda: se pega a esa esquina y conserva la distancia.
+        f.place(Rect::new(30.0, 40.0, 300.0, 200.0), area, 2.0, false);
+        assert_eq!(f.anchor, (false, false));
+        let small = Rect::new(0.0, 0.0, 500.0, 300.0);
+        assert_eq!(f.rect(small, 2.0, f.size), Rect::new(30.0, 40.0, 300.0, 200.0));
+        // Más grande que la zona: se encoge y no se sale.
+        let tiny = Rect::new(0.0, 0.0, 200.0, 100.0);
+        assert_eq!(f.rect(tiny, 2.0, f.size), Rect::new(0.0, 0.0, 200.0, 100.0));
+
+        let mut root = Root::from(Node::leaf(1));
+        root.floats.push(f);
+        root.floats.push(Float::new(10, (10.0, 10.0), 0.0));
+        assert!(root.contains(9) && !root.tree.contains(9));
+        let mut ids = Vec::new();
+        root.panes(&mut ids);
+        assert_eq!(ids, vec![1, 9, 10]);
+        assert!(root.raise(9));
+        assert_eq!(root.floats.last().unwrap().id, 9);
+        // Sin el último del árbol, el de más abajo pasa a ocuparlo.
+        let root = root.remove(1).unwrap();
+        assert!(root.tree.contains(10));
+        assert_eq!(root.floats.len(), 1);
+        assert!(root.remove(9).unwrap().remove(10).is_none());
     }
 
     #[test]

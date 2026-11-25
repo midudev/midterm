@@ -240,7 +240,22 @@ impl App {
         let mut nodes = Vec::new();
         let mut leaves = Vec::new();
         self.save_node(&tab.root, &mut nodes, &mut leaves, shots);
-        TabState { focused: leaves.iter().position(|id| *id == tab.focused).unwrap_or(0), nodes }
+        let mut floats = Vec::new();
+        for f in &tab.root.floats {
+            let mut one = Vec::new();
+            self.save_node(&Node::leaf(f.id), &mut one, &mut leaves, shots);
+            floats.push(restore::FloatState {
+                node: one.pop().unwrap_or_default(),
+                size: [f.size.0, f.size.1],
+                offset: [f.offset.0, f.offset.1],
+                right: f.anchor.0,
+                bottom: f.anchor.1,
+                pill: f.pill,
+                pinned: f.pinned,
+            });
+        }
+        let at = |id: usize| leaves.iter().position(|l| *l == id);
+        TabState { focused: at(tab.focused).unwrap_or(0), maximized: tab.maximized.and_then(at), floats, nodes }
     }
 
     fn save_node(&self, n: &Node, nodes: &mut Vec<NodeState>, leaves: &mut Vec<usize>, shots: &mut Shots) {
@@ -326,6 +341,19 @@ impl App {
     fn restore_tab(&mut self, t: &TabState, saved: u64) {
         let mut leaves = Vec::new();
         let Some(mut root) = self.build_node(&mut t.nodes.iter(), &mut leaves) else { return };
+        let mut floats = Vec::new();
+        for f in &t.floats {
+            if let Some(Node::Leaf { id, .. }) = self.build_node(&mut std::slice::from_ref(&f.node).iter(), &mut leaves) {
+                floats.push(crate::layout::Float {
+                    id,
+                    size: (f.size[0].max(1.0), f.size[1].max(1.0)),
+                    offset: (f.offset[0].max(0.0), f.offset[1].max(0.0)),
+                    anchor: (f.right, f.bottom),
+                    pill: f.pill,
+                    pinned: f.pinned,
+                });
+            }
+        }
         let mut rects = Vec::new();
         if let Some(content) = self.content_rect() {
             root.layout(content, &self.sizes(), &mut rects, &mut Vec::new());
@@ -355,6 +383,10 @@ impl App {
                 },
             };
             if !ok {
+                if let Some(i) = floats.iter().position(|f: &crate::layout::Float| f.id == id) {
+                    floats.remove(i);
+                    continue;
+                }
                 match root.remove(id) {
                     Some(r) => root = r,
                     None => return,
@@ -363,6 +395,7 @@ impl App {
         }
         let mut ids = Vec::new();
         root.panes(&mut ids);
+        ids.extend(floats.iter().map(|f| f.id));
         // Sin terminales, los paneles inteligentes no se quedan solos (como `close_orphan_tab`).
         if terms == 0 {
             for id in ids {
@@ -372,7 +405,8 @@ impl App {
             return;
         }
         let focused = leaves.get(t.focused).map(|(id, _)| *id).filter(|id| ids.contains(id)).unwrap_or(ids[0]);
-        self.tabs.push(Tab { root, focused, activity: None });
+        let maximized = t.maximized.and_then(|i| leaves.get(i)).map(|(id, _)| *id).filter(|id| ids.contains(id));
+        self.tabs.push(Tab { root: crate::layout::Root { tree: root, floats }, focused, activity: None, maximized });
     }
 
     /// Un nodo del árbol guardado (en preorden) con ids nuevos; apunta cada hoja en `leaves`.

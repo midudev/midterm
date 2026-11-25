@@ -86,8 +86,31 @@ pub struct WinState {
 pub struct TabState {
     /// Panel con el foco: su posición entre las hojas del árbol, en orden.
     pub focused: usize,
+    /// Panel ampliado (⇧⌘↩), contado igual que `focused`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximized: Option<usize>,
+    /// Los paneles que flotan, de abajo arriba. Cuentan como hojas detrás de las del árbol.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub floats: Vec<FloatState>,
     /// El árbol de paneles en preorden: cada división va seguida de sus dos lados.
     pub nodes: Vec<NodeState>,
+}
+
+/// Un panel flotante (ver `layout::Float`).
+#[derive(Serialize, Deserialize, Default, Debug, PartialEq)]
+#[serde(default)]
+pub struct FloatState {
+    pub node: NodeState,
+    /// Tamaño y distancia a su esquina, en puntos.
+    pub size: [f32; 2],
+    pub offset: [f32; 2],
+    /// La esquina: derecha y abajo.
+    pub right: bool,
+    pub bottom: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub pill: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub pinned: bool,
 }
 
 #[derive(Serialize, Deserialize, Default, Debug, PartialEq)]
@@ -676,7 +699,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("midterm-live-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let node = |screen: &str| NodeState { kind: "term".into(), screen: Some(screen.into()), ..Default::default() };
-        let tab = |nodes| TabState { focused: 0, nodes };
+        let tab = |nodes| TabState { focused: 0, maximized: None, floats: Vec::new(), nodes };
         let mut s = Session::new();
         s.windows =
             vec![WinState { tabs: vec![tab(vec![node("1-1.ans")]), tab(vec![node("1-2.ans")])], ..Default::default() }];
@@ -711,6 +734,15 @@ mod tests {
                 active: 0,
                 tabs: vec![TabState {
                     focused: 1,
+                    maximized: Some(0),
+                    floats: vec![FloatState {
+                        node: NodeState { kind: "ports".into(), ..Default::default() },
+                        size: [480.0, 300.0],
+                        offset: [14.0, 20.0],
+                        right: true,
+                        pinned: true,
+                        ..Default::default()
+                    }],
                     nodes: vec![
                         NodeState { kind: "split".into(), horizontal: true, ratio: 0.5, ..Default::default() },
                         node,

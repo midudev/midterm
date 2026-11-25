@@ -109,8 +109,8 @@ impl App {
         self.next_id += 1;
         self.webs.insert(id, WebPane::new(url, auto));
         let tab = &mut self.tabs[ti];
-        let old = std::mem::replace(&mut tab.root, Node::leaf(usize::MAX));
-        tab.root = Node::Split { horizontal: true, ratio: 0.5, a: Box::new(old), b: Box::new(Node::leaf(id)) };
+        let old = std::mem::replace(&mut tab.root.tree, Node::leaf(usize::MAX));
+        tab.root.tree = Node::Split { horizontal: true, ratio: 0.5, a: Box::new(old), b: Box::new(Node::leaf(id)) };
         self.structure_changed();
         id
     }

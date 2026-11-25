@@ -326,8 +326,12 @@ impl App {
                         let horizontal = matches!(dir, Dir::Left | Dir::Right);
                         let before = matches!(dir, Dir::Left | Dir::Up);
                         let t = &mut self.tabs[ti];
-                        t.root.insert(pane, tab.root, horizontal, before);
+                        // Los que flotaban en la pestaña que se suelta siguen flotando en esta.
+                        let layout::Root { tree, floats } = tab.root;
+                        t.root.insert(pane, tree, horizontal, before);
+                        t.root.floats.extend(floats);
                         t.focused = tab.focused;
+                        t.maximized = None;
                         self.active = ti;
                     },
                     // No debería pasar; antes que perderla, una pestaña más.

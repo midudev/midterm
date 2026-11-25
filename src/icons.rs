@@ -61,6 +61,13 @@ pub enum Icon {
     Return,
     /// Uso de los agentes: unos ejes con tres barras (Lucide `chart-column`).
     Chart,
+    // Cabecera de los paneles flotantes.
+    /// Fijar (Lucide `pin`).
+    Pin,
+    /// Plegar en una píldora.
+    Minus,
+    /// Volver al mosaico (Lucide `columns-2`).
+    Columns,
 }
 
 /// Grosor del trazo, en unidades de la caja de 24.
@@ -304,6 +311,14 @@ impl Icon {
                 body.push((20.0, 8.0));
                 lines(vec![rounded_rect(2.0, 3.0, 20.0, 5.0, 1.0), body, vec![(10.0, 12.0), (14.0, 12.0)]])
             },
+            Icon::Pin => lines(vec![
+                // El casquete, el cuerpo que se ensancha hacia la base y la aguja.
+                rounded_rect(7.0, 2.0, 10.0, 4.0, 2.0),
+                vec![(9.0, 6.0), (9.0, 10.8), (6.1, 12.5), (5.0, 14.2), (5.0, 17.0), (19.0, 17.0), (19.0, 14.2), (17.9, 12.5), (15.0, 10.8), (15.0, 6.0)],
+                vec![(12.0, 17.0), (12.0, 22.0)],
+            ]),
+            Icon::Minus => lines(vec![vec![(5.0, 12.0), (19.0, 12.0)]]),
+            Icon::Columns => lines(vec![rounded_rect(3.0, 3.0, 18.0, 18.0, 2.0), vec![(12.0, 3.0), (12.0, 21.0)]]),
             Icon::Chart => {
                 let mut axis = vec![(3.0, 3.0), (3.0, 19.0)];
                 arc(&mut axis, (5.0, 19.0), 2.0, 180.0, 90.0);

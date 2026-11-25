@@ -66,6 +66,8 @@ pub enum MenuAction {
     CopyLastCommand,
     RerunLast,
     EqualizePanes,
+    MaximizePane,
+    FloatPane,
 
     // Window
     NextTab,
@@ -127,6 +129,8 @@ impl MenuAction {
             CopyLastCommand,
             RerunLast,
             EqualizePanes,
+            MaximizePane,
+            FloatPane,
             NextTab,
             PrevTab,
             MoveTabToWindow,
@@ -316,6 +320,8 @@ fn build_specs() -> Vec<ffi::menu::MenuSpec> {
                 act(S::MenuRerunLast, "", NONE, MenuAction::RerunLast),
                 Entry::Separator,
                 act(S::MenuEqualizePanes, "0", CMD_CTRL, MenuAction::EqualizePanes),
+                act(S::MenuMaximizePane, "\r", CMD_SHIFT, MenuAction::MaximizePane),
+                act(S::MenuFloatPane, "f", CMD_ALT, MenuAction::FloatPane),
             ],
         },
         // 6. Window

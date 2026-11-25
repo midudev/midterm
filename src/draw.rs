@@ -1830,7 +1830,7 @@ pub(crate) fn draw_family_logo(
 /// o un punto de color `c`. Sobre un logo, `bg` (el fondo de la pestaña) abre un hueco que la
 /// separa de él. `lit`: pestaña activa o bajo el ratón.
 #[allow(clippy::too_many_arguments)]
-fn draw_badge(
+pub(crate) fn draw_badge(
     ctx: &mut Ctx,
     layer: usize,
     mx: f32,

@@ -70,6 +70,10 @@ per_window! {
     stamp: u64 = 0,
     smart_tick: Option<Instant> = None,
     flash: Option<(usize, Instant)> = None,
+    layout_anim: Option<motion::LayoutAnim> = None,
+    layout_anim_pending: bool = false,
+    float_drag: Option<floatglue::FloatDrag> = None,
+    float_hover: Option<(usize, floatglue::FloatHit)> = None,
     sidebar: crate::sidebar::Sidebar = crate::sidebar::Sidebar::new(),
 }
 

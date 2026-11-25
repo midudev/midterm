@@ -37,7 +37,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std", "bitflags", "block2", "NSApplication", "NSButton", "NSColor", "NSColorSpace", "NSControl", "NSEvent", "NSGraphics", "NSGraphicsContext",
     "NSOpenPanel", "NSPanel", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSSavePanel", "NSScreen", "NSView",
-    "NSWindow", "NSWorkspace", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core",
+    "NSWindow", "NSWorkspace", "NSAccessibility", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core",
 ] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = [
     "std", "bitflags", "block2", "UNNotificationContent", "UNNotificationRequest", "UNNotificationSound",

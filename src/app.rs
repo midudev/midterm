@@ -27,7 +27,7 @@ use crate::font::Fonts;
 use crate::history::{self, HistoryMenu};
 use crate::i18n::{self, S};
 use crate::input::{self, KeyMods};
-use crate::layout::{self, Dir, Divider, Node, Rect};
+use crate::layout::{self, Dir, Divider, Node, Rect, Root};
 use crate::palette::{Action, Item, Palette};
 use crate::pane::{self, Activity, Dims, Pane, SpawnOptions, UserEvent};
 use crate::prefs::{self, Prefs};
@@ -46,6 +46,9 @@ mod sessionglue;
 mod sideglue;
 mod smartglue;
 mod statsglue;
+mod floatglue;
+mod maxglue;
+mod motion;
 mod tabdrag;
 mod webglue;
 mod windows;
@@ -60,9 +63,13 @@ struct Gfx {
 }
 
 struct Tab {
-    root: Node,
+    /// Sus paneles: el árbol y los que flotan (ver `layout::Root`).
+    root: Root,
     focused: usize,
     activity: Option<bool>,
+    /// Panel ampliado (⇧⌘↩): llena la pestaña y los demás quedan en tiras a sus lados
+    /// (`Node::layout_maximized`). El árbol no cambia, así que al restaurar sale como estaba.
+    maximized: Option<usize>,
 }
 
 struct Mouse {
@@ -120,6 +127,8 @@ struct Layout {
     folded: Vec<usize>,
     dividers: Vec<Divider>,
     bar: Option<TabBar>,
+    /// Paneles flotantes de la pestaña, de abajo arriba (su contenido también va en `panes`).
+    floats: Vec<floatglue::FloatGeom>,
 }
 
 impl Layout {
@@ -263,6 +272,13 @@ pub struct App {
     smart_tick: Option<Instant>,
     /// Destello del panel al que se acaba de ir (desde el panel de agentes, un aviso o ⌘J).
     flash: Option<(usize, Instant)>,
+    /// Transición de la distribución de la pestaña en curso (ver `motion`).
+    layout_anim: Option<motion::LayoutAnim>,
+    /// `animate_layout` ha apuntado cómo se veía todo y falta ver qué cambia en `relayout`.
+    layout_anim_pending: bool,
+    /// Panel flotante que se mueve o se redimensiona, y la parte de uno bajo el ratón.
+    float_drag: Option<floatglue::FloatDrag>,
+    float_hover: Option<(usize, floatglue::FloatHit)>,
     /// Barra lateral de agentes (ver `crate::sidebar`).
     sidebar: crate::sidebar::Sidebar,
     account_usage: crate::usage::Monitor,
@@ -466,6 +482,10 @@ impl App {
             smart_hover: None,
             smart_tick: None,
             flash: None,
+            layout_anim: None,
+            layout_anim_pending: false,
+            float_drag: None,
+            float_hover: None,
             homes: HashMap::new(),
             home_pending: HashMap::new(),
             home_models: HashMap::new(),
@@ -727,31 +747,48 @@ impl App {
         let pad = (pad_pt * g.scale).round();
         let mut active_layout = (Vec::new(), Vec::new(), Vec::new());
         let mut focus_moved = false;
+        let floats = self.layout_floats(content);
         // Solo se reajusta la pestaña activa: las de fondo se ajustan al cambiar a ellas
         // (`select_tab` → `structure_changed` → `relayout`), evitando reflotar todos los historiales
         // en cada paso del redimensionado.
         if let Some(tab) = self.tabs.get_mut(self.active) {
-            // Una columna que se queda sin sitio para leerse (la ventana encoge, se abre otra al
-            // lado…) se pliega, como al arrastrar el divisor, y el foco pasa a la abierta más cercana.
-            tab.root.fit(content, &sizes, tab.focused);
-            if tab.root.is_folded(tab.focused) {
-                if let Some(id) = tab.root.nearest_open(content, &sizes, tab.focused) {
+            let mut rects = Vec::new();
+            let mut divs = Vec::new();
+            let max = tab.maximized.filter(|id| tab.root.tree.contains(*id));
+            tab.maximized = max;
+            if let Some(id) = max {
+                // El foco se queda en la ampliada (o en uno que flota).
+                if tab.root.tree.contains(tab.focused) && tab.focused != id {
                     tab.focused = id;
                     focus_moved = true;
                 }
+                tab.root.layout_maximized(id, content, &sizes, &mut rects, &mut divs);
+            } else {
+                // Una columna que se queda sin sitio para leerse (la ventana encoge, se abre otra
+                // al lado…) se pliega, como al arrastrar el divisor, y el foco pasa a la abierta
+                // más cercana.
+                tab.root.fit(content, &sizes, tab.focused);
+                if tab.root.is_folded(tab.focused) {
+                    if let Some(id) = tab.root.nearest_open(content, &sizes, tab.focused) {
+                        tab.focused = id;
+                        focus_moved = true;
+                    }
+                }
+                tab.root.layout(content, &sizes, &mut rects, &mut divs);
             }
-            let mut rects = Vec::new();
-            let mut divs = Vec::new();
-            tab.root.layout(content, &sizes, &mut rects, &mut divs);
+            // Los que flotan, encima; plegados en una píldora no tienen dónde dibujarse.
+            rects.extend(floats.iter().filter(|g| !g.pill).map(|g| (g.id, g.body)));
             let mut folded = Vec::new();
             for (id, r) in &rects {
                 // Los paneles inteligentes también se pliegan, aunque no tengan programa.
-                if tab.root.is_folded(*id) {
+                let floating = tab.root.float(*id).is_some();
+                let is_folded = !floating && max.map_or_else(|| tab.root.is_folded(*id), |m| m != *id);
+                if is_folded {
                     folded.push(*id);
                 }
                 let Some(p) = self.panes.get_mut(id) else { continue };
                 // Plegado, el programa sigue con su tamaño: a 2 columnas reflotaría toda la salida.
-                if tab.root.is_folded(*id) {
+                if is_folded {
                     continue;
                 }
                 p.done_folded = None;
@@ -762,7 +799,7 @@ impl App {
             active_layout = (rects, divs, folded);
         }
         let (panes, dividers, folded) = active_layout;
-        self.layout = Layout { content, sizes, panes, folded, dividers, bar: Some(bar) };
+        self.layout = Layout { content, sizes, panes, folded, dividers, bar: Some(bar), floats };
         // Lo que flota sobre un panel (buscador, historial) no se queda en uno plegado.
         let folded = &self.layout.folded;
         if self.search.as_ref().is_some_and(|s| folded.contains(&s.pane)) {
@@ -774,6 +811,7 @@ impl App {
         if focus_moved {
             self.diff_follow_focus();
         }
+        self.settle_layout_anim();
     }
 
     /// Medidas para repartir los paneles, en píxeles: divisores, ancho de un panel plegado y
@@ -791,10 +829,14 @@ impl App {
     /// Divisor bajo el ratón, con un margen para que sea fácil de agarrar.
     fn divider_at(&self, x: f32, y: f32) -> Option<Divider> {
         let scale = self.gfx.as_ref()?.scale;
+        if self.float_at(x, y).is_some() {
+            return None;
+        }
         let tol = (4.0 * scale).round();
         self.layout
             .dividers
             .iter()
+            .filter(|d| d.index != Divider::FIXED)
             .filter_map(|d| {
                 let r = d.rect;
                 let dist = if d.horizontal {
@@ -820,6 +862,9 @@ impl App {
 
     /// ⌃⌘ + flechas: mueve el borde del panel enfocado en esa dirección.
     fn resize_focused(&mut self, dir: Dir) {
+        if self.maximized_here().is_some() {
+            return;
+        }
         let Some(id) = self.focused_id() else { return };
         let Some(g) = self.gfx.as_ref() else { return };
         let step = match dir {
@@ -827,6 +872,7 @@ impl App {
             Dir::Up | Dir::Down => g.fonts.cell_h,
         };
         let (content, sizes) = (self.layout.content, self.layout.sizes);
+        self.animate_layout();
         if self.tabs.get_mut(self.active).is_some_and(|t| t.root.resize_pane(content, &sizes, id, dir, step)) {
             self.folds_changed();
         }
@@ -841,9 +887,14 @@ impl App {
 
     /// Abre el panel si está plegado, a un tamaño legible repartido con el resto de su fila.
     fn unfold_pane(&mut self, id: usize) -> bool {
+        if self.maximize_switch(id) {
+            return true;
+        }
         if !self.tabs.get_mut(self.active).is_some_and(|t| t.root.unfold(id)) {
             return false;
         }
+        // Apunta lo que se ve (`self.layout`, aún sin el cambio del árbol) para animarlo.
+        self.animate_layout();
         self.mouse.folded = None;
         self.relayout();
         self.redraw();
@@ -851,7 +902,9 @@ impl App {
     }
 
     fn equalize_panes(&mut self) {
+        self.animate_layout();
         if let Some(t) = self.tabs.get_mut(self.active) {
+            t.maximized = None;
             t.root.equalize();
             self.relayout();
             self.redraw();
@@ -859,6 +912,8 @@ impl App {
     }
 
     fn structure_changed(&mut self) {
+        self.carry_pinned();
+        self.animate_layout();
         if self.file_panel.as_ref().and_then(|v| v.file.as_ref()).is_some_and(|f| !self.pane_visible(f.pane)) {
             self.file_panel = None;
         }
@@ -943,14 +998,24 @@ impl App {
         let cwd = cwd.or_else(|| self.term_pane().and_then(|p| p.cwd()));
         let dims = self.content_rect().map(|r| self.dims_for(r)).unwrap_or(Dims { cols: 80, rows: 24 });
         if let Some(id) = self.spawn_pane(cwd, dims) {
-            self.tabs.push(Tab { root: Node::leaf(id), focused: id, activity: None });
+            self.tabs.push(Tab { root: Node::leaf(id).into(), focused: id, activity: None, maximized: None });
             self.active = self.tabs.len() - 1;
             self.structure_changed();
         }
     }
 
     fn split(&mut self, horizontal: bool) {
-        let Some(cur) = self.focused_id() else { return };
+        let Some(mut cur) = self.focused_id() else { return };
+        // Desde uno que flota, el panel nuevo va al mosaico, junto al último.
+        if let Some(t) = self.tabs.get(self.active).filter(|t| t.root.float(cur).is_some()) {
+            let mut ids = Vec::new();
+            t.root.tree.panes(&mut ids);
+            cur = *ids.last().unwrap_or(&cur);
+        }
+        // Al dividir se restaura la ampliada: el panel nuevo va a su lado, a la vista.
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            t.maximized = None;
+        }
         let cwd = self.panes.get(&cur).or_else(|| self.term_pane()).and_then(|p| p.cwd());
         // Tamaño que tendrá el panel nuevo una vez repartida la fila, para que la shell
         // arranque ya con sus dimensiones y no tenga que redibujar el prompt.
@@ -976,7 +1041,7 @@ impl App {
     fn close_pane(&mut self, id: usize) {
         if let Some(ti) = self.tabs.iter().position(|t| t.root.contains(id)) {
             let tab = &mut self.tabs[ti];
-            let root = std::mem::replace(&mut tab.root, Node::leaf(usize::MAX));
+            let root = std::mem::replace(&mut tab.root, Node::leaf(usize::MAX).into());
             match root.remove(id) {
                 Some(n) => {
                     tab.root = n;
@@ -1015,6 +1080,7 @@ impl App {
         if ti >= self.tabs.len() {
             return;
         }
+        self.rescue_pinned(ti);
         let mut ids = Vec::new();
         self.tabs[ti].root.panes(&mut ids);
         self.archive_on_close(&ids);
@@ -1075,8 +1141,8 @@ impl App {
         let Some(t) = self.tabs.get(self.active) else { return };
         let mut ids = Vec::new();
         t.root.panes(&mut ids);
-        // Los plegados se saltan: se abren con un clic o con ⌘⌥ + flechas.
-        ids.retain(|&id| id == t.focused || !t.root.is_folded(id));
+        // Los plegados (y las píldoras) se saltan: se abren con un clic o con ⌘⌥ + flechas.
+        ids.retain(|&id| id == t.focused || (!t.root.is_folded(id) && t.root.float(id).is_none_or(|f| !f.pill)));
         if let Some(i) = ids.iter().position(|&x| x == t.focused) {
             let n = ids.len() as i32;
             let next = ids[((i as i32 + delta).rem_euclid(n)) as usize];
@@ -1117,6 +1183,8 @@ impl App {
             },
             Action::NextPane => self.cycle_pane(1),
             Action::EqualizePanes => self.equalize_panes(),
+            Action::MaximizePane => self.toggle_maximize(),
+            Action::FloatPane => self.toggle_float(),
             Action::Find => self.open_search(),
             Action::Clear => self.clear(),
             Action::CopyLastOutput => self.copy_block(true),
@@ -1364,6 +1432,8 @@ impl App {
             MenuAction::CopyLastCommand => self.do_action(Action::CopyLastCommand),
             MenuAction::RerunLast => self.do_action(Action::RerunLast),
             MenuAction::EqualizePanes => self.do_action(Action::EqualizePanes),
+            MenuAction::MaximizePane => self.do_action(Action::MaximizePane),
+            MenuAction::FloatPane => self.do_action(Action::FloatPane),
 
             MenuAction::NextTab => self.do_action(Action::NextTab),
             MenuAction::PrevTab => self.do_action(Action::PrevTab),
@@ -2357,6 +2427,7 @@ impl App {
                 NamedKey::ArrowLeft => self.write_focused(vec![0x01]),
                 NamedKey::ArrowRight => self.write_focused(vec![0x05]),
                 NamedKey::Backspace => self.write_focused(vec![0x15]),
+                NamedKey::Enter if shift => self.do_action(Action::MaximizePane),
                 NamedKey::Enter => self.do_action(Action::ToggleFullscreen),
                 _ => {},
             }
@@ -2389,6 +2460,7 @@ impl App {
             "o" if shift => self.copy_block(true),
             "v" => self.paste(),
             "f" if ctrl => self.do_action(Action::ToggleFullscreen),
+            "f" if alt => self.do_action(Action::FloatPane),
             "f" => self.open_search(),
             "g" => self.search_step(if shift { Direction::Right } else { Direction::Left }),
             "k" => self.do_action(Action::Clear),
@@ -2437,11 +2509,18 @@ impl App {
 
     /// Panel abierto bajo el ratón (los plegados solo se abren con un clic: `folded_at`).
     fn pane_at(&self, x: f32, y: f32) -> Option<(usize, Rect)> {
+        // Encima, los que flotan: su contenido, o nada si es su marco.
+        if let Some((g, _)) = self.float_at(x, y) {
+            return (!g.pill && g.body.contains(x, y)).then_some((g.id, g.body));
+        }
         self.layout.panes.iter().find(|(id, r)| r.contains(x, y) && !self.layout.folded.contains(id)).copied()
     }
 
     /// Panel plegado (la pestaña vertical) bajo el ratón.
     fn folded_at(&self, x: f32, y: f32) -> Option<usize> {
+        if self.float_at(x, y).is_some() {
+            return None;
+        }
         self.layout.panes.iter().find(|(id, r)| r.contains(x, y) && self.layout.folded.contains(id)).map(|(id, _)| *id)
     }
 
@@ -2512,6 +2591,9 @@ impl App {
         }
         if button == MouseButton::Left && !pressed && self.web_pip_release() {
             self.on_mouse_move(x, y);
+            return;
+        }
+        if !pressed && self.float_dragging() && self.float_mouse_button(state, button) {
             return;
         }
 
@@ -2602,6 +2684,10 @@ impl App {
         }
         if pressed {
             self.web_pip_unfocus();
+        }
+        // Paneles flotantes: su marco (cabecera, botones, bordes) o ⌘+arrastrar.
+        if pressed && self.palette.is_none() && self.float_mouse_button(state, button) {
+            return;
         }
         if state == ElementState::Pressed && button == MouseButton::Left && self.queue.click(self.mouse.pos.0, self.mouse.pos.1) {
             self.redraw();
@@ -3042,6 +3128,10 @@ impl App {
         if self.web_pip_interacting() && self.web_pip_mouse_move(x, y) {
             return;
         }
+        if self.float_dragging() {
+            self.float_drag_move(x, y);
+            return;
+        }
         if self.sidebar_mouse_move(x, y) || self.home_mouse_move(x, y) {
             if self.peek.clear() {
                 self.redraw();
@@ -3150,6 +3240,9 @@ impl App {
             return;
         }
         if self.web_pip_mouse_move(x, y) {
+            return;
+        }
+        if self.palette.is_none() && self.float_hover_move(x, y) {
             return;
         }
         let over = if y < bar_h || self.palette.is_some() { None } else { self.divider_at(x, y) };
@@ -3414,6 +3507,15 @@ impl App {
         let flash = self.flash_alpha();
         // Las páginas van encima de la ventana: los avisos y los toasts, a su izquierda.
         let web_free = self.web_free_right();
+        // Cada panel donde va en este frame (se mueven al dividir, cerrar, ampliar…: `motion`).
+        let pane_jobs = self.pane_jobs();
+        let moving_dividers =
+            if self.layout_anim.is_some() { self.moving_dividers(&pane_jobs) } else { Vec::new() };
+        // Los que flotan, de abajo arriba: cada uno tapa lo que tiene debajo (`set_occluders`).
+        let float_chrome = self.float_chrome(&pane_jobs);
+        let occluders: Vec<[f32; 4]> = float_chrome.iter().map(|c| c.frame()).collect();
+        let z_of = |id: usize| float_chrome.iter().position(|c| c.id() == id).map_or(0, |i| i + 1);
+        let compass = self.compass();
         let Some(g) = self.gfx.as_mut() else { return };
         let size = g.window.inner_size();
         if size.width == 0 || size.height == 0 {
@@ -3436,9 +3538,25 @@ impl App {
                 redact: self.cfg.stream_mode,
             };
             self.queue.begin_frame();
-            for (pid, rect) in self.layout.panes.iter().filter(|_| !diff_covers) {
+            // El marco de los que flotan va antes que su contenido: su fondo, debajo de él.
+            for (k, c) in float_chrome.iter().enumerate().filter(|_| !diff_covers) {
+                ctx.frame.set_occluders(&occluders[k + 1..]);
+                floatglue::draw_chrome(&mut ctx, c, spin);
+            }
+            // Lo que se va apagando del panel anterior (ver `motion`), y el recorte de cada uno.
+            let mut faded: Option<(crate::renderer::Mark, f32)> = None;
+            for job in pane_jobs.iter().filter(|_| !diff_covers) {
+                if let Some((m, a)) = faded.take() {
+                    ctx.frame.fade_since(m, a);
+                }
+                ctx.frame.set_clip(job.clip.map(|c| [c.x, c.y, c.w, c.h]));
+                ctx.frame.set_occluders(&occluders[z_of(job.id).min(occluders.len())..]);
+                if job.alpha < 1.0 {
+                    faded = Some((ctx.frame.mark(), job.alpha));
+                }
+                let (pid, rect, folded_here) = (&job.id, &job.rect, job.folded);
                 if let Some(wp) = self.webs.get_mut(pid) {
-                    if self.layout.folded.contains(pid) {
+                    if folded_here {
                         let label = wp.label();
                         let f = draw::Folded {
                             rect: *rect,
@@ -3458,7 +3576,7 @@ impl App {
                     continue;
                 }
                 if let Some(sp) = self.smart.get_mut(pid) {
-                    if self.layout.folded.contains(pid) {
+                    if folded_here {
                         let f = draw::Folded {
                             rect: *rect,
                             label: sp.kind.title(),
@@ -3476,7 +3594,7 @@ impl App {
                     continue;
                 }
                 if let Some(home) = self.homes.get_mut(pid) {
-                    if self.layout.folded.contains(pid) {
+                    if folded_here {
                         let f = draw::Folded {
                             rect: *rect,
                             label: i18n::t(S::HomeTab),
@@ -3498,7 +3616,7 @@ impl App {
                     continue;
                 }
                 let Some(pane) = self.panes.get(pid) else { continue };
-                if self.layout.folded.contains(pid) {
+                if folded_here {
                     let label = pane_label(pane);
                     let f = draw::Folded {
                         rect: *rect,
@@ -3551,14 +3669,25 @@ impl App {
                     self.queue.draw(&mut ctx, *pid, *rect, hover);
                 }
             }
+            if let Some((m, a)) = faded.take() {
+                ctx.frame.fade_since(m, a);
+            }
+            ctx.frame.set_clip(None);
+            ctx.frame.set_occluders(&occluders);
             if let Some((pid, a)) = flash.filter(|_| !diff_covers) {
                 if let Some(r) = self.layout.rect_of(pid) {
                     draw::draw_flash(&mut ctx, r, a);
                 }
             }
             let dragged_divider = self.mouse.divider.map(|(i, _)| i);
-            if !diff_covers {
+            if !diff_covers && moving_dividers.is_empty() {
                 draw::draw_dividers(&mut ctx, &self.layout.dividers, self.hovered_divider, dragged_divider);
+            } else if !diff_covers {
+                draw::draw_dividers(&mut ctx, &moving_dividers, None, None);
+            }
+            ctx.frame.set_occluders(&[]);
+            if let Some(c) = compass.as_ref().filter(|_| !diff_covers) {
+                floatglue::draw_compass(&mut ctx, c);
             }
             if let (Some(sv), Some(r)) = (self.stats.as_mut(), stats_rect) {
                 sv.draw(&mut ctx, r, spin, self.stats_progress.as_deref());
@@ -4298,6 +4427,9 @@ impl App {
         if let Some(next) = self.flash_wake() {
             wake = Some(wake.map_or(next, |w: Instant| w.min(next)));
         }
+        if let Some(next) = self.layout_anim_wake() {
+            wake = Some(wake.map_or(next, |w: Instant| w.min(next)));
+        }
         // Fundido de los chips del primer prompt: un frame por paso mientras dura.
         let fade = self.prompt_fade();
         if fade.map(|(step, _)| step) != self.fade_drawn {
@@ -4564,6 +4696,20 @@ impl App {
                         self.on_mouse_button(ElementState::Pressed, MouseButton::Left);
                     },
                     Some("release") => self.on_mouse_button(ElementState::Released, MouseButton::Left),
+                    // Teclas modificadoras pulsadas para lo que venga (`mods cmd`, `mods` las suelta).
+                    Some("mods") => {
+                        let mut m = ModifiersState::empty();
+                        for k in it {
+                            m |= match k {
+                                "cmd" => ModifiersState::SUPER,
+                                "alt" => ModifiersState::ALT,
+                                "shift" => ModifiersState::SHIFT,
+                                "ctrl" => ModifiersState::CONTROL,
+                                _ => ModifiersState::empty(),
+                            };
+                        }
+                        self.mods = m;
+                    },
                     // Rueda donde esté el ratón: `wheel DY` (puntos, como el trackpad) o
                     // `wheel DY lines` (muescas de un ratón).
                     Some("wheel") => {
@@ -4624,6 +4770,10 @@ impl App {
                             Some("stream") => Action::ToggleStream,
                             Some("streamkeys") => Action::ToggleStreamKeys,
                             Some("zoomin") => Action::ZoomIn,
+                            Some("maximize") => Action::MaximizePane,
+                            Some("float") => Action::FloatPane,
+                            Some("prevtab") => Action::PrevTab,
+                            Some("nexttab") => Action::NextTab,
                             Some("selectall") => Action::SelectAll,
                             _ => continue,
                         };

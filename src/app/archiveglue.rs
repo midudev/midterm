@@ -114,7 +114,7 @@ impl App {
         self.next_id += 1;
         if self.spawn_pane_as(pid, cwd, dims, Some(restored)) {
             self.archive.forget(id);
-            self.tabs.push(Tab { root: Node::leaf(pid), focused: pid, activity: None });
+            self.tabs.push(Tab { root: Node::leaf(pid).into(), focused: pid, activity: None, maximized: None });
             self.active = self.tabs.len() - 1;
             self.sidebar.blur();
             self.structure_changed();
