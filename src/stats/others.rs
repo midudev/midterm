@@ -8,9 +8,9 @@
 //!   cerrar cada proceso (`session.shutdown`, por modelo): se suman todos. Su `inputTokens`
 //!   incluye la caché leída y la escrita.
 //! - **Antigravity** (`agy` y la app): `~/.gemini/antigravity*/brain/<id>/.system_generated/logs/
-//!   transcript.jsonl`, una línea por paso; los tokens, en los `PLANNER_RESPONSE`, sin la caché.
-//!   El modelo no está ahí: se busca en `conversations/<id>.db`, y la carpeta en
-//!   `conversation_summaries.db`.
+//!   transcript.jsonl`, una línea por paso; los tokens y el modelo van en los `PLANNER_RESPONSE`
+//!   (si el registro es antiguo y no trae `model`, se busca en `conversations/<id>.db`), y la
+//!   carpeta en `conversation_summaries.db`.
 //! - **Junie**: `~/.junie/sessions/<id>/events.jsonl` (`LlmResponseMetadataEvent`, sin la caché),
 //!   con la carpeta y el título en `summary.json`.
 //! - **OpenCode**: una base SQLite (`~/.local/share/opencode/opencode.db`) que se lee con
@@ -281,6 +281,7 @@ struct AgyStep {
     #[serde(default)]
     source: String,
     created_at: Option<String>,
+    model: Option<String>,
     #[serde(default)]
     input_tokens: u64,
     #[serde(default)]
@@ -327,9 +328,9 @@ fn antigravity(path: &Path, rd: &mut Lines) -> Vec<Task> {
     let conv = path.ancestors().nth(3);
     let id = conv.map(dir_name).unwrap_or_default();
     let root = conv.and_then(Path::parent).and_then(Path::parent);
-    let model = root.and_then(|r| agy_model(&r.join("conversations").join(format!("{id}.db"))));
-    let model = model.unwrap_or_else(|| "gemini".into());
-    let mut b = Builder::new(Agent::Antigravity, id);
+    // Solo se abre `conversations/<id>.db` si algún paso no trae `model` (registros antiguos).
+    let mut fallback: Option<String> = None;
+    let mut b = Builder::new(Agent::Antigravity, id.clone());
     let mut first_prompt = None;
     while let Some(line) = rd.next_line() {
         let Ok(step) = serde_json::from_slice::<AgyStep>(line) else { continue };
@@ -337,7 +338,14 @@ fn antigravity(path: &Path, rd: &mut Lines) -> Vec<Task> {
         b.at(t);
         match step.kind.as_str() {
             "PLANNER_RESPONSE" => {
-                b.add(t, &model, step.input_tokens, step.cache_read_tokens, step.output_tokens);
+                let model = match step.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+                    Some(m) => m,
+                    None => fallback.get_or_insert_with(|| {
+                        root.and_then(|r| agy_model(&r.join("conversations").join(format!("{id}.db"))))
+                            .unwrap_or_else(|| "gemini".into())
+                    }),
+                };
+                b.add(t, model, step.input_tokens, step.cache_read_tokens, step.output_tokens);
                 for tool in step.tool_calls.unwrap_or_default() {
                     b.tool(tool.name.as_deref().unwrap_or("tool"));
                 }
@@ -579,13 +587,16 @@ mod tests {
     fn antigravity_reads_planner_steps() {
         let log = [
             r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-10-26T15:24:56Z","content":"<USER_REQUEST>\nhaz algo\n</USER_REQUEST>"}"#,
-            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-10-26T15:25:17Z","input_tokens":2794,"output_tokens":176,"cache_read_tokens":17615,"tool_calls":[{"name":"run_command","args":{}}]}"#,
+            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-10-26T15:25:17Z","model":"gemini-4-neon-medium","input_tokens":2794,"output_tokens":176,"cache_read_tokens":17615,"tool_calls":[{"name":"run_command","args":{}}]}"#,
+            r#"{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-10-26T15:26:00Z","input_tokens":100,"output_tokens":20,"cache_read_tokens":0}"#,
         ]
         .join("\n");
         let tasks = antigravity(Path::new("/g/brain/a1/.system_generated/logs/transcript.jsonl"), &mut Lines::from_bytes(log.as_bytes()));
         let t = &tasks[0];
         assert_eq!((t.id.as_str(), t.turns, t.title.as_str()), ("a1", 1, "haz algo"));
-        assert_eq!((t.uses[0].input, t.uses[0].cached, t.uses[0].output), (2794, 17615, 176));
+        assert_eq!(t.models, ["gemini-4-neon-medium", "gemini"]);
+        assert_eq!((t.uses[0].model, t.uses[0].input, t.uses[0].cached, t.uses[0].output), (0, 2794, 17615, 176));
+        assert_eq!((t.uses[1].model, t.uses[1].input, t.uses[1].cached, t.uses[1].output), (1, 100, 0, 20));
         assert_eq!(t.tools, [("run_command".to_string(), 1)]);
     }
 

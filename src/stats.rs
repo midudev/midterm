@@ -32,7 +32,7 @@ pub const IDLE: u64 = 10 * 60;
 
 /// Versión del formato de `stats.json`: si cambia lo que se saca de cada fichero, se vuelve a leer
 /// todo.
-const CACHE_VERSION: u32 = 4;
+const CACHE_VERSION: u32 = 5;
 
 /// Tokens de un modelo en una hora de una tarea.
 #[derive(Clone, Copy, Default, Serialize, Deserialize, Debug, PartialEq)]
