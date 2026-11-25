@@ -3868,8 +3868,8 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             },
             UserEvent::Activity => self.redraw_all(),
-            UserEvent::AgentAccounts(accounts) => {
-                self.account_usage.loaded(accounts);
+            UserEvent::AgentAccounts(update) => {
+                self.account_usage.loaded(update);
                 self.redraw_all();
             },
             UserEvent::Ports(list) => self.ports_loaded(list),

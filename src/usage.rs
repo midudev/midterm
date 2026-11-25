@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -84,7 +84,7 @@ impl Quota {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Account {
     pub agent: Agent,
     pub quota: Option<Quota>,
@@ -93,6 +93,7 @@ pub struct Account {
     pub history: Vec<Sample>,
 }
 
+#[cfg(test)]
 impl Account {
     fn new(agent: Agent, quota: Option<Quota>) -> Self {
         Self { agent, quota, history: Vec::new() }
@@ -100,6 +101,44 @@ impl Account {
 }
 
 pub type Sample = (u64, u8);
+
+/// Accounts snapshot sent to the UI: intermediate updates arrive as each CLI responds (`done: false`)
+/// and the final snapshot (`done: true`) finishes the refresh cycle.
+#[derive(Debug)]
+pub struct Update {
+    pub accounts: Vec<Account>,
+    pub done: bool,
+}
+
+const PROVIDERS: [(Agent, &str); 10] = [
+    (Agent::Claude, "claude"),
+    (Agent::Codex, "codex"),
+    (Agent::Grok, "grok"),
+    (Agent::Kimi, "kimi"),
+    (Agent::Antigravity, "agy"),
+    (Agent::Gemini, "gemini"),
+    (Agent::Cursor, "cursor-agent"),
+    (Agent::Copilot, "copilot"),
+    (Agent::OpenCode, "opencode"),
+    (Agent::Junie, "junie"),
+];
+
+fn provider_order(agent: Agent) -> usize {
+    PROVIDERS.iter().position(|&(a, _)| a == agent).unwrap_or(PROVIDERS.len())
+}
+
+/// Outcome of probing a single provider CLI or local credential store.
+#[derive(Debug, PartialEq)]
+enum Reading {
+    /// Confirmed signed out (not authenticated or credentials missing).
+    SignedOut,
+    /// Confirmed signed in, with fresh quota (or confirmed none: API key, unlimited, or unsupported).
+    Fresh(Option<Quota>),
+    /// Confirmed signed in, but the quota query failed or timed out: keep previous non-expired quota.
+    QuotaUnknown,
+    /// Auth check itself failed or timed out: keep previous account as-is.
+    Inconclusive,
+}
 
 #[derive(Default)]
 pub struct Monitor {
@@ -110,7 +149,8 @@ pub struct Monitor {
 
 impl Monitor {
     /// Starts with the accounts of the last reading (`accounts.json`): asking the CLIs takes
-    /// seconds, and the row waits for the slowest one. The first `tick` refreshes them.
+    /// seconds, so the cached row is shown immediately while `tick` refreshes each agent in the
+    /// background as it answers.
     pub fn load() -> Self {
         let cached: Vec<Cached> = serde_json::from_value(file(cache_path())).unwrap_or_default();
         Self { accounts: from_cache(cached, &read_history(), crate::restore::now_secs()), ..Default::default() }
@@ -125,24 +165,20 @@ impl Monitor {
         }
         self.fetching = true;
         let proxy = proxy.clone();
-        std::thread::spawn(move || {
-            let mut accounts = read_accounts();
-            record(&mut accounts, crate::restore::now_secs());
-            if let Ok(json) = serde_json::to_vec(&to_cache(&accounts)) {
-                write_file(&cache_path(), &json);
-            }
-            let _ = proxy.send_event(UserEvent::AgentAccounts(accounts));
-        });
+        let previous = self.accounts.clone();
+        std::thread::spawn(move || refresh_accounts(previous, &proxy));
         None
     }
 
-    pub fn loaded(&mut self, mut accounts: Vec<Account>) {
+    pub fn loaded(&mut self, update: Update) {
+        let mut accounts = update.accounts;
         let now = crate::restore::now_secs();
         let mut refresh = 300;
         for account in &mut accounts {
             if let Some(reset) = account.quota.and_then(|w| w.resets) {
                 if reset <= now {
                     account.quota = None;
+                    account.history.clear();
                 } else {
                     // Cota mínima de 60 s para no relanzar 10+ CLIs cada segundo cerca del reset.
                     refresh = refresh.min((reset - now).max(60));
@@ -150,8 +186,10 @@ impl Monitor {
             }
         }
         self.accounts = accounts;
-        self.fetching = false;
-        self.due = Some(Instant::now() + Duration::from_secs(refresh));
+        if update.done {
+            self.fetching = false;
+            self.due = Some(Instant::now() + Duration::from_secs(refresh));
+        }
     }
 }
 
@@ -162,6 +200,19 @@ type Output = BufReader<ChildStdout>;
 fn query<T: Send + 'static>(
     path: &Path,
     args: &[&str],
+    read: impl FnOnce(ChildStdin, Output) -> Option<T> + Send + 'static,
+) -> Option<T> {
+    // Closing stdin ends both RPC servers. Give them time to flush their state.
+    run(path, args, Duration::from_secs(12), Duration::from_millis(200), read)
+}
+
+/// Like `query`, with its own `deadline`; a child that has answered gets `grace` to exit by
+/// itself, in the background, before its group is killed.
+fn run<T: Send + 'static>(
+    path: &Path,
+    args: &[&str],
+    deadline: Duration,
+    grace: Duration,
     read: impl FnOnce(ChildStdin, Output) -> Option<T> + Send + 'static,
 ) -> Option<T> {
     let mut child = Command::new(path)
@@ -179,22 +230,29 @@ fn query<T: Send + 'static>(
     std::thread::spawn(move || {
         let _ = tx.send(read(input, output));
     });
-    let reply = rx.recv_timeout(Duration::from_secs(12));
-    let finished = reply.is_ok();
-    let result = reply.ok().flatten();
-    if finished {
-        // Closing stdin ends both RPC servers. Give them time to flush their state.
-        for _ in 0..10 {
-            if child.try_wait().ok().flatten().is_some() {
-                return result;
-            }
-            std::thread::sleep(Duration::from_millis(20));
+    let Ok(result) = rx.recv_timeout(deadline) else {
+        reap(child, Duration::ZERO);
+        return None;
+    };
+    std::thread::spawn(move || reap(child, grace));
+    result
+}
+
+/// Waits up to `grace` for the child to exit, then kills its whole group.
+fn reap(mut child: Child, grace: Duration) {
+    let until = Instant::now() + grace;
+    loop {
+        if child.try_wait().ok().flatten().is_some() {
+            return;
         }
+        if Instant::now() >= until {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
     // This child owns its process group and has not been reaped, so its ID cannot be reused.
     let _ = rustix::process::kill_process_group(rustix::process::Pid::from_child(&child), rustix::process::Signal::KILL);
     let _ = child.wait();
-    result
 }
 
 fn text_command(path: &Path, args: &[&str]) -> Option<String> {
@@ -206,10 +264,19 @@ fn text_command(path: &Path, args: &[&str]) -> Option<String> {
     })
 }
 
+/// The first JSON value a command prints, without waiting for it to exit: `agy` prints its answer
+/// and then spends seconds shutting its language server down, which it may finish in `grace`.
+fn json_command(path: &Path, args: &[&str], deadline: Duration, grace: Duration) -> Option<Value> {
+    run(path, args, deadline, grace, |input, output| {
+        drop(input);
+        serde_json::Deserializer::from_reader(output.take(1024 * 1024)).into_iter::<Value>().next()?.ok()
+    })
+}
+
 fn rpc(input: &mut ChildStdin, output: &mut Output, request: Value) -> Option<Value> {
     writeln!(input, "{request}").ok()?;
     for line in output.lines().map_while(Result::ok) {
-        let v: Value = serde_json::from_str(&line).ok()?;
+        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
         if v.get("id") == request.get("id") {
             return v.get("result").cloned();
         }
@@ -226,10 +293,10 @@ fn codex_weekly(limits: &Value) -> Option<Quota> {
     None
 }
 
-fn codex(path: &Path) -> Option<Account> {
-    // Keep a confirmed login even if the subsequent quota request times out.
-    let (signed_in, confirmed) = mpsc::channel();
-    let quota = query(path, &["app-server"], move |mut input, mut output| {
+fn codex(path: &Path) -> Reading {
+    // Keep a confirmed auth status even if the subsequent quota request times out.
+    let (auth_tx, auth_rx) = mpsc::channel();
+    let quota_res = query(path, &["app-server"], move |mut input, mut output| {
         rpc(
             &mut input,
             &mut output,
@@ -238,55 +305,81 @@ fn codex(path: &Path) -> Option<Account> {
         writeln!(input, "{}", json!({"method":"initialized"})).ok()?;
         let auth = rpc(&mut input, &mut output, json!({"id":1,"method":"account/read","params":{}}))?;
         if !auth["account"].is_object() {
+            let _ = auth_tx.send(false);
             return None;
         }
-        signed_in.send(()).ok()?;
+        let _ = auth_tx.send(true);
         let limits = rpc(&mut input, &mut output, json!({"id":2,"method":"account/rateLimits/read","params":{}}))?;
-        codex_weekly(&limits["rateLimits"])
+        let rl = &limits["rateLimits"];
+        if !rl.is_object() {
+            return None;
+        }
+        Some(codex_weekly(rl))
     });
-    confirmed.try_recv().ok().map(|()| Account::new(Agent::Codex, quota))
+    match auth_rx.try_recv().ok() {
+        None => Reading::Inconclusive,
+        Some(false) => Reading::SignedOut,
+        Some(true) => match quota_res {
+            Some(q) => Reading::Fresh(q),
+            None => Reading::QuotaUnknown,
+        },
+    }
 }
 
 fn instant(v: &Value) -> Option<u64> {
     DateTime::parse_from_rfc3339(v.as_str()?).ok()?.timestamp().try_into().ok()
 }
 
-fn claude(path: &Path) -> Option<Account> {
-    let status: Value = serde_json::from_str(&text_command(path, &["auth", "status", "--json"])?).ok()?;
+fn claude(path: &Path) -> Reading {
+    let Some(raw) = text_command(path, &["auth", "status", "--json"]) else {
+        return Reading::Inconclusive;
+    };
+    let Ok(status) = serde_json::from_str::<Value>(&raw) else {
+        return Reading::Inconclusive;
+    };
     if status["loggedIn"] != true {
-        return None;
+        return Reading::SignedOut;
     }
-    let mut quota = None;
-    if status["authMethod"] == "claude.ai" {
-        quota = query(
-            path,
-            &[
-                "--print",
-                "--input-format",
-                "stream-json",
-                "--output-format",
-                "stream-json",
-                "--verbose",
-                "--no-session-persistence",
-                "--strict-mcp-config",
-                "--disable-slash-commands",
-            ],
-            |mut input, output| {
-                writeln!(input, "{}", json!({"type":"control_request","request_id":"quota","request":{"subtype":"get_usage","skip_behaviors":true,"detached":true}})).ok()?;
-                drop(input);
-                for line in output.lines().map_while(Result::ok) {
-                    let v: Value = serde_json::from_str(&line).ok()?;
-                    let reply = &v["response"];
-                    if v["type"] == "control_response" && reply["request_id"] == "quota" {
-                        let week = &reply["response"]["rate_limits"]["seven_day"];
-                        return Quota::weekly(week["utilization"].as_f64()?, instant(&week["resets_at"]));
+    if status["authMethod"] != "claude.ai" {
+        return Reading::Fresh(None);
+    }
+    let quota = query(
+        path,
+        &[
+            "--print",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--no-session-persistence",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+        ],
+        |mut input, output| {
+            writeln!(input, "{}", json!({"type":"control_request","request_id":"quota","request":{"subtype":"get_usage","skip_behaviors":true,"detached":true}})).ok()?;
+            drop(input);
+            for line in output.lines().map_while(Result::ok) {
+                let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                let reply = &v["response"];
+                if v["type"] == "control_response" && reply["request_id"] == "quota" {
+                    let limits = &reply["response"]["rate_limits"];
+                    if !limits.is_object() {
+                        return None;
                     }
+                    let week = &limits["seven_day"];
+                    return Some(
+                        week["utilization"].as_f64().and_then(|u| Quota::weekly(u, instant(&week["resets_at"]))),
+                    );
                 }
-                None
-            },
-        );
+            }
+            None
+        },
+    );
+    match quota {
+        Some(q) => Reading::Fresh(q),
+        None => Reading::QuotaUnknown,
     }
-    Some(Account::new(Agent::Claude, quota))
 }
 
 /// One request over the Content-Length framing of `copilot --headless --stdio`, skipping notifications.
@@ -329,28 +422,50 @@ fn copilot_quota(reply: &Value, now: u64) -> Option<Quota> {
     Quota::from_used(100.0 - premium["remainingPercentage"].as_f64()?, resets, Period::Month)
 }
 
-fn copilot(path: &Path) -> Option<Account> {
-    let (signed_in, confirmed) = mpsc::channel();
-    let quota = query(path, &["--headless", "--stdio"], move |mut input, mut output| {
+fn copilot(path: &Path) -> Reading {
+    let (auth_tx, auth_rx) = mpsc::channel();
+    let quota_res = query(path, &["--headless", "--stdio"], move |mut input, mut output| {
         let status = lsp_call(&mut input, &mut output, 1, "auth.getStatus")?;
         if status["result"]["isAuthenticated"] != true {
+            if status["result"].is_object() {
+                let _ = auth_tx.send(false);
+            }
             return None;
         }
-        signed_in.send(()).ok()?;
+        let _ = auth_tx.send(true);
         let reply = lsp_call(&mut input, &mut output, 2, "account.getQuota")?;
-        copilot_quota(&reply["result"], crate::restore::now_secs())
+        let result = &reply["result"];
+        if !result["quotaSnapshots"].is_object() {
+            return None;
+        }
+        let premium = &result["quotaSnapshots"]["premium_interactions"];
+        if premium["isUnlimitedEntitlement"] == true {
+            return Some(None);
+        }
+        copilot_quota(result, crate::restore::now_secs()).map(Some)
     });
-    confirmed.try_recv().ok().map(|()| Account::new(Agent::Copilot, quota))
+    match auth_rx.try_recv().ok() {
+        None => Reading::Inconclusive,
+        Some(false) => Reading::SignedOut,
+        Some(true) => match quota_res {
+            Some(q) => Reading::Fresh(q),
+            None => Reading::QuotaUnknown,
+        },
+    }
 }
 
 /// `grok usage` needs Grok's background service, so ask its ACP agent instead. Starting it opens
 /// no session and launches no MCP servers.
-fn grok(path: &Path) -> Option<Quota> {
+fn grok(path: &Path) -> Option<Option<Quota>> {
     query(path, &["agent", "--no-leader", "stdio"], |mut input, mut output| {
         let hello = json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}});
         rpc(&mut input, &mut output, hello)?;
         let billing = rpc(&mut input, &mut output, json!({"jsonrpc":"2.0","id":1,"method":"_x.ai/billing","params":{}}))?;
-        grok_quota(&billing["config"])
+        let config = &billing["config"];
+        if !config.is_object() {
+            return None;
+        }
+        Some(grok_quota(config))
     })
 }
 
@@ -391,55 +506,60 @@ fn oauth(v: &Value) -> bool {
     populated(&v["refresh_token"]) || populated(&v["access_token"])
 }
 
-fn junie(home: &Path) -> bool {
+fn junie(home: &Path) -> Reading {
     let dir = std::env::var_os("JUNIE_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".junie"));
     let fallback = file(dir.join("secure_credentials.json"));
     if fallback.as_object().is_some_and(|o| o.iter().any(|(k, v)| k.ends_with("jb-account-stored") && populated(v))) {
-        return true;
+        return Reading::Fresh(None);
     }
     // Query only item attributes. Trust and encryption keys live under the same service even after logout.
     let security = Path::new("/usr/bin/security");
-    let Some(meta) = text_command(security, &["find-generic-password", "-s", "junie-cli"]) else { return false };
-    let Some(key) = meta.lines().find_map(|l| l.trim().strip_prefix("\"acct\"<blob>=\"")?.strip_suffix('"')) else {
-        return false;
+    let Some(meta) = text_command(security, &["find-generic-password", "-s", "junie-cli"]) else {
+        return Reading::Inconclusive;
     };
-    let Some(prefix) = key.get(..64).filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit())) else { return false };
+    let Some(key) = meta.lines().find_map(|l| l.trim().strip_prefix("\"acct\"<blob>=\"")?.strip_suffix('"')) else {
+        return Reading::SignedOut;
+    };
+    let Some(prefix) = key.get(..64).filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit())) else {
+        return Reading::SignedOut;
+    };
     let account = format!("{prefix}jb-account-stored");
-    text_command(security, &["find-generic-password", "-s", "junie-cli", "-a", &account])
-        .is_some_and(|s| s.contains(&account))
+    match text_command(security, &["find-generic-password", "-s", "junie-cli", "-a", &account]) {
+        Some(s) if s.contains(&account) => Reading::Fresh(None),
+        Some(_) => Reading::SignedOut,
+        None => Reading::Inconclusive,
+    }
 }
 
-fn account(agent: Agent, path: &Path, home: &Path) -> Option<Account> {
-    let mut quota = None;
-    let signed_in = match agent {
-        Agent::Claude => return claude(path),
-        Agent::Codex => return codex(path),
-        Agent::Copilot => return copilot(path),
+fn probe(agent: Agent, path: &Path, home: &Path) -> Reading {
+    match agent {
+        Agent::Claude => claude(path),
+        Agent::Codex => codex(path),
+        Agent::Copilot => copilot(path),
+        Agent::Antigravity => antigravity(path, home),
         Agent::Cursor => {
-            let status: Value = serde_json::from_str(&text_command(path, &["status", "--format", "json"])?).ok()?;
-            status["isAuthenticated"] == true
+            let Some(raw) = text_command(path, &["status", "--format", "json"]) else {
+                return Reading::Inconclusive;
+            };
+            let Ok(status) = serde_json::from_str::<Value>(&raw) else {
+                return Reading::Inconclusive;
+            };
+            if status["isAuthenticated"] == true { Reading::Fresh(None) } else { Reading::SignedOut }
         },
-        Agent::Gemini => oauth(&file(home.join(".gemini/oauth_creds.json"))),
-        Agent::Antigravity => {
-            // Recent versions move the login from this file to the keychain on first run, so an
-            // answered /usage also proves it. Print mode only tries a silent refresh, never a browser.
-            let stored = oauth(&file(home.join(".gemini/antigravity-cli/antigravity-oauth-token"))["token"]);
-            let reply = text_command(path, &["-p", "/usage", "--output-format", "json"])
-                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                .filter(|r| r["status"] == "SUCCESS");
-            quota = reply.as_ref().and_then(antigravity_quota);
-            stored || reply.is_some()
+        Agent::Gemini => {
+            if oauth(&file(home.join(".gemini/oauth_creds.json"))) { Reading::Fresh(None) } else { Reading::SignedOut }
         },
         Agent::Junie => junie(home),
         Agent::OpenCode => {
             let dir = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"));
-            file(dir.join("opencode/auth.json")).as_object().is_some_and(|p| {
+            let signed_in = file(dir.join("opencode/auth.json")).as_object().is_some_and(|p| {
                 p.values().any(|v| match v["type"].as_str() {
                     Some("oauth") => populated(&v["access"]) || populated(&v["refresh"]),
                     Some("api") => populated(&v["key"]),
                     _ => false,
                 })
-            })
+            });
+            if signed_in { Reading::Fresh(None) } else { Reading::SignedOut }
         },
         Agent::Grok => {
             let auth =
@@ -447,10 +567,13 @@ fn account(agent: Agent, path: &Path, home: &Path) -> Option<Account> {
             let signed_in = file(auth)
                 .as_object()
                 .is_some_and(|p| p.values().any(|v| populated(&v["key"]) || populated(&v["refresh_token"])));
-            if signed_in {
-                quota = grok(path);
+            if !signed_in {
+                return Reading::SignedOut;
             }
-            signed_in
+            match grok(path) {
+                Some(q) => Reading::Fresh(q),
+                None => Reading::QuotaUnknown,
+            }
         },
         Agent::Kimi => {
             let dir = home.join(".kimi-code");
@@ -459,35 +582,57 @@ fn account(agent: Agent, path: &Path, home: &Path) -> Option<Account> {
                 // Without the Kimi Code login, a provider with its own API key also works (no
                 // allowance to show: the usage endpoint is the subscription's).
                 let config = std::fs::read_to_string(dir.join("config.toml")).unwrap_or_default();
-                return kimi_api_key(&config).then(|| Account::new(agent, None));
+                return if kimi_api_key(&config) { Reading::Fresh(None) } else { Reading::SignedOut };
             }
             let token = auth["access_token"].as_str().unwrap_or_default().to_owned();
-            if !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic()) {
-                let region = std::fs::read_to_string(dir.join("region")).unwrap_or_default();
-                let url = if region.trim() == "mainland-cn" {
-                    "https://api.kimi.ai/coding/v1/usages"
-                } else {
-                    "https://api.kimi.com/coding/v1/usages"
-                };
-                quota = query(
-                    Path::new("/usr/bin/curl"),
-                    &["-q", "-fsS", "--max-time", "8", "-H", "@-", url],
-                    move |mut input, output| {
-                        writeln!(input, "Authorization: Bearer {token}").ok()?;
-                        drop(input);
-                        let reply: Value = serde_json::from_reader(output.take(1024 * 1024)).ok()?;
-                        let week = &reply["usages"]["limit_7d"];
-                        let ratio =
-                            week["used_ratio"].as_f64().or_else(|| week["used_ratio"].as_str()?.parse().ok())?;
-                        Quota::weekly(ratio * 100.0, instant(&week["reset_time"]))
-                    },
-                );
+            if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+                return Reading::QuotaUnknown;
             }
-            true
+            let region = std::fs::read_to_string(dir.join("region")).unwrap_or_default();
+            let url = if region.trim() == "mainland-cn" {
+                "https://api.kimi.ai/coding/v1/usages"
+            } else {
+                "https://api.kimi.com/coding/v1/usages"
+            };
+            let quota = query(
+                Path::new("/usr/bin/curl"),
+                &["-q", "-fsS", "--max-time", "8", "-H", "@-", url],
+                move |mut input, output| {
+                    writeln!(input, "Authorization: Bearer {token}").ok()?;
+                    drop(input);
+                    let reply: Value = serde_json::from_reader(output.take(1024 * 1024)).ok()?;
+                    let week = &reply["usages"]["limit_7d"];
+                    let ratio = week["used_ratio"].as_f64().or_else(|| week["used_ratio"].as_str()?.parse().ok())?;
+                    Quota::weekly(ratio * 100.0, instant(&week["reset_time"]))
+                },
+            );
+            match quota {
+                Some(q) => Reading::Fresh(Some(q)),
+                None => Reading::QuotaUnknown,
+            }
         },
-        _ => false,
+        _ => Reading::SignedOut,
+    }
+}
+
+/// Antigravity's account reading: if `agy` does not answer in time, the last cached reading stands.
+fn antigravity(path: &Path, home: &Path) -> Reading {
+    // Recent versions move the login from this file to the keychain on first run, so an answered
+    // /usage also proves it. Print mode only tries a silent refresh, never a browser.
+    let stored = oauth(&file(home.join(".gemini/antigravity-cli/antigravity-oauth-token"))["token"]);
+    // Its silent login makes several requests before /usage runs: 3 to 13 s. The cached row
+    // stays meanwhile, so it gets more time than the others.
+    let args = ["-p", "/usage", "--output-format", "json"];
+    let Some(reply) = json_command(path, &args, Duration::from_secs(30), Duration::from_secs(10)) else {
+        return Reading::Inconclusive;
     };
-    signed_in.then(|| Account::new(agent, quota))
+    if reply["status"] == "SUCCESS" {
+        Reading::Fresh(antigravity_quota(&reply))
+    } else if stored {
+        Reading::QuotaUnknown
+    } else {
+        Reading::SignedOut
+    }
 }
 
 /// Whether Kimi's `config.toml` has a provider with an API key (`[providers.<id>] api_key = "…"`).
@@ -498,32 +643,120 @@ fn kimi_api_key(config: &str) -> bool {
     })
 }
 
-fn read_accounts() -> Vec<Account> {
+/// Queries every installed provider in parallel and updates `accounts.json`, `usage.json`, and the
+/// UI incrementally as each CLI finishes, preserving cached readings across transient failures.
+fn refresh_accounts(mut accounts: Vec<Account>, proxy: &EventLoopProxy<UserEvent>) {
     let home = crate::config::home_dir();
     let dirs = crate::home::bin_dirs();
-    let providers = [
-        (Agent::Claude, "claude"),
-        (Agent::Codex, "codex"),
-        (Agent::Grok, "grok"),
-        (Agent::Kimi, "kimi"),
-        (Agent::Antigravity, "agy"),
-        (Agent::Gemini, "gemini"),
-        (Agent::Cursor, "cursor-agent"),
-        (Agent::Copilot, "copilot"),
-        (Agent::OpenCode, "opencode"),
-        (Agent::Junie, "junie"),
-    ];
+    let installed: Vec<(Agent, PathBuf)> = PROVIDERS
+        .into_iter()
+        .filter_map(|(agent, bin)| {
+            let path = dirs.iter().map(|d| d.join(bin)).find(|p| p.is_absolute() && crate::home::is_exec(p))?;
+            Some((agent, path))
+        })
+        .collect();
+    let before = accounts.len();
+    accounts.retain(|a| installed.iter().any(|(agent, _)| *agent == a.agent));
+    if accounts.len() != before {
+        save_cache(&accounts);
+        let _ = proxy.send_event(UserEvent::AgentAccounts(Update { accounts: accounts.clone(), done: false }));
+    }
+    let mut history = read_history();
+    let (tx, rx) = mpsc::channel();
     std::thread::scope(|scope| {
-        let tasks: Vec<_> = providers
-            .into_iter()
-            .filter_map(|(agent, bin)| {
-                let path = dirs.iter().map(|d| d.join(bin)).find(|p| p.is_absolute() && crate::home::is_exec(p))?;
-                let home = &home;
-                Some(scope.spawn(move || account(agent, &path, home)))
+        for (agent, path) in installed {
+            let tx = tx.clone();
+            let home = &home;
+            scope.spawn(move || {
+                let _ = tx.send((agent, probe(agent, &path, home)));
+            });
+        }
+        drop(tx);
+        for (agent, reading) in rx {
+            let now = crate::restore::now_secs();
+            let (acc_changed, hist_changed) = apply_reading(&mut accounts, &mut history, agent, reading, now);
+            if hist_changed {
+                save_history(&history);
+            }
+            if acc_changed || hist_changed {
+                save_cache(&accounts);
+                let _ = proxy.send_event(UserEvent::AgentAccounts(Update { accounts: accounts.clone(), done: false }));
+            }
+        }
+    });
+    // Agents signed out for a month leave nothing behind.
+    let now = crate::restore::now_secs();
+    let before = history.len();
+    history.retain(|_, samples| samples.last().is_some_and(|&(t, _)| t + 31 * DAY > now));
+    if history.len() != before {
+        save_history(&history);
+    }
+    save_cache(&accounts);
+    let _ = proxy.send_event(UserEvent::AgentAccounts(Update { accounts, done: true }));
+}
+
+/// Applies one provider's `reading` to `accounts` and `history`, preserving canonical provider
+/// order and returning `(accounts_changed, history_changed)`.
+fn apply_reading(
+    accounts: &mut Vec<Account>,
+    history: &mut BTreeMap<String, Vec<Sample>>,
+    agent: Agent,
+    reading: Reading,
+    now: u64,
+) -> (bool, bool) {
+    let key = format!("{agent:?}");
+    let prev_idx = accounts.iter().position(|a| a.agent == agent);
+    let prev_account = prev_idx.map(|i| accounts[i].clone());
+    let prev_valid_quota = prev_account.as_ref().and_then(|a| a.quota).filter(|q| q.resets.is_none_or(|r| r > now));
+    let samples_for = |hist: &BTreeMap<String, Vec<Sample>>, quota: Option<Quota>| -> Vec<Sample> {
+        quota
+            .and_then(|q| {
+                let from = q.start().unwrap_or(now.saturating_sub(31 * DAY));
+                Some(hist.get(&key)?.iter().copied().filter(|&(t, _)| t >= from).collect())
             })
-            .collect();
-        tasks.into_iter().filter_map(|t| t.join().ok().flatten()).collect()
-    })
+            .unwrap_or_default()
+    };
+
+    let mut history_changed = false;
+    let next = match reading {
+        Reading::SignedOut => None,
+        Reading::Inconclusive => prev_account.as_ref().map(|_| Account {
+            agent,
+            quota: prev_valid_quota,
+            history: samples_for(history, prev_valid_quota),
+        }),
+        Reading::QuotaUnknown => {
+            Some(Account { agent, quota: prev_valid_quota, history: samples_for(history, prev_valid_quota) })
+        },
+        Reading::Fresh(quota) => {
+            let quota = quota.filter(|q| q.resets.is_none_or(|r| r > now));
+            if let Some(q) = quota {
+                let samples = history.entry(key.clone()).or_default();
+                let before = samples.clone();
+                push(samples, (now, 100 - q.left));
+                let from = q.start().unwrap_or(now.saturating_sub(31 * DAY));
+                samples.retain(|&(t, _)| t >= from);
+                history_changed = *samples != before;
+            }
+            Some(Account { agent, quota, history: samples_for(history, quota) })
+        },
+    };
+
+    if next == prev_account {
+        return (false, history_changed);
+    }
+    match (prev_idx, next) {
+        (Some(i), Some(acc)) => accounts[i] = acc,
+        (Some(i), None) => {
+            accounts.remove(i);
+        },
+        (None, Some(acc)) => {
+            accounts.push(acc);
+            crate::sort::by_key(accounts, |a| provider_order(a.agent));
+        },
+        (None, None) => return (false, history_changed),
+    }
+    (true, history_changed)
 }
 
 /// Adds a reading to a history: a flat stretch keeps only its two ends, which draw the same line.
@@ -548,9 +781,22 @@ fn read_history() -> BTreeMap<String, Vec<Sample>> {
     serde_json::from_value(file(history_path())).unwrap_or_default()
 }
 
+fn save_history(history: &BTreeMap<String, Vec<Sample>>) {
+    if let Ok(json) = serde_json::to_vec(history) {
+        write_file(&history_path(), &json);
+    }
+}
+
+fn save_cache(accounts: &[Account]) {
+    if let Ok(json) = serde_json::to_vec(&to_cache(accounts)) {
+        write_file(&cache_path(), &json);
+    }
+}
+
 /// Replaces `path` whole (through a temporary file), so a reader never sees half of it.
 fn write_file(path: &Path, data: &[u8]) {
-    let tmp = path.with_extension("json.tmp");
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("cache.json");
+    let tmp = path.with_file_name(format!("{name}.{}.tmp", std::process::id()));
     let saved = (|| {
         std::fs::create_dir_all(path.parent()?).ok()?;
         std::fs::write(&tmp, data).ok()?;
@@ -592,7 +838,7 @@ fn to_cache(accounts: &[Account]) -> Vec<Cached> {
 /// The cached accounts with their readings from `usage.json`. An allowance that has renewed
 /// since is no longer known (as in `Monitor::loaded`).
 fn from_cache(cached: Vec<Cached>, history: &BTreeMap<String, Vec<Sample>>, now: u64) -> Vec<Account> {
-    cached
+    let mut out: Vec<Account> = cached
         .into_iter()
         .filter_map(|c| {
             let agent = Agent::ALL.into_iter().find(|a| format!("{a:?}") == c.agent)?;
@@ -602,31 +848,18 @@ fn from_cache(cached: Vec<Cached>, history: &BTreeMap<String, Vec<Sample>>, now:
                 .filter(|&left| left <= 100)
                 .map(|left| Quota { left, resets: c.resets, period })
                 .filter(|q| q.resets.is_none_or(|r| r > now));
-            let history = quota.and(history.get(&c.agent)).cloned().unwrap_or_default();
+            let history = quota
+                .and_then(|q| {
+                    let from = q.start().unwrap_or(now.saturating_sub(31 * DAY));
+                    Some(history.get(&c.agent)?.iter().copied().filter(|&(t, _)| t >= from).collect())
+                })
+                .unwrap_or_default();
             Some(Account { agent, quota, history })
         })
-        .collect()
-}
-
-/// Keeps every reading of the allowance in `usage.json`, so the chart of the period survives
-/// restarts, and hands each account the readings of its current period. Several windows or
-/// processes may write it: the last one wins, losing a reading at most.
-fn record(accounts: &mut [Account], now: u64) {
-    let mut all = read_history();
-    for account in accounts.iter_mut() {
-        let samples = all.entry(format!("{:?}", account.agent)).or_default();
-        if let Some(quota) = account.quota.filter(|q| q.resets.is_none_or(|r| r > now)) {
-            push(samples, (now, 100 - quota.left));
-            let from = quota.start().unwrap_or(now.saturating_sub(31 * DAY));
-            samples.retain(|&(t, _)| t >= from);
-        }
-        account.history.clone_from(samples);
-    }
-    // Agents signed out for a month leave nothing behind.
-    all.retain(|_, samples| samples.last().is_some_and(|&(t, _)| t + 31 * DAY > now));
-    if let Ok(json) = serde_json::to_vec(&all) {
-        write_file(&history_path(), &json);
-    }
+        .collect();
+    crate::sort::by_key(&mut out, |a| provider_order(a.agent));
+    out.dedup_by_key(|a| a.agent);
+    out
 }
 
 #[cfg(test)]
@@ -637,34 +870,98 @@ mod tests {
     fn cached_accounts_come_back_with_their_history_until_the_allowance_renews() {
         let now = 1_800_000_000;
         let accounts = vec![
-            Account::new(Agent::Claude, Quota::weekly(30.0, Some(now + DAY))),
-            Account::new(Agent::Copilot, Quota::from_used(60.0, Some(now + DAY), Period::Month)),
-            Account::new(Agent::Grok, Quota::weekly(10.0, Some(now - 1))),
             Account::new(Agent::Cursor, None),
+            Account::new(Agent::Copilot, Quota::from_used(60.0, Some(now + DAY), Period::Month)),
+            Account::new(Agent::Claude, Quota::weekly(30.0, Some(now + DAY))),
+            Account::new(Agent::Grok, Quota::weekly(10.0, Some(now - 1))),
         ];
         let json = serde_json::to_vec(&to_cache(&accounts)).unwrap();
         let mut cached: Vec<Cached> = serde_json::from_slice(&json).unwrap();
+        cached.push(Cached { agent: "Claude".into(), left: Some(10), resets: None, monthly: false });
         cached.push(Cached { agent: "Gone".into(), left: None, resets: None, monthly: false });
-        let history = BTreeMap::from([("Claude".into(), vec![(now - 60, 30)]), ("Grok".into(), vec![(now - 60, 90)])]);
+        let history = BTreeMap::from([
+            ("Claude".into(), vec![(now - 10 * DAY, 5), (now - 60, 30)]),
+            ("Grok".into(), vec![(now - 60, 90)]),
+        ]);
         let back = from_cache(cached, &history, now);
+        // Canonical provider order, deduplicated, ignoring unknown agents.
         let agents: Vec<_> = back.iter().map(|a| a.agent).collect();
-        assert_eq!(agents, [Agent::Claude, Agent::Copilot, Agent::Grok, Agent::Cursor]);
-        assert_eq!(back[0].quota, accounts[0].quota);
+        assert_eq!(agents, [Agent::Claude, Agent::Grok, Agent::Cursor, Agent::Copilot]);
+        assert_eq!(back[0].quota, accounts[2].quota);
+        // Samples older than the current period are excluded.
         assert_eq!(back[0].history, [(now - 60, 30)]);
-        assert_eq!(back[1].quota, accounts[1].quota);
         // Renewed since the reading: signed in, allowance unknown.
-        assert_eq!((back[2].quota, back[2].history.len()), (None, 0));
-        assert_eq!(back[3].quota, None);
+        assert_eq!((back[1].quota, back[1].history.len()), (None, 0));
+        assert_eq!(back[2].quota, None);
+        assert_eq!(back[3].quota, accounts[1].quota);
     }
 
     #[test]
     fn expired_week_keeps_the_account_and_discards_its_previous_allowance() {
-        let mut monitor = Monitor::default();
-        monitor.loaded(vec![Account::new(Agent::Claude, Quota::weekly(100.0, Some(1)))]);
+        let mut monitor = Monitor { fetching: true, ..Default::default() };
+        // Partial updates apply accounts immediately without ending the refresh cycle.
+        monitor.loaded(Update {
+            accounts: vec![Account::new(Agent::Claude, Quota::weekly(100.0, Some(1)))],
+            done: false,
+        });
         assert_eq!(monitor.accounts.len(), 1);
         assert_eq!(monitor.accounts[0].quota, None);
-        monitor.loaded(Vec::new());
+        assert!(monitor.fetching);
+        assert!(monitor.due.is_none());
+        // Final update clears `fetching` and schedules the next refresh.
+        monitor.loaded(Update { accounts: Vec::new(), done: true });
         assert!(monitor.accounts.is_empty());
+        assert!(!monitor.fetching);
+        assert!(monitor.due.is_some());
+    }
+
+    #[test]
+    fn incremental_readings_preserve_cached_accounts_and_quotas_on_transient_failures() {
+        let now = 1_800_000_000;
+        let claude_q = Quota::weekly(30.0, Some(now + DAY)).unwrap();
+        let codex_q = Quota::weekly(60.0, Some(now + DAY)).unwrap();
+        let mut history = BTreeMap::from([
+            ("Claude".into(), vec![(now - 120, 30)]),
+            ("Codex".into(), vec![(now - 120, 60)]),
+        ]);
+        let mut accounts = vec![
+            Account { agent: Agent::Claude, quota: Some(claude_q), history: vec![(now - 120, 30)] },
+            Account { agent: Agent::Codex, quota: Some(codex_q), history: vec![(now - 120, 60)] },
+        ];
+
+        // Transient timeout on auth keeps cached account + quota untouched without adding history.
+        assert_eq!(apply_reading(&mut accounts, &mut history, Agent::Claude, Reading::Inconclusive, now), (false, false));
+        assert_eq!(accounts[0].quota, Some(claude_q));
+        assert_eq!(history["Claude"], [(now - 120, 30)]);
+
+        // Transient quota failure (signed in, rateLimits timed out) keeps valid cached quota + history.
+        assert_eq!(apply_reading(&mut accounts, &mut history, Agent::Codex, Reading::QuotaUnknown, now), (false, false));
+        assert_eq!(accounts[1].quota, Some(codex_q));
+        assert_eq!(history["Codex"], [(now - 120, 60)]);
+
+        // Fresh reading updates quota and appends a history sample.
+        let fresh_codex = Quota::weekly(65.0, Some(now + DAY)).unwrap();
+        assert_eq!(
+            apply_reading(&mut accounts, &mut history, Agent::Codex, Reading::Fresh(Some(fresh_codex)), now),
+            (true, true)
+        );
+        assert_eq!(accounts[1].quota, Some(fresh_codex));
+        assert_eq!(accounts[1].history, [(now - 120, 60), (now, 65)]);
+
+        // New agent arriving out of order is inserted in canonical provider order.
+        assert_eq!(apply_reading(&mut accounts, &mut history, Agent::Copilot, Reading::Fresh(None), now), (true, false));
+        assert_eq!(apply_reading(&mut accounts, &mut history, Agent::Grok, Reading::QuotaUnknown, now), (true, false));
+        let order: Vec<_> = accounts.iter().map(|a| a.agent).collect();
+        assert_eq!(order, [Agent::Claude, Agent::Codex, Agent::Grok, Agent::Copilot]);
+
+        // Confirmed sign-out removes the account; confirmed unlimited/no-quota clears quota.
+        assert_eq!(apply_reading(&mut accounts, &mut history, Agent::Claude, Reading::SignedOut, now), (true, false));
+        assert_eq!(apply_reading(&mut accounts, &mut history, Agent::Codex, Reading::Fresh(None), now), (true, false));
+        assert_eq!(accounts.iter().map(|a| (a.agent, a.quota)).collect::<Vec<_>>(), [
+            (Agent::Codex, None),
+            (Agent::Grok, None),
+            (Agent::Copilot, None),
+        ]);
     }
 
     #[test]
@@ -724,6 +1021,18 @@ mod tests {
                         {"window":"weekly","reset_time":"2026-11-27T09:58:32Z"}]}]}}});
         assert_eq!(antigravity_quota(&reply), Some(Quota { left: 35, resets: Some(1795773512), period: Period::Week }));
         assert_eq!(antigravity_quota(&json!({"command":{"data":{"groups":[]}}})), None);
+    }
+
+    #[test]
+    fn a_json_answer_is_read_without_waiting_for_the_command_to_exit() {
+        let sh = Path::new("/bin/sh");
+        let start = Instant::now();
+        let script = r#"printf '{"status":"SUCCESS"}\n'; sleep 10"#;
+        let reply = json_command(sh, &["-c", script], Duration::from_secs(5), Duration::ZERO);
+        assert_eq!(reply, Some(json!({"status":"SUCCESS"})));
+        assert!(start.elapsed() < Duration::from_secs(5));
+        // Exiting without an answer is no answer.
+        assert_eq!(json_command(sh, &["-c", "exit 0"], Duration::from_secs(5), Duration::ZERO), None);
     }
 
     #[test]
