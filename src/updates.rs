@@ -47,13 +47,13 @@ struct Updater {
     notes: Option<(&'static str, &'static str)>,
 }
 
-/// No están los que no tienen orden propia: Gemini y Qwen se actualizan solos al abrirse.
+/// No están los que no tienen orden propia: Gemini y Qwen se actualizan solos al abrirse, y
+/// `mmx update` (MiniMax) solo dice que se use npm.
 const UPDATERS: &[Updater] = &[
     Updater { bin: "claude", args: &["update"], agent: Agent::Claude, notes: Some(("anthropics/claude-code", "v")) },
     Updater { bin: "codex", args: &["update"], agent: Agent::Codex, notes: Some(("openai/codex", "rust-v")) },
     Updater { bin: "grok", args: &["update"], agent: Agent::Grok, notes: None },
     Updater { bin: "agy", args: &["update"], agent: Agent::Antigravity, notes: None },
-    Updater { bin: "cursor-agent", args: &["update"], agent: Agent::Cursor, notes: None },
     Updater { bin: "copilot", args: &["update"], agent: Agent::Copilot, notes: Some(("github/copilot-cli", "v")) },
     Updater { bin: "opencode", args: &["upgrade"], agent: Agent::OpenCode, notes: Some(("anomalyco/opencode", "v")) },
     Updater { bin: "junie", args: &["update"], agent: Agent::Junie, notes: None },
@@ -65,6 +65,15 @@ const UPDATERS: &[Updater] = &[
     },
     Updater { bin: "amp", args: &["update"], agent: Agent::Amp, notes: None },
     Updater { bin: "goose", args: &["update"], agent: Agent::Goose, notes: Some(("aaif-goose/goose", "v")) },
+    Updater { bin: "pi", args: &["update"], agent: Agent::Pi, notes: Some(("earendil-works/pi", "v")) },
+    Updater { bin: "hermes", args: &["update"], agent: Agent::Hermes, notes: Some(("NousResearch/hermes-agent", "v")) },
+    // Sin reiniciar su servicio de fondo (gateway): la versión nueva entra al volver a arrancarlo.
+    Updater {
+        bin: "openclaw",
+        args: &["update", "--no-restart"],
+        agent: Agent::OpenClaw,
+        notes: Some(("openclaw/openclaw", "v")),
+    },
 ];
 
 /// Un agente que ha subido de versión desde la ronda anterior, con lo que trae.
@@ -437,6 +446,8 @@ mod tests {
             ("opencode v2.3.2\n", "2.3.2"),
             ("Junie 26.11.2 (4100.11) (pid=86683): log file: /x/log-2026-11-21_213237-pid-86683.log\n", "26.11.2"),
             ("kimi, version 2.7.2\n", "2.7.2"),
+            ("1.6.0\n", "1.6.0"),
+            ("Hermes Agent v0.23.6 (2026.12.01)\nInstall directory: /Users/x/.hermes/hermes-agent\n", "0.23.6"),
         ];
         for (text, v) in cases {
             assert_eq!(parse_version(text).as_deref(), Some(v), "{text}");

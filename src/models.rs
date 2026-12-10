@@ -4,7 +4,7 @@
 //! - Los agentes que no tienen subcomando de listado (Claude Code, Codex, Gemini) se
 //!   resuelven al instante con sus alias/presets y ficheros de configuración o caché locales.
 //! - Los agentes que listan sus modelos desde el CLI (`agy models`, `grok models`,
-//!   `cursor-agent models`, `copilot help config`, `junie list-models`) leen primero una caché en disco (para abrir al
+//!   `copilot help config`, `junie list-models`) leen primero una caché en disco (para abrir al
 //!   instante) y se refrescan en segundo plano.
 
 use std::path::{Path, PathBuf};
@@ -36,7 +36,6 @@ fn cache_path(agent: Agent) -> Option<PathBuf> {
     let name = match agent {
         Agent::Antigravity => "agy",
         Agent::Grok => "grok",
-        Agent::Cursor => "cursor-agent",
         Agent::Copilot => "copilot",
         Agent::Junie => "junie",
         _ => return None,
@@ -46,7 +45,7 @@ fn cache_path(agent: Agent) -> Option<PathBuf> {
 
 /// ¿Este agente obtiene su lista de modelos consultando un subcomando del CLI?
 pub fn supports_cli_fetch(agent: Agent) -> bool {
-    matches!(agent, Agent::Antigravity | Agent::Grok | Agent::Cursor | Agent::Copilot | Agent::Junie)
+    matches!(agent, Agent::Antigravity | Agent::Grok | Agent::Copilot | Agent::Junie)
 }
 
 /// true si ya tenemos una caché en disco reciente para `agent`.
@@ -63,7 +62,8 @@ pub fn instant_models(agent: Agent) -> Vec<ModelOption> {
         Agent::Claude => claude_models(),
         Agent::Codex => codex_models(),
         Agent::Gemini => gemini_models(),
-        Agent::Antigravity | Agent::Grok | Agent::Cursor | Agent::Junie => load_cache(agent),
+        Agent::Grok | Agent::Junie => load_cache(agent),
+        Agent::Antigravity => agy_menu(load_cache(agent)),
         Agent::Copilot => copilot_menu(load_cache(agent)),
         _ => Vec::new(),
     }
@@ -74,7 +74,6 @@ pub fn fetch_cli_models(agent: Agent) -> Option<Vec<ModelOption>> {
     let (bin, args): (&str, &[&str]) = match agent {
         Agent::Antigravity => ("agy", &["models"]),
         Agent::Grok => ("grok", &["models"]),
-        Agent::Cursor => ("cursor-agent", &["models"]),
         // Copilot no tiene `models`, pero la ayuda de `config` enumera los valores de `model`.
         Agent::Copilot => ("copilot", &["help", "config"]),
         Agent::Junie => ("junie", &["list-models"]),
@@ -94,7 +93,6 @@ pub fn fetch_cli_models(agent: Agent) -> Option<Vec<ModelOption>> {
     let models = match agent {
         Agent::Antigravity => parse_agy(&text),
         Agent::Grok => parse_grok(&text),
-        Agent::Cursor => parse_cursor(&text),
         Agent::Copilot => parse_copilot_config_help(&text),
         Agent::Junie => parse_junie(&text),
         _ => Vec::new(),
@@ -102,9 +100,14 @@ pub fn fetch_cli_models(agent: Agent) -> Option<Vec<ModelOption>> {
     if models.is_empty() {
         return None;
     }
-    // De Copilot se guarda el catálogo entero; el menú se recorta al leerlo (`copilot_menu`).
+    // De Copilot y Antigravity se guarda el catálogo entero; el menú se recorta al leerlo
+    // (`copilot_menu`, `agy_menu`).
     save_cache(agent, &models);
-    Some(if agent == Agent::Copilot { copilot_menu(models) } else { models })
+    Some(match agent {
+        Agent::Copilot => copilot_menu(models),
+        Agent::Antigravity => agy_menu(models),
+        _ => models,
+    })
 }
 
 fn find_bin(bin: &str) -> PathBuf {
@@ -327,6 +330,30 @@ fn parse_agy(s: &str) -> Vec<ModelOption> {
     out
 }
 
+/// Lo que enseña el menú de Antigravity: solo la familia Gemini 4, con todos sus esfuerzos. Fuera
+/// Gemini 3.8 Flash, los Orchestrator y los modelos de otras marcas (Claude, GPT-OSS…). Cada
+/// modelo queda en el orden del CLI y sus esfuerzos, de menos a más (`Low` → `XHigh`).
+fn agy_menu(catalog: Vec<ModelOption>) -> Vec<ModelOption> {
+    let gemini4: Vec<ModelOption> = catalog.into_iter().filter(|m| m.id.starts_with("gemini-4-")).collect();
+    let lines: Vec<Line> = gemini4.iter().map(|m| model_line(&m.label)).collect();
+    let key = |l: &Line| {
+        let first = lines.iter().position(|o| o.words == l.words && o.version == l.version);
+        let effort = match l.variant.as_str() {
+            "minimal" => 0,
+            "low" => 1,
+            "medium" => 2,
+            "high" => 3,
+            "xhigh" => 4,
+            "max" => 5,
+            _ => 6,
+        };
+        (first, effort)
+    };
+    let mut keyed: Vec<_> = lines.iter().map(key).zip(gemini4).collect();
+    crate::sort::by_key(&mut keyed, |(k, _)| *k);
+    keyed.into_iter().map(|(_, m)| m).collect()
+}
+
 /// `grok models`:
 /// ```text
 /// Available models:
@@ -339,7 +366,8 @@ fn parse_grok(s: &str) -> Vec<ModelOption> {
         let t = line.trim();
         let Some(rest) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) else { continue };
         let id = rest.split_whitespace().next().unwrap_or("");
-        if id.is_empty() {
+        // Grok Build pone primero `default`, que no es un modelo: el marcado con `*` ya lo es.
+        if id.is_empty() || id == "default" {
             continue;
         }
         push_unique(&mut out, id, id);
@@ -520,33 +548,6 @@ fn importance_order(list: &[ModelOption]) -> Vec<usize> {
     out
 }
 
-/// `cursor-agent models`: líneas `id - Nombre legible (default)` o `id`.
-fn parse_cursor(s: &str) -> Vec<ModelOption> {
-    let mut out = Vec::new();
-    for line in s.lines() {
-        let t = line.trim();
-        if t.is_empty()
-            || t.starts_with("Available")
-            || t.starts_with("Error:")
-            || t.starts_with("Loading")
-            || t.starts_with("Tip:")
-        {
-            continue;
-        }
-        let t = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).unwrap_or(t).trim();
-        if let Some((id, label)) = t.split_once(" - ") {
-            let id = id.trim();
-            if !id.is_empty() && !id.contains(char::is_whitespace) {
-                let label = label.trim().trim_end_matches("(default)").trim_end_matches("(current)").trim();
-                push_unique(&mut out, id, label);
-            }
-        } else if !t.contains(char::is_whitespace) {
-            push_unique(&mut out, t, t);
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -565,7 +566,7 @@ mod tests {
 
     #[test]
     fn parses_grok_models_output() {
-        let out = "You are logged in with grok.com.\n\nAvailable models:\n  - grok-4.7\n  * grok-4.7-build-fast (default)\n  - grok-4.6\n";
+        let out = "You are logged in with grok.com.\n\nAvailable models:\n  - default\n  - grok-4.7\n  * grok-4.7-build-fast (default)\n  - grok-4.6\n";
         assert_eq!(
             parse_grok(out),
             vec![
@@ -668,21 +669,26 @@ mod tests {
     }
 
     #[test]
-    fn top_leaves_short_lists_alone() {
-        let list: Vec<_> = (1..=MENU_MAX).map(|i| ModelOption::new(format!("m-{i}"), format!("M {i}"))).collect();
-        assert_eq!(top(&list, &[]), list);
+    fn agy_menu_keeps_only_gemini_4_with_every_effort() {
+        let out = "gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\n\
+            gemini-4-neon-medium\tGemini 4 Neon (Medium)\ngemini-4-neon-low\tGemini 4 Neon (Low)\n\
+            gemini-4-carbon-medium\tGemini 4 Carbon (Medium)\ngemini-4-carbon-high\tGemini 4 Carbon (High)\n\
+            gemini-4-carbon-low\tGemini 4 Carbon (Low)\ngemini-pro-orchestrator-neon\tOrchestrator (Neon)\n\
+            gemini-3.8-flash-high\tGemini 3.8 Flash (High)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\n\
+            gpt-oss-120b-medium\tGPT-OSS 120B (Medium)\n";
+        assert_eq!(
+            labels(&agy_menu(parse_agy(out))),
+            [
+                "Gemini 4 Neon (Low)", "Gemini 4 Neon (Medium)", "Gemini 4 Neon (High)", "Gemini 4 Neon (XHigh)",
+                "Gemini 4 Carbon (Low)", "Gemini 4 Carbon (Medium)", "Gemini 4 Carbon (High)",
+            ]
+        );
     }
 
     #[test]
-    fn parses_cursor_models_output() {
-        let out = "Available models:\nsonnet-4-thinking - Claude 4 Sonnet Thinking (default)\ngpt-5 - GPT-5\n";
-        assert_eq!(
-            parse_cursor(out),
-            vec![
-                ModelOption::new("sonnet-4-thinking", "Claude 4 Sonnet Thinking"),
-                ModelOption::new("gpt-5", "GPT-5"),
-            ]
-        );
+    fn top_leaves_short_lists_alone() {
+        let list: Vec<_> = (1..=MENU_MAX).map(|i| ModelOption::new(format!("m-{i}"), format!("M {i}"))).collect();
+        assert_eq!(top(&list, &[]), list);
     }
 
     #[test]

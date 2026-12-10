@@ -162,10 +162,10 @@ const PROVIDERS: [(Agent, &str); 10] = [
     (Agent::Kimi, "kimi"),
     (Agent::Antigravity, "agy"),
     (Agent::Gemini, "gemini"),
-    (Agent::Cursor, "cursor-agent"),
     (Agent::Copilot, "copilot"),
     (Agent::OpenCode, "opencode"),
     (Agent::Junie, "junie"),
+    (Agent::MiniMax, "mmx"),
 ];
 
 fn provider_order(agent: Agent) -> usize {
@@ -262,8 +262,14 @@ fn run<T: Send + 'static>(
     grace: Duration,
     read: impl FnOnce(ChildStdin, Output) -> Option<T> + Send + 'static,
 ) -> Option<T> {
+    // Opened from the Dock the app lacks the shell's PATH: a node script (`mmx`, `#!/usr/bin/env
+    // node`) finds its node next to it, in the bin folder of its nvm or fnm install.
+    let dirs = path.parent().into_iter().map(Path::to_path_buf);
+    let search = std::env::join_paths(dirs.chain(std::env::var_os("PATH").iter().flat_map(std::env::split_paths)))
+        .unwrap_or_default();
     let mut child = Command::new(path)
         .args(args)
+        .env("PATH", search)
         .current_dir("/")
         .process_group(0)
         .stdin(Stdio::piped())
@@ -548,32 +554,21 @@ fn copilot(path: &Path) -> Reading {
     }
 }
 
-/// `grok usage` needs Grok's background service, so ask its ACP agent instead. Starting it opens
-/// no session and launches no MCP servers.
+/// Grok Build (2.0) answers `grok usage --json` by itself in ~2 s, with no background service
+/// left running (its ACP agent no longer has `_x.ai/billing`).
 fn grok(path: &Path) -> Option<Option<Quota>> {
-    query(path, &["agent", "--no-leader", "stdio"], |mut input, mut output| {
-        let hello = json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}});
-        rpc(&mut input, &mut output, hello)?;
-        let billing = rpc(&mut input, &mut output, json!({"jsonrpc":"2.0","id":1,"method":"_x.ai/billing","params":{}}))?;
-        let config = &billing["config"];
-        if !config.is_object() {
-            return None;
-        }
-        Some(grok_quota(config))
-    })
+    let reply = json_command(path, &["usage", "--json"], Duration::from_secs(12), Duration::from_millis(200))?;
+    (reply["status"] == "ok").then(|| grok_quota(&reply))
 }
 
-fn grok_quota(config: &Value) -> Option<Quota> {
-    let current = &config["currentPeriod"];
-    let kind = current["type"].as_str()?;
-    let period = if kind.ends_with("WEEKLY") {
-        Period::Week
-    } else if kind.ends_with("MONTHLY") {
-        Period::Month
-    } else {
-        return None;
+/// `{"status":"ok","plan":"Ultra","period":"weekly","usedPercent":0.94,"resetsAt":"2026-12-14T08:49:39Z",…}`.
+fn grok_quota(reply: &Value) -> Option<Quota> {
+    let period = match reply["period"].as_str()? {
+        "weekly" => Period::Week,
+        "monthly" => Period::Month,
+        _ => return None,
     };
-    Quota::from_used(config["creditUsagePercent"].as_f64()?, instant(&current["end"]), period)
+    Quota::from_used(reply["usedPercent"].as_f64()?, instant(&reply["resetsAt"]), period)
 }
 
 /// `agy -p /usage` reads the account quota without starting a turn. Each model group has its own
@@ -631,19 +626,11 @@ fn probe(agent: Agent, path: &Path, home: &Path) -> Reading {
         Agent::Codex => codex(path),
         Agent::Copilot => copilot(path),
         Agent::Antigravity => antigravity(path, home),
-        Agent::Cursor => {
-            let Some(raw) = text_command(path, &["status", "--format", "json"]) else {
-                return Reading::Inconclusive;
-            };
-            let Ok(status) = serde_json::from_str::<Value>(&raw) else {
-                return Reading::Inconclusive;
-            };
-            if status["isAuthenticated"] == true { Reading::Fresh(None) } else { Reading::SignedOut }
-        },
         Agent::Gemini => {
             if oauth(&file(home.join(".gemini/oauth_creds.json"))) { Reading::Fresh(None) } else { Reading::SignedOut }
         },
         Agent::Junie => junie(home),
+        Agent::MiniMax => minimax(path, home),
         Agent::OpenCode => {
             let dir = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"));
             let signed_in = file(dir.join("opencode/auth.json")).as_object().is_some_and(|p| {
@@ -727,6 +714,58 @@ fn antigravity(path: &Path, home: &Path) -> Reading {
     } else {
         Reading::SignedOut
     }
+}
+
+/// MiniMax CLI: signed in with `mmx auth login` (OAuth) or an API key, both in `~/.mmx/config.json`.
+/// The Token Plan's weekly allowance comes from `mmx quota show`, which also renews the OAuth token.
+fn minimax(path: &Path, home: &Path) -> Reading {
+    let dir = std::env::var_os("MMX_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| home.join(".mmx"));
+    let config = file(dir.join("config.json"));
+    let signed_in = oauth(&config["oauth"]);
+    let key = config["api_key"].as_str().unwrap_or_default();
+    if !signed_in && key.is_empty() {
+        return Reading::SignedOut;
+    }
+    // A pay-as-you-go key (`sk-api-…`) has a balance, not an allowance; mmx prefers OAuth.
+    if !signed_in && key.starts_with("sk-api-") {
+        return Reading::Fresh(None);
+    }
+    let args = ["quota", "show", "--output", "json", "--non-interactive", "--no-color"];
+    match json_command(path, &args, Duration::from_secs(12), Duration::from_millis(200))
+        .as_ref()
+        .and_then(minimax_quota)
+    {
+        Some(q) => Reading::Fresh(q),
+        None => Reading::QuotaUnknown,
+    }
+}
+
+/// The weekly allowance of `/v1/token_plan/remains`: one pool per `model_name` (`general` for the
+/// models, `video`…; older plans had one per model). `Some(None)`: no weekly limit (status 3).
+fn minimax_quota(reply: &Value) -> Option<Option<Quota>> {
+    let pools = reply["model_remains"].as_array()?;
+    let name = |p: &&Value| p["model_name"].as_str().unwrap_or_default().to_ascii_lowercase();
+    let Some(pool) = pools
+        .iter()
+        .find(|p| name(p) == "general")
+        .or_else(|| pools.iter().find(|p| name(p).starts_with("minimax-m")))
+        .or_else(|| pools.first())
+    else {
+        return Some(None);
+    };
+    if pool["current_weekly_status"] == 3 {
+        return Some(None);
+    }
+    // `current_weekly_remaining_percent: 56`, or as documented `current_weekly_used_percent: "19%"`.
+    let used = match pool["current_weekly_remaining_percent"].as_f64() {
+        Some(left) => 100.0 - left,
+        None => {
+            let used = &pool["current_weekly_used_percent"];
+            used.as_f64().or_else(|| used.as_str()?.trim().trim_end_matches('%').trim().parse().ok())?
+        },
+    };
+    let resets = pool["weekly_end_time"].as_u64().map(|ms| ms / 1000);
+    Some(Quota::weekly(used.clamp(0.0, 100.0), resets))
 }
 
 /// Whether Kimi's `config.toml` has a provider with an API key (`[providers.<id>] api_key = "…"`).
@@ -979,7 +1018,7 @@ mod tests {
     fn cached_accounts_come_back_with_their_history_until_the_allowance_renews() {
         let now = 1_800_000_000;
         let accounts = vec![
-            Account::new(Agent::Cursor, None),
+            Account::new(Agent::Gemini, None),
             Account::new(Agent::Copilot, Quota::from_used(60.0, Some(now + DAY), Period::Month)),
             Account::new(Agent::Claude, Quota::weekly(30.0, Some(now + DAY))),
             Account::new(Agent::Grok, Quota::weekly(10.0, Some(now - 1))),
@@ -995,7 +1034,7 @@ mod tests {
         let back = from_cache(cached, &history, now);
         // Canonical provider order, deduplicated, ignoring unknown agents.
         let agents: Vec<_> = back.iter().map(|a| a.agent).collect();
-        assert_eq!(agents, [Agent::Claude, Agent::Grok, Agent::Cursor, Agent::Copilot]);
+        assert_eq!(agents, [Agent::Claude, Agent::Grok, Agent::Gemini, Agent::Copilot]);
         assert_eq!(back[0].quota, accounts[2].quota);
         // Samples older than the current period are excluded.
         assert_eq!(back[0].history, [(now - 60, 30)]);
@@ -1173,11 +1212,11 @@ mod tests {
 
     #[test]
     fn grok_reports_its_billing_period() {
-        let config = json!({"creditUsagePercent":30.0,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","start":"2026-11-16T10:29:56.703230+00:00","end":"2026-11-23T10:29:56.703230+00:00"}});
-        assert_eq!(grok_quota(&config), Some(Quota { left: 70, resets: Some(1795429796), period: Period::Week }));
-        let monthly = json!({"creditUsagePercent":5,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_MONTHLY"}});
+        let weekly = json!({"status":"ok","plan":"Ultra","period":"weekly","usedPercent":30.0,"resetsAt":"2026-11-23T10:29:56Z","payAsYouGo":{"mode":"unlimited","usedCents":0},"partialFailure":null});
+        assert_eq!(grok_quota(&weekly), Some(Quota { left: 70, resets: Some(1795429796), period: Period::Week }));
+        let monthly = json!({"status":"ok","period":"monthly","usedPercent":5});
         assert_eq!(grok_quota(&monthly).map(|q| (q.left, q.period)), Some((95, Period::Month)));
-        assert_eq!(grok_quota(&json!({"creditUsagePercent":5,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_DAILY"}})), None);
+        assert_eq!(grok_quota(&json!({"status":"ok","period":"daily","usedPercent":5})), None);
     }
 
     #[test]
@@ -1217,6 +1256,36 @@ mod tests {
         assert_eq!(copilot_quota(&snapshot("2026-11-18T11:06:40Z"), now).unwrap().resets, None);
         let unlimited = json!({"quotaSnapshots":{"premium_interactions":{"isUnlimitedEntitlement":true,"remainingPercentage":100}}});
         assert_eq!(copilot_quota(&unlimited, now), None);
+    }
+
+    #[test]
+    fn minimax_reads_the_weekly_allowance_of_the_general_pool() {
+        // As `mmx quota show --output json` prints it (MiniMax-AI/cli#312, 2026-12).
+        let reply = json!({
+            "model_remains": [
+                {"model_name": "video", "current_weekly_status": 1, "current_weekly_remaining_percent": 10},
+                {
+                    "model_name": "general",
+                    "start_time": 1796900000000u64, "end_time": 1796918000000u64, "remains_time": 9000000,
+                    "current_interval_total_count": 0, "current_interval_usage_count": 0,
+                    "current_interval_status": 1, "current_interval_remaining_percent": 99,
+                    "weekly_start_time": 1796428800000u64, "weekly_end_time": 1797033600000u64,
+                    "current_weekly_total_count": 0, "current_weekly_usage_count": 0,
+                    "current_weekly_status": 1, "current_weekly_remaining_percent": 56
+                }
+            ],
+            "base_resp": {"status_code": 0, "status_msg": "success"}
+        });
+        let week = Quota { left: 56, resets: Some(1797033600), period: Period::Week };
+        assert_eq!(minimax_quota(&reply), Some(Some(week)));
+        // The documented shape: what has been used, as text.
+        let documented = json!({"model_remains": [{"model_name": "general", "current_weekly_used_percent": "19%"}]});
+        assert_eq!(minimax_quota(&documented), Some(Some(Quota { left: 81, resets: None, period: Period::Week })));
+        // No weekly limit, no pools, or an error instead of the quota.
+        let unlimited = json!({"model_remains": [{"model_name": "general", "current_weekly_status": 3}]});
+        assert_eq!(minimax_quota(&unlimited), Some(None));
+        assert_eq!(minimax_quota(&json!({"model_remains": []})), Some(None));
+        assert_eq!(minimax_quota(&json!({"error": {"code": 3, "message": "No credentials found."}})), None);
     }
 
     #[test]

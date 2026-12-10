@@ -658,6 +658,7 @@ pub fn context_words(project: Option<&str>) -> Vec<String> {
         "Codex",
         "Gemini",
         "Grok",
+        "Grok Build",
         "Copilot",
         "Cursor",
         "OpenCode",

@@ -12,9 +12,9 @@ pub enum Agent {
     Antigravity,
     Gemini,
     Copilot,
-    Cursor,
     OpenCode,
     Amp,
+    /// Grok Build, que absorbió a Cursor Agent: el mismo `agent-host` responde a `grok` y a `agent`.
     Grok,
     Qwen,
     Kiro,
@@ -25,16 +25,22 @@ pub enum Agent {
     Kimi,
     Junie,
     Kilo,
+    /// MiniMax CLI (`mmx`).
+    MiniMax,
+    /// Pi, de Earendil.
+    Pi,
+    /// Hermes Agent, de Nous Research.
+    Hermes,
+    OpenClaw,
 }
 
 impl Agent {
-    pub const ALL: [Agent; 17] = [
+    pub const ALL: [Agent; 20] = [
         Agent::Claude,
         Agent::Codex,
         Agent::Antigravity,
         Agent::Gemini,
         Agent::Copilot,
-        Agent::Cursor,
         Agent::OpenCode,
         Agent::Amp,
         Agent::Grok,
@@ -46,23 +52,27 @@ impl Agent {
         Agent::Kimi,
         Agent::Junie,
         Agent::Kilo,
+        Agent::MiniMax,
+        Agent::Pi,
+        Agent::Hermes,
+        Agent::OpenClaw,
     ];
 
     /// Agente de un ejecutable o script por su nombre (`claude`, `codex-aarch64-apple-darwin`,
     /// `/opt/homebrew/bin/gemini`…).
     fn from_program(path: &str) -> Option<Agent> {
-        let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
-        let name = [".js", ".mjs", ".cjs", ".py", ".sh"].iter().find_map(|e| name.strip_suffix(e)).unwrap_or(&name);
+        let file = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+        let name = [".js", ".mjs", ".cjs", ".py", ".sh"].iter().find_map(|e| file.strip_suffix(e)).unwrap_or(&file);
         Some(match name {
             "claude" => Agent::Claude,
             "codex" => Agent::Codex,
             "agy" | "antigravity" => Agent::Antigravity,
             "gemini" => Agent::Gemini,
             "copilot" => Agent::Copilot,
-            "cursor-agent" => Agent::Cursor,
             "opencode" => Agent::OpenCode,
             "amp" => Agent::Amp,
-            "grok" => Agent::Grok,
+            // `cursor-agent` es el Cursor Agent de antes de pasar a ser Grok Build.
+            "grok" | "cursor-agent" => Agent::Grok,
             "qwen" => Agent::Qwen,
             "kiro-cli" | "kiro-cli-chat" => Agent::Kiro,
             "vibe" => Agent::Vibe,
@@ -71,7 +81,14 @@ impl Agent {
             "kimi" => Agent::Kimi,
             "junie" => Agent::Junie,
             "kilo" | "kilocode" => Agent::Kilo,
-            // Binarios con la plataforma o la versión en el nombre.
+            "mmx" => Agent::MiniMax,
+            // Pi se lanza siempre como `pi`: un `pi.py` es otra cosa (calcular π…).
+            "pi" if file == "pi" => Agent::Pi,
+            "hermes" | "hermes-agent" => Agent::Hermes,
+            "openclaw" => Agent::OpenClaw,
+            // Binarios con la plataforma o la versión en el nombre. Grok Build guarda el suyo como
+            // `agent-host-2.0.15-macos-aarch64` y lo enlaza como `grok`, `agent` y `gork`.
+            n if n == "agent-host" || n.starts_with("agent-host-") => Agent::Grok,
             n => match n.split_once('-')?.0 {
                 "codex" => Agent::Codex,
                 "grok" => Agent::Grok,
@@ -191,15 +208,34 @@ mod tests {
         assert_eq!(agent_of(codex, &args(&[codex]), codex), Some(Agent::Codex));
         let grok = "/Users/x/.grok/downloads/grok-1.0.77-macos-aarch64";
         assert_eq!(agent_of(&format!("{home}/bin/grok"), &args(&["grok"]), grok), Some(Agent::Grok));
+        // Grok Build: `agent` (el nombre de Cursor Agent) y `grok` son el mismo `agent-host`.
+        let host = "/Users/x/.grok/downloads/agent-host-2.0.15-macos-aarch64";
+        assert_eq!(agent_of("/Users/x/.grok/bin/agent", &args(&["agent"]), host), Some(Agent::Grok));
+        assert_eq!(agent_of("/Users/x/.grok/bin/agent", &args(&["agent"]), ""), None);
         // Scripts de node: cuenta el script, saltándose las opciones del intérprete.
         let node = "/opt/homebrew/bin/node";
         let gemini = args(&["node", "--max-old-space-size=8192", "/opt/homebrew/bin/gemini", "-y"]);
         assert_eq!(agent_of(node, &gemini, node), Some(Agent::Gemini));
         let cursor = args(&["/Users/x/.local/bin/cursor-agent", "--use-system-ca", "/v/index.js"]);
-        assert_eq!(agent_of(node, &cursor, node), Some(Agent::Cursor));
+        assert_eq!(agent_of(node, &cursor, node), Some(Agent::Grok));
         let vibe = "/Users/x/.local/share/uv/tools/mistral-vibe/bin/python3";
         assert_eq!(agent_of(vibe, &args(&[vibe, "/Users/x/.local/bin/vibe"]), vibe), Some(Agent::Vibe));
         assert_eq!(agent_of("/Users/x/.local/bin/agy", &args(&["agy"]), ""), Some(Agent::Antigravity));
+        // MiniMax CLI: un script de node (`mmx.mjs`) tras el enlace `mmx`.
+        let mmx = args(&["node", "/Users/x/.local/share/fnm/aliases/default/bin/mmx", "text", "repl"]);
+        assert_eq!(agent_of(node, &mmx, node), Some(Agent::MiniMax));
+        let real =
+            "/Users/x/.local/share/fnm/node-versions/v26.13.0/installation/lib/node_modules/mmx-cli/dist/mmx.mjs";
+        assert_eq!(agent_of(node, &args(&["node", real]), node), Some(Agent::MiniMax));
+        // Pi: su lanzador de sh acaba en node con el enlace de su versión; un `pi.py` no es Pi.
+        let pi = args(&["node", "/Users/x/.pi/agent/install/releases/1.6.0/node_modules/.bin/pi"]);
+        assert_eq!(agent_of(node, &pi, node), Some(Agent::Pi));
+        assert_eq!(agent_of("/usr/bin/python3", &args(&["python3", "pi.py"]), "/usr/bin/python3"), None);
+        // Hermes Agent, un script de Python en su entorno virtual; OpenClaw, uno de node.
+        let python = "/Users/x/.hermes/hermes-agent/venv/bin/python3";
+        assert_eq!(agent_of(python, &args(&[python, "/Users/x/.local/bin/hermes"]), python), Some(Agent::Hermes));
+        let claw = args(&["node", "/opt/homebrew/lib/node_modules/openclaw/openclaw.mjs", "tui"]);
+        assert_eq!(agent_of(node, &claw, node), Some(Agent::OpenClaw));
         // Un editor o un `cat` con el nombre de un agente como argumento no lo son.
         assert_eq!(agent_of("/usr/bin/vim", &args(&["vim", "claude"]), "/usr/bin/vim"), None);
         assert_eq!(agent_of("/bin/cat", &args(&["cat", "codex.js"]), "/bin/cat"), None);

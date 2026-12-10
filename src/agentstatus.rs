@@ -140,10 +140,9 @@ pub fn agent_name(a: Agent) -> String {
         Agent::Antigravity => "Antigravity",
         Agent::Gemini => "Gemini CLI",
         Agent::Copilot => "Copilot CLI",
-        Agent::Cursor => "Cursor Agent",
         Agent::OpenCode => "opencode",
         Agent::Amp => "Amp",
-        Agent::Grok => "Grok CLI",
+        Agent::Grok => "Grok Build",
         Agent::Qwen => "Qwen Code",
         Agent::Kiro => "Kiro",
         Agent::Vibe => "Mistral Vibe",
@@ -152,17 +151,48 @@ pub fn agent_name(a: Agent) -> String {
         Agent::Kimi => "Kimi CLI",
         Agent::Junie => "Junie",
         Agent::Kilo => "Kilo Code",
+        Agent::MiniMax => "MiniMax CLI",
+        Agent::Pi => "Pi",
+        Agent::Hermes => "Hermes Agent",
+        Agent::OpenClaw => "OpenClaw",
         #[allow(unreachable_patterns)]
         other => return format!("{other:?}"),
     }
     .into()
 }
 
+/// ¿`msg` describe una pregunta al usuario (`AskUserQuestion`, entrada MCP…) en vez de un permiso?
+pub fn is_question_msg(msg: Option<&str>) -> bool {
+    let Some(m) = msg.map(str::trim) else { return false };
+    let low = m.to_ascii_lowercase();
+    low.starts_with("answer:")
+        || low == "answer question"
+        || low == "input needed"
+        || low.starts_with("mcp input:")
+}
+
+/// Limpia el `msg` que manda el agente en espera: quita prefijos redundantes (`approve `,
+/// `answer: `) y descarta marcadores genéricos (`permission prompt`, `input needed`…).
+pub fn clean_msg(msg: &str) -> Option<&str> {
+    let m = msg.trim();
+    if m.is_empty() {
+        return None;
+    }
+    if matches!(
+        m.to_ascii_lowercase().as_str(),
+        "permission prompt" | "input needed" | "dialog open" | "answer question"
+    ) {
+        return None;
+    }
+    let m = m.strip_prefix("approve ").or_else(|| m.strip_prefix("answer: ")).unwrap_or(m).trim();
+    (!m.is_empty()).then_some(m)
+}
+
 /// Lo que se cuenta del estado, para el panel y los avisos.
 pub fn state_text(st: &Status) -> &'static str {
     match st.state {
         State::Waiting => match st.kind.as_deref() {
-            Some("permission") => t(S::AgentNeedsPermission),
+            Some("permission") if !is_question_msg(st.msg.as_deref()) => t(S::AgentNeedsPermission),
             // Codex, Grok y Antigravity, en su pantalla de inicio de sesión.
             Some("auth") => t(S::AgentNeedsLogin),
             _ => t(S::AgentNeedsAnswer),

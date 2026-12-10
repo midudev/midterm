@@ -96,13 +96,6 @@ const LAUNCHERS: &[Launcher] = &[
         model: ModelFlag::Space("--model"),
     },
     Launcher {
-        agent: Agent::Cursor,
-        bin: "cursor-agent",
-        prompt: PromptArg::Positional,
-        full: "--force",
-        model: ModelFlag::Space("--model"),
-    },
-    Launcher {
         agent: Agent::Copilot,
         bin: "copilot",
         prompt: PromptArg::Flag("-i"),
@@ -208,6 +201,14 @@ pub(crate) fn bin_dirs() -> Vec<PathBuf> {
     if let Ok(rd) = std::fs::read_dir(home.join(".nvm/versions/node")) {
         dirs.extend(rd.flatten().map(|e| e.path().join("bin")));
     }
+    // La versión por defecto de fnm, en su carpeta según la configuración (`FNM_DIR`, XDG o la
+    // de macOS).
+    let fnm = std::env::var_os("FNM_DIR").map(PathBuf::from);
+    for d in
+        fnm.into_iter().chain([".local/share/fnm", "Library/Application Support/fnm", ".fnm"].map(|d| home.join(d)))
+    {
+        dirs.push(d.join("aliases/default/bin"));
+    }
     dirs
 }
 
@@ -248,7 +249,11 @@ fn prefs_path() -> PathBuf {
 
 /// Lo que enseña el selector de modelos de `agent`: los `models::MENU_MAX` más importantes de
 /// `list` y, aunque no lo sea, el que ya se eligió (para que siga con su nombre y su marca).
+/// Antigravity, no: su lista ya llega recortada a Gemini 4 y se enseñan todos sus esfuerzos.
 fn menu_models(agent: Agent, list: &[ModelOption], selected: &HashMap<String, String>) -> Vec<ModelOption> {
+    if agent == Agent::Antigravity {
+        return list.to_vec();
+    }
     let chosen = LAUNCHERS.iter().filter(|l| l.agent == agent).filter_map(|l| selected.get(l.bin)).map(String::as_str);
     models::top(list, &chosen.collect::<Vec<_>>())
 }
@@ -534,6 +539,8 @@ impl Home {
             agents = (0..LAUNCHERS.len()).collect();
         }
         let (saved, full, selected_models) = load_prefs();
+        // Cursor Agent pasó a ser Grok Build: quien lo tenía elegido sigue con él.
+        let saved = saved.map(|b| if b == "cursor-agent" { "grok".to_string() } else { b });
         let agent = saved.and_then(|b| agents.iter().copied().find(|&i| LAUNCHERS[i].bin == b)).unwrap_or(agents[0]);
         let mut models = HashMap::new();
         for &i in &agents {
@@ -680,6 +687,11 @@ impl Home {
     /// no hay. Si cambia, el parpadeo vuelve a empezar visible.
     pub fn caret(&self) -> Option<(usize, usize)> {
         (!self.all).then_some((self.cursor, self.text.len()))
+    }
+
+    /// Sin mensaje escrito ni dictado en marcha.
+    pub fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && !self.dictating()
     }
 
     // ───────────────────────── Dictado ─────────────────────────
@@ -1213,7 +1225,9 @@ impl Home {
     fn glide_to(&mut self, to: f32, now: Instant) {
         let to = to.clamp(0.0, self.max_scroll());
         let from = self.scroll_now(now);
-        self.glide = ((to - from).abs() >= 0.5).then_some(Glide { from, to, start: now });
+        // Sin animaciones, de golpe.
+        let glide = (to - from).abs() >= 0.5 && !crate::anim::off();
+        self.glide = glide.then_some(Glide { from, to, start: now });
         if self.glide.is_none() {
             self.scroll = to;
         }
@@ -1273,6 +1287,8 @@ impl Home {
         let ms = now.saturating_duration_since(since).as_millis() as u64;
         match ms.checked_sub(BAR_HOLD_MS) {
             None => 1.0,
+            // Sin animaciones se quita sin fundirse.
+            Some(_) if crate::anim::off() => 0.0,
             Some(f) => (1.0 - (f as f32 / BAR_FADE_MS as f32).min(1.0)).powi(2),
         }
     }
@@ -1299,7 +1315,7 @@ impl Home {
         let ms = now.saturating_duration_since(since).as_millis() as u64;
         match ms.checked_sub(BAR_HOLD_MS) {
             None => Some((1, since + Duration::from_millis(BAR_HOLD_MS))),
-            Some(f) if f < BAR_FADE_MS => {
+            Some(f) if f < BAR_FADE_MS && !crate::anim::off() => {
                 let step = f / FRAME_MS + 1;
                 Some((step + 1, since + Duration::from_millis(BAR_HOLD_MS + step * FRAME_MS)))
             },
@@ -1548,7 +1564,9 @@ impl Home {
     fn mic_button(&mut self, ctx: &mut Ctx, r: Rect, bg: Color) {
         let Some(d) = &self.dictation else { return self.icon_button(ctx, r, Icon::Mic, Hit::Mic) };
         let theme = ctx.theme;
-        let t = d.since.elapsed().as_secs_f32();
+        // Sin animaciones, sin pulso ni ondas que se muevan solas: las barras solo siguen la voz.
+        let still = crate::anim::off();
+        let t = if still { 0.0 } else { d.since.elapsed().as_secs_f32() };
         let level = f32::from_bits(d.level.load(Ordering::Relaxed)).clamp(0.0, 1.0);
         let over = self.hover == Some(Hit::Mic) && self.menu.is_none();
         let red = Color([theme.error.0[0], theme.error.0[1], theme.error.0[2], 1.0]);
@@ -1557,9 +1575,11 @@ impl Home {
         let (fill, ink) = match d.phase {
             VoicePhase::Listening => {
                 // El pulso: un anillo que sale cada 1,6 s y se desvanece al alejarse.
-                let p = (t / 1.6).fract();
-                let g = (r.h * 0.42 * p).round();
-                ctx.rounded(L_TERM, grow(r, g), radius + g, red.alpha(0.3 * (1.0 - p).powi(2)));
+                if !still {
+                    let p = (t / 1.6).fract();
+                    let g = (r.h * 0.42 * p).round();
+                    ctx.rounded(L_TERM, grow(r, g), radius + g, red.alpha(0.3 * (1.0 - p).powi(2)));
+                }
                 // Y el halo, que crece con la voz.
                 let g = (r.h * 0.2 * level).round();
                 if g >= 1.0 {
@@ -1583,11 +1603,13 @@ impl Home {
             let f = i as f32;
             let a = match d.phase {
                 VoicePhase::Listening => {
-                    let voice = level.powf(0.8) * w * (0.6 + 0.4 * (t * 9.0 + f * 1.7).sin());
+                    let wobble = if still { 1.0 } else { 0.6 + 0.4 * (t * 9.0 + f * 1.7).sin() };
+                    let voice = level.powf(0.8) * w * wobble;
                     // En silencio, una ola lenta recorre las barras: se ve que espera a que hables.
-                    let idle = 0.25 * (0.5 + 0.5 * (t * 4.0 - f * 1.1).sin()).powi(2);
+                    let idle = if still { 0.1 } else { 0.25 * (0.5 + 0.5 * (t * 4.0 - f * 1.1).sin()).powi(2) };
                     voice.max(idle)
                 },
+                VoicePhase::Asking if still => 0.15,
                 VoicePhase::Asking => 0.3 * (0.5 + 0.5 * (t * 5.0 - f * 0.8).sin()),
                 VoicePhase::Finishing => 0.0,
             };

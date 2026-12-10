@@ -136,12 +136,13 @@ pub enum Family {
     Mistral,
     Moonshot,
     Meta,
+    MiniMax,
     Other,
 }
 
 impl Family {
     #[cfg(test)]
-    pub const ALL: [Family; 10] = [
+    pub const ALL: [Family; 11] = [
         Family::Anthropic,
         Family::OpenAi,
         Family::Google,
@@ -151,6 +152,7 @@ impl Family {
         Family::Mistral,
         Family::Moonshot,
         Family::Meta,
+        Family::MiniMax,
         Family::Other,
     ];
 
@@ -165,6 +167,7 @@ impl Family {
             Family::Mistral => "Mistral",
             Family::Moonshot => "Moonshot",
             Family::Meta => "Meta",
+            Family::MiniMax => "MiniMax",
             Family::Other => "",
         }
     }
@@ -317,6 +320,8 @@ pub fn family(raw: &str) -> Family {
         Family::Moonshot
     } else if has("llama") || has("meta") {
         Family::Meta
+    } else if has("minimax") {
+        Family::MiniMax
     } else {
         Family::Other
     }
@@ -711,6 +716,7 @@ mod tests {
         assert_eq!(family("Qwen3.6-27B-FP8"), Family::Qwen);
         assert_eq!(family("mistral-large"), Family::Mistral);
         assert_eq!(family("kimi-k2"), Family::Moonshot);
+        assert_eq!(family("MiniMax-M3.1-Flash"), Family::MiniMax);
         assert_eq!(family("llama-4-70b"), Family::Meta);
     }
 

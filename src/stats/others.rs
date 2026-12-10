@@ -1,9 +1,13 @@
 //! El resto de agentes que apuntan tokens en este Mac, cada uno con su formato:
 //!
-//! - **Grok**: una carpeta por sesión en `~/.grok/sessions/<carpeta>/<id>/`. Los tokens de cada
-//!   turno van en `updates.jsonl` (`turn_completed`, con el desglose por modelo); la actividad,
-//!   las herramientas y los turnos en `events.jsonl`, y el título en `summary.json`. Su
-//!   `inputTokens` ya incluye la caché.
+//! - **Grok** (hasta la 1.x): una carpeta por sesión en `~/.grok/sessions/<carpeta>/<id>/`. Los
+//!   tokens de cada turno van en `updates.jsonl` (`turn_completed`, con el desglose por modelo);
+//!   la actividad, las herramientas y los turnos en `events.jsonl`, y el título en `summary.json`.
+//!   Su `inputTokens` ya incluye la caché.
+//! - **Grok Build** (la 2.0, que absorbió a Cursor Agent): `~/.grok/agent-host/sessions/<id>/`,
+//!   con los tokens de cada turno en `usage.json` (mismos campos que la 1.x), la carpeta y el
+//!   título en `meta.json` y las compactaciones en `grok-session-tally`. De las herramientas solo
+//!   apunta cuántas, sin nombre: no se cuentan.
 //! - **Copilot CLI**: `~/.copilot/session-state/<id>/events.jsonl`. Los tokens solo salen al
 //!   cerrar cada proceso (`session.shutdown`, por modelo): se suman todos. Su `inputTokens`
 //!   incluye la caché leída y la escrita.
@@ -47,6 +51,7 @@ pub fn sources(home: &Path) -> Vec<(Vec<PathBuf>, Parse)> {
         Some(home.join(".local/share/opencode/opencode.db")).filter(|p| p.is_file()).into_iter().collect();
     vec![
         (named(home.join(".grok/sessions"), 2, "updates.jsonl"), grok as Parse),
+        (named(home.join(".grok/agent-host/sessions"), 1, "usage.json"), grok_build as Parse),
         (named(home.join(".copilot/session-state"), 1, "events.jsonl"), copilot as Parse),
         (agy, antigravity as Parse),
         (named(home.join(".junie/sessions"), 1, "events.jsonl"), junie as Parse),
@@ -129,13 +134,7 @@ fn grok(path: &Path, rd: &mut Lines) -> Vec<Task> {
         }
         let Ok(l) = serde_json::from_slice::<GrokLine>(line) else { continue };
         let (Some(t), Some(u)) = (l.timestamp, l.params.update.usage) else { continue };
-        let fresh = |u: &GrokUsage| u.input_tokens.saturating_sub(u.cached_read_tokens);
-        if u.model_usage.is_empty() {
-            b.add_calls(t, "grok", fresh(&u), u.cached_read_tokens, u.output_tokens, u.model_calls);
-        }
-        for (model, m) in &u.model_usage {
-            b.add_calls(t, model, fresh(m), m.cached_read_tokens, m.output_tokens, m.model_calls);
-        }
+        add_grok(&mut b, t, &u);
     }
     let mut turns = 0;
     if let Ok(mut events) = Lines::open(&dir.join("events.jsonl")) {
@@ -149,6 +148,75 @@ fn grok(path: &Path, rd: &mut Lines) -> Vec<Task> {
         }
     }
     b.task().turns = turns;
+    vec![b.finish()]
+}
+
+/// Los tokens de un turno que acabó en `t`, por modelo y sin la caché en la entrada.
+fn add_grok(b: &mut Builder, t: u64, u: &GrokUsage) {
+    let fresh = |u: &GrokUsage| u.input_tokens.saturating_sub(u.cached_read_tokens);
+    if u.model_usage.is_empty() {
+        b.add_calls(t, "grok", fresh(u), u.cached_read_tokens, u.output_tokens, u.model_calls);
+    }
+    for (model, m) in &u.model_usage {
+        b.add_calls(t, model, fresh(m), m.cached_read_tokens, m.output_tokens, m.model_calls);
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BuildUsage {
+    session_id: Option<String>,
+    #[serde(default)]
+    turns: Vec<BuildTurn>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BuildTurn {
+    ended_at: Option<String>,
+    #[serde(flatten)]
+    usage: GrokUsage,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BuildMeta {
+    title: Option<String>,
+    #[serde(default)]
+    workspace_paths: Vec<String>,
+    created_at_ms: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct BuildTally {
+    #[serde(default)]
+    compactions: u32,
+}
+
+/// `usage.json` de Grok Build: JSON con sangría (`Lines` se saltaría las llaves sueltas) y de
+/// pocos KB, así que se lee entero.
+fn grok_build(path: &Path, _: &mut Lines) -> Vec<Task> {
+    match (path.parent(), std::fs::read(path)) {
+        (Some(dir), Ok(raw)) => grok_build_usage(dir, &raw),
+        _ => Vec::new(),
+    }
+}
+
+fn grok_build_usage(dir: &Path, raw: &[u8]) -> Vec<Task> {
+    let Ok(usage) = serde_json::from_slice::<BuildUsage>(raw) else { return Vec::new() };
+    let mut b = Builder::new(Agent::Grok, usage.session_id.unwrap_or_else(|| dir_name(dir)));
+    if let Some(m) = read_json::<BuildMeta>(&dir.join("meta.json")) {
+        b.task().cwd = m.workspace_paths.into_iter().next().unwrap_or_default();
+        b.task().title = m.title.unwrap_or_default();
+        b.at(m.created_at_ms.unwrap_or(0) / 1000);
+    }
+    if let Some(t) = read_json::<BuildTally>(&dir.join("grok-session-tally")) {
+        b.task().compactions = t.compactions;
+    }
+    for turn in &usage.turns {
+        add_grok(&mut b, turn.ended_at.as_deref().map_or(0, rfc3339), &turn.usage);
+    }
+    b.task().turns = usage.turns.len() as u32;
     vec![b.finish()]
 }
 
@@ -561,6 +629,28 @@ mod tests {
         let tasks = grok(Path::new("/nada/g1/updates.jsonl"), &mut Lines::from_bytes(log.as_bytes()));
         let u = tasks[0].uses[0];
         assert_eq!((tasks[0].models[0].as_str(), u.calls, u.input, u.cached, u.output), ("grok-4.7-build", 2, 200, 800, 30));
+    }
+
+    #[test]
+    fn grok_build_reads_each_turn_of_its_usage_file() {
+        let usage = r#"{
+  "sessionId": "db8ae45d",
+  "session": {"inputTokens": 1300, "outputTokens": 50, "cachedReadTokens": 1000, "modelCalls": 3},
+  "turns": [
+    {"turnNumber": 1, "endedAt": "2026-12-10T10:16:43.184975+00:00", "inputTokens": 300, "outputTokens": 20,
+     "cachedReadTokens": 200, "modelCalls": 1, "primaryModelId": "grok-4.7",
+     "modelUsage": {"grok-4.7": {"inputTokens": 300, "outputTokens": 20, "cachedReadTokens": 200, "modelCalls": 1}}},
+    {"turnNumber": 2, "endedAt": "2026-12-10T10:17:06.451016+00:00", "inputTokens": 1000, "outputTokens": 30,
+     "cachedReadTokens": 800, "modelCalls": 2, "primaryModelId": "grok-4.7",
+     "modelUsage": {"grok-4.7": {"inputTokens": 1000, "outputTokens": 30, "cachedReadTokens": 800, "modelCalls": 2}}}
+  ]
+}"#;
+        let tasks = grok_build_usage(Path::new("/nada/db8ae45d"), usage.as_bytes());
+        let t = &tasks[0];
+        assert_eq!((t.agent, t.id.as_str(), t.turns, t.models.as_slice()), (Agent::Grok, "db8ae45d", 2, &["grok-4.7".to_string()][..]));
+        let (calls, input, cached, output) =
+            t.uses.iter().fold((0, 0, 0, 0), |a, u| (a.0 + u.calls, a.1 + u.input, a.2 + u.cached, a.3 + u.output));
+        assert_eq!((calls, input, cached, output), (3, 300, 1000, 50));
     }
 
     #[test]

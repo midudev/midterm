@@ -58,6 +58,7 @@ const AGENTS: &[Setup] = &[
     Setup { bin: "agy", agent: Agent::Antigravity, add: &["mcp", "add"], remove: Some(&["mcp", "remove"]) },
     Setup { bin: "copilot", agent: Agent::Copilot, add: &["mcp", "add"], remove: Some(&["mcp", "remove"]) },
     Setup { bin: "opencode", agent: Agent::OpenCode, add: &["mcp", "add", "--global"], remove: None },
+    Setup { bin: "pi", agent: Agent::Pi, add: &["mcp", "add"], remove: Some(&["mcp", "remove"]) },
 ];
 
 fn state_path() -> PathBuf {
