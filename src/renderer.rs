@@ -70,10 +70,26 @@ const PARK_AFTER: Duration = Duration::from_secs(1);
 /// Tras este tiempo sin frames después de una ráfaga pintada con Metal, se repinta por CPU
 /// (`Renderer::settle`): así Metal puede soltar toda su memoria.
 const SETTLE_AFTER: Duration = Duration::from_millis(300);
+/// Lo que la capa de la CPU sigue encima al pasar a Metal, con los frames pintados por la GPU
+/// en sus superficies (`Renderer::hand_over`). No hay forma de saber cuándo el compositor tiene
+/// el primer frame de la capa de Metal (tapada, `presentedTime` da 0) y a veces tarda decenas de
+/// milisegundos (en uno de cada ocho arranques, en la primera transición); con menos se veía un
+/// frame en negro.
+const HANDOVER_COVER: Duration = Duration::from_millis(100);
+/// Si la cubierta no se puede poner al día (el compositor no suelta ninguna superficie: pasa
+/// sobre todo con la ventana tapada), en vez de dejarla quieta los `HANDOVER_COVER` se esconde
+/// antes, cuando ya se han pedido más drawables de los que tiene la capa y el primer frame de
+/// Metal lleva hecho este rato. Con 25 ms aún salía algún frame en negro (el compositor tardaba
+/// en enseñarlo: un `nextDrawable` de 70 ms justo después, o drawables recién estrenados tras
+/// aparcar la capa, que no obligan a soltar ninguno).
+const HANDOVER_LATCH: Duration = Duration::from_millis(60);
 /// Superficies para pintar por CPU: la que está en pantalla y las de repuesto. El compositor
 /// tarda hasta un refresco en soltar cada una que sale de pantalla; con menos, varios frames
 /// seguidos tendrían que esperarle. Las de repuesto no cuentan como memoria (`SPARE_AFTER`).
 const MAX_SURFACES: usize = 4;
+/// Las que puede llegar a usar la cubierta del relevo (`cover_target`): con la ventana tapada,
+/// el compositor retiene más tiempo las que ya enseñó.
+const COVER_SURFACES: usize = 6;
 /// Lo más que se espera a que el compositor suelte la superficie en la que toca pintar.
 const SURFACE_WAIT: Duration = Duration::from_millis(12);
 
@@ -168,12 +184,8 @@ pub const L_UI: usize = 4;
 pub const L_TOP: usize = 5;
 /// La insignia de estado de los avisos, sobre su logo (en `L_TOP`, el logo la taparía).
 pub const L_TOP_BADGE: usize = 6;
-/// La pestaña que se arrastra, por encima de todo.
-pub const L_DRAG: usize = 7;
-/// La insignia de estado de la pestaña que se arrastra, sobre sus logos (como `L_TOP` en la barra).
-pub const L_DRAG_BADGE: usize = 8;
 /// Cuántas capas hay.
-pub const LAYERS: usize = 9;
+pub const LAYERS: usize = 7;
 
 impl Frame {
     pub fn new() -> Frame {
@@ -218,6 +230,22 @@ impl Frame {
     /// no se dibujan.
     pub fn set_clip(&mut self, rect: Option<[f32; 4]>) {
         self.clip = rect.map(|[x, y, w, h]| [x, y, x + w, y + h]);
+    }
+
+    /// Recorte activo (`set_clip`), en `(x, y, ancho, alto)`.
+    pub fn clip(&self) -> Option<[f32; 4]> {
+        self.clip.map(|[x0, y0, x1, y1]| [x0, y0, x1 - x0, y1 - y0])
+    }
+
+    /// Recorta a la intersección de `rect` con el recorte ya activo y devuelve el anterior.
+    pub fn intersect_clip(&mut self, rect: [f32; 4]) -> Option<[f32; 4]> {
+        let prev = self.clip();
+        let next = [rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]];
+        self.clip = Some(match self.clip {
+            Some(c) => [c[0].max(next[0]), c[1].max(next[1]), c[2].min(next[2]), c[3].min(next[3])],
+            None => next,
+        });
+        prev
     }
 
     /// A partir de ahora, lo que se añada no se dibuja debajo de estas cajas (x, y, ancho, alto,
@@ -850,6 +878,19 @@ struct Cpu {
     /// Buffers reutilizables para hashes y daño de baldosas (0 reservas por frame).
     tiles_scratch: Vec<u64>,
     dirty_scratch: Vec<bool>,
+    /// Pasando de la CPU a Metal: los frames de Metal que aún tapa la capa de la CPU.
+    handover: Handover,
+}
+
+#[derive(Default)]
+struct Handover {
+    since: Option<Instant>,
+    /// El primer frame de Metal desde que empezó.
+    first: Option<CommandBuffer>,
+    /// Los frames de Metal (con drawable) desde que empezó.
+    frames: usize,
+    /// El último frame no se pudo pintar en la cubierta (`HANDOVER_LATCH`).
+    stale: bool,
 }
 
 /// Una capa pequeña encima de la principal. Se pinta por CPU en los frames (lo que hay en su
@@ -975,6 +1016,7 @@ impl Renderer {
                 shot: Vec::new(),
                 check: std::env::var("MIDTERM_RENDER").as_deref() == Ok("check"),
                 tiles_scratch: Vec::new(),
+                handover: Handover::default(),
                 dirty_scratch: Vec::new(),
             },
             epoch: 1,
@@ -1185,6 +1227,9 @@ impl Renderer {
         let now = Instant::now();
         self.last_draw = Some(now);
         self.cpu.clear = clear;
+        // También por CPU: cambiarle el fondo a la ventana la primera vez la deja un instante sin
+        // nada encima (un frame en negro); así pasa al abrirla, no en la primera transición.
+        self.set_backdrop(clear);
         if self.capture {
             if self.cpu.force == Some(true) && !frame.has_image {
                 self.shoot_cpu(frame, width, height, clear);
@@ -1196,9 +1241,15 @@ impl Renderer {
             return true;
         }
         self.cpu.size = (width, height);
-        // Al pasar de CPU a Metal, el frame sale en la misma transacción que esconde la capa de
-        // la CPU: si no, un instante se vería el frame viejo que Metal tiene debajo.
-        let sync = sync || self.cpu.shown;
+        // Al pasar de CPU a Metal, la capa de la CPU sigue encima un rato (`hand_over`): si se
+        // escondiera antes de que el compositor tenga el primer frame de Metal, un instante se
+        // vería el que Metal tiene debajo (el de 1×1 del fondo si ya estaba aparcada: un refresco
+        // en negro en mitad de una transición). Presentarlo con la transacción que la esconde no
+        // basta: a veces llega después. Mientras tanto, el frame se pinta también en una de sus
+        // superficies, para que la transición no se pare.
+        let sync = self.present_mode(sync);
+        let covering = self.cpu.shown && self.cpu.handover.since.is_none_or(|t| t.elapsed() < HANDOVER_COVER);
+        let cover = if !self.capture && !sync && covering { self.cover_target(width, height) } else { None };
         // Buffer de instancias: uno por frame en vuelo, para no pisar lo que aún lee la GPU.
         let mut slot = std::mem::take(&mut self.slots[self.next_slot]);
         if let Some(cb) = slot.cb.take() {
@@ -1208,19 +1259,30 @@ impl Renderer {
             }
         }
         let offsets = self.fill(&mut slot, frame);
-        self.set_backdrop(clear);
-        let encoded = self.encode(&slot, frame, &offsets, width, height, clear);
+        let encoded = self.encode(&slot, frame, &offsets, width, height, clear, cover.as_ref().map(|(_, t)| &**t));
         let presented = encoded.is_some();
-        if let Some((cb, drawable)) = encoded {
+        if let Some((cb, drawable, cover_cb)) = encoded {
+            // La de la cubierta, aparte: el de los slots se guarda unos frames, y mientras viva su
+            // textura la superficie cuenta como en uso.
+            let cover = cover.zip(cover_cb).map(|((i, _), cb)| {
+                cb.commit();
+                (i, cb)
+            });
             self.submit(&cb, drawable.as_deref(), sync);
-            slot.cb = Some(cb);
             if !self.capture {
                 self.cpu.metal_at = Some(now);
                 self.cpu.metal_live = SLOTS as u8;
                 self.cpu.park_at = now + PARK_AFTER;
                 self.cpu.unsettled = !frame.has_image && self.layer.isOpaque() && self.cpu.force != Some(false);
-                self.hide_cpu();
+                // Al cambiar de tamaño, el frame sale con la transacción del tamaño nuevo: la
+                // capa de la CPU, con el viejo, se esconde en ella.
+                if sync {
+                    self.hide_cpu();
+                } else if drawable.is_some() {
+                    self.hand_over(&cb, cover);
+                }
             }
+            slot.cb = Some(cb);
         }
         self.slots[self.next_slot] = slot;
         self.next_slot = (self.next_slot + 1) % SLOTS;
@@ -1262,7 +1324,9 @@ impl Renderer {
     }
 
     /// Graba el frame en un command buffer, aún sin mandarlo, con el drawable en el que pinta
-    /// (ninguno en las capturas). `None` si no había drawable libre.
+    /// (ninguno en las capturas) y, si hay `cover`, también en ella. `None` si no había drawable
+    /// libre.
+    #[allow(clippy::too_many_arguments)]
     fn encode(
         &mut self,
         slot: &Slot,
@@ -1271,7 +1335,8 @@ impl Renderer {
         width: u32,
         height: u32,
         clear: Color,
-    ) -> Option<(CommandBuffer, Option<Drawable>)> {
+        cover: Option<&ProtocolObject<dyn MTLTexture>>,
+    ) -> Option<(CommandBuffer, Option<Drawable>, Option<CommandBuffer>)> {
         // El drawable se pide lo más tarde posible: con la capa en vsync puede tener que esperar.
         let (target, drawable) = if self.capture {
             if self.shot.as_ref().is_none_or(|t| t.width() != width as usize || t.height() != height as usize) {
@@ -1300,9 +1365,17 @@ impl Renderer {
         let enc = cb.renderCommandEncoderWithDescriptor(&pass(&target, clear))?;
         self.mask.texture(&self.gpu);
         self.color.texture(&self.gpu);
-        self.draw_layers(&enc, slot, frame, offsets, [width as f32, height as f32, 0.0, 0.0], cursor, sprites);
+        let vp = [width as f32, height as f32, 0.0, 0.0];
+        self.draw_layers(&enc, slot, frame, offsets, vp, cursor, sprites);
         enc.endEncoding();
-        Some((cb, drawable))
+        let cover = cover.and_then(|t| {
+            let cb = self.gpu.queue.commandBuffer()?;
+            let enc = cb.renderCommandEncoderWithDescriptor(&pass(t, clear))?;
+            self.draw_layers(&enc, slot, frame, offsets, vp, cursor, sprites);
+            enc.endEncoding();
+            Some(cb)
+        });
+        Some((cb, drawable, cover))
     }
 
     /// Graba en `enc` la zona `vp` (ancho, alto, x, y en píxeles) del frame: el cursor de
@@ -1367,9 +1440,11 @@ impl Renderer {
         if let (Some(epoch), Some(cell)) = (frame.blink, frame.cursor_cell) {
             let mut ov = self.cursor_overlay.take().unwrap_or_else(|| self.new_overlay());
             if self.paint_overlay(&mut ov, frame, clear, cell, 1, |_| (true, Sprites::None)) {
-                if ov.anim != Some((epoch, 0, 0)) {
+                // (Con o sin fundidos: si cambian las animaciones, se vuelve a poner.)
+                let key = (epoch, crate::anim::off() as u64, 0);
+                if ov.anim != Some(key) {
                     ov.layer.addAnimation_forKey(&blink_animation(epoch), Some(&NSString::from_str("blink")));
-                    ov.anim = Some((epoch, 0, 0));
+                    ov.anim = Some(key);
                 }
                 self.cursor_overlay = Some(ov);
                 cursor = true;
@@ -1470,6 +1545,14 @@ impl Renderer {
         }
     }
 
+    /// Lo que se pinte a continuación va por Metal, como en una ráfaga (ver `use_cpu`): para las
+    /// transiciones, que cambian casi toda la ventana en cada frame.
+    pub fn prefer_gpu(&mut self) {
+        if self.cpu.force.is_none() {
+            self.cpu.metal_at = Some(Instant::now());
+        }
+    }
+
     /// ¿Este frame se pinta por CPU? Por Metal van los que llevan una imagen, los de una ventana
     /// translúcida (debajo se vería el último de Metal), los que cambian de tamaño (`resizing`)
     /// y los que siguen de cerca a otro de Metal: las ráfagas.
@@ -1487,6 +1570,8 @@ impl Renderer {
     /// superficie en la que toca pintar, que pasa a ser el contenido de la capa.
     fn draw_cpu(&mut self, frame: &Frame, width: u32, height: u32, clear: Color) {
         let now = Instant::now();
+        // Si se estaba pasando a Metal, la capa de la CPU vuelve a tener lo último.
+        self.cpu.handover = Handover::default();
         let (w, h) = (width as usize, height as usize);
         // Todo lo que cambia en las capas va en una sola transacción: mandarla al compositor es
         // lo que más cuesta de un frame pequeño (medio milisegundo).
@@ -1564,6 +1649,7 @@ impl Renderer {
             self.place_overlays();
             self.cpu.layer.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), CGSize::new(w as f64 / scale, h as f64 / scale)));
             self.cpu.layer.setHidden(false);
+            bench::note("show_cpu");
         }
         buf.show_in(&self.cpu.layer);
         restore(&mut self.cpu.bufs, buf);
@@ -1587,13 +1673,88 @@ impl Renderer {
         }
     }
 
+    /// Una superficie de la CPU libre para pintar en ella con la GPU el frame que va por Metal
+    /// (ver `hand_over`), con su textura. `None` si no hay (o son de otro tamaño).
+    fn cover_target(&mut self, width: u32, height: u32) -> Option<(usize, Texture)> {
+        let (w, h) = (width as usize, height as usize);
+        if self.cpu.bufs.iter().any(|b| b.w != w || b.h != h) {
+            return None;
+        }
+        let front = self.cpu.front;
+        let mut free = (0..self.cpu.bufs.len()).find(|&i| i != front && !self.cpu.bufs[i].in_use());
+        if free.is_none() && self.cpu.bufs.len() < COVER_SURFACES {
+            self.cpu.bufs.push(soft::Surface::new(w, h)?);
+            free = Some(self.cpu.bufs.len() - 1);
+        }
+        let Some(i) = free else {
+            bench::note("relevo: sin superficie libre");
+            return None;
+        };
+        let b = &mut self.cpu.bufs[i];
+        b.set_volatile(false);
+        // Lo que tenga pintado ya no es lo que dicen sus baldosas.
+        b.tiles.clear();
+        Some((i, b.texture(&self.gpu.device)?))
+    }
+
+    /// Un frame de Metal mientras se ve la capa de la CPU. Esa capa sigue encima `HANDOVER_COVER`
+    /// enseñando los mismos frames, que la GPU pinta también en sus superficies (`cover`: la que
+    /// tiene este; se espera a que acabe para ponérsela): así no hace falta saber cuándo tiene el
+    /// compositor el primero de la capa de Metal, y la transición no se para mientras tanto.
+    fn hand_over(&mut self, frame_cb: &CommandBuffer, cover: Option<(usize, CommandBuffer)>) {
+        if !self.cpu.shown {
+            return;
+        }
+        let now = Instant::now();
+        let h = &mut self.cpu.handover;
+        let since = *h.since.get_or_insert(now);
+        h.first.get_or_insert_with(|| frame_cb.clone());
+        h.frames += 1;
+        h.stale = cover.is_none();
+        if let Some((b, cb)) = cover.filter(|_| now.duration_since(since) < HANDOVER_COVER) {
+            cb.waitUntilCompleted();
+            self.cpu.bufs[b].touch();
+            let txn = Transaction::new();
+            self.cpu.bufs[b].show_in(&self.cpu.layer);
+            drop(txn);
+            if let Some(old) = self.cpu.bufs.get_mut(self.cpu.front) {
+                old.idle_since = now;
+            }
+            self.cpu.front = b;
+        }
+        self.finish_handover();
+    }
+
+    /// Esconde la capa de la CPU cuando ha pasado `HANDOVER_COVER` desde que empezó a pintar
+    /// Metal o, con la cubierta parada, `HANDOVER_LATCH` desde que acabó el primer frame de Metal.
+    /// `false` si aún no (`trim` vuelve a mirar).
+    fn finish_handover(&mut self) -> bool {
+        let h = &self.cpu.handover;
+        let Some(since) = h.since else { return true };
+        let latched = h.stale
+            && h.frames > self.layer.maximumDrawableCount()
+            && h.first.as_ref().is_some_and(|cb| {
+                cb.status() == MTLCommandBufferStatus::Completed
+                    && CACurrentMediaTime() - cb.GPUEndTime() >= HANDOVER_LATCH.as_secs_f64()
+            });
+        if since.elapsed() < HANDOVER_COVER && !latched {
+            return false;
+        }
+        let how = if latched { " (cubierta parada)" } else { "" };
+        bench::note(&format!("relevo {:.1} ms{how}", since.elapsed().as_secs_f64() * 1e3));
+        self.hide_cpu();
+        true
+    }
+
     /// Esconde la capa de la CPU (el frame va por Metal). Sus superficies se guardan sin que
     /// cuenten como memoria nuestra, para la vuelta.
     fn hide_cpu(&mut self) {
+        self.cpu.handover = Handover::default();
         if !self.cpu.shown {
             return;
         }
         self.cpu.shown = false;
+        bench::note("hide_cpu");
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         self.cpu.layer.setHidden(true);
@@ -1709,14 +1870,7 @@ impl Renderer {
     /// tamaño) también van sincronizados: mezclar los dos modos seguidos deja a veces la capa sin
     /// drawables libres y `nextDrawable` se queda esperando su segundo entero.
     fn submit(&mut self, cb: &CommandBuffer, drawable: Option<&ProtocolObject<dyn CAMetalDrawable>>, sync: bool) {
-        if sync {
-            self.synced_at = Some(Instant::now());
-        }
-        let tail = self.synced_at.is_some_and(|t| t.elapsed() < SYNC_TAIL);
-        let sync = (sync || tail) && drawable.is_some();
-        if self.layer.presentsWithTransaction() != sync {
-            self.layer.setPresentsWithTransaction(sync);
-        }
+        let sync = sync && drawable.is_some();
         match drawable {
             Some(d) if sync => {
                 cb.commit();
@@ -1735,6 +1889,21 @@ impl Renderer {
         }
     }
 
+    /// Si el frame que se va a pintar con Metal sale con la transacción (ver `submit`), con la
+    /// cola de `SYNC_TAIL`. Se pone en la capa antes de pedirle el drawable: el que se pide con
+    /// la capa en el otro modo se presenta en ese, y uno suelto al pasar de la CPU a Metal llega
+    /// después de que la transacción haya escondido la capa de la CPU.
+    fn present_mode(&mut self, sync: bool) -> bool {
+        if sync {
+            self.synced_at = Some(Instant::now());
+        }
+        let sync = sync || self.synced_at.is_some_and(|t| t.elapsed() < SYNC_TAIL);
+        if !self.capture && self.layer.presentsWithTransaction() != sync {
+            self.layer.setPresentsWithTransaction(sync);
+        }
+        sync
+    }
+
     /// Suelta la memoria que no hace falta cuando se deja de pintar. Devuelve cuándo volver a mirar.
     ///
     /// Pintando por CPU: a los `SPARE_AFTER`, la superficie que no está en pantalla deja de
@@ -1746,6 +1915,11 @@ impl Renderer {
         let now = Instant::now();
         let mut next: Option<Instant> = None;
         let mut at = |t: Instant| next = Some(next.map_or(t, |n: Instant| n.min(t)));
+        if !self.finish_handover() {
+            let h = &self.cpu.handover;
+            let due = if h.stale { now + Duration::from_millis(2) } else { h.since.map_or(now, |t| t + HANDOVER_COVER) };
+            at(due);
+        }
         let front = self.cpu.shown.then_some(self.cpu.front);
         for (_, b) in self.cpu.bufs.iter_mut().enumerate().filter(|(i, b)| Some(*i) != front && !b.is_volatile()) {
             let due = b.idle_since + SPARE_AFTER;
@@ -1868,8 +2042,19 @@ fn numbers(v: impl Iterator<Item = f64>) -> Retained<NSArray<NSNumber>> {
 
 /// El parpadeo del cursor (`crate::blink`) como animación de su opacidad, contado desde `epoch`.
 fn blink_animation(epoch: Instant) -> Retained<CAKeyframeAnimation> {
-    use crate::blink::{CYCLES, KEYFRAMES, PERIOD_MS};
+    use crate::blink::{CYCLES, KEYFRAMES, PERIOD_MS, STEPS};
     let a = CAKeyframeAnimation::animationWithKeyPath(Some(&NSString::from_str("opacity")));
+    if crate::anim::off() {
+        // Sin animaciones, de un valor al siguiente sin fundidos (un instante más que valores).
+        ffi::quartz::set_numbers(&a, &numbers(STEPS.iter().map(|&(_, v)| v as f64)));
+        let times = STEPS.iter().map(|&(ms, _)| ms as f64 / PERIOD_MS as f64).chain([1.0]);
+        a.setKeyTimes(Some(&numbers(times)));
+        a.setCalculationMode(ffi::quartz::discrete());
+        a.setDuration(PERIOD_MS as f64 / 1000.0);
+        a.setRepeatCount(CYCLES as f32);
+        a.setBeginTime(media_time(epoch));
+        return a;
+    }
     let values = numbers(KEYFRAMES.iter().map(|&(_, v)| v as f64));
     ffi::quartz::set_numbers(&a, &values);
     a.setKeyTimes(Some(&numbers(KEYFRAMES.iter().map(|&(ms, _)| ms as f64 / PERIOD_MS as f64))));
@@ -1992,6 +2177,14 @@ mod clip_tests {
         f.set_clip(None);
         f.rect(L_TERM, 30.0, 0.0, 5.0, 5.0, c);
         assert_eq!(f.layers[L_TERM].rects.len(), 2 * RECT_STRIDE);
+
+        // `intersect_clip` estrecha el recorte activo y devuelve el anterior para restaurarlo.
+        f.set_clip(Some([10.0, 10.0, 40.0, 40.0]));
+        let prev = f.intersect_clip([20.0, 0.0, 50.0, 30.0]);
+        assert_eq!(prev, Some([10.0, 10.0, 40.0, 40.0]));
+        assert_eq!(f.clip(), Some([20.0, 10.0, 30.0, 20.0]));
+        f.set_clip(prev);
+        assert_eq!(f.clip(), Some([10.0, 10.0, 40.0, 40.0]));
     }
 
     #[test]

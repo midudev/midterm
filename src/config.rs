@@ -49,6 +49,10 @@ pub struct Config {
     pub cursor_color: String,
     /// El cursor parpadea con un fundido suave (salvo que el programa lo pida fijo).
     pub cursor_blink: bool,
+    /// Animaciones de la interfaz. Con false, ninguna: ni transiciones ni fundidos, hover,
+    /// títulos que se deslizan o la apertura de las ventanas (ver `anim::off`); el cursor
+    /// parpadea sin fundido. Los indicadores de actividad siguen girando: son un estado.
+    pub animations: bool,
     /// Avisar (rebote en el Dock) cuando termina un comando largo sin la ventana enfocada.
     pub notify_after_secs: f32,
     /// Aviso de macOS cuando un agente (Claude Code…) te necesita o termina con la app en
@@ -57,9 +61,6 @@ pub struct Config {
     /// Cada pocas horas, en segundo plano, cada agente instalado se actualiza con su propia
     /// orden (`claude update`, `codex update`…). Ver `updates`.
     pub update_agents: bool,
-    /// Un servidor web que lanza un terminal (`npm run dev`, un agente…) se abre solo en el
-    /// navegador de midterm, a la derecha de su pestaña.
-    pub open_servers: bool,
     /// Herramientas de midterm para los agentes (ver `mcp`): el socket y registrarse solo en los
     /// agentes instalados (`mcpsetup`).
     pub agent_tools: bool,
@@ -114,10 +115,10 @@ impl Default for Config {
             cursor_style: "block".into(),
             cursor_color: "theme".into(),
             cursor_blink: true,
+            animations: true,
             notify_after_secs: 10.0,
             agent_notifications: true,
             update_agents: true,
-            open_servers: true,
             agent_tools: true,
             restore_session: true,
             background_opacity: 1.0,
@@ -152,10 +153,10 @@ file_preview = true       # hover a path to peek at it; click enters the folder 
 cursor_style = "block"    # "block" | "beam" | "underline"
 cursor_color = "theme"    # "theme": each theme's own | "#rrggbb" for every theme
 cursor_blink = true       # smooth fade; stops after 30 s idle, programs can ask for a steady one
+animations = true         # false: no transitions, fades, hover glow or sliding titles (spinners still spin); the cursor blinks without fading
 notify_after_secs = 10.0
 agent_notifications = true # macOS notification when an agent needs you or finishes (in-window while midterm is in front)
 update_agents = true      # every few hours, in the background, each installed agent runs its own update (claude update…) and you see what's new
-open_servers = true       # a web server started from a terminal (npm run dev, an agent…) opens in midterm's browser
 agent_tools = true        # agents (Claude Code, Codex…) can read other panes and use midterm's browser; midterm registers itself in them
 restore_session = true    # on quit, keep windows, tabs, panes and their scrollback; Claude Code conversations resume
 background_opacity = 1.0  # 0.3–1.0; below 1 the window is translucent

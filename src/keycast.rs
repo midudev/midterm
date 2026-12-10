@@ -24,8 +24,8 @@ use crate::renderer::L_TOP;
 /// Cuánto se queda a la vista tras la última tecla y cuánto tarda en irse.
 const HOLD: Duration = Duration::from_millis(1600);
 const FADE: Duration = Duration::from_millis(320);
-/// Un paso del fundido (~30 por segundo).
-const STEP: Duration = Duration::from_millis(32);
+/// Un paso del fundido (60 por segundo).
+const STEP: Duration = Duration::from_millis(16);
 /// Lo escrito sin pausas más largas que esto va junto, y una tecla repetida cuenta «×2».
 const JOIN: Duration = Duration::from_millis(1200);
 const MAX_ITEMS: usize = 6;
@@ -94,7 +94,8 @@ impl Keycast {
             return Some((1.0, 0, hold_end));
         }
         let gone = hold_end + FADE;
-        if now >= gone {
+        // Sin animaciones se va sin fundirse.
+        if now >= gone || crate::anim::off() {
             return None;
         }
         let step = ((now - hold_end).as_millis() / STEP.as_millis()) as u64 + 1;

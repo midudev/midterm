@@ -48,7 +48,7 @@ per_window! {
     hovered_block: Option<(usize, u64)> = None,
     hovered_link: Option<(usize, LinkHit)> = None,
     hovered_divider: Option<usize> = None,
-    toast: Option<(String, Instant)> = None,
+    toast: Option<(String, Instant, Instant)> = None,
     keycast: crate::keycast::Keycast = Default::default(),
     keycast_drawn: Option<u64> = None,
     zoom: f32 = 0.0,
@@ -57,6 +57,8 @@ per_window! {
     last_title: String = String::new(),
     occluded: bool = false,
     marquees: Vec<draw::Marquee> = Vec::new(),
+    space_marquees: Vec<draw::Marquee> = Vec::new(),
+    space_motion: crate::tabmotion::TabMotion = Default::default(),
     marquee_wake: Option<Instant> = None,
     blink_epoch: Instant = Instant::now(),
     blink_at: Option<Caret> = None,
@@ -66,11 +68,14 @@ per_window! {
     diff: Option<crate::diffview::DiffView> = None,
     file_panel: Option<crate::diffview::DiffView> = None,
     peek: crate::peek::Peeker = Default::default(),
-    drag_hint: Option<tabdrag::DragHint> = None,
     stamp: u64 = 0,
     smart_tick: Option<Instant> = None,
     flash: Option<(usize, Instant)> = None,
     layout_anim: Option<motion::LayoutAnim> = None,
+    space_anim: Option<motion::SpaceAnim> = None,
+    side_anim: Option<motion::SideAnim> = None,
+    home_leaving: Option<(usize, crate::home::Home, Instant, bool)> = None,
+    hovers: crate::anim::Hover<HoverKey> = Default::default(),
     layout_anim_pending: bool = false,
     float_drag: Option<floatglue::FloatDrag> = None,
     float_hover: Option<(usize, floatglue::FloatHit)> = None,
@@ -170,6 +175,38 @@ pub(super) fn toggle_zoom(window: &Window) {
 #[cfg(not(target_os = "macos"))]
 pub(super) fn toggle_zoom(window: &Window) {
     window.set_maximized(!window.is_maximized());
+}
+
+/// Sin animaciones (`anim::off`), macOS abre y cierra la ventana sin su zoom; con ellas, el de
+/// siempre.
+#[cfg(target_os = "macos")]
+pub(super) fn set_window_animation(window: &Window) {
+    use objc2_app_kit::NSWindowAnimationBehavior;
+    if let Some(ns_window) = ffi::appkit::view(window).and_then(|v| v.window()) {
+        let off = crate::anim::off();
+        ns_window.setAnimationBehavior(if off { NSWindowAnimationBehavior::None } else { NSWindowAnimationBehavior::Default });
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn set_window_animation(_window: &Window) {}
+
+/// Enseña una ventana creada oculta, como lo hace winit al crearla: al frente y, si `active`,
+/// con el teclado.
+#[cfg(target_os = "macos")]
+pub(super) fn show_window(window: &Window, active: bool) {
+    if let Some(ns_window) = ffi::appkit::view(window).and_then(|v| v.window()) {
+        if active {
+            ns_window.makeKeyAndOrderFront(None);
+        } else {
+            ns_window.orderFront(None);
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn show_window(window: &Window, _active: bool) {
+    window.set_visible(true);
 }
 
 /// Que macOS no mueva la ventana por su cuenta al pulsar en nuestra vista. Con el contenido
@@ -461,11 +498,32 @@ impl App {
         self.peek.clear();
     }
 
-    /// Suelta las ventanas que se han quedado sin pestañas. Sin ninguna, se sale.
+    /// Paleta: la tarjeta flotante enfocada pasa a una ventana nueva (si hay dos o más).
+    pub(super) fn tab_to_new_window(&mut self) {
+        let Some(focused) = self.focused_id() else { return };
+        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let mut ids = Vec::new();
+        tab.root.panes(&mut ids);
+        if ids.len() < 2 {
+            return;
+        }
+        let root = std::mem::replace(&mut tab.root, Node::leaf(usize::MAX).into());
+        let Some(next_root) = root.remove(focused) else { return };
+        tab.root = next_root;
+        let mut rem = Vec::new();
+        tab.root.panes(&mut rem);
+        if let Some(&last) = rem.iter().rev().find(|id| !tab.root.is_folded(**id)).or(rem.last()) {
+            tab.focused = last;
+        }
+        let (pos, size, zoom) = (self.cascade(), self.screen_frame().map(|f| f.1), self.zoom);
+        self.structure_changed();
+        let moved = Tab::new(Node::leaf(focused).into(), focused, None);
+        self.new_windows.push(NewWindow { cwd: None, tab: Some(moved), pos, size, zoom });
+    }
+
+    /// Suelta las ventanas que se han quedado sin paneles. Sin ninguna, se sale.
     pub(super) fn reap_windows(&mut self) {
-        let before = self.others.len();
         self.others.retain(|w| !w.tabs.is_empty());
-        let mut dropped = self.others.len() != before;
         if self.gfx.is_some() && self.tabs.is_empty() {
             let next = self.others.iter().enumerate().max_by_key(|(_, w)| w.stamp).map(|(i, _)| i);
             match next {
@@ -477,10 +535,6 @@ impl App {
                 },
                 None => self.exit = true,
             }
-            dropped = true;
-        }
-        if dropped && self.tab_drag.as_ref().is_some_and(|d| !self.window_ids().contains(&d.src)) {
-            self.tab_drag = None;
         }
     }
 }

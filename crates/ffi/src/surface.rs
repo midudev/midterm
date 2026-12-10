@@ -8,7 +8,9 @@ use core_foundation::base::{CFType, CFTypeRef, TCFType};
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringRef};
-use objc2::runtime::AnyObject;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2_metal::{MTLDevice, MTLPixelFormat, MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureUsage};
 use objc2_quartz_core::CALayer;
 
 #[link(name = "IOSurface", kind = "framework")]
@@ -154,6 +156,27 @@ impl Surface {
             }
             IOSurfaceUnlock(raw, 0, std::ptr::null_mut());
         }
+    }
+
+    /// Una textura de Metal cuya memoria es la de la superficie: lo que pinte en ella la GPU es
+    /// lo que enseña la capa que la tenga de contenido (hay que esperar a que acabe antes de
+    /// ponérsela). La textura retiene la superficie.
+    pub fn texture(&self, device: &ProtocolObject<dyn MTLDevice>) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
+        // SAFETY: un constructor sin punteros; Metal valida el formato y el tamaño al crear la textura.
+        let desc = unsafe {
+            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                MTLPixelFormat::BGRA8Unorm,
+                self.w,
+                self.h,
+                false,
+            )
+        };
+        desc.setUsage(MTLTextureUsage::RenderTarget);
+        desc.setStorageMode(MTLStorageMode::Shared);
+        // SAFETY: `raw` es una IOSurface viva (un `IOSurfaceRef` es ese mismo puntero), BGRA de
+        // `w`×`h` como dice el descriptor; la referencia no sobrevive a `self`.
+        let surface = unsafe { &*self.raw.as_ptr().cast::<objc2_io_surface::IOSurfaceRef>() };
+        device.newTextureWithDescriptor_iosurface_plane(&desc, surface, 0)
     }
 
     /// La pone como contenido de `layer`.

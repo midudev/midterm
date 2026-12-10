@@ -23,6 +23,7 @@ pub enum Field {
     Cursor,
     CursorColor,
     CursorBlink,
+    Animations,
     Opacity,
     Blur,
     Scrollback,
@@ -71,6 +72,7 @@ const ENTRIES: &[Entry] = &[
     Entry::Field(Field::CursorBlink),
     Entry::Field(Field::Opacity),
     Entry::Field(Field::Blur),
+    Entry::Field(Field::Animations),
     Entry::Section(S::SecTerminal),
     Entry::Field(Field::Scrollback),
     Entry::Field(Field::OptionAsAlt),
@@ -124,6 +126,7 @@ impl Field {
             | Field::OptionAsAlt
             | Field::Notify => Kind::Choice,
             Field::CursorBlink
+            | Field::Animations
             | Field::Blur
             | Field::CopyOnSelect
             | Field::DimInactive
@@ -150,6 +153,7 @@ impl Field {
             Field::Cursor => S::FieldCursor,
             Field::CursorColor => S::FieldCursorColor,
             Field::CursorBlink => S::FieldCursorBlink,
+            Field::Animations => S::FieldAnimations,
             Field::Opacity => S::FieldOpacity,
             Field::Blur => S::FieldBlur,
             Field::Scrollback => S::FieldScrollback,
@@ -181,6 +185,7 @@ impl Field {
             Field::Cursor => S::HelpCursor,
             Field::CursorColor => S::HelpCursorColor,
             Field::CursorBlink => S::HelpCursorBlink,
+            Field::Animations => S::HelpAnimations,
             Field::Opacity => S::HelpOpacity,
             Field::Blur => S::HelpBlur,
             Field::Scrollback => S::HelpScrollback,
@@ -242,6 +247,7 @@ fn number_set(cfg: &mut Config, f: Field, v: f32) {
 fn toggle(cfg: &mut Config, f: Field) -> &mut bool {
     match f {
         Field::CursorBlink => &mut cfg.cursor_blink,
+        Field::Animations => &mut cfg.animations,
         Field::Blur => &mut cfg.background_blur,
         Field::CopyOnSelect => &mut cfg.copy_on_select,
         Field::HistoryMenu => &mut cfg.history_menu,
@@ -259,6 +265,7 @@ fn toggle(cfg: &mut Config, f: Field) -> &mut bool {
 fn toggle_get(cfg: &Config, f: Field) -> bool {
     match f {
         Field::CursorBlink => cfg.cursor_blink,
+        Field::Animations => cfg.animations,
         Field::Blur => cfg.background_blur,
         Field::CopyOnSelect => cfg.copy_on_select,
         Field::HistoryMenu => cfg.history_menu,
@@ -358,6 +365,7 @@ fn value_label(cfg: &Config, f: Field) -> String {
         Field::Notify if cfg.notify_after_secs.is_infinite() => t(S::NotifyNever).into(),
         Field::Notify => tf(S::NotifyAfter, &[&fmt_num(cfg.notify_after_secs)]),
         Field::CursorBlink
+        | Field::Animations
         | Field::Blur
         | Field::CopyOnSelect
         | Field::DimInactive
@@ -512,6 +520,7 @@ pub fn changed_keys(old: &Config, new: &Config) -> Vec<(&'static str, String)> {
     }
     for (key, a, b) in [
         ("cursor_blink", old.cursor_blink, new.cursor_blink),
+        ("animations", old.animations, new.animations),
         ("background_blur", old.background_blur, new.background_blur),
         ("copy_on_select", old.copy_on_select, new.copy_on_select),
         ("history_menu", old.history_menu, new.history_menu),
@@ -708,11 +717,14 @@ pub struct Prefs {
     picker: Option<Picker>,
     fonts: Option<Vec<String>>,
     last: Option<PrefsLayout>,
+    /// Cuándo se abrió (entra con `anim::opening`).
+    pub opened: std::time::Instant,
 }
 
 impl Prefs {
     pub fn new() -> Prefs {
-        Prefs { selected: first_field(Field::Theme), scroll: 0, follow: true, picker: None, fonts: None, last: None }
+        let opened = std::time::Instant::now();
+        Prefs { selected: first_field(Field::Theme), scroll: 0, follow: true, picker: None, fonts: None, last: None, opened }
     }
 
     pub fn picking(&self) -> bool {
@@ -1205,6 +1217,7 @@ mod tests {
         new.history_menu = false;
         new.autosuggest = false;
         new.cursor_blink = false;
+        new.animations = false;
         new.file_preview = false;
         new.agent_notifications = false;
         new.update_agents = false;
@@ -1213,7 +1226,7 @@ mod tests {
         new.stream_keys = false;
         new.stream_font_size = 20.0;
         let keys = changed_keys(&base, &new);
-        assert_eq!(keys.len(), 24);
+        assert_eq!(keys.len(), 25);
         let mut text = config::DEFAULT_CONFIG.to_string();
         for (k, v) in &keys {
             text = set_root_key(&text, k, v);

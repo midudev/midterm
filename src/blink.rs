@@ -23,6 +23,10 @@ pub const CYCLES: u64 = 25;
 pub const KEYFRAMES: [(u64, f32); 5] =
     [(0, 1.0), (SHOW_MS, 1.0), (SHOW_MS + FADE_MS, 0.0), (SHOW_MS + FADE_MS + HIDE_MS, 0.0), (PERIOD_MS, 1.0)];
 
+/// Sin animaciones (`anim::off`), el mismo ciclo sin fundidos: se apaga y se enciende de golpe a
+/// mitad de cada uno. Cada valor dura hasta el instante siguiente (el último, hasta el final).
+pub const STEPS: [(u64, f32); 3] = [(0, 1.0), (SHOW_MS + FADE_MS / 2, 0.0), (PERIOD_MS - FADE_MS / 2, 1.0)];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -34,5 +38,8 @@ mod tests {
         assert!(KEYFRAMES.windows(2).all(|w| w[0].0 < w[1].0));
         // Visible al empezar: hasta `SHOW_MS` el cursor puede seguir en el frame.
         assert_eq!(KEYFRAMES[1], (SHOW_MS, 1.0));
+        // Sin fundidos, igual de visible al empezar y apagado a mitad de cada fundido.
+        assert!(STEPS.windows(2).all(|w| w[0].0 < w[1].0 && w[1].0 < PERIOD_MS));
+        assert!(STEPS[1].0 > SHOW_MS && STEPS[1].1 == 0.0);
     }
 }

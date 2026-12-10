@@ -7,11 +7,13 @@ use crate::i18n::{t, S};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
     NewTab,
+    NewSpace,
     NewSession,
     NewWindow,
     MoveTabToWindow,
     CloseTab,
     ClosePane,
+    ReopenClosed,
     SplitRight,
     SplitDown,
     NextTab,
@@ -21,6 +23,7 @@ pub enum Action {
     MaximizePane,
     FloatPane,
     Find,
+    SearchAgents,
     Clear,
     CopyLastOutput,
     CopyLastCommand,
@@ -43,22 +46,26 @@ pub enum Action {
     Ports,
     Procs,
     Stats,
+    Remote,
     JumpAgent,
     QueuePrompt,
     Quit,
 }
 
 pub const ACTIONS: &[(Action, S, &str)] = &[
+    (Action::NewSpace, S::ActNewSpace, "⌘T"),
     (Action::NewSession, S::ActNewSession, "⇧⌘T"),
-    (Action::NewTab, S::ActNewTab, "⌘T"),
-    (Action::SplitRight, S::ActSplitRight, "⌘D"),
+    (Action::NewTab, S::ActNewTab, "⌘D"),
+    (Action::SplitRight, S::ActSplitRight, "⌥⌘D"),
     (Action::SplitDown, S::ActSplitDown, "⇧⌘D"),
     (Action::Find, S::ActFind, "⌘F"),
+    (Action::SearchAgents, S::ActSearchAgents, "⇧⌘F"),
     (Action::Changes, S::ActChanges, "⌘E"),
     (Action::Agents, S::ActAgents, "⇧⌘A"),
     (Action::Ports, S::ActPorts, "⇧⌘L"),
     (Action::Procs, S::ActProcs, "⇧⌘M"),
     (Action::Stats, S::ActStats, "⇧⌘U"),
+    (Action::Remote, S::ActRemote, ""),
     (Action::JumpAgent, S::ActJumpAgent, "⌘J"),
     (Action::QueuePrompt, S::ActQueuePrompt, "⇧⌘Q"),
     (Action::CopyLastOutput, S::ActCopyLastOutput, "⇧⌘O"),
@@ -75,6 +82,7 @@ pub const ACTIONS: &[(Action, S, &str)] = &[
     (Action::FloatPane, S::ActFloatPane, "⌥⌘F"),
     (Action::ClosePane, S::ActClosePane, "⌘W"),
     (Action::CloseTab, S::ActCloseTab, "⇧⌘W"),
+    (Action::ReopenClosed, S::ActReopenClosed, "⌘Z"),
     (Action::NewWindow, S::ActNewWindow, "⌘N"),
     (Action::MoveTabToWindow, S::ActMoveTabToWindow, ""),
     (Action::ZoomIn, S::ActZoomIn, "⌘+"),
@@ -140,6 +148,8 @@ pub struct Palette {
     task_count: usize,
     pub results: Vec<usize>,
     pub selected: usize,
+    /// Cuándo se abrió (entra con `anim::opening`).
+    pub opened: std::time::Instant,
 }
 
 impl Palette {
@@ -151,7 +161,8 @@ impl Palette {
             ACTIONS.iter().map(|(action, label, hint)| Item::Action { action: *action, label: t(*label), hint }),
         );
         items.extend(load_history(3000).into_iter().map(Item::History));
-        let mut p = Palette { query: String::new(), items, task_count, results: Vec::new(), selected: 0 };
+        let opened = std::time::Instant::now();
+        let mut p = Palette { query: String::new(), items, task_count, results: Vec::new(), selected: 0, opened };
         p.refilter();
         p
     }

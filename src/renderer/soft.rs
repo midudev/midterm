@@ -6,6 +6,9 @@
 //! sueltos (un spinner, teclear, un panel que se refresca) se pintan aquí, y solo las baldosas de
 //! la ventana que han cambiado; Metal queda para las ráfagas (ver `Renderer::draw`).
 
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2_metal::{MTLDevice, MTLTexture};
 use objc2_quartz_core::CALayer;
 
 use super::{Frame, Sprites, GLYPH_STRIDE, L_CURSOR, RECT_STRIDE};
@@ -30,6 +33,12 @@ impl Surface {
     pub fn new(w: usize, h: usize) -> Option<Surface> {
         let inner = ffi::surface::Surface::new(w, h)?;
         Some(Surface { inner, w, h, tiles: Vec::new(), idle_since: std::time::Instant::now(), volatile: false })
+    }
+
+    /// Una textura de Metal que pinta en la superficie (ver `ffi::surface::Surface::texture`).
+    /// Mientras viva, la superficie cuenta como en uso (`in_use`): no hay que guardarla.
+    pub fn texture(&self, device: &ProtocolObject<dyn MTLDevice>) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
+        self.inner.texture(device)
     }
 
     /// La pone como contenido de `layer`.
@@ -59,6 +68,12 @@ impl Surface {
 
     pub fn is_volatile(&self) -> bool {
         self.volatile
+    }
+
+    /// Tras pintar en ella con la GPU: Core Animation solo nota que ha cambiado una superficie
+    /// que ya enseñó si se ha bloqueado para escribir (le cambia la «seed»).
+    pub fn touch(&mut self) {
+        self.inner.with_pixels(|_, _| {});
     }
 
     /// Da acceso a los píxeles mientras dura `f`.
