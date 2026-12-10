@@ -1,0 +1,21 @@
+// Relé del control remoto de midterm (ver README.md). `npx wrangler deploy` lo publica en
+// https://midterm-remote.<tu-subdominio>.workers.dev.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "midterm-remote",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    // Solo las salas pasan por el Worker; la web se sirve directa (y sin gastar peticiones).
+    "run_worker_first": ["/ws/*"],
+    "not_found_handling": "single-page-application"
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "ROOMS", "class_name": "Room" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
+  "observability": { "enabled": false }
+}

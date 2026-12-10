@@ -1,0 +1,1485 @@
+// midterm en el móvil: tus agentes y terminales del Mac, en vivo.
+//
+// Sin framework ni compilación: carga al momento por 4G. Todo lo que habla con el Mac va cifrado
+// (ver crypto.js); el relé solo junta las dos puntas.
+
+const { MTC } = self;
+
+// ───────────────────────── Textos ─────────────────────────
+
+const ES = {
+  pairTitle: 'midterm, en tu bolsillo',
+  pairBody: 'Sigue a tus agentes, aprueba lo que te piden y escribe en tus terminales desde aquí.',
+  pairStep1: 'Abre midterm en tu Mac.',
+  pairStep2: 'Menú <kbd>midterm</kbd> › <kbd>Control remoto…</kbd>',
+  pairStep3: 'Escanea el código con la cámara.',
+  pairPaste: 'O pega el enlace',
+  pairGo: 'Vincular',
+  pairBad: 'Ese enlace no es de midterm.',
+  connecting: 'Conectando…',
+  online: 'En línea',
+  macOff: 'Tu Mac no responde',
+  macOffBody: 'Puede que esté dormido o que midterm esté cerrado. En cuanto vuelva, lo verás aquí.',
+  offline: 'Sin conexión',
+  needYou: 'Te necesitan',
+  agents: 'Agentes',
+  terminals: 'Terminales',
+  working: 'Trabajando',
+  waiting: 'Te espera',
+  done: 'Terminado',
+  failed: 'Terminó con errores',
+  idle: 'Esperando tu mensaje',
+  atPrompt: 'En el prompt',
+  approve: 'Aprobar',
+  reject: 'Rechazar',
+  answer: 'Responder',
+  open: 'Abrir',
+  messageTo: (n) => `Mensaje para ${n}`,
+  command: 'Escribe un comando',
+  direct: 'Lo que escribas va directo al terminal',
+  empty: 'No hay nada abierto en midterm.',
+  emptyHint: 'Abre una sesión en tu Mac y aparecerá aquí.',
+  notifTitle: 'Avisos',
+  notifBody: 'Te avisamos cuando un agente te necesite o termine y no estés mirando.',
+  notifOn: 'Activar avisos',
+  notifIos: 'Para recibir avisos, añade midterm a la pantalla de inicio: Compartir › Añadir a pantalla de inicio.',
+  notifDenied: 'Los avisos están bloqueados en los ajustes del navegador.',
+  notifReady: 'Avisos activados',
+  newOutput: 'Nuevo',
+  loadingOlder: 'Cargando lo anterior…',
+  closed: 'Esta sesión se ha cerrado en el Mac.',
+  settings: 'Ajustes',
+  fit: 'Ajustar al móvil',
+  fitBody: 'El terminal se adapta al ancho de la pantalla mientras lo miras.',
+  textSize: 'Tamaño del texto',
+  unpair: 'Desvincular este móvil',
+  unpairBody: 'Para volver a usarlo, escanea otra vez el código.',
+  sent: 'Enviado',
+  approved: 'Aprobado',
+  rejected: 'Rechazado',
+  now: 'ahora',
+  ago: (s) => fmtDur(s),
+  bg: (n) => (n === 1 ? '1 subagente' : `${n} subagentes`),
+  queued: (n) => (n === 1 ? '1 en cola' : `${n} en cola`),
+  linked: 'Cifrado de punta a punta: el relé no puede leer nada',
+};
+
+const EN = {
+  pairTitle: 'midterm, in your pocket',
+  pairBody: 'Follow your agents, approve what they ask and type in your terminals from here.',
+  pairStep1: 'Open midterm on your Mac.',
+  pairStep2: 'Menu <kbd>midterm</kbd> › <kbd>Remote control…</kbd>',
+  pairStep3: 'Scan the code with your camera.',
+  pairPaste: 'Or paste the link',
+  pairGo: 'Link',
+  pairBad: 'That is not a midterm link.',
+  connecting: 'Connecting…',
+  online: 'Online',
+  macOff: 'Your Mac is not answering',
+  macOffBody: 'It may be asleep or midterm may be closed. It will show up here as soon as it is back.',
+  offline: 'Offline',
+  needYou: 'Need you',
+  agents: 'Agents',
+  terminals: 'Terminals',
+  working: 'Working',
+  waiting: 'Waiting for you',
+  done: 'Done',
+  failed: 'Finished with errors',
+  idle: 'Waiting for your message',
+  atPrompt: 'At the prompt',
+  approve: 'Approve',
+  reject: 'Reject',
+  answer: 'Answer',
+  open: 'Open',
+  messageTo: (n) => `Message ${n}`,
+  command: 'Type a command',
+  direct: 'What you type goes straight to the terminal',
+  empty: 'Nothing is open in midterm.',
+  emptyHint: 'Start a session on your Mac and it will show up here.',
+  notifTitle: 'Notifications',
+  notifBody: 'Get notified when an agent needs you or finishes while you are not looking.',
+  notifOn: 'Turn on',
+  notifIos: 'To get notifications, add midterm to your Home Screen: Share › Add to Home Screen.',
+  notifDenied: 'Notifications are blocked in the browser settings.',
+  notifReady: 'Notifications on',
+  newOutput: 'New',
+  loadingOlder: 'Loading earlier output…',
+  closed: 'This session was closed on the Mac.',
+  settings: 'Settings',
+  fit: 'Fit to phone',
+  fitBody: 'The terminal adapts to the screen width while you look at it.',
+  textSize: 'Text size',
+  unpair: 'Unlink this phone',
+  unpairBody: 'To use it again, scan the code again.',
+  sent: 'Sent',
+  approved: 'Approved',
+  rejected: 'Rejected',
+  now: 'now',
+  ago: (s) => fmtDur(s),
+  bg: (n) => (n === 1 ? '1 subagent' : `${n} subagents`),
+  queued: (n) => `${n} queued`,
+  linked: 'End-to-end encrypted: the relay can’t read anything',
+};
+
+const L = (navigator.language || 'en').toLowerCase().startsWith('es') ? ES : EN;
+document.documentElement.lang = L === ES ? 'es' : 'en';
+
+function fmtDur(s) {
+  s = Math.max(0, Math.round(s));
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h`;
+  return `${Math.floor(s / 86400)} d`;
+}
+
+// ───────────────────────── Iconos ─────────────────────────
+
+const ICON = {
+  back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
+  chev: '<svg class="chev" viewBox="0 0 8 13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 1.5l5 5-5 5"/></svg>',
+  gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
+  up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>',
+  down: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12l7 7 7-7"/></svg>',
+  fit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M9.5 12h5M9.5 12l1.6-1.6M9.5 12l1.6 1.6M14.5 12l-1.6-1.6M14.5 12l-1.6 1.6"/></svg>',
+  bell: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></svg>',
+  share: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M7 8l5-5 5 5M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>',
+  kbd: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14.2h8"/></svg>',
+  lock: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
+  moon: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>',
+};
+
+const esc = (s) =>
+  String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+function el(html) {
+  const t = document.createElement('template');
+  t.innerHTML = html.trim();
+  return t.content.firstElementChild;
+}
+
+// ───────────────────────── Estado ─────────────────────────
+
+const S = {
+  key: null,
+  room: null,
+  ws: null,
+  link: 'idle', // idle | connecting | open | offline
+  relay: false, // el relé ha saludado
+  hostOn: null,
+  myId: null,
+  vapid: null,
+  mac: localStorage.getItem('mt.mac') || '',
+  theme: null,
+  sessions: [],
+  logos: JSON.parse(localStorage.getItem('mt.logos') || '{}'),
+  stateAt: 0,
+  view: null, // panel abierto
+  fit: localStorage.getItem('mt.fit') !== '0',
+  size: Number(localStorage.getItem('mt.size')) || 13,
+  direct: false,
+  retry: 0,
+  synced: false,
+};
+
+const app = document.getElementById('app');
+
+// ───────────────────────── Arranque ─────────────────────────
+
+async function boot() {
+  trackViewport();
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+    navigator.serviceWorker.addEventListener('message', (e) => {
+      if (e.data?.open != null) openSession(e.data.open);
+    });
+  }
+  const fromLink = MTC.keyFromLink(location.hash);
+  let key = fromLink || localStorage.getItem('mt.key') || (await MTC.idbGet('key').catch(() => null));
+  if (fromLink) await remember(fromLink);
+  if (!key) return showPair();
+  await start(key);
+  const pane = new URLSearchParams(location.search).get('pane');
+  if (pane != null) {
+    history.replaceState(null, '', location.pathname + location.hash);
+    S.pendingOpen = Number(pane);
+  }
+}
+
+async function remember(key) {
+  localStorage.setItem('mt.key', key);
+  await MTC.idbSet('key', key).catch(() => {});
+}
+
+async function start(key) {
+  const raw = MTC.unb64url(key);
+  S.key = await MTC.importKey(raw);
+  S.room = await MTC.room(raw);
+  showHome();
+  connect();
+  setInterval(tick, 1000);
+  document.addEventListener('visibilitychange', () => {
+    const visible = document.visibilityState === 'visible';
+    relaySend({ t: 'vis', v: visible });
+    // Al ocultarse, el Mac suelta el panel (vuelve a su tamaño); al volver, se pide otra vez.
+    if (visible && S.link !== 'open') connect(true);
+    else if (visible && S.view != null) sendView();
+  });
+  addEventListener('online', () => connect(true));
+  addEventListener('offline', () => setLink('offline'));
+}
+
+// ───────────────────────── Conexión ─────────────────────────
+
+let retryTimer = null;
+let beat = null;
+
+function deviceName() {
+  const ua = navigator.userAgent;
+  if (/iPad/.test(ua)) return 'iPad';
+  if (/iPhone/.test(ua)) return 'iPhone';
+  if (/Android/.test(ua)) return 'Android';
+  return 'Navegador';
+}
+
+function connect(now) {
+  if (S.ws && (S.ws.readyState === WebSocket.OPEN || S.ws.readyState === WebSocket.CONNECTING)) return;
+  clearTimeout(retryTimer);
+  if (now) S.retry = 0;
+  setLink('connecting');
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const ws = new WebSocket(`${proto}://${location.host}/ws/${S.room}?role=phone&name=${encodeURIComponent(deviceName())}`);
+  ws.binaryType = 'arraybuffer';
+  S.ws = ws;
+  S.relay = false;
+  ws.onopen = () => {
+    S.retry = 0;
+    clearInterval(beat);
+    beat = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send('ping'), 25000);
+    relaySend({ t: 'vis', v: document.visibilityState === 'visible' });
+  };
+  ws.onmessage = (e) => (typeof e.data === 'string' ? onRelay(e.data) : onHost(e.data));
+  ws.onclose = () => {
+    if (S.ws !== ws) return;
+    clearInterval(beat);
+    S.ws = null;
+    S.relay = false;
+    S.synced = false;
+    setLink(navigator.onLine === false ? 'offline' : 'connecting');
+    const wait = Math.min(8000, 400 * 2 ** S.retry++);
+    retryTimer = setTimeout(connect, wait);
+  };
+}
+
+function relaySend(m) {
+  if (S.ws?.readyState === WebSocket.OPEN) S.ws.send(JSON.stringify(m));
+}
+
+async function send(m) {
+  if (S.ws?.readyState !== WebSocket.OPEN || !S.hostOn) return false;
+  m.ts = Date.now();
+  m.n = MTC.b64url(crypto.getRandomValues(new Uint8Array(9)));
+  S.ws.send(await MTC.seal(S.key, 'p', m));
+  return true;
+}
+
+function onRelay(text) {
+  if (text === 'pong') return;
+  let m;
+  try {
+    m = JSON.parse(text);
+  } catch {
+    return;
+  }
+  if (m.t === 'hello') {
+    S.relay = true;
+    S.myId = m.id;
+    S.vapid = m.vapid;
+    setHost(m.host);
+    if (pushWanted()) subscribePush(true);
+  } else if (m.t === 'host') {
+    setHost(m.on);
+  } else if (m.t === 'subbed') {
+    renderNotifCard();
+  }
+}
+
+function setHost(on) {
+  S.hostOn = !!on;
+  if (on) {
+    send({ t: 'hi', name: deviceName() });
+    if (S.view != null) sendView();
+  } else {
+    S.synced = false;
+  }
+  setLink('open');
+}
+
+async function onHost(buf) {
+  let m;
+  try {
+    m = await MTC.open(S.key, 'h', buf);
+  } catch {
+    return;
+  }
+  switch (m.t) {
+    case 'state':
+      onState(m);
+      break;
+    case 'logos':
+      Object.assign(S.logos, m.svg);
+      localStorage.setItem('mt.logos', JSON.stringify(S.logos));
+      renderHome();
+      renderSessHead();
+      break;
+    case 'screen':
+      if (m.pane === S.view) term?.apply(m);
+      break;
+    case 'older':
+      if (m.pane === S.view) term?.older(m.lines);
+      break;
+    case 'gone':
+      if (m.pane === S.view) showGone();
+      break;
+    case 'note':
+      toast(m.text);
+      break;
+  }
+}
+
+function setLink(state) {
+  S.link = state;
+  renderLink();
+  renderHome();
+}
+
+// ───────────────────────── Tema ─────────────────────────
+
+const hex = (n) => '#' + (n >>> 0).toString(16).padStart(6, '0');
+
+function applyTheme(t) {
+  if (!t) return;
+  const r = document.documentElement.style;
+  const set = (k, v) => v != null && r.setProperty(k, typeof v === 'number' ? hex(v) : v);
+  set('--bg', t.bg);
+  set('--fg', t.fg);
+  set('--chrome', t.chrome);
+  set('--raised', t.raised);
+  set('--border', t.border);
+  set('--muted', t.muted);
+  set('--accent', t.accent);
+  set('--accent-fg', t.accentFg);
+  set('--success', t.success);
+  set('--error', t.error);
+  set('--term-bg', t.termBg ?? t.bg);
+  set('--term-fg', t.termFg ?? t.fg);
+  document.documentElement.classList.toggle('light', !t.dark);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta && t.bg != null) meta.content = hex(t.bg);
+  localStorage.setItem('mt.theme', JSON.stringify(t));
+}
+
+applyTheme(JSON.parse(localStorage.getItem('mt.theme') || 'null'));
+
+// ───────────────────────── Estado de las sesiones ─────────────────────────
+
+function onState(m) {
+  const first = !S.synced;
+  S.synced = true;
+  S.mac = m.mac || S.mac;
+  localStorage.setItem('mt.mac', S.mac);
+  S.stateAt = Date.now();
+  for (const s of m.sessions) s.at = s.since != null ? Date.now() - s.since * 1000 : null;
+  S.sessions = m.sessions;
+  if (JSON.stringify(m.theme) !== JSON.stringify(S.theme)) {
+    S.theme = m.theme;
+    applyTheme(m.theme);
+  }
+  renderLink();
+  renderHome();
+  renderSessHead();
+  renderDock();
+  if (first && S.pendingOpen != null) {
+    const p = S.pendingOpen;
+    S.pendingOpen = null;
+    if (S.sessions.some((s) => s.id === p)) openSession(p);
+  }
+}
+
+const byId = (id) => S.sessions.find((s) => s.id === id);
+
+function stateLine(s) {
+  switch (s.state) {
+    case 'working': {
+      const parts = [`<b class="working-text">${esc(L.working)}</b>`];
+      if (s.msg) parts.push(esc(s.msg));
+      if (s.bg) parts.push(esc(L.bg(s.bg)));
+      return parts.join(' · ');
+    }
+    case 'waiting':
+      return `<b class="waiting-text">${esc(s.ask?.text || L.waiting)}</b>`;
+    case 'done':
+      return esc(s.turn != null ? `${L.done} · ${fmtDur(s.turn)}` : L.done);
+    case 'failed':
+      return esc(L.failed);
+    case 'idle':
+      return esc(L.idle);
+    case 'running':
+      return `<span style="font-family:var(--mono)">${esc(s.cmd || '')}</span>`;
+    default:
+      return esc(L.atPrompt);
+  }
+}
+
+function badge(s) {
+  const logo = s.agent && S.logos[s.agent];
+  const inner = logo ? logo.replace('<svg', '<svg class="logo"') : `<span class="glyph">${s.kind === 'agent' ? '✦' : '$'}</span>`;
+  return `<div class="badge ${esc(s.state)}">${inner}</div>`;
+}
+
+function since(s) {
+  if (s.at == null) return '';
+  const secs = (Date.now() - s.at) / 1000;
+  return secs < 5 ? L.now : fmtDur(secs);
+}
+
+function title(s) {
+  return s.topic || s.place || s.name || 'midterm';
+}
+
+function subtitlePlace(s) {
+  return s.topic && s.place ? s.place : s.kind === 'agent' ? s.name : s.place;
+}
+
+// ───────────────────────── Pantallas ─────────────────────────
+
+let home = null;
+let sess = null;
+let term = null;
+
+function showPair(error) {
+  app.innerHTML = '';
+  const s = el(`
+    <div class="screen">
+      <div class="pair">
+        <img class="logo-big" src="icon-192.png" alt="">
+        <h1>${esc(L.pairTitle)}</h1>
+        <p>${esc(L.pairBody)}</p>
+        <ol class="steps">
+          <li><span>${L.pairStep1}</span></li>
+          <li><span>${L.pairStep2}</span></li>
+          <li><span>${L.pairStep3}</span></li>
+        </ol>
+        <form class="paste">
+          <input name="link" placeholder="${esc(L.pairPaste)}" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <button class="btn primary">${esc(L.pairGo)}</button>
+        </form>
+        <div class="err">${esc(error || '')}</div>
+      </div>
+    </div>`);
+  s.querySelector('form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const key = MTC.keyFromLink(e.target.link.value);
+    if (!key) return (s.querySelector('.err').textContent = L.pairBad);
+    await remember(key);
+    location.replace(`${location.pathname}#${key}`);
+    location.reload();
+  });
+  app.append(s);
+}
+
+function showHome() {
+  app.innerHTML = '';
+  home = el(`
+    <div class="screen home">
+      <div class="head home-head">
+        <button class="mac">
+          <div class="mac-name"></div>
+          <div class="link-state"><span class="dot"></span><span class="ls-text"></span></div>
+        </button>
+        <button class="icon-btn settings" aria-label="${esc(L.settings)}">${ICON.gear}</button>
+      </div>
+      <div class="scroll">
+        <div class="content"></div>
+        <div class="notif"></div>
+      </div>
+    </div>`);
+  home.querySelector('.settings').onclick = openSettings;
+  home.querySelector('.mac').onclick = openSettings;
+  const sc = home.querySelector('.scroll');
+  sc.addEventListener('scroll', () => home.querySelector('.head').classList.toggle('scrolled', sc.scrollTop > 4), { passive: true });
+  app.append(home);
+  renderLink();
+  renderHome();
+  renderNotifCard();
+}
+
+function renderLink() {
+  if (!home) return;
+  home.querySelector('.mac-name').textContent = S.mac || 'midterm';
+  const dot = home.querySelector('.dot');
+  const text = home.querySelector('.ls-text');
+  let cls = 'wait';
+  let label = L.connecting;
+  if (S.link === 'offline') {
+    cls = 'off';
+    label = L.offline;
+  } else if (S.link === 'open' && S.hostOn === false) {
+    cls = 'off';
+    label = L.macOff;
+  } else if (S.link === 'open' && S.hostOn && S.synced) {
+    cls = 'on';
+    label = L.online;
+  }
+  dot.className = `dot ${cls}`;
+  text.textContent = label;
+}
+
+const rowCache = new Map();
+
+function renderHome() {
+  if (!home) return;
+  const box = home.querySelector('.content');
+  if (S.link === 'open' && S.hostOn === false) {
+    box.innerHTML = `<div class="card"><div style="color:var(--muted)">${ICON.moon}</div><div class="body"><div class="t">${esc(L.macOff)}</div><div class="d">${esc(L.macOffBody)}</div></div></div>`;
+    rowCache.clear();
+    return;
+  }
+  if (!S.synced) {
+    if (!box.querySelector('.skeleton')) {
+      const rows = '<div class="row"><div class="badge"></div><div class="body"><div class="title"></div><div class="sub"></div></div></div>'.repeat(3);
+      box.innerHTML = `<div class="section skeleton"><div class="list">${rows}</div></div>`;
+      rowCache.clear();
+    }
+    return;
+  }
+  const waiting = S.sessions.filter((s) => s.state === 'waiting');
+  const agents = S.sessions.filter((s) => s.kind === 'agent' && s.state !== 'waiting');
+  const shells = S.sessions.filter((s) => s.kind !== 'agent' && s.state !== 'waiting');
+  if (!S.sessions.length) {
+    box.innerHTML = `<div class="empty"><div class="prompt">›<span>_</span></div><div>${esc(L.empty)}</div><div style="margin-top:4px">${esc(L.emptyHint)}</div></div>`;
+    rowCache.clear();
+    return;
+  }
+  // Las secciones se crean una vez; las filas se reutilizan para que nada parpadee.
+  if (!box.querySelector('.sec-wait')) {
+    box.innerHTML = `
+      <div class="section sec-wait"><div class="section-title">${esc(L.needYou)} <span class="count"></span></div><div class="asks"></div></div>
+      <div class="section sec-agents"><div class="section-title">${esc(L.agents)}</div><div class="list"></div></div>
+      <div class="section sec-shells"><div class="section-title">${esc(L.terminals)}</div><div class="list"></div></div>`;
+    rowCache.clear();
+  }
+  const fill = (sel, list, make) => {
+    const sec = box.querySelector(sel);
+    sec.style.display = list.length ? '' : 'none';
+    const holder = sec.querySelector('.asks, .list');
+    const keep = new Set();
+    let prev = null;
+    for (const s of list) {
+      const key = `${sel}:${s.id}`;
+      keep.add(key);
+      const html = make(s);
+      let c = rowCache.get(key);
+      if (!c || c.html !== html) {
+        const node = el(html);
+        bindRow(node, s);
+        if (c) c.node.replaceWith(node);
+        c = { html, node };
+        rowCache.set(key, c);
+      }
+      const want = prev ? prev.nextSibling : holder.firstChild;
+      if (want !== c.node) holder.insertBefore(c.node, want);
+      prev = c.node;
+    }
+    for (const [k, c] of rowCache) {
+      if (k.startsWith(sel + ':') && !keep.has(k)) {
+        c.node.remove();
+        rowCache.delete(k);
+      }
+    }
+    const count = sec.querySelector('.count');
+    if (count) count.textContent = list.length;
+  };
+  fill('.sec-wait', waiting, askCard);
+  fill('.sec-agents', agents, sessionRow);
+  fill('.sec-shells', shells, sessionRow);
+}
+
+function sessionRow(s) {
+  return `<button class="row" data-id="${s.id}">
+    ${badge(s)}
+    <div class="body">
+      <div class="title">${esc(title(s))}</div>
+      <div class="sub">${stateLine(s)}</div>
+    </div>
+    <div class="meta" data-at="${s.at ?? ''}">${esc(since(s))}</div>
+    ${ICON.chev}
+  </button>`;
+}
+
+function askCard(s) {
+  const a = s.ask || {};
+  const who = [s.name, subtitlePlace(s) !== s.name ? subtitlePlace(s) : null, s.topic && s.place ? null : null].filter(Boolean).join(' · ');
+  const detail = a.detail ? `<div class="detail ${a.mono ? 'mono' : ''}">${esc(a.detail)}</div>` : '';
+  const actions = a.permission
+    ? `<div class="actions"><button class="btn reject">${esc(L.reject)} <kbd>esc</kbd></button><button class="btn primary approve">${esc(L.approve)} <kbd>⏎</kbd></button></div>`
+    : `<div class="actions"><button class="btn primary openit">${esc(L.answer)}</button></div>`;
+  return `<div class="ask" data-id="${s.id}">
+    <button class="ask-top">${badge(s)}<div class="body"><div class="who">${esc(who || title(s))}</div><div class="q">${esc(a.text || L.waiting)}</div></div>${ICON.chev}</button>
+    ${detail}${actions}
+  </div>`;
+}
+
+function bindRow(node, s) {
+  const id = s.id;
+  if (node.classList.contains('row')) node.onclick = () => openSession(id);
+  node.querySelector('.ask-top')?.addEventListener('click', () => openSession(id));
+  node.querySelector('.openit')?.addEventListener('click', () => openSession(id));
+  node.querySelector('.approve')?.addEventListener('click', () => answer(id, true, node));
+  node.querySelector('.reject')?.addEventListener('click', () => answer(id, false, node));
+}
+
+async function answer(id, yes, node) {
+  if (!(await send({ t: 'answer', pane: id, yes }))) return;
+  node?.classList.add('leaving');
+  toast(yes ? L.approved : L.rejected);
+  // Hasta que el Mac lo confirme, ya no se pregunta.
+  const s = byId(id);
+  if (s) {
+    s.state = 'working';
+    s.ask = null;
+    s.at = Date.now();
+  }
+  setTimeout(() => {
+    renderHome();
+    renderSessHead();
+    renderDock();
+  }, 220);
+}
+
+function tick() {
+  for (const m of document.querySelectorAll('.meta[data-at]')) {
+    const at = Number(m.dataset.at);
+    if (!at) continue;
+    const secs = (Date.now() - at) / 1000;
+    m.textContent = secs < 5 ? L.now : fmtDur(secs);
+  }
+  renderSessSub();
+}
+
+// ───────────────────────── Avisos push ─────────────────────────
+
+const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent);
+const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const pushWanted = () => localStorage.getItem('mt.push') === '1' && Notification?.permission === 'granted';
+
+function renderNotifCard() {
+  if (!home) return;
+  const box = home.querySelector('.notif');
+  const dismissed = localStorage.getItem('mt.notifHidden') === '1';
+  if (dismissed || pushWanted()) return (box.innerHTML = '');
+  if (isIos && !standalone) {
+    box.innerHTML = `<div class="card"><div style="color:var(--accent)">${ICON.share}</div><div class="body"><div class="t">${esc(L.notifTitle)}</div><div class="d">${esc(L.notifIos)}</div></div></div>`;
+    return;
+  }
+  if (!('PushManager' in self) || !('Notification' in self)) return (box.innerHTML = '');
+  if (Notification.permission === 'denied') {
+    box.innerHTML = `<div class="card"><div style="color:var(--muted)">${ICON.bell}</div><div class="body"><div class="t">${esc(L.notifTitle)}</div><div class="d">${esc(L.notifDenied)}</div></div></div>`;
+    return;
+  }
+  box.innerHTML = `<div class="card"><div style="color:var(--accent)">${ICON.bell}</div><div class="body"><div class="t">${esc(L.notifTitle)}</div><div class="d">${esc(L.notifBody)}</div><button class="btn primary">${esc(L.notifOn)}</button></div></div>`;
+  box.querySelector('button').onclick = () => subscribePush();
+}
+
+async function subscribePush(quiet) {
+  try {
+    if (!S.vapid) return;
+    if (Notification.permission !== 'granted') {
+      const p = await Notification.requestPermission();
+      if (p !== 'granted') return renderNotifCard();
+    }
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    const want = MTC.b64url(MTC.unb64url(S.vapid));
+    const has = sub?.options?.applicationServerKey && MTC.b64url(sub.options.applicationServerKey);
+    if (sub && has && has !== want) {
+      await sub.unsubscribe();
+      sub = null;
+    }
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: MTC.unb64url(S.vapid) });
+    relaySend({ t: 'sub', sub: sub.toJSON() });
+    localStorage.setItem('mt.push', '1');
+    if (!quiet) toast(L.notifReady);
+    renderNotifCard();
+  } catch {
+    renderNotifCard();
+  }
+}
+
+async function unsubscribePush() {
+  localStorage.setItem('mt.push', '0');
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (sub) {
+      relaySend({ t: 'unsub', endpoint: sub.endpoint });
+      await sub.unsubscribe();
+    }
+  } catch {}
+}
+
+// ───────────────────────── Sesión ─────────────────────────
+
+function openSession(id) {
+  if (!byId(id)) return;
+  if (sess) closeSession(true);
+  S.view = id;
+  S.direct = false;
+  sess = el(`
+    <div class="screen sess ahead">
+      <div class="head sess-head">
+        <button class="icon-btn back" aria-label="Back">${ICON.back}</button>
+        <div class="sh-badge"></div>
+        <div class="sess-title"><div class="t"></div><div class="s"></div></div>
+        <button class="icon-btn fitb" aria-label="${esc(L.fit)}">${ICON.fit}</button>
+      </div>
+      <div class="term-wrap">
+        <div class="term"><div class="more-hint" hidden>${esc(L.loadingOlder)}</div><div class="lines"></div></div>
+        <button class="jump">${ICON.down}<span>${esc(L.newOutput)}</span></button>
+      </div>
+      <div class="dock">
+        <div class="dock-ask"></div>
+        <div class="keys"></div>
+        <div class="composer">
+          <div class="field"><span class="p">›</span><textarea rows="1" enterkeyhint="send" autocomplete="off" autocapitalize="sentences"></textarea></div>
+          <button class="send" aria-label="Send"></button>
+        </div>
+      </div>
+    </div>`);
+  app.append(sess);
+  home?.classList.add('behind');
+  requestAnimationFrame(() => requestAnimationFrame(() => sess.classList.remove('ahead')));
+  sess.querySelector('.back').onclick = () => closeSession();
+  const fitb = sess.querySelector('.fitb');
+  fitb.classList.toggle('on', S.fit);
+  fitb.onclick = () => {
+    S.fit = !S.fit;
+    localStorage.setItem('mt.fit', S.fit ? '1' : '0');
+    fitb.classList.toggle('on', S.fit);
+    term.setFit(S.fit);
+    sendView();
+  };
+  term = new Term(sess.querySelector('.term'), sess.querySelector('.jump'));
+  buildKeys();
+  buildComposer();
+  renderSessHead();
+  renderDock();
+  edgeSwipe(sess);
+  history.pushState({ sess: id }, '');
+  requestAnimationFrame(sendView);
+}
+
+function closeSession(instant) {
+  if (!sess) return;
+  send({ t: 'view', pane: null });
+  const s = sess;
+  sess = null;
+  term = null;
+  S.view = null;
+  home?.classList.remove('behind');
+  if (instant) s.remove();
+  else {
+    s.classList.add('ahead');
+    setTimeout(() => s.remove(), 450);
+  }
+  document.activeElement?.blur();
+  renderHome();
+}
+
+addEventListener('popstate', () => {
+  if (sess) closeSession();
+});
+
+// Deslizar desde el borde izquierdo para volver, como en el resto de apps.
+function edgeSwipe(screen) {
+  let x0 = null;
+  let y0 = 0;
+  let dx = 0;
+  screen.addEventListener(
+    'touchstart',
+    (e) => {
+      const t = e.touches[0];
+      if (t.clientX > 24 || standalone === false) return;
+      x0 = t.clientX;
+      y0 = t.clientY;
+      dx = 0;
+    },
+    { passive: true },
+  );
+  screen.addEventListener(
+    'touchmove',
+    (e) => {
+      if (x0 == null) return;
+      const t = e.touches[0];
+      dx = t.clientX - x0;
+      if (Math.abs(t.clientY - y0) > Math.abs(dx) && dx < 30) {
+        x0 = null;
+        screen.style.transform = '';
+        return;
+      }
+      if (dx > 0) {
+        screen.style.transition = 'none';
+        screen.style.transform = `translateX(${dx}px)`;
+      }
+    },
+    { passive: true },
+  );
+  screen.addEventListener('touchend', () => {
+    if (x0 == null) return;
+    x0 = null;
+    screen.style.transition = '';
+    screen.style.transform = '';
+    if (dx > screen.clientWidth * 0.3) history.back();
+  });
+}
+
+function sendView() {
+  if (S.view == null || !term) return;
+  const { cols, rows } = term.measure();
+  send({ t: 'view', pane: S.view, fit: S.fit, cols, rows });
+}
+
+function renderSessHead() {
+  if (!sess) return;
+  const s = byId(S.view);
+  if (!s) return;
+  const b = sess.querySelector('.sh-badge');
+  const html = badge(s);
+  if (b.dataset.html !== html) {
+    b.innerHTML = html;
+    b.dataset.html = html;
+  }
+  sess.querySelector('.sess-title .t').textContent = title(s);
+  renderSessSub();
+  const ta = sess.querySelector('textarea');
+  if (!S.direct) ta.placeholder = s.kind === 'agent' ? L.messageTo(s.name) : L.command;
+}
+
+function renderSessSub() {
+  if (!sess) return;
+  const s = byId(S.view);
+  if (!s) return;
+  const parts = [];
+  const place = subtitlePlace(s);
+  if (place) parts.push(esc(place));
+  if (s.state === 'working') parts.push(`<span class="working-text">${esc(L.working)}${s.at ? ' · ' + esc(since(s)) : ''}</span>`);
+  else if (s.state === 'waiting') parts.push(`<span class="waiting-text">${esc(L.waiting)}</span>`);
+  else if (s.state === 'running') parts.push(esc(s.cmd || ''));
+  else if (s.state === 'done') parts.push(`<span style="color:var(--success)">${esc(L.done)}</span>`);
+  else if (s.state === 'failed') parts.push(`<span style="color:var(--error)">${esc(L.failed)}</span>`);
+  else if (s.state === 'idle') parts.push(esc(L.idle));
+  if (s.queued) parts.push(esc(L.queued(s.queued)));
+  const html = parts.join(' · ');
+  const sub = sess.querySelector('.sess-title .s');
+  if (sub.innerHTML !== html) sub.innerHTML = html;
+}
+
+function renderDock() {
+  if (!sess) return;
+  const s = byId(S.view);
+  const box = sess.querySelector('.dock-ask');
+  if (!s || s.state !== 'waiting' || !s.ask) {
+    box.innerHTML = '';
+    box.dataset.html = '';
+    return;
+  }
+  const a = s.ask;
+  const detail = a.detail ? `<div class="detail ${a.mono ? 'mono' : ''}">${esc(a.detail)}</div>` : '';
+  const actions = a.permission
+    ? `<div class="actions"><button class="btn reject">${esc(L.reject)} <kbd>esc</kbd></button><button class="btn primary approve">${esc(L.approve)} <kbd>⏎</kbd></button></div>`
+    : '';
+  const html = `<div class="ask"><div class="q">${esc(a.text || L.waiting)}</div>${detail}${actions}</div>`;
+  if (box.dataset.html === html) return;
+  box.dataset.html = html;
+  box.innerHTML = html;
+  const card = box.firstElementChild;
+  const id = s.id;
+  noBlur(box.querySelector('.approve'), () => answer(id, true, card));
+  noBlur(box.querySelector('.reject'), () => answer(id, false, card));
+  term?.stick();
+}
+
+function showGone() {
+  if (!sess || sess.querySelector('.gone')) return;
+  sess.querySelector('.term-wrap').append(el(`<div class="gone"><div>${esc(L.closed)}</div></div>`));
+  sess.querySelector('.dock').style.display = 'none';
+}
+
+// Botones que no le quitan el teclado al campo: el toque se gestiona a mano y no llega a
+// convertirse en clic (que movería el foco). Si el dedo se desliza (la fila de teclas se
+// desplaza), no cuenta.
+function noBlur(node, fn, repeat) {
+  if (!node) return;
+  let sx = 0;
+  let moved = false;
+  let fired = false;
+  let timer = null;
+  let touchedAt = 0;
+  const stop = () => {
+    clearTimeout(timer);
+    clearInterval(timer);
+    timer = null;
+    node.classList.remove('hit');
+  };
+  node.addEventListener(
+    'touchstart',
+    (e) => {
+      sx = e.touches[0].clientX;
+      moved = false;
+      fired = false;
+      touchedAt = Date.now();
+      node.classList.add('hit');
+      // Mantener pulsada una flecha o ⌫ la repite, como en un teclado.
+      if (repeat) {
+        timer = setTimeout(() => {
+          fired = true;
+          fn();
+          timer = setInterval(fn, 70);
+        }, 420);
+      }
+    },
+    { passive: true },
+  );
+  node.addEventListener(
+    'touchmove',
+    (e) => {
+      if (Math.abs(e.touches[0].clientX - sx) > 8) {
+        moved = true;
+        stop();
+      }
+    },
+    { passive: true },
+  );
+  node.addEventListener('touchend', (e) => {
+    e.preventDefault();
+    stop();
+    if (!moved && !fired) fn();
+  });
+  node.addEventListener('touchcancel', stop);
+  node.addEventListener('mousedown', (e) => e.preventDefault());
+  node.addEventListener('click', () => {
+    if (Date.now() - touchedAt > 800) fn();
+  });
+}
+
+const KEYS = [
+  ['esc', 'esc'],
+  ['tab', 'tab'],
+  ['⇧tab', 'btab'],
+  ['↑', 'up', true],
+  ['↓', 'down', true],
+  ['←', 'left', true],
+  ['→', 'right', true],
+  ['⏎', 'enter'],
+  ['⌫', 'bs', true],
+  ['⌃C', 'ctrl-c'],
+  ['⌃D', 'ctrl-d'],
+  ['⌃R', 'ctrl-r'],
+  ['⌃L', 'ctrl-l'],
+  ['1', '=1'],
+  ['2', '=2'],
+  ['3', '=3'],
+  ['y', '=y'],
+  ['n', '=n'],
+  ['/', '=/'],
+  ['@', '=@'],
+  ['!', '=!'],
+];
+
+function buildKeys() {
+  const bar = sess.querySelector('.keys');
+  const direct = el(`<button class="key" aria-label="${esc(L.direct)}">${ICON.kbd}</button>`);
+  bar.append(direct);
+  noBlur(direct, () => setDirect(!S.direct));
+  KEYS.forEach(([label, key, rep], i) => {
+    const b = el(`<button class="key${i === 0 ? ' sep' : ''}">${esc(label)}</button>`);
+    noBlur(b, () => pressKey(key), rep);
+    bar.append(b);
+  });
+}
+
+function pressKey(key) {
+  if (S.view == null) return;
+  term?.stick();
+  if (key.startsWith('=')) send({ t: 'text', pane: S.view, data: key.slice(1) });
+  else send({ t: 'key', pane: S.view, key });
+}
+
+function setDirect(on) {
+  S.direct = on;
+  const field = sess.querySelector('.field');
+  const ta = sess.querySelector('textarea');
+  field.classList.toggle('direct', on);
+  sess.querySelector('.keys .key').classList.toggle('on', on);
+  ta.value = '';
+  ta.setAttribute('autocorrect', on ? 'off' : 'on');
+  ta.setAttribute('autocapitalize', on ? 'off' : 'sentences');
+  ta.spellcheck = !on;
+  ta.placeholder = on ? L.direct : byId(S.view)?.kind === 'agent' ? L.messageTo(byId(S.view).name) : L.command;
+  autosize(ta);
+  syncSend();
+  ta.focus();
+}
+
+function autosize(ta) {
+  ta.style.height = '22px';
+  ta.style.height = Math.min(ta.scrollHeight, 132) + 'px';
+}
+
+function syncSend() {
+  const ta = sess?.querySelector('textarea');
+  const b = sess?.querySelector('.send');
+  if (!ta || !b) return;
+  const empty = !ta.value.trim();
+  const enter = empty || S.direct;
+  if (b.dataset.mode === (enter ? 'enter' : 'send')) return;
+  b.dataset.mode = enter ? 'enter' : 'send';
+  b.classList.toggle('enter', enter);
+  b.innerHTML = enter ? '⏎' : ICON.up;
+}
+
+function buildComposer() {
+  const ta = sess.querySelector('textarea');
+  const b = sess.querySelector('.send');
+  syncSend();
+  ta.addEventListener('input', () => {
+    if (S.direct) {
+      // Lo que no ha pasado por `beforeinput` (autocompletar, pegar): se manda tal cual.
+      if (ta.value) send({ t: 'text', pane: S.view, data: ta.value });
+      ta.value = '';
+    }
+    autosize(ta);
+    syncSend();
+  });
+  ta.addEventListener('beforeinput', (e) => {
+    if (!S.direct) return;
+    const map = { insertLineBreak: '\r', insertParagraph: '\r', deleteContentBackward: '\x7f', deleteWordBackward: '\x17' };
+    if (map[e.inputType]) {
+      e.preventDefault();
+      send({ t: 'text', pane: S.view, data: map[e.inputType] });
+    } else if (e.inputType === 'insertText' && e.data) {
+      e.preventDefault();
+      send({ t: 'text', pane: S.view, data: e.data });
+    }
+    term?.stick();
+  });
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !S.direct) {
+      e.preventDefault();
+      submit();
+    }
+  });
+  ta.addEventListener('focus', () => setTimeout(() => term?.stick(), 300));
+  noBlur(b, submit);
+}
+
+async function submit() {
+  const ta = sess?.querySelector('textarea');
+  if (!ta || S.view == null) return;
+  if (S.direct) return pressKey('enter');
+  const text = ta.value.trim();
+  if (!text) return pressKey('enter');
+  if (await send({ t: 'send', pane: S.view, text })) {
+    ta.value = '';
+    autosize(ta);
+    syncSend();
+    term?.stick();
+  }
+}
+
+// ───────────────────────── El terminal ─────────────────────────
+//
+// Las filas llegan como texto con tramos de estilo: [texto, [largo, color, fondo, marcas]…]
+// (o solo el texto). Las últimas `rows` filas son la pantalla; lo de encima, el historial.
+// Al desplazarse la pantalla, el Mac solo cuenta cuántas filas han subido y manda las nuevas.
+
+const FL = { 1: 'b', 2: 'i', 4: 'u', 8: 'd', 16: 's', 64: 'c' };
+const MAX_LINES = 4000;
+
+function lineNode(line) {
+  const d = document.createElement('div');
+  if (line == null || line === '') return d;
+  if (typeof line === 'string') {
+    d.textContent = line;
+    return d;
+  }
+  const text = line[0];
+  let pos = 0;
+  for (let i = 1; i < line.length; i++) {
+    const [len, fg, bg, fl] = line[i];
+    const part = text.slice(pos, pos + len);
+    pos += len;
+    if (fg < 0 && bg < 0 && !fl) {
+      d.append(part);
+      continue;
+    }
+    const sp = document.createElement('span');
+    sp.textContent = part;
+    if (fg >= 0) sp.style.color = hex(fg);
+    if (bg >= 0) sp.style.background = hex(bg);
+    if (fl) {
+      for (const bit in FL) if (fl & bit) sp.classList.add(FL[bit]);
+    }
+    d.append(sp);
+  }
+  if (pos < text.length) d.append(text.slice(pos));
+  return d;
+}
+
+class Term {
+  constructor(node, jump) {
+    this.node = node;
+    this.lines = node.querySelector('.lines');
+    this.hint = node.querySelector('.more-hint');
+    this.jump = jump;
+    this.rows = 0;
+    this.cols = 0;
+    this.atBottom = true;
+    this.loading = false;
+    this.exhausted = false;
+    this.setFit(S.fit);
+    this.setSize(S.size);
+    node.addEventListener('scroll', () => this.onScroll(), { passive: true });
+    jump.onclick = () => this.stick(true);
+    // En la pantalla alternativa (Claude Code a pantalla completa, less, vim…) aquí no hay
+    // historial: el gesto viaja al Mac como la rueda del ratón y es el programa el que se mueve.
+    this.wheelPx = 0;
+    this.wheelOut = 0;
+    this.wheelAt = null;
+    this.drag = null;
+    this.fling = 0;
+    node.addEventListener('touchstart', (e) => this.touchStart(e), { passive: true });
+    node.addEventListener('touchmove', (e) => this.touchMove(e), { passive: false });
+    node.addEventListener('touchend', () => this.touchEnd(), { passive: true });
+    node.addEventListener('touchcancel', () => (this.drag = null), { passive: true });
+    node.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
+  }
+
+  lineHeight() {
+    return parseFloat(getComputedStyle(this.node).lineHeight) || 16;
+  }
+
+  // La celda bajo el dedo: Claude Code desplaza lo que hay debajo.
+  cellAt(x, y) {
+    const r = this.lines.getBoundingClientRect();
+    const cw = this.cw || 8;
+    const row = Math.floor((y - r.top) / this.lineHeight());
+    const col = Math.floor((x - r.left) / cw);
+    return { row: Math.max(0, Math.min(this.rows - 1, row)), col: Math.max(0, Math.min(this.cols - 1, col)) };
+  }
+
+  // `px` > 0: hacia arriba (lo anterior). Se manda una fila por cada alto de línea recorrido, como
+  // la rueda en el Mac, y como mucho un mensaje por frame.
+  wheel(px, at) {
+    // Al cambiar de sentido, lo que sobró del otro no cuenta.
+    if (px * this.wheelPx < 0) this.wheelPx = 0;
+    this.wheelPx += px;
+    const lh = this.lineHeight();
+    const n = Math.trunc(this.wheelPx / lh);
+    if (!n) return;
+    this.wheelPx -= n * lh;
+    this.wheelOut += n;
+    if (at) this.wheelAt = at;
+    if (this.wheelRaf) return;
+    this.wheelRaf = requestAnimationFrame(() => {
+      this.wheelRaf = 0;
+      const lines = this.wheelOut;
+      this.wheelOut = 0;
+      if (lines && this.alt && term === this) send({ t: 'wheel', pane: S.view, lines, ...(this.wheelAt || {}) });
+    });
+  }
+
+  touchStart(e) {
+    cancelAnimationFrame(this.fling);
+    this.fling = 0;
+    this.drag = null;
+    if (!this.alt || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    this.drag = { x0: t.clientX, y0: t.clientY, y: t.clientY, dir: null, samples: [[e.timeStamp, t.clientY]] };
+    this.wheelPx = 0;
+    this.wheelAt = this.cellAt(t.clientX, t.clientY);
+  }
+
+  touchMove(e) {
+    const d = this.drag;
+    if (!d || !this.alt || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    if (!d.dir) {
+      const dx = Math.abs(t.clientX - d.x0);
+      const dy = Math.abs(t.clientY - d.y0);
+      if (dx < 6 && dy < 6) return;
+      // En horizontal, que siga el desplazamiento de siempre (terminal más ancho que el móvil).
+      d.dir = dy > dx ? 'y' : 'x';
+      d.y = t.clientY;
+    }
+    if (d.dir !== 'y') return;
+    // Seleccionando texto: los tiradores mueven la selección, no el terminal.
+    const sel = getSelection();
+    if (sel && !sel.isCollapsed && this.node.contains(sel.anchorNode)) return;
+    e.preventDefault();
+    this.wheel(t.clientY - d.y);
+    d.y = t.clientY;
+    d.samples.push([e.timeStamp, t.clientY]);
+    if (d.samples.length > 6) d.samples.shift();
+  }
+
+  // Al soltar con velocidad, sigue un poco por inercia, como el desplazamiento normal.
+  touchEnd() {
+    const d = this.drag;
+    this.drag = null;
+    if (!d || d.dir !== 'y' || !this.alt) return;
+    const s = d.samples.filter(([ts]) => d.samples.at(-1)[0] - ts < 100);
+    if (s.length < 2) return;
+    const [t0, y0] = s[0];
+    const [t1, y1] = s.at(-1);
+    let v = (y1 - y0) / Math.max(1, t1 - t0);
+    if (Math.abs(v) < 0.3 || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    let last = performance.now();
+    const step = (now) => {
+      const dt = Math.min(48, now - last);
+      last = now;
+      this.wheel(v * dt);
+      v *= Math.pow(0.95, dt / 16);
+      this.fling = Math.abs(v) > 0.05 && this.alt && term === this ? requestAnimationFrame(step) : 0;
+    };
+    this.fling = requestAnimationFrame(step);
+  }
+
+  // Rueda o trackpad (la web abierta en un ordenador).
+  onWheel(e) {
+    if (!this.alt || Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;
+    e.preventDefault();
+    const k = e.deltaMode === 1 ? this.lineHeight() : e.deltaMode === 2 ? this.node.clientHeight : 1;
+    this.wheel(-e.deltaY * k, this.cellAt(e.clientX, e.clientY));
+  }
+
+  setFit(fit) {
+    this.node.classList.toggle('nofit', !fit);
+  }
+
+  setSize(px) {
+    const r = document.documentElement.style;
+    r.setProperty('--term-size', `${px}px`);
+    r.setProperty('--term-line', `${Math.round(px * 1.24)}px`);
+    this.cw = null;
+  }
+
+  measure() {
+    if (!this.cw) {
+      const probe = document.createElement('span');
+      probe.textContent = 'M'.repeat(50);
+      probe.style.cssText = 'position:absolute;visibility:hidden;white-space:pre';
+      this.lines.append(probe);
+      this.cw = probe.getBoundingClientRect().width / 50;
+      probe.remove();
+    }
+    const cs = getComputedStyle(this.node);
+    const w = this.node.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    const lh = parseFloat(cs.lineHeight) || 16;
+    const h = this.node.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+    return { cols: Math.max(20, Math.floor(w / this.cw)), rows: Math.max(8, Math.floor(h / lh)) };
+  }
+
+  onScroll() {
+    const n = this.node;
+    this.atBottom = n.scrollHeight - n.scrollTop - n.clientHeight < 24;
+    if (this.atBottom) this.jump.classList.remove('show');
+    if (n.scrollTop < 300 && !this.loading && !this.exhausted && !this.alt && this.lines.childElementCount > this.rows) {
+      this.loading = true;
+      this.hint.hidden = false;
+      send({ t: 'more', pane: S.view, have: this.lines.childElementCount - this.rows });
+    }
+  }
+
+  stick(smooth) {
+    this.atBottom = true;
+    this.jump.classList.remove('show');
+    const n = this.node;
+    if (smooth) n.scrollTo({ top: n.scrollHeight, behavior: 'smooth' });
+    else n.scrollTop = n.scrollHeight;
+  }
+
+  apply(m) {
+    const L_ = this.lines;
+    if (m.reset) {
+      L_.textContent = '';
+      this.exhausted = false;
+      this.loading = false;
+      this.hint.hidden = true;
+      this.alt = !!m.alt;
+      this.rows = m.rows;
+      this.cols = m.cols;
+      const frag = document.createDocumentFragment();
+      for (const line of m.hist || []) frag.append(lineNode(line));
+      for (let i = 0; i < m.rows; i++) frag.append(document.createElement('div'));
+      L_.append(frag);
+      if (!m.fit) this.node.classList.add('nofit');
+      else this.node.classList.toggle('nofit', !S.fit);
+      this.atBottom = true;
+    } else if (m.scroll > 0) {
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < Math.min(m.scroll, this.rows); i++) frag.append(document.createElement('div'));
+      // Desplazado más de una pantalla: lo que pasó por medio no se vio; se marca con un hueco.
+      L_.append(frag);
+    }
+    const base = L_.childElementCount - this.rows;
+    for (const [i, line] of m.set || []) {
+      const old = L_.children[base + i];
+      if (old) old.replaceWith(lineNode(line));
+    }
+    while (L_.childElementCount > MAX_LINES) L_.firstElementChild.remove();
+    if (this.atBottom) this.stick();
+    else if (m.scroll > 0 || (m.set || []).length) this.jump.classList.add('show');
+  }
+
+  older(lines) {
+    this.loading = false;
+    this.hint.hidden = true;
+    if (!lines.length) {
+      this.exhausted = true;
+      return;
+    }
+    const n = this.node;
+    const before = n.scrollHeight;
+    const frag = document.createDocumentFragment();
+    for (const line of lines) frag.append(lineNode(line));
+    this.lines.prepend(frag);
+    n.scrollTop += n.scrollHeight - before;
+  }
+}
+
+// ───────────────────────── Ajustes ─────────────────────────
+
+function openSettings() {
+  const veil = el('<div class="veil"></div>');
+  const pushOn = pushWanted();
+  const sheet = el(`
+    <div class="sheet" role="dialog">
+      <div class="grip"></div>
+      <h2>${esc(S.mac || 'midterm')}</h2>
+      <div class="s">${ICON.lock}${esc(L.linked)}</div>
+      ${'PushManager' in self && (!isIos || standalone) ? `<button class="opt push"><div class="body"><div>${esc(L.notifTitle)}</div><div class="d">${esc(L.notifBody)}</div></div><div class="switch ${pushOn ? 'on' : ''}"></div></button>` : ''}
+      <button class="opt fit"><div class="body"><div>${esc(L.fit)}</div><div class="d">${esc(L.fitBody)}</div></div><div class="switch ${S.fit ? 'on' : ''}"></div></button>
+      <div class="opt"><div class="body"><div>${esc(L.textSize)}</div></div><div class="stepper"><button class="key smaller">A−</button><button class="key bigger">A+</button></div></div>
+      <button class="opt danger unpair"><div class="body"><div>${esc(L.unpair)}</div><div class="d">${esc(L.unpairBody)}</div></div></button>
+    </div>`);
+  const close = () => {
+    veil.classList.remove('show');
+    sheet.classList.remove('show');
+    setTimeout(() => {
+      veil.remove();
+      sheet.remove();
+    }, 400);
+  };
+  veil.onclick = close;
+  sheet.querySelector('.push')?.addEventListener('click', async (e) => {
+    const sw = e.currentTarget.querySelector('.switch');
+    if (sw.classList.contains('on')) {
+      await unsubscribePush();
+      sw.classList.remove('on');
+    } else {
+      await subscribePush();
+      sw.classList.toggle('on', pushWanted());
+    }
+    renderNotifCard();
+  });
+  sheet.querySelector('.fit').onclick = (e) => {
+    S.fit = !S.fit;
+    localStorage.setItem('mt.fit', S.fit ? '1' : '0');
+    e.currentTarget.querySelector('.switch').classList.toggle('on', S.fit);
+  };
+  const size = (d) => {
+    S.size = Math.max(9, Math.min(20, S.size + d));
+    localStorage.setItem('mt.size', String(S.size));
+    term?.setSize(S.size);
+    sendView();
+  };
+  sheet.querySelector('.smaller').onclick = () => size(-1);
+  sheet.querySelector('.bigger').onclick = () => size(1);
+  sheet.querySelector('.unpair').onclick = async () => {
+    await unsubscribePush();
+    localStorage.clear();
+    await MTC.idbSet('key', undefined);
+    location.replace(location.pathname);
+  };
+  // Deslizar hacia abajo para cerrar.
+  let y0 = null;
+  sheet.addEventListener('touchstart', (e) => (y0 = sheet.scrollTop <= 0 ? e.touches[0].clientY : null), { passive: true });
+  sheet.addEventListener(
+    'touchmove',
+    (e) => {
+      if (y0 == null) return;
+      const dy = Math.max(0, e.touches[0].clientY - y0);
+      sheet.style.transition = 'none';
+      sheet.style.transform = `translateY(${dy}px)`;
+    },
+    { passive: true },
+  );
+  sheet.addEventListener('touchend', (e) => {
+    if (y0 == null) return;
+    const dy = e.changedTouches[0].clientY - y0;
+    sheet.style.transition = '';
+    sheet.style.transform = '';
+    y0 = null;
+    if (dy > 90) close();
+  });
+  document.body.append(veil, sheet);
+  requestAnimationFrame(() => {
+    veil.classList.add('show');
+    sheet.classList.add('show');
+  });
+}
+
+// ───────────────────────── Toast ─────────────────────────
+
+let toastEl = null;
+let toastTimer = null;
+
+function toast(text) {
+  if (!toastEl) {
+    toastEl = el('<div class="toast"></div>');
+    document.body.append(toastEl);
+  }
+  toastEl.textContent = text;
+  requestAnimationFrame(() => toastEl.classList.add('show'));
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 1800);
+}
+
+// ───────────────────────── Teclado y pantalla ─────────────────────────
+//
+// En iOS el teclado tapa la página en vez de encogerla: la app se ajusta a lo que queda visible
+// (visualViewport), así el campo y las teclas siempre quedan justo encima del teclado.
+
+function trackViewport() {
+  const vv = window.visualViewport;
+  if (!vv) return;
+  let lastW = innerWidth;
+  const sync = () => {
+    const r = document.documentElement.style;
+    r.setProperty('--vvh', `${vv.height}px`);
+    r.setProperty('--vvt', `${vv.offsetTop}px`);
+    const kb = innerHeight - vv.height > 120;
+    r.setProperty('--kb-gap', kb ? '0px' : 'env(safe-area-inset-bottom, 0px)');
+    if (term?.atBottom) term.stick();
+    // Al girar el móvil, el terminal se reajusta (con el teclado abierto no: se quedaría bajito).
+    if (innerWidth !== lastW) {
+      lastW = innerWidth;
+      if (!kb) setTimeout(sendView, 150);
+    }
+  };
+  vv.addEventListener('resize', sync);
+  vv.addEventListener('scroll', sync);
+  sync();
+}
+
+boot();

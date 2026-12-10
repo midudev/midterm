@@ -1,0 +1,187 @@
+// Relé del control remoto de midterm: junta tu Mac y tu móvil en una «sala» sin abrir puertos.
+//
+// midterm (el «host») y el móvil abren un WebSocket hacia la sala. Todo lo que se dicen va
+// cifrado con una clave que solo ellos conocen (viaja en el QR, tras el `#`, que nunca llega aquí):
+// el relé solo ve bytes. Los mensajes de texto son del relé (quién está, avisos push); los
+// binarios, de ellos dos:
+//   host  → relé: [8 bytes: id del móvil o «********» para todos] + cifrado
+//   móvil → relé: cifrado                     relé → host: [8 bytes: id del móvil] + cifrado
+//
+// La sala es un Durable Object con WebSockets que hibernan: mientras nadie habla, no gasta.
+
+import { DurableObject } from 'cloudflare:workers';
+import { b64url, sendPush, vapidKeys } from './push.js';
+
+const ROOM = /^\/ws\/([A-Za-z0-9_-]{22,64})$/;
+const ALL = '********';
+const MAX_SUBS = 8;
+const enc = new TextEncoder();
+
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    const m = url.pathname.match(ROOM);
+    if (!m) return env.ASSETS.fetch(req);
+    if (req.headers.get('Upgrade') !== 'websocket') return new Response('WebSocket only', { status: 426 });
+    return env.ROOMS.get(env.ROOMS.idFromName(m[1])).fetch(req);
+  },
+};
+
+export class Room extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    // Los latidos se contestan sin despertar la sala.
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+  }
+
+  async fetch(req) {
+    const url = new URL(req.url);
+    const role = url.searchParams.get('role') === 'host' ? 'host' : 'phone';
+    const { 0: client, 1: server } = new WebSocketPair();
+    const id = role === 'host' ? 'host' : newId();
+    if (role === 'host') {
+      // Un solo Mac por sala: el nuevo (otra ventana de midterm, una reconexión) manda.
+      for (const old of this.ctx.getWebSockets('host')) old.close(4001, 'replaced');
+    }
+    this.ctx.acceptWebSocket(server, [role, id]);
+    server.serializeAttachment({ role, id, visible: true, name: url.searchParams.get('name')?.slice(0, 40) || '' });
+    if (role === 'host') {
+      server.send(JSON.stringify({ t: 'phones', list: this.phones() }));
+      this.toPhones({ t: 'host', on: true });
+    } else {
+      const vapid = await this.vapid();
+      server.send(JSON.stringify({ t: 'hello', id, host: this.host() != null, vapid: vapid.publicKey }));
+      this.toHost({ t: 'phones', list: this.phones() });
+    }
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(ws, msg) {
+    const me = ws.deserializeAttachment();
+    if (typeof msg !== 'string') {
+      const data = new Uint8Array(msg);
+      if (me.role === 'host') {
+        if (data.length < 9) return;
+        const to = new TextDecoder().decode(data.subarray(0, 8));
+        const body = data.subarray(8);
+        for (const p of this.ctx.getWebSockets('phone')) {
+          if (to === ALL || p.deserializeAttachment().id === to) safeSend(p, body);
+        }
+      } else {
+        const host = this.host();
+        if (!host) return;
+        const out = new Uint8Array(8 + data.length);
+        out.set(enc.encode(me.id), 0);
+        out.set(data, 8);
+        safeSend(host, out);
+      }
+      return;
+    }
+    let m;
+    try {
+      m = JSON.parse(msg);
+    } catch {
+      return;
+    }
+    if (me.role === 'phone') {
+      if (m.t === 'vis') {
+        me.visible = !!m.v;
+        ws.serializeAttachment(me);
+        this.toHost({ t: 'phones', list: this.phones() });
+      } else if (m.t === 'sub' && m.sub?.endpoint && m.sub?.keys?.p256dh && m.sub?.keys?.auth) {
+        const subs = (await this.ctx.storage.get('subs')) ?? [];
+        const rest = subs.filter((s) => s.endpoint !== m.sub.endpoint);
+        rest.unshift({ endpoint: m.sub.endpoint, keys: { p256dh: m.sub.keys.p256dh, auth: m.sub.keys.auth } });
+        await this.ctx.storage.put('subs', rest.slice(0, MAX_SUBS));
+        ws.send(JSON.stringify({ t: 'subbed' }));
+      } else if (m.t === 'unsub' && m.endpoint) {
+        const subs = (await this.ctx.storage.get('subs')) ?? [];
+        await this.ctx.storage.put('subs', subs.filter((s) => s.endpoint !== m.endpoint));
+      }
+    } else if (me.role === 'host') {
+      if (m.t === 'push' && typeof m.data === 'string') await this.push(m);
+      else if (m.t === 'forget') await this.ctx.storage.deleteAll();
+    }
+  }
+
+  async webSocketClose(ws) {
+    const me = ws.deserializeAttachment();
+    if (me?.role === 'host') {
+      if (!this.host(ws)) this.toPhones({ t: 'host', on: false });
+    } else {
+      this.toHost({ t: 'phones', list: this.phones(ws) });
+    }
+  }
+
+  async webSocketError(ws) {
+    await this.webSocketClose(ws);
+  }
+
+  host(except) {
+    return this.ctx.getWebSockets('host').find((w) => w !== except && w.readyState === WebSocket.OPEN) ?? null;
+  }
+
+  phones(except) {
+    return this.ctx
+      .getWebSockets('phone')
+      .filter((w) => w !== except && w.readyState === WebSocket.OPEN)
+      .map((w) => {
+        const a = w.deserializeAttachment();
+        return { id: a.id, visible: a.visible, name: a.name };
+      });
+  }
+
+  toHost(m) {
+    const h = this.host();
+    if (h) safeSend(h, JSON.stringify(m));
+  }
+
+  toPhones(m) {
+    const s = JSON.stringify(m);
+    for (const p of this.ctx.getWebSockets('phone')) safeSend(p, s);
+  }
+
+  async vapid() {
+    let v = await this.ctx.storage.get('vapid');
+    if (!v) {
+      v = await vapidKeys();
+      await this.ctx.storage.put('vapid', v);
+    }
+    return v;
+  }
+
+  /** Aviso del Mac para los móviles que no están mirando (el contenido va cifrado por midterm). */
+  async push(m) {
+    if (this.phones().some((p) => p.visible)) return;
+    const subs = (await this.ctx.storage.get('subs')) ?? [];
+    if (!subs.length) return;
+    const vapid = await this.vapid();
+    const payload = enc.encode(JSON.stringify({ d: m.data }));
+    const dead = [];
+    await Promise.all(
+      subs.map(async (sub) => {
+        try {
+          const status = await sendPush(sub, payload, {
+            vapid,
+            subject: 'https://github.com/midudev/midterm',
+            topic: m.topic,
+            urgency: m.urgency === 'normal' ? 'normal' : 'high',
+          });
+          if (status === 404 || status === 410) dead.push(sub.endpoint);
+        } catch {}
+      }),
+    );
+    if (dead.length) await this.ctx.storage.put('subs', subs.filter((s) => !dead.includes(s.endpoint)));
+  }
+}
+
+function newId() {
+  return b64url(crypto.getRandomValues(new Uint8Array(6)));
+}
+
+function safeSend(ws, data) {
+  try {
+    ws.send(data);
+  } catch {}
+}
+

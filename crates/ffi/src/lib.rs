@@ -9,6 +9,7 @@
 
 pub mod alloc;
 pub mod appkit;
+pub mod idle;
 pub mod menu;
 pub mod metal;
 pub mod notify;

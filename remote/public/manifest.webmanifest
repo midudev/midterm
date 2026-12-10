@@ -1,0 +1,14 @@
+{
+  "id": "/",
+  "name": "midterm",
+  "short_name": "midterm",
+  "description": "Tus agentes y terminales de midterm, en el móvil.",
+  "display": "standalone",
+  "background_color": "#0b0b0c",
+  "theme_color": "#0b0b0c",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
