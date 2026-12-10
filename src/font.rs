@@ -17,7 +17,8 @@ pub const SMALL: u8 = 4;
 pub const BADGE: u8 = 8;
 
 /// Bit de estilo para la fuente del sistema (San Francisco, proporcional): pestañas, títulos y
-/// textos de los paneles. Sola es la normal; con `BOLD`, la enfatizada; con `SMALL`, la pequeña.
+/// textos de los paneles. Sola es la normal; con `BOLD`, la enfatizada; con `SMALL`, la pequeña
+/// (la de los tooltips), y con `SMALL | BOLD`, la pequeña enfatizada.
 /// Sus caracteres no miden todos lo mismo: el avance de cada uno lo da `Fonts::advance`.
 pub const UI: u8 = 16;
 
@@ -65,9 +66,9 @@ pub struct Fonts {
     badge_key: FontKey,
     badge_size: Size,
     badge: Cell,
-    /// La fuente del sistema: normal, enfatizada, pequeña, la grande (normal y enfatizada) y la
-    /// compacta.
-    ui: [system::Face; 6],
+    /// La fuente del sistema: normal, enfatizada, pequeña, la grande (normal y enfatizada), la
+    /// compacta y la pequeña enfatizada.
+    ui: [system::Face; 7],
     /// Avances ya medidos de la fuente del sistema, por carácter y cara.
     advances: RefCell<HashMap<(char, u8), f32>>,
     /// Medidas de celda en píxeles físicos.
@@ -178,6 +179,7 @@ impl Fonts {
                 system::Face::new(false, (px * HERO_RATIO).round().max(1.0)),
                 system::Face::new(true, (px * HERO_RATIO).round().max(1.0)),
                 system::Face::new(false, ((px * UI_RATIO).round() - scale).max(1.0)),
+                system::Face::new(true, (px * UI_SMALL_RATIO).round().max(1.0)),
             ],
             advances: RefCell::new(HashMap::new()),
             cell_w,
@@ -257,7 +259,7 @@ fn ui_face(style: u8) -> usize {
     } else if style & COMPACT != 0 {
         5
     } else if style & SMALL != 0 {
-        2
+        if style & BOLD != 0 { 6 } else { 2 }
     } else {
         (style & BOLD) as usize
     }

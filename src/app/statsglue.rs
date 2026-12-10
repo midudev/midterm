@@ -82,7 +82,7 @@ impl App {
         let g = self.gfx.as_ref()?;
         let size = g.window.inner_size();
         let (w, h) = (size.width as f32, size.height as f32);
-        let (x0, _) = self.bar_origin();
+        let x0 = self.sidebar_width();
         let top = self.layout.bar.as_ref().map_or(0.0, |b| b.height);
         Some(Rect::new(x0, top, (w - x0).max(1.0), (h - top).max(1.0)))
     }

@@ -455,26 +455,20 @@ impl StatsView {
 
 /// El botón de la barra de pestañas que abre la página, como los de los paneles (puertos,
 /// procesos): resaltado mientras está abierta.
-pub fn draw_bar_button(ctx: &mut Ctx, r: Rect, open: bool, hover: Option<(f32, f32)>) {
+/// `over`: cuánto está encendido bajo el ratón (0 a 1, con un fundido).
+pub fn draw_bar_button(ctx: &mut Ctx, r: Rect, open: bool, over: f32) {
     if r.w <= 0.0 {
         return;
     }
     let theme = ctx.theme;
     let radius = (6.0 * ctx.scale).round();
-    let over = hover.is_some_and(|(x, y)| r.contains(x, y));
     if open {
         ctx.rounded(L_UI, r, radius, theme.accent.alpha(0.18));
-    } else if over {
-        ctx.rounded(L_UI, r, radius, theme.chrome.mix(theme.fg, 0.08));
+    } else if over > 0.0 {
+        ctx.rounded(L_UI, r, radius, theme.chrome.mix(theme.fg, 0.08).alpha(over));
     }
     let px = (r.h * 0.52).round();
-    let color = if open {
-        theme.accent
-    } else if over {
-        theme.fg
-    } else {
-        theme.muted
-    };
+    let color = if open { theme.accent } else { theme.muted.mix(theme.fg, over) };
     if let Some(g) = ctx.renderer.icon(Icon::Chart, px as u32) {
         ctx.frame.glyph(L_UI, &g, (r.x + (r.w - px) / 2.0).round(), (r.y + (r.h - px) / 2.0).round(), color);
     }
@@ -565,6 +559,7 @@ fn family_color(f: Family, theme: &Theme) -> Color {
         Family::Mistral => Color::rgb(0xF5, 0x82, 0x20),
         Family::Moonshot => Color::rgb(0x2E, 0x90, 0xFA),
         Family::Meta => Color::rgb(0x00, 0x81, 0xFB),
+        Family::MiniMax => Color::rgb(0xF0, 0x3B, 0x5D),
         Family::Other => theme.muted,
     }
 }
@@ -845,18 +840,27 @@ fn spark(ctx: &mut Ctx, m: &Metrics, pen: &Pen, series: &[u64], r: Rect, c: Colo
     let group = series.len().div_ceil(max_bars).max(1);
     let vals: Vec<u64> = series.chunks(group).map(|c| c.iter().sum()).collect();
     let max = vals.iter().copied().max().unwrap_or(0).max(1) as f32;
-    let pitch = r.w / vals.len() as f32;
-    let bw = (pitch * 0.72).floor().clamp(m.line, (m.u * 0.7).round());
+    let bw = (r.w / vals.len() as f32 * 0.72).floor().clamp(m.line, (m.u * 0.7).round());
     let base = r.y + r.h;
     pen.rect(ctx, Rect::new(r.x, base - m.line, r.w, m.line), c.alpha(0.35));
-    for (i, v) in vals.iter().enumerate() {
+    for (v, bx) in vals.iter().zip(flush_bars(r.x, r.w, vals.len(), bw)) {
         if *v == 0 {
             continue;
         }
         let h = ((*v as f32 / max) * r.h).max(2.0 * m.line).round();
-        let bx = (r.x + i as f32 * pitch + (pitch - bw) / 2.0).round();
         pen.rect(ctx, Rect::new(bx, base - h, bw, h), c);
     }
+}
+
+/// Dónde empieza cada una de `n` barras de ancho `bw` repartidas en `[x, x + w]` de borde a
+/// borde: la primera en `x` y la última acabando en `x + w`, alineadas con lo de encima y lo de
+/// debajo (una sola, centrada).
+fn flush_bars(x: f32, w: f32, n: usize, bw: f32) -> Vec<f32> {
+    if n <= 1 {
+        return vec![(x + (w - bw) / 2.0).round(); n];
+    }
+    let step = (w - bw) / (n - 1) as f32;
+    (0..n).map(|i| (x + i as f32 * step).round()).collect()
 }
 
 /// Tokens por día: la entrada hacia arriba y la salida hacia abajo, cada una con su escala.
@@ -904,13 +908,20 @@ fn days_chart(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, out: &mut Out, s
     pen.text(ctx, x, axis + h_out - 2.0 * m.small_h + m.line, &compact(max_out), theme.fg, SMALL);
     pen.text(ctx, x, axis + h_out - m.small_h + m.line, t(S::StatsOutputShort), theme.accent, SMALL);
     let n = bins.len().max(1) as f32;
-    let pitch = plot.w / n;
     // Con pocas barras (7 días), no más anchas que esto.
-    let bw = (pitch * 0.68).floor().clamp(m.line, (m.u * 1.6).round());
+    let bw = (plot.w / n * 0.68).floor().clamp(m.line, (m.u * 1.6).round());
+    // De borde a borde del gráfico; cada columna (la que se resalta) llega hasta la mitad del
+    // hueco con sus vecinas.
+    let xs = flush_bars(plot.x, plot.w, bins.len(), bw);
+    let col_x = |i: usize| match i {
+        0 => plot.x,
+        _ if i >= xs.len() => plot.x + plot.w,
+        _ => ((xs[i - 1] + bw + xs[i]) / 2.0).round(),
+    };
     for (i, b) in bins.iter().enumerate() {
-        let cx = plot.x + i as f32 * pitch;
-        let bx = (cx + (pitch - bw) / 2.0).round();
-        let col = Rect::new(cx.round(), y, pitch.ceil(), h_in + m.line + h_out);
+        let bx = xs[i];
+        let (c0, c1) = (col_x(i), col_x(i + 1));
+        let col = Rect::new(c0, y, c1 - c0, h_in + m.line + h_out);
         if out.hover == Some(Hit::Bin(i)) {
             pen.rect(ctx, col, pal.lit);
         }
@@ -939,21 +950,23 @@ fn days_chart(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, out: &mut Out, s
         .map(|(i, b)| if i + 1 == bins.len() && !weekly { t(S::StatsToday).to_string() } else { short_date(b.start) })
         .collect();
     let widest = each.iter().map(|l| ctx.text_width_in(l, SMALL)).fold(0.0, f32::max);
+    // Centrada bajo su barra sin salirse del gráfico: la primera y la última quedan a ras.
+    let under = |i: usize, lw: f32| (xs[i] + (bw - lw) / 2.0).clamp(plot.x, plot.x + plot.w - lw).round();
+    let pitch = if xs.len() > 1 { xs[1] - xs[0] } else { plot.w };
     if !weekly && widest + m.cw < pitch {
         for (i, label) in each.iter().enumerate() {
             let lw = ctx.text_width_in(label, SMALL);
-            pen.text(ctx, (plot.x + i as f32 * pitch + (pitch - lw) / 2.0).round(), y, label, theme.muted, SMALL);
+            pen.text(ctx, under(i, lw), y, label, theme.muted, SMALL);
         }
     } else if let (Some(first), Some(last)) = (bins.first(), bins.last()) {
         pen.text(ctx, plot.x, y, &date(first.start), theme.muted, SMALL);
         let today = if weekly { date(last.start) } else { t(S::StatsToday).to_string() };
         pen.text_right(ctx, plot.x + plot.w, y, &today, theme.muted, SMALL);
         if bins.len() >= 5 {
-            let mid = &bins[bins.len() / 2];
-            let label = date(mid.start);
+            let mid = bins.len() / 2;
+            let label = date(bins[mid].start);
             let lw = ctx.text_width_in(&label, SMALL);
-            let mx = plot.x + (bins.len() / 2) as f32 * pitch + (pitch - lw) / 2.0;
-            pen.text(ctx, mx.round(), y, &label, theme.muted, SMALL);
+            pen.text(ctx, under(mid, lw), y, &label, theme.muted, SMALL);
         }
     }
     *out.bins = bins;
@@ -972,36 +985,38 @@ fn heatmap(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, out: &mut Out, s: &
     let mut y = heading(ctx, m, pen, x, w, y, t(S::StatsWhen), &note);
     let label_w = (m.cw * 2.4).round();
     let g = (2.0 * m.s).round().max(1.0);
-    let cell_w = ((w - label_w) / 24.0).floor();
-    let cell_h = (cell_w - g).min((m.u * 0.82).round()).max(2.0);
+    // Las 24 casillas llenan el ancho: la última acaba en `x + w`, como lo demás.
+    let x0 = x + label_w;
+    let pitch = (w - label_w + g) / 24.0;
+    let col = |h: usize| (x0 + h as f32 * pitch).round();
+    let cell_h = ((pitch - g).floor()).min((m.u * 0.82).round()).max(2.0);
     let letters: Vec<char> = t(S::StatsDayLetters).chars().collect();
     for (d, row) in s.heat.iter().enumerate() {
         let ry = y + d as f32 * (cell_h + g);
         let l = letters.get(d).copied().unwrap_or(' ').to_string();
         pen.text(ctx, x, (ry + (cell_h - m.small_h) / 2.0).round(), &l, theme.muted, SMALL);
         for (h, &v) in row.iter().enumerate() {
-            let cx = x + label_w + h as f32 * cell_w;
-            let r = Rect::new(cx, ry, cell_w - g, cell_h);
+            let (cx, next) = (col(h), col(h + 1));
+            let r = Rect::new(cx, ry, next - cx - g, cell_h);
             let c = if v == 0 || max == 0 { pal.track } else { heat_color(pal, theme, v as f32 / max as f32) };
             pen.rounded(ctx, r, (2.0 * m.s).round(), c);
             if out.hover == Some(Hit::Heat(d, h)) {
                 pen.rect(ctx, Rect::new(r.x, r.y + r.h + m.line, r.w, m.line), theme.fg);
             }
-            out.hit(pen, Rect::new(cx, ry, cell_w, cell_h + g), Hit::Heat(d, h));
+            out.hit(pen, Rect::new(cx, ry, next - cx, cell_h + g), Hit::Heat(d, h));
         }
     }
     y += 7.0 * (cell_h + g) + (m.u * 0.2).round();
     let mut hours_end = 0.0;
     for h in [0, 6, 12, 18] {
-        let hx = x + label_w + h as f32 * cell_w;
-        hours_end = pen.text(ctx, hx.round(), y, &h.to_string(), theme.muted, SMALL);
+        hours_end = pen.text(ctx, col(h), y, &h.to_string(), theme.muted, SMALL);
     }
     // Leyenda, de menos a más: junto a las horas si cabe y, si no, debajo.
     let sq = (m.small_h * 0.62).round();
     let (less, more) = (t(S::StatsLess), t(S::StatsMore));
-    let right = x + label_w + 24.0 * cell_w - g;
+    let right = x + w;
     let gap = (m.cw * 0.6).round();
-    let legend_w = ctx.text_width_in(less, SMALL) + ctx.text_width_in(more, SMALL) + 2.0 * gap + 4.0 * (sq + g);
+    let legend_w = ctx.text_width_in(less, SMALL) + ctx.text_width_in(more, SMALL) + 2.0 * gap + 4.0 * sq + 3.0 * g;
     let mut ly = y;
     if right - legend_w < hours_end + m.cw * 1.5 {
         ly += (m.small_h * 1.3).round();
@@ -1488,7 +1503,7 @@ fn how_counted(ctx: &mut Ctx, m: &Metrics, _pal: &Pal, pen: &Pen, sources: &str,
     y
 }
 
-/// «Claude Code, Codex y Grok CLI»: los agentes de los que hay registros.
+/// «Claude Code, Codex y Grok Build»: los agentes de los que hay registros.
 fn sources_text(tasks: &[super::Task]) -> String {
     let mut seen: Vec<Agent> = Vec::new();
     for t in tasks {
@@ -1784,7 +1799,8 @@ fn draw_tooltip(ctx: &mut Ctx, m: &Metrics, pal: &Pal, area: Rect, at: (f32, f32
     let lines: Vec<(String, u8, Color)> = lines
         .iter()
         .map(|(l, strong)| {
-            let style = if *strong { BOLD } else { SMALL };
+            // Como los demás tooltips, con la letra pequeña: el titular, en su enfatizada.
+            let style = if *strong { SMALL | font::BOLD } else { SMALL };
             (ctx.fit(l, max_w, style), style, if *strong { theme.fg } else { theme.muted })
         })
         .collect();

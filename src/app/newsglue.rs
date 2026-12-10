@@ -65,9 +65,11 @@ fn news_notice(u: Updated, now: Instant) -> Notice {
         text: i18n::tf(S::NewsUpdatedTo, &[&u.to]),
         permission: false,
         detail: None,
+        detail_mono: false,
         state: State::Idle,
         until: now + smart::NOTICE_NEWS_FOR,
         born: now,
+        synced: None,
         slot: None,
         news: Some(u),
     }

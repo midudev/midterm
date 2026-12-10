@@ -65,6 +65,9 @@ impl Fade {
     /// Cuánto se ve ahora (0–1). Avanza a ritmo fijo, también si cambia de sentido a medio
     /// camino (la curva suave la ponen `Vis::room` y `Vis::alpha`).
     fn amount(&self, now: Instant) -> f32 {
+        if crate::anim::off() {
+            return if self.shown { 1.0 } else { 0.0 };
+        }
         let step = now.saturating_duration_since(self.since).as_secs_f32() / FADE.as_secs_f32();
         if self.shown {
             (self.from + step).min(1.0)
@@ -230,6 +233,9 @@ pub struct Sidebar {
     pub chosen: Option<f32>,
     /// Se está arrastrando su borde.
     pub resize: Option<Resize>,
+    /// Abriéndose o cerrándose (`rect` es lo que se ve ya): el ancho que tiene abierta. Lo de
+    /// dentro va a ese ancho, tras el borde, y se funde, como al estrecharla arrastrando.
+    pub sliding: Option<f32>,
     /// El ratón está sobre su borde (se resalta: se puede agarrar).
     pub edge_hover: bool,
     /// Tiene el teclado (se le ha hecho clic o se ha llegado con ⇧⌘A).
@@ -272,6 +278,7 @@ impl Sidebar {
             open: open_by_default(),
             chosen: None,
             resize: None,
+            sliding: None,
             edge_hover: false,
             focused: false,
             list: SmartPane::new(Kind::Agents),
@@ -482,23 +489,17 @@ impl Sidebar {
         }
     }
 
-    /// Atajos con ⌘ de la barra enfocada: ⌘F busca y ⌘⌫ borra la búsqueda. `None`: son de la App.
+    /// Atajos con ⌘ de la barra enfocada: ⌘⌫ borra la búsqueda (⌘F busca en el panel, y los
+    /// agentes, ⇧⌘F). `None`: son de la App.
     pub fn cmd_key(&mut self, ev: &KeyEvent) -> Option<Intent> {
         if ev.logical_key == Key::Named(NamedKey::Backspace) {
             self.query.clear();
             return Some(self.changed());
         }
-        match ev.key_without_modifiers().as_ref() {
-            Key::Character(c) if c.eq_ignore_ascii_case("f") => {
-                self.account = None;
-                self.searching = true;
-                Some(Intent::Redraw)
-            },
-            _ => None,
-        }
+        None
     }
 
-    /// Abre el buscador de agentes (como ⌘F con la barra enfocada).
+    /// Abre el buscador de agentes (⇧⌘F).
     pub fn focus_search(&mut self) {
         self.account = None;
         self.searching = true;
@@ -699,17 +700,19 @@ impl Sidebar {
         let theme = ctx.theme;
         let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
         let line = s.round().max(1.0);
-        let bg = theme.chrome.mix(theme.fg, 0.04);
-        let bg = Color([bg.0[0], bg.0[1], bg.0[2], 1.0]);
+        // Del mismo fondo que la ventana (negro puro en el tema oscuro), sin nada que la separe.
+        let bg = Color([theme.chrome.0[0], theme.chrome.0[1], theme.chrome.0[2], 1.0]);
         ctx.rect(L_TERM, rect, bg);
-        // El borde, que se agarra para cambiar el ancho: resaltado (como un divisor) al pasar por
-        // encima o arrastrándolo.
+        // El borde, que se agarra para cambiar el ancho: invisible en reposo; resaltado (como un
+        // divisor) al pasar por encima o arrastrándolo.
         let grip = match (self.resize.is_some(), self.edge_hover) {
-            (true, _) => crate::draw::Grip::Drag,
-            (_, true) => crate::draw::Grip::Hover,
-            _ => crate::draw::Grip::Rest,
+            (true, _) => Some(crate::draw::Grip::Drag),
+            (_, true) => Some(crate::draw::Grip::Hover),
+            _ => None,
         };
-        crate::draw::draw_grip(ctx, Rect::new(rect.x + rect.w - line, rect.y, line, rect.h), grip);
+        if let Some(grip) = grip {
+            crate::draw::draw_grip(ctx, Rect::new(rect.x + rect.w - line, rect.y, line, rect.h), grip);
+        }
         let bar_h = crate::draw::bar_height(ctx.fonts, s);
         if self.view == View::Archived && archived.is_empty() {
             self.armed = false;
@@ -724,13 +727,16 @@ impl Sidebar {
         // Arrastrando el borde por debajo del mínimo, lo de dentro no se estruja: se queda a su
         // ancho mínimo, se va por la izquierda tras el borde y se funde. Fundido del todo, soltar
         // la pliega. El botón de plegar no se mueve ni se funde: es lo que quedará.
-        let (rect, alpha) = match self.resize {
-            Some(_) => {
+        let (rect, alpha) = match (&self.resize, self.sliding) {
+            (Some(_), _) => {
                 let full = rect.w.max((MIN_W * s).round());
                 // Al cuadrado: se nota en cuanto pasa del mínimo.
                 (Rect::new(rect.x + rect.w - full, rect.y, full, rect.h), presence(rect.w, s).powi(2))
             },
-            None => (rect, 1.0),
+            (None, Some(full)) if full > rect.w => {
+                (Rect::new(rect.x + rect.w - full, rect.y, full, rect.h), (rect.w / full).powi(2))
+            },
+            _ => (rect, 1.0),
         };
         let inside = ctx.frame.mark();
 
@@ -738,12 +744,10 @@ impl Sidebar {
         let top = self.draw_header(ctx, rect, bar_h + ch * 0.35, data, archived.len(), bg);
         // Medidas del pie (y de la fila de cuentas).
         let pad = (cw * 1.0).round();
-        let hh = (ch * 1.9).round();
-        let ui = ctx.fonts.cell(font::UI);
-        let ipx = (hh * 0.5).round();
+        let hh = (ch * 1.7).round();
 
-        // La lista, entre la cabecera y el pie.
-        let fh = (ch * 2.6).round();
+        // La lista, entre la cabecera y el pie. El pie y la fila de cuentas, del mismo alto.
+        let fh = (ch * 2.2).round();
         let foot = Rect::new(rect.x, (rect.y + rect.h - fh).max(top), rect.w - line, fh);
         let row_h = if accounts.is_empty() || foot.y - top < 2.0 * fh { 0.0 } else { fh };
         let account_row = Rect::new(foot.x, foot.y - row_h, foot.w, row_h);
@@ -781,6 +785,9 @@ impl Sidebar {
         if on || over {
             ctx.rounded(L_PANE_UI, fb, (6.0 * s).round(), theme.fg.alpha(if on { 0.08 } else { 0.05 }));
         }
+        let foot_font = font::UI | font::SMALL;
+        let small = ctx.fonts.cell(foot_font);
+        let ipx = (small.h * 0.85).round();
         let fix = fb.x + (cw * 0.5).round();
         if let Some(g) = ctx.renderer.icon(Icon::Archive, ipx as u32) {
             let c = if on {
@@ -792,17 +799,15 @@ impl Sidebar {
             };
             ctx.frame.glyph(L_PANE_UI, &g, fix, (fb.y + (hh - ipx) / 2.0).round(), c);
         }
-        let small = ctx.fonts.cell(font::UI | font::SMALL);
         let count = if archived.is_empty() { String::new() } else { archived.len().to_string() };
-        let count_w = ctx.text_width_in(&count, font::UI | font::SMALL);
+        let count_w = ctx.text_width_in(&count, foot_font);
         let count_x = (fb.x + fb.w - (cw * 0.8).round() - count_w).round();
         let ltx = fix + ipx + (cw * 0.7).round();
-        let fty = (fb.y + (hh - ui.h) / 2.0).round();
-        let label = ctx.fit(t(S::SideArchived), count_x - cw - ltx, font::UI);
-        ctx.text(L_PANE_UI, ltx, fty, &label, if on || over { theme.fg } else { theme.muted }, font::UI);
+        let fty = (fb.y + (hh - small.h) / 2.0).round();
+        let label = ctx.fit(t(S::SideArchived), count_x - cw - ltx, foot_font);
+        ctx.text(L_PANE_UI, ltx, fty, &label, if on || over { theme.fg } else { theme.muted }, foot_font);
         if !count.is_empty() {
-            let cy = fty + (ui.baseline - small.baseline).round();
-            ctx.text(L_PANE_UI, count_x, cy, &count, theme.muted, font::UI | font::SMALL);
+            ctx.text(L_PANE_UI, count_x, fty, &count, theme.muted, foot_font);
         }
         self.hits.push((fb, Hit::Archive));
         if row_h > 0.0 {
@@ -832,7 +837,7 @@ impl Sidebar {
                 // Encima del botón: debajo se saldría de la ventana (`draw_tooltip` lo pone a
                 // 6 pt bajo lo que se le da).
                 let (label, keys) = if on { (S::SideBackToAgents, "esc") } else { (S::SideShowArchived, "") };
-                let above = (fb.y - (ch * 1.8).round() - 12.0 * s).round();
+                let above = (fb.y - smart::tooltip_height(ctx.fonts) - 12.0 * s).round();
                 Some((Rect::new(fb.x, above, fb.w, 0.0), t(label), keys))
             },
             None => match self.view {

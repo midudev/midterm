@@ -174,13 +174,6 @@ impl App {
                 });
             }
         }
-        // Con el foco en un panel sin agente (un terminal al lado, el propio panel de agentes),
-        // los de la pestaña activa.
-        if !out.iter().any(|a| a.current) {
-            for a in out.iter_mut().filter(|a| a.here) {
-                a.current = true;
-            }
-        }
         smart::group_agents(&mut out, &self.sidebar_usage);
         (out, unseen)
     }
@@ -359,6 +352,8 @@ impl App {
                 at(due);
             }
         }
+        // Si un agente en espera termina de pintar su diálogo o sale de la espera, se refleja al instante.
+        self.sync_waiting_notices(now);
         // El aviso bajo el ratón espera a que salga.
         let held = if self.mouse.outside { None } else { self.notice_at(self.mouse.pos.0, self.mouse.pos.1) };
         let held = held.map(|(p, _)| p);
@@ -373,7 +368,9 @@ impl App {
             at(now + FLASH_FRAME);
         }
         // Y si no, hasta que al primero le toque irse.
-        let leave = |n: &Notice| n.until.checked_sub(smart::NOTICE_OUT).unwrap_or(n.until);
+        // (Sin animaciones no se va deslizándose: se quita al caducar.)
+        let out = if crate::anim::off() { Duration::ZERO } else { smart::NOTICE_OUT };
+        let leave = |n: &Notice| n.until.checked_sub(out).unwrap_or(n.until);
         if let Some(t) = self.notices.iter().filter(|n| Some(n.pane) != held).map(leave).filter(|t| *t > now).min() {
             at(t);
         }
@@ -636,6 +633,7 @@ impl App {
                 self.go_to_pane(pane);
             },
             Intent::Archive(pane) => self.archive_agent(pane),
+            Intent::NewIn(pane) => self.new_home_tab(self.panes.get(&pane).and_then(|p| p.cwd())),
             // Esc, como al pulsarlo en el panel del agente (Claude Code y Codex paran el turno).
             Intent::Interrupt(pane) => {
                 if let Some(p) = self.panes.get(&pane) {
@@ -688,6 +686,10 @@ impl App {
     pub(super) fn flash_alpha(&self) -> Option<(usize, f32)> {
         let (pane, start) = self.flash.filter(|_| !self.occluded)?;
         let t = start.elapsed();
+        // Sin animaciones, encendido del todo lo que dura y luego nada.
+        if crate::anim::off() {
+            return (t < FLASH_IN + FLASH_OUT).then_some((pane, 1.0));
+        }
         let ease = |x: f32| {
             let x = x.clamp(0.0, 1.0);
             x * x * (3.0 - 2.0 * x)
@@ -708,6 +710,9 @@ impl App {
             self.flash = None;
             return None;
         }
+        if crate::anim::off() {
+            return self.flash.map(|(_, start)| start + FLASH_IN + FLASH_OUT);
+        }
         Some(Instant::now() + FLASH_FRAME)
     }
 
@@ -724,6 +729,60 @@ impl App {
         }
     }
 
+    /// ¿Hay un aviso activo esperando respuesta del panel `pane`?
+    pub(super) fn has_waiting_notice(&self, pane: usize) -> bool {
+        self.notices.iter().any(|n| n.pane == pane && n.state == State::Waiting && n.news.is_none())
+    }
+
+    /// Actualiza los avisos en espera si el terminal ha seguido pintando tras `OSC 7501` (por
+    /// ejemplo, dentro de una actualización sincronizada) o los quita si el agente ya no espera.
+    pub(super) fn sync_waiting_notices(&mut self, now: Instant) {
+        if !self.notices.iter().any(|n| n.state == State::Waiting && n.news.is_none()) {
+            return;
+        }
+        let mut changed = false;
+        let mut cleared = Vec::new();
+        self.notices.retain_mut(|n| {
+            if n.state != State::Waiting || n.news.is_some() {
+                return true;
+            }
+            let Some(p) = self.panes.get(&n.pane) else { return true };
+            let sh = p.shared.lock();
+            let Some(st) = agentstatus::status(&sh, p.agent, now) else {
+                cleared.push(n.pane);
+                changed = true;
+                return false;
+            };
+            if st.state != State::Waiting {
+                cleared.push(n.pane);
+                changed = true;
+                return false;
+            }
+            if sh.last_output != n.synced {
+                let w = waiting_notice_content(&st, &sh.term);
+                if n.text != w.text
+                    || n.detail != w.detail
+                    || n.detail_mono != w.detail_mono
+                    || n.permission != w.permission
+                {
+                    n.text = w.text;
+                    n.detail = w.detail;
+                    n.detail_mono = w.detail_mono;
+                    n.permission = w.permission;
+                    changed = true;
+                }
+                n.synced = sh.last_output;
+            }
+            true
+        });
+        for pane in cleared {
+            crate::notify::clear(pane);
+        }
+        if changed {
+            self.redraw_all();
+        }
+    }
+
     /// Un agente te necesita (`done: None`) o ha terminado un turno. Si no lo estás viendo, se
     /// avisa: dentro de la ventana con midterm delante y, si no, con un aviso de macOS.
     pub(super) fn agent_event(&mut self, pane: usize, done: Option<(bool, f32)>) {
@@ -735,41 +794,45 @@ impl App {
             return;
         }
         let Some(p) = self.panes.get(&pane) else { return };
-        let (st, screen_preview) = {
+        if done.is_none() {
+            // Para que el siguiente volcado del PTY (el cuadro de Ink tras OSC 7501) despierte y
+            // complete la pregunta o comando aunque el panel esté en otra pestaña.
+            p.dirty.store(false, std::sync::atomic::Ordering::Release);
+        }
+        let (st, waiting, synced) = {
             let sh = p.shared.lock();
             let st = agentstatus::status(&sh, p.agent, Instant::now());
-            let preview = extract_permission_preview(&sh.term);
-            (st, preview)
+            let waiting = st.as_ref().filter(|_| done.is_none()).map(|st| waiting_notice_content(st, &sh.term));
+            (st, waiting, sh.last_output)
         };
         let Some(st) = st else { return };
         let place = p.cwd_label.clone();
         let title = if place.is_empty() { st.name.clone() } else { format!("{} · {}", st.name, place) };
-        let permission = done.is_none() && st.state == State::Waiting && st.kind.as_deref() == Some("permission");
-        let detail = if permission {
-            screen_preview.or_else(|| st.msg.clone())
-        } else {
-            None
-        };
-        let (state, text) = match done {
-            Some((ok, secs)) => {
+        let (state, text, detail, detail_mono, permission) = match (done, waiting) {
+            (Some((ok, secs)), _) => {
                 let d = agentstatus::duration(Duration::from_secs_f32(secs.max(0.0)));
-                (State::Done(ok), i18n::tf(if ok { S::SmartDoneIn } else { S::SmartFailedIn }, &[&d]))
+                (State::Done(ok), i18n::tf(if ok { S::SmartDoneIn } else { S::SmartFailedIn }, &[&d]), None, false, false)
             },
-            None => {
-                let mut text = agentstatus::state_text(&st).to_string();
-                if let Some(msg) = &st.msg {
-                    if detail.as_deref() != Some(msg.as_str()) {
-                        text = format!("{text} · {msg}");
-                    }
-                }
-                (State::Waiting, text)
-            },
+            (None, Some(w)) => (State::Waiting, w.text, w.detail, w.detail_mono, w.permission),
+            (None, None) => (State::Waiting, agentstatus::state_text(&st).to_string(), None, false, false),
         };
         let app_active = self.windows().any(|w| w.focused);
         if app_active {
+            let now = Instant::now();
+            let until = now + if done.is_none() { smart::NOTICE_PERM_FOR } else { smart::NOTICE_FOR };
+            if done.is_none() {
+                if let Some(existing) = self.notices.iter_mut().find(|n| n.pane == pane && n.state == State::Waiting) {
+                    existing.text = text;
+                    existing.detail = detail;
+                    existing.detail_mono = detail_mono;
+                    existing.permission = permission;
+                    existing.synced = synced;
+                    existing.until = until;
+                    self.redraw_all();
+                    return;
+                }
+            }
             self.notices.retain(|n| n.pane != pane);
-            let born = Instant::now();
-            let until = born + if permission { smart::NOTICE_PERM_FOR } else { smart::NOTICE_FOR };
             let notice = Notice {
                 pane,
                 agent: st.agent,
@@ -778,9 +841,11 @@ impl App {
                 text,
                 permission,
                 detail,
+                detail_mono,
                 state,
                 until,
-                born,
+                born: now,
+                synced,
                 slot: None,
                 news: None,
             };
@@ -789,7 +854,11 @@ impl App {
             self.redraw_all();
         } else {
             if self.cfg.agent_notifications {
-                crate::notify::send(pane, &title, &text);
+                let body = match &detail {
+                    Some(d) => format!("{text}\n{d}"),
+                    None => text,
+                };
+                crate::notify::send(pane, &title, &body);
             }
             if done.is_none() {
                 if let Some(g) = &self.gfx {
@@ -827,8 +896,245 @@ impl App {
     }
 }
 
-/// Extrae una línea corta con el comando o acción que un agente pide aprobar en la pantalla visible.
-fn extract_permission_preview(term: &alacritty_terminal::Term<crate::pane::EventProxy>) -> Option<String> {
+/// Qué enseñar en el aviso cuando el agente espera una decisión o respuesta del usuario.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct WaitingContent {
+    pub(super) text: String,
+    pub(super) detail: Option<String>,
+    pub(super) detail_mono: bool,
+    pub(super) permission: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum OscWaiting<'a> {
+    Permission { tool: Option<&'a str>, target: Option<&'a str> },
+    Question { question: Option<&'a str>, options: Option<&'a str> },
+    Other(&'a str),
+    None,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ScreenPrompt {
+    tool: Option<String>,
+    question: Option<String>,
+    command: Option<String>,
+    options: Option<String>,
+    is_question: bool,
+}
+
+pub(super) fn waiting_notice_content(
+    st: &agentstatus::Status,
+    term: &alacritty_terminal::Term<crate::pane::EventProxy>,
+) -> WaitingContent {
+    let screen = extract_waiting_screen(term);
+    compose_waiting_content(st.kind.as_deref(), st.msg.as_deref(), screen.as_ref())
+}
+
+fn compose_waiting_content(
+    kind: Option<&str>,
+    msg: Option<&str>,
+    screen: Option<&ScreenPrompt>,
+) -> WaitingContent {
+    if kind == Some("auth") {
+        let detail = msg.and_then(agentstatus::clean_msg).map(str::to_owned);
+        return WaitingContent {
+            text: i18n::t(S::AgentNeedsLogin).to_string(),
+            detail,
+            detail_mono: false,
+            permission: false,
+        };
+    }
+
+    let osc = parse_osc_waiting(kind, msg);
+    // Una pregunta con varias opciones (`AskUserQuestion` o entrada MCP) no se contesta con Aprobar/Rechazar.
+    if let OscWaiting::Question { question, options } = osc {
+        let q = question
+            .map(str::to_owned)
+            .or_else(|| screen.and_then(|s| s.question.clone()))
+            .unwrap_or_else(|| i18n::t(S::AgentNeedsAnswer).to_string());
+        let opts = options.map(str::to_owned).or_else(|| screen.and_then(|s| s.options.clone()));
+        return WaitingContent { text: q, detail: opts, detail_mono: false, permission: false };
+    }
+
+    if let Some(s) = screen.filter(|s| s.is_question && matches!(osc, OscWaiting::Permission { target: None, .. } | OscWaiting::None)) {
+        let q = s.question.clone().unwrap_or_else(|| i18n::t(S::AgentNeedsAnswer).to_string());
+        return WaitingContent { text: q, detail: s.options.clone(), detail_mono: false, permission: false };
+    }
+
+    match osc {
+        OscWaiting::Permission { tool, target } => {
+            let tool = tool.or_else(|| screen.and_then(|s| s.tool.as_deref()));
+            let ask = ask_for_tool(tool);
+            let screen_q = screen.and_then(|s| s.question.as_deref()).filter(|q| {
+                // Evita repetir el propio comando si ya va en la caja inferior.
+                target.is_none_or(|t| !same_snippet(q, t))
+            });
+            let text = match screen_q {
+                Some(q) if q.ends_with('?') => q.to_string(),
+                Some(desc) => format!("{ask} · {desc}"),
+                None => ask,
+            };
+            let detail = target
+                .map(str::to_owned)
+                .or_else(|| screen.and_then(|s| s.command.clone()))
+                .filter(|d| !same_snippet(d, &text));
+            WaitingContent { text, detail, detail_mono: true, permission: true }
+        },
+        OscWaiting::Other(m) => {
+            let q = screen.and_then(|s| s.question.clone());
+            match q {
+                Some(question) => WaitingContent {
+                    text: question,
+                    detail: Some(m.to_string()).filter(|d| !same_snippet(d, m)),
+                    detail_mono: false,
+                    permission: false,
+                },
+                None => WaitingContent {
+                    text: m.to_string(),
+                    detail: screen.and_then(|s| s.options.clone()),
+                    detail_mono: false,
+                    permission: false,
+                },
+            }
+        },
+        OscWaiting::None => {
+            if let Some(s) = screen {
+                if !s.is_question && (s.command.is_some() || s.tool.is_some()) {
+                    let ask = ask_for_tool(s.tool.as_deref());
+                    let text = match s.question.as_deref() {
+                        Some(q) if q.ends_with('?') => q.to_string(),
+                        Some(desc) => format!("{ask} · {desc}"),
+                        None => ask,
+                    };
+                    return WaitingContent {
+                        text,
+                        detail: s.command.clone(),
+                        detail_mono: true,
+                        permission: kind == Some("permission"),
+                    };
+                }
+                if let Some(q) = &s.question {
+                    return WaitingContent {
+                        text: q.clone(),
+                        detail: s.options.clone(),
+                        detail_mono: false,
+                        permission: false,
+                    };
+                }
+            }
+            let permission = kind == Some("permission");
+            let text = if permission {
+                i18n::t(S::AgentNeedsPermission).to_string()
+            } else {
+                i18n::t(S::AgentNeedsAnswer).to_string()
+            };
+            WaitingContent { text, detail: None, detail_mono: false, permission }
+        },
+        OscWaiting::Question { .. } => unreachable!(),
+    }
+}
+
+fn ask_for_tool(tool: Option<&str>) -> String {
+    let Some(t) = tool.map(str::trim).filter(|t| !t.is_empty()) else {
+        return i18n::t(S::AgentNeedsPermission).to_string();
+    };
+    match t.to_ascii_lowercase().as_str() {
+        "bash" | "sh" | "zsh" | "powershell" | "cmd" | "run" => i18n::t(S::NoticeAskBash).to_string(),
+        "edit" | "multiedit" | "notebookedit" => i18n::t(S::NoticeAskEdit).to_string(),
+        "write" => i18n::t(S::NoticeAskWrite).to_string(),
+        "read" => i18n::t(S::NoticeAskRead).to_string(),
+        "webfetch" | "fetch" => i18n::t(S::NoticeAskFetch).to_string(),
+        "network" | "sandbox" => i18n::t(S::NoticeAskNetwork).to_string(),
+        "plan" | "exitplanmode" => i18n::t(S::NoticeAskPlan).to_string(),
+        "trust" => i18n::t(S::NoticeAskTrust).to_string(),
+        _ => i18n::tf(S::NoticeAskTool, &[&t]),
+    }
+}
+
+fn same_snippet(a: &str, b: &str) -> bool {
+    let na: String = a.split_whitespace().collect::<Vec<_>>().join(" ");
+    let nb: String = b.split_whitespace().collect::<Vec<_>>().join(" ");
+    !na.is_empty() && !nb.is_empty() && (na == nb || nb.starts_with(&na) || na.starts_with(&nb))
+}
+
+fn parse_osc_waiting<'a>(kind: Option<&'a str>, msg: Option<&'a str>) -> OscWaiting<'a> {
+    let Some(m) = msg.map(str::trim).filter(|m| !m.is_empty()) else {
+        return if kind == Some("permission") {
+            OscWaiting::Permission { tool: None, target: None }
+        } else {
+            OscWaiting::None
+        };
+    };
+    let low = m.to_ascii_lowercase();
+    if low == "answer question" || low == "input needed" {
+        return OscWaiting::Question { question: None, options: None };
+    }
+    if let Some(rest) = m.strip_prefix("answer:").or_else(|| m.strip_prefix("Answer:")) {
+        let rest = rest.trim();
+        if let Some((q, opts)) = split_question_options(rest) {
+            return OscWaiting::Question { question: Some(q), options: Some(opts) };
+        }
+        return OscWaiting::Question { question: (!rest.is_empty()).then_some(rest), options: None };
+    }
+    if let Some(rest) = m.strip_prefix("MCP input:").or_else(|| m.strip_prefix("mcp input:")) {
+        let rest = rest.trim();
+        return OscWaiting::Question { question: (!rest.is_empty()).then_some(rest), options: None };
+    }
+    match low.as_str() {
+        "permission prompt" | "worker request" => {
+            return OscWaiting::Permission { tool: None, target: None };
+        },
+        "sandbox request" => {
+            return OscWaiting::Permission { tool: Some("network"), target: None };
+        },
+        "approve plan" | "goal proposal" => {
+            return OscWaiting::Permission { tool: Some("plan"), target: None };
+        },
+        "trust this folder" => {
+            return OscWaiting::Permission { tool: Some("trust"), target: None };
+        },
+        "dialog open" => return OscWaiting::None,
+        _ => {},
+    }
+    if let Some(rest) = m.strip_prefix("allow network:").or_else(|| m.strip_prefix("Allow network:")) {
+        let host = rest.trim();
+        return OscWaiting::Permission {
+            tool: Some("network"),
+            target: (!host.is_empty()).then_some(host),
+        };
+    }
+    if let Some(rest) = m.strip_prefix("approve ").or_else(|| m.strip_prefix("Approve ")) {
+        let rest = rest.trim();
+        if let Some((tool, target)) = rest.split_once(": ") {
+            let (tool, target) = (tool.trim(), target.trim());
+            return OscWaiting::Permission {
+                tool: (!tool.is_empty()).then_some(tool),
+                target: (!target.is_empty()).then_some(target),
+            };
+        }
+        return OscWaiting::Permission { tool: (!rest.is_empty()).then_some(rest), target: None };
+    }
+    if kind == Some("permission") {
+        OscWaiting::Permission { tool: None, target: Some(m) }
+    } else {
+        OscWaiting::Other(m)
+    }
+}
+
+/// Separa `"¿Dónde guardar? (Local · iCloud · Preguntar)"` en la pregunta y sus opciones.
+fn split_question_options(s: &str) -> Option<(&str, &str)> {
+    let s = s.trim();
+    if !s.ends_with(')') {
+        return None;
+    }
+    let inner_end = s.len() - 1;
+    let open = s[..inner_end].rfind(" (")?;
+    let q = s[..open].trim();
+    let opts = s[open + 2..inner_end].trim();
+    (!q.is_empty() && opts.contains(" · ")).then_some((q, opts))
+}
+
+fn extract_waiting_screen(term: &alacritty_terminal::Term<crate::pane::EventProxy>) -> Option<ScreenPrompt> {
     use alacritty_terminal::grid::Dimensions;
     use alacritty_terminal::index::{Column, Line, Point};
     let grid = term.grid();
@@ -846,77 +1152,425 @@ fn extract_permission_preview(term: &alacritty_terminal::Term<crate::pane::Event
             lines.push(trimmed.to_owned());
         }
     }
-    pick_permission_line(&lines)
+    parse_waiting_screen(&lines)
 }
 
-fn pick_permission_line(lines: &[String]) -> Option<String> {
-    let is_choice = |l: &str| {
-        let low = l.to_lowercase();
-        low.starts_with("do you want")
-            || low.starts_with("allow ")
-            || low.starts_with("esc to ")
-            || low.starts_with("❯ 1.")
-            || low.starts_with("> 1.")
-            || low.starts_with("1. yes")
-            || low.starts_with("2. yes")
-            || low.starts_with("3. no")
-            || low.starts_with("yes,")
-            || low.starts_with("no,")
-    };
-    // Si aparece una pregunta de confirmación, miramos las líneas inmediatamente anteriores.
-    let anchor = lines.iter().rposition(|l| {
-        let low = l.to_lowercase();
-        low.starts_with("do you want") || low.starts_with("❯ 1.") || low.starts_with("1. yes")
-    });
-    let search = match anchor {
-        Some(idx) if idx > 0 => &lines[idx.saturating_sub(8)..idx],
-        _ => &lines[lines.len().saturating_sub(8)..],
-    };
-    // Preferimos líneas de herramienta o comando (`Bash(...)`, `Edit(...)`, `$ ...`).
-    if let Some(hit) = search.iter().rev().find(|l| {
-        !is_choice(l)
-            && (l.starts_with("Bash")
-                || l.starts_with("Edit")
-                || l.starts_with("Write")
-                || l.starts_with("Read")
-                || l.starts_with("Run")
-                || l.starts_with("$ ")
-                || l.starts_with("❯ "))
-    }) {
-        return Some(hit.chars().take(100).collect());
+/// Analiza las líneas visibles del terminal buscando un cuadro de confirmación o pregunta activo.
+/// Descarta siempre barras de estado, pies de modo (`manual mode on`, `auto mode on`…) y atajos, y
+/// devuelve `None` si aún no se ha pintado ningún diálogo en la pantalla.
+fn parse_waiting_screen(raw_lines: &[String]) -> Option<ScreenPrompt> {
+    let clean: Vec<&str> = raw_lines.iter().map(String::as_str).filter(|l| !is_tui_chrome(l)).collect();
+    if clean.is_empty() {
+        return None;
     }
-    search.iter().rev().find(|l| !is_choice(l) && l.len() >= 3).map(|l| l.chars().take(100).collect())
+    // El diálogo activo siempre va por debajo de los mensajes `⏺` y salidas `⎿` de la conversación.
+    let after_chat = clean
+        .iter()
+        .rposition(|l| l.starts_with('⏺') || l.starts_with('⎿'))
+        .map_or(0, |i| i + 1);
+    let scope = &clean[after_chat.max(clean.len().saturating_sub(20))..];
+    if scope.is_empty() {
+        return None;
+    }
+
+    // Buscamos el inicio del bloque de opciones (`❯ Yes`, `❯ 1. Yes`, `1. Yes`, `❯ 1. Local`…) o
+    // una pregunta explícita de confirmación (`Do you want to…`).
+    let confirm_idx = scope.iter().rposition(|l| is_confirm_question(l));
+    let mut choice_start = None;
+    for (idx, line) in scope.iter().enumerate() {
+        let has_cursor = starts_with_cursor(line);
+        let yn = is_yes_no_choice(line);
+        let num_first = is_choice_number(line, 1);
+        if num_first || (yn && (has_cursor || confirm_idx.is_some_and(|c| idx > c) || scope.get(idx + 1).is_some_and(|n| is_yes_no_choice(n)))) {
+            choice_start = Some(idx);
+            break;
+        }
+    }
+    if choice_start.is_none() && confirm_idx.is_none() {
+        return None;
+    }
+    let choice_idx = choice_start.unwrap_or_else(|| confirm_idx.unwrap() + 1).min(scope.len());
+    let choices = &scope[choice_idx..];
+    let any_yn = choices.iter().any(|l| is_yes_no_choice(l));
+    let numbered_opts = collect_question_options(choices);
+    let is_question = !any_yn && !numbered_opts.is_empty();
+
+    let mut above = scope[..choice_idx].to_vec();
+    let mut tool = None;
+    if let Some(first) = above.first().copied() {
+        if let Some(kind) = match_dialog_header(first) {
+            tool = Some(kind.to_string());
+            above.remove(0);
+        }
+    }
+
+    // Si la última línea antes de las opciones es una pregunta, la separamos (descartando el
+    // genérico «Do you want to proceed?»).
+    let mut question = None;
+    if let Some(&last) = above.last() {
+        if is_generic_proceed(last) {
+            above.pop();
+        } else if last.ends_with('?') {
+            let mut q = above.pop().unwrap().to_string();
+            // Si venía partida en dos líneas en un panel estrecho, unimos la línea anterior.
+            if let Some(&prev) = above.last() {
+                if looks_like_wrapped_question_head(prev, &q) {
+                    let head = above.pop().unwrap();
+                    q = format!("{head} {q}");
+                }
+            }
+            question = Some(q);
+        }
+    }
+
+    // Descartamos notas al pie del cuadro de permisos («Command contains…», «Don't ask again…»).
+    above.retain(|l| !is_dialog_footnote(l));
+
+    let mut command = None;
+    if !above.is_empty() {
+        if above.len() == 1 {
+            let only = above[0];
+            if is_question && question.is_none() {
+                question = Some(only.to_string());
+            } else {
+                command = Some(only.chars().take(240).collect());
+            }
+        } else {
+            // En `Bash command` / `Run command`, una línea suele ser la descripción en lenguaje
+            // natural y las demás el comando.
+            let mut cmd_parts = Vec::new();
+            for l in above {
+                if question.is_none() && looks_like_prose_description(l) && cmd_parts.is_empty() {
+                    question = Some(l.to_string());
+                } else if question.is_none() && looks_like_prose_description(l) && !looks_like_code_or_cmd(l) {
+                    question = Some(l.to_string());
+                } else {
+                    cmd_parts.push(l);
+                }
+            }
+            if !cmd_parts.is_empty() {
+                let joined = cmd_parts.join(" ");
+                command = Some(joined.chars().take(240).collect());
+            }
+        }
+    }
+
+    Some(ScreenPrompt {
+        tool,
+        question,
+        command,
+        options: (!numbered_opts.is_empty() && is_question).then(|| numbered_opts.join(" · ")),
+        is_question,
+    })
+}
+
+fn is_tui_chrome(l: &str) -> bool {
+    let l = l.trim();
+    if l.chars().count() <= 1 {
+        return true;
+    }
+    let low = l.to_lowercase();
+    if low.contains("auto mode on")
+        || low.contains("manual mode on")
+        || low.contains("accept edits on")
+        || low.contains("plan mode on")
+        || low.contains("bypass permissions")
+        || low.contains("narrator off")
+        || low.contains("narrator on")
+        || low.contains("shift+tab")
+        || l.starts_with('⏵')
+        || l.starts_with('⏸')
+        || l.starts_with("⏺ main")
+        || l.starts_with("◯ ")
+    {
+        return true;
+    }
+    if (low.starts_with("week ") || low.starts_with("month ") || low.starts_with("session ")) && l.contains('%') {
+        return true;
+    }
+    if l.contains("━━") && l.contains('%') {
+        return true;
+    }
+    if l.starts_with(['✽', '✻', '✢', '✳', '✶', '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'])
+        && (l.contains('…') || l.ends_with(')'))
+    {
+        return true;
+    }
+    if low.starts_with("esc to ")
+        || low.starts_with("enter to ")
+        || low.starts_with("tab to ")
+        || low.starts_with("space to ")
+        || low.starts_with("use arrow")
+        || low.contains("esc to cancel")
+        || low.contains("enter to confirm")
+        || low.contains("enter to select")
+        || low.contains("ctrl+b to run")
+        || low.contains("ctrl+o to expand")
+        || low.contains("ctrl+e to explain")
+    {
+        return true;
+    }
+    if l.starts_with(['□', '✔', '☑']) && low.contains("submit") {
+        return true;
+    }
+    false
+}
+
+fn starts_with_cursor(l: &str) -> bool {
+    l.starts_with("❯ ") || l.starts_with("› ") || l.starts_with("> ")
+}
+
+fn strip_choice_prefix(l: &str) -> &str {
+    let s = l
+        .strip_prefix('❯')
+        .or_else(|| l.strip_prefix('›'))
+        .or_else(|| l.strip_prefix('>'))
+        .unwrap_or(l)
+        .trim_start();
+    let bytes = s.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_digit() && bytes[1] == b'.' && bytes[2] == b' ' {
+        s[3..].trim_start()
+    } else {
+        s
+    }
+}
+
+fn is_choice_number(l: &str, n: u8) -> bool {
+    let s = l
+        .strip_prefix('❯')
+        .or_else(|| l.strip_prefix('›'))
+        .or_else(|| l.strip_prefix('>'))
+        .unwrap_or(l)
+        .trim_start();
+    let want = (b'0' + n) as char;
+    let mut chars = s.chars();
+    chars.next() == Some(want) && chars.next() == Some('.') && chars.next() == Some(' ')
+}
+
+fn is_yes_no_choice(l: &str) -> bool {
+    let core = strip_choice_prefix(l).to_lowercase();
+    for word in ["yes", "no", "allow", "approve", "accept", "deny", "reject", "sí"] {
+        if let Some(rest) = core.strip_prefix(word) {
+            if rest.is_empty() || rest.starts_with([' ', ',', '(', '—', '-']) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_confirm_question(l: &str) -> bool {
+    let low = l.to_lowercase();
+    (low.starts_with("do you want")
+        || low.starts_with("would you like")
+        || low.starts_with("allow ")
+        || low == "proceed?")
+        && l.ends_with('?')
+}
+
+fn is_generic_proceed(l: &str) -> bool {
+    matches!(
+        l.to_lowercase().as_str(),
+        "do you want to proceed?" | "would you like to proceed?" | "proceed?" | "do you want to continue?"
+    )
+}
+
+fn match_dialog_header(l: &str) -> Option<&'static str> {
+    let low = l.to_lowercase();
+    if low == "run command"
+        || low.starts_with("bash command")
+        || low == "run powershell command"
+        || low.starts_with("powershell command")
+        || low == "bash"
+    {
+        Some("Bash")
+    } else if low.starts_with("edit file") || low.starts_with("update file") {
+        Some("Edit")
+    } else if low.starts_with("write file") || low.starts_with("create file") {
+        Some("Write")
+    } else if low.starts_with("read file") {
+        Some("Read")
+    } else if low.starts_with("webfetch") || low == "fetch" {
+        Some("WebFetch")
+    } else if low.starts_with("network request") {
+        Some("network")
+    } else {
+        None
+    }
+}
+
+fn looks_like_wrapped_question_head(prev: &str, tail: &str) -> bool {
+    if match_dialog_header(prev).is_some() || prev.ends_with(['?', '.', ':', ';']) {
+        return false;
+    }
+    let low = prev.to_lowercase();
+    if low.starts_with("do you ")
+        || low.starts_with("would you ")
+        || low.starts_with("should ")
+        || low.starts_with("allow ")
+        || prev.starts_with('¿')
+    {
+        return true;
+    }
+    tail.chars().next().is_some_and(|c| c.is_lowercase()) && !looks_like_code_or_cmd(prev)
+}
+
+fn is_dialog_footnote(l: &str) -> bool {
+    let low = l.to_lowercase();
+    low.starts_with("command contains ")
+        || low.starts_with("don't ask again is ")
+        || low.starts_with("this command ")
+}
+
+fn looks_like_code_or_cmd(l: &str) -> bool {
+    l.starts_with("$ ")
+        || l.starts_with("./")
+        || l.starts_with('/')
+        || l.starts_with("~/")
+        || l.contains("&&")
+        || l.contains("||")
+        || l.contains(" | ")
+        || l.contains("2>&1")
+        || l.contains(" --")
+        || l.contains("$(")
+        || l.contains(">>")
+}
+
+fn looks_like_prose_description(l: &str) -> bool {
+    !looks_like_code_or_cmd(l)
+        && l.contains(' ')
+        && l.chars().next().is_some_and(|c| c.is_uppercase() || c == '¿')
+}
+
+fn collect_question_options(choices: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut expected = 1u8;
+    for &line in choices {
+        if !is_choice_number(line, expected) {
+            continue;
+        }
+        expected += 1;
+        let label = strip_choice_prefix(line);
+        let label = label.split(" — ").next().unwrap_or(label).trim();
+        let low = label.to_lowercase();
+        if low == "type something." || low == "type something" || low == "other" {
+            continue;
+        }
+        if !label.is_empty() {
+            out.push(label.to_string());
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod permission_preview_tests {
-    use super::pick_permission_line;
+    use super::{compose_waiting_content, parse_waiting_screen};
+
+    fn lines(src: &[&str]) -> Vec<String> {
+        src.iter().map(|s| (*s).to_string()).collect()
+    }
 
     #[test]
     fn extracts_command_above_confirmation_prompt() {
-        let lines: Vec<String> = [
+        let screen = parse_waiting_screen(&lines(&[
             "Bash command",
             "rm -rf dist && cargo test",
             "Do you want to proceed?",
             "❯ 1. Yes",
             "2. No",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect();
-        assert_eq!(pick_permission_line(&lines).as_deref(), Some("Bash command"));
+        ]))
+        .unwrap();
+        assert_eq!(screen.tool.as_deref(), Some("Bash"));
+        assert_eq!(screen.command.as_deref(), Some("rm -rf dist && cargo test"));
     }
 
     #[test]
     fn falls_back_to_nearest_action_line() {
-        let lines: Vec<String> = [
+        let screen = parse_waiting_screen(&lines(&[
             "npm run build -- --mode prod",
             "Do you want to proceed?",
             "1. Yes",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect();
-        assert_eq!(pick_permission_line(&lines).as_deref(), Some("npm run build -- --mode prod"));
+        ]))
+        .unwrap();
+        assert_eq!(screen.command.as_deref(), Some("npm run build -- --mode prod"));
+    }
+
+    #[test]
+    fn ignores_footer_when_dialog_not_drawn_yet() {
+        let raw = lines(&[
+            "⏺ Benchmarking opt-level 0 for app crate",
+            "✽ Wandering… (2m 50s)",
+            "❯",
+            "⏸ manual mode on ·…",
+        ]);
+        assert!(parse_waiting_screen(&raw).is_none());
+        let w = compose_waiting_content(
+            Some("permission"),
+            Some("approve Bash: ld -v 2>&1 | head -2"),
+            parse_waiting_screen(&raw).as_ref(),
+        );
+        assert!(w.permission);
+        assert!(w.detail_mono);
+        assert_eq!(w.detail.as_deref(), Some("ld -v 2>&1 | head -2"));
+        assert!(!w.text.contains("manual mode"));
+        assert!(!w.text.contains("approve "));
+    }
+
+    #[test]
+    fn extracts_fitted_claude_dialog_with_description_and_footer() {
+        let raw = lines(&[
+            "Run command",
+            "Check linker, rust-lld, source sizes and profiles",
+            "ld -v 2>&1 | head -2",
+            "❯ Yes",
+            "Yes, and don't ask again for ld commands",
+            "No",
+            "Enter to confirm · Esc to cancel · Tab to amend",
+            "⏸ manual mode on · week 60% · ⏸︎ narrator off",
+        ]);
+        let screen = parse_waiting_screen(&raw).unwrap();
+        assert_eq!(screen.tool.as_deref(), Some("Bash"));
+        assert_eq!(screen.question.as_deref(), Some("Check linker, rust-lld, source sizes and profiles"));
+        assert_eq!(screen.command.as_deref(), Some("ld -v 2>&1 | head -2"));
+
+        let w = compose_waiting_content(
+            Some("permission"),
+            Some("approve Bash: ld -v 2>&1 | head -2; ls \"$(rustc --print sysroot)\""),
+            Some(&screen),
+        );
+        assert!(w.permission);
+        assert!(w.text.contains("Check linker, rust-lld, source sizes and profiles"));
+        assert_eq!(w.detail.as_deref(), Some("ld -v 2>&1 | head -2; ls \"$(rustc --print sysroot)\""));
+    }
+
+    #[test]
+    fn extracts_question_and_options_without_approval_buttons() {
+        let w = compose_waiting_content(
+            Some("permission"),
+            Some("answer: ¿Dónde quieres guardar las notas por defecto? (Local · iCloud · Preguntar)"),
+            None,
+        );
+        assert!(!w.permission);
+        assert!(!w.detail_mono);
+        assert_eq!(w.text, "¿Dónde quieres guardar las notas por defecto?");
+        assert_eq!(w.detail.as_deref(), Some("Local · iCloud · Preguntar"));
+
+        let raw = lines(&[
+            "□ Storage  ✔ Submit",
+            "¿Dónde quieres guardar las notas por defecto?",
+            "❯ 1. Local — En Application Support",
+            "2. iCloud — Contenedor privado",
+            "3. Preguntar al abrir",
+            "4. Type something.",
+            "Enter to select · ↑/↓ to navigate · Esc to cancel",
+            "⏵⏵ auto mode on · week 60%",
+        ]);
+        let screen = parse_waiting_screen(&raw).unwrap();
+        assert!(screen.is_question);
+        let w2 = compose_waiting_content(Some("permission"), Some("permission prompt"), Some(&screen));
+        assert!(!w2.permission);
+        assert_eq!(w2.text, "¿Dónde quieres guardar las notas por defecto?");
+        assert_eq!(w2.detail.as_deref(), Some("Local · iCloud · Preguntar al abrir"));
     }
 }

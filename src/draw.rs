@@ -14,7 +14,7 @@ use crate::blocks::{self, LinkHit};
 use crate::config::{Color, Theme};
 use crate::font::{self, Fonts};
 use crate::icons::Icon;
-use crate::layout::{Divider, Rect};
+use crate::layout::Rect;
 use crate::palette::{Item, Palette};
 use crate::pane::{Activity, Pane};
 use crate::renderer::{Frame, Renderer, L_CURSOR, L_DECOR, L_PANE_UI, L_TERM, L_TOP, L_UI};
@@ -127,59 +127,23 @@ impl Ctx<'_> {
         out
     }
 
-    /// Lo que le falta a `s` para caber entre `l` y `r` (0 si cabe).
-    pub fn label_overflow(&self, l: f32, r: f32, s: &str, style: u8) -> f32 {
-        (self.text_width_in(s, style) - (r - l)).max(0.0)
-    }
-
-    /// Etiqueta de una línea entre `l` y `r`: centrada si cabe; si no, se ve el principio y el
-    /// final se desvanece contra `r`. `shift` (de 0 a `label_overflow`) la corre a la izquierda
-    /// para leer el resto: el principio se desvanece contra `l` y el final, mientras quede texto
-    /// fuera, contra `r`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn label_fade(
-        &mut self,
-        layer: usize,
-        l: f32,
-        r: f32,
-        y_top: f32,
-        s: &str,
-        color: Color,
-        style: u8,
-        shift: f32,
-    ) {
-        let s = self.shown(s);
-        let s = s.as_ref();
-        let w = self.text_width_in(s, style);
-        let over = (w - (r - l)).max(0.0);
-        if over <= 0.0 {
-            self.text(layer, (l + (r - l - w) / 2.0).round(), y_top, s, color, style);
-            return;
-        }
-        let cell = self.fonts.cell(style);
-        let shift = shift.clamp(0.0, over);
-        let fade_w = (2.5 * cell.w).min((r - l) / 3.0).max(1.0);
-        // Cada desvanecido mide como mucho lo que queda escondido por su lado: así crece y se
-        // encoge con el desplazamiento en vez de aparecer de golpe.
-        let (fl, fr) = (fade_w.min(shift), fade_w.min(over - shift));
-        let side = |d: f32, w: f32| if w < 0.5 { 1.0 } else { (d / w).clamp(0.0, 1.0) };
-        let fade = |x: f32| side(x - l, fl).min(side(r - x, fr));
-        let baseline = y_top + cell.baseline;
-        let mut x = (l - shift).round();
-        for c in s.chars() {
-            let adv = self.fonts.advance(c, style);
-            if c != ' ' && x + adv > l && x < r {
-                if let Some(g) = self.renderer.glyph(self.fonts, c, style) {
-                    self.frame.glyph_fade(layer, &g, x.round(), baseline, color, fade);
-                }
-            }
-            x += adv;
-        }
-    }
-
     /// Una línea desde `l`: si no cabe hasta `r`, el final se desvanece contra `r`.
     #[allow(clippy::too_many_arguments)]
     pub fn text_fade(&mut self, layer: usize, l: f32, r: f32, y_top: f32, s: &str, color: Color, style: u8) {
+        self.text_slide(layer, l, r, y_top, s, color, style, 0.0);
+    }
+
+    /// Lo que le falta a `s` para caber entre `l` y `r` (0 si cabe).
+    pub fn text_overflow(&self, l: f32, r: f32, s: &str, style: u8) -> f32 {
+        (self.text_width_in(&self.shown(s), style) - (r - l)).max(0.0)
+    }
+
+    /// Como `text_fade`, corrida `shift` píxeles a la izquierda (de 0 a `text_overflow`) para
+    /// leer el resto: el principio se desvanece contra `l` y el final, mientras quede texto
+    /// fuera, contra `r`. Cada desvanecido mide como mucho lo que queda escondido por su lado:
+    /// así crece y se encoge con el desplazamiento en vez de aparecer de golpe.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_slide(&mut self, layer: usize, l: f32, r: f32, y_top: f32, s: &str, color: Color, style: u8, shift: f32) {
         let s = self.shown(s);
         let s = s.as_ref();
         let w = self.text_width_in(s, style);
@@ -189,13 +153,16 @@ impl Ctx<'_> {
             return;
         }
         let cell = self.fonts.cell(style);
-        let fade_w = (2.5 * cell.w).min((r - l) / 3.0).max(1.0).min(over);
-        let fade = |x: f32| if fade_w < 0.5 { 1.0 } else { ((r - x) / fade_w).clamp(0.0, 1.0) };
+        let shift = shift.clamp(0.0, over);
+        let fade_w = (2.5 * cell.w).min((r - l) / 3.0).max(1.0);
+        let (fl, fr) = (fade_w.min(shift), fade_w.min(over - shift));
+        let side = |d: f32, w: f32| if w < 0.5 { 1.0 } else { (d / w).clamp(0.0, 1.0) };
+        let fade = |x: f32| side(x - l, fl).min(side(r - x, fr));
         let baseline = y_top + cell.baseline;
-        let mut x = l.round();
+        let mut x = (l - shift).round();
         for c in s.chars() {
             let adv = self.fonts.advance(c, style);
-            if c != ' ' && x < r {
+            if c != ' ' && x + adv > l && x < r {
                 if let Some(g) = self.renderer.glyph(self.fonts, c, style) {
                     self.frame.glyph_fade(layer, &g, x.round(), baseline, color, fade);
                 }
@@ -254,19 +221,23 @@ struct KeyMetrics {
     gap: f32,
     cap: f32,
     icon: u32,
+    /// Fuente de las letras: la del terminal o, en las teclas pequeñas, su pequeña.
+    style: u8,
 }
 
 impl Ctx<'_> {
-    fn key_metrics(&mut self) -> KeyMetrics {
-        let ch = self.fonts.cell_h;
-        let cap = self.renderer.glyph(self.fonts, 'H', font::REGULAR).map(|g| g.top).unwrap_or((ch * 0.6).round());
+    /// `style`: `font::REGULAR` (las teclas normales) o `font::SMALL` (las pequeñas).
+    fn key_metrics(&mut self, style: u8) -> KeyMetrics {
+        let ch = self.fonts.cell(style).h;
+        let cap = self.renderer.glyph(self.fonts, 'H', style).map(|g| g.top).unwrap_or((ch * 0.6).round());
         let side = (cap * 1.8).round();
         // Con la misma paridad que la tecla, el icono queda centrado en píxeles enteros.
         let mut icon = (cap * 1.5).round();
         if (side - icon) % 2.0 != 0.0 {
             icon += 1.0;
         }
-        KeyMetrics { side, gap: (3.0 * self.scale).round(), cap, icon: icon as u32 }
+        let gap = if style & font::SMALL != 0 { 2.5 } else { 3.0 };
+        KeyMetrics { side, gap: (gap * self.scale).round(), cap, icon: icon as u32, style }
     }
 
     /// Ancho de una tecla: las de un carácter son cuadradas; las de nombre ("esc"), tan anchas
@@ -291,7 +262,12 @@ impl Ctx<'_> {
 
     /// Ancho de un atajo dibujado con `keys`.
     pub fn keys_width(&mut self, keys: &str) -> f32 {
-        let m = self.key_metrics();
+        self.keys_width_in(keys, font::REGULAR)
+    }
+
+    /// Ancho de un atajo dibujado con `keys_in` y el mismo `style`.
+    pub fn keys_width_in(&mut self, keys: &str, style: u8) -> f32 {
+        let m = self.key_metrics(style);
         self.keys_width_with(&m, keys)
     }
 
@@ -300,7 +276,13 @@ impl Ctx<'_> {
     /// Los modificadores y las flechas son iconos; una palabra en minúsculas ("esc", "tab") es
     /// una sola tecla con su nombre; el resto, glifos centrados en la tecla.
     pub fn keys(&mut self, layer: usize, keys: &str, right: f32, mid_y: f32, bg: Color, fg: Color) {
-        let m = self.key_metrics();
+        self.keys_in(layer, keys, right, mid_y, bg, fg, font::REGULAR);
+    }
+
+    /// Como `keys`, con las teclas a la medida de `style` (`font::SMALL`: las de los tooltips).
+    #[allow(clippy::too_many_arguments)]
+    pub fn keys_in(&mut self, layer: usize, keys: &str, right: f32, mid_y: f32, bg: Color, fg: Color, style: u8) {
+        let m = self.key_metrics(style);
         let theme = self.theme;
         let line = (self.scale * 0.5).round().max(1.0);
         let edge = bg.mix(theme.fg, if theme.dark { 0.15 } else { 0.17 });
@@ -337,7 +319,7 @@ impl Ctx<'_> {
                     let o = ((m.side - m.icon as f32) / 2.0).round();
                     self.frame.glyph(layer, &g, x + o, y + o, fg);
                 }
-            } else if let Some(g) = self.renderer.glyph(self.fonts, c, font::REGULAR) {
+            } else if let Some(g) = self.renderer.glyph(self.fonts, c, m.style) {
                 let gx = (x + (m.side - g.w) / 2.0 - g.left).round();
                 // Los símbolos que no son letras ni puntuación baja (+ - =), centrados por su
                 // tinta.
@@ -394,7 +376,7 @@ pub fn truncate(s: &str, max: usize) -> String {
 pub const GHOST: AnsiColor = AnsiColor::Spec(Rgb { r: 0x7e, g: 0x7e, b: 0x7f });
 const GHOST_ALPHA: f32 = 0.4;
 
-fn resolve(c: AnsiColor, theme: &Theme, colors: &Colors) -> Color {
+pub(crate) fn resolve(c: AnsiColor, theme: &Theme, colors: &Colors) -> Color {
     match c {
         AnsiColor::Spec(rgb) => Color::from_rgb(rgb),
         AnsiColor::Indexed(i) => colors[i as usize].map(Color::from_rgb).unwrap_or_else(|| theme.indexed(i)),
@@ -542,11 +524,19 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
     let (ox, oy) = grid_origin(term, d.rect, d.pad, ch);
     let rows = term.screen_lines();
     let cols = term.columns();
+    let history = term.history_size();
     let content = term.renderable_content();
     let offset = content.display_offset as i32;
     let colors = content.colors;
     let mode = content.mode;
     let alt = mode.contains(TermMode::ALT_SCREEN);
+    let above_lines = if alt { 0 } else { history.saturating_sub(offset as usize) };
+    let body_top = d.rect.y + ctx.scale.round().max(1.0);
+    let top_fade = if above_lines > 0 {
+        Some(top_scroll_fade_band(d.rect, body_top, oy, d.pad, ch))
+    } else {
+        None
+    };
     // Modo directo: las celdas con secretos no se pintan; encima va una pastilla.
     let secrets = if ctx.redact { crate::redact::grid(term) } else { crate::redact::Mask::default() };
 
@@ -645,6 +635,17 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
                     ctx.frame.glyph(L_TERM, &g, x, y, theme.fg.alpha(chip_alpha));
                 }
             }
+        }
+    }
+
+    // Si hay historial encima y hueco sobre la primera fila (`pad` + sobrante de `grid_origin`),
+    // asomamos las líneas inmediatas del historial recortadas al borde superior para que luego el
+    // desvanecido las funda sin dejar un corte duro ni un hueco negro.
+    if let Some((fade_y, _)) = top_fade {
+        let gap = (oy - fade_y).max(0.0);
+        if !ctx.redact && gap > 0.0 {
+            let peek = ((gap / ch).ceil() as usize).min(above_lines);
+            draw_peek_rows(ctx, term, colors, selection, d.rect, fade_y, ox, oy, offset, peek);
         }
     }
 
@@ -949,12 +950,17 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
         }
     }
 
+    // Desvanecido superior cuando hay historial fuera de vista: indica que hay scroll arriba y
+    // evita el corte brusco contra la cabecera.
+    if let Some((fade_y, fade_h)) = top_fade {
+        draw_top_scroll_fade(ctx, d.rect, fade_y, fade_h);
+    }
+
     if d.dim {
         ctx.frame.rect(L_DECOR, d.rect.x, d.rect.y, d.rect.w, d.rect.h, theme.bg.alpha(0.38));
     }
 
     // Barra de desplazamiento: solo un momento tras desplazarse por el historial.
-    let history = term.history_size();
     let bar_alpha = pane.scrollbar_alpha();
     if !alt && history > 0 && bar_alpha > 0.0 {
         let s = ctx.scale;
@@ -970,6 +976,139 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
     }
 
     PaneDrawn { cursor: cursor_px }
+}
+
+/// Banda vertical `(y0, h)` del desvanecido superior cuando hay historial encima: cubre el hueco
+/// sobre la primera fila (`pad` + sobrante) y entra suavemente en ella, manteniéndose fija al
+/// redimensionar para que el texto emerja sin saltos.
+fn top_scroll_fade_band(rect: Rect, body_top: f32, oy: f32, pad: f32, ch: f32) -> (f32, f32) {
+    let avail = (rect.y + rect.h - body_top).max(0.0);
+    let h = (pad + 1.35 * ch).min(avail * 0.32);
+    let y0 = (oy - h).max(body_top);
+    (y0, h.min((rect.y + rect.h - y0).max(0.0)))
+}
+
+/// Dibuja las `peek` filas del historial justo encima de la primera visible, recortadas a `clip_y`.
+#[allow(clippy::too_many_arguments)]
+fn draw_peek_rows<T>(
+    ctx: &mut Ctx,
+    term: &Term<T>,
+    colors: &Colors,
+    selection: Option<alacritty_terminal::selection::SelectionRange>,
+    rect: Rect,
+    clip_y: f32,
+    ox: f32,
+    oy: f32,
+    offset: i32,
+    peek: usize,
+) {
+    let clip_h = (rect.y + rect.h - clip_y).max(0.0);
+    if peek == 0 || clip_h <= 0.0 {
+        return;
+    }
+    let theme = ctx.theme;
+    let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
+    let cols = term.columns();
+    let grid = term.grid();
+    let prev = ctx.frame.intersect_clip([rect.x, clip_y, rect.w, clip_h]);
+    for k in 1..=peek {
+        let line = Line(-offset - k as i32);
+        let y = oy - k as f32 * ch;
+        let row = &grid[line];
+        for col in 0..cols {
+            let cell = &row[Column(col)];
+            if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                continue;
+            }
+            let p = Point::new(line, Column(col));
+            let selected = selection.is_some_and(|s| s.contains(p));
+            if cell.c == ' '
+                && cell.bg == AnsiColor::Named(NamedColor::Background)
+                && cell.extra.is_none()
+                && cell.flags.difference(Flags::WRAPLINE).is_empty()
+                && !selected
+            {
+                continue;
+            }
+            let x = ox + col as f32 * cw;
+            let w = if cell.flags.contains(Flags::WIDE_CHAR) { 2.0 * cw } else { cw };
+            let ghost = cell.fg == GHOST;
+            let mut fg = if ghost { theme.fg.alpha(GHOST_ALPHA) } else { resolve(cell.fg, theme, colors) };
+            let mut bg = resolve(cell.bg, theme, colors);
+            let mut bg_default = cell.bg == AnsiColor::Named(NamedColor::Background);
+            if cell.flags.contains(Flags::BOLD) && cell.fg == AnsiColor::Named(NamedColor::Foreground) {
+                fg = resolve(AnsiColor::Named(NamedColor::BrightForeground), theme, colors);
+            }
+            if cell.flags.contains(Flags::DIM) {
+                fg = fg.mix(bg, 0.4);
+            }
+            if cell.flags.contains(Flags::INVERSE) {
+                std::mem::swap(&mut fg, &mut bg);
+                bg_default = false;
+            }
+            if selected {
+                bg = theme.selection;
+                bg_default = false;
+            }
+            if !bg_default {
+                ctx.frame.rect(L_TERM, x, y, w, ch, bg);
+            }
+            let hidden = cell.flags.contains(Flags::HIDDEN) || ghost;
+            let drawn_box = !hidden
+                && crate::boxdraw::is_special(cell.c)
+                && crate::boxdraw::draw(
+                    ctx.frame,
+                    L_TERM,
+                    cell.c,
+                    x,
+                    y,
+                    w,
+                    ch,
+                    fg,
+                    ctx.fonts.underline_h.max(ctx.scale.round()),
+                );
+            if !hidden && !drawn_box && cell.c != ' ' && cell.c != '\t' {
+                let mut style = font::REGULAR;
+                if cell.flags.contains(Flags::BOLD) {
+                    style |= font::BOLD;
+                }
+                if cell.flags.contains(Flags::ITALIC) {
+                    style |= font::ITALIC;
+                }
+                ctx.glyph(L_TERM, cell.c, style, x, y, fg);
+                if let Some(zw) = cell.zerowidth() {
+                    for &z in zw {
+                        ctx.glyph(L_TERM, z, style, x, y, fg);
+                    }
+                }
+            }
+        }
+    }
+    ctx.frame.set_clip(prev);
+}
+
+/// Degradado vertical de `theme.bg` en la parte superior del panel para indicar que hay historial
+/// desplazado hacia arriba sin cortar de golpe la primera fila visible.
+fn draw_top_scroll_fade(ctx: &mut Ctx, rect: Rect, y0: f32, fade_h: f32) {
+    let y0 = y0.round();
+    let y1 = (y0 + fade_h).round().min(rect.y + rect.h);
+    let total = (y1 - y0).max(0.0);
+    if total <= 0.0 {
+        return;
+    }
+    let bg = ctx.theme.bg;
+    let steps = (total / (2.0 * ctx.scale).max(1.0)).ceil().clamp(1.0, 24.0) as usize;
+    let mut prev = y0;
+    for k in 0..steps {
+        let next = (y0 + total * (k + 1) as f32 / steps as f32).round();
+        let h = next - prev;
+        if h > 0.0 {
+            let t = k as f32 / steps as f32;
+            let a = (1.0 - t).powi(2);
+            ctx.frame.rect(L_DECOR, rect.x, prev, rect.w, h, bg.alpha(a));
+        }
+        prev = next;
+    }
 }
 
 /// Dónde empieza y acaba el chip respecto a su fila, en altos de celda: empieza algo por
@@ -1250,22 +1389,31 @@ fn prompt_chips<T>(
     out
 }
 
+/// Icono que representa un agente o terminal dentro de la pestaña de un espacio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpaceIcon {
+    Agent(Agent),
+    Icon(Icon),
+}
+
 pub struct TabHit {
     pub index: usize,
-    /// Zona clicable: todo el alto de la barra.
+    /// Zona clicable: todo el alto de la franja superior.
     pub rect: Rect,
-    /// La pestaña visible (de momento, igual que `rect`).
+    /// La píldora visible del espacio.
     pub pill: Rect,
+    /// Botón de cerrar (vacío cuando solo hay un espacio).
     pub close: Rect,
-    /// Pegada al borde de la barra lateral: ese borde ya le hace de lado izquierdo.
-    pub flush: bool,
 }
 
 pub struct TabBar {
-    /// Dónde empieza la barra (a su izquierda puede estar la barra lateral).
-    pub x: f32,
     pub height: f32,
     pub tabs: Vec<TabHit>,
+    /// Separación entre las pestañas.
+    pub gap: f32,
+    /// Botón `+` pegado a los espacios para abrir un espacio nuevo.
+    pub new_space: Rect,
+    /// Botón `+` arriba a la derecha para añadir un panel al espacio activo.
     pub plus: Rect,
     /// Botones de los paneles inteligentes, arriba a la derecha (ver `smart::draw_bar_buttons`).
     pub agents: Rect,
@@ -1273,24 +1421,26 @@ pub struct TabBar {
     pub procs: Rect,
     /// Uso de los agentes (la página de `crate::stats`), a la izquierda de los paneles.
     pub stats: Rect,
+    /// Control remoto desde el móvil (la tarjeta del QR), a la derecha de los paneles.
+    pub remote: Rect,
 }
 
 #[derive(Clone)]
 pub struct TabInfo {
+    /// Identidad del espacio, que no cambia aunque se muevan o cierren otros (`tabmotion`).
+    pub key: u64,
+    /// Nombres de los proyectos usados en el espacio (p. ej. «midterm · api»).
     pub label: String,
     pub active: bool,
-    /// Terminó un comando mientras no se veía: `true` si fue bien.
+    /// Terminó un comando mientras el espacio no se veía: `true` si fue bien.
     pub activity: Option<bool>,
     /// Lo que hacen ahora sus paneles: trabajando (indicador animado) o esperando al usuario.
     pub status: Activity,
-    /// Se está arrastrando: en su sitio queda solo el hueco.
-    pub dragged: bool,
-    /// Agentes que se ejecutan en sus paneles (Claude Code, Codex…), el del foco primero: sus
-    /// logos van a la derecha, apilados.
-    pub agents: Vec<Agent>,
+    /// Logos de los agentes y/o icono de terminal presentes en el espacio.
+    pub icons: Vec<SpaceIcon>,
 }
 
-/// Milisegundos por fotograma del indicador de actividad de las pestañas.
+/// Milisegundos por fotograma del indicador de actividad.
 pub const SPINNER_STEP_MS: u64 = 80;
 
 /// Recorrido de los puntos del indicador por el borde de una celda de 2×3, en el sentido de las
@@ -1310,6 +1460,8 @@ pub fn draw_spinner(ctx: &mut Ctx, layer: usize, cx: f32, cy: f32, size: f32, st
     let x0 = (cx - (gap + dot) / 2.0).round();
     let y0 = (cy - (2.0 * gap + dot) / 2.0).round();
     let n = SPINNER_PATH.len();
+    // Gira también sin animaciones (`animations = false`): no adorna, dice que algo trabaja
+    // (como los indicadores de macOS con «Reducir movimiento»).
     let steps = n as u64 * SPINNER_STEPS_PER_DOT;
     ctx.frame.begin_sprite(layer, [x0, y0, gap + dot, 2.0 * gap + dot], SPINNER_STEP_MS, (step % steps) as usize);
     for step in 0..steps {
@@ -1331,7 +1483,7 @@ const RING_DOTS: usize = 8;
 
 /// Indicador de trabajo pequeño, para la insignia de una pestaña: un anillo de puntos de `size`
 /// de diámetro por el que gira una estela que se apaga. Como `draw_spinner`, lo anima Core
-/// Animation sin frames.
+/// Animation sin frames, y también gira sin animaciones.
 pub fn draw_ring_spinner(ctx: &mut Ctx, layer: usize, cx: f32, cy: f32, size: f32, step: u64, color: Color) {
     let dot = (size * 0.24).max(1.5);
     let radius = (size - dot) / 2.0;
@@ -1353,11 +1505,13 @@ pub fn draw_ring_spinner(ctx: &mut Ctx, layer: usize, cx: f32, cy: f32, size: f3
     }
 }
 
-/// Título de una pestaña que no cabe y se desliza para leerlo entero: con el ratón encima va
-/// hasta el final, espera y vuelve (y así mientras siga encima); al salir regresa al principio.
+/// Título de un panel que no cabe en su cabecera y se desliza para leerlo entero: con el ratón
+/// encima va hasta el final, espera y vuelve (y así mientras siga encima); al salir regresa al
+/// principio.
 #[derive(Clone, Copy, Debug)]
 pub struct Marquee {
-    pub tab: usize,
+    /// El panel.
+    pub id: usize,
     pub hovered: bool,
     /// Cuándo empezó el tramo actual (al entrar o salir el ratón) y desde qué desplazamiento.
     pub since: std::time::Instant,
@@ -1366,19 +1520,19 @@ pub struct Marquee {
     pub shift: f32,
 }
 
-/// Pone al día los títulos que se deslizan con la pestaña que ahora está bajo el ratón: la que
-/// deja de estarlo vuelve al principio y la nueva empieza (o retoma desde donde iba).
+/// Pone al día los títulos que se deslizan con el panel que ahora tiene el ratón en la cabecera:
+/// el que deja de tenerlo vuelve al principio y el nuevo empieza (o retoma desde donde iba).
 pub fn track_marquees(ms: &mut Vec<Marquee>, hovered: Option<usize>, now: std::time::Instant) {
     for m in ms.iter_mut() {
-        if m.hovered && Some(m.tab) != hovered {
+        if m.hovered && Some(m.id) != hovered {
             *m = Marquee { hovered: false, since: now, from: m.shift, ..*m };
         }
     }
-    if let Some(i) = hovered {
-        match ms.iter_mut().find(|m| m.tab == i) {
+    if let Some(id) = hovered {
+        match ms.iter_mut().find(|m| m.id == id) {
             Some(m) if !m.hovered => *m = Marquee { hovered: true, since: now, from: m.shift, ..*m },
             Some(_) => {},
-            None => ms.push(Marquee::new(i, now)),
+            None => ms.push(Marquee::new(id, now)),
         }
     }
 }
@@ -1392,13 +1546,17 @@ const MARQUEE_HOLD_START: f32 = 0.9;
 const MARQUEE_SPEED: f32 = 40.0;
 
 impl Marquee {
-    pub fn new(tab: usize, now: std::time::Instant) -> Marquee {
-        Marquee { tab, hovered: true, since: now, from: 0.0, shift: 0.0 }
+    pub fn new(id: usize, now: std::time::Instant) -> Marquee {
+        Marquee { id, hovered: true, since: now, from: 0.0, shift: 0.0 }
     }
 
     /// Desplazamiento con `over` píxeles de título fuera y cuándo vuelve a cambiar, en segundos
     /// (0: en el próximo frame; `None`: ya no se mueve).
     pub fn at(&self, over: f32, scale: f32, now: std::time::Instant) -> (f32, Option<f32>) {
+        // Sin animaciones no se desliza: el título se queda cortado.
+        if crate::anim::off() {
+            return (0.0, None);
+        }
         let smooth = |x: f32| {
             let x = x.clamp(0.0, 1.0);
             x * x * (3.0 - 2.0 * x)
@@ -1446,276 +1604,331 @@ impl Marquee {
     }
 }
 
-/// Alto de la barra de pestañas (y ancho de un panel plegado), en píxeles.
+/// Alto de la franja superior de la ventana (y ancho de un panel plegado), en píxeles.
 pub fn bar_height(fonts: &Fonts, scale: f32) -> f32 {
     (fonts.cell_h + 22.0 * scale).max(38.0 * scale).round()
 }
 
-/// Pestañas de todo el alto y mismo ancho: logo del agente (con el estado como insignia) y
-/// título centrados, y botón de cerrar al pasar el ratón. La barra empieza en `x0` (a su
-/// izquierda puede estar la barra lateral) y las pestañas, en `inset`.
-pub fn tab_bar_layout(fonts: &Fonts, scale: f32, width: f32, x0: f32, inset: f32, tabs: &[TabInfo]) -> TabBar {
-    let cw = fonts.cell_w;
+/// Máximo de iconos (logos de agentes y/o terminal) visibles en una pestaña de espacio.
+const MAX_SPACE_ICONS: usize = 4;
+
+/// Franja superior con las pestañas de Espacios a la izquierda (tras los botones de la ventana o
+/// la barra lateral) y, a la derecha, `+` junto a los accesos rápidos de uso, procesos, puertos y
+/// control remoto.
+pub fn tab_bar_layout(
+    fonts: &Fonts,
+    scale: f32,
+    width: f32,
+    inset: f32,
+    tabs: &[TabInfo],
+    show_tools: bool,
+) -> TabBar {
     let height = bar_height(fonts, scale);
     let margin = (4.0 * scale).round();
     let pill_h = height - 2.0 * margin;
     let gap = (4.0 * scale).round();
     let right = (8.0 * scale).round();
-    // Los botones de los paneles inteligentes, pegados al borde derecho. Los agentes ya no
-    // tienen botón aquí: están en la barra lateral, que se pliega con el suyo (`crate::sidebar`).
-    let ports = Rect::new(width - right - pill_h, margin, pill_h, pill_h);
     let agents = Rect::default();
+    if !show_tools {
+        return TabBar {
+            height,
+            tabs: Vec::new(),
+            gap,
+            new_space: Rect::default(),
+            plus: Rect::default(),
+            agents,
+            ports: Rect::default(),
+            procs: Rect::default(),
+            stats: Rect::default(),
+            remote: Rect::default(),
+        };
+    }
+    let remote = Rect::new(width - right - pill_h, margin, pill_h, pill_h);
+    let ports = Rect::new(remote.x - gap - pill_h, margin, pill_h, pill_h);
     let procs = Rect::new(ports.x - gap - pill_h, margin, pill_h, pill_h);
     let stats = Rect::new(procs.x - gap - pill_h, margin, pill_h, pill_h);
-    let tools = 3.0 * pill_h + 4.0 * gap;
-    let n = tabs.len().max(1) as f32;
-    let avail = width - inset - right - tools - pill_h - gap;
-    let max_w = (cw * 26.0).max(180.0 * scale);
-    let tab_w = (avail / n).clamp((cw * 4.0).max(32.0 * scale), max_w).floor();
-    let cs = (pill_h - 6.0 * scale).round();
-    // Las pestañas ocupan todo el alto de la barra, una junto a otra.
+    let plus = Rect::new(stats.x - gap - pill_h, margin, pill_h, pill_h);
+
+    let strip_right = (plus.x - 2.0 * gap).max(inset);
+    let avail = (strip_right - inset - pill_h - gap).max(0.0);
+    let closable = tabs.len() > 1;
+    let cs = (pill_h - 8.0 * scale).round().max((12.0 * scale).round());
+    let close_room = if closable { cs + (4.0 * scale).round() } else { 0.0 };
+    let pad = (9.0 * scale).round();
+    let logo_px = (14.0 * scale).round();
+    let icon_gap = (3.0 * scale).round();
+    let min_w = (logo_px + 2.0 * pad + 36.0 * scale).round();
+    let max_w = (240.0 * scale).round();
+
+    let natural: Vec<f32> = tabs
+        .iter()
+        .map(|t| {
+            let n = t.icons.len().min(MAX_SPACE_ICONS);
+            let icons_w = if n == 0 {
+                0.0
+            } else {
+                n as f32 * logo_px + (n - 1) as f32 * icon_gap + (7.0 * scale).round()
+            };
+            let text_w: f32 = t.label.chars().map(|c| fonts.advance(c, TAB_FONT)).sum();
+            (2.0 * pad + icons_w + text_w + close_room).ceil().clamp(min_w, max_w)
+        })
+        .collect();
+
+    let total_gaps = gap * tabs.len().saturating_sub(1) as f32;
+    let sum_nat: f32 = natural.iter().sum();
+    let widths: Vec<f32> = if tabs.is_empty() || sum_nat + total_gaps <= avail {
+        natural
+    } else {
+        let budget = (avail - total_gaps).max(0.0);
+        let scale_w = if sum_nat > 0.0 { budget / sum_nat } else { 1.0 };
+        natural.into_iter().map(|w| (w * scale_w).floor().max(0.0)).collect()
+    };
+
     let mut x = inset;
     let mut hits = Vec::with_capacity(tabs.len());
-    for i in 0..tabs.len() {
-        let pill = Rect::new(x, 0.0, tab_w, height);
-        let close = Rect::new(x + tab_w - cs - 6.0 * scale, ((height - cs) / 2.0).round(), cs, cs);
-        let flush = i == 0 && x0 > 0.0 && inset <= x0;
-        hits.push(TabHit { index: i, rect: pill, pill, close, flush });
-        x += tab_w;
+    for (i, &tw) in widths.iter().enumerate() {
+        if tw < (24.0 * scale).round() {
+            break;
+        }
+        let pill = Rect::new(x, margin, tw, pill_h);
+        let rect = Rect::new(x, 0.0, tw, height);
+        let close = if closable && tw >= cs + 2.0 * pad {
+            Rect::new(x + tw - cs - (5.0 * scale).round(), (margin + (pill_h - cs) / 2.0).round(), cs, cs)
+        } else {
+            Rect::default()
+        };
+        hits.push(TabHit { index: i, rect, pill, close });
+        x += tw + gap;
     }
-    let plus = Rect::new(x + gap, margin, pill_h, pill_h);
-    TabBar { x: x0, height, tabs: hits, plus, agents, ports, procs, stats }
+    let new_space = if x + pill_h <= strip_right + 1.0 {
+        Rect::new(x, margin, pill_h, pill_h)
+    } else {
+        Rect::default()
+    };
+    TabBar { height, tabs: hits, gap, new_space, plus, agents, ports, procs, stats, remote }
 }
 
-/// Fuente de los títulos de las pestañas: la del sistema.
+/// Fuente de los títulos de los espacios, cabeceras de tarjetas y tiras plegadas: la del sistema.
 pub const TAB_FONT: u8 = font::UI;
 
-/// Logos de agentes que caben como mucho en una pestaña.
-const MAX_TAB_LOGOS: usize = 3;
-
-/// `spin`: paso actual del indicador de las pestañas que trabajan. `marquees`: títulos que se
-/// deslizan (se apunta en cada uno el desplazamiento dibujado). Devuelve en cuántos segundos hay
-/// que volver a dibujar para seguir deslizándolos (0: en el próximo frame).
+/// La barra de espacios con su movimiento (`TabMotion`): las pestañas donde van en este frame,
+/// el resaltado de la activa deslizándose y los `+`. `still`: sin animar.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_tab_bar(
     ctx: &mut Ctx,
     bar: &TabBar,
     tabs: &[TabInfo],
-    width: f32,
     hover: Option<(f32, f32)>,
     spin: u64,
-    marquees: &mut [Marquee],
+    marquees: &mut Vec<Marquee>,
+    motion: &mut crate::tabmotion::TabMotion,
+    still: bool,
     now: std::time::Instant,
 ) -> Option<f32> {
-    let theme = ctx.theme;
-    let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
-    let mut wake: Option<f32> = None;
-    let s = ctx.scale;
-    let line = s.round().max(1.0);
-    let tint = |t: f32| theme.chrome.mix(theme.fg, t);
-    let radius = (6.0 * s).round();
-    // La barra queda un poco hundida; la pestaña activa lleva el fondo del terminal y se une a él.
-    ctx.frame.rect(L_UI, bar.x, 0.0, width - bar.x, bar.height, tint(0.04));
-    ctx.frame.rect(L_UI, bar.x, bar.height - line, width - bar.x, line, theme.border);
-
-    let inside = |r: &Rect| hover.is_some_and(|(x, y)| r.contains(x, y));
-    let hovered = bar.tabs.iter().find(|h| inside(&h.rect)).map(|h| h.index);
-    let busy = |i: usize| tabs.get(i).is_some_and(|t| t.active) || hovered == Some(i);
-
-    // Separadores finos entre pestañas, salvo junto a la activa o la que está bajo el ratón.
-    for pair in bar.tabs.windows(2) {
-        let (a, b) = (&pair[0], &pair[1]);
-        if busy(a.index) || busy(b.index) {
-            continue;
-        }
-        let x = (b.pill.x - line / 2.0).round();
-        let h = (a.pill.h * 0.4).round();
-        ctx.frame.rect(L_UI, x, a.pill.y + ((a.pill.h - h) / 2.0).round(), line, h, tint(0.14));
+    if bar.plus.w <= 0.0 && bar.tabs.is_empty() {
+        return None;
     }
+    let theme = ctx.theme;
+    let s = ctx.scale;
+    let radius = (6.0 * s).round();
+    let inside = |r: &Rect| r.w > 0.0 && hover.is_some_and(|(x, y)| r.contains(x, y));
+    let hovered = bar.tabs.iter().find(|h| inside(&h.rect)).map(|h| h.index);
+    track_marquees(marquees, hovered, now);
+    let shown = motion.update(bar, tabs, hovered, still, now);
 
-    for (hit, t) in bar.tabs.iter().zip(tabs) {
-        let is_hovered = hovered == Some(hit.index) && !t.dragged;
-        let marquee = marquees.iter_mut().find(|m| m.tab == hit.index);
-        if let Some(n) = draw_tab(ctx, (L_UI, L_TOP), hit, t, is_hovered, hover, spin, marquee, now) {
+    // Primero los fondos, luego el resaltado de la activa (que se desliza por encima de ellos) y
+    // por último lo de dentro de cada una.
+    let tab_radius = |p: &Rect| (7.0 * s).round().min(p.w / 2.0).min(p.h / 2.0);
+    let tint = |k: f32| theme.chrome.mix(theme.fg, k);
+    let rest = |hover: f32| tint(0.025).mix(tint(if theme.dark { 0.06 } else { 0.055 }), hover);
+    for st in &shown.tabs {
+        ctx.rounded(L_UI, st.pill, tab_radius(&st.pill), rest(st.hover).alpha(st.alpha));
+    }
+    let line = s.round().max(1.0);
+    let active_fill = tint(if theme.dark { 0.085 } else { 0.075 });
+    if let Some(p) = shown.highlight.filter(|p| p.w >= 1.0) {
+        let r = tab_radius(&p);
+        ctx.rounded(L_UI, p, r, theme.fg.mix(theme.border, 0.65));
+        let inner = Rect::new(p.x + line, p.y + line, (p.w - 2.0 * line).max(0.0), (p.h - 2.0 * line).max(0.0));
+        ctx.rounded(L_UI, inner, (r - line).max(0.0), active_fill);
+    }
+    let mut wake: Option<f32> = None;
+    for st in &shown.tabs {
+        let marquee = st.index.and_then(|i| marquees.iter_mut().find(|m| m.id == i));
+        let hit = st.index.and_then(|i| bar.tabs.iter().find(|h| h.index == i));
+        // El botón de cerrar va con la píldora de este frame (la de `hit` es la final).
+        let close = hit.filter(|h| h.close.w > 0.0).map_or(Rect::default(), |h| {
+            Rect::new(st.pill.x + st.pill.w - h.close.w - (5.0 * s).round(), h.close.y, h.close.w, h.close.h)
+        });
+        let bg = rest(st.hover).mix(active_fill, st.active);
+        if let Some(n) = draw_space_tab(ctx, st, close, bg, hover, spin, marquee, now) {
             wake = Some(wake.map_or(n, |w| w.min(n)));
         }
     }
+    marquees.retain(|m| m.id < tabs.len() && (m.hovered || m.shift > 0.0));
 
-    let over = inside(&bar.plus);
-    if over {
-        ctx.rounded(L_UI, bar.plus, radius, tint(0.1));
-    }
-    let x = (bar.plus.x + (bar.plus.w - cw) / 2.0).round();
-    let y = (bar.plus.y + (bar.plus.h - ch) / 2.0).round();
-    ctx.text(L_UI, x, y, "+", if over { theme.fg } else { theme.muted }, font::REGULAR);
+    // `over` con la caja final (la que se pulsa); se dibuja donde va en este frame.
+    let draw_plus = |ctx: &mut Ctx, r: Rect, hit: Rect| {
+        if r.w <= 0.0 {
+            return;
+        }
+        let over = inside(&hit);
+        if over {
+            ctx.rounded(L_UI, r, radius, theme.chrome.mix(theme.fg, 0.1));
+        }
+        let px = (14.0 * s).round();
+        if let Some(g) = ctx.renderer.icon(Icon::Plus, px as u32) {
+            let x = (r.x + (r.w - px) / 2.0).round();
+            let y = (r.y + (r.h - px) / 2.0).round();
+            ctx.frame.glyph(L_UI, &g, x, y, if over { theme.fg } else { theme.muted });
+        }
+    };
+    draw_plus(ctx, shown.new_space, bar.new_space);
+    draw_plus(ctx, bar.plus, bar.plus);
     wake
 }
 
-/// Una pestaña en `hit`: fondo, logos de los agentes (o el icono de terminal), insignia de
-/// estado, título y, con el ratón encima (`is_hovered`), el botón de cerrar. `layers`: la del
-/// cuerpo y la de la insignia, encima para que no la tapen los logos. `marquee`: el del título
-/// si se desliza. Devuelve en cuántos segundos volver a dibujar para seguir deslizándolo.
+/// Dibuja una pestaña de Espacio: logos de los agentes y/o icono de terminal, insignia de
+/// actividad, nombres de los proyectos y botón de cerrar al pasar el ratón (su fondo y el
+/// resaltado de la activa los pone `draw_tab_bar`). `bg`: lo que hay debajo, para recortar los
+/// logos apilados. Todo se queda dentro de su píldora, que puede estar creciendo o encogiendo.
 #[allow(clippy::too_many_arguments)]
-pub fn draw_tab(
+fn draw_space_tab(
     ctx: &mut Ctx,
-    (layer, badge_layer): (usize, usize),
-    hit: &TabHit,
-    t: &TabInfo,
-    is_hovered: bool,
+    st: &crate::tabmotion::ShownTab,
+    close: Rect,
+    bg: Color,
     hover: Option<(f32, f32)>,
     spin: u64,
     marquee: Option<&mut Marquee>,
     now: std::time::Instant,
 ) -> Option<f32> {
     let theme = ctx.theme;
-    let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
-    let lc = ctx.fonts.cell(TAB_FONT);
-    let mut wake: Option<f32> = None;
     let s = ctx.scale;
-    let line = s.round().max(1.0);
-    let tint = |t: f32| theme.chrome.mix(theme.fg, t);
-    let inside = |r: &Rect| hover.is_some_and(|(x, y)| r.contains(x, y));
-    let p = hit.pill;
-    if t.dragged {
-        ctx.rect(layer, p, tint(0.02));
-    } else if t.active {
-        // Tapa la línea de abajo para seguir en el terminal; los lados la separan del resto.
-        ctx.rect(layer, p, theme.chrome);
-        if !hit.flush {
-            ctx.frame.rect(layer, p.x, p.y, line, p.h, theme.border);
-        }
-        ctx.frame.rect(layer, p.x + p.w - line, p.y, line, p.h, theme.border);
-    } else if is_hovered {
-        ctx.rect(layer, Rect::new(p.x, p.y, p.w, p.h - line), tint(0.08));
-    }
+    let t = &st.info;
+    let lc = ctx.fonts.cell(TAB_FONT);
+    let p = st.pill;
+    let inside = |r: &Rect| r.w > 0.0 && hover.is_some_and(|(x, y)| r.contains(x, y));
+    let clip_before = ctx.frame.intersect_clip([p.x, p.y, p.w, p.h]);
+    let mark = ctx.frame.mark();
+    // Encendida del todo si es la activa o está bajo el ratón.
+    let lit = st.active.max(st.hover);
 
-    // Logos de los agentes y título, juntos y centrados: primero los logos. Si hay sitio se
-    // reserva el hueco del botón de cerrar a ambos lados para que nada se mueva al pasar el
-    // ratón; en pestañas estrechas solo se aparta cuando aparece.
-    let pad = (8.0 * s).round();
-    let side = hit.close.w + 6.0 * s;
-    // Con varios agentes los logos se apilan hacia la derecha, cada uno medio tapado por el
-    // anterior; el del panel con el foco, el primero y delante. Salen los que caben dejando
-    // algo de título.
+    let pad = (9.0 * s).round();
     let logo_px = (14.0 * s).round();
-    let logo_step = (logo_px * 0.6).round();
-    let stack_w = |n: usize| logo_px + n.saturating_sub(1) as f32 * logo_step;
-    let logos = (0..=t.agents.len().min(MAX_TAB_LOGOS))
-        .rev()
-        .find(|&n| n == 0 || p.w - 2.0 * pad - stack_w(n) >= 6.0 * lc.w)
-        .unwrap_or(0);
-    // Sin agentes, una terminal pequeña ocupa el sitio del logo (si cabe): se ve de un
-    // vistazo que es un shell.
-    let shell = logos == 0 && p.w - 2.0 * pad - logo_px >= 6.0 * lc.w;
-    let shown = if shell { 1 } else { logos };
-    // El estado va como una insignia en la esquina de arriba a la derecha de los logos:
-    // trabajando (anillo que gira), esperando al usuario (amarillo) o el aviso de terminado
-    // (verde si fue bien, rojo si no). Sin logo ni icono, ocupa su sitio.
-    let ring = (8.0 * s).round();
-    let d = (6.0 * s).round();
-    let mark = match t.status {
-        Activity::Busy => Some((ring, None)),
-        Activity::Waiting => Some((d, Some(theme.ansi[3]))),
-        Activity::Idle => t.activity.map(|ok| (d, Some(if ok { theme.success } else { theme.error }))),
-    };
-    let extra = match (shown, mark) {
-        (0, None) => 0.0,
-        (0, Some((size, _))) => size + 6.0 * s,
-        _ => stack_w(shown) + 6.0 * s,
-    };
-    let roomy = p.w - 2.0 * side - extra >= 8.0 * lc.w;
-    let (mut l, mut r) = if roomy {
-        (p.x + side, p.x + p.w - side)
-    } else if is_hovered {
-        (p.x + pad, hit.close.x - 2.0 * s)
-    } else {
-        (p.x + pad, p.x + p.w - pad)
-    };
-    let w = ctx.text_width_in(&t.label, TAB_FONT);
-    if extra + w <= r - l {
-        l += ((r - l - extra - w) / 2.0).round();
-        // `label_fade` centra lo que cabe en su hueco: se lo deja justo, pegado al icono.
-        r = l + extra + w;
-    } else if roomy {
-        // Si no cabe centrado, aprovecha el hueco reservado a la izquierda.
-        l = p.x + pad;
-    }
-    let logo_x = l;
-    l += extra;
-    let ty = (p.y + (p.h - lc.h) / 2.0).round();
-    let color = if t.dragged {
-        theme.muted.alpha(0.5)
-    } else if t.active {
-        theme.fg
-    } else if is_hovered {
-        theme.fg.mix(theme.muted, 0.35)
-    } else {
-        theme.muted
-    };
-    let mut shift = 0.0;
-    if let Some(m) = marquee {
-        let (sh, next) = m.at(ctx.label_overflow(l, r, &t.label, TAB_FONT), s, now);
-        m.shift = sh;
-        shift = sh;
-        if let Some(n) = next {
-            wake = Some(wake.map_or(n, |w| w.min(n)));
-        }
-    }
-    ctx.label_fade(layer, l, r, ty, &t.label, color, TAB_FONT, shift);
+    let icon_gap = (3.0 * s).round();
+    // El botón de cerrar aparece con el fondo bajo el ratón, y el título le deja sitio igual de
+    // poco a poco.
+    let close_k = if close.w > 0.0 { st.hover } else { 0.0 };
+    let full_right = p.x + p.w - pad;
+    let right_limit = full_right + (close.x - (3.0 * s).round() - full_right) * close_k;
+    let avail_inner = (right_limit - (p.x + pad)).max(0.0);
 
-    // Los logos con color propio se apagan un poco en las pestañas de fondo, como el título.
-    let alpha = if t.dragged {
-        0.5
-    } else if t.active || is_hovered {
-        1.0
+    // Iconos: lado a lado si dejan hueco para leer los proyectos; si la pestaña es estrecha, se
+    // apilan con un ligero recorte para que sigan distinguiéndose todos los agentes y terminales.
+    let max_icons = t.icons.len().min(MAX_SPACE_ICONS);
+    let loose_step = logo_px + icon_gap;
+    let tight_step = (logo_px * 0.7).round().max(1.0);
+    let cluster_w = |n: usize, step: f32| if n == 0 { 0.0 } else { logo_px + (n - 1) as f32 * step };
+    let text_min = (3.5 * lc.w).min(avail_inner * 0.45);
+    let (shown, step, stacked) = if max_icons == 0 {
+        (0, loose_step, false)
+    } else if cluster_w(max_icons, loose_step) + (7.0 * s).round() + text_min <= avail_inner {
+        (max_icons, loose_step, false)
     } else {
-        0.8
+        let n = (1..=max_icons)
+            .rev()
+            .find(|&n| cluster_w(n, tight_step) + (6.0 * s).round() + text_min <= avail_inner)
+            .unwrap_or(1);
+        (n, tight_step, n > 1)
     };
-    // Fondo de la pestaña, para recortar un hueco alrededor de cada logo que tapa a otro.
-    let bg = if t.dragged {
-        tint(0.02)
-    } else if t.active {
-        theme.chrome
-    } else if is_hovered {
-        tint(0.08)
-    } else {
-        tint(0.04)
+    let icons_w = cluster_w(shown, step);
+
+    let ring = (8.0 * s).round();
+    let dot = (6.0 * s).round();
+    let mark_badge = match t.status {
+        Activity::Busy => Some((ring, None)),
+        Activity::Waiting => Some((dot, Some(theme.ansi[3]))),
+        Activity::Idle => t.activity.map(|ok| (dot, Some(if ok { theme.success } else { theme.error }))),
     };
-    let y = (p.y + (p.h - logo_px) / 2.0).round();
-    // De atrás (derecha) adelante (izquierda, el del foco).
-    for (i, &agent) in t.agents.iter().take(logos).enumerate().rev() {
-        let x = (logo_x + i as f32 * logo_step).round();
-        if i + 1 < logos {
-            let ring = (1.5 * s).round().max(1.0);
-            let cut = Rect::new(x - ring, y - ring, logo_px + 2.0 * ring, logo_px + 2.0 * ring);
-            ctx.rounded(layer, cut, cut.w / 2.0, bg);
+
+    let logo_x = p.x + pad;
+    let extra = match (shown, mark_badge) {
+        (0, None) => 0.0,
+        (0, Some((size, _))) => size + (6.0 * s).round(),
+        _ => icons_w + (7.0 * s).round(),
+    };
+    let tx = logo_x + extra;
+    let ty = (p.y + (p.h - lc.h) / 2.0).round();
+    let color = theme.muted.mix(theme.fg.mix(theme.muted, 0.25), st.hover).mix(theme.fg, st.active);
+    let mut wake = None;
+    if right_limit > tx {
+        let mut shift = 0.0;
+        if let Some(m) = marquee {
+            let (sh, next) = m.at(ctx.text_overflow(tx, right_limit, &t.label, TAB_FONT), s, now);
+            m.shift = sh;
+            shift = sh;
+            wake = next;
         }
-        draw_logo(ctx, layer, agent, x, y, logo_px, color, alpha);
+        ctx.text_slide(L_UI, tx, right_limit, ty, &t.label, color, TAB_FONT, shift);
     }
-    if let Some(g) = shell.then(|| ctx.renderer.icon(Icon::Terminal, logo_px as u32)).flatten() {
-        ctx.frame.glyph(layer, &g, logo_x, y, color);
+
+    let alpha = 0.8 + 0.2 * lit;
+    let iy = (p.y + (p.h - logo_px) / 2.0).round();
+    let draw_one = |ctx: &mut Ctx, icon: SpaceIcon, x: f32| match icon {
+        SpaceIcon::Agent(agent) => draw_logo(ctx, L_UI, agent, x, iy, logo_px, color, alpha),
+        SpaceIcon::Icon(ic) => {
+            if let Some(g) = ctx.renderer.icon(ic, logo_px as u32) {
+                ctx.frame.glyph(L_UI, &g, x, iy, color);
+            }
+        },
+    };
+    if stacked {
+        for (i, &ic) in t.icons.iter().take(shown).enumerate().rev() {
+            let x = (logo_x + i as f32 * step).round();
+            if i + 1 < shown {
+                let cut_pad = (1.5 * s).round().max(1.0);
+                let cut = Rect::new(x - cut_pad, iy - cut_pad, logo_px + 2.0 * cut_pad, logo_px + 2.0 * cut_pad);
+                ctx.rounded(L_UI, cut, cut.w / 2.0, bg);
+            }
+            draw_one(ctx, ic, x);
+        }
+    } else {
+        for (i, &ic) in t.icons.iter().take(shown).enumerate() {
+            let x = (logo_x + i as f32 * step).round();
+            draw_one(ctx, ic, x);
+        }
     }
-    if let Some((size, c)) = mark {
-        // En la capa de encima (`badge_layer`): en la suya, los glifos (el logo) la taparían.
+
+    if let Some((size, c)) = mark_badge {
         let (mx, my) = if shown > 0 {
-            (logo_x + stack_w(shown) - s.round(), y + s.round())
+            (logo_x + icons_w - s.round(), iy + s.round())
         } else {
             (logo_x + size / 2.0, p.y + p.h / 2.0)
         };
-        let (mx, my) = (mx.round(), my.round());
-        draw_badge(ctx, badge_layer, mx, my, size, c, (shown > 0).then_some(bg), t.active || is_hovered, spin);
+        draw_badge(ctx, L_TOP, mx.round(), my.round(), size, c, (shown > 0).then_some(bg), lit > 0.5, spin);
     }
 
-    if is_hovered {
-        let over = inside(&hit.close);
+    if close_k > 0.0 {
+        let close_mark = ctx.frame.mark();
+        let over = inside(&close);
         if over {
-            ctx.rounded(layer, hit.close, (4.0 * s).round(), tint(0.14));
+            ctx.rounded(L_UI, close, (4.0 * s).round(), theme.fg.alpha(0.12));
         }
-        let c = hit.close;
-        let x = (c.x + (c.w - cw) / 2.0).round();
-        let y = (c.y + (c.h - ch) / 2.0).round();
-        ctx.text(layer, x, y, "×", if over { theme.fg } else { theme.muted }, font::REGULAR);
+        let ipx = (close.h * 0.58).round();
+        if let Some(g) = ctx.renderer.icon(Icon::Close, ipx as u32) {
+            let cx = (close.x + (close.w - ipx) / 2.0).round();
+            let cy = (close.y + (close.h - ipx) / 2.0).round();
+            ctx.frame.glyph(L_UI, &g, cx, cy, if over { theme.fg } else { theme.muted });
+        }
+        if close_k < 1.0 {
+            ctx.frame.fade_since(close_mark, close_k);
+        }
     }
+    if st.alpha < 1.0 {
+        ctx.frame.fade_since(mark, st.alpha);
+    }
+    ctx.frame.set_clip(clip_before);
     wake
 }
 
@@ -1736,6 +1949,8 @@ pub struct Folded<'a> {
     /// Terminó un comando mientras estaba plegado: `true` si fue bien.
     pub done: Option<bool>,
     pub hovered: bool,
+    /// En modo flotante, la tira es una píldora vertical redondeada con borde.
+    pub floating: bool,
 }
 
 /// Panel plegado: una pestaña vertical, con el diseño de las de la barra pero de lado. Arriba,
@@ -1751,13 +1966,24 @@ pub fn draw_folded(ctx: &mut Ctx, f: &Folded, spin: u64) {
     }
     // El fondo de la barra, un poco hundido; bajo el ratón, el de una pestaña bajo el ratón.
     let bg = if f.hovered { tint(0.08) } else { tint(0.04) };
-    ctx.rect(L_TERM, r, bg);
+    if f.floating {
+        let radius = (9.0 * s).round();
+        let line = s.round().max(1.0);
+        let edge = if f.hovered { theme.fg.mix(theme.border, 0.7) } else { theme.border };
+        ctx.rounded(L_TERM, r, radius, edge);
+        let inner = Rect::new(r.x + line, r.y + line, (r.w - 2.0 * line).max(1.0), (r.h - 2.0 * line).max(1.0));
+        ctx.rounded(L_TERM, inner, (radius - line).max(0.0), bg);
+    } else {
+        ctx.rect(L_TERM, r, bg);
+    }
     let color = if f.hovered { theme.fg.mix(theme.muted, 0.35) } else { theme.muted };
 
-    // El logo, centrado en el cuadrado de arriba (de lado a lado de la pestaña).
+    // El logo, centrado en el cuadrado de arriba (de lado a lado de la pestaña). Mientras una
+    // tarjeta se encoge hasta la tira, en el sitio que tendrá: arriba a la izquierda.
+    let side = r.w.min(fold_width(ctx.fonts, s));
     let logo_px = (14.0 * s).round();
-    let x = (r.x + (r.w - logo_px) / 2.0).round();
-    let y = (r.y + (r.w - logo_px) / 2.0).round();
+    let x = (r.x + (side - logo_px) / 2.0).round();
+    let y = (r.y + (side - logo_px) / 2.0).round();
     match f.agent {
         Some(agent) => draw_logo(ctx, L_DECOR, agent, x, y, logo_px, color, if f.hovered { 1.0 } else { 0.8 }),
         None => {
@@ -1784,7 +2010,7 @@ pub fn draw_folded(ctx: &mut Ctx, f: &Folded, spin: u64) {
     let room = r.y + r.h - top - (8.0 * s).round();
     if room >= lc.w {
         let label = ctx.fit(f.label, room, TAB_FONT);
-        ctx.text_down(L_DECOR, (r.x + (r.w - lc.h) / 2.0).round(), top, &label, color, TAB_FONT);
+        ctx.text_down(L_DECOR, (r.x + (side - lc.h) / 2.0).round(), top, &label, color, TAB_FONT);
     }
 }
 
@@ -1865,18 +2091,6 @@ pub(crate) fn draw_badge(
             draw_ring_spinner(ctx, layer, mx, my, size, spin, c);
         },
         Some(c) => ctx.rounded(layer, Rect::new(mx - size / 2.0, my - size / 2.0, size, size), size / 2.0, c),
-    }
-}
-
-/// `hovered`: divisor bajo el ratón; `dragged`: el que se está arrastrando.
-pub fn draw_dividers(ctx: &mut Ctx, dividers: &[Divider], hovered: Option<usize>, dragged: Option<usize>) {
-    for d in dividers {
-        let grip = match Some(d.index) {
-            i if i == dragged => Grip::Drag,
-            i if i == hovered => Grip::Hover,
-            _ => Grip::Rest,
-        };
-        draw_grip(ctx, d.rect, grip);
     }
 }
 
@@ -2282,7 +2496,9 @@ pub fn draw_palette(
     }
 }
 
-pub fn draw_toast(ctx: &mut Ctx, text: &str, win: (f32, f32)) {
+/// `k`: cuánto se ve (0 a 1); `rise`: lo que le falta por subir hasta su sitio (0 a 1).
+pub fn draw_toast(ctx: &mut Ctx, text: &str, win: (f32, f32), k: f32, rise: f32) {
+    let mark = ctx.frame.mark();
     let theme = ctx.theme;
     let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
     let s = ctx.scale;
@@ -2291,7 +2507,8 @@ pub fn draw_toast(ctx: &mut Ctx, text: &str, win: (f32, f32)) {
     let ui = ctx.fonts.cell(font::UI);
     let w = (ctx.text_width_in(text, font::UI) + 2.0 * pad).round();
     let h = (ch * 2.2).round();
-    let r = Rect::new(((win.0 - w) / 2.0).round(), (win.1 - h - 20.0 * s).round(), w, h);
+    let dy = (rise * 10.0 * s).round();
+    let r = Rect::new(((win.0 - w) / 2.0).round(), (win.1 - h - 20.0 * s).round() + dy, w, h);
     let radius = (h / 2.0).round();
     // Como los avisos de los agentes: fondo apenas levantado y un borde fino. En claro, invertido.
     if theme.dark {
@@ -2302,6 +2519,9 @@ pub fn draw_toast(ctx: &mut Ctx, text: &str, win: (f32, f32)) {
     ctx.rounded(L_TOP, r, radius, Color::hex(if theme.dark { "#161616" } else { "#171717" }).unwrap());
     let tc = if theme.dark { theme.fg } else { Color::hex("#ffffff").unwrap() };
     ctx.text(L_TOP, r.x + pad, (r.y + (h - ui.h) / 2.0).round(), text, tc, font::UI);
+    if k < 1.0 {
+        ctx.frame.fade_since(mark, k.max(0.0));
+    }
 }
 
 #[cfg(test)]
@@ -2444,7 +2664,7 @@ mod tests {
     }
 
     #[test]
-    fn tab_title_slides_to_the_end_and_back() {
+    fn title_slides_to_the_end_and_back() {
         use std::time::{Duration, Instant};
         let t0 = Instant::now();
         let at = |m: &Marquee, ms: u64| m.at(100.0, 1.0, t0 + Duration::from_millis(ms));
@@ -2479,5 +2699,73 @@ mod tests {
         let again = ms[0];
         assert!(again.hovered && again.from == 30.0);
         assert!(again.at(100.0, 1.0, t1 + Duration::from_millis(150)).0 > 30.0);
+    }
+
+    #[test]
+    fn space_tab_bar_layout_fits_and_shrinks() {
+        let fonts = Fonts::new(None, 13.0, 2.0, 1.2).unwrap();
+        let info = |label: &str, icons: Vec<SpaceIcon>, active: bool| TabInfo {
+            key: 0,
+            label: label.into(),
+            active,
+            activity: None,
+            status: Activity::Idle,
+            icons,
+        };
+        // Oculta herramientas y espacios en la pantalla inicial limpia.
+        let hidden = tab_bar_layout(&fonts, 2.0, 1600.0, 200.0, &[info("midterm", vec![], true)], false);
+        assert!(hidden.tabs.is_empty() && hidden.new_space.w == 0.0 && hidden.plus.w == 0.0);
+
+        // Con un solo espacio, no enseña botón de cerrar y deja sitio libre para arrastrar.
+        let one = tab_bar_layout(
+            &fonts,
+            2.0,
+            1800.0,
+            220.0,
+            &[info("midterm", vec![SpaceIcon::Agent(Agent::Claude), SpaceIcon::Icon(Icon::Terminal)], true)],
+            true,
+        );
+        assert_eq!(one.tabs.len(), 1);
+        assert_eq!(one.tabs[0].close.w, 0.0);
+        assert!(one.new_space.w > 0.0);
+        assert!(one.new_space.x > one.tabs[0].pill.x + one.tabs[0].pill.w);
+        assert!(one.new_space.x + one.new_space.w < one.plus.x);
+
+        // Con varios espacios, todos tienen botón de cerrar y caben sin pisar los botones derechos.
+        let many: Vec<TabInfo> = (0..8)
+            .map(|i| {
+                info(
+                    &format!("proyecto-{i} · web"),
+                    vec![SpaceIcon::Agent(Agent::Claude), SpaceIcon::Agent(Agent::Codex)],
+                    i == 0,
+                )
+            })
+            .collect();
+        let bar = tab_bar_layout(&fonts, 2.0, 1500.0, 220.0, &many, true);
+        assert_eq!(bar.tabs.len(), 8);
+        for hit in &bar.tabs {
+            assert!(hit.close.w > 0.0);
+            assert!(hit.pill.x + hit.pill.w < bar.plus.x);
+        }
+        assert!(bar.new_space.x + bar.new_space.w <= bar.plus.x);
+    }
+
+    #[test]
+    fn top_scroll_fade_covers_slack_and_stays_steady_across_resize() {
+        let r = Rect::new(0.0, 68.0, 600.0, 900.0);
+        let body_top = 70.0;
+        let ch = 40.0;
+        // Sin padding, con sobrante de 34 px o sin él, la banda empieza bajo el separador y
+        // mantiene el mismo alto (así las líneas emergen sin saltos al cambiar el tamaño).
+        assert_eq!(top_scroll_fade_band(r, body_top, 102.0, 0.0, ch), (70.0, 54.0));
+        assert_eq!(top_scroll_fade_band(r, body_top, 68.0, 0.0, ch), (70.0, 54.0));
+        // Con padding (16 pt a 2x), cubre el padding y entra en la primera fila visible.
+        assert_eq!(top_scroll_fade_band(r, body_top, 100.0, 32.0, 32.0), (70.0, 32.0 + 1.35 * 32.0));
+        // En un panel muy bajo con padding grande, nunca supera el 32 % del alto y el techo del
+        // recorte sube con él para no dejar texto sin desvanecer.
+        let small = Rect::new(0.0, 0.0, 400.0, 160.0);
+        let (y0, h) = top_scroll_fade_band(small, 2.0, 120.0, 100.0, 32.0);
+        assert!((h - 158.0 * 0.32).abs() < 1e-4);
+        assert!((y0 - (120.0 - h)).abs() < 1e-4);
     }
 }

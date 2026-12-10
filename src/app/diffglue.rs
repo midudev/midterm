@@ -355,8 +355,8 @@ impl App {
         if !self.diff_focused() || self.cmd_held() {
             return false;
         }
-        // ⌃⇥ sigue cambiando de pestaña.
-        if self.mods.control_key() && ev.logical_key == Key::Named(NamedKey::Tab) {
+        // ⌃⇥ sigue cambiando de pestaña, y ⌥⇥ de ventana.
+        if (self.mods.control_key() || self.mods.alt_key()) && ev.logical_key == Key::Named(NamedKey::Tab) {
             return false;
         }
         let mods = self.mods;

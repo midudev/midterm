@@ -28,7 +28,7 @@ impl App {
     pub(super) fn git_chip_hit(&self, pid: usize, rect: Rect, x: f32, y: f32) -> Option<GitChip> {
         let g = self.gfx.as_ref()?;
         let p = self.panes.get(&pid)?;
-        let pad = (self.cfg.padding * g.scale).round();
+        let pad = self.pane_pad(pid, g.scale);
         let s = p.shared.lock();
         let origin = crate::draw::grid_origin(&s.term, rect, pad, g.fonts.cell_h);
         let c = crate::draw::clickable_chip_at(&s.term, origin, &g.fonts, x, y)?;

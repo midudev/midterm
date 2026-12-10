@@ -2,8 +2,9 @@
 //! la lista (de lado a lado menos su margen), para que bloque y lista caigan en las mismas
 //! columnas: los iconos en el canal de los logos y los textos donde empiezan los títulos.
 //!
-//! - Arriba, la acción principal: sesión nueva, un botón con relieve y su atajo en teclas; al
-//!   lado, cuadrado, proyecto nuevo. Viendo las archivadas: volver (con `esc`) y la papelera.
+//! - Arriba, la acción principal: sesión nueva, un botón sin fondo (solo se resalta bajo el
+//!   ratón) con su atajo; al lado, cuadrado, proyecto nuevo. Viendo las archivadas: volver (con
+//!   `esc`) y la papelera.
 //! - En medio, el buscador: un campo hundido, con la tecla que lo abre (`/`) a la derecha y `esc`
 //!   mientras se escribe.
 //! - Debajo, los filtros: un control segmentado con la marca de estado de la lista en cada uno
@@ -51,7 +52,7 @@ impl Cols {
 /// del texto (o, en `Sunken`, con el fondo del terminal, que la hunde).
 #[derive(Clone, Copy)]
 enum Look {
-    /// Con relieve: los botones y el filtro elegido.
+    /// Con relieve: el filtro elegido.
     Raised { over: bool },
     /// Hundido: el buscador y la pista de los filtros.
     Sunken { over: bool, focus: bool },
@@ -135,8 +136,14 @@ impl Sidebar {
         let u = ctx.fonts.cell(font::UI).h;
         let over = self.hover == Some(hit);
         let radius = (7.0 * ctx.scale).round();
-        let look = tint.map_or(Look::Raised { over }, Look::Tinted);
-        Self::surface(ctx, L_PANE_UI, r, radius, bg, look);
+        // Sin fondo: solo un relleno suave bajo el ratón (o el color de la papelera armada).
+        match tint {
+            Some(c) => {
+                Self::surface(ctx, L_PANE_UI, r, radius, bg, Look::Tinted(c));
+            },
+            None if over => ctx.rounded(L_PANE_UI, r, radius, bg.mix(theme.fg, 0.07)),
+            None => {},
+        }
         let color = tint.unwrap_or(if over || !label.is_empty() { theme.fg } else { theme.muted });
         let isz = (u * 0.85).round();
         let mid = r.y + r.h / 2.0;
@@ -211,7 +218,7 @@ impl Sidebar {
         }
         let kpad = ((row.h - ctx.keys_width("/")) / 2.0).round();
         let right = row.x + row.w - kpad;
-        let key = if active { "esc" } else { "/" };
+        let key = if active { "esc" } else { "⇧⌘F" };
         let kw = ctx.keys_width(key);
         let key_over = active && self.hover == Some(Hit::Clear);
         ctx.keys(L_PANE_UI, key, right, mid, fill, if key_over { theme.fg } else { theme.muted });

@@ -57,19 +57,10 @@ impl App {
         true
     }
 
-    /// Dónde empieza la barra de pestañas y dónde la primera pestaña: tras la barra lateral o,
-    /// plegada (o casi, arrastrando su borde), tras los botones de la ventana y el de desplegarla.
-    pub(super) fn bar_origin(&self) -> (f32, f32) {
-        let inset = self.bar_inset();
-        let side = self.sidebar_width();
-        let Some(g) = &self.gfx else { return (side, side.max(inset)) };
-        let t = sidebar::toggle_rect(&g.fonts, g.scale, inset);
-        (side, side.max(t.x + t.w + (4.0 * g.scale).round()))
-    }
-
-    /// El botón de desplegar, con la barra plegada (abierta, lo pone ella).
+    /// El botón de desplegar, con la barra plegada (abierta, lo pone ella). En la pantalla inicial
+    /// limpia solo sale al acercar el ratón arriba.
     pub(super) fn sidebar_toggle_rect(&self) -> Option<Rect> {
-        let g = self.gfx.as_ref().filter(|_| self.sidebar_width() == 0.0)?;
+        let g = self.gfx.as_ref().filter(|_| self.sidebar_width() == 0.0 && self.show_top_tools())?;
         Some(sidebar::toggle_rect(&g.fonts, g.scale, self.bar_inset()))
     }
 
@@ -77,13 +68,15 @@ impl App {
         // Abierta pero sin sitio (ventana estrecha): el botón la enseña como plegada; pulsarlo no
         // puede abrirla, así que la deja plegada de verdad.
         let shown = self.sidebar_width() > 0.0;
-        self.sidebar.open = !shown;
-        if !self.sidebar.open {
-            self.sidebar.blur();
-            self.sidebar.leave();
-        }
-        self.sidebar.toggle_hover = false;
-        self.relayout();
+        self.animate_sidebar(|app| {
+            app.sidebar.open = !shown;
+            if !app.sidebar.open {
+                app.sidebar.blur();
+                app.sidebar.leave();
+            }
+            app.sidebar.toggle_hover = false;
+            app.relayout();
+        });
         self.redraw();
     }
 
@@ -118,6 +111,18 @@ impl App {
         self.sidebar_usage_loading = true;
         crate::stats::spawn_load_week(self.proxy.clone());
         None
+    }
+
+    /// ⇧⌘F: el buscador de agentes, desplegando la barra si está plegada.
+    pub(super) fn search_agents(&mut self) {
+        if self.sidebar_width() == 0.0 {
+            self.toggle_sidebar();
+        }
+        if self.sidebar_width() > 0.0 {
+            self.sidebar.focused = true;
+            self.sidebar.focus_search();
+        }
+        self.redraw();
     }
 
     /// ⇧⌘A: la abre (con el foco); abierta, le da el foco; con el foco, la pliega.
@@ -172,6 +177,10 @@ impl App {
                     self.redraw();
                 },
                 smart::Intent::Archive(pane) => self.archive_agent(pane),
+                smart::Intent::NewIn(pane) => {
+                    self.sidebar.blur();
+                    self.new_home_tab(self.panes.get(&pane).and_then(|p| p.cwd()));
+                },
                 smart::Intent::Unfocus => {
                     self.sidebar.blur();
                     self.redraw();
@@ -192,8 +201,8 @@ impl App {
             self.sidebar.blur();
             return false;
         }
-        // ⌃⇥ sigue cambiando de pestaña.
-        if self.mods.control_key() && ev.logical_key == Key::Named(NamedKey::Tab) {
+        // ⌃⇥ sigue cambiando de pestaña, y ⌥⇥ de ventana.
+        if (self.mods.control_key() || self.mods.alt_key()) && ev.logical_key == Key::Named(NamedKey::Tab) {
             return false;
         }
         let mods = self.mods;
@@ -202,7 +211,7 @@ impl App {
         true
     }
 
-    /// Atajos con ⌘ de la barra enfocada (⌘F, ⌘⌫). true si se ha encargado.
+    /// Atajos con ⌘ de la barra enfocada (⌘⌫). true si se ha encargado.
     pub(super) fn sidebar_cmd(&mut self, ev: &KeyEvent) -> bool {
         if !self.sidebar.focused || self.mods.alt_key() || self.mods.control_key() || self.mods.shift_key() {
             return false;

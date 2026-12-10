@@ -64,8 +64,8 @@ pub struct AgentRow {
     pub topic: Option<String>,
     /// Se ve ahora mismo (no hace falta ir).
     pub here: bool,
-    /// Es el que tienes delante: el del panel con el foco de la pestaña activa (o, con el foco
-    /// en un panel sin agente, los de esa pestaña). Su fila va resaltada.
+    /// Es el que tienes delante: el del panel con el foco de la pestaña activa. Con el foco en
+    /// un panel sin agente (un terminal), ninguno. Su fila va resaltada.
     pub current: bool,
 }
 
@@ -161,6 +161,9 @@ pub enum Intent {
     Interrupt(usize),
     /// Archivar el agente del panel: se apunta su conversación y el panel se cierra.
     Archive(usize),
+    /// Sesión nueva (pestaña con la pantalla de inicio) en la carpeta del agente del panel: el
+    /// botón de la cabecera de su grupo.
+    NewIn(usize),
     Open(String),
     Copy(String),
     /// Parar el proceso (sin preguntar; otra vez mientras se para, a la fuerza).
@@ -189,6 +192,10 @@ enum Hit {
     Others,
     Row(usize),
     Button(usize, Btn),
+    /// La cabecera de un grupo de agentes (el panel de su primer agente): enseña su botón.
+    Group(usize),
+    /// Su botón: sesión nueva en esa carpeta.
+    GroupNew(usize),
     /// Cabecera del panel de procesos: ordenar por una columna o escribir el filtro.
     Sort(procview::Sort),
     Filter,
@@ -364,6 +371,7 @@ impl SmartPane {
         self.hover = hit;
         let icon = match hit {
             Some(Hit::Row(_)) if self.kind != Kind::Agents => CursorIcon::Default,
+            Some(Hit::Group(_)) => CursorIcon::Default,
             Some(Hit::Filter) => CursorIcon::Text,
             Some(_) => CursorIcon::Pointer,
             None => CursorIcon::Default,
@@ -374,11 +382,11 @@ impl SmartPane {
     /// El botón de una fila bajo el ratón y qué hace (para su etiqueta).
     pub fn button_tip(&self) -> Option<(Rect, &'static str)> {
         let hover = self.hover?;
-        let Hit::Button(_, b) = hover else { return None };
-        let label = match b {
-            Btn::Go => S::SmartTipGo,
-            Btn::Interrupt => S::SmartTipStop,
-            Btn::Archive => S::SmartTipArchive,
+        let label = match hover {
+            Hit::Button(_, Btn::Go) => S::SmartTipGo,
+            Hit::Button(_, Btn::Interrupt) => S::SmartTipStop,
+            Hit::Button(_, Btn::Archive) => S::SmartTipArchive,
+            Hit::GroupNew(_) => S::SmartTipNewHere,
             _ => return None,
         };
         self.hits.iter().find(|(_, h)| *h == hover).map(|(r, _)| (*r, t(label)))
@@ -408,6 +416,8 @@ impl SmartPane {
                 }
             },
             Hit::Sort(_) | Hit::Filter => self.procs_press(hit),
+            Hit::Group(_) => Intent::None,
+            Hit::GroupNew(pane) => Intent::NewIn(pane),
             Hit::Button(i, b) => {
                 let Some(r) = row(i) else { return Intent::None };
                 self.selected = Some(r.key);
@@ -649,7 +659,9 @@ impl SmartPane {
             /// Su sitio en `rows`: las que se van no lo tienen (no se pueden elegir).
             slot: Option<usize>,
         }
-        let mut headers: Vec<(f32, f32, &str, f32)> = Vec::new();
+        // Cada cabecera: dónde va, su alto, la carpeta, cuánto se ve y, si se queda (no se está
+        // yendo con el filtro), el panel de su primer agente (su botón abre ahí una sesión).
+        let mut headers: Vec<(f32, f32, &str, f32, Option<usize>)> = Vec::new();
         let mut place: Vec<Option<Place>> = Vec::with_capacity(data.agents.len());
         self.current = None;
         let mut top = (ch * 0.3).round();
@@ -660,7 +672,7 @@ impl SmartPane {
             let g = group[i];
             if !a.project.is_empty() && (i == 0 || data.agents[i - 1].project != a.project) && g.amount > 0.0 {
                 let hh = (head_first + (head_h - head_first) * above) * g.room();
-                headers.push((top, hh, a.project.as_str(), g.alpha()));
+                headers.push((top, hh, a.project.as_str(), g.alpha(), g.live.then_some(a.pane)));
                 top += hh;
                 above = above.max(g.room());
             }
@@ -708,14 +720,32 @@ impl SmartPane {
         // Lo pequeño de la primera línea, con la base alineada a la del título.
         let small_dy = (ui.baseline - small.baseline).round();
 
-        for (top, hh, name, alpha) in headers {
+        for (top, hh, name, alpha, pane) in headers {
             let y = (body.y + top - self.scroll).round();
             if y + hh <= body.y || y >= body.y + body.h || alpha <= 0.0 {
                 continue;
             }
             let ty = (y + hh - small.h - ch * 0.35).round();
-            let name = ctx.fit(name, right_edge - body.x - pad, font::UI | font::SMALL);
-            ctx.text(L_TERM, body.x + pad, ty, &name, theme.muted.alpha(alpha), font::UI | font::SMALL);
+            // Con el ratón encima, el nombre se aclara y sale a la derecha (en la columna de los
+            // botones de las filas) el de abrir una sesión nueva en la carpeta.
+            let gb = (ch * 1.25).round();
+            let br = Rect::new(right_edge - gb, (ty + small.h / 2.0 - gb / 2.0).round(), gb, gb);
+            let over = pane.filter(|&p| matches!(self.hover, Some(Hit::Group(q) | Hit::GroupNew(q)) if q == p));
+            let mut name_end = right_edge;
+            if let Some(p) = pane {
+                let hy = y.max(br.y - (2.0 * s).round());
+                self.hits.push((Rect::new(body.x, hy, body.w, y + hh - hy), Hit::Group(p)));
+            }
+            if let Some(p) = over {
+                let drawn = ctx.frame.mark();
+                icon_button(ctx, L_TERM, br, Icon::Plus, self.hover == Some(Hit::GroupNew(p)), None, 0.6);
+                ctx.frame.fade_since(drawn, alpha);
+                self.hits.push((br, Hit::GroupNew(p)));
+                name_end = br.x - cw;
+            }
+            let name = ctx.fit(name, name_end - body.x - pad, font::UI | font::SMALL);
+            let c = if over.is_some() { theme.fg.mix(theme.muted, 0.35) } else { theme.muted };
+            ctx.text(L_TERM, body.x + pad, ty, &name, c.alpha(alpha), font::UI | font::SMALL);
         }
 
         for (i, a) in data.agents.iter().enumerate() {
@@ -877,7 +907,13 @@ impl SmartPane {
                 ctx.frame.fade_since(drawn, alpha);
                 continue;
             }
-            let msg = st.msg.as_deref().filter(|m| !m.is_empty());
+            let msg = st.msg.as_deref().and_then(|m| {
+                if st.state == State::Waiting {
+                    agentstatus::clean_msg(m)
+                } else {
+                    (!m.is_empty()).then_some(m)
+                }
+            });
             let state = agentstatus::state_text(st);
             let mut parts: Vec<(String, Color)> = match (st.state, msg) {
                 (State::Working, Some(m)) => vec![(m.to_string(), theme.muted)],
@@ -1203,36 +1239,37 @@ pub fn draw_bar_buttons(
     ctx: &mut Ctx,
     [agents, ports, procs]: [Rect; 3],
     st: &BarState,
-    hover: Option<(f32, f32)>,
+    hover: [f32; 3],
 ) {
     let theme = ctx.theme;
     let s = ctx.scale;
     let radius = (6.0 * s).round();
     let buttons =
         [(agents, Kind::Agents, st.agents_open), (ports, Kind::Ports, st.ports_open), (procs, Kind::Procs, st.procs_open)];
-    for (r, kind, open) in buttons {
+    for ((r, kind, open), over) in buttons.into_iter().zip(hover) {
         if r.w <= 0.0 {
             continue;
         }
-        let over = hover.is_some_and(|(x, y)| r.contains(x, y));
         // Fondo del botón (o de la barra): el aro de la insignia lo repite para recortar el icono.
+        // Bajo el ratón se enciende con un fundido (`over`, de 0 a 1).
         let bar_bg = theme.chrome.mix(theme.fg, 0.04);
         let behind = if open {
             ctx.rounded(L_UI, r, radius, theme.accent.alpha(0.18));
             bar_bg.mix(theme.accent, 0.18)
-        } else if over {
-            ctx.rounded(L_UI, r, radius, theme.chrome.mix(theme.fg, 0.08));
-            theme.chrome.mix(theme.fg, 0.08)
+        } else if over > 0.0 {
+            let lit = theme.chrome.mix(theme.fg, 0.08);
+            ctx.rounded(L_UI, r, radius, lit.alpha(over));
+            bar_bg.mix(lit, over)
         } else {
             bar_bg
         };
         let px = (r.h * 0.52).round();
         let color = if open {
             theme.accent
-        } else if over || (kind == Kind::Agents && st.working) {
+        } else if kind == Kind::Agents && st.working {
             theme.fg
         } else {
-            theme.muted
+            theme.muted.mix(theme.fg, over)
         };
         let ix = (r.x + (r.w - px) / 2.0).round();
         let iy = (r.y + (r.h - px) / 2.0).round();
@@ -1291,16 +1328,25 @@ pub fn draw_bar_buttons(
     }
 }
 
-/// Etiqueta bajo un botón de la barra: qué hace y su atajo.
+/// Fuente de los tooltips: la pequeña del sistema (11 pt con el tamaño de letra por defecto),
+/// como los de macOS.
+pub const TIP_FONT: u8 = font::UI | font::SMALL;
+
+/// Alto de un tooltip, para ponerlo encima de algo (`draw_tooltip` lo pone 6 pt bajo lo que se le
+/// da).
+pub fn tooltip_height(fonts: &crate::font::Fonts) -> f32 {
+    (fonts.cell(TIP_FONT).h * 1.75).round()
+}
+
+/// Etiqueta bajo un botón: qué hace y su atajo (con teclas pequeñas, a juego con la letra).
 pub fn draw_tooltip(ctx: &mut Ctx, anchor: Rect, label: &str, keys: &str, win_w: f32) {
     let theme = ctx.theme;
-    let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
-    let pad = (cw * 1.0).round();
-    let keys_w = if keys.is_empty() { 0.0 } else { ctx.keys_width(keys) + cw };
-    // La etiqueta, con la fuente del sistema, como en los tooltips de macOS.
-    let lc = ctx.fonts.cell(font::UI);
-    let w = (ctx.text_width_in(label, font::UI) + keys_w + 2.0 * pad).round();
-    let h = (ch * 1.8).round();
+    let (cw, s) = (ctx.fonts.cell_w, ctx.scale);
+    let pad = (cw * 0.85).round();
+    let keys_w = if keys.is_empty() { 0.0 } else { ctx.keys_width_in(keys, font::SMALL) + cw * 0.8 };
+    let lc = ctx.fonts.cell(TIP_FONT);
+    let w = (ctx.text_width_in(label, TIP_FONT) + keys_w + 2.0 * pad).round();
+    let h = tooltip_height(ctx.fonts);
     let x = (anchor.x + anchor.w / 2.0 - w / 2.0).min(win_w - w - 6.0 * s).max(6.0 * s).round();
     let y = (anchor.y + anchor.h + 6.0 * s).round();
     let r = Rect::new(x, y, w, h);
@@ -1308,9 +1354,9 @@ pub fn draw_tooltip(ctx: &mut Ctx, anchor: Rect, label: &str, keys: &str, win_w:
     let fg = if theme.dark { theme.fg } else { Color::hex("#ffffff").unwrap() };
     ctx.rounded(L_TOP, r, (5.0 * s).round(), bg);
     let ty = (y + (h - lc.h) / 2.0).round();
-    ctx.text(L_TOP, x + pad, ty, label, fg, font::UI);
+    ctx.text(L_TOP, x + pad, ty, label, fg, TIP_FONT);
     if !keys.is_empty() {
-        ctx.keys(L_TOP, keys, x + w - pad, y + h / 2.0, bg, fg.alpha(0.75));
+        ctx.keys_in(L_TOP, keys, x + w - pad, y + h / 2.0, bg, fg.alpha(0.75), font::SMALL);
     }
 }
 
@@ -1335,12 +1381,16 @@ pub struct Notice {
     pub text: String,
     /// Si es un aviso de permiso que se puede aprobar/rechazar desde la propia tarjeta.
     pub permission: bool,
-    /// Comando o acción concreta que el agente pide aprobar (si se pudo extraer).
+    /// Comando, ruta u opciones concretas de la decisión (si los hay).
     pub detail: Option<String>,
+    /// `true` si `detail` es un comando o ruta (fuente monoespaciada); `false` si son opciones o texto (fuente UI).
+    pub detail_mono: bool,
     pub state: State,
     pub until: Instant,
     /// Cuándo ha salido: de ahí cuenta su entrada.
     pub born: Instant,
+    /// Última salida del terminal ya leída para este aviso (se refresca cuando el TUI termina de pintar).
+    pub synced: Option<Instant>,
     /// Hueco de la pila: de qué `y` viene, a cuál va y desde cuándo. Lo lleva `draw_notices`
     /// para que, al irse o llegar otro aviso, los demás se deslicen a su sitio.
     pub slot: Option<(f32, f32, Instant)>,
@@ -1412,8 +1462,11 @@ const NOTICE_MOVE: Duration = Duration::from_millis(300);
 /// Atajo de los avisos: el primero lo lleva.
 const NOTICE_KEYS: &str = "⌘J";
 
-/// Avance (0–1) de `since` a `since + over`.
+/// Avance (0–1) de `since` a `since + over`. Sin animaciones, de golpe al llegar a `since`.
 fn progress(now: Instant, since: Instant, over: Duration) -> f32 {
+    if crate::anim::off() {
+        return if now >= since { 1.0 } else { 0.0 };
+    }
     (now.saturating_duration_since(since).as_secs_f32() / over.as_secs_f32()).clamp(0.0, 1.0)
 }
 
@@ -1425,6 +1478,9 @@ fn ease_out(t: f32) -> f32 {
 impl Notice {
     /// ¿Se está moviendo? Entra, se va (salvo con el ratón encima: `held`) o cambia de hueco.
     pub fn animating(&self, now: Instant, held: bool) -> bool {
+        if crate::anim::off() {
+            return false;
+        }
         now < self.born + NOTICE_IN
             || (!held && now + NOTICE_OUT >= self.until)
             || self.slot.is_some_and(|(from, to, since)| from != to && now < since + NOTICE_MOVE)
@@ -1436,10 +1492,12 @@ impl Notice {
             |(from, to, since): (f32, f32, Instant)| from + (to - from) * ease_out(progress(now, since, NOTICE_MOVE));
         match self.slot {
             Some(slot) if slot.1 == target => at(slot),
+            // Arranca en este frame: donde estaba (o ya en su sitio sin animaciones, que no
+            // piden más frames para llegar).
             Some(slot) => {
-                let y = at(slot);
-                self.slot = Some((y, target, now));
-                y
+                let slot = (at(slot), target, now);
+                self.slot = Some(slot);
+                at(slot)
             },
             None => {
                 self.slot = Some((target, target, now));
@@ -1470,25 +1528,36 @@ pub fn draw_notices(
     const BODY: u8 = font::UI;
     const HEAD: u8 = font::UI | font::BOLD;
     const SMALL: u8 = font::UI | font::SMALL;
-    let (head_h, body_h, small_h) =
-        (ctx.fonts.cell(HEAD).h, ctx.fonts.cell(BODY).h, ctx.fonts.cell(SMALL).h);
+    const BTN_FONT: u8 = font::UI | font::SMALL | font::BOLD;
+    let (head_h, body_h, small_h, btn_fh, mono_h) = (
+        ctx.fonts.cell(HEAD).h,
+        ctx.fonts.cell(BODY).h,
+        ctx.fonts.cell(SMALL).h,
+        ctx.fonts.cell(BTN_FONT).h,
+        ctx.fonts.cell(font::SMALL).h,
+    );
     let count = notices.len().min(3);
     let notices = &mut notices[..count];
     let line = s.round().max(1.0);
     let pad = (cw * 1.75).round();
     let pad_y = (ch * 0.8).round();
     let lead = (ch * 0.2).round();
-    // El texto son dos líneas; el logo, como el icono de una app, casi tan alto como ellas.
+    // Altura base de dos líneas (quién + qué pasa); el logo va a esa escala en todas las tarjetas.
     let rows = head_h + lead + body_h;
     let logo = (rows * 0.9).round();
     let base_h = (2.0 * pad_y + rows).round();
-    let detail_h = (ch * 1.35).round();
-    let btn_h = (small_h + 8.0 * s).round();
-    let text_x = pad + logo + (cw * 1.5).round();
-    let keys_w = hint_width(ctx, NOTICE_KEYS);
-    let gap_x = 2.0 * cw;
-    let w = (cw * 44.0).min(right - (10.0 * s).round()).round();
-    let radius = (base_h * 0.3).round();
+    let dpad_x = (9.0 * s).round();
+    let dpad_y = (6.0 * s).round();
+    let dlead = (2.0 * s).round();
+    let section_gap = (8.0 * s).round();
+    let btn_h = (btn_fh + 12.0 * s).round();
+    let text_x = pad + logo + (cw * 1.45).round();
+    let keys_w = ctx.keys_width_in(NOTICE_KEYS, font::SMALL);
+    let app_keys_w = ctx.keys_width_in("⌥⌘Y", font::SMALL);
+    let rej_keys_w = ctx.keys_width_in("⌥⌘N", font::SMALL);
+    let gap_x = 1.5 * cw;
+    let w = (cw * 46.0).min(right - (10.0 * s).round()).round();
+    let radius = (base_h * 0.28).round();
     let gap = (10.0 * s).round();
     let black = Color::rgb(0, 0, 0);
     let base = if theme.dark { theme.bg.mix(theme.fg, 0.13) } else { theme.bg.mix(Color::rgb(255, 255, 255), 0.8) };
@@ -1502,21 +1571,44 @@ pub fn draw_notices(
     let mut first_perm = true;
     let bullet_w = ctx.text_width_in("• ", BODY);
     let step = body_h + lead;
+    let body_w = (w - pad - text_x).max(4.0 * cw);
+    let box_inner_w = (w - 2.0 * pad - 2.0 * dpad_x).max(4.0 * cw);
     for (i, n) in notices.iter_mut().enumerate() {
-        let extra_detail = if n.permission && n.detail.is_some() { detail_h + (4.0 * s).round() } else { 0.0 };
-        let extra_btns = if n.permission { btn_h + (8.0 * s).round() } else { 0.0 };
         // Una versión nueva: sus primeros cambios, con un punto cada uno, y debajo cuántos más
         // hay y el enlace a las notas.
         let news = n.news.as_ref().map(|u| {
-            let (lines, more) = news_lines(ctx, &u.notes, w - pad - text_x - bullet_w, BODY, NEWS_LINES);
+            let (lines, more) = news_lines(ctx, &u.notes, body_w - bullet_w, BODY, NEWS_LINES);
             let footer = more > 0 || u.url.is_some();
             (lines, more, footer)
         });
-        let extra_news = news.as_ref().map_or(0.0, |(lines, _, footer)| {
-            let rows = lines.len().max(1) - 1 + usize::from(*footer);
-            rows as f32 * step + if *footer { lead } else { 0.0 }
+        let body_lines = if news.is_some() {
+            Vec::new()
+        } else if n.state == State::Waiting {
+            wrap_fit(ctx, &n.text, body_w, BODY, 2)
+        } else {
+            vec![ctx.fit(&n.text, body_w, BODY)]
+        };
+        let extra_body = if let Some((lines, _, footer)) = &news {
+            let r = lines.len().max(1) - 1 + usize::from(*footer);
+            r as f32 * step + if *footer { lead } else { 0.0 }
+        } else {
+            body_lines.len().saturating_sub(1) as f32 * step
+        };
+        let detail_style = if n.detail_mono { font::SMALL } else { SMALL };
+        let detail_lh = if n.detail_mono { mono_h } else { small_h };
+        let detail_lines = n.detail.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(|d| {
+            if n.detail_mono {
+                wrap_code(ctx, d, box_inner_w, detail_style, 2)
+            } else {
+                wrap_fit(ctx, d, box_inner_w, detail_style, 2)
+            }
         });
-        let h = base_h + extra_detail + extra_btns + extra_news;
+        let detail_box_h = detail_lines.as_ref().map_or(0.0, |dl| {
+            (2.0 * dpad_y + dl.len() as f32 * detail_lh + dl.len().saturating_sub(1) as f32 * dlead).round()
+        });
+        let extra_detail = if detail_box_h > 0.0 { section_gap + detail_box_h } else { 0.0 };
+        let extra_btns = if n.permission { section_gap + btn_h } else { 0.0 };
+        let h = base_h + extra_body + extra_detail + extra_btns;
         let y = n.settle(slot_y.round(), now).round();
         slot_y += h + gap;
         let home = Rect::new((right - w).round(), y, w, h);
@@ -1528,8 +1620,12 @@ pub fn draw_notices(
         );
         let over = hover.is_some_and(|(x, y)| home.contains(x, y) || home_knob.contains(x, y));
         // Con el ratón encima no se va (ni caduca: ver `smart_wake`).
-        let leaving =
-            if over { 0.0 } else { progress(now, n.until.checked_sub(NOTICE_OUT).unwrap_or(n.until), NOTICE_OUT) };
+        // Sin animaciones no sale por el borde: se quita al caducar.
+        let leaving = if over || crate::anim::off() {
+            0.0
+        } else {
+            progress(now, n.until.checked_sub(NOTICE_OUT).unwrap_or(n.until), NOTICE_OUT)
+        };
         let dx = (travel * ((1.0 - ease_out(progress(now, n.born, NOTICE_IN))) + leaving.powi(3))).round();
         let r = Rect::new(home.x + dx, home.y, w, h);
         let bg = if over { base.mix(theme.fg, 0.035) } else { base };
@@ -1558,7 +1654,7 @@ pub fn draw_notices(
         let inner = Rect::new(r.x + line, r.y + line, r.w - 2.0 * line, r.h - 2.0 * line);
         ctx.rounded(L_TOP, inner, radius - line, bg);
 
-        // El logo (o el robot si no hay), sin fondo, centrado en la cabecera.
+        // El logo (o el robot si no hay), sin fondo, alineado con el bloque superior de cabecera.
         let (lx, ly) = (r.x + pad, (r.y + (base_h - logo) / 2.0).round());
         let (a, b) = match n.agent {
             Some(agent) => ctx.renderer.logo(agent, logo as u32),
@@ -1586,17 +1682,18 @@ pub fn draw_notices(
             ctx.rounded(L_TOP_BADGE, dot, d / 2.0, state_color(theme, n.state));
         }
 
-        // Las dos líneas, centradas en la cabecera de la tarjeta.
+        // Cabecera y pregunta/estado debajo.
         let tx = r.x + text_x;
-        let l1 = (r.y + (base_h - rows) / 2.0).round();
+        let l1 = (r.y + pad_y).round();
         let l2 = l1 + head_h + lead;
         let end = r.x + r.w - pad;
 
-        // Arriba: quién y desde dónde; a la derecha, donde iría la hora, el atajo (que no lleva
-        // a las novedades).
+        // Arriba: quién y desde dónde; a la derecha, las teclas del atajo (⌘J) centradas con las mayúsculas.
         let keys = i == 0 && n.news.is_none();
         if keys {
-            draw_hint(ctx, NOTICE_KEYS, end, l1 + ctx.fonts.cell(HEAD).baseline, theme.muted);
+            let head_base = l1 + ctx.fonts.cell(HEAD).baseline;
+            let head_cap = ctx.renderer.glyph(ctx.fonts, 'H', HEAD).map_or(head_h * 0.65, |g| g.top);
+            ctx.keys_in(L_TOP, NOTICE_KEYS, end, head_base - head_cap / 2.0, bg, theme.muted, font::SMALL);
         }
         let head_end = if keys { end - keys_w - gap_x } else { end };
         let name = ctx.fit(&n.name, head_end - tx, HEAD);
@@ -1607,8 +1704,14 @@ pub fn draw_notices(
             let place = ctx.fit(&format!(" · {}", n.place), head_end - x, BODY);
             ctx.text(L_TOP, x, y.round(), &place, theme.muted, BODY);
         }
-        // Debajo, lo que ha pasado, casi con el color del título (como el cuerpo de un aviso).
-        let color = if n.state == State::Done(false) { theme.error } else { theme.fg.mix(theme.muted, 0.2) };
+        // Debajo: la pregunta o lo que ha pasado.
+        let color = if n.state == State::Done(false) {
+            theme.error
+        } else if n.state == State::Waiting {
+            theme.fg.mix(theme.muted, 0.1)
+        } else {
+            theme.fg.mix(theme.muted, 0.2)
+        };
         match &news {
             Some((lines, more, footer)) if !lines.is_empty() => {
                 let mut y = l2;
@@ -1629,70 +1732,103 @@ pub fn draw_notices(
                 draw_news_footer(ctx, tx, l2 + step + lead, *more, n.news.as_ref().is_some_and(|u| u.url.is_some()));
             },
             _ => {
-                let text = ctx.fit(&n.text, end - tx, BODY);
-                ctx.text(L_TOP, tx, l2, &text, color, BODY);
+                let mut y = l2;
+                for bl in &body_lines {
+                    ctx.text(L_TOP, tx, y, bl, color, BODY);
+                    y += step;
+                }
             },
         }
 
-        // Si es un permiso: vista previa del comando/acción + botones Aprobar / Rechazar.
+        // Bloque con el comando, ruta u opciones de la decisión + botones Aprobar / Rechazar.
+        let mut cy = (r.y + pad_y + rows + extra_body + section_gap).round();
+        if let Some(dlines) = &detail_lines {
+            let box_r = Rect::new(r.x + pad, cy, r.w - 2.0 * pad, detail_box_h);
+            let box_rad = (7.0 * s).round();
+            let box_edge = if theme.dark { bg.mix(theme.fg, 0.08) } else { bg.mix(theme.fg, 0.11) };
+            let box_bg = if theme.dark { bg.mix(black, 0.38) } else { bg.mix(theme.fg, 0.045) };
+            ctx.rounded(L_TOP, box_r, box_rad, box_edge);
+            let box_in = Rect::new(box_r.x + line, box_r.y + line, box_r.w - 2.0 * line, box_r.h - 2.0 * line);
+            ctx.rounded(L_TOP, box_in, (box_rad - line).max(1.0), box_bg);
+            let ink = if n.detail_mono { theme.fg.alpha(0.92) } else { theme.fg.mix(theme.muted, 0.25) };
+            let mut dy = box_r.y + dpad_y;
+            for dl in dlines {
+                ctx.text(L_TOP, box_r.x + dpad_x, dy.round(), dl, ink, detail_style);
+                dy += detail_lh + dlead;
+            }
+            cy += detail_box_h + section_gap;
+        }
+
         let mut approve_rect = None;
         let mut reject_rect = None;
         if n.permission {
-            let mut cy = r.y + base_h - (2.0 * s).round();
-            if let Some(detail) = &n.detail {
-                let box_r = Rect::new(r.x + pad, cy, r.w - 2.0 * pad, detail_h);
-                let box_bg = if theme.dark { bg.mix(black, 0.35) } else { bg.mix(theme.fg, 0.05) };
-                ctx.rounded(L_TOP, box_r, (5.0 * s).round(), box_bg);
-                let dpad = (6.0 * s).round();
-                let shown = ctx.fit(detail, box_r.w - 2.0 * dpad, font::SMALL);
-                let mono_h = ctx.fonts.cell(font::SMALL).h;
-                ctx.text(L_TOP, box_r.x + dpad, box_r.y + ((box_r.h - mono_h) / 2.0).round(), &shown, theme.fg.alpha(0.9), font::SMALL);
-                cy += detail_h + (6.0 * s).round();
-            } else {
-                cy += (2.0 * s).round();
-            }
             let btn_gap = (8.0 * s).round();
             let btn_w = ((r.w - 2.0 * pad - btn_gap) / 2.0).floor();
-            let br = (6.0 * s).round();
+            let br = (7.0 * s).round();
+            let bpad = (10.0 * s).round();
             let app_r = Rect::new(r.x + pad, cy, btn_w, btn_h);
             let rej_r = Rect::new(r.x + pad + btn_w + btn_gap, cy, btn_w, btn_h);
             let over_app = hover.is_some_and(|(hx, hy)| app_r.contains(hx, hy));
             let over_rej = hover.is_some_and(|(hx, hy)| rej_r.contains(hx, hy));
 
-            let app_bg = theme.accent.alpha(if over_app { 0.30 } else { 0.20 });
-            ctx.rounded(L_TOP, app_r, br, app_bg);
-            let app_label = if first_perm {
-                format!("{}  ⌥⌘Y", t(S::NoticeApprove))
+            // Botón Aprobar (acento con borde sutil y teclas reales a la derecha).
+            let app_fill_t = if over_app { 0.28 } else { 0.17 };
+            let app_edge_t = if over_app { 0.55 } else { 0.32 };
+            let app_surface = bg.mix(theme.accent, app_fill_t);
+            ctx.rounded(L_TOP, app_r, br, bg.mix(theme.accent, app_edge_t));
+            let app_in = Rect::new(app_r.x + line, app_r.y + line, app_r.w - 2.0 * line, app_r.h - 2.0 * line);
+            ctx.rounded(L_TOP, app_in, (br - line).max(1.0), app_surface);
+            let app_label = t(S::NoticeApprove);
+            let app_ty = app_r.y + ((app_r.h - btn_fh) / 2.0).round();
+            let app_fg = if over_app { theme.accent.mix(theme.fg, 0.2) } else { theme.accent };
+            if first_perm && app_r.w - 2.0 * bpad - app_keys_w > ctx.text_width_in(app_label, BTN_FONT) + cw * 0.5 {
+                ctx.text(L_TOP, app_r.x + bpad, app_ty, app_label, app_fg, BTN_FONT);
+                ctx.keys_in(
+                    L_TOP,
+                    "⌥⌘Y",
+                    app_r.x + app_r.w - (8.0 * s).round(),
+                    app_r.y + app_r.h / 2.0,
+                    app_surface,
+                    app_fg.alpha(0.9),
+                    font::SMALL,
+                );
             } else {
-                t(S::NoticeApprove).to_string()
-            };
-            let app_w = ctx.text_width_in(&app_label, SMALL);
-            ctx.text(
-                L_TOP,
-                app_r.x + ((app_r.w - app_w) / 2.0).round(),
-                app_r.y + ((app_r.h - small_h) / 2.0).round(),
-                &app_label,
-                theme.accent,
-                SMALL,
-            );
+                let lw = ctx.text_width_in(app_label, BTN_FONT);
+                ctx.text(L_TOP, app_r.x + ((app_r.w - lw) / 2.0).round(), app_ty, app_label, app_fg, BTN_FONT);
+            }
 
-            let rej_bg = if over_rej { theme.error.alpha(0.24) } else { theme.fg.alpha(if theme.dark { 0.08 } else { 0.07 }) };
-            ctx.rounded(L_TOP, rej_r, br, rej_bg);
-            let rej_label = if first_perm {
-                format!("{}  ⌥⌘N", t(S::NoticeReject))
+            // Botón Rechazar (neutro con borde sutil; se tiñe de rojo al pasar el ratón).
+            let rej_surface = if over_rej {
+                bg.mix(theme.error, 0.20)
             } else {
-                t(S::NoticeReject).to_string()
+                bg.mix(theme.fg, if theme.dark { 0.065 } else { 0.05 })
             };
-            let rej_w = ctx.text_width_in(&rej_label, SMALL);
-            let rej_fg = if over_rej { theme.error } else { theme.fg.mix(theme.muted, 0.25) };
-            ctx.text(
-                L_TOP,
-                rej_r.x + ((rej_r.w - rej_w) / 2.0).round(),
-                rej_r.y + ((rej_r.h - small_h) / 2.0).round(),
-                &rej_label,
-                rej_fg,
-                SMALL,
-            );
+            let rej_edge = if over_rej {
+                bg.mix(theme.error, 0.45)
+            } else {
+                bg.mix(theme.fg, if theme.dark { 0.13 } else { 0.12 })
+            };
+            ctx.rounded(L_TOP, rej_r, br, rej_edge);
+            let rej_in = Rect::new(rej_r.x + line, rej_r.y + line, rej_r.w - 2.0 * line, rej_r.h - 2.0 * line);
+            ctx.rounded(L_TOP, rej_in, (br - line).max(1.0), rej_surface);
+            let rej_label = t(S::NoticeReject);
+            let rej_ty = rej_r.y + ((rej_r.h - btn_fh) / 2.0).round();
+            let rej_fg = if over_rej { theme.error } else { theme.fg.mix(theme.muted, 0.2) };
+            if first_perm && rej_r.w - 2.0 * bpad - rej_keys_w > ctx.text_width_in(rej_label, BTN_FONT) + cw * 0.5 {
+                ctx.text(L_TOP, rej_r.x + bpad, rej_ty, rej_label, rej_fg, BTN_FONT);
+                ctx.keys_in(
+                    L_TOP,
+                    "⌥⌘N",
+                    rej_r.x + rej_r.w - (8.0 * s).round(),
+                    rej_r.y + rej_r.h / 2.0,
+                    rej_surface,
+                    rej_fg.alpha(0.85),
+                    font::SMALL,
+                );
+            } else {
+                let lw = ctx.text_width_in(rej_label, BTN_FONT);
+                ctx.text(L_TOP, rej_r.x + ((rej_r.w - lw) / 2.0).round(), rej_ty, rej_label, rej_fg, BTN_FONT);
+            }
 
             approve_rect = Some(app_r);
             reject_rect = Some(rej_r);
@@ -1773,6 +1909,45 @@ fn wrap_fit(ctx: &Ctx, s: &str, width: f32, style: u8, max: usize) -> Vec<String
     lines
 }
 
+/// Como `wrap_fit`, pensado para comandos y rutas: prefiere partir por espacios o tras `/` y, si
+/// una ruta larga no tiene puntos de corte y aún queda otra línea, parte al llenar el ancho.
+fn wrap_code(ctx: &Ctx, s: &str, width: f32, style: u8, max: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut rest = s.trim();
+    while !rest.is_empty() && lines.len() < max {
+        let last = lines.len() + 1 == max;
+        let (mut w, mut cut, mut hard, mut over) = (0.0, None, None, false);
+        for (i, c) in rest.char_indices() {
+            if c == ' ' {
+                cut = Some(i);
+            } else if c == '/' && i > 0 {
+                cut = Some(i + 1);
+            }
+            let next_w = w + ctx.fonts.advance(c, style);
+            if next_w > width {
+                over = true;
+                break;
+            }
+            w = next_w;
+            hard = Some(i + c.len_utf8());
+        }
+        if !over {
+            lines.push(rest.to_string());
+            break;
+        }
+        if !last {
+            if let Some(i) = cut.filter(|&i| i >= rest.len().min(8)).or(hard) {
+                lines.push(rest[..i].trim_end().to_string());
+                rest = rest[i..].trim_start();
+                continue;
+            }
+        }
+        lines.push(ctx.fit(rest, width, style));
+        break;
+    }
+    lines
+}
+
 /// Debajo de las novedades: cuántos cambios más hay y el enlace a las notas, del color de los
 /// enlaces para que se vea que se puede pulsar.
 fn draw_news_footer(ctx: &mut Ctx, x: f32, y: f32, more: usize, link: bool) {
@@ -1787,45 +1962,6 @@ fn draw_news_footer(ctx: &mut Ctx, x: f32, y: f32, more: usize, link: bool) {
     }
     if link {
         ctx.text(L_TOP, x, y, t(S::NewsOpen), theme.accent, font::UI);
-    }
-}
-
-/// Fuente de las letras de `draw_hint`: la del sistema, como el resto del aviso.
-const HINT_FONT: u8 = font::UI;
-
-/// Tamaño de los iconos de `draw_hint`: un poco más que una mayúscula.
-fn hint_icon(ctx: &mut Ctx) -> (f32, f32) {
-    let ch = ctx.fonts.cell_h;
-    let cap = ctx.renderer.glyph(ctx.fonts, 'H', HINT_FONT).map(|g| g.top).unwrap_or((ch * 0.6).round());
-    (cap, (cap * 1.4).round())
-}
-
-/// Ancho de un atajo dibujado con `draw_hint`.
-fn hint_width(ctx: &mut Ctx, keys: &str) -> f32 {
-    let (_, size) = hint_icon(ctx);
-    keys.chars().map(|c| if Icon::for_key(c).is_some() { size } else { ctx.fonts.advance(c, HINT_FONT) }).sum()
-}
-
-/// Un atajo ("⌘J") como texto apagado, sin teclas alrededor: acaba en `right`, sobre la línea
-/// base `baseline`.
-fn draw_hint(ctx: &mut Ctx, keys: &str, right: f32, baseline: f32, color: Color) {
-    let (cap, size) = hint_icon(ctx);
-    let y = (baseline - ctx.fonts.cell(HINT_FONT).baseline).round();
-    let icon_y = (baseline - cap / 2.0 - size / 2.0).round();
-    let mut x = (right - hint_width(ctx, keys)).round();
-    for c in keys.chars() {
-        match Icon::for_key(c) {
-            Some(icon) => {
-                if let Some(g) = ctx.renderer.icon(icon, size as u32) {
-                    ctx.frame.glyph(L_TOP, &g, x, icon_y, color);
-                }
-                x += size;
-            },
-            None => {
-                ctx.glyph(L_TOP, c, HINT_FONT, x.round(), y, color);
-                x += ctx.fonts.advance(c, HINT_FONT);
-            },
-        }
     }
 }
 

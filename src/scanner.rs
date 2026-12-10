@@ -438,7 +438,7 @@ fn parse_status(payload: &[u8]) -> Option<ScanEvent> {
     }
     let (mut state, mut task, mut info) = (None, String::new(), StatusInfo::default());
     let text = |v: &[u8]| {
-        let s: String = String::from_utf8_lossy(v).chars().filter(|c| !c.is_control()).take(200).collect();
+        let s: String = String::from_utf8_lossy(v).chars().filter(|c| !c.is_control()).take(500).collect();
         (!s.trim().is_empty()).then(|| s.trim().to_string())
     };
     for field in payload.split(|b| *b == b':') {

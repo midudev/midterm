@@ -2229,6 +2229,7 @@ impl DiffView {
             status: Default::default(),
             done: None,
             hovered: self.hover == Some(Hit::Fold),
+            floating: false,
         };
         crate::draw::draw_folded(ctx, &f, 0);
         draw_edge(ctx, r, divider);

@@ -62,12 +62,16 @@ pub enum Icon {
     /// Uso de los agentes: unos ejes con tres barras (Lucide `chart-column`).
     Chart,
     // Cabecera de los paneles flotantes.
-    /// Fijar (Lucide `pin`).
-    Pin,
     /// Plegar en una píldora.
     Minus,
     /// Volver al mosaico (Lucide `columns-2`).
     Columns,
+    /// Despegar un panel para hacerlo flotar (Lucide `picture-in-picture-2`).
+    Float,
+    /// Sesión nueva en la carpeta de un grupo de la barra lateral (Lucide `plus`).
+    Plus,
+    /// Control remoto desde el móvil (Lucide `smartphone`).
+    Smartphone,
 }
 
 /// Grosor del trazo, en unidades de la caja de 24.
@@ -311,14 +315,10 @@ impl Icon {
                 body.push((20.0, 8.0));
                 lines(vec![rounded_rect(2.0, 3.0, 20.0, 5.0, 1.0), body, vec![(10.0, 12.0), (14.0, 12.0)]])
             },
-            Icon::Pin => lines(vec![
-                // El casquete, el cuerpo que se ensancha hacia la base y la aguja.
-                rounded_rect(7.0, 2.0, 10.0, 4.0, 2.0),
-                vec![(9.0, 6.0), (9.0, 10.8), (6.1, 12.5), (5.0, 14.2), (5.0, 17.0), (19.0, 17.0), (19.0, 14.2), (17.9, 12.5), (15.0, 10.8), (15.0, 6.0)],
-                vec![(12.0, 17.0), (12.0, 22.0)],
-            ]),
             Icon::Minus => lines(vec![vec![(5.0, 12.0), (19.0, 12.0)]]),
+            Icon::Plus => lines(vec![vec![(5.0, 12.0), (19.0, 12.0)], vec![(12.0, 5.0), (12.0, 19.0)]]),
             Icon::Columns => lines(vec![rounded_rect(3.0, 3.0, 18.0, 18.0, 2.0), vec![(12.0, 3.0), (12.0, 21.0)]]),
+            Icon::Smartphone => lines(vec![rounded_rect(5.0, 2.0, 14.0, 20.0, 2.0), vec![(11.6, 18.0), (12.4, 18.0)]]),
             Icon::Chart => {
                 let mut axis = vec![(3.0, 3.0), (3.0, 19.0)];
                 arc(&mut axis, (5.0, 19.0), 2.0, 180.0, 90.0);
@@ -364,6 +364,14 @@ impl Icon {
                     vec![(10.0, 11.0), (10.0, 17.0)],
                     vec![(14.0, 11.0), (14.0, 17.0)],
                 ])
+            },
+            Icon::Float => {
+                let mut outer = vec![(21.0, 9.0)];
+                arc(&mut outer, (19.0, 6.0), 2.0, 0.0, -90.0);
+                arc(&mut outer, (5.0, 6.0), 2.0, -90.0, -180.0);
+                arc(&mut outer, (5.0, 16.0), 2.0, 180.0, 90.0);
+                outer.push((8.0, 18.0));
+                lines(vec![outer, rounded_rect(12.0, 13.0, 10.0, 7.0, 2.0)])
             },
         }
     }
@@ -536,6 +544,11 @@ mod tests {
             Icon::Archive,
             Icon::ArchiveRestore,
             Icon::Return,
+            Icon::Minus,
+            Icon::Columns,
+            Icon::Float,
+            Icon::Plus,
+            Icon::Smartphone,
         ] {
             let px = rasterize(icon, 32);
             let ink = px.iter().filter(|&&a| a > 128).count();
