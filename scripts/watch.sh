@@ -35,8 +35,15 @@ build() {
   log "Cambios detectados → compilando…"
   local t0=$SECONDS
   if ./scripts/install.sh --dev; then
-    log "✓ Midterm.app actualizada en $((SECONDS - t0)) s"
-    notify "Nueva versión instalada. Reabre Midterm para usarla."
+    # Con Midterm abierta no se toca /Applications (macOS le quitaría los permisos): queda
+    # pendiente y se instala sola al cerrarla
+    if [ -d target/pending/Midterm.app ]; then
+      log "✓ Compilada en $((SECONDS - t0)) s; se instalará al cerrar Midterm"
+      notify "Nueva versión lista: se instala al cerrar Midterm."
+    else
+      log "✓ Midterm.app actualizada en $((SECONDS - t0)) s"
+      notify "Nueva versión instalada."
+    fi
   else
     log "✗ Falló la compilación; /Applications sigue con la versión anterior"
     notify "Falló la compilación (ver $LOG)"
