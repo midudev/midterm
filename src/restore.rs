@@ -45,6 +45,10 @@ pub struct Session {
     pub version: u32,
     /// Cuándo se guardó, en segundos desde 1970.
     pub saved: u64,
+    /// La última ventana tenía la barra lateral plegada: la primera se abre así aunque no haya
+    /// nada que recuperar (ni se recupere la sesión: `restore_session = false`).
+    #[serde(skip_serializing_if = "is_false")]
+    pub sidebar_closed: bool,
     /// Dónde estaba la última ventana: la primera se abre ahí aunque no haya nada que recuperar.
     pub last: Option<Frame>,
     /// De la más antigua a la que estaba delante.
@@ -77,6 +81,9 @@ pub struct WinState {
     /// El ancho que se le dio a la barra lateral arrastrando su borde, en puntos (0: el de siempre).
     #[serde(skip_serializing_if = "is_zero")]
     pub sidebar: f32,
+    /// La barra lateral estaba plegada.
+    #[serde(skip_serializing_if = "is_false")]
+    pub sidebar_closed: bool,
     pub active: usize,
     pub tabs: Vec<TabState>,
 }
@@ -726,11 +733,13 @@ mod tests {
         let s = Session {
             version: VERSION,
             saved: 1,
+            sidebar_closed: true,
             last: Some(Frame { x: 1.0, y: 2.0, w: 3.0, h: 4.0, fullscreen: false }),
             windows: vec![WinState {
                 frame: None,
                 zoom: 0.0,
                 sidebar: 300.0,
+                sidebar_closed: true,
                 active: 0,
                 tabs: vec![TabState {
                     focused: 1,
@@ -755,5 +764,9 @@ mod tests {
         let back: Session = toml::from_str(&text).unwrap();
         assert_eq!(back.last, s.last);
         assert_eq!(back.windows[0].tabs[0].nodes, s.windows[0].tabs[0].nodes);
+        assert!(back.sidebar_closed && back.windows[0].sidebar_closed);
+        // Las sesiones de antes no lo dicen: la barra, abierta.
+        let old: Session = toml::from_str("version = 1\n[[windows]]\nzoom = 0.0\n").unwrap();
+        assert!(!old.sidebar_closed && !old.windows[0].sidebar_closed);
     }
 }

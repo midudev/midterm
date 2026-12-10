@@ -104,11 +104,13 @@ macro_rules! strings {
 
 strings! {
     // ── Command palette ──
-    ActNewTab => "New tab", "Nueva pestaña";
+    ActNewTab => "New terminal", "Nueva terminal";
+    ActNewSpace => "New space", "Nuevo espacio";
     ActNewSession => "New agent session", "Nueva sesión con un agente";
     ActSplitRight => "Split right", "Dividir a la derecha";
     ActSplitDown => "Split down", "Dividir hacia abajo";
     ActFind => "Find in output", "Buscar en la salida";
+    ActSearchAgents => "Search agents", "Buscar agentes";
     ActChanges => "View changes (git diff)", "Ver cambios (git diff)";
     ActAgents => "Agents panel", "Panel de agentes";
     ActPorts => "Ports panel (web servers)", "Panel de puertos (servidores web)";
@@ -121,15 +123,23 @@ strings! {
     ActPrevBlock => "Select previous block", "Seleccionar bloque anterior";
     ActNextBlock => "Select next block", "Seleccionar bloque siguiente";
     ActClear => "Clear screen and scrollback", "Limpiar pantalla e historial";
-    ActNextTab => "Next tab", "Pestaña siguiente";
-    ActPrevTab => "Previous tab", "Pestaña anterior";
+    ActNextTab => "Next space", "Espacio siguiente";
+    ActPrevTab => "Previous space", "Espacio anterior";
     ActNextPane => "Next pane", "Panel siguiente";
     ActEqualizePanes => "Equalize pane sizes", "Igualar tamaño de los paneles";
     ActMaximizePane => "Maximize or restore pane", "Ampliar o restaurar el panel";
     ActFloatPane => "Float pane or put it back", "Hacer flotar el panel o devolverlo al mosaico";
-    FloatNeedsAnother => "Another pane has to stay in the tab", "Tiene que quedar otro panel en la pestaña";
+    FloatNeedsAnother => "Another pane has to stay in the space", "Tiene que quedar otro panel en el espacio";
+    // Etiquetas de los botones de la cabecera de un panel.
+    PaneTipMaximize => "Maximize pane", "Ampliar panel";
+    PaneTipRestore => "Restore pane", "Restaurar panel";
+    PaneTipFloat => "Float pane", "Hacer flotar el panel";
+    PaneTipDock => "Put back in the layout", "Devolver al mosaico";
+    PaneTipFold => "Collapse", "Plegar";
+    PaneTipUnfold => "Expand", "Desplegar";
     ActClosePane => "Close pane", "Cerrar panel";
-    ActCloseTab => "Close tab", "Cerrar pestaña";
+    ActCloseTab => "Close space", "Cerrar espacio";
+    ActReopenClosed => "Reopen last closed", "Reabrir lo último cerrado";
     ActNewWindow => "New window", "Nueva ventana";
     ActMoveTabToWindow => "Move tab to new window", "Mover pestaña a una ventana nueva";
     ActZoomIn => "Increase text size", "Aumentar texto";
@@ -154,6 +164,15 @@ strings! {
     NoticeReject => "Reject", "Rechazar";
     NoticeApproved => "Approved · {}", "Aprobado · {}";
     NoticeRejected => "Rejected · {}", "Rechazado · {}";
+    NoticeAskBash => "Run command?", "¿Ejecutar comando?";
+    NoticeAskEdit => "Edit file?", "¿Editar archivo?";
+    NoticeAskWrite => "Write file?", "¿Escribir archivo?";
+    NoticeAskRead => "Read file?", "¿Leer archivo?";
+    NoticeAskFetch => "Fetch URL?", "¿Consultar URL?";
+    NoticeAskNetwork => "Allow network access?", "¿Permitir acceso de red?";
+    NoticeAskPlan => "Approve plan?", "¿Aprobar el plan?";
+    NoticeAskTrust => "Trust this folder?", "¿Confiar en esta carpeta?";
+    NoticeAskTool => "Allow {}?", "¿Permitir {}?";
 
     // ── An agent has updated itself ──
     NewsUpdatedTo => "Updated to version {}", "Actualizado a la versión {}";
@@ -207,6 +226,7 @@ strings! {
     FieldCursor => "Cursor", "Cursor";
     FieldCursorColor => "Cursor color", "Color del cursor";
     FieldCursorBlink => "Blinking cursor", "Cursor parpadeante";
+    FieldAnimations => "Animations", "Animaciones";
     FieldOpacity => "Background opacity", "Opacidad del fondo";
     FieldBlur => "Blur background", "Desenfocar el fondo";
     FieldScrollback => "Scrollback per pane", "Historial por panel";
@@ -233,6 +253,7 @@ strings! {
     HelpCursor => "Cursor shape unless the program asks for another.", "Forma del cursor si el programa no pide otra.";
     HelpCursorColor => "“Theme” uses each theme's own color.", "«Del tema» usa el color propio de cada tema.";
     HelpCursorBlink => "Smooth fade; stops after 30 s idle.", "Con un fundido suave; para tras 30 s sin actividad.";
+    HelpAnimations => "Off: nothing moves or fades; everything changes at once.", "Sin ellas, nada se mueve ni se funde: todo cambia de golpe.";
     HelpOpacity => "Below 100 % you can see what's behind.", "Por debajo de 100 % se ve lo que hay detrás.";
     HelpBlur => "Only noticeable with opacity below 100 %.", "Solo se nota con opacidad por debajo de 100 %.";
     HelpScrollback => "Uses memory as it fills: ~24 bytes per cell.", "Ocupa memoria al llenarse: ~24 bytes por celda.";
@@ -427,6 +448,7 @@ strings! {
     SmartTipGo => "Go to agent", "Ir al agente";
     SmartTipStop => "Stop", "Detener";
     SmartTipArchive => "Archive", "Archivar";
+    SmartTipNewHere => "New session in this folder", "Nueva sesión en esta carpeta";
     SmartHintBack => "back", "volver";
     SmartHintOpen => "open", "abrir";
     SmartHintCopy => "copy", "copiar";
@@ -472,6 +494,7 @@ strings! {
     AgentIdle => "Waiting for your message", "Espera tu mensaje";
     AgentQuiet => "Idle", "En reposo";
     HomeTab => "New session", "Nueva sesión";
+    SpaceEmpty => "New space", "Nuevo espacio";
     SideSearch => "Search agents", "Buscar agentes";
     SideNoMatches => "No agents match", "Ningún agente coincide";
     SideFilterAll => "All", "Todos";
@@ -514,6 +537,7 @@ strings! {
     SideEmptyArchive => "Delete all permanently", "Borrar todas definitivamente";
     SideEmptyConfirm => "Click again to delete them all", "Pulsa otra vez para borrarlas todas";
     ArchiveRestored => "Archived conversation · {}", "Conversación archivada · {}";
+    ClosedRestored => "Closed · {}", "Cerrado · {}";
     ArchiveFailed => "Couldn't archive: {}", "No se ha podido archivar: {}";
     HomeTitleBefore => "What should we build in ", "¿Qué construimos en ";
     HomeTitleAfter => "?", "?";
@@ -541,6 +565,8 @@ strings! {
         "Conectado a {}: las sesiones nuevas ya ven tus paneles y el navegador";
     WebNoInspector => "This version of WebKit has no inspector", "Esta versión de WebKit no tiene inspector";
     WebZoom => "Page zoom {}%", "Zoom de la página {} %";
+    UrlOpenInside => "Open in midterm", "Abrir en midterm";
+    UrlOpenOutside => "Open in your browser", "Abrir en tu navegador";
     // ── Agent usage ──
     ActStats => "Agent usage: tokens, models and tasks", "Uso de los agentes: tokens, modelos y tareas";
     StatsTitle => "Agent usage", "Uso de los agentes";
@@ -644,13 +670,14 @@ strings! {
     MenuQuit => "Quit Midterm", "Salir de Midterm";
 
     MenuFile => "File", "Archivo";
+    MenuNewSpace => "New Space", "Nuevo espacio";
     MenuNewSession => "New Agent Session", "Nueva sesión con un agente";
-    MenuNewTab => "New Tab", "Nueva pestaña";
+    MenuNewTab => "New Terminal", "Nueva terminal";
     MenuNewWindow => "New Window", "Nueva ventana";
     MenuSplitRight => "Split Right", "Dividir a la derecha";
     MenuSplitDown => "Split Down", "Dividir hacia abajo";
     MenuClosePane => "Close Pane", "Cerrar panel";
-    MenuCloseTab => "Close Tab", "Cerrar pestaña";
+    MenuCloseTab => "Close Space", "Cerrar espacio";
     MenuCloseWindow => "Close Window", "Cerrar ventana";
 
     MenuEdit => "Edit", "Edición";
@@ -663,6 +690,7 @@ strings! {
     MenuFind => "Find…", "Buscar…";
     MenuFindNext => "Find Next", "Buscar siguiente";
     MenuFindPrev => "Find Previous", "Buscar anterior";
+    MenuSearchAgents => "Search Agents…", "Buscar agentes…";
     MenuClear => "Clear Screen and Scrollback", "Limpiar pantalla e historial";
 
     MenuView => "View", "Visualización";
@@ -695,9 +723,9 @@ strings! {
     MenuWindow => "Window", "Ventana";
     MenuMinimize => "Minimize", "Minimizar";
     MenuZoom => "Zoom", "Zoom";
-    MenuNextTab => "Next Tab", "Pestaña siguiente";
-    MenuPrevTab => "Previous Tab", "Pestaña anterior";
-    MenuMoveTabToWindow => "Move Tab to New Window", "Mover pestaña a ventana nueva";
+    MenuNextTab => "Next Space", "Espacio siguiente";
+    MenuPrevTab => "Previous Space", "Espacio anterior";
+    MenuMoveTabToWindow => "Move Pane to New Window", "Mover panel a ventana nueva";
     MenuNextPane => "Next Pane", "Panel siguiente";
     MenuBringAllToFront => "Bring All to Front", "Traer todo al frente";
 
@@ -710,6 +738,26 @@ strings! {
         "La terminal para macOS hecha para programar con agentes.\nNativa, rápida y ligera — Rust, Metal y Alacritty.";
     AboutManual => "Manual", "Manual";
     AboutIssues => "Report an Issue", "Informar de un problema";
+    MenuRemote => "Remote Control…", "Control remoto…";
+    ActRemote => "Remote control: use midterm from your phone", "Control remoto: usa midterm desde el móvil";
+    RemoteTitle => "Remote control", "Control remoto";
+    RemoteBody => "Scan the code with your phone's camera. Everything is end-to-end encrypted: the relay can't read or type in your terminals.",
+        "Escanea el código con la cámara del móvil. Todo va cifrado de punta a punta: el relé no puede leer ni escribir en tus terminales.";
+    RemoteConnecting => "Connecting to the relay…", "Conectando con el relé…";
+    RemoteReady => "Ready · waiting for your phone", "Listo · esperando a tu móvil";
+    RemoteConnected => "Connected: {}", "Conectado: {}";
+    RemoteFailed => "Can't reach the relay: {}", "No se llega al relé: {}";
+    RemoteCopy => "Copy link", "Copiar enlace";
+    RemoteCopied => "Link copied: paste it on your phone", "Enlace copiado: pégalo en el móvil";
+    RemoteNewCode => "New code", "Código nuevo";
+    RemoteOff => "Turn off", "Desactivar";
+    RemoteTurnedOff => "Remote control is off", "Control remoto desactivado";
+    RemoteRekeyed => "New code: linked phones have to scan it again", "Código nuevo: los móviles vinculados tienen que volver a escanearlo";
+    RemoteAwake => "While it's on, your Mac won't go to sleep on its own.", "Mientras esté activo, el Mac no se dormirá solo.";
+    RemoteJoined => "{} is connected", "{} se ha conectado";
+    RemoteQueued => "Queued: it goes out when the agent finishes ({} waiting)", "En cola: sale cuando el agente acabe ({} esperando)";
+    RemoteQueueFull => "The queue is full", "La cola está llena";
+    RemoteClosed => "That session is no longer open", "Esa sesión ya no está abierta";
 }
 
 #[cfg(test)]

@@ -14,15 +14,25 @@ impl App {
     /// Amplía el panel con el foco o, si ya hay uno ampliado, restaura la pestaña. Con un solo
     /// panel no hay nada que ampliar.
     pub(super) fn toggle_maximize(&mut self) {
+        let Some(tab) = self.tabs.get(self.active) else { return };
+        let id = tab.maximized.unwrap_or(tab.focused);
+        self.toggle_maximize_pane(id);
+    }
+
+    /// Amplía el panel `id` o, si ya estaba ampliado, restaura la pestaña.
+    pub(super) fn toggle_maximize_pane(&mut self, id: usize) {
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
-        if tab.maximized.take().is_none() {
+        if tab.maximized == Some(id) {
+            tab.maximized = None;
+        } else {
             // Uno que flota no se amplía: ya va encima de todo.
             let mut ids = Vec::new();
             tab.root.tree.panes(&mut ids);
-            if ids.len() < 2 || !ids.contains(&tab.focused) {
+            if ids.len() < 2 || !ids.contains(&id) {
                 return;
             }
-            tab.maximized = Some(tab.focused);
+            tab.maximized = Some(id);
+            tab.focused = id;
         }
         self.mouse.folded = None;
         self.structure_changed();

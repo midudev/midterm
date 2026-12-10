@@ -8,9 +8,11 @@
 //! ventana. La cabecera tiene cuatro botones: fijar (se va contigo al cambiar de pestaña),
 //! plegar en una píldora con su estado, volver al mosaico y cerrar.
 //!
-//! Al arrastrar uno sobre un panel del mosaico sale en su centro una rosa con cuatro destinos:
-//! soltarlo en uno lo acopla a ese lado de ese panel; en cualquier otro sitio sigue flotando.
-//! ⌘+arrastrar un panel del mosaico lo despega y lo hace flotar bajo el ratón.
+//! Las tarjetas del mosaico se recolocan arrastrando su cabecera (o con ⌘ desde cualquier
+//! punto) sin salir de él: según dónde esté el ratón sobre otra tarjeta, se pone a ese lado (el
+//! más cercano) o, en su centro, se cambian de sitio; en el borde de la zona de paneles pasa a
+//! ser una columna (o fila) entera de ese lado. Mientras se arrastra se ve el hueco que ocupará
+//! (`Drop`). Un panel que flota libre se acopla igual si se lleva al borde de la zona.
 //!
 //! Lo que queda debajo no se dibuja (`Frame::set_occluders`), así que da igual en qué capa vaya
 //! cada cosa: el orden es el de la lista de la pestaña (`Root::floats`, de abajo arriba).
@@ -19,22 +21,28 @@ use super::*;
 use crate::layout::Float;
 
 /// Alto de la cabecera (y de la píldora), en puntos.
-const HEADER_PT: f32 = 28.0;
+pub(super) const HEADER_PT: f32 = 34.0;
 /// Ancho de la píldora.
 const PILL_W_PT: f32 = 240.0;
 /// Distancia a los bordes al aparecer y a la que se imanta, en puntos.
 const MARGIN_PT: f32 = 14.0;
+/// Margen exterior y separación entre tarjetas autoajustadas en el modo flotante por defecto.
+pub(super) const CARD_MARGIN_PT: f32 = 12.0;
+pub(super) const CARD_TOP_PT: f32 = 4.0;
+pub(super) const CARD_GAP_PT: f32 = 12.0;
 /// A cuánto de esa distancia se imanta.
 const SNAP_PT: f32 = 12.0;
 /// Lo menos que mide, en puntos.
 const MIN_PT: (f32, f32) = (260.0, 140.0);
-const RADIUS_PT: f32 = 9.0;
+/// Tamaño inicial de un panel flotante respecto a la zona de paneles (ancho, alto).
+const DEFAULT_FLOAT_FRAC: (f32, f32) = (0.65, 0.78);
+pub(super) const RADIUS_PT: f32 = 9.0;
 /// Franja para agarrar los bordes: por fuera y por dentro del marco, y largo de las esquinas.
 const EDGE_OUT_PT: f32 = 5.0;
 const EDGE_IN_PT: f32 = 3.0;
 const CORNER_PT: f32 = 14.0;
 
-/// Dónde está cada parte de un panel flotante, en píxeles.
+/// Dónde está cada parte de un panel flotante (desacoplado o tarjeta autoajustada), en píxeles.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct FloatGeom {
     pub(super) id: usize,
@@ -43,21 +51,41 @@ pub(super) struct FloatGeom {
     /// Donde va el panel (debajo de la cabecera, dentro del borde).
     pub(super) body: Rect,
     pub(super) pill: bool,
-    pub(super) pinned: bool,
+    /// Tarjeta autoajustada en el lienzo (frente a ventana libre encima de las demás).
+    pub(super) tiled: bool,
+    pub(super) maximized: bool,
+    pub(super) solo: bool,
+    /// Sin botones: la etiqueta que sigue al ratón al recolocar una tarjeta.
+    bare: bool,
 }
 
 impl FloatGeom {
     fn new(f: &Float, area: Rect, scale: f32) -> FloatGeom {
         let size = if f.pill { (PILL_W_PT, HEADER_PT) } else { f.size };
-        Self::around(f.id, f.rect(area, scale, size), f.pill, f.pinned, scale)
+        Self::around(f.id, f.rect(area, scale, size), f.pill, scale)
     }
 
-    fn around(id: usize, frame: Rect, pill: bool, pinned: bool, scale: f32) -> FloatGeom {
+    /// Empieza a recolocar esta tarjeta desde (x, y).
+    fn arrange(&self, at: (f32, f32), direct: bool) -> FloatDrag {
+        let grab = (at.0 - self.frame.x) / self.frame.w.max(1.0);
+        FloatDrag::Arrange { id: self.id, start: at, direct, moving: false, grab, drop: None }
+    }
+
+    /// Tarjeta flotante autoajustada a `frame` dentro del lienzo.
+    pub(super) fn card(id: usize, frame: Rect, maximized: bool, solo: bool, scale: f32) -> FloatGeom {
+        let mut g = Self::around(id, frame, false, scale);
+        g.tiled = true;
+        g.maximized = maximized;
+        g.solo = solo;
+        g
+    }
+
+    fn around(id: usize, frame: Rect, pill: bool, scale: f32) -> FloatGeom {
         let hh = (HEADER_PT * scale).round().min(frame.h);
         let b = scale.round().max(1.0);
         let header = Rect::new(frame.x, frame.y, frame.w, hh);
         let body = Rect::new(frame.x + b, frame.y + hh, (frame.w - 2.0 * b).max(1.0), (frame.h - hh - b).max(1.0));
-        FloatGeom { id, frame, header, body, pill, pinned }
+        FloatGeom { id, frame, header, body, pill, tiled: false, maximized: false, solo: false, bare: false }
     }
 
     /// El marco de un panel cuyo contenido va en `body` (mientras se mueve con una transición).
@@ -65,23 +93,37 @@ impl FloatGeom {
         let hh = (HEADER_PT * scale).round();
         let b = scale.round().max(1.0);
         let frame = Rect::new(body.x - b, body.y - hh, body.w + 2.0 * b, body.h + hh + b);
-        Self::around(self.id, frame, self.pill, self.pinned, scale)
+        let mut g = Self::around(self.id, frame, self.pill, scale);
+        g.tiled = self.tiled;
+        g.maximized = self.maximized;
+        g.solo = self.solo;
+        g
     }
 
     /// Los botones de la cabecera, de derecha a izquierda.
-    fn buttons(&self, scale: f32) -> [(FloatHit, Rect); 4] {
-        let size = (self.header.h - (8.0 * scale).round()).max(1.0);
+    fn buttons(&self, scale: f32) -> Vec<(FloatHit, Rect)> {
+        let size = (self.header.h - (12.0 * scale).round()).max(1.0);
         let gap = (2.0 * scale).round();
         let y = (self.header.y + (self.header.h - size) / 2.0).round();
-        let right = self.header.x + self.header.w - (5.0 * scale).round();
+        let right = self.header.x + self.header.w - (6.0 * scale).round();
         let at = |i: f32| Rect::new(right - (i + 1.0) * size - i * gap, y, size, size);
-        [(FloatHit::Close, at(0.0)), (FloatHit::Dock, at(1.0)), (FloatHit::Pill, at(2.0)), (FloatHit::Pin, at(3.0))]
+        if self.bare {
+            Vec::new()
+        } else if self.tiled {
+            if self.solo {
+                vec![(FloatHit::Close, at(0.0))]
+            } else {
+                vec![(FloatHit::Close, at(0.0)), (FloatHit::Undock, at(1.0)), (FloatHit::Maximize, at(2.0))]
+            }
+        } else {
+            vec![(FloatHit::Close, at(0.0)), (FloatHit::Dock, at(1.0)), (FloatHit::Pill, at(2.0))]
+        }
     }
 
-    /// Lo que hay en (x, y): los bordes se agarran un poco por fuera del marco.
+    /// Lo que hay en (x, y): los bordes de los libres se agarran un poco por fuera del marco.
     fn hit(&self, x: f32, y: f32, scale: f32) -> Option<FloatHit> {
         let f = self.frame;
-        if !self.pill {
+        if !self.pill && !self.tiled {
             let (out, inn, corner) = (EDGE_OUT_PT * scale, EDGE_IN_PT * scale, CORNER_PT * scale);
             let near = x >= f.x - out && x < f.x + f.w + out && y >= f.y - out && y < f.y + f.h + out;
             if near {
@@ -127,70 +169,115 @@ impl Edge {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum FloatHit {
     Header,
-    Pin,
     Pill,
     Dock,
+    Maximize,
+    Undock,
     Close,
     Edge(Edge),
     Body,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(super) enum FloatDrag {
-    /// Moviéndolo: `grab`, el ratón respecto a la esquina del marco al empezar; `dock`, el
-    /// destino de la rosa bajo el ratón (panel del mosaico y lado).
-    Move { id: usize, grab: (f32, f32), start: (f32, f32), moved: bool, dock: Option<(usize, Dir)> },
-    Resize { id: usize, edge: Edge, start: (f32, f32), frame: Rect },
-    /// ⌘ pulsado sobre un panel del mosaico: si el ratón se mueve, se despega y flota. Si no,
-    /// el clic sigue siendo del panel (⌘+clic abre enlaces).
-    Lift { id: usize, start: (f32, f32) },
-}
+const NO_GLOW: [(FloatHit, f32); 2] = [(FloatHit::Body, 0.0); 2];
 
-/// Lado de acoplar al que va cada destino de la rosa.
-const COMPASS: [Dir; 4] = [Dir::Left, Dir::Up, Dir::Right, Dir::Down];
-/// Lado de cada destino de la rosa, en puntos, y lo que los separa.
-const COMPASS_PT: f32 = 34.0;
-const COMPASS_GAP_PT: f32 = 6.0;
-
-/// La rosa de acoplar sobre el panel `pane` (en `rect`) mientras se arrastra uno que flota.
-pub(super) struct Compass {
-    rect: Rect,
-    targets: [(Dir, Rect); 4],
-    /// El destino bajo el ratón.
-    hot: Option<Dir>,
-}
-
-impl Compass {
-    fn new(rect: Rect, scale: f32) -> Option<Compass> {
-        let t = (COMPASS_PT * scale).round();
-        let gap = (COMPASS_GAP_PT * scale).round();
-        if rect.w < 4.0 * t || rect.h < 4.0 * t {
-            return None;
-        }
-        let (cx, cy) = rect.center();
-        let at = |dx: f32, dy: f32| Rect::new((cx + dx - t / 2.0).round(), (cy + dy - t / 2.0).round(), t, t);
-        let d = t + gap;
-        let targets = COMPASS.map(|dir| {
-            let (dx, dy) = match dir {
-                Dir::Left => (-d, 0.0),
-                Dir::Right => (d, 0.0),
-                Dir::Up => (0.0, -d),
-                Dir::Down => (0.0, d),
-            };
-            (dir, at(dx, dy))
-        });
-        Some(Compass { rect, targets, hot: None })
+impl FloatHit {
+    /// Uno de los botones de la cabecera.
+    pub(super) fn is_button(self) -> bool {
+        matches!(self, FloatHit::Pill | FloatHit::Dock | FloatHit::Maximize | FloatHit::Undock | FloatHit::Close)
     }
 
-    /// Donde quedaría el panel si se suelta en `dir`: la mitad de ese lado.
-    fn preview(&self, dir: Dir) -> Rect {
-        let r = self.rect;
-        match dir {
-            Dir::Left => Rect::new(r.x, r.y, r.w / 2.0, r.h),
-            Dir::Right => Rect::new(r.x + r.w / 2.0, r.y, r.w / 2.0, r.h),
-            Dir::Up => Rect::new(r.x, r.y, r.w, r.h / 2.0),
-            Dir::Down => Rect::new(r.x, r.y + r.h / 2.0, r.w, r.h / 2.0),
+    /// En la cabecera: en ella o en uno de sus botones.
+    pub(super) fn on_header(self) -> bool {
+        !matches!(self, FloatHit::Body | FloatHit::Edge(_))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum FloatDrag {
+    /// Moviendo uno libre: `grab`, el ratón respecto a la esquina del marco al empezar; `dock`,
+    /// el borde de la zona donde se acoplaría al soltarlo y la caja que tendría.
+    Move { id: usize, grab: (f32, f32), start: (f32, f32), moved: bool, dock: Option<(Drop, Rect)> },
+    Resize { id: usize, edge: Edge, start: (f32, f32), frame: Rect },
+    /// Recolocando una tarjeta del mosaico: desde su cabecera (`direct`) o con ⌘ desde cualquier
+    /// punto (`!direct`: sin moverse, el clic sigue siendo del panel y ⌘+clic abre enlaces).
+    /// `grab`: dónde se agarró, de 0 a 1 a lo ancho; `drop`: dónde quedaría y con qué caja.
+    Arrange { id: usize, start: (f32, f32), direct: bool, moving: bool, grab: f32, drop: Option<(Drop, Rect)> },
+}
+
+/// Dónde va un panel al soltarlo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Drop {
+    /// Junto a la tarjeta `target`, a ese lado.
+    Beside(usize, Dir),
+    /// En el sitio de la tarjeta `target`, que pasa al suyo.
+    Swap(usize),
+    /// Una columna (o fila) entera en ese borde de la zona de paneles.
+    Edge(Dir),
+}
+
+/// Franja junto a los bordes de la zona de paneles que acopla de lado a lado, en puntos.
+const EDGE_BAND_PT: f32 = 18.0;
+/// Más allá de los bordes, hasta dónde sigue valiendo soltar (márgenes, barra de pestañas).
+const OUTSIDE_PT: f32 = 28.0;
+/// Media anchura (de 0 a 0,5) del centro de una tarjeta, donde soltar las cambia de sitio.
+const SWAP_ZONE: f32 = 0.2;
+/// Hueco provisional para cambiar dos paneles de sitio en el árbol.
+const SWAP_TMP: usize = usize::MAX - 1;
+
+/// El lado de la tarjeta `r` que manda con el ratón en (x, y): el centro (None) o el borde más
+/// cercano en proporción a su tamaño (las cuatro esquinas parten la tarjeta en triángulos).
+fn zone(r: Rect, x: f32, y: f32) -> Option<Dir> {
+    let u = ((x - r.x) / r.w.max(1.0)).clamp(0.0, 1.0);
+    let v = ((y - r.y) / r.h.max(1.0)).clamp(0.0, 1.0);
+    if (u - 0.5).abs() < SWAP_ZONE && (v - 0.5).abs() < SWAP_ZONE {
+        return None;
+    }
+    [(u, Dir::Left), (1.0 - u, Dir::Right), (v, Dir::Up), (1.0 - v, Dir::Down)]
+        .into_iter()
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, d)| d)
+}
+
+/// Cuántos paneles forman la fila (o columna) de arriba del árbol en ese eje.
+fn row_len(n: &Node, horizontal: bool) -> usize {
+    match n {
+        Node::Split { horizontal: h, a, b, .. } if *h == horizontal => row_len(a, horizontal) + row_len(b, horizontal),
+        _ => 1,
+    }
+}
+
+/// El árbol `tree` con el panel `id` (de él o flotando fuera) soltado en `drop`.
+fn dropped(tree: &Node, id: usize, drop: Drop) -> Option<Node> {
+    let mut t = tree.clone();
+    if t.contains(id) {
+        if let Drop::Swap(other) = drop {
+            if other == id || !t.contains(other) {
+                return None;
+            }
+            t.replace(id, SWAP_TMP);
+            t.replace(other, id);
+            t.replace(SWAP_TMP, other);
+            return Some(t);
         }
+        t = t.remove(id)?;
+    }
+    match drop {
+        Drop::Swap(_) => None,
+        Drop::Beside(target, dir) => {
+            let horizontal = matches!(dir, Dir::Left | Dir::Right);
+            t.insert(target, Node::leaf(id), horizontal, matches!(dir, Dir::Left | Dir::Up)).then_some(t)
+        },
+        Drop::Edge(dir) => {
+            // Le toca lo mismo que a cada uno de los que ya forman esa fila.
+            let horizontal = matches!(dir, Dir::Left | Dir::Right);
+            let share = 1.0 / (row_len(&t, horizontal) as f32 + 1.0);
+            let leaf = Box::new(Node::leaf(id));
+            Some(if matches!(dir, Dir::Left | Dir::Up) {
+                Node::Split { horizontal, ratio: share, a: leaf, b: Box::new(t) }
+            } else {
+                Node::Split { horizontal, ratio: 1.0 - share, a: Box::new(t), b: leaf }
+            })
+        },
     }
 }
 
@@ -203,6 +290,8 @@ pub(super) struct FloatChrome {
     status: Activity,
     focused: bool,
     hover: Option<FloatHit>,
+    /// Cuánto está encendido cada botón bajo el ratón (se enciende y se apaga con un fundido).
+    glow: [(FloatHit, f32); 2],
     /// Opacidad (entra con un fundido al salir del mosaico, ver `motion`).
     alpha: f32,
 }
@@ -216,6 +305,50 @@ impl FloatChrome {
     pub(super) fn id(&self) -> usize {
         self.geom.id
     }
+
+    /// El botón de la cabecera bajo el ratón: dónde está, qué hace y el atajo que hace lo mismo
+    /// con el panel que tiene el foco.
+    pub(super) fn button_tip(&self, scale: f32) -> Option<(Rect, &'static str, &'static str)> {
+        let hit = self.hover?;
+        let g = self.geom;
+        let (label, keys) = match hit {
+            FloatHit::Close => (S::ActClosePane, "⌘W"),
+            FloatHit::Maximize if g.maximized => (S::PaneTipRestore, "⇧⌘↩"),
+            FloatHit::Maximize => (S::PaneTipMaximize, "⇧⌘↩"),
+            FloatHit::Undock => (S::PaneTipFloat, "⌥⌘F"),
+            FloatHit::Dock => (S::PaneTipDock, "⌥⌘F"),
+            FloatHit::Pill if g.pill => (S::PaneTipUnfold, ""),
+            FloatHit::Pill => (S::PaneTipFold, ""),
+            _ => return None,
+        };
+        let (_, r) = g.buttons(scale).into_iter().find(|(h, _)| *h == hit)?;
+        Some((r, i18n::t(label), keys))
+    }
+}
+
+/// Mientras se recoloca un panel: el hueco donde quedaría y la etiqueta que sigue al ratón.
+pub(super) struct ArrangeView {
+    preview: Option<Rect>,
+    ghost: Option<FloatChrome>,
+}
+
+impl ArrangeView {
+    /// Lo que tapa la etiqueta (nada de lo de debajo se dibuja ahí).
+    pub(super) fn occluder(&self) -> Option<[f32; 4]> {
+        self.ghost.as_ref().map(|g| g.frame())
+    }
+}
+
+/// Tamaño por defecto de un panel flotante dentro de `area` (en puntos): amplio y cómodo (~65 % ×
+/// 78 %), sin bajar del mínimo ni salirse del margen.
+fn default_float_size(area: Rect, scale: f32) -> (f32, f32) {
+    let s = scale.max(1.0);
+    let avail_w = (area.w / s - 2.0 * MARGIN_PT).max(MIN_PT.0);
+    let avail_h = (area.h / s - 2.0 * MARGIN_PT).max(MIN_PT.1);
+    (
+        (area.w / s * DEFAULT_FLOAT_FRAC.0).clamp(MIN_PT.0, avail_w),
+        (area.h / s * DEFAULT_FLOAT_FRAC.1).clamp(MIN_PT.1, avail_h),
+    )
 }
 
 /// Se imanta a `edge` si está a menos de `snap`.
@@ -243,24 +376,93 @@ fn resized(frame: Rect, edge: Edge, d: (f32, f32), min: (f32, f32), area: Rect) 
 }
 
 impl App {
-    fn scale(&self) -> f32 {
+    pub(super) fn scale(&self) -> f32 {
         self.gfx.as_ref().map_or(1.0, |g| g.scale)
     }
 
-    /// Dónde va cada panel flotante de la pestaña activa (de abajo arriba) en `area`.
+    /// Dónde va cada panel flotante libre del lienzo (de abajo arriba) en `area`.
     pub(super) fn layout_floats(&self, area: Rect) -> Vec<FloatGeom> {
         let scale = self.scale();
         let Some(tab) = self.tabs.get(self.active) else { return Vec::new() };
         tab.root.floats.iter().map(|f| FloatGeom::new(f, area, scale)).collect()
     }
 
-    /// El panel flotante bajo (x, y), el de más arriba, y la parte.
+    /// El panel flotante libre bajo (x, y), el de más arriba, y la parte.
     pub(super) fn float_at(&self, x: f32, y: f32) -> Option<(FloatGeom, FloatHit)> {
         let scale = self.scale();
         self.layout.floats.iter().rev().find_map(|g| g.hit(x, y, scale).map(|h| (*g, h)))
     }
 
-    /// El panel está flotando en la pestaña activa.
+    /// La tarjeta autoajustada bajo (x, y), si no la tapa ningún flotante libre.
+    pub(super) fn card_at(&self, x: f32, y: f32) -> Option<(FloatGeom, FloatHit)> {
+        if self.float_at(x, y).is_some() {
+            return None;
+        }
+        let scale = self.scale();
+        self.layout.cards.iter().find_map(|g| g.hit(x, y, scale).map(|h| (*g, h)))
+    }
+
+    /// Inserta la tarjeta `id` en el lienzo flotante repartiéndose el hueco con las demás: en
+    /// columnas mientras sean cómodas de leer y, si no, partiendo la tarjeta más amplia (o
+    /// plegando la más estrecha si ya no cabe otra).
+    pub(super) fn insert_auto_card(&mut self, id: usize) {
+        if self.tabs.is_empty() {
+            self.tabs.push(Tab::new(Node::leaf(id).into(), id, None));
+            self.active = 0;
+            self.structure_changed();
+            return;
+        }
+        let scale = self.scale();
+        let (cw, ch) = self.gfx.as_ref().map_or((8.0, 16.0), |g| (g.fonts.cell_w, g.fonts.cell_h));
+        let pad = super::grid_pad(self.cfg.padding, false, scale);
+        let hh = (HEADER_PT * scale).round();
+        let gap = self.layout.sizes.gap;
+        let comfort_w = (50.0 * cw + 2.0 * pad).max(self.layout.sizes.min.0 * 1.35);
+        let comfort_h = (10.0 * ch + 2.0 * pad + hh).max(self.layout.sizes.min.1 * 1.5);
+        let content = self.layout.content;
+
+        let open_cards: Vec<(usize, Rect)> = if !self.layout.cards.is_empty() {
+            self.layout.cards.iter().map(|c| (c.id, c.frame)).collect()
+        } else {
+            self.layout
+                .panes
+                .iter()
+                .filter(|(p, _)| !self.layout.folded.contains(p) && !self.layout.floats.iter().any(|f| f.id == *p))
+                .copied()
+                .collect()
+        };
+
+        let tab = &mut self.tabs[self.active];
+        tab.maximized = None;
+        let mut tree_ids = Vec::new();
+        tab.root.tree.panes(&mut tree_ids);
+        let last_id = *tree_ids.last().unwrap_or(&id);
+
+        let all_full_h = !open_cards.is_empty()
+            && open_cards.iter().all(|(_, r)| (r.h - content.h).abs() <= 4.0 * scale);
+        let fits_another_col = content.w >= (open_cards.len() + 1) as f32 * comfort_w + open_cards.len() as f32 * gap;
+
+        if open_cards.len() <= 1 || (all_full_h && fits_another_col) {
+            let target = open_cards.last().map_or(last_id, |(p, _)| *p);
+            tab.root.insert(target, Node::leaf(id), true, false);
+        } else if let Some(&(biggest, r)) = open_cards.iter().max_by(|(_, a), (_, b)| {
+            (a.w * a.h).total_cmp(&(b.w * b.h)).then((a.x + a.y).total_cmp(&(b.x + b.y)))
+        }) {
+            if r.h >= 2.0 * comfort_h + gap && r.h * 1.35 >= r.w {
+                tab.root.insert(biggest, Node::leaf(id), false, false);
+            } else if r.w >= 2.0 * comfort_w + gap {
+                tab.root.insert(biggest, Node::leaf(id), true, false);
+            } else {
+                tab.root.insert(last_id, Node::leaf(id), true, false);
+            }
+        } else {
+            tab.root.insert(last_id, Node::leaf(id), true, false);
+        }
+        tab.focused = id;
+        self.structure_changed();
+    }
+
+    /// El panel está flotando libre encima del lienzo.
     pub(super) fn is_floating(&self, id: usize) -> bool {
         self.tabs.get(self.active).is_some_and(|t| t.root.float(id).is_some())
     }
@@ -293,8 +495,7 @@ impl App {
         let tree = std::mem::replace(&mut tab.root.tree, Node::leaf(usize::MAX));
         let Some(tree) = tree.remove(id) else { return };
         tab.root.tree = tree;
-        // Unas tres quintas partes de ancho y la mitad de alto, sin bajar del mínimo.
-        let size = ((content.w / scale * 0.42).max(MIN_PT.0), (content.h / scale * 0.5).max(MIN_PT.1));
+        let size = default_float_size(content, scale);
         tab.root.floats.push(Float::new(id, size, MARGIN_PT));
         tab.focused = id;
         if tab.maximized == Some(id) {
@@ -335,14 +536,7 @@ impl App {
         self.structure_changed();
     }
 
-    fn toggle_pin(&mut self, id: usize) {
-        if let Some(f) = self.tabs.get_mut(self.active).and_then(|t| t.root.float_mut(id)) {
-            f.pinned = !f.pinned;
-            self.redraw();
-        }
-    }
-
-    fn toggle_pill(&mut self, id: usize) {
+    pub(super) fn toggle_pill(&mut self, id: usize) {
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
         let Some(f) = tab.root.float_mut(id) else { return };
         f.pill = !f.pill;
@@ -374,71 +568,65 @@ impl App {
         }
     }
 
-    /// Los paneles fijados van siempre en la pestaña activa: se traen de las demás (al cambiar
-    /// de pestaña, abrir una o cerrar la suya).
-    pub(super) fn carry_pinned(&mut self) {
-        let active = self.active;
-        let mut pinned = Vec::new();
-        for (_, tab) in self.tabs.iter_mut().enumerate().filter(|(i, _)| *i != active) {
-            let before = pinned.len();
-            tab.root.floats.retain(|f| {
-                if f.pinned {
-                    pinned.push(f.clone());
-                }
-                !f.pinned
-            });
-            if pinned[before..].iter().any(|f| f.id == tab.focused) {
-                let mut ids = Vec::new();
-                tab.root.panes(&mut ids);
-                if let Some(&id) = ids.last() {
-                    tab.focused = id;
-                }
-            }
-        }
-        if let Some(tab) = self.tabs.get_mut(active) {
-            tab.root.floats.extend(pinned);
-        }
-    }
-
-    /// Antes de cerrar la pestaña `ti`: sus paneles fijados pasan a la que se quedará activa.
-    pub(super) fn rescue_pinned(&mut self, ti: usize) {
-        if self.tabs.len() < 2 || ti >= self.tabs.len() {
-            return;
-        }
-        let dest = if ti + 1 < self.tabs.len() { ti + 1 } else { ti - 1 };
-        let pinned: Vec<Float> = self.tabs[ti].root.floats.iter().filter(|f| f.pinned).cloned().collect();
-        self.tabs[ti].root.floats.retain(|f| !f.pinned);
-        self.tabs[dest].root.floats.extend(pinned);
-    }
-
     // ───────────────────────── Ratón ─────────────────────────
 
     pub(super) fn float_dragging(&self) -> bool {
         self.float_drag.is_some()
     }
 
-    /// Clic en un panel flotante. true si se lo queda (la cabecera, los botones, los bordes o
-    /// ⌘+arrastrar); en el contenido lo sube y deja que el clic siga hasta el panel.
+    /// Clic en un panel flotante o en el marco de una tarjeta autoajustada. true si se lo queda;
+    /// en el contenido lo sube y deja que el clic siga hasta el panel.
     pub(super) fn float_mouse_button(&mut self, state: ElementState, button: MouseButton) -> bool {
         let (x, y) = self.mouse.pos;
         if state == ElementState::Released {
             return self.float_release();
         }
         if button != MouseButton::Left {
-            // Clic derecho o central en el marco: no pasa al panel de debajo.
-            return self.float_at(x, y).is_some_and(|(_, h)| !matches!(h, FloatHit::Body));
+            // Clic derecho o central en el marco o cabecera: no pasa al panel.
+            return self.float_at(x, y).is_some_and(|(_, h)| !matches!(h, FloatHit::Body))
+                || self.card_at(x, y).is_some_and(|(_, h)| !matches!(h, FloatHit::Body));
         }
         let Some((g, hit)) = self.float_at(x, y) else {
-            // ⌘ sobre un panel del mosaico: se despegará si se arrastra.
-            if self.cmd_held() {
-                if let Some((id, _)) = self.pane_at(x, y).filter(|(id, _)| !self.layout.folded.contains(id)) {
-                    self.float_drag = Some(FloatDrag::Lift { id, start: (x, y) });
+            // Tarjeta del mosaico: su cabecera enfoca, amplía (doble clic) o la recoloca al arrastrar.
+            if let Some((g, hit)) = self.card_at(x, y) {
+                match hit {
+                    FloatHit::Close => self.close_pane_by_hand(g.id),
+                    FloatHit::Maximize => self.toggle_maximize_pane(g.id),
+                    FloatHit::Undock => self.float_pane(g.id),
+                    FloatHit::Header => {
+                        self.focus_pane(g.id);
+                        let now = Instant::now();
+                        let double = !g.solo
+                            && self
+                                .mouse
+                                .last_card_click
+                                .is_some_and(|(t, id)| id == g.id && now.duration_since(t) < Duration::from_millis(400));
+                        if double {
+                            self.mouse.last_card_click = None;
+                            self.toggle_maximize_pane(g.id);
+                        } else {
+                            self.mouse.last_card_click = Some((now, g.id));
+                            if !g.solo && !g.maximized {
+                                self.float_drag = Some(g.arrange((x, y), true));
+                                self.set_cursor_icon(CursorIcon::Grabbing);
+                            }
+                        }
+                    },
+                    FloatHit::Body => {
+                        if self.cmd_held() && !g.solo && !g.maximized {
+                            self.float_drag = Some(g.arrange((x, y), false));
+                        }
+                        return false;
+                    },
+                    _ => {},
                 }
+                self.float_hover = None;
+                self.redraw();
+                return true;
             }
             return false;
         };
         match hit {
-            FloatHit::Pin => self.toggle_pin(g.id),
             FloatHit::Pill => self.toggle_pill(g.id),
             FloatHit::Dock => self.dock_pane(g.id),
             FloatHit::Close => {
@@ -462,6 +650,7 @@ impl App {
                 let grab = (x - g.frame.x, y - g.frame.y);
                 self.float_drag = Some(FloatDrag::Move { id: g.id, grab, start: (x, y), moved: false, dock: None });
             },
+            FloatHit::Maximize | FloatHit::Undock => {},
         }
         self.float_hover = None;
         self.redraw();
@@ -471,8 +660,14 @@ impl App {
     /// Fin de un arrastre. Una píldora que se pulsa sin moverla se abre.
     fn float_release(&mut self) -> bool {
         let Some(drag) = self.float_drag.take() else { return false };
-        // Sin moverse, el ⌘+clic es del panel.
-        if let FloatDrag::Lift { .. } = drag {
+        // Sin moverse: desde la cabecera solo enfoca el panel; con ⌘+clic deja que lo trate el panel.
+        if let FloatDrag::Arrange { id, direct, moving: false, .. } = drag {
+            if direct {
+                self.focus_pane(id);
+                let (x, y) = self.mouse.pos;
+                self.on_mouse_move(x, y);
+                return true;
+            }
             return false;
         }
         self.mouse.left_down = false;
@@ -482,7 +677,11 @@ impl App {
                     self.toggle_pill(id);
                 }
             },
-            FloatDrag::Move { id, dock: Some((target, dir)), .. } => self.dock_at(id, target, dir),
+            FloatDrag::Move { id, dock: Some((drop, _)), .. } | FloatDrag::Arrange { id, drop: Some((drop, _)), .. } => {
+                self.drop_pane(id, drop);
+            },
+            // Soltada fuera de cualquier sitio: se queda donde estaba.
+            FloatDrag::Arrange { .. } => self.redraw(),
             _ => {},
         }
         let (x, y) = self.mouse.pos;
@@ -490,18 +689,30 @@ impl App {
         true
     }
 
-    /// Arrastrando un panel flotante: lo mueve (imantándolo a los bordes) o lo redimensiona.
+    /// Arrastrando: recoloca una tarjeta en el mosaico, o mueve (imantándolo a los bordes) o
+    /// redimensiona uno que flota libre.
     pub(super) fn float_drag_move(&mut self, x: f32, y: f32) {
-        let Some(drag) = self.float_drag.as_mut() else { return };
+        let Some(mut drag) = self.float_drag else { return };
         let area = self.layout.content;
-        let scale = self.gfx.as_ref().map_or(1.0, |g| g.scale);
-        let (frame, id, keep_size) = match drag {
-            FloatDrag::Lift { id, start } => {
-                if (x - start.0).abs().max((y - start.1).abs()) < 4.0 * scale {
-                    return;
+        let scale = self.scale();
+        let (frame, id, keep_size) = match &mut drag {
+            FloatDrag::Arrange { id, start, direct, moving, drop, .. } => {
+                if !*moving {
+                    let tol = if *direct { 2.0 } else { 4.0 } * scale;
+                    if (x - start.0).abs().max((y - start.1).abs()) < tol {
+                        return;
+                    }
+                    *moving = true;
+                    // Con ⌘ el clic ya empezó a seleccionar en el panel: se deshace.
+                    if let Some(p) = self.panes.get(id) {
+                        p.shared.lock().term.selection = None;
+                    }
+                    self.mouse.selecting = None;
                 }
-                let id = *id;
-                self.lift_pane(id, x, y);
+                *drop = self.drop_at(*id, x, y, false, *drop);
+                self.float_drag = Some(drag);
+                self.set_cursor_icon(CursorIcon::Grabbing);
+                self.redraw();
                 return;
             },
             FloatDrag::Move { id, grab, start, moved, .. } => {
@@ -523,103 +734,146 @@ impl App {
                 (resized(*frame, *edge, (x - start.0, y - start.1), min, area), *id, false)
             },
         };
-        self.set_cursor_icon(match self.float_drag {
-            Some(FloatDrag::Resize { edge, .. }) => edge.cursor(),
+        self.set_cursor_icon(match drag {
+            FloatDrag::Resize { edge, .. } => edge.cursor(),
             _ => CursorIcon::Grabbing,
         });
+        // Uno libre llevado al borde de la zona se acopla ahí al soltarlo.
+        if let FloatDrag::Move { dock, .. } = &mut drag {
+            *dock = self.drop_at(id, x, y, true, None);
+        }
+        self.float_drag = Some(drag);
         let Some(f) = self.tabs.get_mut(self.active).and_then(|t| t.root.float_mut(id)) else { return };
         let pill = f.pill;
         f.place(frame, area, scale, keep_size || pill);
-        // El destino de la rosa bajo el ratón, si lo hay.
-        let hot = self.compass().and_then(|c| c.targets.iter().find(|(_, r)| r.contains(x, y)).map(|(d, _)| *d));
-        let under = self.dock_target(x, y);
-        if let Some(FloatDrag::Move { dock, .. }) = self.float_drag.as_mut() {
-            *dock = hot.zip(under).map(|(d, (p, _))| (p, d));
-        }
         self.relayout();
         self.redraw();
     }
 
-    /// El panel del mosaico (abierto) bajo (x, y), sin contar los que flotan.
-    fn dock_target(&self, x: f32, y: f32) -> Option<(usize, Rect)> {
-        self.layout
-            .panes
-            .iter()
-            .filter(|(id, _)| !self.layout.folded.contains(id) && !self.layout.floats.iter().any(|g| g.id == *id))
-            .find(|(_, r)| r.contains(x, y))
-            .copied()
-    }
-
-    /// La rosa de acoplar mientras se arrastra uno que flota (sobre el panel del mosaico que
-    /// tiene debajo el ratón).
-    pub(super) fn compass(&self) -> Option<Compass> {
-        let Some(FloatDrag::Move { moved: true, dock, .. }) = self.float_drag else { return None };
-        let (x, y) = self.mouse.pos;
-        let (_, rect) = self.dock_target(x, y)?;
-        let mut c = Compass::new(rect, self.scale())?;
-        c.hot = dock.map(|(_, d)| d);
-        Some(c)
-    }
-
-    /// Despega del mosaico el panel `id` (⌘+arrastrar) y sigue arrastrándolo bajo el ratón por
-    /// su cabecera, con su tamaño (sin pasar de dos tercios de la zona).
-    fn lift_pane(&mut self, id: usize, x: f32, y: f32) {
-        let scale = self.scale();
-        let area = self.layout.content;
-        let Some(r) = self.layout.rect_of(id) else {
-            self.float_drag = None;
-            return;
+    /// Dónde iría el panel `id` soltado en (x, y), y la caja que tendría: junto a la tarjeta de
+    /// debajo, en su sitio, o de lado a lado en un borde de la zona (solo eso si `edges_only`).
+    /// En los huecos entre tarjetas sigue valiendo `prev`, para que no parpadee al cruzarlos.
+    fn drop_at(&self, id: usize, x: f32, y: f32, edges_only: bool, prev: Option<(Drop, Rect)>) -> Option<(Drop, Rect)> {
+        let s = self.scale();
+        let c = self.layout.content;
+        let out = OUTSIDE_PT * s;
+        if x < c.x - out || x > c.x + c.w + out || y < c.y - out || y > c.y + c.h + out {
+            return None;
+        }
+        let band = EDGE_BAND_PT * s;
+        let edge = [(x - c.x, Dir::Left), (c.x + c.w - x, Dir::Right), (y - c.y, Dir::Up), (c.y + c.h - y, Dir::Down)]
+            .into_iter()
+            .filter(|(d, _)| *d < band)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, d)| Drop::Edge(d));
+        let drop = match edge {
+            Some(d) => d,
+            None if edges_only => return None,
+            None => {
+                let Some(card) = self.layout.cards.iter().find(|g| g.frame.contains(x, y)) else { return prev };
+                if card.id == id {
+                    return None;
+                }
+                match zone(card.frame, x, y) {
+                    Some(dir) => Drop::Beside(card.id, dir),
+                    None => Drop::Swap(card.id),
+                }
+            },
         };
-        if let Some(p) = self.panes.get(&id) {
-            p.shared.lock().term.selection = None;
+        if prev.is_some_and(|(p, _)| p == drop) {
+            return prev;
         }
-        self.mouse.selecting = None;
-        self.float_pane(id);
-        if !self.is_floating(id) {
-            self.float_drag = None;
-            return;
-        }
-        let w = r.w.min(area.w * 0.66).max(MIN_PT.0 * scale);
-        let h = (r.h.min(area.h * 0.66) + HEADER_PT * scale).max(MIN_PT.1 * scale);
-        // El ratón sobre la cabecera, en la misma proporción a lo ancho que en el panel.
-        let grab = (((x - r.x) / r.w.max(1.0)) * w, (HEADER_PT * scale) / 2.0);
-        let frame = Rect::new(x - grab.0, y - grab.1, w, h);
-        if let Some(f) = self.tabs.get_mut(self.active).and_then(|t| t.root.float_mut(id)) {
-            f.place(frame, area, scale, false);
-        }
-        self.float_drag = Some(FloatDrag::Move { id, grab, start: (x, y), moved: true, dock: None });
-        self.relayout();
-        self.redraw();
+        self.drop_preview(id, drop).map(|r| (drop, r))
     }
 
-    /// Acopla el panel que flota `id` al lado `dir` del panel `target` del mosaico.
-    fn dock_at(&mut self, id: usize, target: usize, dir: Dir) {
-        let Some(tab) = self.tabs.get_mut(self.active) else { return };
-        if !tab.root.tree.contains(target) {
-            return;
+    /// El hueco que se marca al soltar el panel `id` en `drop`, o None si no cambiaría nada: la
+    /// mitad de ese lado de la tarjeta de destino, la tarjeta entera si se cambian de sitio o, en
+    /// un borde, la columna (o fila) que tendría. Al soltarlo, la transición lleva cada tarjeta a
+    /// su sitio de verdad.
+    fn drop_preview(&self, id: usize, drop: Drop) -> Option<Rect> {
+        let tab = self.tabs.get(self.active)?;
+        let mut tree = dropped(&tab.root.tree, id, drop)?;
+        let (area, sizes) = (self.layout.content, &self.layout.sizes);
+        tree.fit(area, sizes, id);
+        let (mut rects, mut divs) = (Vec::new(), Vec::new());
+        tree.layout(area, sizes, &mut rects, &mut divs);
+        let r = rects.iter().find(|(p, _)| *p == id)?.1;
+        let s = self.scale();
+        let same = |a: Rect| (a.x - r.x).abs() + (a.y - r.y).abs() + (a.w - r.w).abs() + (a.h - r.h).abs() < 4.0 * s;
+        if self.layout.cards.iter().find(|g| g.id == id).is_some_and(|g| same(g.frame)) {
+            return None;
         }
-        let Some(i) = tab.root.floats.iter().position(|f| f.id == id) else { return };
-        tab.root.floats.remove(i);
-        let horizontal = matches!(dir, Dir::Left | Dir::Right);
-        tab.root.tree.insert(target, Node::leaf(id), horizontal, matches!(dir, Dir::Left | Dir::Up));
+        let target = |t: usize| self.layout.cards.iter().find(|g| g.id == t).map(|g| g.frame);
+        Some(match drop {
+            Drop::Edge(_) => r,
+            Drop::Swap(t) => target(t)?,
+            Drop::Beside(t, dir) => {
+                let t = target(t)?;
+                let gap = sizes.gap;
+                let (w, h) = (((t.w - gap) / 2.0).round(), ((t.h - gap) / 2.0).round());
+                match dir {
+                    Dir::Left => Rect::new(t.x, t.y, w, t.h),
+                    Dir::Right => Rect::new(t.x + t.w - w, t.y, w, t.h),
+                    Dir::Up => Rect::new(t.x, t.y, t.w, h),
+                    Dir::Down => Rect::new(t.x, t.y + t.h - h, t.w, h),
+                }
+            },
+        })
+    }
+
+    /// Suelta el panel `id` (una tarjeta o uno que flota) en `drop` y le da el foco.
+    fn drop_pane(&mut self, id: usize, drop: Drop) {
+        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let Some(tree) = dropped(&tab.root.tree, id, drop) else { return };
+        tab.root.floats.retain(|f| f.id != id);
+        tab.root.tree = tree;
         tab.focused = id;
         tab.maximized = None;
         self.structure_changed();
     }
 
-    /// El ratón sobre el marco de un panel flotante (sin arrastrar): resalta el botón y pone el
-    /// cursor. true si está sobre el marco; sobre el contenido sigue el panel.
+    /// Lo que se dibuja mientras se recoloca un panel: el hueco donde quedaría y, si es una
+    /// tarjeta, su etiqueta bajo el ratón. `jobs` se apagan para la que se arrastra.
+    pub(super) fn arrange_view(&self, jobs: &mut [motion::PaneJob]) -> Option<ArrangeView> {
+        let (id, drop, ghost) = match self.float_drag? {
+            FloatDrag::Arrange { id, moving: true, grab, drop, .. } => (id, drop, Some(grab)),
+            FloatDrag::Move { id, moved: true, dock, .. } => (id, dock, None),
+            _ => return None,
+        };
+        let s = self.scale();
+        let ghost = ghost.map(|grab| {
+            let (x, y) = self.mouse.pos;
+            let (w, h) = ((PILL_W_PT * s).round(), (HEADER_PT * s).round());
+            let gx = (grab * w).clamp(16.0 * s, w - 16.0 * s);
+            // Sin salirse de la ventana por los lados.
+            let area = self.layout.content;
+            let left = (x - gx).clamp(area.x, (area.x + area.w - w).max(area.x));
+            let mut geom = FloatGeom::around(id, Rect::new(left.round(), (y - h / 2.0).round(), w, h), true, s);
+            geom.bare = true;
+            for j in jobs.iter_mut().filter(|j| j.id == id) {
+                j.alpha *= 0.4;
+            }
+            let (label, agent, icon) = self.float_label(id);
+            let status = self.panes.get(&id).map(|p| p.activity()).unwrap_or_default();
+            FloatChrome { geom, label, agent, icon, status, focused: true, hover: None, glow: NO_GLOW, alpha: 0.96 }
+        });
+        Some(ArrangeView { preview: drop.map(|(_, r)| r), ghost })
+    }
+
+    /// El ratón sobre el marco de un panel flotante o la cabecera de una tarjeta (sin arrastrar):
+    /// resalta el botón y pone el cursor. true si se lo queda.
     pub(super) fn float_hover_move(&mut self, x: f32, y: f32) -> bool {
-        let at = self.float_at(x, y);
+        let at = self.float_at(x, y).or_else(|| self.card_at(x, y));
         let hover = at.map(|(g, h)| (g.id, h));
         if hover != self.float_hover {
             self.float_hover = hover;
             self.redraw();
         }
-        let Some((_, hit)) = at else { return false };
+        let Some((g, hit)) = at else { return false };
         let icon = match hit {
             FloatHit::Body => return false,
             FloatHit::Edge(e) => e.cursor(),
+            FloatHit::Header if g.tiled && g.solo => CursorIcon::Default,
             FloatHit::Header => CursorIcon::Grab,
             _ => CursorIcon::Pointer,
         };
@@ -636,19 +890,56 @@ impl App {
 
     // ───────────────────────── Dibujo ─────────────────────────
 
-    /// Los marcos de los paneles flotantes, de abajo arriba, donde van en este frame (siguen al
-    /// contenido mientras se mueve con una transición: `jobs`).
+    /// Los marcos de los paneles flotantes libres, de abajo arriba, donde van en este frame (siguen
+    /// al contenido mientras se mueve con una transición: `jobs`).
     pub(super) fn float_chrome(&self, jobs: &[motion::PaneJob]) -> Vec<FloatChrome> {
+        self.chrome_for(&self.layout.floats, jobs)
+    }
+
+    /// Los marcos del espacio que se deja al cambiar de espacio (`motion::SpaceAnim`), con los
+    /// paneles suyos que aún se dibujan (`jobs`).
+    pub(super) fn left_chrome(&self, jobs: &[motion::PaneJob]) -> Vec<FloatChrome> {
+        let behind = self.space_anim.iter().flat_map(|sa| sa.left_behind());
+        let closed = self.dying.iter().filter_map(|d| d.card.as_ref());
+        let list: Vec<FloatGeom> = closed.chain(behind).filter(|g| jobs.iter().any(|j| j.id == g.id)).copied().collect();
+        self.chrome_for(&list, jobs)
+    }
+
+    /// Los marcos de las tarjetas autoajustadas del modo flotante por defecto. Los de las que se
+    /// pliegan (ya sin tarjeta en la distribución), debajo, mientras se encogen hasta su tira.
+    pub(super) fn card_chrome(&self, jobs: &[motion::PaneJob]) -> Vec<FloatChrome> {
+        let scale = self.scale();
+        let folding = jobs
+            .iter()
+            .filter(|j| j.folded && self.layout.folded.contains(&j.id) && self.card_inset().is_some())
+            .filter(|j| jobs.iter().any(|c| c.id == j.id && !c.folded))
+            .map(|j| FloatGeom::card(j.id, j.rect, false, false, scale));
+        let list: Vec<FloatGeom> = folding.chain(self.layout.cards.iter().copied()).collect();
+        self.chrome_for(&list, jobs)
+    }
+
+    /// Lo que va del marco de una tarjeta a su contenido (`FloatGeom::card`); en la pantalla de
+    /// inicio no hay tarjetas.
+    pub(super) fn card_inset(&self) -> Option<motion::Inset> {
+        let s = self.scale();
+        (!self.active_is_home()).then(|| motion::Inset { head: (HEADER_PT * s).round(), line: s.round().max(1.0) })
+    }
+
+    fn chrome_for(&self, list: &[FloatGeom], jobs: &[motion::PaneJob]) -> Vec<FloatChrome> {
         let scale = self.scale();
         let focused = self.focused_id().filter(|_| !self.sidebar.focused && !self.diff_focused());
-        self.layout
-            .floats
-            .iter()
+        // La tarjeta del terminal que deja la pantalla de inicio aparece mientras esta se funde.
+        let from_home = self.home_leaving.as_ref().filter(|h| h.3).map(|h| h.0).zip(self.home_leaving_alpha(Instant::now()));
+        list.iter()
             .map(|g| {
+                let appearing = from_home.filter(|(id, _)| *id == g.id).map_or(1.0, |(_, a)| 1.0 - a);
                 let job = jobs.iter().filter(|j| j.id == g.id && !j.folded).max_by(|a, b| a.alpha.total_cmp(&b.alpha));
+                // Plegándose o abriéndose, el marco se funde con la tira (el contenido va aparte).
+                let strip = jobs.iter().find(|j| j.id == g.id && j.folded).filter(|_| job.is_some());
+                // Plegándose en píldora, es una tarjeta que se encoge hasta ella (`motion::jobs`).
                 let geom = match job {
-                    Some(j) if !g.pill => g.with_body(j.clip.unwrap_or(j.rect), scale),
-                    _ => *g,
+                    Some(j) => FloatGeom { pill: false, ..*g }.with_body(j.clip.unwrap_or(j.rect), scale),
+                    None => *g,
                 };
                 let (label, agent, icon) = self.float_label(g.id);
                 FloatChrome {
@@ -659,14 +950,34 @@ impl App {
                     status: self.panes.get(&g.id).map(|p| p.activity()).unwrap_or_default(),
                     focused: focused == Some(g.id),
                     hover: self.float_hover.filter(|(id, _)| *id == g.id).map(|(_, h)| h),
-                    alpha: job.map_or(1.0, |j| j.alpha.max(0.0)),
+                    glow: self.button_glow(g.id),
+                    alpha: match (job, strip) {
+                        (Some(_), Some(s)) => 1.0 - s.alpha,
+                        (Some(j), None) if !g.pill => j.alpha,
+                        _ => 1.0,
+                    }
+                    .max(0.0)
+                        * appearing,
                 }
             })
             .collect()
     }
 
+    /// Lo encendidos que están los botones de la cabecera de `id` (el que tiene el ratón y el
+    /// que lo acaba de dejar).
+    fn button_glow(&self, id: usize) -> [(FloatHit, f32); 2] {
+        let now = Instant::now();
+        let mut out = NO_GLOW;
+        let hits = [FloatHit::Pill, FloatHit::Dock, FloatHit::Maximize, FloatHit::Undock, FloatHit::Close];
+        let lit = hits.into_iter().map(|h| (h, self.hovers.amount(HoverKey::Card(id, h), now))).filter(|(_, k)| *k > 0.0);
+        for (slot, g) in out.iter_mut().zip(lit) {
+            *slot = g;
+        }
+        out
+    }
+
     /// Título, logo del agente e icono del panel `id`.
-    fn float_label(&self, id: usize) -> (String, Option<crate::agents::Agent>, crate::icons::Icon) {
+    pub(super) fn float_label(&self, id: usize) -> (String, Option<crate::agents::Agent>, crate::icons::Icon) {
         use crate::icons::Icon;
         if let Some(p) = self.panes.get(&id) {
             return (pane_label(p), p.agent, Icon::Terminal);
@@ -677,12 +988,23 @@ impl App {
         if let Some(s) = self.smart.get(&id) {
             return (s.kind.title().to_string(), None, s.kind.icon());
         }
+        if let Some(d) = self.dying.iter().find(|d| d.id == id) {
+            return d.label.clone();
+        }
         (i18n::t(S::HomeTab).to_string(), None, Icon::Bot)
     }
 }
 
-/// La sombra, el borde y la cabecera de un panel flotante (lo de dentro lo dibuja cada panel).
-pub(super) fn draw_chrome(ctx: &mut Ctx, c: &FloatChrome, spin: u64) {
+/// El borde y la cabecera de un panel flotante (lo de dentro lo dibuja cada panel).
+/// `marquee`: el de su título si se desliza (se apunta el desplazamiento dibujado). Devuelve en
+/// cuántos segundos volver a dibujar para seguir deslizándolo (0: en el próximo frame).
+pub(super) fn draw_chrome(
+    ctx: &mut Ctx,
+    c: &FloatChrome,
+    spin: u64,
+    marquee: Option<&mut draw::Marquee>,
+    now: Instant,
+) -> Option<f32> {
     use crate::icons::Icon;
     use crate::renderer::{L_PANE_UI, L_TERM, L_UI};
     let theme = ctx.theme;
@@ -690,17 +1012,13 @@ pub(super) fn draw_chrome(ctx: &mut Ctx, c: &FloatChrome, spin: u64) {
     let g = c.geom;
     let f = g.frame;
     let mark = ctx.frame.mark();
+    // Mientras crece o encoge en una transición, nada se sale de su marco.
+    let clip_before = ctx.frame.intersect_clip([f.x, f.y, f.w, f.h]);
     let radius = (RADIUS_PT * s).round();
     let line = s.round().max(1.0);
-    // Sombra: unas capas cada vez más anchas y más tenues, algo más abajo.
-    let shade = if theme.dark { 0.16 } else { 0.07 };
-    for i in 1..=6 {
-        let d = i as f32 * 2.0 * s;
-        let r = Rect::new(f.x - d, f.y - d + 2.0 * s, f.w + 2.0 * d, f.h + 2.0 * d);
-        ctx.rounded(L_TERM, r, radius + d, crate::config::Color::hex("#000000").unwrap_or(theme.bg).alpha(shade / i as f32));
-    }
-    let edge = if c.focused { theme.fg.mix(theme.border, 0.55) } else { theme.border };
-    let head = theme.chrome;
+    // El borde, discreto: con el foco apenas más claro que el de las demás.
+    let edge = if c.focused { theme.border.mix(theme.fg, 0.08) } else { theme.border };
+    let head = theme.chrome.mix(theme.fg, if theme.dark { 0.03 } else { 0.035 });
     ctx.rounded(L_TERM, f, radius, edge);
     let inner = Rect::new(f.x + line, f.y + line, f.w - 2.0 * line, f.h - 2.0 * line);
     ctx.rounded(L_TERM, inner, (radius - line).max(0.0), head);
@@ -718,6 +1036,10 @@ pub(super) fn draw_chrome(ctx: &mut Ctx, c: &FloatChrome, spin: u64) {
     let left = buttons.last().map_or(h.x + h.w, |(_, r)| r.x) - (6.0 * s).round();
     let px = (14.0 * s).round();
     let ix = (h.x + (10.0 * s).round()).round();
+    // Sin sitio para el logo y los botones (naciendo o yéndose en una transición), lo de la
+    // cabecera se va apagando en vez de amontonarse: del todo antes de que se toquen.
+    let head_mark = ctx.frame.mark();
+    let room = ((left - (ix + px) - 8.0 * s) / (32.0 * s)).clamp(0.0, 1.0);
     let iy = (h.y + (h.h - px) / 2.0).round();
     let ink = if c.focused { theme.fg } else { theme.fg.mix(theme.muted, 0.5) };
     match c.agent {
@@ -739,14 +1061,20 @@ pub(super) fn draw_chrome(ctx: &mut Ctx, c: &FloatChrome, spin: u64) {
     let lc = ctx.fonts.cell(draw::TAB_FONT);
     let tx = ix + px + (8.0 * s).round();
     let ty = (h.y + (h.h - lc.h) / 2.0).round();
+    let mut wake = None;
     if left > tx {
-        ctx.text_fade(L_UI, tx, left, ty, &c.label, ink, draw::TAB_FONT);
+        let mut shift = 0.0;
+        if let Some(m) = marquee {
+            let (sh, next) = m.at(ctx.text_overflow(tx, left, &c.label, draw::TAB_FONT), s, now);
+            m.shift = sh;
+            shift = sh;
+            wake = next;
+        }
+        ctx.text_slide(L_UI, tx, left, ty, &c.label, ink, draw::TAB_FONT, shift);
     }
     for (hit, r) in buttons {
-        let over = c.hover == Some(hit);
-        let on = hit == FloatHit::Pin && g.pinned;
+        let over = c.glow.iter().find(|(h, _)| *h == hit).map_or(0.0, |(_, k)| *k);
         let icon = match hit {
-            FloatHit::Pin => Icon::Pin,
             FloatHit::Pill => {
                 if g.pill {
                     Icon::Maximize
@@ -754,59 +1082,73 @@ pub(super) fn draw_chrome(ctx: &mut Ctx, c: &FloatChrome, spin: u64) {
                     Icon::Minus
                 }
             },
+            FloatHit::Maximize => {
+                if g.maximized {
+                    Icon::Minimize
+                } else {
+                    Icon::Maximize
+                }
+            },
+            FloatHit::Undock => Icon::Float,
             FloatHit::Dock => Icon::Columns,
             _ => Icon::Close,
         };
-        if over || on {
-            let bg = if over && hit == FloatHit::Close { theme.error.alpha(0.18) } else { theme.fg.alpha(if over { 0.10 } else { 0.06 }) };
-            ctx.rounded(L_UI, r, (5.0 * s).round(), bg);
+        if over > 0.0 {
+            let bg = if hit == FloatHit::Close { theme.error.alpha(0.18) } else { theme.fg.alpha(0.10) };
+            ctx.rounded(L_UI, r, (5.0 * s).round(), bg.alpha(over));
         }
         let ipx = (r.h * 0.62).round();
         if let Some(gl) = ctx.renderer.icon(icon, ipx as u32) {
-            let color = match (over, hit) {
-                (true, FloatHit::Close) => theme.error,
-                (true, _) => theme.fg,
-                _ if on => theme.fg,
-                _ => theme.muted,
-            };
+            let lit = if hit == FloatHit::Close { theme.error } else { theme.fg };
+            let color = theme.muted.mix(lit, over);
             ctx.frame.glyph(L_UI, &gl, (r.x + (r.w - ipx) / 2.0).round(), (r.y + (r.h - ipx) / 2.0).round(), color);
         }
     }
+    // Y al fundirse la tarjeta entera, lo de la cabecera (iconos nítidos, lo que más se ve) se
+    // va antes que el marco y vuelve después.
+    let head_k = room * room * c.alpha;
+    if head_k < 1.0 {
+        ctx.frame.fade_since(head_mark, head_k);
+    }
     ctx.frame.fade_since(mark, c.alpha);
+    ctx.frame.set_clip(clip_before);
+    wake
 }
 
-/// La rosa de acoplar: cuatro botones alrededor del centro del panel y, si el ratón está sobre
-/// uno, la mitad del panel donde quedaría el que se arrastra.
-pub(super) fn draw_compass(ctx: &mut Ctx, c: &Compass) {
-    use crate::renderer::L_TOP;
+/// El hueco donde quedará el panel que se recoloca (una tarjeta vacía con el borde del acento)
+/// y, encima de todo, la etiqueta que sigue al ratón.
+pub(super) fn draw_arrange(ctx: &mut Ctx, v: &ArrangeView, spin: u64) {
+    use crate::renderer::L_UI;
     let theme = ctx.theme;
     let s = ctx.scale;
-    let accent = theme.cursor;
-    if let Some(dir) = c.hot {
-        let p = c.preview(dir);
-        let inset = (4.0 * s).round();
-        let r = Rect::new(p.x + inset, p.y + inset, p.w - 2.0 * inset, p.h - 2.0 * inset);
-        ctx.rounded(L_TOP, r, (8.0 * s).round(), accent.alpha(0.14));
-    }
-    let line = s.round().max(1.0);
-    for (dir, r) in c.targets {
-        let hot = c.hot == Some(dir);
-        ctx.rounded(L_TOP, r, (7.0 * s).round(), if hot { accent } else { theme.border });
+    if let Some(r) = v.preview {
+        ctx.frame.set_occluders(&v.occluder().into_iter().collect::<Vec<_>>());
+        let radius = (RADIUS_PT * s).round();
+        let line = (1.5 * s).round().max(1.0);
+        ctx.rounded(L_UI, r, radius, theme.accent.alpha(0.55));
         let inner = Rect::new(r.x + line, r.y + line, r.w - 2.0 * line, r.h - 2.0 * line);
-        ctx.rounded(L_TOP, inner, (7.0 * s).round() - line, theme.chrome);
-        // Dentro, un panel con la mitad de ese lado marcada.
-        let pad = (8.0 * s).round();
-        let b = Rect::new(r.x + pad, r.y + pad, r.w - 2.0 * pad, r.h - 2.0 * pad);
-        let ink = if hot { accent } else { theme.muted };
-        ctx.rounded(L_TOP, b, (2.0 * s).round(), ink.alpha(0.35));
-        let half = match dir {
-            Dir::Left => Rect::new(b.x, b.y, b.w / 2.0, b.h),
-            Dir::Right => Rect::new(b.x + b.w / 2.0, b.y, b.w / 2.0, b.h),
-            Dir::Up => Rect::new(b.x, b.y, b.w, b.h / 2.0),
-            Dir::Down => Rect::new(b.x, b.y + b.h / 2.0, b.w, b.h / 2.0),
-        };
-        ctx.rounded(L_TOP, half, (2.0 * s).round(), ink);
+        ctx.rounded(L_UI, inner, (radius - line).max(0.0), theme.bg.mix(theme.accent, 0.08).alpha(0.88));
+        ctx.frame.set_occluders(&[]);
     }
+    if let Some(g) = &v.ghost {
+        draw_chrome(ctx, g, spin, None, Instant::now());
+    }
+}
+
+/// Indicador discreto en el hueco entre dos tarjetas flotantes cuando se pasa el ratón o se
+/// arrastra para repartir su tamaño.
+pub(super) fn draw_card_gap_handle(ctx: &mut Ctx, d: &Divider, active: bool) {
+    use crate::renderer::L_UI;
+    let s = ctx.scale;
+    let r = d.rect;
+    let color = if active { ctx.theme.accent } else { ctx.theme.muted.alpha(0.55) };
+    let (w, h) = if d.horizontal {
+        ((3.0 * s).round().max(2.0), (28.0 * s).round().min(r.h * 0.5))
+    } else {
+        ((28.0 * s).round().min(r.w * 0.5), (3.0 * s).round().max(2.0))
+    };
+    let pill = Rect::new((r.x + (r.w - w) / 2.0).round(), (r.y + (r.h - h) / 2.0).round(), w, h);
+    ctx.rounded(L_UI, pill, w.min(h) / 2.0, color);
 }
 
 #[cfg(test)]
@@ -815,7 +1157,7 @@ mod tests {
 
     #[test]
     fn edges_corners_and_buttons() {
-        let g = FloatGeom::around(1, Rect::new(100.0, 100.0, 400.0, 300.0), false, false, 1.0);
+        let g = FloatGeom::around(1, Rect::new(100.0, 100.0, 400.0, 300.0), false, 1.0);
         assert_eq!(g.hit(50.0, 50.0, 1.0), None);
         assert_eq!(g.hit(300.0, 250.0, 1.0), Some(FloatHit::Body));
         assert_eq!(g.hit(200.0, 110.0, 1.0), Some(FloatHit::Header));
@@ -824,9 +1166,15 @@ mod tests {
         let close = g.buttons(1.0)[0].1;
         assert_eq!(g.hit(close.x + 2.0, close.y + 2.0, 1.0), Some(FloatHit::Close));
         // La píldora no se redimensiona: todo es cabecera salvo los botones.
-        let p = FloatGeom::around(1, Rect::new(100.0, 100.0, 240.0, 28.0), true, false, 1.0);
+        let p = FloatGeom::around(1, Rect::new(100.0, 100.0, 240.0, 28.0), true, 1.0);
         assert_eq!(p.hit(101.0, 101.0, 1.0), Some(FloatHit::Header));
         assert_eq!(p.hit(98.0, 110.0, 1.0), None);
+        // Una tarjeta autoajustada no captura el redimensionado en sus bordes (va por los huecos).
+        let c = FloatGeom::card(2, Rect::new(100.0, 100.0, 400.0, 300.0), false, false, 1.0);
+        assert_eq!(c.hit(98.0, 250.0, 1.0), None);
+        assert_eq!(c.buttons(1.0).len(), 3);
+        let solo = FloatGeom::card(3, Rect::new(100.0, 100.0, 400.0, 300.0), false, true, 1.0);
+        assert_eq!(solo.buttons(1.0).len(), 1);
     }
 
     #[test]
@@ -845,5 +1193,54 @@ mod tests {
         assert_eq!(snap(18.0, &[14.0, 500.0], 12.0), 14.0);
         assert_eq!(snap(40.0, &[14.0, 500.0], 12.0), 40.0);
         assert_eq!(snap(495.0, &[14.0, 500.0], 12.0), 500.0);
+    }
+
+    #[test]
+    fn default_float_uses_space_generously_and_clamps() {
+        let area = Rect::new(0.0, 0.0, 2000.0, 1400.0);
+        assert_eq!(default_float_size(area, 2.0), (650.0, 546.0));
+        let tiny = Rect::new(0.0, 0.0, 400.0, 240.0);
+        assert_eq!(default_float_size(tiny, 2.0), MIN_PT);
+    }
+
+    #[test]
+    fn drop_zones_split_a_card_into_triangles_and_a_center() {
+        let r = Rect::new(0.0, 0.0, 400.0, 200.0);
+        assert_eq!(zone(r, 200.0, 100.0), None);
+        assert_eq!(zone(r, 20.0, 100.0), Some(Dir::Left));
+        assert_eq!(zone(r, 390.0, 120.0), Some(Dir::Right));
+        assert_eq!(zone(r, 200.0, 10.0), Some(Dir::Up));
+        assert_eq!(zone(r, 120.0, 190.0), Some(Dir::Down));
+    }
+
+    #[test]
+    fn dropping_moves_swaps_and_docks_to_an_edge() {
+        let ids = |n: &Node| {
+            let mut v = Vec::new();
+            n.panes(&mut v);
+            v
+        };
+        let mut row = Node::leaf(1);
+        row.split(1, 2, true);
+        row.split(2, 3, true);
+        // [1|2|3]: 1 a la derecha de 3, cambiar 1 por 3.
+        assert_eq!(ids(&dropped(&row, 1, Drop::Beside(3, Dir::Right)).unwrap()), [2, 3, 1]);
+        assert_eq!(ids(&dropped(&row, 1, Drop::Swap(3)).unwrap()), [3, 2, 1]);
+        assert!(dropped(&row, 1, Drop::Swap(1)).is_none());
+        // 3 debajo de 1: una columna con los dos.
+        let t = dropped(&row, 3, Drop::Beside(1, Dir::Down)).unwrap();
+        assert!(matches!(&t, Node::Split { horizontal: true, a, .. } if matches!(**a, Node::Split { horizontal: false, .. })));
+        // Al borde de arriba: una fila entera, con la parte que le toca a cada uno de la fila.
+        let t = dropped(&row, 2, Drop::Edge(Dir::Up)).unwrap();
+        let Node::Split { horizontal: false, ratio, a, .. } = &t else { panic!("{t:?}") };
+        assert_eq!((**a).clone().remove(99).map(|n| ids(&n)), Some(vec![2]));
+        assert!((ratio - 0.5).abs() < 1e-6);
+        let t = dropped(&row, 3, Drop::Edge(Dir::Left)).unwrap();
+        assert_eq!(ids(&t), [3, 1, 2]);
+        let Node::Split { ratio, .. } = &t else { panic!() };
+        assert!((ratio - 1.0 / 3.0).abs() < 1e-6);
+        // Uno que flota fuera del árbol entra sin quitar nada.
+        assert_eq!(ids(&dropped(&row, 7, Drop::Edge(Dir::Right)).unwrap()), [1, 2, 3, 7]);
+        assert!(dropped(&row, 7, Drop::Swap(2)).is_none());
     }
 }

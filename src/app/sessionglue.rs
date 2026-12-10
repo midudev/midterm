@@ -15,7 +15,7 @@ fn kind_name(k: Kind) -> &'static str {
     }
 }
 
-fn kind_of(name: &str) -> Option<Kind> {
+pub(super) fn kind_of(name: &str) -> Option<Kind> {
     match name {
         "agents" => Some(Kind::Agents),
         "ports" => Some(Kind::Ports),
@@ -99,6 +99,8 @@ enum Shots<'a> {
     Exit(&'a mut Vec<(String, Vec<u8>)>),
     /// Con midterm abierta: ver `Autosave::shot`.
     Live(&'a mut Autosave, &'a mut Vec<(String, Vec<u8>)>),
+    /// Nada: solo la forma (para deshacer un cierre, ver `reopenglue`).
+    Bare,
 }
 
 /// Tamaño y posición para abrir una ventana donde estaba. La posición solo si la franja de arriba
@@ -126,8 +128,28 @@ pub(super) fn place(
 
 impl App {
     /// La sesión que hay que recuperar al abrir, si toca.
-    pub(super) fn session_to_restore(&self) -> Option<Session> {
-        (self.cfg.restore_session && enabled()).then(restore::load).flatten()
+    /// Con `restore_session = false` la sesión no vuelve, pero la barra lateral sí se abre plegada
+    /// si así se dejó: devuelve eso aparte (true: plegada).
+    pub(super) fn session_to_restore(&self) -> (Option<Session>, bool) {
+        let saved = enabled().then(restore::load).flatten();
+        let closed = saved.as_ref().is_some_and(|s| s.sidebar_closed);
+        (saved.filter(|_| self.cfg.restore_session), closed)
+    }
+
+    /// La ventana que se usó la última (ver `stamp`) tiene la barra lateral plegada.
+    fn front_sidebar_closed(&mut self) -> bool {
+        let home = self.cur_id();
+        let mut front: Option<(u64, bool)> = None;
+        for id in self.window_ids() {
+            self.switch_to(id);
+            if front.is_none_or(|(s, _)| self.stamp > s) {
+                front = Some((self.stamp, !self.sidebar.open));
+            }
+        }
+        if let Some(h) = home {
+            self.switch_to(h);
+        }
+        front.is_some_and(|(_, closed)| closed)
     }
 
     /// Sitio y tamaño de la ventana actual en pantalla.
@@ -151,7 +173,7 @@ impl App {
         let session = if self.cfg.restore_session {
             self.collect_session(&mut Shots::Exit(&mut screens))
         } else {
-            Session::new()
+            Session { sidebar_closed: self.front_sidebar_closed(), ..Session::new() }
         };
         if let Err(e) = restore::save(&session, &screens) {
             eprintln!("midterm: session: {e}");
@@ -224,7 +246,8 @@ impl App {
             let active = keep.iter().rposition(|&i| i <= self.active).unwrap_or(0);
             let tabs = keep.iter().map(|&i| self.save_tab(i, shots)).collect();
             let sidebar = self.sidebar.chosen.unwrap_or(0.0);
-            wins.push((self.stamp, WinState { frame, zoom: self.zoom, sidebar, active, tabs }));
+            let sidebar_closed = !self.sidebar.open;
+            wins.push((self.stamp, WinState { frame, zoom: self.zoom, sidebar, sidebar_closed, active, tabs }));
         }
         if let Some(h) = home {
             self.switch_to(h);
@@ -232,7 +255,21 @@ impl App {
         crate::sort::by_key(&mut wins, |(stamp, _)| *stamp);
         session.windows = wins.into_iter().map(|(_, w)| w).collect();
         session.last = last.map(|(_, f)| f);
+        session.sidebar_closed = self.front_sidebar_closed();
         session
+    }
+
+    /// La forma de la pestaña `ti` (con `only`, la de ese panel solo), sin lo que se ve en los
+    /// terminales: eso se toma al soltarlos (ver `reopenglue`).
+    pub(super) fn tab_shape(&self, ti: usize, only: Option<usize>) -> TabState {
+        match only {
+            None => self.save_tab(ti, &mut Shots::Bare),
+            Some(id) => {
+                let mut nodes = Vec::new();
+                self.save_node(&Node::leaf(id), &mut nodes, &mut Vec::new(), &mut Shots::Bare);
+                TabState { nodes, ..Default::default() }
+            },
+        }
     }
 
     fn save_tab(&self, i: usize, shots: &mut Shots) -> TabState {
@@ -292,6 +329,7 @@ impl App {
                             })
                         },
                         Shots::Live(auto, fresh) => auto.shot(*id, p, resume, fresh),
+                        Shots::Bare => None,
                     };
                     if let Some((name, blocks)) = shot {
                         st.screen = Some(name);
@@ -316,6 +354,7 @@ impl App {
                 }
             }
             self.sidebar.chosen = (w.sidebar > 0.0).then_some(w.sidebar);
+            self.sidebar.open = crate::sidebar::open_by_default() && !w.sidebar_closed;
             for t in &w.tabs {
                 self.restore_tab(t, s.saved);
             }
@@ -336,11 +375,17 @@ impl App {
         any
     }
 
-    /// Vuelve a montar una pestaña: el árbol con ids nuevos y cada terminal abierto ya con el
-    /// tamaño que tendrá, con lo que se veía en él.
     fn restore_tab(&mut self, t: &TabState, saved: u64) {
+        if let Some(tab) = self.build_tab(t, &mut |n| Self::restored(n, saved)) {
+            self.tabs.push(tab);
+        }
+    }
+
+    /// Vuelve a montar una pestaña: el árbol con ids nuevos y cada terminal abierto ya con el
+    /// tamaño que tendrá, con lo que da `restored` para su hoja (lo que se veía en él).
+    pub(super) fn build_tab(&mut self, t: &TabState, restored: &mut dyn FnMut(&NodeState) -> Restored) -> Option<Tab> {
         let mut leaves = Vec::new();
-        let Some(mut root) = self.build_node(&mut t.nodes.iter(), &mut leaves) else { return };
+        let mut root = self.build_node(&mut t.nodes.iter(), &mut leaves)?;
         let mut floats = Vec::new();
         for f in &t.floats {
             if let Some(Node::Leaf { id, .. }) = self.build_node(&mut std::slice::from_ref(&f.node).iter(), &mut leaves) {
@@ -364,7 +409,7 @@ impl App {
                 // La página no se carga (ni WebKit) hasta que el panel se vea.
                 None if n.kind == "web" => {
                     let url = n.url.clone().unwrap_or_else(|| "about:blank".into());
-                    self.webs.insert(id, crate::webpane::WebPane::new(url, None));
+                    self.webs.insert(id, crate::webpane::WebPane::new(url));
                     true
                 },
                 Some(k) => {
@@ -377,7 +422,7 @@ impl App {
                         .find(|(i, _)| *i == id)
                         .map_or(Dims { cols: 80, rows: 24 }, |(_, r)| self.dims_for(*r));
                     let cwd = n.cwd.as_ref().map(PathBuf::from);
-                    let ok = self.spawn_pane_as(id, cwd, dims, Some(Self::restored(n, saved)));
+                    let ok = self.spawn_pane_as(id, cwd, dims, Some(restored(n)));
                     terms += ok as usize;
                     ok
                 },
@@ -387,10 +432,7 @@ impl App {
                     floats.remove(i);
                     continue;
                 }
-                match root.remove(id) {
-                    Some(r) => root = r,
-                    None => return,
-                }
+                root = root.remove(id)?;
             }
         }
         let mut ids = Vec::new();
@@ -402,11 +444,11 @@ impl App {
                 self.smart.remove(&id);
                 self.webs.remove(&id);
             }
-            return;
+            return None;
         }
         let focused = leaves.get(t.focused).map(|(id, _)| *id).filter(|id| ids.contains(id)).unwrap_or(ids[0]);
         let maximized = t.maximized.and_then(|i| leaves.get(i)).map(|(id, _)| *id).filter(|id| ids.contains(id));
-        self.tabs.push(Tab { root: crate::layout::Root { tree: root, floats }, focused, activity: None, maximized });
+        Some(Tab::new(crate::layout::Root { tree: root, floats }, focused, maximized))
     }
 
     /// Un nodo del árbol guardado (en preorden) con ids nuevos; apunta cada hoja en `leaves`.
@@ -423,7 +465,7 @@ impl App {
             return Some(Node::Split { horizontal: n.horizontal, ratio, a: Box::new(a), b: Box::new(b) });
         }
         // El panel de agentes de sesiones anteriores: ahora están en la barra lateral.
-        if n.kind != "term" && kind_of(&n.kind).is_none() || n.kind == "agents" {
+        if n.kind != "term" && n.kind != "web" && kind_of(&n.kind).is_none() || n.kind == "agents" {
             return None;
         }
         let id = self.next_id;

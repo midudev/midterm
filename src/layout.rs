@@ -61,7 +61,7 @@ impl Divider {
     pub const FIXED: usize = usize::MAX;
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Node {
     /// Un panel. Plegado, es una pestaña vertical con el nombre de lo que ejecuta.
     Leaf {
@@ -128,7 +128,7 @@ impl Float {
 /// (de abajo arriba). Para repartir el sitio se usa como el árbol (`Deref` a `Node`), pero
 /// `contains`, `panes`, `visit_panes` y `find_pane` cuentan también los que flotan: así el
 /// resto del código sabe de qué pestaña es cada panel sin distinguirlos.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Root {
     pub tree: Node,
     pub floats: Vec<Float>,

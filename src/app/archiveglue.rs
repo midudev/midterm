@@ -38,23 +38,28 @@ impl App {
 
     /// Antes de cerrar a mano paneles de la ventana actual (⌘W, la pestaña, la ventana): los que
     /// tienen un agente en marcha se archivan, para poder recuperar luego su conversación. Si no
-    /// se puede, se avisa, pero se cierran igual.
-    pub(super) fn archive_on_close(&mut self, ids: &[usize]) {
-        let mut any = false;
+    /// se puede, se avisa, pero se cierran igual. Los que siguen vivos por si se deshace el cierre
+    /// se archivan cuando mueren (ver `reopenglue`). Devuelve los archivados: panel e id.
+    pub(super) fn archive_on_close(&mut self, ids: &[usize]) -> Vec<(usize, u64)> {
+        let mut done = Vec::new();
         for &id in ids {
+            if self.closed.holds(id) {
+                continue;
+            }
             let Some((entry, screen)) = self.archive_snapshot(id, true) else { continue };
             match self.archive.add(entry, &screen) {
-                Ok(_) => {
+                Ok(n) => {
                     crate::notify::clear(id);
-                    any = true;
+                    done.push((id, n));
                 },
                 Err(e) => self.toast(i18n::tf(S::ArchiveFailed, &[&e])),
             }
         }
         // La cuenta de las archivadas está en la barra lateral de todas las ventanas.
-        if any {
+        if !done.is_empty() {
             self.redraw_all();
         }
+        done
     }
 
     /// Lo que se apunta en el archivo del panel `pane` (de la ventana actual): qué agente era, su
@@ -114,7 +119,7 @@ impl App {
         self.next_id += 1;
         if self.spawn_pane_as(pid, cwd, dims, Some(restored)) {
             self.archive.forget(id);
-            self.tabs.push(Tab { root: Node::leaf(pid).into(), focused: pid, activity: None, maximized: None });
+            self.tabs.push(Tab::new(Node::leaf(pid).into(), pid, None));
             self.active = self.tabs.len() - 1;
             self.sidebar.blur();
             self.structure_changed();

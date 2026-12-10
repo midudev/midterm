@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod agents;
+mod anim;
 mod agentstatus;
 mod app;
 mod archive;
@@ -43,6 +44,7 @@ mod prefs;
 mod queue;
 mod quicklook;
 mod redact;
+mod remote;
 mod renderer;
 mod restore;
 mod scanner;
@@ -53,9 +55,11 @@ mod sort;
 mod stats;
 mod source;
 mod syntax;
+mod tabmotion;
 mod techs;
 mod themes;
 mod updates;
+mod urls;
 mod usage;
 mod voice;
 mod web;

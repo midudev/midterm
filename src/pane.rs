@@ -94,6 +94,8 @@ pub enum UserEvent {
     AgentTopic(usize, String, Option<String>),
     /// Elemento pulsado en la barra de menús de macOS (ver `crate::menu`).
     Menu(crate::menu::MenuAction),
+    /// Algo del control remoto desde el móvil (ver `crate::remote`).
+    Remote(Box<crate::remote::Event>),
 }
 
 #[derive(Clone)]
@@ -391,6 +393,10 @@ pub struct Pane {
     pub shell_name: String,
     /// Agente que tiene el terminal (Claude Code, Codex…), para el logo de la pestaña.
     pub agent: Option<Agent>,
+    /// El panel va a todo lo ancho, sin el margen mínimo de los terminales: tiene un agente, o la
+    /// pantalla de inicio acaba de lanzarle uno (así no cambia de ancho al reconocerlo). Vuelve a
+    /// ser terminal cuando el agente acaba o la shell vuelve al prompt sin él (ver `refresh_agent`).
+    pub full_bleed: bool,
     probe: Option<Probe>,
     /// Objetivo (`/goal`) de Claude Code, que entonces no resume el tema en el título.
     pub goal: crate::goal::GoalWatch,
@@ -623,6 +629,7 @@ impl Pane {
             scroll_accum: 0.0,
             shell_name,
             agent: None,
+            full_bleed: false,
             probe: None,
             goal: Default::default(),
             own_prompt,
@@ -640,7 +647,7 @@ impl Pane {
 
     /// Paso del fundido del primer prompt y cuándo toca el siguiente, o `None` si no hay.
     pub fn prompt_fade(&self) -> Option<(u64, Instant)> {
-        let since = self.prompt_since?;
+        let since = self.prompt_since.filter(|_| !crate::anim::off())?;
         let ms = since.elapsed().as_millis() as u64;
         (ms < PROMPT_FADE_MS).then(|| {
             let step = ms / PROMPT_FADE_FRAME_MS;
@@ -668,7 +675,8 @@ impl Pane {
         let fade = ms.checked_sub(SCROLLBAR_HOLD_MS);
         match fade {
             None => Some((0, since + Duration::from_millis(SCROLLBAR_HOLD_MS))),
-            Some(f) if f < SCROLLBAR_FADE_MS => {
+            // Sin animaciones se quita sin fundirse.
+            Some(f) if f < SCROLLBAR_FADE_MS && !crate::anim::off() => {
                 let step = f / PROMPT_FADE_FRAME_MS + 1;
                 Some((step, since + Duration::from_millis(SCROLLBAR_HOLD_MS + step * PROMPT_FADE_FRAME_MS)))
             },
@@ -810,7 +818,7 @@ impl Pane {
     /// Mira qué grupo de procesos tiene el terminal y, si es otro, si es un agente. Mientras no
     /// cambia solo cuesta una llamada al sistema; un programa que no lo es se vuelve a mirar
     /// durante unos segundos, por si es un lanzador (`npx`, un script…) que aún no lo ha
-    /// arrancado. Devuelve `true` si cambia el agente.
+    /// arrancado. Devuelve `true` si cambia el agente. También pone al día `full_bleed`.
     pub fn refresh_agent(&mut self) -> bool {
         let shell = self.pid() as i32;
         let pgid = agents::foreground_pgid(self.pty().file()).filter(|&g| g != shell);
@@ -834,8 +842,20 @@ impl Pane {
             },
         };
         let changed = agent != self.agent;
+        if agent.is_some() {
+            self.full_bleed = true;
+        } else if self.full_bleed && (self.agent.is_some() || self.back_at_prompt()) {
+            self.full_bleed = false;
+        }
         self.agent = agent;
         changed
+    }
+
+    /// La shell está en el prompt y no esperando a un agente de la pantalla de inicio: si lo
+    /// lanzó, ya ha acabado (o no llegó a arrancar).
+    fn back_at_prompt(&self) -> bool {
+        let s = self.shared.lock();
+        s.at_prompt && !s.veiled()
     }
 
     /// Con Claude Code sin tema en el título («Claude Code», como tras un `/goal`) o con
@@ -1151,6 +1171,8 @@ fn reader_loop(
                     ScanEvent::StatusQuery | ScanEvent::VersionQuery => {},
                     ScanEvent::Status { task, state, info } => {
                         let was_blocked = s.blocked();
+                        let prev_msg = s.program_msg.clone();
+                        let prev_kind = s.program_kind.clone();
                         if info.app.is_some() {
                             s.program_app = info.app;
                         }
@@ -1167,7 +1189,8 @@ fn reader_loop(
                         if !s.blocked() {
                             s.program_kind = None;
                         }
-                        if !was_blocked && s.blocked() {
+                        let prompt_changed = s.blocked() && (s.program_msg != prev_msg || s.program_kind != prev_kind);
+                        if (!was_blocked && s.blocked()) || prompt_changed {
                             notices.push(UserEvent::AgentWaiting(id));
                         }
                         if let Some((ok, secs)) = finished {

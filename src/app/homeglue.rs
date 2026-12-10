@@ -12,6 +12,8 @@ use crate::home::{Home, Intent as HomeIntent};
 /// Lo más que se espera al primer prompt de la shell para escribirle la orden del agente; luego
 /// se escribe igual (la leerá al llegar).
 const PROMPT_WAIT: Duration = Duration::from_secs(4);
+/// Lo que tarda en fundirse la pantalla de inicio al dejar paso a su terminal (o a su agente).
+const HOME_OUT: Duration = Duration::from_millis(220);
 
 /// Tecla privada que `midterm.zsh` ata a `_midterm_nohist_line`: la línea que se acepte a
 /// continuación no va al historial de zsh.
@@ -49,14 +51,42 @@ impl App {
         self.pane_at(x, y).map(|(id, _)| id).filter(|id| self.homes.contains_key(id))
     }
 
-    /// Pestaña nueva con la pantalla de inicio, en `cwd` (o en la carpeta del panel actual).
+    /// Tarjeta flotante nueva con la pantalla de inicio, en `cwd` (o en la carpeta actual).
     pub(super) fn new_home_tab(&mut self, cwd: Option<PathBuf>) {
-        let before = self.tabs.len();
-        self.new_tab(cwd);
-        if self.tabs.len() == before {
+        if self.active_is_home() {
+            let id = self.tabs[self.active].focused;
+            if let Some(dir) = cwd {
+                self.home_cd(id, dir);
+            } else {
+                self.focus_pane(id);
+                self.redraw();
+            }
             return;
         }
-        let id = self.tabs[self.active].focused;
+        let cwd = cwd.or_else(|| self.term_pane().and_then(|p| p.cwd()));
+        let dims = self.content_rect().map(|r| self.dims_for(r)).unwrap_or(Dims { cols: 80, rows: 24 });
+        let Some(id) = self.spawn_pane(cwd, dims) else { return };
+        self.attach_home(id);
+        self.insert_auto_card(id);
+    }
+
+    /// La pantalla de inicio `home`, recién quitada del panel `id`, se funde sobre la terminal
+    /// que había debajo en vez de desaparecer de golpe (sin animaciones, se va sin más).
+    pub(super) fn leave_home(&mut self, id: usize, home: Home) {
+        let still = self.occluded || self.gfx.is_none() || crate::anim::reduced();
+        // Sola en su espacio no tenía tarjeta: la del terminal aparece con ella (`chrome_for`).
+        let bare = !self.layout.cards.iter().any(|g| g.id == id);
+        self.home_leaving = (!still).then(|| (id, home, Instant::now(), bare));
+    }
+
+    /// Cuánto se ve aún la pantalla de inicio que se va (`leave_home`); `None` si ya no.
+    pub(super) fn home_leaving_alpha(&self, now: Instant) -> Option<f32> {
+        let (_, _, at, _) = self.home_leaving.as_ref()?;
+        let k = now.saturating_duration_since(*at).as_secs_f32() / (HOME_OUT.as_secs_f32() * crate::anim::slow());
+        (k < 1.0).then(|| 1.0 - crate::anim::ease_in_out(k))
+    }
+
+    pub(super) fn attach_home(&mut self, id: usize) {
         let cwd = self.panes.get(&id).and_then(|p| p.cwd()).unwrap_or_else(config::home_dir);
         let mut home = Home::new(cwd);
         for (&agent, list) in &self.home_models {
@@ -69,7 +99,6 @@ impl App {
         self.homes.insert(id, home);
         self.home_ensure_models(agent);
         self.tick_sidebar_usage(Instant::now());
-        self.redraw();
     }
 
     /// Quita las pantallas (y las órdenes pendientes) de los paneles que ya no están.
@@ -92,10 +121,12 @@ impl App {
             HomeIntent::Redraw => self.redraw(),
             HomeIntent::Launch(cmd) => self.home_launch(id, cmd),
             HomeIntent::Terminal => {
-                self.homes.remove(&id);
+                if let Some(h) = self.homes.remove(&id) {
+                    self.leave_home(id, h);
+                }
                 self.set_cursor_icon(CursorIcon::Default);
                 self.blink_epoch = Instant::now();
-                self.redraw();
+                self.structure_changed();
             },
             HomeIntent::Attach => self.home_pick(id, false),
             HomeIntent::ChooseFolder => self.home_pick(id, true),
@@ -165,10 +196,15 @@ impl App {
     pub(super) fn home_launch(&mut self, id: usize, cmd: String) {
         if let Some(h) = self.homes.remove(&id) {
             self.record_agent_project(h.cwd());
+            self.leave_home(id, h);
         }
-        let Some(p) = self.panes.get(&id) else { return };
+        let Some(p) = self.panes.get_mut(&id) else { return };
         // Sin la integración de zsh no llegan las marcas del prompt: se escribe ya.
         let marks = self.cfg.shell_integration && p.shell_name == "zsh";
+        // Con las marcas, a todo lo ancho desde ya: así no cambia de ancho al reconocer el agente,
+        // y si no arranca vuelve a ser terminal en el prompt (ver `Pane::full_bleed`).
+        p.full_bleed = marks;
+        let p = &*p;
         // Como un pegado, la orden llega entera de una vez. Tecleada, zsh redibuja y resalta la
         // línea tras cada carácter y un mensaje largo tarda en aparecer (3000 caracteres, ~1 s).
         // zsh entiende el pegado aunque aún no lo haya activado (lo hace justo tras la marca).
@@ -193,7 +229,7 @@ impl App {
         }
         self.set_cursor_icon(CursorIcon::Default);
         self.blink_epoch = Instant::now();
-        self.redraw();
+        self.structure_changed();
     }
 
     /// La shell del panel ha escrito algo: si esperaba la orden de un agente y ya está editando
@@ -322,14 +358,15 @@ impl App {
     fn pick(&self, pane: Option<usize>, folder: bool, dir: Option<&Path>) {
         use block2::RcBlock;
         use objc2::MainThreadMarker;
-        use objc2_app_kit::{NSModalResponse, NSModalResponseOK, NSOpenPanel};
+        use objc2_app_kit::{NSModalResponse, NSModalResponseOK};
         use objc2_foundation::{NSString, NSURL};
 
         // Los eventos (y la respuesta del diálogo) llegan en el hilo principal.
         let Some(mtm) = MainThreadMarker::new() else { return };
         let ns_window = self.gfx.as_ref().and_then(|g| ffi::appkit::view(&g.window)).and_then(|v| v.window());
         let proxy = self.proxy.clone();
-        let panel = NSOpenPanel::openPanel(mtm);
+        // Si macOS no puede mostrar el diálogo, no pasa nada (antes cerraba la app de golpe).
+        let Some(panel) = ffi::appkit::open_panel(mtm) else { return };
         panel.setCanChooseFiles(!folder);
         panel.setCanChooseDirectories(folder);
         panel.setAllowsMultipleSelection(!folder);

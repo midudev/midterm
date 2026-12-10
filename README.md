@@ -38,7 +38,7 @@ Se instala en `/Applications/Midterm.app`. Para actualizarla, `git pull` y el mi
 
 | Atajo | Acción |
 |---|---|
-| `⌘T` / `⌘D` | Nueva pestaña / dividir el panel |
+| `⌘T` / `⌘D` | Nuevo espacio / nueva ventana |
 | `⌘P` | Paleta de comandos e historial |
 | `⌘E` | Cambios de git |
 | `⌘J` | Ir al agente que te necesita |
