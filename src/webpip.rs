@@ -1,14 +1,18 @@
 //! Visor flotante (Picture-in-Picture) para `agent-browser`: sale compacto en una esquina sin
-//! partir la ventana, tiene una barra superior compacta para moverlo, ampliarlo, abrirlo fuera o
-//! cerrarlo, se puede redimensionar desde cualquier borde o esquina, y se cierra solo en cuanto
-//! deja de tener sesiones activas o el servidor termina.
+//! partir la ventana, con la cabecera de las tarjetas de los paneles (moverlo, ampliarlo, abrirlo
+//! fuera o cerrarlo), se puede redimensionar desde cualquier borde o esquina, y se cierra solo en
+//! cuanto deja de tener sesiones activas o el servidor termina.
+//!
+//! Dentro no va el panel de `agent-browser` (pestañas, registro, barra de estado) sino una página
+//! propia, `webpip.html`: solo la imagen en directo de su navegador, a todo el tamaño, que sigue
+//! aceptando el ratón y el teclado. Su panel completo se abre fuera con el botón de la cabecera.
 
 use std::time::{Duration, Instant};
 
 use winit::window::CursorIcon;
 
 use crate::config::Color;
-use crate::draw::Ctx;
+use crate::draw::{Ctx, TAB_FONT};
 use crate::font;
 use crate::i18n::{t, tf, S};
 use crate::icons::Icon;
@@ -17,6 +21,13 @@ use crate::renderer::L_TOP;
 use crate::web::WebView;
 use crate::webpane::{short_url, Info};
 
+/// La página del visor (se carga con el origen del servidor de `agent-browser`).
+pub const VIEWER: &str = include_str!("webpip.html");
+
+/// Radio de las esquinas y alto de la cabecera, en puntos: los de las tarjetas de los paneles
+/// (`app::floatglue`).
+pub const RADIUS_PT: f32 = 9.0;
+const HEADER_PT: f32 = 34.0;
 /// Tamaño mínimo del PiP en puntos lógicos.
 const MIN_W: f32 = 220.0;
 const MIN_H: f32 = 150.0;
@@ -29,9 +40,6 @@ const RESIZE_OUTER: f32 = 7.0;
 const RESIZE_INNER: f32 = 4.0;
 /// Zona de esquina a lo largo de cada borde para agarre diagonal, en puntos.
 const CORNER_SIZE: f32 = 16.0;
-/// Marco interior entre el borde y el `WKWebView` (deja sitio libre de WebKit para agarrar bordes).
-const FRAME_PAD_X: f32 = 3.0;
-const FRAME_PAD_BOTTOM: f32 = 4.0;
 
 /// Lo que la App tiene que hacer tras un evento del PiP.
 #[derive(Debug, PartialEq)]
@@ -40,20 +48,22 @@ pub enum Intent {
     Redraw,
     Close,
     Reload,
-    Stop,
     ToggleExpand,
     External(String),
     FocusPage,
 }
 
+/// Un botón del PiP (los de la cabecera se encienden con el fundido de las tarjetas).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Hit {
-    Reload,
+pub enum Hit {
     ToggleExpand,
     External,
     Close,
     Retry,
 }
+
+/// Los botones de la cabecera, de derecha a izquierda.
+pub const BUTTONS: [Hit; 3] = [Hit::Close, Hit::ToggleExpand, Hit::External];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResizeEdge {
@@ -197,6 +207,18 @@ impl WebPip {
             forward: v.can_forward(),
             error: v.error(),
         }
+    }
+
+    /// Carga el visor (otra vez, si ya estaba).
+    pub fn load(&self) {
+        if let Some(v) = &self.view {
+            v.load_html(VIEWER, &self.url);
+        }
+    }
+
+    /// El botón que tiene el ratón encima.
+    pub fn hovered(&self) -> Option<Hit> {
+        self.hover
     }
 
     /// Hay un movimiento o redimensionado en curso con el ratón.
@@ -420,8 +442,7 @@ impl WebPip {
     pub fn press(&mut self, x: f32, y: f32, area: Rect, scale: f32, info: &Info) -> Intent {
         if let Some(hit) = self.hit_at(x, y) {
             return match hit {
-                Hit::Reload if info.loading => Intent::Stop,
-                Hit::Reload | Hit::Retry => Intent::Reload,
+                Hit::Retry => Intent::Reload,
                 Hit::ToggleExpand => Intent::ToggleExpand,
                 Hit::External => info.url.clone().map_or(Intent::None, Intent::External),
                 Hit::Close => Intent::Close,
@@ -464,7 +485,8 @@ impl WebPip {
 
     // ───────────────────────── Dibujo ─────────────────────────
 
-    pub fn draw(&mut self, ctx: &mut Ctx, area: Rect, info: &Info) {
+    /// Dibuja el PiP en `area`. `glow`: lo encendido que está cada botón de la cabecera (0 a 1).
+    pub fn draw(&mut self, ctx: &mut Ctx, area: Rect, info: &Info, glow: &[(Hit, f32)]) {
         self.hits.clear();
         let rect = self.frame(area, ctx.scale);
         self.rect = rect;
@@ -474,9 +496,10 @@ impl WebPip {
             return;
         }
         let theme = ctx.theme;
-        let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
+        let s = ctx.scale;
         let line = s.round().max(1.0);
-        let radius = (10.0 * s).round();
+        let radius = (RADIUS_PT * s).round();
+        let opaque = |c: Color| Color([c.0[0], c.0[1], c.0[2], 1.0]);
 
         // Fondo atenuado detrás del PiP ampliado para destacar la vista y permitir reducir al pulsar fuera.
         if self.expanded {
@@ -490,100 +513,66 @@ impl WebPip {
             ctx.rounded(L_TOP, sh, radius + sp * 0.5, Color([0.0, 0.0, 0.0, alpha]));
         }
 
-        let active_edge = match self.interaction {
-            Some(Interaction::Resize(drag)) => Some(drag.edge),
-            _ => self.hover_edge,
-        };
-        let moving = matches!(self.interaction, Some(Interaction::Move { .. }));
-        let border = if self.focused || moving || active_edge.is_some() { theme.accent.alpha(0.75) } else { theme.border };
-        let bg = Color([theme.bg.0[0], theme.bg.0[1], theme.bg.0[2], 1.0]);
-        let bar_bg = Color([theme.chrome.0[0], theme.chrome.0[1], theme.chrome.0[2], 1.0]);
-        ctx.rounded(L_TOP, rect, radius, border);
+        // El marco de las tarjetas (`floatglue::draw_chrome`): borde discreto, cabecera y debajo
+        // el contenido con el fondo del terminal y las esquinas de abajo redondeadas.
+        let edge = if self.focused { theme.border.mix(theme.fg, 0.08) } else { theme.border };
+        let head = opaque(theme.chrome.mix(theme.fg, if theme.dark { 0.03 } else { 0.035 }));
+        let bg = opaque(theme.bg);
+        ctx.rounded(L_TOP, rect, radius, edge);
         let inner = Rect::new(rect.x + line, rect.y + line, (rect.w - 2.0 * line).max(0.0), (rect.h - 2.0 * line).max(0.0));
-        ctx.rounded(L_TOP, inner, (radius - line).max(0.0), bg);
-
-        let bar_h = (ch * 1.9).round().min(inner.h);
-        let bar = Rect::new(inner.x, inner.y, inner.w, bar_h);
+        ctx.rounded(L_TOP, inner, (radius - line).max(0.0), head);
+        let hh = (HEADER_PT * s).round().min(rect.h);
+        let bar = Rect::new(rect.x, rect.y, rect.w, hh);
         self.bar = bar;
-
-        let pad_x = (FRAME_PAD_X * s).round();
-        let pad_b = (FRAME_PAD_BOTTOM * s).round();
-        self.body = Rect::new(
-            inner.x + pad_x,
-            inner.y + bar_h,
-            (inner.w - 2.0 * pad_x).max(0.0),
-            (inner.h - bar_h - pad_b).max(0.0),
-        );
-
-        // Barra superior compacta del PiP.
-        let bar_fill = if moving || self.hover_bar { bar_bg.mix(theme.chrome_hover, 0.45) } else { bar_bg };
-        ctx.rounded(L_TOP, bar, (radius - line).max(0.0), bar_fill);
-        // Rellena las esquinas inferiores de la barra para que empalme recto con la página.
-        if bar.h > radius {
-            ctx.rect(L_TOP, Rect::new(bar.x, bar.y + bar.h - radius, bar.w, radius), bar_fill);
+        let body = Rect::new(inner.x, rect.y + hh, inner.w, (rect.h - hh - line).max(0.0));
+        if body.h > 0.0 {
+            ctx.rounded(L_TOP, body, (radius - line).max(0.0), bg);
+            ctx.rect(L_TOP, Rect::new(body.x, body.y, body.w, radius.min(body.h)), bg);
+            ctx.rect(L_TOP, Rect::new(body.x, body.y, body.w, line), theme.border.mix(head, 0.5));
         }
-        ctx.frame.rect(L_TOP, bar.x, bar.y + bar.h - line, bar.w, line, theme.border);
-        if info.loading {
-            let p = info.progress.clamp(0.08, 1.0) as f32;
-            ctx.frame.rect(L_TOP, bar.x, bar.y + bar.h - 2.0 * line, (bar.w * p).round(), 2.0 * line, theme.accent);
-        }
+        // La página, bajo la raya de la cabecera.
+        self.body = Rect::new(body.x, body.y + line, body.w, (body.h - line).max(0.0));
 
-        let bs = (bar.h * 0.72).round();
-        let by = (bar.y + (bar.h - bs) / 2.0).round();
+        // Botones a la derecha, como los de las tarjetas: cerrar, ampliar o reducir y abrir fuera
+        // (el panel completo de `agent-browser`), si cabe.
+        let size = (bar.h - (12.0 * s).round()).max(1.0);
         let gap = (2.0 * s).round();
-
-        // Botones a la derecha: siempre cerrar y ampliar/reducir; abrir fuera y recargar si caben.
-        let expand_icon = if self.expanded { Icon::Minimize } else { Icon::Maximize };
-        let reload_icon = if info.loading { Icon::Close } else { Icon::Reload };
-        let mut buttons: Vec<(Hit, Icon, f32, bool)> = vec![
-            (Hit::Close, Icon::Close, 0.58, true),
-            (Hit::ToggleExpand, expand_icon, 0.50, false),
-        ];
-        if bar.w >= 185.0 * s {
-            buttons.push((Hit::External, Icon::ExternalLink, 0.50, false));
-        }
-        if bar.w >= 210.0 * s {
-            buttons.push((Hit::Reload, reload_icon, if info.loading { 0.54 } else { 0.48 }, false));
-        }
-        let mut rx = bar.x + bar.w - bs - (6.0 * s).round();
-        for (hit, icon, frac, danger) in buttons {
-            let r = Rect::new(rx, by, bs, bs);
-            draw_button(ctx, r, icon, self.hover == Some(hit), danger, frac);
-            self.hits.push((r, hit));
-            rx -= bs + gap;
-        }
-
-        // Izquierda: tirador discreto (2×3 puntos) para mover + icono del agente + título + puerto.
-        let mut lx = bar.x + (7.0 * s).round();
-        let grip_color = if moving || self.hover_bar { theme.fg.alpha(0.75) } else { theme.muted.alpha(0.55) };
-        lx = draw_grip(ctx, lx, bar, grip_color);
-
-        let icon_px = (bar.h * 0.48).round() as u32;
-        if let Some(g) = ctx.renderer.icon(Icon::Bot, icon_px) {
-            let iy = (bar.y + (bar.h - icon_px as f32) / 2.0).round();
-            ctx.frame.glyph(L_TOP, &g, lx, iy, theme.accent);
-            lx += icon_px as f32 + (5.0 * s).round();
-        }
-        let max_x = (rx + bs - (4.0 * s).round()).max(lx);
-        let avail = (max_x - lx).max(0.0);
-        if avail > 3.0 * cw {
-            let style = font::UI | font::BOLD;
-            let small = font::UI | font::SMALL;
-            let cell = ctx.fonts.cell(style);
-            let ty = (bar.y + (bar.h - cell.h) / 2.0).round();
-            let title = info.title.as_deref().filter(|t| !t.is_empty()).unwrap_or("agent-browser");
-            let fitted = ctx.fit(title, avail, style);
-            let end = ctx.text(L_TOP, lx, ty, &fitted, theme.fg, style);
-            let port_tag = format!(":{}", self.port);
-            let room = max_x - (end + cw * 0.8);
-            if room > ctx.text_width_in(&port_tag, small) {
-                let sy = ty + (cell.baseline - ctx.fonts.cell(small).baseline).round();
-                ctx.text(L_TOP, end + cw * 0.8, sy, &port_tag, theme.muted, small);
+        let by = (bar.y + (bar.h - size) / 2.0).round();
+        let right = bar.x + bar.w - (6.0 * s).round();
+        let px = (14.0 * s).round();
+        let ix = (bar.x + (10.0 * s).round()).round();
+        let mut left = right;
+        for (i, hit) in BUTTONS.into_iter().enumerate() {
+            let r = Rect::new(right - (i as f32 + 1.0) * size - i as f32 * gap, by, size, size);
+            if hit == Hit::External && r.x < ix + px + 48.0 * s {
+                break;
             }
+            let icon = match hit {
+                Hit::ToggleExpand if self.expanded => Icon::Minimize,
+                Hit::ToggleExpand => Icon::Maximize,
+                Hit::External => Icon::ExternalLink,
+                _ => Icon::Close,
+            };
+            let over = glow.iter().find(|(h, _)| *h == hit).map_or(0.0, |(_, k)| *k);
+            draw_button(ctx, r, icon, over, hit == Hit::Close);
+            self.hits.push((r, hit));
+            left = r.x;
         }
+        let left = left - (6.0 * s).round();
 
-        // Señal discreta de redimensionado en la esquina inferior derecha y realce en el borde activo.
-        draw_resize_cues(ctx, rect, active_edge);
+        // Izquierda: el icono de `agent-browser` y el título de la página que tiene abierta.
+        let ink = if self.focused { theme.fg } else { theme.fg.mix(theme.muted, 0.5) };
+        let iy = (bar.y + (bar.h - px) / 2.0).round();
+        if let Some(g) = ctx.renderer.icon(Icon::Bot, px as u32) {
+            ctx.frame.glyph(L_TOP, &g, ix, iy, ink);
+        }
+        let tx = ix + px + (8.0 * s).round();
+        if left > tx {
+            let title = info.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).unwrap_or("agent-browser");
+            let fitted = ctx.fit(title, left - tx, TAB_FONT);
+            let ty = (bar.y + (bar.h - ctx.fonts.cell(TAB_FONT).h) / 2.0).round();
+            ctx.text(L_TOP, tx, ty, &fitted, ink, TAB_FONT);
+        }
 
         if let Some(err) = &info.error {
             self.draw_error(ctx, info, err);
@@ -620,96 +609,20 @@ impl WebPip {
     }
 }
 
-/// Dibuja un tirador de 2×3 puntos en la barra superior y devuelve la x siguiente.
-fn draw_grip(ctx: &mut Ctx, x: f32, bar: Rect, color: Color) -> f32 {
-    let s = ctx.scale;
-    let dot = (1.75 * s).round().max(1.5);
-    let step_x = (3.5 * s).round().max(3.0);
-    let step_y = (3.5 * s).round().max(3.0);
-    let total_h = 2.0 * step_y + dot;
-    let y0 = (bar.y + (bar.h - total_h) / 2.0).round();
-    for col in 0..2 {
-        for row in 0..3 {
-            let r = Rect::new(x + col as f32 * step_x, y0 + row as f32 * step_y, dot, dot);
-            ctx.rounded(L_TOP, r, dot * 0.5, color);
-        }
-    }
-    x + step_x + dot + (6.0 * s).round()
-}
-
-/// Pistas visuales de redimensionado: marca discreta en la esquina inferior derecha en reposo y
-/// realce de acento en el borde o esquina bajo el ratón (o en arrastre).
-fn draw_resize_cues(ctx: &mut Ctx, rect: Rect, active: Option<ResizeEdge>) {
-    let s = ctx.scale;
-    let t = (2.0 * s).round().max(2.0);
-    let theme = ctx.theme;
-    // Alineado con el radio de la tarjeta (10 pt) para no sobresalir de las esquinas redondeadas.
-    let inset = (9.0 * s).round();
-
-    // En reposo, una marca discreta en la esquina inferior derecha sugiere que se puede redimensionar.
-    if active != Some(ResizeEdge::SE) {
-        let len = (10.0 * s).round().min((rect.w - 2.0 * inset).max(0.0) * 0.35).min((rect.h - 2.0 * inset).max(0.0) * 0.35);
-        if len >= 4.0 * s {
-            let c = theme.muted.alpha(0.45);
-            let rx = rect.x + rect.w - t;
-            let by = rect.y + rect.h - t;
-            ctx.rounded(L_TOP, Rect::new(rect.x + rect.w - inset - len, by, len, t), t * 0.5, c);
-            ctx.rounded(L_TOP, Rect::new(rx, rect.y + rect.h - inset - len, t, len), t * 0.5, c);
-        }
-    }
-
-    let Some(edge) = active else { return };
-    let accent = theme.accent.alpha(0.9);
-    let corner_len = (16.0 * s).round().min((rect.w - 2.0 * inset).max(0.0) * 0.4).min((rect.h - 2.0 * inset).max(0.0) * 0.4);
-    match edge {
-        ResizeEdge::N => {
-            ctx.rounded(L_TOP, Rect::new(rect.x + inset, rect.y, (rect.w - 2.0 * inset).max(0.0), t), t * 0.5, accent);
-        },
-        ResizeEdge::S => {
-            ctx.rounded(L_TOP, Rect::new(rect.x + inset, rect.y + rect.h - t, (rect.w - 2.0 * inset).max(0.0), t), t * 0.5, accent);
-        },
-        ResizeEdge::W => {
-            ctx.rounded(L_TOP, Rect::new(rect.x, rect.y + inset, t, (rect.h - 2.0 * inset).max(0.0)), t * 0.5, accent);
-        },
-        ResizeEdge::E => {
-            ctx.rounded(L_TOP, Rect::new(rect.x + rect.w - t, rect.y + inset, t, (rect.h - 2.0 * inset).max(0.0)), t * 0.5, accent);
-        },
-        ResizeEdge::NW => {
-            ctx.rounded(L_TOP, Rect::new(rect.x + inset, rect.y, corner_len, t), t * 0.5, accent);
-            ctx.rounded(L_TOP, Rect::new(rect.x, rect.y + inset, t, corner_len), t * 0.5, accent);
-        },
-        ResizeEdge::NE => {
-            ctx.rounded(L_TOP, Rect::new(rect.x + rect.w - inset - corner_len, rect.y, corner_len, t), t * 0.5, accent);
-            ctx.rounded(L_TOP, Rect::new(rect.x + rect.w - t, rect.y + inset, t, corner_len), t * 0.5, accent);
-        },
-        ResizeEdge::SW => {
-            ctx.rounded(L_TOP, Rect::new(rect.x + inset, rect.y + rect.h - t, corner_len, t), t * 0.5, accent);
-            ctx.rounded(L_TOP, Rect::new(rect.x, rect.y + rect.h - inset - corner_len, t, corner_len), t * 0.5, accent);
-        },
-        ResizeEdge::SE => {
-            ctx.rounded(L_TOP, Rect::new(rect.x + rect.w - inset - corner_len, rect.y + rect.h - t, corner_len, t), t * 0.5, accent);
-            ctx.rounded(L_TOP, Rect::new(rect.x + rect.w - t, rect.y + rect.h - inset - corner_len, t, corner_len), t * 0.5, accent);
-        },
-    }
-}
-
-fn draw_button(ctx: &mut Ctx, r: Rect, icon: Icon, over: bool, danger: bool, frac: f32) {
+/// Un botón de la cabecera, como los de las tarjetas: con el ratón encima (`over`, 0 a 1) se
+/// enciende un fondo (rojizo el de cerrar) y el icono pasa de apagado a claro.
+fn draw_button(ctx: &mut Ctx, r: Rect, icon: Icon, over: f32, danger: bool) {
     let theme = ctx.theme;
     let s = ctx.scale;
-    if over {
+    if over > 0.0 {
         let bg = if danger { theme.error.alpha(0.18) } else { theme.fg.alpha(0.10) };
-        ctx.rounded(L_TOP, r, (5.0 * s).round(), bg);
+        ctx.rounded(L_TOP, r, (5.0 * s).round(), bg.alpha(over));
     }
-    let px = (r.h * frac).round() as u32;
-    if let Some(g) = ctx.renderer.icon(icon, px) {
-        let ix = (r.x + (r.w - px as f32) / 2.0).round();
-        let iy = (r.y + (r.h - px as f32) / 2.0).round();
-        let color = if over {
-            if danger { theme.error } else { theme.fg }
-        } else {
-            theme.muted
-        };
-        ctx.frame.glyph(L_TOP, &g, ix, iy, color);
+    let px = (r.h * 0.62).round();
+    if let Some(g) = ctx.renderer.icon(icon, px as u32) {
+        let lit = if danger { theme.error } else { theme.fg };
+        let color = theme.muted.mix(lit, over);
+        ctx.frame.glyph(L_TOP, &g, (r.x + (r.w - px) / 2.0).round(), (r.y + (r.h - px) / 2.0).round(), color);
     }
 }
 

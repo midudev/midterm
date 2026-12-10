@@ -302,7 +302,7 @@ fn tools() -> Value {
         },
         {
             "name": "browser_screenshot",
-            "description": "PNG of the visible part of the page in midterm's browser, at CSS pixel size, or of just one element (ref, text or selector: scrolled into view, with an 8 px margin), which costs far fewer tokens. The browser pane must be on screen.",
+            "description": "PNG of the visible part of the page in midterm's browser, at CSS pixel size, or of just one element (ref, text or selector: scrolled into view, with an 8 px margin), which costs far fewer tokens. Works even when the browser pane is not on screen (another tab, folded, covered).",
             "inputSchema": {
                 "type": "object",
                 "properties": {

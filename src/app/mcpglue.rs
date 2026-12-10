@@ -63,7 +63,10 @@ impl App {
             | "browser_click" | "browser_fill" | "browser_press" | "browser_scroll" | "_browser_check" | "_browser_look"
             | "_browser_rect" => {
                 match self.mcp_browser(caller, &args) {
-                    Ok(id) => return self.mcp_page(id, &tool, &args, reply),
+                    Ok(id) => {
+                        self.web_drive(id);
+                        return self.mcp_page(id, &tool, &args, reply);
+                    },
                     Err(e) => Err(e),
                 }
             },
@@ -255,12 +258,14 @@ impl App {
                 let Some(ti) = self.tabs.iter().position(|t| t.root.contains(caller)) else {
                     return Err("Your pane is not in any tab.".into());
                 };
-                let id = self.web_insert(ti, url, None);
+                let id = self.web_insert(ti, url);
                 self.redraw();
                 id
             },
             (None, None) => return Err("There is no browser in your tab to reload: pass a url.".into()),
         };
+        // Aunque su pestaña no se vea, que cargue y pinte (`web_drive`).
+        self.web_drive(id);
         let inflight = self.webs.get(&id).and_then(|w| w.view.as_ref()).map_or(0, |v| v.inflight());
         Ok(vec![json!({ "pane": id, "network": mark, "inflight": inflight })])
     }
@@ -305,10 +310,9 @@ impl App {
 
     fn mcp_page(&self, id: usize, tool: &str, args: &Value, reply: Reply) {
         let Some(w) = self.webs.get(&id) else { return reply.send(Err(format!("Browser pane {id} was closed."))) };
+        // `web_drive` la ha creado: sin vista es que no hay WebKit.
         let Some(v) = w.view.as_ref() else {
-            return reply.send(Err(format!(
-                "Browser pane {id} has not been on screen yet, so its page is not loaded. Use browser_navigate to open one beside you."
-            )));
+            return reply.send(Err(format!("Browser pane {id} could not create its page (WebKit is not available).")));
         };
         match tool {
             "browser_console" => {
@@ -323,9 +327,11 @@ impl App {
                 reply.send(Ok(vec![mcp::text(mcp::tail(&text, TEXT_MAX))]));
             },
             "browser_screenshot" => {
-                if !v.shown() {
+                // Se ve o está aparcada (`web_drive`): solo falla con la ventana minimizada o la app
+                // oculta.
+                if !v.drawable() {
                     return reply.send(Err(format!(
-                        "Browser pane {id} is not on screen (another tab is active, it is folded or something covers it), and WebKit only draws visible pages. Use browser_snapshot, or browser_navigate to open a browser beside you."
+                        "Browser pane {id} cannot be drawn right now: midterm's window is minimized or the app is hidden. Use browser_snapshot meanwhile."
                     )));
                 }
                 // Solo un trozo (`mcp::run` lo pide a la página con `_browser_rect`) o más pequeña:

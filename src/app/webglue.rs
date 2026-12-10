@@ -24,6 +24,9 @@ use crate::webpip::{Intent as PipIntent, WebPip};
 const AUTO_EVERY: Duration = Duration::from_secs(2);
 /// Tiempo sin sesiones activas antes de cerrar automáticamente el PiP de `agent-browser`.
 const PIP_IDLE_CLOSE: Duration = Duration::from_secs(5);
+/// Tras la última herramienta de un agente, cuánto sigue una página pintando sin verse
+/// (`App::web_drive`): lo que tarda un agente entre dos comprobaciones.
+const DRIVE_FOR: Duration = Duration::from_secs(120);
 /// Zoom de la página: pasos y límites.
 const ZOOM_STEP: f64 = 0.1;
 const ZOOM_RANGE: (f64, f64) = (0.3, 3.0);
@@ -35,24 +38,15 @@ pub(super) struct AutoState {
     last: Option<Instant>,
     /// En la última mirada había terminales con algo en marcha.
     busy: bool,
-    /// Servidores ya vistos (proceso y puerto): cada uno se abre una vez.
-    seen: HashSet<(u32, u16)>,
-    /// Terminal y puerto cuyo navegador has cerrado: no se vuelve a abrir solo.
-    dismissed: HashSet<(usize, u16)>,
     /// Terminal y puerto de `agent-browser` cuyo PiP has cerrado a mano.
     pip_dismissed: HashSet<(usize, u16)>,
+    /// Sin App Nap mientras un agente usa algún navegador (`App::web_drive`).
+    awake: Option<ffi::appkit::Awake>,
 }
 
 /// La vista de winit de la ventana, donde se ponen las páginas.
 fn host_view(window: &Window) -> Option<Retained<NSView>> {
     ffi::appkit::view(window)
-}
-
-/// El puerto de una dirección `http(s)://servidor:puerto/…`.
-fn url_port(url: &str) -> Option<u16> {
-    let rest = url.split_once("://")?.1;
-    let host = rest.split(['/', '?', '#']).next()?;
-    host.rsplit_once(':')?.1.parse().ok()
 }
 
 /// Es una dirección de esta máquina (un servidor de desarrollo).
@@ -96,23 +90,45 @@ impl App {
                 self.web_navigate(id, url);
                 id
             },
-            None => self.web_insert(self.active, url.to_string(), None),
+            None => self.web_insert(self.active, url.to_string()),
         };
         self.focus_pane(id);
         self.redraw();
     }
 
     /// Un navegador nuevo en la pestaña `ti`, como columna a la derecha de todo (la mitad del ancho).
-    pub(super) fn web_insert(&mut self, ti: usize, url: String, auto: Option<(usize, u16)>) -> usize {
+    pub(super) fn web_insert(&mut self, ti: usize, url: String) -> usize {
         self.ensure_web_notify();
         let id = self.next_id;
         self.next_id += 1;
-        self.webs.insert(id, WebPane::new(url, auto));
+        self.webs.insert(id, WebPane::new(url));
+        // La vista se crea ya (cuesta 30–60 ms): dentro de la transición que abre el panel, el
+        // primer frame se retrasaría eso y el panel aparecería ya a media altura de la curva.
+        if ti == self.active && !self.web_create(id) {
+            self.toast(i18n::t(S::WebNoWebKit));
+        }
         let tab = &mut self.tabs[ti];
         let old = std::mem::replace(&mut tab.root.tree, Node::leaf(usize::MAX));
         tab.root.tree = Node::Split { horizontal: true, ratio: 0.5, a: Box::new(old), b: Box::new(Node::leaf(id)) };
         self.structure_changed();
         id
+    }
+
+    /// Crea la vista de la página `id` y empieza a cargarla, si aún no la tiene (`web_sync` la
+    /// crea al enseñarla si no). false si WebKit no está.
+    fn web_create(&mut self, id: usize) -> bool {
+        match self.webs.get(&id) {
+            None => return true,
+            Some(w) if w.view.is_some() || w.failed => return !w.failed,
+            Some(_) => self.ensure_web_notify(),
+        }
+        let Some(w) = self.webs.get_mut(&id) else { return true };
+        w.view = WebView::new(id, web::DEFAULT_BG);
+        match &w.view {
+            Some(v) => v.load(&w.url),
+            None => w.failed = true,
+        }
+        !w.failed
     }
 
     pub(super) fn web_navigate(&mut self, id: usize, url: &str) {
@@ -125,14 +141,20 @@ impl App {
         self.redraw_pane(id);
     }
 
-    /// Se ha cerrado el panel `id`: si era un navegador abierto solo, su servidor ya no se abre más.
+    /// Se ha cerrado el panel `id`.
     pub(super) fn web_closed(&mut self, id: usize) {
         if let Some(w) = self.webs.remove(&id) {
-            if let Some(a) = w.auto {
-                self.web_auto.dismissed.insert(a);
-            }
+            self.web_bury(id, w);
         }
         self.web_pip_close_owner(id);
+    }
+
+    /// La página del panel `id`, que se cierra: si se va con una transición (`bury`), se va con
+    /// su tarjeta en vez de desaparecer de golpe; si no, se suelta (y se quita de la ventana).
+    pub(super) fn web_bury(&mut self, id: usize, w: WebPane) {
+        if let Some(d) = self.dying.iter_mut().find(|d| d.id == id) {
+            d.web = Some(w);
+        }
     }
 
     /// Cierra cualquier PiP perteneciente al panel terminal `owner`.
@@ -174,14 +196,16 @@ impl App {
     // ───────────────────────── La página, encima de la ventana ─────────────────────────
 
     /// Tras pintar la ventana actual: cada página de sus paneles en su sitio (o escondida), creadas
-    /// la primera vez que se ven, y el foco del teclado en la del panel enfocado.
-    pub(super) fn web_sync(&mut self) {
-        if self.webs.is_empty() && self.web_pips.is_empty() {
+    /// la primera vez que se ven, y el foco del teclado en la del panel enfocado. `above`: los
+    /// marcos (en píxeles) de lo que flota, de abajo arriba, tal como se han pintado.
+    /// `above`: los flotantes, de abajo arriba (cada página se recorta los de encima de ella);
+    /// `left_above`: los del espacio que se deja, para sus páginas mientras se van.
+    pub(super) fn web_sync(&mut self, above: &[(usize, [f32; 4])], left_above: &[(usize, [f32; 4])]) {
+        if self.webs.is_empty() && self.web_pips.is_empty() && !self.dying.iter().any(|d| d.web.is_some()) {
             return;
         }
         // No se puede pintar encima de una vista nativa: con algo que tapa la ventana, se esconden.
-        let covered =
-            self.palette.is_some() || self.prefs.is_some() || self.diff_covers() || self.tab_drag.is_some() || self.drag_hint.is_some();
+        let covered = self.palette.is_some() || self.prefs.is_some() || self.remote.card.is_some() || self.diff_covers();
         let visible: Vec<usize> = self
             .layout
             .panes
@@ -189,23 +213,61 @@ impl App {
             .map(|(id, _)| *id)
             .filter(|id| self.webs.contains_key(id) && !self.layout.folded.contains(id))
             .collect();
+        // Cambiando de espacio, las del que se deja siguen en su sitio mientras se apagan
+        // (`SpaceAnim::shift`).
+        let leaving: Vec<usize> = match self.space_anim.as_ref().filter(|_| !covered) {
+            Some(sa) => self.webs.keys().filter(|id| sa.left(**id) && !visible.contains(id)).copied().collect(),
+            None => Vec::new(),
+        };
         let active_pip = if covered { None } else { self.active_pip_id() };
         let pip_focused = active_pip.and_then(|id| self.web_pips.get(&id)).is_some_and(|p| p.focused);
         let focus = self.web_focused().filter(|_| !covered && !pip_focused);
-        let bg = self.theme.bg.0;
+        let bg = web::DEFAULT_BG;
         let mut failed = false;
+        // Las de una sesión recuperada se crean aquí, la primera vez que se ven.
+        if self.webs.values().any(|w| w.view.is_none() && !w.failed) {
+            self.ensure_web_notify();
+        }
         let Some(g) = self.gfx.as_ref() else { return };
         let Some(host) = host_view(&g.window) else { return };
         let scale = g.scale as f64;
-        for (id, w) in self.webs.iter_mut() {
-            if covered || !visible.contains(id) {
-                // Solo las de esta ventana (una pestaña puede haberse llevado a otra).
+        // Las páginas son vistas de AppKit: tapan todo lo que pinta Metal, también lo que flota
+        // encima de ellas. Cada una se recorta los flotantes de más arriba y el PiP (en puntos).
+        let pt = |[x, y, w, h]: [f32; 4]| [x, y, w, h].map(|v| v as f64 / scale);
+        let hole = |(id, f): &(usize, [f32; 4])| (*id, (pt(*f), floatglue::RADIUS_PT as f64));
+        let floats: Vec<(usize, crate::web::Hole)> = above.iter().map(hole).collect();
+        let left_floats: Vec<(usize, crate::web::Hole)> = left_above.iter().map(hole).collect();
+        let pip_hole = active_pip
+            .and_then(|id| self.web_pips.get(&id))
+            .map(|p| p.rect)
+            .filter(|r| r.w > 0.0 && r.h > 0.0)
+            .map(|r| (pt([r.x, r.y, r.w, r.h]), crate::webpip::RADIUS_PT as f64));
+        let holes_for = |id: usize, clip: Option<[f64; 4]>| -> Vec<crate::web::Hole> {
+            let floats = if leaving.contains(&id) { &left_floats } else { &floats };
+            let from = floats.iter().position(|(f, _)| *f == id).map_or(0, |i| i + 1);
+            let outside = clip.map(outside_of).unwrap_or_default();
+            floats[from..].iter().map(|(_, h)| *h).chain(pip_hole).chain(outside).collect()
+        };
+        // Y las de los paneles que se cierran (`Dying::web`), mientras se dibujan yéndose. Las que
+        // se dibujan sin sitio en la distribución (pasando a píldora, plegándose) también se ven.
+        let live = self.webs.iter_mut().map(|(id, w)| (*id, false, w));
+        let ghosts = self.dying.iter_mut().filter_map(|d| Some((d.id, true, d.web.as_mut()?)));
+        for (id, ghost, w) in live.chain(ghosts) {
+            let id = &id;
+            let drawn = std::mem::take(&mut w.drawn);
+            let going = leaving.contains(id) && w.view.as_ref().is_some_and(|v| v.shown());
+            if covered || !(visible.contains(id) || going || drawn) {
+                // Solo las de esta ventana (una pestaña puede haberse llevado a otra). Si la usa un
+                // agente, sigue pintando fuera de la vista (`WebView::park`).
                 if let Some(v) = w.view.as_ref().filter(|v| v.in_host(&host)) {
-                    v.hide();
+                    match v.driven().is_some() && !ghost {
+                        true => v.park(&host),
+                        false => v.hide(),
+                    }
                 }
                 continue;
             }
-            if w.view.is_none() && !w.failed {
+            if w.view.is_none() && !w.failed && !ghost {
                 w.view = WebView::new(*id, bg);
                 match &w.view {
                     Some(v) => v.load(&w.url),
@@ -220,16 +282,26 @@ impl App {
             if v.error().is_some() || b.w < 1.0 || b.h < 1.0 {
                 v.hide();
             } else {
-                let f = [b.x as f64 / scale, b.y as f64 / scale, b.w as f64 / scale, b.h as f64 / scale];
-                v.place(&host, f.map(|v| (v * 2.0).round() / 2.0));
+                v.place(&host, snap(b, scale));
+                // Cambiando de tamaño, que maquete ya al final (`WebView::fix_layout`).
+                let resized = |e: &Rect| (e.w - b.w).abs() >= 1.0 || (e.h - b.h).abs() >= 1.0;
+                let target = w.clip.and(w.layout_body).filter(resized).map(|e| [e.w, e.h].map(|v| (v as f64).round() / scale));
+                v.fix_layout(target);
+                // En una transición, la página se recorta a lo que se ve del panel (`motion::jobs`)
+                // y se funde con él.
+                let clip = w.clip.map(|c| pt([c.x, c.y, c.w, c.h]));
+                v.set_holes(&holes_for(*id, clip));
+                v.set_alpha(w.alpha);
             }
-            if Some(*id) == focus && !w.editing() {
+            if Some(*id) == focus && !w.editing() && !going {
                 v.focus();
             } else {
                 v.unfocus();
             }
         }
         // PiP de `agent-browser`: se coloca encima de los paneles y de cualquier otro `WebPane`.
+        // Lo que asoma alrededor de la imagen de su visor es del color del terminal, como debajo.
+        let pip_bg = { let [r, g, b, _] = self.theme.bg.0; [r, g, b, 1.0] };
         for (id, pip) in self.web_pips.iter_mut() {
             if Some(*id) != active_pip {
                 if let Some(v) = pip.view.as_ref().filter(|v| v.in_host(&host)) {
@@ -238,9 +310,9 @@ impl App {
                 continue;
             }
             if pip.view.is_none() && !pip.failed {
-                pip.view = WebView::new(*id, bg);
+                pip.view = WebView::new(*id, pip_bg);
                 match &pip.view {
-                    Some(v) => v.load(&pip.url),
+                    Some(_) => pip.load(),
                     None => {
                         pip.failed = true;
                         failed = true;
@@ -252,8 +324,7 @@ impl App {
             if v.error().is_some() || b.w < 1.0 || b.h < 1.0 {
                 v.hide();
             } else {
-                let f = [b.x as f64 / scale, b.y as f64 / scale, b.w as f64 / scale, b.h as f64 / scale];
-                v.place(&host, f.map(|v| (v * 2.0).round() / 2.0));
+                v.place(&host, snap(b, scale));
             }
             if pip.focused {
                 v.focus();
@@ -264,6 +335,46 @@ impl App {
         if failed {
             self.toast(i18n::t(S::WebNoWebKit));
         }
+    }
+
+    /// Un agente usa el navegador `id` (herramientas MCP): se crea su página si aún no existe y,
+    /// durante `DRIVE_FOR`, WebKit la trata como visible aunque no se vea (otra pestaña, plegada,
+    /// tapada por el panel de cambios, la ventana detrás de otra app…), así que pinta, anima,
+    /// reproduce vídeo y saca capturas. Si no se ve, se aparca fuera de la ventana. Mientras, sin
+    /// App Nap: con midterm detrás de otra app, `requestAnimationFrame` bajaría a ~4 fps.
+    pub(super) fn web_drive(&mut self, id: usize) {
+        if !self.web_create(id) {
+            return;
+        }
+        let host = self.gfx.as_ref().and_then(|g| host_view(&g.window));
+        let Some(v) = self.webs.get(&id).and_then(|w| w.view.as_ref()) else { return };
+        v.drive(Instant::now() + DRIVE_FOR);
+        if self.web_auto.awake.is_none() {
+            self.web_auto.awake = ffi::appkit::Awake::new("An agent is using the browser");
+        }
+        if !v.shown() && !v.parked() {
+            if let Some(host) = &host {
+                v.park(host);
+            }
+        }
+    }
+
+    /// Suelta las páginas que ningún agente usa desde hace `DRIVE_FOR` (sin verse, vuelven a
+    /// pararse, como una pestaña de fondo). Cuándo volver a mirar.
+    pub(super) fn web_drive_wake(&mut self) -> Option<Instant> {
+        let now = Instant::now();
+        let mut next: Option<Instant> = None;
+        for v in self.webs.values().filter_map(|w| w.view.as_ref()) {
+            match v.driven() {
+                Some(t) if t <= now => v.release(),
+                Some(t) => next = Some(next.map_or(t, |n| n.min(t))),
+                None => {},
+            }
+        }
+        if next.is_none() {
+            self.web_auto.awake = None;
+        }
+        next
     }
 
     /// Hasta dónde llega por la izquierda la página más a la izquierda de las que se ven (para
@@ -416,7 +527,7 @@ impl App {
             WebIntent::None => return,
             WebIntent::Redraw => {},
             WebIntent::Close => {
-                self.close_pane(id);
+                self.close_pane_by_hand(id);
                 return;
             },
             WebIntent::Back => view.into_iter().for_each(|v| v.back()),
@@ -453,9 +564,7 @@ impl App {
                 match key.as_str() {
                     "r" => {
                         if let Some(p) = self.web_pips.get(&pip_id) {
-                            if let Some(v) = &p.view {
-                                v.reload(&p.url);
-                            }
+                            p.load();
                         }
                         self.redraw();
                         return true;
@@ -725,7 +834,6 @@ impl App {
 
     fn web_pip_intent(&mut self, id: usize, intent: PipIntent) {
         let Some(pip) = self.web_pips.get_mut(&id) else { return };
-        let url = pip.url.clone();
         match intent {
             PipIntent::None => return,
             PipIntent::Redraw => {},
@@ -733,16 +841,7 @@ impl App {
                 self.web_pip_dismiss(id);
                 return;
             },
-            PipIntent::Reload => {
-                if let Some(v) = &pip.view {
-                    v.reload(&url);
-                }
-            },
-            PipIntent::Stop => {
-                if let Some(v) = &pip.view {
-                    v.stop();
-                }
-            },
+            PipIntent::Reload => pip.load(),
             PipIntent::ToggleExpand => {
                 self.web_pip_toggle_expand(id);
                 return;
@@ -761,7 +860,7 @@ impl App {
     }
 
     pub(super) fn web_pip_contains(&self, x: f32, y: f32) -> bool {
-        if self.palette.is_some() || self.prefs.is_some() || self.diff_covers() {
+        if self.palette.is_some() || self.prefs.is_some() || self.remote.card.is_some() || self.diff_covers() {
             return false;
         }
         let Some(id) = self.active_pip_id() else { return false };
@@ -788,7 +887,7 @@ impl App {
     }
 
     pub(super) fn web_pip_mouse_move(&mut self, x: f32, y: f32) -> bool {
-        if self.palette.is_some() || self.prefs.is_some() || self.diff_covers() {
+        if self.palette.is_some() || self.prefs.is_some() || self.remote.card.is_some() || self.diff_covers() {
             return false;
         }
         let Some(id) = self.active_pip_id() else { return false };
@@ -820,7 +919,7 @@ impl App {
     }
 
     pub(super) fn web_pip_mouse_button(&mut self, state: ElementState, button: MouseButton) -> bool {
-        if self.palette.is_some() || self.prefs.is_some() || self.diff_covers() {
+        if self.palette.is_some() || self.prefs.is_some() || self.remote.card.is_some() || self.diff_covers() {
             return false;
         }
         let Some(id) = self.active_pip_id() else { return false };
@@ -849,8 +948,14 @@ impl App {
         true
     }
 
+    /// El botón del PiP visible que tiene el ratón encima (se enciende como los de las tarjetas).
+    pub(super) fn web_pip_hover(&self) -> Option<crate::webpip::Hit> {
+        let id = self.active_pip_id()?;
+        self.web_pips.get(&id)?.hovered()
+    }
+
     pub(super) fn web_pip_scroll(&self) -> bool {
-        if self.palette.is_some() || self.prefs.is_some() || self.diff_covers() {
+        if self.palette.is_some() || self.prefs.is_some() || self.remote.card.is_some() || self.diff_covers() {
             return false;
         }
         let Some(id) = self.active_pip_id() else { return false };
@@ -866,9 +971,7 @@ impl App {
             pip.server_gone = false;
             if pip.url != url {
                 pip.url = url.clone();
-                if let Some(v) = &pip.view {
-                    v.load(&url);
-                }
+                pip.load();
             }
             self.redraw();
             return;
@@ -879,10 +982,11 @@ impl App {
         self.redraw();
     }
 
-    // ───────────────────────── Servidores que se abren solos ─────────────────────────
+    // ───────────────────────── El navegador de `agent-browser`, solo ─────────────────────────
+    // Los servidores web no se abren solos: sus direcciones se pulsan en la salida (ver `urls`).
 
     /// Cuándo volver a mirar los puertos de los terminales con algo en marcha (de todas las
-    /// ventanas). Sin ninguno, no se mira nada.
+    /// ventanas), por si uno es `agent-browser`. Sin ninguno, no se mira nada.
     pub(super) fn web_auto_wake(&mut self) -> Option<Instant> {
         // Si el terminal dueño de un PiP ya no existe, cerrarlo.
         let before = self.web_pips.len();
@@ -890,7 +994,7 @@ impl App {
         if self.web_pips.len() != before {
             self.redraw();
         }
-        if !self.cfg.open_servers || self.web_auto.in_flight {
+        if self.web_auto.in_flight {
             return None;
         }
         // Sin terminales ocupados no hay temporizador: lo que arranca un servidor escribe en su
@@ -928,7 +1032,6 @@ impl App {
         }
         self.web_auto.busy = !roots.is_empty();
         if roots.is_empty() {
-            self.web_auto.seen.clear();
             return None;
         }
         if self.web_auto.watcher.is_none() {
@@ -946,10 +1049,7 @@ impl App {
     pub(super) fn web_ports_loaded(&mut self, list: Vec<Port>) {
         self.web_auto.in_flight = false;
         self.web_auto.last = Some(Instant::now());
-        // Lo que ya no escucha se olvida: si vuelve (otro proceso), es un servidor nuevo.
-        self.web_auto.seen.retain(|k| list.iter().any(|p| (p.pid, p.port) == *k));
         let shells = self.pane_shells();
-        let home = self.cur_id();
         let mut agent_live: HashSet<(usize, u16)> = HashSet::new();
         let mut pips_changed = false;
 
@@ -985,15 +1085,7 @@ impl App {
                         }
                     },
                 }
-                continue;
             }
-            if !self.web_auto.seen.insert((port.pid, port.port)) {
-                continue;
-            }
-            if self.web_auto.dismissed.contains(&(owner, port.port)) {
-                continue;
-            }
-            self.web_open_server(owner, &port.url(), port.port);
         }
 
         // Si el servidor de un PiP ha dejado de escuchar: cerrarlo al momento si está en PiP; si
@@ -1016,36 +1108,26 @@ impl App {
         if pips_changed {
             self.redraw();
         }
-        if let Some(h) = home {
-            self.switch_to(h);
-        }
     }
+}
 
-    /// El terminal `owner` ha lanzado un servidor web en `url`: navegador en su pestaña (sin
-    /// quitarle el foco), o el que ya hay allí lo enseña.
-    fn web_open_server(&mut self, owner: usize, url: &str, port: u16) {
-        if !self.switch_to_pane(owner) {
-            return;
-        }
-        let Some(ti) = self.tabs.iter().position(|t| t.root.contains(owner)) else { return };
-        if let Some(id) = self.web_in_tab(ti) {
-            let same = self.webs.get(&id).is_some_and(|w| url_port(&w.url) == Some(port));
-            if let Some(w) = self.webs.get_mut(&id) {
-                w.auto = Some((owner, port));
-            }
-            if same {
-                let w = &self.webs[&id];
-                if let Some(v) = &w.view {
-                    v.reload(&w.url);
-                }
-                self.redraw_pane(id);
-            } else {
-                self.web_navigate(id, url);
-            }
-            return;
-        }
-        self.web_insert(ti, url.to_string(), Some((owner, port)));
-    }
+/// Lo que queda fuera de `clip` (x, y, ancho, alto en puntos), como huecos sin redondeo: cuatro
+/// bandas que llegan bien lejos, para que tapen toda la página que se salga de él.
+/// La caja (en píxeles) en puntos, en píxeles enteros: con medio píxel, WebKit deja la última
+/// columna con su color de fondo (una raya junto al relleno mientras se mueve). El ancho y el alto
+/// se redondean aparte del sitio, para que moverla no le cambie el tamaño (y no se vuelva a maquetar).
+fn snap(b: Rect, scale: f64) -> [f64; 4] {
+    [b.x, b.y, b.w, b.h].map(|v| (v as f64).round() / scale)
+}
+
+fn outside_of([x, y, w, h]: [f64; 4]) -> Vec<crate::web::Hole> {
+    const FAR: f64 = 1.0e5;
+    vec![
+        ([x - FAR, y - FAR, 2.0 * FAR, FAR], 0.0),
+        ([x - FAR, y + h, 2.0 * FAR, FAR], 0.0),
+        ([x - FAR, y, FAR, h], 0.0),
+        ([x + w, y, FAR, h], 0.0),
+    ]
 }
 
 #[cfg(test)]
@@ -1054,8 +1136,6 @@ mod tests {
 
     #[test]
     fn urls() {
-        assert_eq!(url_port("http://localhost:5173/about"), Some(5173));
-        assert_eq!(url_port("https://midu.dev/"), None);
         assert!(is_local("http://localhost:3000/x") && is_local("http://127.0.0.1:8000") && is_local("http://app.localhost"));
         assert!(!is_local("https://midu.dev") && !is_local("about:blank"));
     }
@@ -1126,13 +1206,16 @@ impl App {
         for (id, w) in &self.webs {
             let v = w.view.as_ref();
             eprintln!(
-                "webstate pane={id} focused={} page_focus={} editing={} shown={} url={:?} tabs={}",
+                "webstate pane={id} focused={} page_focus={} editing={} shown={} parked={} driven={} url={:?} tabs={} color={:?}",
                 focused == Some(*id),
                 v.is_some_and(|v| v.focused()),
                 w.editing(),
                 v.is_some_and(|v| v.shown()),
+                v.is_some_and(|v| v.parked()),
+                v.is_some_and(|v| v.driven().is_some()),
                 v.and_then(|v| v.url()),
                 self.tabs.len(),
+                v.and_then(|v| v.page_color()),
             );
         }
         for (id, p) in &self.web_pips {

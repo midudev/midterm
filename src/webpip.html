@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title></title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; transition: opacity 0.25s; }
+  canvas.off { opacity: 0.35; }
+  textarea { position: fixed; left: -100px; top: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; resize: none; }
+</style>
+</head>
+<body>
+<canvas id="v"></canvas>
+<textarea id="k" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+<script>
+// Visor de midterm para `agent-browser`: solo la imagen en directo de su navegador (del stream
+// de la sesión, el mismo que usa su panel), a todo el tamaño, y el ratón y el teclado de vuelta.
+// El título del documento es el de la pestaña activa: midterm lo pone en la cabecera.
+(() => {
+  const canvas = document.getElementById('v');
+  const keys = document.getElementById('k');
+  const g = canvas.getContext('2d');
+  let ws = null, retry = 0, frame = null, meta = null, rect = null, pending = null, moving = null;
+
+  const live = () => ws && ws.readyState === WebSocket.OPEN;
+  const send = (msg) => { if (live()) ws.send(JSON.stringify(msg)); };
+  const mods = (e) => (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
+
+  // ───── Imagen ─────
+  function paint() {
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.round(innerWidth * dpr), h = Math.round(innerHeight * dpr);
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    g.clearRect(0, 0, w, h);
+    if (!frame) { rect = null; return; }
+    const k = Math.min(w / frame.width, h / frame.height);
+    const dw = Math.round(frame.width * k), dh = Math.round(frame.height * k);
+    const dx = Math.round((w - dw) / 2), dy = Math.round((h - dh) / 2);
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(frame, dx, dy, dw, dh);
+    rect = { x: dx / dpr, y: dy / dpr, w: dw / dpr, h: dh / dpr };
+  }
+  new ResizeObserver(paint).observe(document.documentElement);
+
+  async function show(data, m) {
+    // Solo el último: si llegan más rápido de lo que se decodifican, se saltan.
+    if (pending) { pending.next = { data, m }; return; }
+    pending = {};
+    try {
+      const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+      const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
+      if (frame && frame.close) frame.close();
+      frame = bmp; meta = m;
+      paint();
+    } catch {}
+    const next = pending.next;
+    pending = null;
+    if (next) show(next.data, next.m);
+  }
+
+  // ───── Conexión ─────
+  async function connect() {
+    let port = Number(location.port);
+    try {
+      const r = await fetch('/api/sessions', { cache: 'no-store' });
+      // Otra versión de agent-browser sin esta API: su propio panel.
+      if (r.status === 404) { location.replace('/'); return; }
+      const list = await r.json();
+      const s = list.find((s) => s.port === port) || list[0];
+      if (s) port = s.port;
+    } catch {}
+    const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const sock = new WebSocket(`${scheme}//${location.host}/api/session/${port}/stream`);
+    ws = sock;
+    sock.onopen = () => { retry = 0; canvas.classList.remove('off'); };
+    sock.onerror = () => sock.close();
+    sock.onclose = () => {
+      if (ws !== sock) return;
+      ws = null;
+      canvas.classList.add('off');
+      setTimeout(connect, Math.min(500 * 2 ** retry++, 5000));
+    };
+    sock.onmessage = (ev) => {
+      let m;
+      try { m = JSON.parse(ev.data); } catch { return; }
+      switch (m.type) {
+        case 'frame': show(m.data, m.metadata || {}); break;
+        case 'frame_clear': frame = null; paint(); break;
+        case 'status': canvas.classList.toggle('off', !m.connected); break;
+        case 'tabs': {
+          const t = (m.tabs || []).find((t) => t.active);
+          if (t) document.title = t.title || host(t.url);
+          break;
+        }
+        case 'url': if (!document.title) document.title = host(m.url); break;
+        case 'clipboard':
+          if (typeof m.text === 'string' && m.text) navigator.clipboard?.writeText(m.text).catch(() => {});
+          break;
+      }
+    };
+  }
+  const host = (u) => { try { const x = new URL(u); return x.host || ''; } catch { return ''; } };
+
+  // ───── Ratón ─────
+  // De la vista a la página: lo que mide el frame en el navegador del agente.
+  function at(e) {
+    if (!rect || !frame || rect.w <= 0 || rect.h <= 0) return null;
+    const dw = meta?.deviceWidth || frame.width, dh = meta?.deviceHeight || frame.height;
+    const scale = meta?.pageScaleFactor || 1;
+    const x = Math.min(Math.max(e.clientX - rect.x, 0), rect.w);
+    const y = Math.min(Math.max(e.clientY - rect.y, 0), rect.h);
+    return { x: Math.round((x * dw) / rect.w / scale), y: Math.round((y * dh) / rect.h / scale) };
+  }
+  const BUTTON = ['left', 'middle', 'right'];
+  function mouse(e, eventType) {
+    const p = at(e);
+    if (!p) return;
+    const b = e.buttons;
+    const button = eventType === 'mouseMoved'
+      ? (b & 1 ? 'left' : b & 2 ? 'right' : b & 4 ? 'middle' : 'none')
+      : BUTTON[e.button] || 'none';
+    send({ type: 'input_mouse', eventType, x: p.x, y: p.y, button, buttons: b,
+           clickCount: eventType === 'mouseMoved' ? 0 : e.detail || 1, modifiers: mods(e) });
+  }
+  canvas.addEventListener('mousedown', (e) => { e.preventDefault(); keys.focus({ preventScroll: true }); mouse(e, 'mousePressed'); });
+  addEventListener('mouseup', (e) => mouse(e, 'mouseReleased'));
+  addEventListener('mousemove', (e) => {
+    // Uno por frame como mucho.
+    if (moving) { moving = e; return; }
+    moving = e;
+    requestAnimationFrame(() => { const last = moving; moving = null; mouse(last, 'mouseMoved'); });
+  });
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const p = at(e);
+    if (!p) return;
+    const k = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? innerHeight : 1;
+    send({ type: 'input_mouse', eventType: 'mouseWheel', x: p.x, y: p.y, button: 'none', clickCount: 0,
+           deltaX: e.deltaX * k, deltaY: e.deltaY * k, modifiers: mods(e) });
+  }, { passive: false });
+
+  // ───── Teclado ─────
+  const SPECIAL = {
+    Enter: ['\r', 13], Tab: ['\t', 9], Backspace: ['\b', 8], Escape: [null, 27],
+    ArrowLeft: [null, 37], ArrowUp: [null, 38], ArrowRight: [null, 39], ArrowDown: [null, 40],
+    Delete: [null, 46], Home: [null, 36], End: [null, 35], PageUp: [null, 33], PageDown: [null, 34],
+  };
+  const CODES = {
+    Space: 32, Minus: 189, Equal: 187, BracketLeft: 219, BracketRight: 221, Backslash: 220,
+    Semicolon: 186, Quote: 222, Backquote: 192, Comma: 188, Period: 190, Slash: 191, ShiftLeft: 16,
+    ShiftRight: 16, ControlLeft: 17, ControlRight: 17, AltLeft: 18, AltRight: 18, MetaLeft: 91,
+    MetaRight: 92, Insert: 45,
+  };
+  function vk(e) {
+    const c = e.code;
+    if (/^Key[A-Z]$/.test(c)) return c.charCodeAt(3);
+    if (/^Digit[0-9]$/.test(c)) return 48 + Number(c[5]);
+    if (/^Numpad[0-9]$/.test(c)) return 96 + Number(c[6]);
+    if (/^F([1-9]|1[0-2])$/.test(c)) return 111 + Number(c.slice(1));
+    if (CODES[c] !== undefined) return CODES[c];
+    if (SPECIAL[e.key]) return SPECIAL[e.key][1];
+    const ch = e.key.length === 1 ? e.key.toUpperCase().charCodeAt(0) : 0;
+    return (ch >= 65 && ch <= 90) || (ch >= 48 && ch <= 57) ? ch : 0;
+  }
+  // Las órdenes de edición de macOS que hace ⌘ en un campo (Chrome no las saca de las teclas).
+  function commands(e) {
+    if (!e.metaKey) return undefined;
+    const s = e.shiftKey;
+    switch (e.key.length === 1 ? e.key.toLowerCase() : e.key) {
+      case 'a': return ['selectAll'];
+      case 'c': return ['copy'];
+      case 'x': return ['cut'];
+      case 'z': return [s ? 'redo' : 'undo'];
+      case 'ArrowLeft': return [s ? 'moveToBeginningOfLineAndModifySelection' : 'moveToBeginningOfLine'];
+      case 'ArrowRight': return [s ? 'moveToEndOfLineAndModifySelection' : 'moveToEndOfLine'];
+      case 'ArrowUp': return [s ? 'moveToBeginningOfDocumentAndModifySelection' : 'moveToBeginningOfDocument'];
+      case 'ArrowDown': return [s ? 'moveToEndOfDocumentAndModifySelection' : 'moveToEndOfDocument'];
+      case 'Backspace': return ['deleteToBeginningOfLine'];
+    }
+    return undefined;
+  }
+  function key(e, down) {
+    const shortcut = e.metaKey || (e.ctrlKey && !e.altKey);
+    const sp = SPECIAL[e.key];
+    const text = down && !shortcut ? (sp ? sp[0] ?? undefined : [...e.key].length === 1 ? e.key : undefined) : undefined;
+    const cmds = down ? commands(e) : undefined;
+    send({ type: 'input_keyboard', eventType: down ? (text === undefined ? 'rawKeyDown' : 'keyDown') : 'keyUp',
+           key: e.key, code: e.code, text, windowsVirtualKeyCode: vk(e), modifiers: mods(e),
+           ...(cmds ? { commands: cmds } : {}) });
+  }
+  // Componiendo (acentos, IME) y ⌘V van por el campo: llegan como texto entero.
+  const composing = (e) => e.isComposing || e.key === 'Dead' || e.key === 'Process';
+  const pasting = (e) => e.metaKey && e.key.toLowerCase() === 'v';
+  keys.addEventListener('keydown', (e) => {
+    if (composing(e) || pasting(e)) return;
+    e.preventDefault();
+    key(e, true);
+    const c = e.key.toLowerCase();
+    if (e.metaKey && (c === 'c' || c === 'x')) send({ type: 'input_read_clipboard', ...(c === 'x' ? { cut: true } : {}) });
+  });
+  keys.addEventListener('keyup', (e) => {
+    if (composing(e) || pasting(e)) return;
+    e.preventDefault();
+    key(e, false);
+  });
+  keys.addEventListener('compositionend', (e) => {
+    if (e.data) send({ type: 'input_insert_text', text: e.data });
+    keys.value = '';
+  });
+  keys.addEventListener('input', (e) => { if (!e.isComposing) keys.value = ''; });
+  keys.addEventListener('paste', (e) => {
+    e.preventDefault();
+    const text = e.clipboardData?.getData('text/plain');
+    if (text) send({ type: 'input_insert_text', text });
+  });
+  addEventListener('focus', () => keys.focus({ preventScroll: true }));
+
+  connect();
+})();
+</script>
+</body>
+</html>

@@ -20,7 +20,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "std", "NSArray", "NSAttributedString", "NSData", "NSDictionary", "NSEnumerator", "NSError", "NSGeometry", "NSRange", "NSString", "NSURL", "NSValue", "objc2-core-foundation",
 ] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
-    "std", "bitflags", "NSApplication", "NSAttributedString", "NSColor", "NSColorSpace", "NSEvent", "NSFont", "NSMenu", "NSMenuItem", "NSParagraphStyle", "NSResponder", "NSText", "NSView", "NSWindow", "objc2-core-foundation",
+    "std", "bitflags", "NSApplication", "NSAttributedString", "NSColor", "NSColorSpace", "NSEvent", "NSFont", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSParagraphStyle", "NSResponder", "NSSavePanel", "NSText", "NSView", "NSWindow", "objc2-core-foundation",
 ] }
 raw-window-handle = "0.6"
 core-foundation = "0.10"
@@ -31,9 +31,10 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
     "UNUserNotificationCenter",
 ] }
 objc2-metal = { version = "0.3", default-features = false, features = [
-    "std", "MTLBuffer", "MTLCommandEncoder", "MTLPixelFormat", "MTLRenderCommandEncoder", "MTLRenderPass",
-    "MTLRenderPipeline", "MTLResource", "MTLTexture", "MTLTypes",
+    "std", "MTLAllocation", "MTLBuffer", "MTLCommandEncoder", "MTLDevice", "MTLPixelFormat", "MTLRenderCommandEncoder",
+    "MTLRenderPass", "MTLRenderPipeline", "MTLResource", "MTLTexture", "MTLTypes", "objc2-io-surface",
 ] }
+objc2-io-surface = { version = "0.3", default-features = false, features = ["std", "IOSurfaceRef", "objc2"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = [
     "std", "CAAnimation", "CALayer", "objc2-core-foundation",
 ] }

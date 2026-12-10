@@ -89,6 +89,8 @@ struct Shared {
     /// La primera referencia `@eN` libre para el próximo esquema (ver `app/mcppage.js`): siguen
     /// contando entre páginas para que una referencia vieja nunca señale a otro elemento.
     refs: Rc<Cell<u64>>,
+    /// El color de fondo de la página, si se sabe (ver `BG_LEVEL`).
+    bg: Cell<Option<[f32; 4]>>,
 }
 
 /// Un mensaje de la consola de la página: cuándo, su nivel (`log`, `warn`, `error`…, o `page`
@@ -160,6 +162,8 @@ const CONSOLE_MAX: usize = 500;
 const NET_MAX: usize = 300;
 /// Nivel con el que `CONSOLE_JS` manda las peticiones.
 const NET_LEVEL: &str = "__midterm_net";
+/// Nivel con el que `CONSOLE_JS` manda el color de fondo de la página (ver `page_color`).
+const BG_LEVEL: &str = "__midterm_bg";
 /// Nombre del manejador al que escribe `CONSOLE_JS`.
 const CONSOLE_HANDLER: &str = "midtermConsole";
 
@@ -193,6 +197,34 @@ ${v.stack}` : `${v.name}: ${v.message}`;
       }, true);
       addEventListener('unhandledrejection', (e) => send('error', ['Unhandled promise rejection:', e.reason]));
     }
+  }
+  // El color de fondo de la página (`WebView::page_color`), al cargar y cada vez que cambia: el
+  // de `html` o, si no tiene, el de `body`; vacío si es una imagen o un degradado, o si no tiene
+  // ninguno y el lienzo del sistema puede ser oscuro.
+  if (h && !window.__midtermBg) {
+    Object.defineProperty(window, '__midtermBg', { value: true });
+    let last = null;
+    const none = (c) => !c || c === 'transparent' || /^rgba\(.*,\s*0\)$/.test(c);
+    const pick = () => {
+      let c = location.href === 'about:blank' ? '' : 'rgb(255, 255, 255)';
+      if (c) for (const el of [document.documentElement, document.body]) {
+        if (!el) continue;
+        const st = getComputedStyle(el);
+        if (st.backgroundImage && st.backgroundImage !== 'none') { c = ''; break; }
+        if (!none(st.backgroundColor)) { c = st.backgroundColor; break; }
+        if (el === document.documentElement && /dark/.test(st.colorScheme || '') && matchMedia('(prefers-color-scheme: dark)').matches) { c = ''; break; }
+      }
+      if (c !== last) { last = c; try { h.postMessage(JSON.stringify(['__midterm_bg', c])); } catch {} }
+    };
+    const watch = () => {
+      pick();
+      const mo = new MutationObserver(pick);
+      for (const el of [document.documentElement, document.body]) if (el) mo.observe(el, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
+      matchMedia('(prefers-color-scheme: dark)').addEventListener('change', pick);
+      addEventListener('load', pick, { once: true });
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watch, { once: true });
+    else watch();
   }
   // Las peticiones de la página (`fetch` y `XMLHttpRequest`): a midterm (`browser_network`) y, en
   // `__midtermNet`, las que siguen en curso (`browser_wait` con `network_idle`).
@@ -352,6 +384,7 @@ fn on_event(id: usize, ev: ffi::web::Event) {
                     let url = url.unwrap_or_default();
                     s.net_page(&url);
                     s.log("page", url);
+                    s.bg.set(None);
                 }
                 s.error.borrow_mut().take();
             }
@@ -391,12 +424,29 @@ fn on_event(id: usize, ev: ffi::web::Event) {
                     }
                     return;
                 }
+                if level == BG_LEVEL {
+                    if let Some(s) = s {
+                        s.bg.set(css_rgb(&text));
+                    }
+                    return;
+                }
                 if let Some(s) = s {
                     s.log(&level, text);
                 }
             }
         },
         E::Focused => send(id, Event::Focused),
+    }
+}
+
+/// `rgb(r, g, b)` (o `rgba` opaco), como lo da `getComputedStyle`, de 0 a 1.
+fn css_rgb(s: &str) -> Option<[f32; 4]> {
+    let inner = s.trim().strip_prefix("rgba(").or_else(|| s.trim().strip_prefix("rgb("))?.strip_suffix(')')?;
+    let v: Vec<f32> = inner.split([',', ' ', '/']).filter(|p| !p.is_empty()).map(|p| p.parse().ok()).collect::<Option<_>>()?;
+    match v[..] {
+        [r, g, b] => Some([r / 255.0, g / 255.0, b / 255.0, 1.0]),
+        [r, g, b, a] if a > 0.99 => Some([r / 255.0, g / 255.0, b / 255.0, 1.0]),
+        _ => None,
     }
 }
 
@@ -434,7 +484,7 @@ const VK_FORWARD_DELETE: u16 = 117;
 fn for_midterm(flags: usize, code: u16, chars: &str) -> bool {
     let (ctrl, alt, cmd) = (flags & CTRL != 0, flags & ALT != 0, flags & CMD != 0);
     if !cmd {
-        return ctrl && code == VK_TAB;
+        return (ctrl || alt) && code == VK_TAB;
     }
     if ctrl || alt {
         return true;
@@ -457,6 +507,7 @@ impl Shared {
             inflight: RefCell::new(BTreeMap::new()),
             requests: Cell::new(0),
             refs: Rc::new(Cell::new(0)),
+            bg: Cell::new(None),
         }
     }
 
@@ -518,6 +569,18 @@ fn since<T: Clone>(q: &VecDeque<T>, total: u64, mark: u64) -> Vec<T> {
 
 // ───────────────────────── WebView ─────────────────────────
 
+/// Algo que tapa una página desde encima: su caja (en puntos de la ventana) y el radio de sus
+/// esquinas.
+pub type Hole = ([f64; 4], f64);
+
+/// Cuánto más allá del borde derecho de la ventana se aparca una página (`WebView::park`), en
+/// puntos.
+const PARK_GAP: f64 = 64.0;
+
+/// Color de fondo por defecto del navegador (negro): evita destellos blancos al abrirlo o
+/// mientras carga la página.
+pub const DEFAULT_BG: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
 /// Un navegador: la vista de WebKit y lo que se sabe de ella. Al soltarlo se quita de la ventana.
 pub struct WebView {
     view: ffi::web::View,
@@ -525,6 +588,18 @@ pub struct WebView {
     /// El último sitio puesto (en puntos, con la y hacia abajo) y si se ve.
     frame: Cell<[f64; 4]>,
     shown: Cell<bool>,
+    /// Aparcada: en la ventana pero fuera de su borde (`park`).
+    parked: Cell<bool>,
+    /// Hasta cuándo la usa un agente (`drive`).
+    driven: Cell<Option<Instant>>,
+    /// Su opacidad (`set_alpha`).
+    alpha: Cell<f32>,
+    /// Lo último que se le recortó (`set_holes`) y con qué sitio.
+    holes: RefCell<([f64; 4], Vec<Hole>)>,
+    /// El color de lo que asoma más allá de la página cuando no se está maquetando a otro tamaño.
+    under: [f64; 3],
+    /// El tamaño al que se está maquetando, si no es el de la vista (`fix_layout`).
+    layout: Cell<Option<[f64; 2]>>,
 }
 
 impl WebView {
@@ -536,7 +611,50 @@ impl WebView {
         let view = ffi::web::View::new([r, g, b], CONSOLE_JS, CONSOLE_HANDLER)?;
         let shared = Rc::new(Shared::new(pane));
         VIEWS.with(|v| v.borrow_mut().insert(view.id(), shared.clone()));
-        Some(WebView { view, shared, frame: Cell::new([0.0; 4]), shown: Cell::new(false) })
+        Some(WebView {
+            view,
+            shared,
+            frame: Cell::new([0.0; 4]),
+            shown: Cell::new(false),
+            parked: Cell::new(false),
+            driven: Cell::new(None),
+            alpha: Cell::new(1.0),
+            holes: RefCell::new(([0.0; 4], Vec::new())),
+            under: [r, g, b],
+            layout: Cell::new(None),
+        })
+    }
+
+    /// Mientras su panel cambia de tamaño: que maquete ya al tamaño final `size` (puntos) con la
+    /// vista todavía en el mayor de los dos, y lo que sobra, del color de la página. Así WebKit
+    /// tiene la página nueva lista mientras se mueve, sin recortar a destiempo la vieja ni saltar
+    /// al acabar. `None`: al tamaño de la vista. false si no se puede (sin el color de la página
+    /// o sin esa API en esta versión de WebKit).
+    pub fn fix_layout(&self, size: Option<[f64; 2]>) -> bool {
+        if self.layout.get() == size {
+            return true;
+        }
+        // Sin color (una imagen o un degradado), lo que sobra no se puede pintar igual: WebKit
+        // repite el fondo a partir del ancho maquetado y se ve la costura.
+        let color = self.page_color();
+        if size.is_some() && color.is_none() {
+            return false;
+        }
+        if !self.view.set_layout_size(size) {
+            return false;
+        }
+        let under = match (size, color) {
+            (Some(_), Some([r, g, b, _])) => [r, g, b].map(f64::from),
+            _ => self.under,
+        };
+        self.view.set_under_page(under);
+        self.layout.set(size);
+        true
+    }
+
+    /// Si esta versión de WebKit deja maquetar a otro tamaño que el de la vista (`fix_layout`).
+    pub fn can_fix_layout(&self) -> bool {
+        self.view.can_fix_layout()
     }
 
     /// La pone en la vista de la ventana `host` (la de winit), en `frame` (puntos, desde arriba a
@@ -550,6 +668,7 @@ impl WebView {
             self.view.add_to(host);
         }
         self.shown.set(true);
+        self.parked.set(false);
     }
 
     /// La quita de la ventana (otra pestaña, plegada, algo encima…); si tenía el foco, se lo da a
@@ -557,16 +676,101 @@ impl WebView {
     /// winit, WebKit no vuelve a pintar al enseñarla (se queda gris). Fuera de la ventana, la
     /// página deja de pintar y de animarse, como una pestaña de fondo de Safari.
     pub fn hide(&self) {
-        if !self.shown.get() {
+        if !self.shown.get() && !self.parked.get() {
             return;
         }
         self.unfocus();
         self.shown.set(false);
+        self.parked.set(false);
         self.view.remove();
     }
 
     pub fn shown(&self) -> bool {
         self.shown.get()
+    }
+
+    /// Sin verse, pero pintando: dentro de `host` (para WebKit, en la ventana y visible) y fuera de
+    /// su borde derecho, donde no se ve ni recibe el ratón. Para cuando un agente la usa
+    /// (`drive`) y su panel no se ve: fuera de la ventana, WebKit no pinta, frena los
+    /// temporizadores y `requestAnimationFrame`, y para los vídeos. Conserva su tamaño (el de la
+    /// ventana si nunca se ha puesto).
+    pub fn park(&self, host: &NSView) {
+        if self.shown.get() {
+            self.unfocus();
+        }
+        let bounds = host.bounds();
+        let [_, _, w, h] = self.frame.get();
+        let (w, h) = if w >= 1.0 && h >= 1.0 { (w, h) } else { (bounds.size.width, bounds.size.height) };
+        let frame = [bounds.size.width + PARK_GAP, 0.0, w, h];
+        if self.frame.get() != frame {
+            self.frame.set(frame);
+            self.view.set_frame(frame);
+        }
+        if !self.view.is_in(host) {
+            self.view.add_to(host);
+        }
+        self.shown.set(false);
+        self.parked.set(true);
+    }
+
+    /// Aparcada en una ventana en pantalla (`park`).
+    pub fn parked(&self) -> bool {
+        self.parked.get() && self.view.in_visible_window()
+    }
+
+    /// Un agente la usa hasta `until`: WebKit la trata como visible aunque la ventana esté tapada
+    /// (pinta, anima, reproduce y saca capturas). Sin verse, hay que aparcarla (`park`).
+    pub fn drive(&self, until: Instant) {
+        if self.driven.get().is_none() {
+            self.view.set_occlusion_detection(false);
+        }
+        self.driven.set(Some(until));
+    }
+
+    /// Hasta cuándo la usa un agente (`drive`).
+    pub fn driven(&self) -> Option<Instant> {
+        self.driven.get()
+    }
+
+    /// Deja de usarla el agente: vuelve a pararse cuando no se ve y, si estaba aparcada, se quita.
+    pub fn release(&self) {
+        if self.driven.take().is_some() {
+            self.view.set_occlusion_detection(true);
+        }
+        if self.parked.get() {
+            self.hide();
+        }
+    }
+
+    /// WebKit puede pintarla ahora: se ve o está aparcada, en una ventana en pantalla (no
+    /// minimizada ni con la app oculta).
+    pub fn drawable(&self) -> bool {
+        (self.shown.get() || self.parked.get()) && self.view.in_visible_window()
+    }
+
+    /// Su opacidad (0 a 1): se funde al cambiar de espacio.
+    pub fn set_alpha(&self, alpha: f32) {
+        if (self.alpha.get() - alpha).abs() > 1e-3 {
+            self.alpha.set(alpha);
+            self.view.set_alpha(alpha as f64);
+        }
+    }
+
+    /// Lo que va encima de ella pintado por midterm (paneles flotantes, el PiP…): cajas en puntos
+    /// de la ventana, con el radio de sus esquinas. Ahí no se ve la página ni recibe el ratón
+    /// (las vistas de AppKit van siempre encima de lo que pinta Metal). Tras `place`.
+    pub fn set_holes(&self, holes: &[Hole]) {
+        let frame = self.frame.get();
+        let [fx, fy, fw, fh] = frame;
+        let hits = |&&([x, y, w, h], _): &&Hole| x < fx + fw && x + w > fx && y < fy + fh && y + h > fy;
+        let holes: Vec<Hole> = holes.iter().filter(hits).copied().collect();
+        let mut last = self.holes.borrow_mut();
+        // Sin huecos, el sitio no importa (no hay máscara que mover).
+        if last.1 == holes && (holes.is_empty() || last.0 == frame) {
+            return;
+        }
+        self.view.set_holes(&holes);
+        *last = (frame, holes);
     }
 
     /// Está en la vista `host` (la ventana de winit).
@@ -595,6 +799,12 @@ impl WebView {
     pub fn load(&self, url: &str) {
         self.shared.error.borrow_mut().take();
         self.view.load(url);
+    }
+
+    /// Carga una página propia (`html`) con el origen de `base`.
+    pub fn load_html(&self, html: &str, base: &str) {
+        self.shared.error.borrow_mut().take();
+        self.view.load_html(html, base);
     }
 
     /// Recarga. Sin página cargada (falló la primera), vuelve a pedir `url`.
@@ -642,6 +852,12 @@ impl WebView {
 
     pub fn can_forward(&self) -> bool {
         self.view.can_forward()
+    }
+
+    /// El color de fondo de la página (opaco), si se sabe y ya se ha pintado: con él se rellena
+    /// lo que la página no cubre mientras su panel cambia de tamaño.
+    pub fn page_color(&self) -> Option<[f32; 4]> {
+        self.view.painted().then(|| self.shared.bg.get()).flatten()
     }
 
     pub fn error(&self) -> Option<String> {
@@ -947,7 +1163,7 @@ return "ok";
 impl WebView {
     /// Banco: que WebKit pinte aunque la ventana esté tapada (la del banco suele estarlo).
     pub fn ignore_occlusion(&self) {
-        self.view.ignore_occlusion();
+        self.view.set_occlusion_detection(false);
     }
 }
 
@@ -964,6 +1180,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn page_colors_from_computed_styles() {
+        assert_eq!(css_rgb("rgb(255, 0, 51)"), Some([1.0, 0.0, 0.2, 1.0]));
+        assert_eq!(css_rgb("rgba(0, 0, 0, 1)"), Some([0.0, 0.0, 0.0, 1.0]));
+        // Transparente o a medias: no tapa lo de debajo, no sirve de relleno.
+        assert_eq!(css_rgb("rgba(0, 0, 0, 0)"), None);
+        assert_eq!(css_rgb("rgba(10, 10, 10, 0.5)"), None);
+        assert_eq!(css_rgb(""), None);
+        assert_eq!(css_rgb("color(display-p3 1 0 0)"), None);
+    }
+
+    #[test]
     fn keys_for_midterm_and_for_the_page() {
         let k = |flags, code, c| for_midterm(flags, code, c);
         // ⌘T, ⌘W, ⌘R, ⌘L: de midterm.
@@ -974,8 +1201,9 @@ mod tests {
         // ⌘ con flechas o ⌫ edita el texto; ⌥⌘ y ⌃⌘ con flechas mueven y redimensionan paneles.
         assert!(!k(CMD, 123, "") && !k(CMD, VK_DELETE, ""));
         assert!(k(CMD | ALT, 123, "") && k(CMD | CTRL, 124, ""));
-        // ⌃⇥ cambia de pestaña; el resto sin ⌘ es de la página.
+        // ⌃⇥ cambia de pestaña y ⌥⇥ de ventana; el resto sin ⌘ es de la página.
         assert!(k(CTRL, VK_TAB, "\t") && k(CTRL | SHIFT, VK_TAB, "\t"));
+        assert!(k(ALT, VK_TAB, "\t") && k(ALT | SHIFT, VK_TAB, "\t"));
         assert!(!k(0, VK_TAB, "\t") && !k(CTRL, 0, "a") && !k(0, 17, "t"));
     }
 

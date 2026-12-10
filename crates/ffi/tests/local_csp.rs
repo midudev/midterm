@@ -100,6 +100,10 @@ fn main() {
     });
 
     let view = ffi::web::View::new([0.0, 0.0, 0.0], "", "midtermConsole").expect("main thread View");
+    assert!(!view.painted(), "fresh view must not draw white background before a real page paints");
+    view.load("about:blank");
+    pump_until(Duration::from_millis(200), || view.painted());
+    assert!(!view.painted(), "about:blank must stay on the default black backdrop");
 
     // 1. Primera carga en http://localhost (+ fija cookie HttpOnly y memoriza el origen).
     view.load(&format!("http://localhost:{port}/header"));
@@ -107,6 +111,10 @@ fn main() {
         pump_until(Duration::from_secs(5), || view.title().as_deref() == Some("JS_OK_/header")),
         "expected JS_OK_/header, got {:?}",
         view.title()
+    );
+    assert!(
+        pump_until(Duration::from_secs(2), || view.painted()),
+        "view should reveal its background once a real page has painted"
     );
 
     // 2. Segunda carga en el mismo origen: conserva cookie HttpOnly y hace UNA sola petición.

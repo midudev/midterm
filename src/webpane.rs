@@ -75,8 +75,6 @@ pub struct Info {
 pub struct WebPane {
     /// La última dirección pedida desde midterm (la que se carga al crear la vista).
     pub url: String,
-    /// Se abrió solo para un servidor: el terminal que lo lanzó y su puerto.
-    pub auto: Option<(usize, u16)>,
     /// La vista de WebKit. Se crea la primera vez que el panel se ve.
     pub view: Option<WebView>,
     /// No se ha podido crear (no hay WebKit).
@@ -88,11 +86,21 @@ pub struct WebPane {
     hover: Option<Hit>,
     /// Dónde va la página (debajo de la barra), en píxeles.
     pub body: Rect,
+    /// En una transición: lo que se ve del panel (la página se recorta a ello) y cuánto.
+    pub clip: Option<Rect>,
+    pub alpha: f32,
+    /// En una transición que le cambia el tamaño: la caja final del panel y la de su página (a la
+    /// que ya se maqueta, `WebView::fix_layout`).
+    pub layout_to: Option<Rect>,
+    pub layout_body: Option<Rect>,
+    /// Dibujada en este frame como panel (no como tira): `web_sync` la enseña aunque ya no tenga
+    /// sitio en la distribución (pasando a píldora, plegándose o cerrándose).
+    pub drawn: bool,
 }
 
 impl WebPane {
-    pub fn new(url: String, auto: Option<(usize, u16)>) -> WebPane {
-        WebPane { url, auto, view: None, failed: false, picking: false, edit: None, hits: Vec::new(), hover: None, body: Rect::default() }
+    pub fn new(url: String) -> WebPane {
+        WebPane { url, view: None, failed: false, picking: false, edit: None, hits: Vec::new(), hover: None, body: Rect::default(), clip: None, alpha: 1.0, layout_to: None, layout_body: None, drawn: false }
     }
 
     pub fn info(&self) -> Info {
@@ -306,8 +314,7 @@ impl WebPane {
         (ctx_cell_h * 2.2).round()
     }
 
-    /// Dibuja la barra y, si no hay página que enseñar (un error), el aviso. `page`: la página se
-    /// ve encima (si no, el hueco se queda con el fondo del terminal).
+    /// Dibuja la barra y, si no hay página que enseñar (un error), el aviso.
     pub fn draw(&mut self, ctx: &mut Ctx, rect: Rect, focused: bool, info: &Info) {
         self.hits.clear();
         if rect.w <= 0.0 || rect.h <= 0.0 {
@@ -320,6 +327,22 @@ impl WebPane {
         let bar_h = Self::bar_height(ch).min(rect.h);
         let bar = Rect::new(rect.x, rect.y, rect.w, bar_h);
         self.body = Rect::new(rect.x, rect.y + bar_h, rect.w, (rect.h - bar_h).max(0.0));
+        self.layout_body = self.layout_to.map(|r| Rect::new(r.x, r.y + bar_h.min(r.h), r.w, (r.h - bar_h).max(0.0)));
+        // Debajo de la página, su color (o negro por defecto mientras carga), hasta donde se ve el
+        // panel: mientras encoge (`motion::jobs`) la página ya tiene su tamaño final y no llega a
+        // los bordes, y al abrirse `WKWebView` es transparente hasta pintar la primera página.
+        if info.error.is_none() {
+            let c = self
+                .view
+                .as_ref()
+                .filter(|v| v.shown())
+                .and_then(|v| v.page_color())
+                .unwrap_or(crate::web::DEFAULT_BG);
+            let b = self.body;
+            let (right, bottom) = self.clip.map_or((0.0, 0.0), |c| (c.x + c.w, c.y + c.h));
+            let fill = Rect::new(b.x, b.y, b.w.max(right - b.x), b.h.max(bottom - b.y));
+            ctx.rect(L_TERM, fill, Color(c));
+        }
 
         // La barra, con el filo de abajo del color del foco (como los paneles inteligentes).
         let line = s.round().max(1.0);
@@ -359,7 +382,8 @@ impl WebPane {
         }
 
         // La dirección.
-        let field = Rect::new(x + (4.0 * s).round(), by, (rx + bs - gap - (4.0 * s).round()) - (x + (4.0 * s).round()), bs);
+        let field_right = rx + bs - gap - (4.0 * s).round();
+        let field = Rect::new(x + (4.0 * s).round(), by, field_right - (x + (4.0 * s).round()), bs);
         if field.w > 4.0 * cw {
             self.draw_address(ctx, field, focused, info);
             self.hits.push((field, Hit::Address));

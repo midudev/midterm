@@ -67,6 +67,9 @@ struct NavState {
     /// URL que debe dejar pasar `decidePolicyForNavigationAction:` una vez sin interceptar
     /// (por ejemplo, una descarga `Content-Disposition: attachment`).
     bypass_once: Option<String>,
+    /// La vista ya ha pintado un documento real: hasta entonces `drawsBackground` está apagado
+    /// para que WebKit no dé un destello blanco al abrir el navegador.
+    painted: bool,
 }
 
 thread_local! {
@@ -81,6 +84,9 @@ thread_local! {
     static UIR_ORIGINS: RefCell<HashSet<(String, u16)>> = RefCell::new(HashSet::new());
     /// Sesión efímera de `NSURLSession` que entrega las respuestas en el hilo principal.
     static LOCAL_SESSION: OnceCell<Option<Retained<AnyObject>>> = const { OnceCell::new() };
+    /// Lo que tapa cada vista desde encima (ver `View::set_holes`), en puntos de la vista que la
+    /// contiene: ahí no se ve ni recibe el ratón.
+    static HOLES: RefCell<HashMap<usize, Vec<NSRect>>> = RefCell::new(HashMap::new());
 }
 
 /// Quién recibe lo que pasa en las vistas. Se llama en el hilo principal, mientras AppKit reparte
@@ -134,6 +140,7 @@ fn web_class() -> Option<&'static AnyClass> {
             b.add_method(sel!(keyDown:), key_down as extern "C" fn(_, _, _));
             b.add_method(sel!(flagsChanged:), flags_changed as extern "C" fn(_, _, _));
             b.add_method(sel!(mouseMoved:), mouse_moved as extern "C" fn(_, _, _));
+            b.add_method(sel!(hitTest:), hit_test as extern "C" fn(_, _, _) -> _);
             b.add_method(sel!(becomeFirstResponder), become_first_responder as extern "C" fn(_, _) -> _);
         }
         Some(b.register())
@@ -308,7 +315,17 @@ extern "C" fn flags_changed(this: &AnyObject, _: Sel, event: *mut AnyObject) {
 extern "C" fn mouse_moved(this: &AnyObject, _: Sel, event: *mut AnyObject) {
     // SAFETY: como `perform_key_equivalent`.
     unsafe {
-        if let Some(sup) = wk() {
+        // Con el ratón sobre lo que la tapa, la página no se entera (ni pone su cursor).
+        let in_hole = event.as_ref().is_some_and(|e| {
+            let sup: *mut AnyObject = msg_send![this, superview];
+            sup.as_ref().is_some_and(|sup| {
+                let p: NSPoint = msg_send![e, locationInWindow];
+                let none: *mut AnyObject = std::ptr::null_mut();
+                let p: NSPoint = msg_send![sup, convertPoint: p, fromView: none];
+                in_hole(this, p)
+            })
+        });
+        if let Some(sup) = wk().filter(|_| !in_hole) {
             let _: () = msg_send![super(this, sup), mouseMoved: event];
         }
         if !event.is_null() && has_focus(this) {
@@ -316,6 +333,33 @@ extern "C" fn mouse_moved(this: &AnyObject, _: Sel, event: *mut AnyObject) {
                 let _: () = msg_send![h, mouseMoved: event];
             }
         }
+    }
+}
+
+/// `p` (en puntos de la vista que la contiene) cae en algo que tapa la vista `this`.
+fn in_hole(this: &AnyObject, p: NSPoint) -> bool {
+    let id = this as *const AnyObject as usize;
+    HOLES.with(|h| {
+        h.borrow().get(&id).is_some_and(|v| {
+            v.iter().any(|r| {
+                p.x >= r.origin.x
+                    && p.x < r.origin.x + r.size.width
+                    && p.y >= r.origin.y
+                    && p.y < r.origin.y + r.size.height
+            })
+        })
+    })
+}
+
+/// Lo que la tapa no es suyo: el clic (y la rueda) siguen a la vista de debajo, la de winit.
+extern "C" fn hit_test(this: &AnyObject, _: Sel, p: NSPoint) -> *mut AnyObject {
+    if in_hole(this, p) {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: como `perform_key_equivalent`; `hitTest:` recibe el punto en la vista que la contiene.
+    unsafe {
+        let Some(sup) = wk() else { return std::ptr::null_mut() };
+        msg_send![super(this, sup), hitTest: p]
     }
 }
 
@@ -345,10 +389,24 @@ extern "C" fn nav_committed(_this: &AnyObject, _: Sel, view: *mut AnyObject, _na
             url_string(u.as_ref()?)
         })
     };
+    if is_blank_url(url.as_deref()) {
+        // SAFETY: WebKit pasa la vista viva, en el hilo principal.
+        unsafe {
+            if let Some(v) = view.as_ref() {
+                hide_background(v);
+            }
+        }
+    }
     emit(view, Event::Committed(url));
 }
 
 extern "C" fn nav_finished(_this: &AnyObject, _: Sel, view: *mut AnyObject, _nav: *mut AnyObject) {
+    // SAFETY: WebKit pasa la vista viva, en el hilo principal.
+    unsafe {
+        if let Some(v) = view.as_ref() {
+            reveal_background(v);
+        }
+    }
     emit(view, Event::Changed);
 }
 
@@ -371,6 +429,7 @@ extern "C" fn content_terminated(_this: &AnyObject, _: Sel, view: *mut AnyObject
     // SAFETY: WebKit pasa la vista viva, en el hilo principal.
     unsafe {
         if let Some(v) = view.as_ref() {
+            hide_background(v);
             let _: *mut AnyObject = msg_send![v, reload];
         }
     }
@@ -567,6 +626,52 @@ struct SecTrust {
 unsafe impl objc2::encode::RefEncode for SecTrust {
     const ENCODING_REF: objc2::encode::Encoding =
         objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("__SecTrust", &[]));
+}
+
+/// Tipo opaco para `CGPathRef` (`^{CGPath=}` en las firmas de Objective-C).
+#[repr(C)]
+struct CGPath {
+    _private: [u8; 0],
+}
+
+// SAFETY: coincide con la codificación de Objective-C de `CGPathRef` (`^{CGPath=}`).
+unsafe impl objc2::encode::RefEncode for CGPath {
+    const ENCODING_REF: objc2::encode::Encoding =
+        objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("CGPath", &[]));
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGPathCreateWithRect(rect: NSRect, transform: *const c_void) -> *const CGPath;
+    fn CGPathCreateWithRoundedRect(rect: NSRect, cw: f64, ch: f64, transform: *const c_void) -> *const CGPath;
+    /// macOS 13+.
+    fn CGPathCreateCopyBySubtractingPath(path: *const CGPath, mask: *const CGPath, even_odd: bool) -> *const CGPath;
+    fn CGPathRelease(path: *const CGPath);
+}
+
+/// La caja `size` (desde 0,0) sin las de `holes` (con sus esquinas redondeadas). `None` si
+/// CoreGraphics falla. Hay que soltarlo con `CGPathRelease`.
+fn path_without(size: NSSize, holes: &[(NSRect, f64)]) -> Option<*const CGPath> {
+    // SAFETY: funciones de CoreGraphics con caminos que se crean aquí y se sueltan al dejar de
+    // usarlos; el radio no pasa de la mitad del lado (si no, `CGPathCreateWithRoundedRect` aborta).
+    unsafe {
+        let mut path = CGPathCreateWithRect(NSRect::new(NSPoint::new(0.0, 0.0), size), std::ptr::null());
+        for (r, radius) in holes {
+            if path.is_null() {
+                return None;
+            }
+            let radius = radius.clamp(0.0, (r.size.width.min(r.size.height) / 2.0).max(0.0));
+            let hole = CGPathCreateWithRoundedRect(*r, radius, radius, std::ptr::null());
+            if hole.is_null() {
+                continue;
+            }
+            let cut = CGPathCreateCopyBySubtractingPath(path, hole, false);
+            CGPathRelease(hole);
+            CGPathRelease(path);
+            path = cut;
+        }
+        (!path.is_null()).then_some(path)
+    }
 }
 
 /// En desarrollo local (`https://localhost`, `127.0.0.1`, `[::1]`) acepta certificados
@@ -1365,6 +1470,164 @@ unsafe fn url_string(url: &AnyObject) -> Option<String> {
     }
 }
 
+/// `underPageBackgroundColor` de la vista, en sRGB.
+///
+/// # Safety
+/// `view` es un `WKWebView` vivo, en el hilo principal.
+unsafe fn set_under_page(view: &AnyObject, rgb: [f64; 3]) {
+    // SAFETY: lo garantiza quien llama; el selector se comprueba antes.
+    unsafe {
+        if responds(view, sel!(setUnderPageBackgroundColor:)) {
+            let [r, g, b] = rgb.map(|v| v.clamp(0.0, 1.0));
+            let color: *mut AnyObject = msg_send![class!(NSColor), colorWithSRGBRed: r, green: g, blue: b, alpha: 1.0f64];
+            let _: () = msg_send![view, setUnderPageBackgroundColor: color];
+        }
+    }
+}
+
+/// `_setBackgroundColor:` de la vista, en sRGB (el fondo de su capa de respaldo).
+///
+/// # Safety
+/// `view` es un `WKWebView` vivo, en el hilo principal.
+unsafe fn set_background_color(view: &AnyObject, rgb: [f64; 3]) {
+    // SAFETY: lo garantiza quien llama; el selector (privado) se comprueba antes.
+    unsafe {
+        if responds(view, sel!(_setBackgroundColor:)) {
+            let [r, g, b] = rgb.map(|v| v.clamp(0.0, 1.0));
+            let color: *mut AnyObject = msg_send![class!(NSColor), colorWithSRGBRed: r, green: g, blue: b, alpha: 1.0f64];
+            let _: () = msg_send![view, _setBackgroundColor: color];
+        }
+    }
+}
+
+/// `_setDrawsBackground:` de la vista. Apagado mientras no hay documento real pintado para que
+/// WebKit no muestre su lienzo blanco por defecto antes de cargar la página.
+///
+/// # Safety
+/// `view` es un `WKWebView` vivo, en el hilo principal.
+unsafe fn set_draws_background(view: &AnyObject, draws: bool) {
+    // SAFETY: lo garantiza quien llama; el selector (privado) se comprueba antes.
+    unsafe {
+        if responds(view, sel!(_setDrawsBackground:)) {
+            let _: () = msg_send![view, _setDrawsBackground: draws];
+        }
+    }
+}
+
+fn is_blank_url(url: Option<&str>) -> bool {
+    match url.map(str::trim) {
+        None | Some("") => true,
+        Some(u) => u.eq_ignore_ascii_case("about:blank"),
+    }
+}
+
+/// Apaga `drawsBackground` y marca la vista como sin pintar (p. ej. al ir a `about:blank` o tras
+/// morir el proceso de contenido).
+///
+/// # Safety
+/// `view` es un `WKWebView` vivo, en el hilo principal.
+unsafe fn hide_background(view: &AnyObject) {
+    let id = view as *const AnyObject as usize;
+    NAV.with(|nav| {
+        if let Some(st) = nav.borrow_mut().get_mut(&id) {
+            st.painted = false;
+        }
+    });
+    // SAFETY: lo garantiza quien llama.
+    unsafe { set_draws_background(view, false) };
+}
+
+/// Activa `drawsBackground` una vez que WebKit haya presentado la primera página real, de modo que
+/// las páginas sin CSS de fondo sigan siendo legibles pero abrir el navegador nunca dé destello
+/// blanco.
+///
+/// # Safety
+/// `view` es un `WKWebView` vivo, en el hilo principal.
+unsafe fn reveal_background(view: &AnyObject) {
+    let id = view as *const AnyObject as usize;
+    let gen = NAV.with(|nav| {
+        let map = nav.borrow();
+        let st = map.get(&id)?;
+        (!st.painted && !st.rewriting).then_some(st.gen)
+    });
+    let Some(gen) = gen else { return };
+    // SAFETY: `view` es un `WKWebView` vivo en el hilo principal.
+    let url = unsafe {
+        let u: *mut AnyObject = msg_send![view, URL];
+        u.as_ref().and_then(|u| url_string(u))
+    };
+    if is_blank_url(url.as_deref()) {
+        return;
+    }
+    // SAFETY: `view` es vivo en el hilo principal; el bloque lo retiene hasta el siguiente frame.
+    let Some(view_ret) = (unsafe { Retained::retain(view as *const AnyObject as *mut AnyObject) }) else {
+        return;
+    };
+    let finish = move |v: &AnyObject| {
+        let should = NAV.with(|nav| {
+            let map = nav.borrow();
+            map.get(&id).is_some_and(|st| st.gen == gen && !st.rewriting && !st.painted)
+        });
+        if !should {
+            return;
+        }
+        // SAFETY: `v` está retenido y corremos en el hilo principal.
+        let url = unsafe {
+            let u: *mut AnyObject = msg_send![v, URL];
+            u.as_ref().and_then(|u| url_string(u))
+        };
+        if is_blank_url(url.as_deref()) {
+            return;
+        }
+        NAV.with(|nav| {
+            if let Some(st) = nav.borrow_mut().get_mut(&id) {
+                st.painted = true;
+            }
+        });
+        // SAFETY: `v` es un `WKWebView` vivo en el hilo principal.
+        unsafe { set_draws_background(v, true) };
+        emit(v, Event::Changed);
+    };
+    // SAFETY: `view_ret` es vivo en el hilo principal; el selector privado se comprueba antes.
+    unsafe {
+        if responds(&view_ret, sel!(_doAfterNextPresentationUpdate:)) {
+            let held = view_ret.clone();
+            let block = RcBlock::new(move || {
+                finish(&held);
+            });
+            let _: () = msg_send![&*view_ret, _doAfterNextPresentationUpdate: &*block];
+        } else {
+            finish(&view_ret);
+        }
+    }
+}
+
+/// Una transacción de Core Animation sin animaciones implícitas, mientras viva. La capa de la
+/// página cuelga de la de Metal, que pone winit y no gestiona AppKit: sin esto, ponerla o
+/// quitarla se funde sola en un cuarto de segundo (se veía apagarse encima del panel ampliado).
+struct Quiet;
+
+impl Quiet {
+    fn new() -> Quiet {
+        // SAFETY: hilo principal (las vistas no salen de él); `commit` en `drop`.
+        unsafe {
+            let tx = class!(CATransaction);
+            let _: () = msg_send![tx, begin];
+            let _: () = msg_send![tx, setDisableActions: true];
+        }
+        Quiet
+    }
+}
+
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        // SAFETY: cierra la que abrió `new`, en el mismo hilo.
+        unsafe {
+            let _: () = msg_send![class!(CATransaction), commit];
+        }
+    }
+}
+
 /// # Safety
 /// `obj` es un objeto vivo.
 unsafe fn responds(obj: &AnyObject, sel: Sel) -> bool {
@@ -1419,12 +1682,9 @@ impl View {
             if responds(&view, sel!(setInspectable:)) {
                 let _: () = msg_send![&*view, setInspectable: true];
             }
-            if responds(&view, sel!(setUnderPageBackgroundColor:)) {
-                let [r, g, b] = bg.map(|v| v.clamp(0.0, 1.0));
-                let color: *mut AnyObject =
-                    msg_send![class!(NSColor), colorWithSRGBRed: r, green: g, blue: b, alpha: 1.0f64];
-                let _: () = msg_send![&*view, setUnderPageBackgroundColor: color];
-            }
+            set_draws_background(&view, false);
+            set_background_color(&view, bg);
+            set_under_page(&view, bg);
             for key in OBSERVED {
                 let key = NSString::from_str(key);
                 let none: *mut c_void = std::ptr::null_mut();
@@ -1433,6 +1693,10 @@ impl View {
             }
             view
         };
+        let id = &*view as *const AnyObject as usize;
+        NAV.with(|nav| {
+            nav.borrow_mut().entry(id).or_default();
+        });
         Some(View { view, console: console.to_string() })
     }
 
@@ -1441,12 +1705,28 @@ impl View {
         &*self.view as *const AnyObject as usize
     }
 
+    /// True una vez que la vista ha presentado su primera página real (y ya dibuja su fondo).
+    pub fn painted(&self) -> bool {
+        let id = self.id();
+        NAV.with(|nav| nav.borrow().get(&id).is_some_and(|st| st.painted))
+    }
+
     /// Su sitio dentro de la vista que la contiene, en puntos.
     pub fn set_frame(&self, [x, y, w, h]: [f64; 4]) {
         let r = NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+        let _quiet = Quiet::new();
         // SAFETY: vista viva, hilo principal (la vista no sale de él).
         unsafe {
             let _: () = msg_send![&*self.view, setFrame: r];
+        }
+    }
+
+    /// Su opacidad (0 a 1), para fundirla.
+    pub fn set_alpha(&self, alpha: f64) {
+        let _quiet = Quiet::new();
+        // SAFETY: vista viva, hilo principal (la vista no sale de él).
+        unsafe {
+            let _: () = msg_send![&*self.view, setAlphaValue: alpha];
         }
     }
 
@@ -1457,16 +1737,18 @@ impl View {
         std::ptr::eq(sup.cast_const(), (host as *const NSView).cast::<AnyObject>())
     }
 
-    /// La pone dentro de `host`.
+    /// La pone dentro de `host`, de golpe (ver `Quiet`).
     pub fn add_to(&self, host: &NSView) {
+        let _quiet = Quiet::new();
         // SAFETY: vistas vivas, hilo principal.
         unsafe {
             let _: () = msg_send![host, addSubview: &*self.view];
         }
     }
 
-    /// La quita de la vista en la que esté.
+    /// La quita de la vista en la que esté, de golpe (ver `Quiet`).
     pub fn remove(&self) {
+        let _quiet = Quiet::new();
         // SAFETY: vista viva, hilo principal (la sigue reteniendo `self.view`).
         unsafe {
             let _: () = msg_send![&*self.view, removeFromSuperview];
@@ -1477,6 +1759,69 @@ impl View {
     pub fn focused(&self) -> bool {
         // SAFETY: vista viva, hilo principal.
         unsafe { has_focus(&self.view) }
+    }
+
+    /// Lo que va encima de ella sin ser una vista (lo pinta Metal, debajo de todas): cajas en
+    /// puntos de la vista que la contiene, con su radio. Ahí la página no se ve (máscara de su
+    /// capa) ni recibe el ratón (`hitTest:`). Con `holes` vacío, entera.
+    pub fn set_holes(&self, holes: &[([f64; 4], f64)]) {
+        let id = self.id();
+        let rect = |[x, y, w, h]: [f64; 4]| NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+        HOLES.with(|h| {
+            let mut h = h.borrow_mut();
+            if holes.is_empty() {
+                h.remove(&id);
+            } else {
+                h.insert(id, holes.iter().map(|(r, _)| rect(*r)).collect());
+            }
+        });
+        // SAFETY: vista y capa vivas, hilo principal; `setPath:` retiene el camino, que se suelta
+        // aquí.
+        unsafe {
+            let layer: *mut AnyObject = msg_send![&*self.view, layer];
+            let Some(layer) = layer.as_ref() else { return };
+            let Some(shape_cls) = AnyClass::get(c"CAShapeLayer") else { return };
+            let tx = class!(CATransaction);
+            let _: () = msg_send![tx, begin];
+            let _: () = msg_send![tx, setDisableActions: true];
+            if holes.is_empty() {
+                let none: *mut AnyObject = std::ptr::null_mut();
+                let _: () = msg_send![layer, setMask: none];
+            } else {
+                let frame: NSRect = msg_send![&*self.view, frame];
+                let bounds: NSRect = msg_send![layer, bounds];
+                // Las cajas llegan con la y hacia abajo (la vista de winit está volteada). La
+                // máscara se pinta como una subcapa: volteada si lo está la capa que la lleva
+                // (por sus capas de arriba, `contentsAreFlipped`) o su geometría, no ambas.
+                let inherited: Bool = msg_send![layer, contentsAreFlipped];
+                let own: Bool = msg_send![layer, isGeometryFlipped];
+                let flipped = inherited.as_bool() != own.as_bool();
+                let local: Vec<(NSRect, f64)> = holes
+                    .iter()
+                    .map(|&([x, y, w, h], r)| {
+                        let top = y - frame.origin.y;
+                        let y = if flipped { top } else { bounds.size.height - top - h };
+                        (rect([x - frame.origin.x, y, w, h]), r)
+                    })
+                    .collect();
+                let mut mask: *mut AnyObject = msg_send![layer, mask];
+                let is_shape = mask.as_ref().is_some_and(|m| {
+                    let k: Bool = msg_send![m, isKindOfClass: shape_cls];
+                    k.as_bool()
+                });
+                if !is_shape {
+                    let m: Retained<AnyObject> = msg_send![shape_cls, new];
+                    let _: () = msg_send![layer, setMask: &*m];
+                    mask = Retained::as_ptr(&m).cast_mut();
+                }
+                if let (Some(m), Some(path)) = (mask.as_ref(), path_without(bounds.size, &local)) {
+                    let _: () = msg_send![m, setFrame: bounds];
+                    let _: () = msg_send![m, setPath: path];
+                    CGPathRelease(path);
+                }
+            }
+            let _: () = msg_send![tx, commit];
+        }
     }
 
     /// Le da el foco del teclado.
@@ -1511,6 +1856,19 @@ impl View {
             let req: *mut AnyObject = msg_send![class!(NSURLRequest), requestWithURL: u];
             let Some(req) = req.as_ref() else { return };
             let _: *mut AnyObject = msg_send![&*self.view, loadRequest: req];
+        }
+    }
+
+    /// Carga `html` como si viniera de `base` (su origen: rutas relativas, `fetch` y WebSocket
+    /// van a ese servidor).
+    pub fn load_html(&self, html: &str, base: &str) {
+        cancel_rewrite(self.id());
+        // SAFETY: objetos de Foundation y WebKit vivos, hilo principal; `baseURL:` admite nil.
+        unsafe {
+            let s = NSString::from_str(html);
+            let b = NSString::from_str(base);
+            let u: *mut AnyObject = msg_send![class!(NSURL), URLWithString: &*b];
+            let _: *mut AnyObject = msg_send![&*self.view, loadHTMLString: &*s, baseURL: u];
         }
     }
 
@@ -1615,12 +1973,62 @@ impl View {
         }
     }
 
-    /// Pruebas: que WebKit pinte aunque la ventana esté tapada.
-    pub fn ignore_occlusion(&self) {
+    /// El color que se ve donde no llega la página (al tirar más allá del final, o a la derecha
+    /// y debajo de lo maquetado con `set_layout_size`).
+    pub fn set_under_page(&self, rgb: [f64; 3]) {
+        // SAFETY: vista viva, hilo principal.
+        unsafe { set_under_page(&self.view, rgb) }
+    }
+
+    /// Maqueta la página a `size` (puntos) aunque la vista tenga otro tamaño, o (`None`) al de la
+    /// vista, como siempre. false si esta versión de WebKit no lo permite (API privada).
+    pub fn set_layout_size(&self, size: Option<[f64; 2]>) -> bool {
+        // SAFETY: vista viva, hilo principal; los selectores (privados) se comprueban antes:
+        // `_setFixedLayoutSize:` con un `CGSize` y `_setLayoutMode:` con un `_WKLayoutMode`
+        // (`NSInteger`: 0, el de la vista; 1, el fijo).
+        unsafe {
+            if !responds(&self.view, sel!(_setLayoutMode:)) || !responds(&self.view, sel!(_setFixedLayoutSize:)) {
+                return false;
+            }
+            match size {
+                Some([w, h]) => {
+                    let _: () = msg_send![&*self.view, _setFixedLayoutSize: NSSize::new(w, h)];
+                    let _: () = msg_send![&*self.view, _setLayoutMode: 1isize];
+                },
+                None => {
+                    let _: () = msg_send![&*self.view, _setLayoutMode: 0isize];
+                },
+            }
+        }
+        true
+    }
+
+    /// Si se puede maquetar a otro tamaño que el de la vista (`set_layout_size`).
+    pub fn can_fix_layout(&self) -> bool {
+        // SAFETY: vista viva, hilo principal.
+        unsafe { responds(&self.view, sel!(_setLayoutMode:)) && responds(&self.view, sel!(_setFixedLayoutSize:)) }
+    }
+
+    /// Con `false`, WebKit pinta, anima y reproduce aunque la ventana esté tapada (por otra app,
+    /// en otro escritorio…), como si se viera. Por defecto, `true`.
+    pub fn set_occlusion_detection(&self, on: bool) {
         // SAFETY: vista viva, hilo principal; el selector (privado) se comprueba antes.
         unsafe {
             if responds(&self.view, sel!(_setWindowOcclusionDetectionEnabled:)) {
-                let _: () = msg_send![&*self.view, _setWindowOcclusionDetectionEnabled: false];
+                let _: () = msg_send![&*self.view, _setWindowOcclusionDetectionEnabled: on];
+            }
+        }
+    }
+
+    /// Está en una ventana puesta en pantalla (aunque esté tapada): sin eso WebKit no pinta. No
+    /// lo está fuera de una ventana, ni con la ventana minimizada o la app oculta (⌘H).
+    pub fn in_visible_window(&self) -> bool {
+        // SAFETY: vista viva, hilo principal; `window` puede ser nil.
+        unsafe {
+            let window: *mut AnyObject = msg_send![&*self.view, window];
+            match window.as_ref() {
+                Some(w) => msg_send![w, isVisible],
+                None => false,
             }
         }
     }
@@ -1684,6 +2092,7 @@ impl Drop for View {
         let id = self.id();
         cancel_rewrite(id);
         NAV.with(|nav| nav.borrow_mut().remove(&id));
+        HOLES.with(|h| h.borrow_mut().remove(&id));
         // SAFETY: vista y delegado vivos, hilo principal: se deja de observar antes de soltarla.
         unsafe {
             if let Some(d) = DELEGATE.with(|d| d.get().cloned().flatten()) {
@@ -1704,6 +2113,7 @@ impl Drop for View {
             let _: () = msg_send![&*self.view, setNavigationDelegate: none];
             let _: () = msg_send![&*self.view, setUIDelegate: none];
             let _: () = msg_send![&*self.view, stopLoading];
+            let _quiet = Quiet::new();
             let _: () = msg_send![&*self.view, removeFromSuperview];
         }
     }
@@ -1914,5 +2324,16 @@ mod tests {
         assert!(is_same_document_fragment("http://localhost:3000/docs#a", "http://localhost:3000/docs#b"));
         assert!(!is_same_document_fragment("http://localhost:3000/docs", "http://localhost:3000/docs"));
         assert!(!is_same_document_fragment("http://localhost:3000/a", "http://localhost:3000/b#intro"));
+    }
+
+    #[test]
+    fn detects_blank_urls() {
+        assert!(is_blank_url(None));
+        assert!(is_blank_url(Some("")));
+        assert!(is_blank_url(Some("   ")));
+        assert!(is_blank_url(Some("about:blank")));
+        assert!(is_blank_url(Some("ABOUT:BLANK")));
+        assert!(!is_blank_url(Some("http://localhost:3000/")));
+        assert!(!is_blank_url(Some("https://midu.dev")));
     }
 }
