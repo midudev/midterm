@@ -310,6 +310,7 @@ _midterm_line_init() {
 # lo que quede de ella en una línea cortada midterm ya no lo dibuja (solo la pinta en el prompt activo).
 _midterm_line_finish() {
   POSTDISPLAY=
+  _midterm_sug_buf=
 }
 
 # Resaltado mientras escribes: la palabra en posición de comando se pone en verde si existe
@@ -395,21 +396,24 @@ typeset -gi _midterm_sug=${MIDTERM_AUTOSUGGEST:-0}
 builtin unset MIDTERM_AUTOSUGGEST
 # midterm dibuja este color como el del texto, semitransparente (`draw::GHOST`).
 typeset -g _midterm_sug_style='fg=#7e7e7f'
-typeset -g _midterm_sug_for= _midterm_sug_text= _midterm_sug_tab=
+typeset -g _midterm_sug_for= _midterm_sug_text= _midterm_sug_buf= _midterm_sug_tab=
 typeset -gi _midterm_sug_valid=0 _midterm_sug_bound=0
 
-# Lo que falta para completar `$1`, en `REPLY`.
+# Lo que falta para completar `$1`, en `REPLY` (y el `BUFFER` entero en `_midterm_sug_buf` si
+# sustituye la palabra en vez de añadir al final).
 _midterm_suggest() {
   emulate -L zsh
   setopt extendedglob
   REPLY=
+  _midterm_sug_buf=
   (( $#1 <= 500 )) && [[ $1 == *[^[:space:]]* ]] || return 0
   local w=${1##*[[:space:]]}
-  local before=${${1:0:$#1-$#w}%%[[:space:]]#}
+  local prefix=${1:0:$#1-$#w}
+  local before=${prefix%%[[:space:]]#}
   # Tras `cd` o `pushd`, solo carpetas que existen desde aquí: lo del historial no cuenta.
   local cmd=${${before##*[\|\&\;\(\{]}##[[:space:]]#}
   if [[ $cmd == (cd|pushd)([[:space:]]##-[qsLP]##)# ]]; then
-    _midterm_suggest_dir "$w"
+    _midterm_suggest_dir "$w" "$prefix"
     return 0
   fi
   # `$history` va de lo más nuevo a lo más viejo: el primero que empieza por lo escrito, es más
@@ -443,8 +447,10 @@ _midterm_suggest() {
   return 0
 }
 
-# Tras `cd`: la primera carpeta (por orden alfabético) que empieza por `$1`, con su `/`. Si no hay
-# por dónde elegir (`cd `, `cd src/`), solo cuando hay una. Como `cd`, también mira en `$cdpath`.
+# Tras `cd`: la primera carpeta (por orden alfabético) que encaja con `$1`, con su `/`. Primero
+# busca por prefijo (exacto y sin mayúsculas) y, si no hay, que contenga lo escrito; si el ajuste
+# no es un sufijo puro, muestra ` → carpeta/` y al aceptar sustituye la palabra. Si no hay por
+# dónde elegir (`cd `, `cd src/`), solo cuando hay una. Como `cd`, también mira en `$cdpath`.
 _midterm_suggest_dir() {
   emulate -L zsh
   setopt extendedglob
@@ -452,22 +458,51 @@ _midterm_suggest_dir() {
   [[ $p != -* && $p != *[\'\"\\\$\`\*\?\[\]\(\)\{\}\<\>\|\;\&\#\!\=\^]* ]] || return 0
   [[ $p == '~'* && $p != '~/'* ]] && return 0
   [[ $p == '~/'* ]] && p=$HOME/${p#'~/'}
+  local frag=${p##*/}
+  local dir=${p%$frag}
+  local udir=${1%$frag}
   local -a m
-  case ${p##*/} in
+  case $frag in
     (.|..) return 0 ;;
-    ('') m=($p*(N-/[1,2])); (( $#m == 1 )) || return 0 ;;
-    (*)
-      m=($p*(N-/on[1]))
-      if (( ! $#m )) && [[ $p != (/|./|../)* ]]; then
-        for d in $cdpath; do
-          m=($d/$p*(N-/on[1]))
-          (( $#m )) && { base=$d/; break }
-        done
-      fi
-      (( $#m )) || return 0 ;;
+    ('')
+      m=($p*(N-/[1,2]))
+      (( $#m == 1 )) || return 0
+      local rest=${m[1]:$#p}
+      REPLY=${rest:+${(q)rest}}/
+      return 0 ;;
   esac
-  local rest=${m[1]:$#base+$#p}
-  REPLY=${rest:+${(q)rest}}/
+  # Prefijo exacto: sugerencia de sufijo puro.
+  m=($p*(N-/on[1]))
+  if (( ! $#m )) && [[ $1 != (~|/|./|../)* ]]; then
+    for d in $cdpath; do
+      [[ -n $d && $d != . ]] || continue
+      m=(${d%/}/$p*(N-/on[1]))
+      (( $#m )) && { base=${d%/}/; break }
+    done
+  fi
+  if (( $#m )); then
+    local rest=${m[1]:$#base+$#p}
+    REPLY=${rest:+${(q)rest}}/
+    return 0
+  fi
+  # Prefijo sin mayúsculas o coincidencia en medio del nombre: sustituye la palabra al aceptar.
+  local -a bases=('')
+  if [[ $1 != (~|/|./|../)* ]]; then
+    for d in $cdpath; do
+      [[ -n $d && $d != . ]] && bases+=("${d%/}/")
+    done
+  fi
+  local ef=${(b)frag} pat
+  for pat in "(#i)${ef}*" "*${ef}*" "*(#i)${ef}*"; do
+    for base in "${bases[@]}"; do
+      m=(${base}${dir}${~pat}(N-/on[1]))
+      (( $#m )) && break 2
+    done
+  done
+  (( $#m )) || return 0
+  local name=${m[1]:$#base+$#dir}
+  REPLY=" → ${name}/"
+  _midterm_sug_buf="${2}${udir}${(q)name}/"
 }
 
 # ¿Lleva la línea `$1` del historial a una carpeta que existe desde aquí? Solo mira un `cd` o
@@ -519,8 +554,13 @@ _midterm_autosuggest() {
 }
 
 _midterm_sug_accept() {
-  BUFFER+=$POSTDISPLAY
+  if [[ -n $_midterm_sug_buf ]]; then
+    BUFFER=$_midterm_sug_buf
+  else
+    BUFFER+=$POSTDISPLAY
+  fi
   POSTDISPLAY=
+  _midterm_sug_buf=
   CURSOR=$#BUFFER
 }
 
@@ -536,6 +576,10 @@ _midterm_sug_full() {
 # ⌥→ la acepta palabra a palabra (lo que avance forward-word).
 _midterm_sug_word() {
   if (( $#POSTDISPLAY && CURSOR == $#BUFFER )); then
+    if [[ -n $_midterm_sug_buf ]]; then
+      _midterm_sug_accept
+      return
+    fi
     local full=$BUFFER$POSTDISPLAY
     BUFFER=$full
     zle _midterm_orig_$WIDGET -- "$@"
