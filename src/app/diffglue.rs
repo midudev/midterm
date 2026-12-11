@@ -310,7 +310,7 @@ impl App {
                 self.reload_reader();
             },
             Intent::SendReview(prompt, count) => {
-                if let Some(pane) = self.agent_pane_in_active_tab() {
+                if let Some(pane) = self.agent_in_active_tab() {
                     if self.send_prompt_to_pane(pane, &prompt) {
                         self.toast(crate::i18n::tf(crate::i18n::S::DiffReviewSent, &[&count]));
                         self.redraw();

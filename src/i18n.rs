@@ -200,12 +200,12 @@ strings! {
     DiffReviewSent => "Sent {} review comments to agent", "{} comentarios enviados al agente";
     DiffHunkStaged => "Hunk staged", "Hunk aceptado (staged)";
     DiffHunkDiscarded => "Hunk discarded", "Hunk descartado";
-    DiffNoAgent => "No terminal pane available to send review", "No hay ningún panel de terminal al que enviar la revisión";
+    DiffNoAgent => "No agent running in this tab to send the review to", "No hay ningún agente en marcha en esta pestaña al que enviar la revisión";
 
     // ── Click-to-Prompt (browser picker) ──
     WebPickActive => "Click an element or drag a box on the page (Esc to cancel)", "Haz clic en un elemento o dibuja una caja en la página (Esc para cancelar)";
     WebPickSent => "Selection sent to agent", "Selección enviada al agente";
-    WebPickNoAgent => "No terminal pane in this tab to receive the selection", "No hay ningún terminal en esta pestaña para recibir la selección";
+    WebPickNoAgent => "No agent running in this tab to receive the selection", "No hay ningún agente en marcha en esta pestaña para recibir la selección";
 
     // ── Find in output ──
     SearchPlaceholder => "Find in output", "Buscar en la salida";

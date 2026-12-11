@@ -725,6 +725,10 @@ impl Pane {
     /// Si la app usa bracketed paste (Claude Code, Codex…), envía el bloque pegado y, tras una
     /// breve pausa, `\r` para que lo despache como mensaje.
     pub fn send_prompt(&self, text: &str) {
+        // Sin caracteres de control (salvo saltos y tabuladores): un ESC cerraría el pegado antes
+        // de tiempo (`\e[201~`) y lo que sigue llegaría como teclas; un ^C o ^U, igual.
+        let text: String = text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
+        let text = text.as_str();
         let bracketed = self.shared.lock().term.mode().contains(TermMode::BRACKETED_PASTE);
         if bracketed {
             let mut buf = Vec::with_capacity(text.len() + 12);

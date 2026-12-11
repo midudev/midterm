@@ -1664,6 +1664,16 @@ impl App {
             .or_else(|| ids.into_iter().find(|id| self.panes.contains_key(id)))
     }
 
+    /// El primer panel de la pestaña activa con un agente en marcha. Para lo que se manda solo y
+    /// con Enter (la revisión del diff, «Apunta y pide»): en una shell, un `ssh` o un REPL esas
+    /// líneas se ejecutarían como órdenes.
+    pub(super) fn agent_in_active_tab(&self) -> Option<usize> {
+        let tab = self.tabs.get(self.active)?;
+        let mut ids = Vec::new();
+        tab.root.panes(&mut ids);
+        ids.into_iter().find(|id| self.panes.get(id).is_some_and(|p| p.agent.is_some()))
+    }
+
     /// Envía un prompt a un panel concreto (ver `Pane::send_prompt`).
     pub(super) fn send_prompt_to_pane(&self, pane: usize, text: &str) -> bool {
         let Some(p) = self.panes.get(&pane) else { return false };

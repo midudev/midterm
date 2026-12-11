@@ -464,10 +464,13 @@ impl App {
                 self.redraw_pane(pane);
             },
             web::Event::Picked(payload) => {
-                if let Some(w) = self.webs.get_mut(&pane) {
-                    w.picking = false;
-                }
+                // Solo si lo has pedido tú (⌘ clic en «Apunta y pide»): el manejador de mensajes lo
+                // ve cualquier página y sus marcos, y esto acaba escrito en el agente con Enter.
+                let asked = self.webs.get_mut(&pane).is_some_and(|w| std::mem::take(&mut w.picking));
                 self.redraw_pane(pane);
+                if !asked {
+                    return;
+                }
                 let proxy = self.proxy.clone();
                 if let Some(v) = self.webs.get(&pane).and_then(|w| w.view.as_ref()) {
                     v.snapshot(move |res| {
@@ -487,7 +490,7 @@ impl App {
 
     pub(super) fn web_pick_ready(&mut self, web_pane: usize, prompt: String) {
         self.switch_to_pane(web_pane);
-        if let Some(target) = self.agent_pane_in_active_tab() {
+        if let Some(target) = self.agent_in_active_tab() {
             if self.send_prompt_to_pane(target, &prompt) {
                 self.focus_pane(target);
                 self.toast(i18n::t(S::WebPickSent));

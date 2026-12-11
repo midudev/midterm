@@ -85,6 +85,8 @@ const NET_MAX: usize = 300;
 const NET_LEVEL: &str = "__midterm_net";
 /// Nivel con el que `CONSOLE_JS` manda el color de fondo de la página (ver `page_color`).
 const BG_LEVEL: &str = "__midterm_bg";
+/// Lo más que se acepta de un mensaje de la página (bytes): holgado para lo de `CONSOLE_JS`.
+const MESSAGE_MAX: usize = 32 * 1024;
 /// Nombre del manejador al que escribe `CONSOLE_JS`.
 const CONSOLE_HANDLER: &str = "midtermConsole";
 
@@ -328,6 +330,12 @@ fn on_event(id: usize, ev: ffi::web::Event) {
         },
         // Un mensaje de `CONSOLE_JS`: `[nivel, texto]` en JSON.
         E::Console(body) => {
+            // Lo que manda `CONSOLE_JS` ya va recortado (4000 caracteres, URL de 2000), pero una
+            // página puede escribir al manejador directamente: sin este tope, cientos de mensajes
+            // de muchos MB se quedarían en `console` y `network`.
+            if body.len() > MESSAGE_MAX {
+                return;
+            }
             if let Ok((level, text)) = serde_json::from_str::<(String, String)>(&body) {
                 if level == "__midterm_pick" {
                     if let Ok(payload) = serde_json::from_str::<PickPayload>(&text) {
