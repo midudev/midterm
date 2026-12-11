@@ -14,12 +14,14 @@ pub const SHOW_MS: u64 = 500;
 /// Duración de cada fundido (de salida y de entrada).
 const FADE_MS: u64 = 200;
 /// Tiempo oculto del todo.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const HIDE_MS: u64 = PERIOD_MS - SHOW_MS - 2 * FADE_MS;
 /// Ciclos hasta quedarse fijo (unos 30 s sin actividad).
 pub const CYCLES: u64 = 25;
 
 /// Opacidad en cada punto del ciclo (ms desde que empieza). Entre dos valores distintos va la
 /// curva suave; entre dos iguales, nada.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const KEYFRAMES: [(u64, f32); 5] =
     [(0, 1.0), (SHOW_MS, 1.0), (SHOW_MS + FADE_MS, 0.0), (SHOW_MS + FADE_MS + HIDE_MS, 0.0), (PERIOD_MS, 1.0)];
 

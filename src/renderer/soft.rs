@@ -1,87 +1,17 @@
-//! Pintado por CPU de un `Frame`, en superficies (`IOSurface`) que se ponen como contenido de
-//! una capa de Core Animation. Hace lo mismo que los shaders de `renderer.rs`, píxel a píxel.
+//! Pintado por CPU de un `Frame`: hace lo mismo que los shaders de Metal (`macos.rs`), píxel a
+//! píxel, en una memoria BGRA cualquiera (`Target`).
 //!
-//! Existe por la memoria: en cuanto hay un command buffer de Metal, su driver reserva unos
-//! 200 MB que no suelta hasta varios segundos después del último, pinte lo que pinte. Los frames
-//! sueltos (un spinner, teclear, un panel que se refresca) se pintan aquí, y solo las baldosas de
-//! la ventana que han cambiado; Metal queda para las ráfagas (ver `Renderer::draw`).
-
-use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
-use objc2_metal::{MTLDevice, MTLTexture};
-use objc2_quartz_core::CALayer;
+//! En macOS existe por la memoria: en cuanto hay un command buffer de Metal, su driver reserva
+//! unos 200 MB que no suelta hasta varios segundos después del último, pinte lo que pinte. Los
+//! frames sueltos (un spinner, teclear, un panel que se refresca) se pintan aquí, en superficies
+//! (`IOSurface`) que enseña Core Animation, y solo las baldosas de la ventana que han cambiado;
+//! Metal queda para las ráfagas. En Linux se pinta todo aquí (ver `linux.rs`).
 
 use super::{Frame, Sprites, GLYPH_STRIDE, L_CURSOR, RECT_STRIDE};
 
 /// Alto y ancho, en píxeles, de las baldosas en las que se mira qué ha cambiado.
 pub const BAND: usize = 32;
 pub const TILE: usize = 128;
-
-/// Una imagen BGRA premultiplicada, fila de arriba primero, que Core Animation enseña sin copiarla.
-pub struct Surface {
-    inner: ffi::surface::Surface,
-    pub w: usize,
-    pub h: usize,
-    /// Resumen de lo que hay pintado en cada baldosa (ver `tiles`); vacío si no hay nada.
-    pub tiles: Vec<u64>,
-    /// Desde cuándo no está en pantalla.
-    pub idle_since: std::time::Instant,
-    volatile: bool,
-}
-
-impl Surface {
-    pub fn new(w: usize, h: usize) -> Option<Surface> {
-        let inner = ffi::surface::Surface::new(w, h)?;
-        Some(Surface { inner, w, h, tiles: Vec::new(), idle_since: std::time::Instant::now(), volatile: false })
-    }
-
-    /// Una textura de Metal que pinta en la superficie (ver `ffi::surface::Surface::texture`).
-    /// Mientras viva, la superficie cuenta como en uso (`in_use`): no hay que guardarla.
-    pub fn texture(&self, device: &ProtocolObject<dyn MTLDevice>) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
-        self.inner.texture(device)
-    }
-
-    /// La pone como contenido de `layer`.
-    pub fn show_in(&self, layer: &CALayer) {
-        self.inner.show_in(layer);
-    }
-
-    /// ¿La está leyendo aún el compositor? (Sigue en pantalla o acaba de salir de ella.)
-    pub fn in_use(&self) -> bool {
-        self.inner.in_use()
-    }
-
-    /// Volátil, la memoria de la superficie no cuenta como nuestra y el sistema puede quedársela
-    /// si le hace falta; mientras no lo haga, el contenido sigue ahí. Es lo que se hace con la
-    /// que no está en pantalla cuando se deja de pintar. Al volver (`false`), si el sistema se la
-    /// quedó se olvida lo que tenía pintado.
-    pub fn set_volatile(&mut self, volatile: bool) {
-        if self.volatile == volatile {
-            return;
-        }
-        let Some(old) = self.inner.set_purgeable(volatile) else { return };
-        self.volatile = volatile;
-        if !volatile && old == ffi::surface::Purgeable::Emptied {
-            self.tiles.clear();
-        }
-    }
-
-    pub fn is_volatile(&self) -> bool {
-        self.volatile
-    }
-
-    /// Tras pintar en ella con la GPU: Core Animation solo nota que ha cambiado una superficie
-    /// que ya enseñó si se ha bloqueado para escribir (le cambia la «seed»).
-    pub fn touch(&mut self) {
-        self.inner.with_pixels(|_, _| {});
-    }
-
-    /// Da acceso a los píxeles mientras dura `f`.
-    pub fn with(&mut self, f: impl FnOnce(&mut Target)) {
-        let (w, h) = (self.w, self.h);
-        self.inner.with_pixels(|px, stride| f(&mut Target { px, stride, w, h }));
-    }
-}
 
 /// Dónde se pinta: `w`×`h` píxeles BGRA premultiplicados, con `stride` bytes por fila.
 pub struct Target<'a> {
@@ -106,6 +36,7 @@ impl Target<'_> {
     }
 
     /// La fila `y` entera.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn row(&self, y: usize) -> &[u8] {
         let at = y * self.stride;
         &self.px[at..at + self.w * 4]
@@ -123,6 +54,9 @@ pub struct Scene<'a> {
     pub frame: &'a Frame,
     pub mask: (&'a [u8], usize),
     pub color: (&'a [u8], usize),
+    /// La imagen de `Frame::image` (RGBA premultiplicado, ancho y alto), si este sistema la pinta
+    /// por CPU (Linux). macOS pinta por Metal los frames que llevan imagen.
+    pub image: Option<(&'a [u8], usize, usize)>,
     pub clear: [f32; 4],
 }
 
@@ -199,7 +133,7 @@ pub fn damage(old: &[u64], new: &[u64], cols: usize) -> (Vec<bool>, usize) {
 impl Damage<'_> {
     /// Llama a `f` con cada tramo de baldosas seguidas (x0, y0, x1, y1 en píxeles de una
     /// superficie de `w`×`h`) que hay que repintar en la zona del frame `x0..x1` × `y0..y1`.
-    fn each(&self, (w, h): (usize, usize), [x0, y0, x1, y1]: [f32; 4], mut f: impl FnMut([usize; 4])) {
+    pub(super) fn each(&self, (w, h): (usize, usize), [x0, y0, x1, y1]: [f32; 4], mut f: impl FnMut([usize; 4])) {
         let rows = self.dirty.len() / self.cols.max(1);
         if rows == 0 || y1 <= 0.0 || y0 >= h as f32 || x1 <= 0.0 || x0 >= w as f32 {
             return;
@@ -229,8 +163,9 @@ impl Damage<'_> {
 
 /// Repinta en `t` las baldosas de `dmg` con lo que el frame tiene en ellas, como `paint`: el
 /// fondo y las capas en orden. El resto de `t` no se toca: con un panel al lado de otro, lo que
-/// pasa en uno no repinta el otro, y las zonas vacías que siguen vacías tampoco se rellenan.
-pub fn repaint(t: &mut Target, dmg: &Damage, sc: &Scene, cursor: bool) {
+/// pasa en uno no repinta el otro, y las zonas vacías que siguen vacías tampoco se rellenan. De
+/// los dibujos animados, lo que diga `sprites` (en macOS, ninguno: van en sus capas).
+pub fn repaint(t: &mut Target, dmg: &Damage, sc: &Scene, cursor: bool, sprites: Sprites) {
     let size = (t.w, t.h);
     let whole = [0.0, 0.0, t.w as f32, t.h as f32];
     let c = sc.clear;
@@ -249,6 +184,9 @@ pub fn repaint(t: &mut Target, dmg: &Damage, sc: &Scene, cursor: bool) {
             // La tabla del color, solo si el rectángulo toca algo que se repinta.
             let mut flat = None;
             dmg.each(size, area(r), |clip| rect(t, clip, [0.0, 0.0], r, flat.get_or_insert_with(|| Flat::of(r))));
+        }
+        for r in sc.frame.sprite_rects_in(i, sprites) {
+            dmg.each(size, area(r), |clip| rect(t, clip, [0.0, 0.0], r, &Flat::of(r)));
         }
         for g in l.glyphs.chunks_exact(GLYPH_STRIDE) {
             dmg.each(size, area(g), |clip| glyph(t, clip, [0.0, 0.0], sc, g));
@@ -296,6 +234,8 @@ fn edge(v: f32, lo: usize, hi: usize) -> usize {
 /// Pinta en la zona `clip` (x0, y0, x1, y1) de `t` lo que el frame tiene ahí, siendo `origin`
 /// el punto del frame que cae en la esquina de `t`: primero el fondo y luego las capas en orden.
 /// El cursor de `L_CURSOR`, solo con `cursor`; de los dibujos animados, lo que diga `sprites`.
+// En Linux todo se repinta por baldosas (`repaint`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn paint(t: &mut Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, cursor: bool, sprites: Sprites) {
     let clip = [clip[0].min(t.w), clip[1].min(t.h), clip[2].min(t.w), clip[3].min(t.h)];
     if clip[0] >= clip[2] || clip[1] >= clip[3] {
@@ -318,17 +258,8 @@ pub fn paint(t: &mut Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, cur
         for r in l.rects.chunks_exact(RECT_STRIDE).filter(|r| visible(r)) {
             rect(t, clip, origin, r, &Flat::of(r));
         }
-        for (k, s) in f.sprites.iter().enumerate().filter(|(_, s)| s.layer == i) {
-            let step = match sprites {
-                Sprites::Now => s.now,
-                Sprites::One(j, step) if j == k => step,
-                _ => continue,
-            };
-            if let Some(&(a, b)) = f.sprite_steps[s.steps.clone()].get(step) {
-                for r in f.sprite_rects[a..b].chunks_exact(RECT_STRIDE).filter(|r| visible(r)) {
-                    rect(t, clip, origin, r, &Flat::of(r));
-                }
-            }
+        for r in f.sprite_rects_in(i, sprites).filter(|r| visible(r)) {
+            rect(t, clip, origin, r, &Flat::of(r));
         }
         for g in l.glyphs.chunks_exact(GLYPH_STRIDE).filter(|g| visible(g)) {
             glyph(t, clip, origin, sc, g);
@@ -454,7 +385,7 @@ fn rect(t: &mut Target, clip: [usize; 4], origin: [f32; 2], r: &[f32], flat: &Fl
 }
 
 /// Un glifo (x y w h u0 v0 u1 v1 r g b a tipo a_derecha), como `glyph_fs`. Las imágenes (tipo 2)
-/// no se pintan aquí: los frames que las llevan van por Metal.
+/// se pintan si la escena trae una (`Scene::image`).
 fn glyph(t: &mut Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, g: &[f32]) {
     let (x, y, w, h) = (g[0] - origin[0], g[1] - origin[1], g[2], g[3]);
     let (x0, x1) = (edge(x, clip[0], clip[2]), edge(x + w, clip[0], clip[2]));
@@ -465,6 +396,9 @@ fn glyph(t: &mut Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, g: &[f3
     let rotated = g[12] > 3.5;
     let kind = if rotated { g[12] - 4.0 } else { g[12] };
     if kind > 1.5 {
+        if let Some(img) = sc.image {
+            image(t, [x0, y0, x1, y1], [x, y, w, h], img, [g[4], g[5], g[6], g[7]], g[11]);
+        }
         return;
     }
     let colored = kind > 0.5;
@@ -526,6 +460,39 @@ fn glyph(t: &mut Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, g: &[f3
                     let a = UNORM[m as usize] * alpha;
                     blend(t.pixel(px, py), [rgb[0] * a, rgb[1] * a, rgb[2] * a, a]);
                 }
+            }
+        }
+    }
+}
+
+/// La imagen `img` (RGBA premultiplicado) entre `uv`, estirada a `rect` y con opacidad `alpha`,
+/// en los píxeles `x0..x1`, `y0..y1`: con filtro bilineal, como el `sampler` del shader.
+fn image(t: &mut Target, [x0, y0, x1, y1]: [usize; 4], [x, y, w, h]: [f32; 4], img: (&[u8], usize, usize), uv: [f32; 4], alpha: f32) {
+    let (px, iw, ih) = img;
+    if iw == 0 || ih == 0 || px.len() < iw * ih * 4 {
+        return;
+    }
+    let at = |cx: usize, cy: usize| {
+        let i = (cy.min(ih - 1) * iw + cx.min(iw - 1)) * 4;
+        [UNORM[px[i] as usize], UNORM[px[i + 1] as usize], UNORM[px[i + 2] as usize], UNORM[px[i + 3] as usize]]
+    };
+    for py in y0..y1 {
+        let fy = (py as f32 + 0.5 - y) / h;
+        let ty = ((uv[1] + (uv[3] - uv[1]) * fy) * ih as f32 - 0.5).max(0.0);
+        let (cy, wy) = (ty as usize, ty.fract());
+        for qx in x0..x1 {
+            let fx = (qx as f32 + 0.5 - x) / w;
+            let tx = ((uv[0] + (uv[2] - uv[0]) * fx) * iw as f32 - 0.5).max(0.0);
+            let (cx, wx) = (tx as usize, tx.fract());
+            let (a, b, c, d) = (at(cx, cy), at(cx + 1, cy), at(cx, cy + 1), at(cx + 1, cy + 1));
+            let mut out = [0.0; 4];
+            for k in 0..4 {
+                let top = a[k] + (b[k] - a[k]) * wx;
+                let bottom = c[k] + (d[k] - c[k]) * wx;
+                out[k] = (top + (bottom - top) * wy) * alpha;
+            }
+            if out[3] > 0.0 {
+                blend(t.pixel(qx, py), out);
             }
         }
     }
