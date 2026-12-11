@@ -8,6 +8,10 @@
 typeset -g _MIDTERM_LOADED=1
 typeset -gi _midterm_running=0
 typeset -gi _midterm_nohist=0
+# La clave con la que midterm reconoce las órdenes de esta shell (`133;C;k=…`): sin exportar,
+# para que lo que se ejecute no la vea.
+typeset -g _midterm_k=${MIDTERM_KEY-}
+builtin unset MIDTERM_KEY
 
 # Primero de precmd: recoge el código de salida antes de que otros hooks lo pisen.
 _midterm_precmd_first() {
@@ -286,7 +290,7 @@ _midterm_preexec() {
   # Con un espacio delante, midterm tampoco la ofrece en el menú de ↑.
   local sp=
   (( _midterm_nohist )) && sp=' '
-  builtin printf '\e]133;C;cmd=%s\a' "$sp${1//[[:cntrl:]]/ }"
+  builtin printf '\e]133;C;k=%s;cmd=%s\a' "$_midterm_k" "$sp${1//[[:cntrl:]]/ }"
 }
 
 # Al recuperar la sesión, midterm pide reanudar lo que corría en el panel (una conversación de

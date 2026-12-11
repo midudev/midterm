@@ -50,6 +50,10 @@ fi
 # PS0 y la expansión `@P` llegaron en bash 4.4 (el de macOS es el 3.2).
 (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )) || return 0
 _MIDTERM_LOADED=1
+# La clave con la que midterm reconoce las órdenes de esta shell (`133;C;k=…`): sin exportar,
+# para que lo que se ejecute no la vea.
+_midterm_k=${MIDTERM_KEY-}
+builtin unset MIDTERM_KEY
 
 # ¿Se ha ejecutado algo desde el último prompt? Lo marca PS0, que solo se pinta antes de
 # ejecutar una orden (no con una línea vacía): una expansión de parámetros en el índice de un
@@ -91,7 +95,7 @@ _midterm_preexec() {
   fi
   # Con un espacio delante, midterm tampoco la ofrece en el menú de ↑.
   (( _midterm_nohist )) && sp=' '
-  builtin printf '\e]133;C;cmd=%s\a' "$sp${cmd//[[:cntrl:]]/ }"
+  builtin printf '\e]133;C;k=%s;cmd=%s\a' "$_midterm_k" "$sp${cmd//[[:cntrl:]]/ }"
 }
 
 # Al recuperar la sesión, midterm pide reanudar lo que corría en el panel (una conversación de
@@ -103,7 +107,7 @@ _midterm_run_now() {
   local cmd=$_midterm_run
   _midterm_run=
   builtin history -s -- "$cmd"
-  builtin printf '\e]133;A\a\e]133;B\a\e]133;C;cmd=%s\a' "${cmd//[[:cntrl:]]/ }"
+  builtin printf '\e]133;A\a\e]133;B\a\e]133;C;k=%s;cmd=%s\a' "$_midterm_k" "${cmd//[[:cntrl:]]/ }"
   builtin eval -- "$cmd"
   builtin printf '\e]133;D;%s\a' "$?"
 }

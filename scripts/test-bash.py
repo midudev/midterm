@@ -71,6 +71,7 @@ def main():
         "HISTFILE": f"{home}/.bash_history",
         "MIDTERM_BASH_UNEXPORT_HISTFILE": "1",
         "MIDTERM_RUN": "echo resumed",
+        "MIDTERM_KEY": "c0ffee",
     }
     out = run(
         ["bash", "--posix", "-l"],
@@ -83,6 +84,7 @@ def main():
             "\x1b[7717~echo hidden",
             'echo "hist=$(history | cut -c8- | tr "\\n" "|")"',
             'echo "state=$HISTFILE $(export -p | grep -c HISTFILE) $(shopt -o posix | tr -s " \\t" " ") $(shopt login_shell | tr -s " \\t" " ")"',
+            'echo "key=$(env | grep -c MIDTERM_KEY)"',
         ],
         env,
     )
@@ -92,13 +94,13 @@ def main():
     text = re.sub(r"\x1b\][^\x07]*\x07|\x1b\[[0-9;?]*[A-Za-z]", "", out).replace("\r", "")
 
     expected = [
-        "A", "B", "C;cmd=echo resumed", "D;0",
-        "A", "B", "C;cmd=echo profile=$FROM_PROFILE", "D;0",
-        "A", "B", "C;cmd=false", "D;1",
+        "A", "B", "C;k=c0ffee;cmd=echo resumed", "D;0",
+        "A", "B", "C;k=c0ffee;cmd=echo profile=$FROM_PROFILE", "D;0",
+        "A", "B", "C;k=c0ffee;cmd=false", "D;1",
         "A", "B",  # línea vacía: ni C ni D
-        "A", "B", "C;cmd=", "D;0",  # con espacio delante: fuera del historial, sin texto
-        "A", "B", "C;cmd=(exit 3)", "D;3",
-        "A", "B", "C;cmd= echo hidden", "D;0",  # la de midterm: con espacio, para que no salga en ↑
+        "A", "B", "C;k=c0ffee;cmd=", "D;0",  # con espacio delante: fuera del historial, sin texto
+        "A", "B", "C;k=c0ffee;cmd=(exit 3)", "D;3",
+        "A", "B", "C;k=c0ffee;cmd= echo hidden", "D;0",  # la de midterm: con espacio, para que no salga en ↑
     ]
     failures = []
     if dedup[: len(expected)] != expected:
@@ -111,6 +113,7 @@ def main():
         and "hidden|" not in text and "secret|" not in text,
         "HISTFILE tuyo y sin exportar, sin modo POSIX, de login": "state=" + home + "/.hist 0 posix off login_shell on" in text,
         "/etc/bash.bashrc una sola vez": text.count("To run a command as administrator") <= 1,
+        "la clave de las marcas no llega a lo que se ejecuta": "key=0" in text,
     }
     failures += [name for name, ok in checks.items() if not ok]
     if failures:

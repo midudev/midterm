@@ -544,6 +544,12 @@ impl Pane {
         if std::env::var_os("LANG").is_none() && std::env::var_os("LC_ALL").is_none() {
             env.insert("LANG".into(), default_lang().to_string());
         }
+        // La clave con la que la integración firma la orden de cada bloque (`133;C;k=…;cmd=…`): sin
+        // ella, cualquier salida (`cat`, `git log`, una máquina por ssh) podría colar una orden en
+        // el historial de ↑ y en «Repetir la última». Va siempre, también para quien carga la
+        // integración a mano; el script la guarda en una variable sin exportar y la quita.
+        let mark_key = mark_key();
+        env.insert("MIDTERM_KEY".into(), mark_key.clone());
         let mut args = vec!["-l".to_string()];
         if opts.integration && shell_name == "bash" && bash_is_modern(&shell) {
             if let Some(script) = shell_integration_files().map(|f| f.bash) {
@@ -613,10 +619,9 @@ impl Pane {
                 .name(format!("pty-read-{id}"))
                 .stack_size(64 * 1024)
                 .spawn(move || pty_reader(reader, &feeder))?;
-            std::thread::Builder::new()
-                .name(format!("pty-parse-{id}"))
-                .stack_size(256 * 1024)
-                .spawn(move || reader_loop(id, first_block, &inbox, shared, dirty, activity, reply, proxy))?;
+            std::thread::Builder::new().name(format!("pty-parse-{id}")).stack_size(256 * 1024).spawn(move || {
+                reader_loop(id, (first_block, mark_key), &inbox, shared, dirty, activity, reply, proxy)
+            })?;
         }
 
         Ok(Pane {
@@ -1045,10 +1050,27 @@ fn report_blur(s: &Shared, was: &mut bool, reply: &mpsc::Sender<Vec<u8>>) {
     *was = on;
 }
 
+/// Una clave nueva para las marcas de la shell de un panel (ver `Scanner::with_key`).
+fn mark_key() -> String {
+    let mut b = [0u8; 16];
+    if getrandom::fill(&mut b).is_err() {
+        // Sin el generador del sistema: SipHash con las claves aleatorias de std.
+        use std::hash::{BuildHasher, Hasher};
+        let half = |i: usize| {
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_usize(i);
+            h.finish().to_le_bytes()
+        };
+        b[..8].copy_from_slice(&half(0));
+        b[8..].copy_from_slice(&half(1));
+    }
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn reader_loop(
     id: usize,
-    first_block: u64,
+    (first_block, mark_key): (u64, String),
     inbox: &Inbox,
     shared: Arc<FairMutex<Shared>>,
     dirty: Arc<AtomicBool>,
@@ -1060,7 +1082,7 @@ fn reader_loop(
     let mut scratch = Vec::new();
     let mut events = Vec::new();
     let mut parser: Processor<StdSyncHandler> = Processor::new();
-    let mut scanner = Scanner::new();
+    let mut scanner = Scanner::with_key(mark_key.into_bytes());
     scanner.start_at(first_block);
     let mut focus_mode = false;
     let mut marks = crate::blocks::MarkWatch::default();
