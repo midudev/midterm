@@ -254,7 +254,7 @@ impl Frame {
     /// Añade un rectángulo (x, y, ancho, alto), recortado y sin lo tapado.
     fn push_rect(&mut self, layer: usize, b: [f32; 4], c: Color, radius: f32) {
         let fit = |w: f32, h: f32| radius.min(w / 2.0).min(h / 2.0).max(0.0);
-        if self.clip.is_none() && self.occluders.is_empty() {
+        if !self.hidden_part([b[0], b[1], b[0] + b[2], b[1] + b[3]]) {
             let l = &mut self.layers[layer];
             l.grow(b[0], b[1], b[2], b[3]);
             l.rects.extend_from_slice(&[b[0], b[1], b[2], b[3], c.0[0], c.0[1], c.0[2], c.0[3], fit(b[2], b[3])]);
@@ -281,7 +281,7 @@ impl Frame {
         if b[2] <= 0.0 || b[3] <= 0.0 {
             return;
         }
-        if self.clip.is_none() && self.occluders.is_empty() {
+        if !self.hidden_part([b[0], b[1], b[0] + b[2], b[1] + b[3]]) {
             let l = &mut self.layers[layer];
             l.grow(b[0], b[1], b[2], b[3]);
             l.glyphs.extend_from_slice(&[b[0], b[1], b[2], b[3], uv[0], uv[1], uv[2], uv[3], rgb[0], rgb[1], rgb[2], a.0, kind, a.1]);
@@ -617,6 +617,8 @@ impl Atlas {
 pub struct Glyphs {
     mask: Atlas,
     color: Atlas,
+    /// Acceso directo al alfabeto más frecuente, sin calcular un hash por celda.
+    ascii: [Option<GlyphEntry>; 95],
     cache: HashMap<(char, u8), Option<GlyphEntry>, BuildHasherDefault<GlyphHasher>>,
     atlas_reset: bool,
     /// Cambia cada vez que los atlas de glifos se rehacen: lo pintado con los de antes no vale.
@@ -628,6 +630,7 @@ impl Glyphs {
         Glyphs {
             mask: Atlas::new(1024, false),
             color: Atlas::new(256, true),
+            ascii: [None; 95],
             cache: HashMap::default(),
             atlas_reset: false,
             epoch: 1,
@@ -636,6 +639,7 @@ impl Glyphs {
 
     /// Vacía la caché de glifos (cambio de fuente, tamaño o escala).
     pub fn clear_glyphs(&mut self) {
+        self.ascii.fill(None);
         self.cache.clear();
         self.epoch += 1;
         // Atlas nuevos y de tamaño inicial (en macOS, con texturas nuevas: los frames en vuelo
@@ -650,6 +654,12 @@ impl Glyphs {
     }
 
     pub fn glyph(&mut self, fonts: &mut Fonts, c: char, style: u8) -> Option<GlyphEntry> {
+        let ascii = style == crate::font::REGULAR && (' '..='~').contains(&c);
+        if ascii {
+            if let Some(e) = self.ascii[c as usize - 32] {
+                return Some(e);
+            }
+        }
         if let Some(e) = self.cache.get(&(c, style)) {
             return *e;
         }
@@ -671,7 +681,11 @@ impl Glyphs {
         let uv = self.upload(color, g.width, g.height, &data)?;
         let entry =
             GlyphEntry { left: g.left as f32, top: g.top as f32, w: g.width as f32, h: g.height as f32, uv, color };
-        self.cache.insert((c, style), Some(entry));
+        if ascii {
+            self.ascii[c as usize - 32] = Some(entry);
+        } else {
+            self.cache.insert((c, style), Some(entry));
+        }
         Some(entry)
     }
 
@@ -767,6 +781,7 @@ impl Glyphs {
             None => {
                 atlas.grow_or_reset();
                 self.epoch += 1;
+                self.ascii.fill(None);
                 self.cache.retain(|_, e| e.map(|e| e.color != color).unwrap_or(true));
                 self.atlas_reset = true;
                 atlas.insert(w, h, data)

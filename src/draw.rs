@@ -709,6 +709,8 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
     // La rejilla, los chips y las coincidencias van en el mismo orden (fila, columna).
     let mut matches = matches.as_slice();
     let mut chip_cells = chips.iter().peekable();
+    let plain_fg = resolve(AnsiColor::Named(NamedColor::Foreground), theme, colors);
+    let plain_grid = !ctx.redact && selection.is_none() && matches.is_empty() && chips.is_empty();
     for ind in content.display_iter {
         let p = ind.point;
         let row = p.line.0 + offset;
@@ -716,6 +718,21 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
             continue;
         }
         let cell: &Cell = ind.cell;
+        // Salida de texto ordinaria: sin chips, marcas, atributos ni colores propios.
+        // Las celdas que necesiten composición siguen el recorrido completo.
+        if plain_grid
+            && cell.extra.is_none()
+            && cell.flags.difference(Flags::WRAPLINE).is_empty()
+            && cell.fg == AnsiColor::Named(NamedColor::Foreground)
+            && cell.bg == AnsiColor::Named(NamedColor::Background)
+            && cell.c.is_ascii()
+            && !(cursor_visible && p == cursor_pt)
+        {
+            if cell.c != ' ' && cell.c != '\t' {
+                ctx.glyph(L_TERM, cell.c, font::REGULAR, ox + p.column.0 as f32 * cw, oy + row as f32 * ch, plain_fg);
+            }
+            continue;
+        }
         if cell.extra.is_some() && row_marks[row as usize].is_none() {
             if let Some(l) = cell.hyperlink() {
                 row_marks[row as usize] = crate::scanner::parse_mark(l.uri()).map(|(id, _)| id);
