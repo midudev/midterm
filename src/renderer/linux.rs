@@ -12,10 +12,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use softbuffer::{Context, Rect, Surface};
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
 use super::soft::{self, Target};
-use super::{Frame, GlyphHasher, Glyphs, Sprites};
+use super::{Frame, Glyphs, Sprites};
 use crate::config::Color;
 
 type Shown = Surface<Arc<Window>, Arc<Window>>;
@@ -23,15 +24,20 @@ type Shown = Surface<Arc<Window>, Arc<Window>>;
 pub struct Renderer {
     glyphs: Glyphs,
     surface: Shown,
-    /// Lo pintado, BGRA premultiplicado: de aquí se copia a los buffers de softbuffer, que pueden
-    /// llegar con un frame viejo (o nada) dentro.
-    canvas: Vec<u8>,
+    x11: bool,
+    exposed: bool,
+    requested: std::cell::Cell<bool>,
     size: (usize, usize),
-    /// Resumen de cada baldosa de `canvas` (ver `soft::tiles_into`).
+    /// Resúmenes de los dos últimos frames presentados, no de los dos últimos intentos.
     tiles: Vec<u64>,
+    previous: Vec<u64>,
+    /// Solo las capturas de prueba conservan una copia de la ventana.
+    capture: Option<Vec<u8>>,
+    continuous_capture: bool,
+    verify: bool,
     tiles_scratch: Vec<u64>,
     dirty_scratch: Vec<bool>,
-    /// Zonas de `canvas` cambiadas desde el último frame enseñado.
+    /// Zonas cambiadas desde el último frame enseñado.
     damage: Vec<Rect>,
     /// La imagen de `Frame::image`: clave, ancho, alto y RGBA premultiplicado.
     image: Option<(u64, usize, usize, Vec<u8>)>,
@@ -85,18 +91,32 @@ fn next_blink(epoch: Instant, now: Instant) -> Option<Instant> {
         return None;
     }
     let (cycle, t) = (ms / PERIOD_MS, ms % PERIOD_MS);
-    let at = STEPS.iter().map(|&(at, _)| at).find(|&at| at > t).map_or((cycle + 1) * PERIOD_MS, |at| cycle * PERIOD_MS + at);
-    Some(epoch + Duration::from_millis(at))
+    let at = STEPS
+        .iter()
+        .map(|&(at, _)| at)
+        .find(|&at| at > t)
+        .map_or((cycle + 1) * PERIOD_MS + STEPS[1].0, |at| cycle * PERIOD_MS + at);
+    (at < CYCLES * PERIOD_MS).then(|| epoch + Duration::from_millis(at))
 }
 
 impl Renderer {
     pub fn new(window: &Arc<Window>) -> Result<Renderer, String> {
         let context = Context::new(window.clone()).map_err(|e| format!("softbuffer: {e}"))?;
         let surface = Surface::new(&context, window.clone()).map_err(|e| format!("softbuffer: {e}"))?;
+        let x11 = window
+            .window_handle()
+            .is_ok_and(|h| matches!(h.as_raw(), RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)));
+        let continuous_capture = std::env::var("MIDTERM_SCREENSHOT_NOW").is_ok();
         Ok(Renderer {
+            x11,
+            exposed: false,
+            requested: std::cell::Cell::new(false),
+            continuous_capture,
             glyphs: Glyphs::new(),
             surface,
-            canvas: Vec::new(),
+            previous: Vec::new(),
+            capture: continuous_capture.then(Vec::new),
+            verify: std::env::var("MIDTERM_RENDER").as_deref() == Ok("verify"),
             size: (0, 0),
             tiles: Vec::new(),
             tiles_scratch: Vec::new(),
@@ -123,6 +143,24 @@ impl Renderer {
         self.image = Some((key, w, h, rgba[..w * h * 4].to_vec()));
     }
 
+    pub fn expect_redraw(&self) {
+        self.requested.set(true);
+    }
+
+    /// winit también traduce Expose a RedrawRequested sin cambiar la visibilidad
+    /// (p. ej. al mover una ventana que tapa solo una parte de esta).
+    pub fn redraw_requested(&mut self) {
+        if !self.requested.replace(false) {
+            self.expose();
+        }
+    }
+
+    /// X11 puede perder el contenido de la ventana al taparla, aunque la memoria
+    /// compartida siga intacta. Al volver a verla se envía toda, sin volver a pintarla.
+    pub fn expose(&mut self) {
+        self.exposed = self.x11;
+    }
+
     /// Pinta el frame (solo las baldosas que han cambiado) y lo enseña. False si no se pudo.
     pub fn draw(&mut self, frame: &Frame, width: u32, height: u32, clear: Color, _sync: bool) -> bool {
         let now = Instant::now();
@@ -133,7 +171,7 @@ impl Renderer {
                 return false;
             }
             self.size = (w, h);
-            self.canvas = vec![0; w * h * 4];
+            self.previous.clear();
             self.tiles.clear();
         }
         self.anim.blink = frame.blink;
@@ -148,63 +186,81 @@ impl Renderer {
         let seed = clear.iter().fold(self.glyphs.epoch ^ image_key.unwrap_or(0), |s, f| {
             (s.rotate_left(7) ^ f.to_bits() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
         });
-        let mut hashes = std::mem::take(&mut self.tiles_scratch);
-        soft::tiles_into(&mut hashes, frame, w, h, seed, cursor);
-        mix_sprites(&mut hashes, frame, w, h);
-        let cols = w.div_ceil(soft::TILE);
-        let mut dirty = std::mem::take(&mut self.dirty_scratch);
-        // Solo se repintan (y se mandan al compositor) las baldosas que han cambiado.
-        let dmg = soft::damage_into(&mut dirty, &self.tiles, &hashes, cols);
-        if dmg.changed > 0 {
-            let scene = soft::Scene {
-                frame,
-                mask: self.glyphs.mask.pixels(),
-                color: self.glyphs.color.pixels(),
-                image: self.image.as_ref().map(|(_, w, h, px)| (px.as_slice(), *w, *h)),
-                clear,
-            };
-            let mut t = Target { px: &mut self.canvas, stride: w * 4, w, h };
-            soft::repaint(&mut t, &dmg, &scene, cursor, Sprites::Now);
-            dmg.each((w, h), [0.0, 0.0, w as f32, h as f32], |[x0, y0, x1, y1]| {
-                self.damage.push(Rect {
-                    x: x0 as u32,
-                    y: y0 as u32,
-                    width: NonZeroU32::new((x1 - x0) as u32).unwrap_or(NonZeroU32::MIN),
-                    height: NonZeroU32::new((y1 - y0) as u32).unwrap_or(NonZeroU32::MIN),
-                });
-            });
-        }
-        self.dirty_scratch = dirty;
-        std::mem::swap(&mut self.tiles, &mut hashes);
-        self.tiles_scratch = hashes;
-        if self.damage.is_empty() {
+        let hashes = &mut self.tiles_scratch;
+        soft::tiles_into(hashes, frame, w, h, seed, cursor);
+        if hashes == &self.tiles && !self.exposed && self.capture.as_ref().is_none_or(|px| !px.is_empty()) {
             return true;
         }
-        self.present()
-    }
 
-    /// Copia lo que ha cambiado de `canvas` al buffer de softbuffer y lo enseña. Un buffer que no
-    /// es el del frame anterior (los compositores alternan dos o tres) se copia entero.
-    fn present(&mut self) -> bool {
-        let (w, h) = self.size;
+        // El compositor necesita saber qué cambia respecto a la ventana que está enseñando.
+        // El buffer que nos presta, en cambio, puede contener un frame anterior (Wayland).
+        let cols = w.div_ceil(soft::TILE);
+        let full = [0.0, 0.0, w as f32, h as f32];
+        let visible = soft::damage_into(&mut self.dirty_scratch, &self.tiles, hashes, cols);
+        self.damage.clear();
+        visible.each((w, h), full, |[x0, y0, x1, y1]| {
+            self.damage.push(Rect {
+                x: x0 as u32,
+                y: y0 as u32,
+                width: NonZeroU32::new((x1 - x0) as u32).unwrap(),
+                height: NonZeroU32::new((y1 - y0) as u32).unwrap(),
+            });
+        });
+
         let Ok(mut buf) = self.surface.buffer_mut() else { return false };
-        let whole = buf.age() != 1;
-        let full = [Rect { x: 0, y: 0, width: NonZeroU32::new(w as u32).unwrap(), height: NonZeroU32::new(h as u32).unwrap() }];
-        let rects: &[Rect] = if whole { &full } else { &self.damage };
-        for r in rects {
-            let (x0, x1) = (r.x as usize, (r.x + r.width.get()) as usize);
-            for y in r.y as usize..(r.y + r.height.get()) as usize {
-                let src = &self.canvas[(y * w + x0) * 4..(y * w + x1) * 4];
-                let dst = &mut buf[y * w + x0..y * w + x1];
-                for (d, s) in dst.iter_mut().zip(src.as_chunks::<4>().0) {
-                    // B G R A en memoria → 0RGB.
-                    *d = u32::from_le_bytes([s[0], s[1], s[2], 0]);
+        let age = buf.age();
+        let repaint = if age == 1 {
+            visible
+        } else {
+            let old = if age == 2 { self.previous.as_slice() } else { &[] };
+            soft::damage_into(&mut self.dirty_scratch, old, hashes, cols)
+        };
+        let scene = soft::Scene {
+            frame,
+            mask: self.glyphs.mask.pixels(),
+            color: self.glyphs.color.pixels(),
+            image: self.image.as_ref().map(|(_, w, h, px)| (px.as_slice(), *w, *h)),
+            clear,
+        };
+        // La mezcla solo lee los píxeles de las baldosas que antes ha rellenado de fondo.
+        // El byte alto de las demás ya es cero, como pide softbuffer (0RGB).
+        let mut t = Target { px: bytemuck::cast_slice_mut(&mut buf), stride: w * 4, w, h };
+        soft::repaint(&mut t, &repaint, &scene, cursor, Sprites::Now);
+        repaint.each((w, h), full, |[x0, y0, x1, y1]| {
+            for y in y0..y1 {
+                for px in &mut buf[y * w + x0..y * w + x1] {
+                    *px = px.to_le() & 0x00ff_ffff;
                 }
             }
+        });
+        if self.verify {
+            let mut reference = vec![0; w * h * 4];
+            let mut t = Target { px: &mut reference, stride: w * 4, w, h };
+            soft::paint(&mut t, [0, 0, w, h], [0.0, 0.0], &scene, cursor, Sprites::Now);
+            let diff = reference
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(buf.iter())
+                .filter(|(p, q)| u32::from_le_bytes(**p) & 0x00ff_ffff != **q)
+                .count();
+            eprintln!("verify: {diff} distintos (age={age}, {} baldosas)", repaint.changed);
         }
-        let shown = if whole { buf.present() } else { buf.present_with_damage(&self.damage) };
-        self.damage.clear();
-        shown.is_ok()
+        if let Some(px) = &mut self.capture {
+            px.clear();
+            px.extend(buf.iter().flat_map(|v| [(*v >> 16) as u8, (*v >> 8) as u8, *v as u8, 255]));
+        }
+        let shown =
+            if self.exposed || self.damage.is_empty() { buf.present() } else { buf.present_with_damage(&self.damage) };
+        if shown.is_err() {
+            self.previous.clear();
+            self.tiles.clear();
+            return false;
+        }
+        self.exposed = false;
+        std::mem::swap(&mut self.previous, &mut self.tiles);
+        std::mem::swap(&mut self.tiles, hashes);
+        true
     }
 
     /// Todo va por CPU: no hay GPU a la que pasar las transiciones.
@@ -227,43 +283,18 @@ impl Renderer {
     }
 
     /// Lee el último frame (para capturas de prueba): RGBA, fila de arriba primero.
-    pub fn read_pixels(&self, width: u32, height: u32) -> Vec<u8> {
+    pub fn read_pixels(&mut self, width: u32, height: u32) -> Vec<u8> {
         let (w, h) = (width as usize, height as usize);
         if self.size != (w, h) {
             return vec![0; w * h * 4];
         }
-        let mut out = self.canvas.clone();
-        for px in out.as_chunks_mut::<4>().0 {
-            px.swap(0, 2); // BGRA → RGBA
-        }
-        out
+        let shot = if self.continuous_capture { self.capture.clone() } else { self.capture.take() };
+        shot.filter(|px| px.len() == w * h * 4).unwrap_or_else(|| vec![0; w * h * 4])
     }
-}
 
-/// Mezcla en el resumen de cada baldosa el paso que toca de los dibujos animados que la tocan:
-/// `tiles_into` no los cuenta (en macOS van en sus capas).
-fn mix_sprites(tiles: &mut [u64], frame: &Frame, w: usize, h: usize) {
-    use std::hash::{Hash, Hasher};
-    let cols = w.div_ceil(soft::TILE);
-    let rows = h.div_ceil(soft::BAND);
-    for (k, s) in frame.sprites.iter().enumerate() {
-        let [x, y, sw, sh] = s.rect;
-        if x + sw <= 0.0 || y + sh <= 0.0 || x >= w as f32 || y >= h as f32 || cols == 0 || rows == 0 {
-            continue;
-        }
-        let mut hs = GlyphHasher::default();
-        (k, s.now, s.layer).hash(&mut hs);
-        let v = hs.finish();
-        let c0 = (x.max(0.0) as usize / soft::TILE).min(cols - 1);
-        let c1 = (((x + sw).max(0.0) as usize) / soft::TILE).min(cols - 1);
-        let b0 = (y.max(0.0) as usize / soft::BAND).min(rows - 1);
-        let b1 = (((y + sh).max(0.0) as usize) / soft::BAND).min(rows - 1);
-        for b in b0..=b1 {
-            for c in c0..=c1 {
-                let t = &mut tiles[b * cols + c];
-                *t = (t.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95) | 1;
-            }
-        }
+    #[cfg(feature = "bench")]
+    pub fn request_capture(&mut self) {
+        self.capture = Some(Vec::new());
     }
 }
 
@@ -296,9 +327,28 @@ mod tests {
         assert!(cursor_on(epoch, at(PERIOD_MS + 1)));
         // El próximo cambio, del encendido al apagado y del apagado al ciclo siguiente.
         assert_eq!(next_blink(epoch, at(1)), Some(at(STEPS[1].0)));
-        assert_eq!(next_blink(epoch, at(STEPS[2].0)), Some(at(PERIOD_MS)));
+        assert_eq!(next_blink(epoch, at(STEPS[2].0)), Some(at(PERIOD_MS + STEPS[1].0)));
+        assert_eq!(next_blink(epoch, at((crate::blink::CYCLES - 1) * PERIOD_MS + STEPS[2].0)), None);
         // Tras los ciclos, fijo.
         assert_eq!(next_blink(epoch, at(crate::blink::CYCLES * PERIOD_MS)), None);
+    }
+
+    #[test]
+    fn sprite_damage_tracks_its_pixels_even_with_the_same_step() {
+        let tiles = |x, color| {
+            let mut f = Frame::new();
+            f.begin_sprite(super::super::L_UI, [x, 1.0, 10.0, 10.0], 80, 0);
+            f.sprite_step();
+            f.sprite_rounded(x, 1.0, 10.0, 10.0, 0.0, color);
+            let mut out = Vec::new();
+            soft::tiles_into(&mut out, &f, 256, 64, 1, true);
+            out
+        };
+        let red = Color::rgb(255, 0, 0);
+        let before = tiles(1.0, red);
+        for after in [tiles(2.0, red), tiles(1.0, Color::rgb(0, 255, 0))] {
+            assert_eq!(soft::damage(&before, &after, 2).0, [true, false, false, false]);
+        }
     }
 
     #[test]

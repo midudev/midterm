@@ -247,7 +247,7 @@ impl App {
     pub(super) fn redraw_all(&self) {
         self.redraw();
         for g in self.others.iter().filter_map(|w| w.gfx.as_ref()) {
-            g.window.request_redraw();
+            g.request_redraw();
         }
     }
 
@@ -259,7 +259,7 @@ impl App {
         }
         let shows = |w: &&Win| w.tabs.get(w.active).is_some_and(|t| t.root.contains(pid));
         if let Some(g) = self.others.iter().find(shows).and_then(|w| w.gfx.as_ref()) {
-            g.window.request_redraw();
+            g.request_redraw();
         }
     }
 

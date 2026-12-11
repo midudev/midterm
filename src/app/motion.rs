@@ -477,17 +477,6 @@ impl App {
         }
     }
 
-    /// Un frame por paso mientras dura el cambio de espacio.
-    pub(super) fn space_anim_wake(&mut self) -> Option<Instant> {
-        let anim = self.space_anim.as_ref()?;
-        self.redraw();
-        if anim.progress() >= 1.0 {
-            self.space_anim = None;
-            return None;
-        }
-        Some(Instant::now() + FRAME)
-    }
-
     /// Abre o cierra la barra lateral con `change`, animándolo (`SideAnim`).
     pub(super) fn animate_sidebar(&mut self, change: impl FnOnce(&mut App)) {
         let from = self.side_shown().map_or((self.sidebar_width(), self.space_bar_inset()), |(w, inset, _)| (w, inset));
@@ -512,25 +501,29 @@ impl App {
         Some((at(a.from_w, w).round(), at(a.from_inset, inset).round(), a.from_w.max(w)))
     }
 
-    pub(super) fn side_anim_wake(&mut self) -> Option<Instant> {
-        self.side_anim.as_ref()?;
-        self.redraw();
+    /// Una sola petición de frame aunque se muevan a la vez la barra, los paneles y la pestaña.
+    pub(super) fn tick_motion(&mut self) {
+        if self.space_anim.is_none() && self.layout_anim.is_none() && self.side_anim.is_none() {
+            return;
+        }
+        if self.space_anim.as_ref().is_some_and(|a| a.progress() >= 1.0) {
+            self.space_anim = None;
+        }
+        if self.layout_anim.as_ref().is_some_and(|a| a.start.elapsed() >= duration()) {
+            self.layout_anim = None;
+        }
         if self.side_shown().is_none() {
             self.side_anim = None;
-            return None;
         }
-        Some(Instant::now() + FRAME)
-    }
-
-    /// Un frame por paso mientras dura la transición, y el último para dejarlo quieto.
-    pub(super) fn layout_anim_wake(&mut self) -> Option<Instant> {
-        let anim = self.layout_anim.as_ref()?;
-        self.redraw();
-        if anim.start.elapsed() >= duration() {
+        if self.occluded {
+            self.space_anim = None;
             self.layout_anim = None;
-            return None;
+            self.side_anim = None;
+        } else if self.space_anim.is_some() || self.layout_anim.is_some() || self.side_anim.is_some() {
+            self.animate_after(FRAME);
+        } else {
+            self.redraw();
         }
-        Some(Instant::now() + FRAME)
     }
 }
 

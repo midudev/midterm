@@ -42,6 +42,8 @@ qrcode = { version = "0.14", default-features = false }
 [target.'cfg(target_os = "linux")'.dependencies]
 # Enseñar en la ventana (Wayland o X11, también WSLg) lo que pinta la CPU (`renderer/linux.rs`).
 # Las bibliotecas del sistema se cargan al arrancar (`dlopen`): el binario no depende de ellas.
+# Vista segura de los píxeles de softbuffer como bytes BGRA. Ya viene con winit.
+bytemuck = "1"
 softbuffer = { version = "0.4", default-features = false, features = ["wayland", "wayland-dlopen", "x11", "x11-dlopen"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

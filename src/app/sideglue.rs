@@ -94,11 +94,9 @@ impl App {
             (a, b) => a.or(b),
         };
         if self.sidebar.animating(now) {
-            self.redraw();
-            Some(now + Duration::from_millis(16))
-        } else {
-            next
+            self.animate_after(Duration::from_millis(16));
         }
+        next
     }
 
     pub(super) fn tick_sidebar_usage(&mut self, now: Instant) -> Option<Instant> {

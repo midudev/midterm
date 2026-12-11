@@ -103,7 +103,8 @@ fn trim(a: f32, b: f32, cut0: f32, cut1: f32) -> (f32, f32) {
 /// tira, y Core Animation los va pasando sin frames nuevos.
 struct Sprite {
     layer: usize,
-    /// Zona que ocupa, en píxeles.
+    /// Zona que ocupa la capa de Core Animation.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     rect: [f32; 4],
     /// Sus pasos en `Frame::sprite_steps`.
     steps: std::ops::Range<usize>,

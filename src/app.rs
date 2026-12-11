@@ -63,8 +63,18 @@ struct Gfx {
     /// Compartida con el renderer en Linux (softbuffer la necesita mientras viva).
     window: std::sync::Arc<Window>,
     renderer: Renderer,
+    last_frame: Instant,
+    animation_due: Option<Instant>,
     fonts: Fonts,
     scale: f32,
+}
+
+impl Gfx {
+    fn request_redraw(&self) {
+        #[cfg(target_os = "linux")]
+        self.renderer.expect_redraw();
+        self.window.request_redraw();
+    }
 }
 
 struct Tab {
@@ -622,7 +632,7 @@ impl App {
         let scale = window.scale_factor() as f32;
         let fonts = Fonts::load(self.cfg.font_family.as_deref(), self.font_size(), scale, self.cfg.line_height)?;
         window.set_ime_allowed(true);
-        Ok(Gfx { window, renderer, fonts, scale })
+        Ok(Gfx { window, renderer, fonts, scale, last_frame: Instant::now(), animation_due: None })
     }
 
     fn font_size(&self) -> f32 {
@@ -643,7 +653,17 @@ impl App {
 
     fn redraw(&self) {
         if let Some(g) = &self.gfx {
-            g.window.request_redraw();
+            g.request_redraw();
+        }
+    }
+
+    /// `request_redraw` despierta el bucle de eventos aunque tenga un WaitUntil. Para
+    /// animaciones se comparte un plazo por ventana. El teclado, el ratón y el PTY siguen
+    /// pidiendo su frame al instante. El último paso se pinta aunque ya haya acabado la curva.
+    fn animate_after(&mut self, interval: Duration) {
+        if let Some(g) = self.gfx.as_mut().filter(|_| !self.occluded) {
+            let at = g.last_frame + interval;
+            g.animation_due = Some(g.animation_due.map_or(at, |t| t.min(at)));
         }
     }
 
@@ -3841,6 +3861,8 @@ impl App {
         let left_z = |id: usize| left_floats.iter().position(|(i, _)| *i == id).map_or(0, |i| i + 1);
         let transition = self.layout_anim.is_some() || self.space_anim.is_some() || sliding.is_some();
         let Some(g) = self.gfx.as_mut() else { return };
+        g.last_frame = now;
+        g.animation_due = None;
         // Una transición repinta casi toda la ventana en cada frame: por Metal desde el primero
         // (por CPU, los primeros irían a la mitad de frames por segundo).
         if transition {
@@ -4282,7 +4304,7 @@ impl App {
         if (!occluded || screenshot_now.is_some())
             && !g.renderer.draw(&self.frame, size.width, size.height, clear, sync)
         {
-            g.window.request_redraw();
+            g.request_redraw();
         }
 
         if let Some((x, y)) = cursor_px {
@@ -4637,7 +4659,13 @@ impl ApplicationHandler<UserEvent> for App {
         }
         match event {
             WindowEvent::CloseRequested => self.close_window(),
-            WindowEvent::RedrawRequested => self.render(false),
+            WindowEvent::RedrawRequested => {
+                #[cfg(target_os = "linux")]
+                if let Some(g) = &mut self.gfx {
+                    g.renderer.redraw_requested();
+                }
+                self.render(false);
+            },
             WindowEvent::Resized(size) => {
                 self.relayout();
                 // Se pinta ya, sin esperar al repintado pedido: macOS manda un `Resized` por cada
@@ -4669,6 +4697,10 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Occluded(o) => {
                 self.occluded = o && !bench::ignore_occlusion();
                 if !o {
+                    #[cfg(target_os = "linux")]
+                    if let Some(g) = &mut self.gfx {
+                        g.renderer.expose();
+                    }
                     self.center_window_buttons();
                     self.redraw();
                 }
@@ -4901,9 +4933,7 @@ impl App {
                 self.redraw();
             } else if now < entered || now >= leaves {
                 // Entrando o yéndose: un frame por paso.
-                self.redraw();
-                let next = now + crate::anim::FRAME;
-                wake = Some(wake.map_or(next, |w: Instant| w.min(next)));
+                self.animate_after(crate::anim::FRAME);
             } else {
                 wake = Some(wake.map_or(leaves, |w: Instant| w.min(leaves)));
             }
@@ -4946,43 +4976,28 @@ impl App {
         if let Some(next) = self.flash_wake() {
             wake = Some(wake.map_or(next, |w: Instant| w.min(next)));
         }
-        if let Some(next) = self.layout_anim_wake() {
-            wake = Some(wake.map_or(next, |w: Instant| w.min(next)));
-        }
-        if let Some(next) = self.space_anim_wake() {
-            wake = Some(wake.map_or(next, |w: Instant| w.min(next)));
-        }
-        if let Some(next) = self.side_anim_wake() {
-            wake = Some(wake.map_or(next, |w: Instant| w.min(next)));
-        }
-        // La paleta o las preferencias abriéndose, o un botón encendiéndose o apagándose bajo el
-        // ratón: un frame por paso.
+        self.tick_motion();
         let now = Instant::now();
-        if self.hovers.moving(now) && !self.occluded {
+        if self.home_leaving.is_some() && (self.home_leaving_alpha(now).is_none() || self.occluded) {
+            self.home_leaving = None;
             self.redraw();
-            let next = now + crate::anim::FRAME;
-            wake = Some(wake.map_or(next, |w: Instant| w.min(next)));
-        }
-        if self.home_leaving.is_some() {
-            self.redraw();
-            if self.home_leaving_alpha(now).is_some() && !self.occluded {
-                let next = now + crate::anim::FRAME;
-                wake = Some(wake.map_or(next, |w: Instant| w.min(next)));
-            } else {
-                self.home_leaving = None;
-            }
-        }
-        let opening = self.palette.as_ref().map(|p| p.opened).into_iter().chain(self.prefs.as_ref().map(|p| p.opened));
-        if opening.into_iter().any(|at| crate::anim::opening(at, now) < 1.0) && !self.occluded {
-            self.redraw();
-            let next = now + crate::anim::FRAME;
-            wake = Some(wake.map_or(next, |w: Instant| w.min(next)));
         }
         self.prune_dying();
-        if self.space_motion.moving(Instant::now()) && !self.occluded {
-            self.redraw();
-            let next = Instant::now() + crate::anim::FRAME;
-            wake = Some(wake.map_or(next, |w: Instant| w.min(next)));
+        let opening = self.palette.as_ref().map(|p| p.opened).into_iter().chain(self.prefs.as_ref().map(|p| p.opened));
+        if self.hovers.moving(now)
+            || self.home_leaving.is_some()
+            || opening.into_iter().any(|at| crate::anim::opening(at, now) < 1.0)
+            || self.space_motion.moving(now)
+        {
+            self.animate_after(crate::anim::FRAME);
+        }
+        if let Some((g, at)) = self.gfx.as_mut().and_then(|g| g.animation_due.map(|at| (g, at))) {
+            if now >= at {
+                g.animation_due = None;
+                g.request_redraw();
+            } else {
+                wake = Some(wake.map_or(at, |w| w.min(at)));
+            }
         }
         // Fundido de los chips del primer prompt: un frame por paso mientras dura.
         let fade = self.prompt_fade();
@@ -5335,6 +5350,10 @@ impl App {
                     Some("pixels") => {
                         if let Some(path) = it.next().map(str::to_string) {
                             self.occluded = false;
+                            #[cfg(target_os = "linux")]
+                            if let Some(g) = &mut self.gfx {
+                                g.renderer.request_capture();
+                            }
                             self.render(true);
                             if let Some(g) = &mut self.gfx {
                                 let size = g.window.inner_size();

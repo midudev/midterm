@@ -361,11 +361,11 @@ impl App {
         self.notices.retain(|n| n.until > now || Some(n.pane) == held);
         // Mientras alguno entra, se va o cambia de hueco, un frame por paso.
         let moving = self.notices.iter().any(|n| n.animating(now, Some(n.pane) == held));
-        if self.notices.len() != before || moving {
+        if self.notices.len() != before {
             self.redraw_all();
         }
         if moving {
-            at(now + FLASH_FRAME);
+            self.animate_after(FLASH_FRAME);
         }
         // Y si no, hasta que al primero le toque irse.
         // (Sin animaciones no se va deslizándose: se quita al caducar.)
@@ -732,15 +732,16 @@ impl App {
     /// Frames del destello: uno por paso mientras dura y el último para borrarlo.
     pub(super) fn flash_wake(&mut self) -> Option<Instant> {
         self.flash?;
-        self.redraw();
         if self.flash_alpha().is_none() {
             self.flash = None;
+            self.redraw();
             return None;
         }
         if crate::anim::off() {
             return self.flash.map(|(_, start)| start + FLASH_IN + FLASH_OUT);
         }
-        Some(Instant::now() + FLASH_FRAME)
+        self.animate_after(FLASH_FRAME);
+        None
     }
 
     /// ⌘J: al agente del último aviso o, si no hay, al que más te necesita y no estás viendo.

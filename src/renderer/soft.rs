@@ -76,27 +76,37 @@ pub fn tiles_into(out: &mut Vec<u64>, frame: &Frame, w: usize, h: usize, seed: u
         if i == L_CURSOR && !cursor {
             continue;
         }
-        for (data, stride) in [(&l.rects, RECT_STRIDE), (&l.glyphs, GLYPH_STRIDE)] {
-            for inst in data.chunks_exact(stride) {
-                let (x0, x1) = (inst[0], inst[0] + inst[2]);
-                let (y0, y1) = (inst[1], inst[1] + inst[3]);
-                if y1 <= 0.0 || y0 >= h as f32 || x1 <= 0.0 || x0 >= w as f32 {
-                    continue;
-                }
-                let mut v = (i * 31 + stride) as u64;
-                for f in inst {
-                    v = (v.rotate_left(5) ^ f.to_bits() as u64).wrapping_mul(K);
-                }
-                let b0 = (y0.max(0.0) as usize / BAND).min(rows - 1);
-                let b1 = (y1.max(0.0) as usize / BAND).min(rows - 1);
-                let c0 = (x0.max(0.0) as usize / TILE).min(cols - 1);
-                let c1 = (x1.max(0.0) as usize / TILE).min(cols - 1);
-                for row in out[b0 * cols..(b1 + 1) * cols].chunks_exact_mut(cols) {
-                    for t in &mut row[c0..=c1] {
-                        *t = (t.rotate_left(5) ^ v).wrapping_mul(K);
-                    }
+        // La longitud constante permite desenrollar el hash de cada instancia. En Linux
+        // cuentan también la posición, el color y la forma del paso visible de cada indicador.
+        let mut add = |inst: &[f32]| {
+            let (x0, x1) = (inst[0], inst[0] + inst[2]);
+            let (y0, y1) = (inst[1], inst[1] + inst[3]);
+            if y1 <= 0.0 || y0 >= h as f32 || x1 <= 0.0 || x0 >= w as f32 {
+                return;
+            }
+            let mut v = (i * 31 + inst.len()) as u64;
+            for f in inst {
+                v = (v.rotate_left(5) ^ f.to_bits() as u64).wrapping_mul(K);
+            }
+            let b0 = y0 as usize / BAND;
+            let b1 = (y1 as usize / BAND).min(rows - 1);
+            let c0 = x0 as usize / TILE;
+            let c1 = (x1 as usize / TILE).min(cols - 1);
+            for row in out[b0 * cols..(b1 + 1) * cols].chunks_exact_mut(cols) {
+                for t in &mut row[c0..=c1] {
+                    *t = (t.rotate_left(5) ^ v).wrapping_mul(K);
                 }
             }
+        };
+        for r in l.rects.as_chunks::<RECT_STRIDE>().0 {
+            add(r);
+        }
+        #[cfg(target_os = "linux")]
+        for r in frame.sprite_rects_in(i, Sprites::Now) {
+            add(r);
+        }
+        for g in l.glyphs.as_chunks::<GLYPH_STRIDE>().0 {
+            add(g);
         }
     }
 }
@@ -105,6 +115,7 @@ pub fn tiles_into(out: &mut Vec<u64>, frame: &Frame, w: usize, h: usize, seed: u
 pub struct Damage<'a> {
     cols: usize,
     dirty: &'a [bool],
+    bounds: [f32; 4],
     /// Cuántas son.
     pub changed: usize,
 }
@@ -120,7 +131,18 @@ pub fn damage_into<'a>(dirty: &'a mut Vec<bool>, old: &[u64], new: &[u64], cols:
         dirty.push(d);
         changed += d as usize;
     }
-    Damage { cols, dirty, changed }
+    // Una sola caja para descartar de golpe el texto que queda lejos del cambio.
+    let mut bounds = [usize::MAX, usize::MAX, 0, 0];
+    for (b, row) in dirty.chunks_exact(cols.max(1)).enumerate() {
+        if let Some(first) = row.iter().position(|&d| d) {
+            let last = row.iter().rposition(|&d| d).unwrap();
+            bounds[0] = bounds[0].min(first * TILE);
+            bounds[1] = bounds[1].min(b * BAND);
+            bounds[2] = bounds[2].max((last + 1) * TILE);
+            bounds[3] = (b + 1) * BAND;
+        }
+    }
+    Damage { cols, dirty, changed, bounds: bounds.map(|v| v as f32) }
 }
 
 #[cfg(test)]
@@ -134,6 +156,10 @@ impl Damage<'_> {
     /// Llama a `f` con cada tramo de baldosas seguidas (x0, y0, x1, y1 en píxeles de una
     /// superficie de `w`×`h`) que hay que repintar en la zona del frame `x0..x1` × `y0..y1`.
     pub(super) fn each(&self, (w, h): (usize, usize), [x0, y0, x1, y1]: [f32; 4], mut f: impl FnMut([usize; 4])) {
+        let [left, top, right, bottom] = self.bounds;
+        if x1 <= left || y1 <= top || x0 >= right || y0 >= bottom {
+            return;
+        }
         let rows = self.dirty.len() / self.cols.max(1);
         if rows == 0 || y1 <= 0.0 || y0 >= h as f32 || x1 <= 0.0 || x0 >= w as f32 {
             return;
@@ -166,6 +192,12 @@ impl Damage<'_> {
 /// pasa en uno no repinta el otro, y las zonas vacías que siguen vacías tampoco se rellenan. De
 /// los dibujos animados, lo que diga `sprites` (en macOS, ninguno: van en sus capas).
 pub fn repaint(t: &mut Target, dmg: &Damage, sc: &Scene, cursor: bool, sprites: Sprites) {
+    if dmg.changed == 0 {
+        return;
+    }
+    if dmg.changed == dmg.dirty.len() {
+        return paint(t, [0, 0, t.w, t.h], [0.0, 0.0], sc, cursor, sprites);
+    }
     let size = (t.w, t.h);
     let whole = [0.0, 0.0, t.w as f32, t.h as f32];
     let c = sc.clear;
@@ -234,8 +266,6 @@ fn edge(v: f32, lo: usize, hi: usize) -> usize {
 /// Pinta en la zona `clip` (x0, y0, x1, y1) de `t` lo que el frame tiene ahí, siendo `origin`
 /// el punto del frame que cae en la esquina de `t`: primero el fondo y luego las capas en orden.
 /// El cursor de `L_CURSOR`, solo con `cursor`; de los dibujos animados, lo que diga `sprites`.
-// En Linux todo se repinta por baldosas (`repaint`).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn paint(t: &mut Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, cursor: bool, sprites: Sprites) {
     let clip = [clip[0].min(t.w), clip[1].min(t.h), clip[2].min(t.w), clip[3].min(t.h)];
     if clip[0] >= clip[2] || clip[1] >= clip[3] {
@@ -545,6 +575,37 @@ mod tests {
             rect(&mut Target { px: &mut got, stride: w * 4, w, h }, [0, 0, w, h], [0.0, 0.0], r, &Flat::of(r));
             reference(&mut want, w, h, r);
             assert!(got == want, "{r:?}");
+        }
+    }
+
+    #[test]
+    fn alternating_buffers_match_full_paint_at_tile_edges() {
+        use crate::config::Color;
+        use crate::renderer::L_TERM;
+        let (w, h) = (2 * TILE + 13, 3 * BAND + 7);
+        let mut buffers = [canvas(w, h), canvas(w, h)];
+        let mut keys = [Vec::new(), Vec::new()];
+        let mut hashes = Vec::new();
+        let mut dirty = Vec::new();
+        let mut expected = canvas(w, h);
+        for n in 0..64 {
+            let mut f = Frame::new();
+            let x = [-3.5, 0.0, 120.5, 128.0, 238.25, 253.5, 268.0, 272.0][n / 8];
+            let y = [0.0, 31.5, 32.0, 63.5, 95.75, 96.0, 102.0, 103.0][n % 8];
+            f.rect(L_TERM, 1.0, 2.0, 264.0, 99.0, Color([0.3, 0.4, 0.9, 0.6]));
+            f.rounded(L_TERM, x, y, 18.0, 16.0, 6.0, Color([0.9, 0.4, 0.0, 0.55]));
+            f.rect(L_CURSOR, 2.0, 4.0, 2.0, 18.0, Color::rgb(235, 240, 240));
+            let cursor = n % 3 == 0;
+            let i = n % 2;
+            tiles_into(&mut hashes, &f, w, h, 1, cursor);
+            let dmg = damage_into(&mut dirty, &keys[i], &hashes, w.div_ceil(TILE));
+            let sc = Scene { frame: &f, mask: (&[], 0), color: (&[], 0), image: None, clear: [0.1, 0.2, 0.3, 1.0] };
+            let mut t = Target { px: &mut buffers[i], stride: w * 4, w, h };
+            repaint(&mut t, &dmg, &sc, cursor, Sprites::None);
+            std::mem::swap(&mut keys[i], &mut hashes);
+            let mut t = Target { px: &mut expected, stride: w * 4, w, h };
+            paint(&mut t, [0, 0, w, h], [0.0, 0.0], &sc, cursor, Sprites::None);
+            assert!(buffers[i] == expected, "frame {n}, x={x}, y={y}");
         }
     }
 
