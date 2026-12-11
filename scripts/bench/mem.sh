@@ -22,7 +22,7 @@ for s in "$@"; do
       cmd "resize 20"; sleep 15; measure $TAG-resize-15s ;;
     tabs) # reposo, abrir 5 pestañas que llenan su scrollback, cerrarlas: a los 15 s
       launch "$BIN" tabs || continue; sleep 10; measure $TAG-tabs-antes
-      for i in 1 2 3 4 5; do cmd tab; sleep 1.5; done; sleep 3; measure $TAG-tabs-abiertas
+      for i in 1 2 3 4 5; do cmd "do newspace"; sleep 1.5; done; sleep 3; measure $TAG-tabs-abiertas
       [ "$(wc -l < "$O/filled")" -eq 5 ] || echo "# tabs: solo $(wc -l < "$O/filled") pestañas llenas"
       for i in 1 2 3 4 5; do cmd closetab; sleep 0.3; done; sleep 15; measure $TAG-tabs-cerradas ;;
     windows) # dos ventanas en reposo: a los 20 s
@@ -30,7 +30,7 @@ for s in "$@"; do
     panels) # los tres paneles inteligentes abiertos (se refrescan cada 1–3 s): a los 20 s
       launch "$BIN" idle || continue; sleep 2; cmd "do agents"; cmd "do ports"; cmd "do procs"; sleep 20; measure $TAG-paneles; echo "# panels: $(fps)" ;;
     hidden) # un spinner en una pestaña que no se ve: no debe pintar frames
-      launch "$BIN" hidden || continue; sleep 3; cmd tab; sleep 3; n=$(grep -c '^frames' "$O/stderr"); sleep 15; measure $TAG-oculta
+      launch "$BIN" hidden || continue; sleep 3; cmd "do newspace"; sleep 3; n=$(grep -c '^frames' "$O/stderr"); sleep 15; measure $TAG-oculta
       echo "# hidden: $(( $(grep -c '^frames' "$O/stderr") - n )) segundos con frames en 15 s con el spinner oculto" ;;
     replay) # reproducción de uso: mientras trabaja el agente (a los 25 s) y 15 s después de acabar
       launch "$BIN" replay || continue; sleep 2; touch "$O/go"; sleep 25; measure $TAG-replay-agente

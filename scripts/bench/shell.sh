@@ -10,6 +10,10 @@ case "$BENCH_MODE" in
   idle) ready; stty size > "$O/size"; exec sleep 100000 ;;
   busy) # barra de progreso indeterminada (OSC 9;4;3): pestaña «trabajando» sin más salida
     ready; printf '\033]9;4;3;\007'; exec sleep 100000 ;;
+  dense) # Mucho texto estático, con cambios en una sola línea a 50 Hz.
+    perl -e 'print "abcdefghijklmnopqrstuvwxyz0123456789" x 3, "\n" for 1..90'
+    ready
+    exec perl -e '$|=1; while (1) {printf "\r%08d", ++$i; select(undef,undef,undef,0.02)}' ;;
   spinner) # como Claude Code: `\r` y una línea cada 80 ms
     ready
     exec perl -e '$|=1; @c=qw(✶ ✸ ✹ ✺ ✹ ✷); while(1){ printf "\r\033[2K\033[38;5;208m%s\033[0m Trabajando… (%ds · esc para interrumpir)", $c[$i++%6], $i*0.08; select(undef,undef,undef,0.08) }' ;;

@@ -26,7 +26,11 @@ launch() {
 # wait_file NOMBRE DÉCIMAS → espera a que exista $O/NOMBRE
 wait_file() { local i; for i in $(seq "$2"); do [ -e "$O/$1" ] && return 0; sleep 0.1; done; return 1; }
 cmd() { rm -f "$O/cmd-done"; printf '%s\n' "$@" > "$O/cmd.tmp"; mv "$O/cmd.tmp" "$O/cmd"; wait_file cmd-done 300; }
-stop() { kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; }
+stop() {
+  kill "$PID" 2>/dev/null || return 1
+  # SIGTERM es el cierre esperado del proceso de prueba.
+  wait "$PID" 2>/dev/null || [ "$?" -eq 143 ]
+}
 # measure ETIQUETA → una fila en $BENCH_TSV y volcados en $BENCH_DIR/out
 measure() { python3 "$HERE/measure.py" "$PID" "$1" "$BENCH_DIR/out" | tee -a "${BENCH_TSV:-/dev/null}"; }
 # fps del tramo con frames (media de los segundos con salida) a partir de $O/stderr

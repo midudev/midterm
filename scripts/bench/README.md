@@ -21,6 +21,29 @@ Para medir, `--release`: es el binario que se distribuye, pero cada cambio cuest
 `cargo build --profile dev-fast --features bench --target-dir target/bench` (~2 s tras un cambio) y
 `BIN=target/bench/dev-fast/midterm`.
 
+## Linux
+
+En Linux, compila con `cargo build --release --features bench --locked` y ejecuta
+`scripts/bench/linux.sh target/release/midterm`. Necesitas Xvfb, xdotool, ImageMagick, Weston
+y Perl. La prueba abre pantallas virtuales de X11 y Wayland con un HOME temporal. Compara los
+píxeles enviados al compositor con un repintado completo en cada frame y comprueba la imagen
+al ocultar y restaurar la ventana en X11.
+
+Desde macOS, con la máquina de [desarrollo de Linux](../../docs/linux.md), los comandos son
+
+```sh
+scripts/linux.sh build --release --features bench --locked
+scripts/linux.sh run sh -c 'scripts/bench/linux.sh "$HOME/target/release/midterm"'
+```
+
+Para comparar dos binarios de Linux compilados con esos mismos parámetros, ejecuta
+`python3 scripts/bench/linux-cpu.py BIN_ANTES BIN_DESPUÉS` en la máquina Linux. Usa Weston
+sin pantalla y el escenario `dense` a 1440 × 900. Llena la terminal de texto y actualiza
+un contador cada 20 ms. Alterna cuatro muestras por versión, con un segundo de calentamiento
+y cinco de medición. Muestra las medianas de CPU del proceso en ms/s y memoria residente en MiB.
+La medición excluye la shell y el compositor. En macOS puedes ejecutar
+`scripts/bench/cpu.sh "$BIN" prueba dense`.
+
 ## Piezas
 
 | Fichero | Qué hace |
@@ -87,9 +110,9 @@ las líneas `cpu_frame` de `$O/stderr`).
   `do split|prefs|agents|ports|procs|changes|find|theme|zoomin|selectall`); al acabar aparece
   `$BENCH_OUT/cmd-done`.
 
-Siempre disponibles: `MIDTERM_RENDER=cpu|metal` (todo por CPU o todo por Metal),
+En macOS puedes usar `MIDTERM_RENDER=cpu|metal` (todo por CPU o todo por Metal) y
 `MIDTERM_RENDER=check` (pinta cada frame de las dos formas, sin enseñarlo, y escribe cuántos
-píxeles no coinciden) y `MIDTERM_RENDER=verify` (todo por CPU y, tras cada frame, compara lo
+píxeles no coinciden). En macOS y Linux funciona `MIDTERM_RENDER=verify` (todo por CPU y, tras cada frame, compara lo
 repintado por baldosas con el frame pintado entero: `verify: 0 distintos`).
 
 ## Cómo medir sin engañarse

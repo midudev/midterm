@@ -54,7 +54,9 @@ if [ "$(id -u)" = 0 ] && [ -z "${DROPPED:-}" ]; then
 
   # Los programas de Windows: apuntan cómo se les llama.
   shim='#!/bin/sh
-{ printf "%s" "$0"; for a in "$@"; do printf " «%s»" "$(printf "%s" "$a" | tr "\n" " " | cut -c1-70)"; done; echo
+{ line=$0
+  for a in "$@"; do line="$line «$(printf "%s" "$a" | tr "\n" " ")»"; done
+  printf "%s\n" "$line"
   case "$0" in *powershell.exe) echo "  WSLENV=$WSLENV MIDTERM_TITLE=$MIDTERM_TITLE MIDTERM_BODY=$MIDTERM_BODY";; esac
 } >>"$WSL_CALLS"
 case "$0" in *explorer.exe) exit 1;; esac   # explorer.exe siempre sale con 1'
@@ -166,6 +168,7 @@ expect "título y texto por WSLENV, sin «::»" 'WSLENV=WT_SESSION:WT_PROFILE_ID
 stop
 
 echo "2. appendWindowsPath=false y sin WSL_DISTRO_NAME (X11, por XWayland)"
+cp "$WSL_CALLS" "$RUN/calls.log"
 : >"$WSL_CALLS"
 start 2-sin-path DISPLAY=:0 PATH="$PATH:/mnt/winbin"
 shot 0-inicio && ok "pinta la ventana" || ko "no pinta"

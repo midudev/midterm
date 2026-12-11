@@ -1,7 +1,7 @@
 #!/bin/bash
 # cpu.sh BIN ETIQUETA [escenario…] → CPU del proceso (ms de CPU por segundo: 10 = 1 % de un núcleo)
 # por escenario, en $BENCH_DIR/out/cpu-ETIQUETA.tsv.
-# Escenarios (todos si no se dice): idle busy spinner hidden panels tick agent split.
+# Escenarios por defecto: idle busy spinner hidden panels tick agent split. Opcional: dense.
 # BENCH_SECS: segundos que se mide (15). BENCH_SAMPLE=1: además, `sample` del tramo en out/.
 . "$(dirname "$0")/lib.sh"
 BIN=$1; TAG=$2; shift 2
@@ -21,8 +21,8 @@ span() {
 }
 for s in "$@"; do
   case $s in
-    idle|busy|spinner|tick) launch "$BIN" $s || continue; sleep 4; span $s ;;
-    hidden) launch "$BIN" hidden || continue; sleep 2; cmd tab; sleep 3; span $s ;;
+    idle|busy|spinner|dense|tick) launch "$BIN" $s || continue; sleep 4; span $s ;;
+    hidden) launch "$BIN" hidden || continue; sleep 2; cmd "do newspace"; sleep 3; span $s ;;
     panels) launch "$BIN" idle || continue; sleep 2; cmd "do agents"; cmd "do ports"; cmd "do procs"; sleep 3; span $s ;;
     agent) # el tramo del agente de la reproducción (spinner, texto a trozos, ráfagas)
       launch "$BIN" replay || continue; sleep 2; touch "$O/go"; sleep 9; SECS=15 span $s ;;

@@ -62,7 +62,7 @@ for width in 100 28; do
   wait_for contains feature-async
   [[ $(cursor) == "$before" ]]
   contains 'print -r -- abcd'
-  if (( width == 100 )); then contains '± 1'; fi
+  if (( width == 100 )); then contains '±1'; fi
 
   touch "$fixture_home/hold"
   rm -f "$fixture_home/started"
@@ -71,7 +71,7 @@ for width in 100 28; do
   screen | grep -qx 'abXcd'
   # En el prompt siguiente se usa la caché y ya se pueden ocupar más filas.
   mux send-keys C-l
-  wait_for contains '± 1'
+  wait_for contains '±1'
   contains feature-async
   # El descarte de una consulta de la carpeta anterior es independiente del ancho.
   if (( width == 100 )); then
