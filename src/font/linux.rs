@@ -18,6 +18,7 @@ pub fn size(px: f32) -> Size {
 /// con `cargo run`, `assets/fonts`.
 fn fonts_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
+    let exe = exe.canonicalize().unwrap_or(exe);
     let installed = exe.parent()?.parent()?.join("share/midterm/fonts");
     let dev = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/fonts"));
     [installed, dev].into_iter().find(|d| d.is_dir())

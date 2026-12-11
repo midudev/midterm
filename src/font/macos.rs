@@ -136,6 +136,7 @@ mod bundled {
     /// `Midterm.app/Contents/Resources/fonts` o, al ejecutar con `cargo run`, `assets/fonts`.
     fn fonts_dir() -> Option<PathBuf> {
         let exe = std::env::current_exe().ok()?;
+        let exe = exe.canonicalize().unwrap_or(exe);
         let in_bundle = exe.parent()?.parent()?.join("Resources/fonts");
         let dev = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/fonts"));
         [in_bundle, dev].into_iter().find(|d| d.is_dir())
