@@ -327,8 +327,9 @@ impl Net {
                     }
                 },
                 Cmd::Push { msg, topic } => {
-                    if let Some(ws) = ws.as_deref_mut() {
-                        let sealed = self.key.seal(TO_PHONE, msg.to_string().as_bytes());
+                    if let Some((ws, sealed)) =
+                        ws.as_deref_mut().zip(self.key.seal(TO_PHONE, msg.to_string().as_bytes()))
+                    {
                         let m = json!({ "t": "push", "data": link::b64(&sealed), "topic": topic });
                         let _ = ws.send_text(&m.to_string());
                     }
@@ -354,7 +355,7 @@ impl Net {
     }
 
     fn send(&self, ws: &mut Ws, to: Option<&str>, msg: &Value) {
-        let sealed = self.key.seal(TO_PHONE, msg.to_string().as_bytes());
+        let Some(sealed) = self.key.seal(TO_PHONE, msg.to_string().as_bytes()) else { return };
         let mut out = Vec::with_capacity(8 + sealed.len());
         let to = to.unwrap_or("********");
         let mut id = [b'*'; 8];

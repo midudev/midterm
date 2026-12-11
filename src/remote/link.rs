@@ -61,18 +61,16 @@ impl Key {
         Aes256Gcm::new_from_slice(&self.raw).expect("32 bytes")
     }
 
-    /// [12 bytes de nonce][AES-256-GCM con su etiqueta].
-    pub fn seal(&self, dir: &[u8], plain: &[u8]) -> Vec<u8> {
+    /// [12 bytes de nonce][AES-256-GCM con su etiqueta]. `None` si el sistema no da números
+    /// aleatorios: repetir un nonce con la misma clave permitiría falsificar mensajes.
+    pub fn seal(&self, dir: &[u8], plain: &[u8]) -> Option<Vec<u8>> {
         let mut nonce = [0u8; 12];
-        let _ = getrandom::fill(&mut nonce);
-        let ct = self
-            .cipher()
-            .encrypt(Nonce::from_slice(&nonce), Payload { msg: plain, aad: dir })
-            .expect("AES-GCM no falla al cifrar");
+        getrandom::fill(&mut nonce).ok()?;
+        let ct = self.cipher().encrypt(Nonce::from_slice(&nonce), Payload { msg: plain, aad: dir }).ok()?;
         let mut out = Vec::with_capacity(12 + ct.len());
         out.extend_from_slice(&nonce);
         out.extend_from_slice(&ct);
-        out
+        Some(out)
     }
 
     pub fn open(&self, dir: &[u8], data: &[u8]) -> Option<Vec<u8>> {
@@ -418,7 +416,7 @@ mod tests {
     #[test]
     fn crypto_round_trip_and_direction() {
         let k = Key::random().unwrap();
-        let sealed = k.seal(TO_PHONE, b"hola");
+        let sealed = k.seal(TO_PHONE, b"hola").unwrap();
         assert_eq!(k.open(TO_PHONE, &sealed).as_deref(), Some(&b"hola"[..]));
         // Lo que va al móvil no vale como si viniera de él.
         assert_eq!(k.open(TO_HOST, &sealed), None);

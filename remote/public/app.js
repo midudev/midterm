@@ -19,6 +19,7 @@ const ES = {
   connecting: 'Conectando…',
   online: 'En línea',
   macOff: 'Tu Mac no responde',
+  otherMac: 'Este enlace es de otro Mac. ¿Dejar el tuyo y conectar con ese? Hazlo solo si el enlace es tuyo: quien lo haya creado verá lo que escribas.',
   macOffBody: 'Puede que esté dormido o que midterm esté cerrado. En cuanto vuelva, lo verás aquí.',
   offline: 'Sin conexión',
   needYou: 'Te necesitan',
@@ -76,6 +77,7 @@ const EN = {
   connecting: 'Connecting…',
   online: 'Online',
   macOff: 'Your Mac is not answering',
+  otherMac: 'This link is for another Mac. Disconnect from yours and connect to that one? Only do it if the link is yours: whoever made it will see what you type.',
   macOffBody: 'It may be asleep or midterm may be closed. It will show up here as soon as it is back.',
   offline: 'Offline',
   needYou: 'Need you',
@@ -193,8 +195,12 @@ async function boot() {
       if (e.data?.open != null) openSession(e.data.open);
     });
   }
-  const fromLink = MTC.keyFromLink(location.hash);
-  let key = fromLink || localStorage.getItem('mt.key') || (await MTC.idbGet('key').catch(() => null));
+  const stored = localStorage.getItem('mt.key') || (await MTC.idbGet('key').catch(() => null));
+  let fromLink = MTC.keyFromLink(location.hash);
+  // Un enlace con otra clave cambiaría de Mac sin decir nada: lo que escribieras (contraseñas
+  // incluidas) iría a quien lo haya hecho. Se pregunta.
+  if (fromLink && stored && fromLink !== stored && !confirm(L.otherMac)) fromLink = null;
+  const key = fromLink || stored;
   if (fromLink) await remember(fromLink);
   if (!key) return showPair();
   await start(key);

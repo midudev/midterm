@@ -15,6 +15,12 @@ import { b64url, sendPush, vapidKeys } from './push.js';
 const ROOM = /^\/ws\/([A-Za-z0-9_-]{22,64})$/;
 const ALL = '********';
 const MAX_SUBS = 8;
+// El relé hace un POST a cada `endpoint`, y una sala la crea (y la manda como Mac) cualquiera que
+// invente su nombre: solo los servicios de avisos de los navegadores, para que no sirva de proxy
+// hacia cualquier sitio a costa de esta cuenta. Y, como mucho, unos cuantos avisos por minuto.
+const PUSH_HOSTS = ['fcm.googleapis.com', 'android.googleapis.com', 'push.services.mozilla.com', 'push.apple.com', 'notify.windows.com'];
+const PUSH_PER_MINUTE = 30;
+const MAX_PUSH_DATA = 8192;
 const enc = new TextEncoder();
 
 export default {
@@ -88,7 +94,7 @@ export class Room extends DurableObject {
         me.visible = !!m.v;
         ws.serializeAttachment(me);
         this.toHost({ t: 'phones', list: this.phones() });
-      } else if (m.t === 'sub' && m.sub?.endpoint && m.sub?.keys?.p256dh && m.sub?.keys?.auth) {
+      } else if (m.t === 'sub' && validSub(m.sub)) {
         const subs = (await this.ctx.storage.get('subs')) ?? [];
         const rest = subs.filter((s) => s.endpoint !== m.sub.endpoint);
         rest.unshift({ endpoint: m.sub.endpoint, keys: { p256dh: m.sub.keys.p256dh, auth: m.sub.keys.auth } });
@@ -99,7 +105,7 @@ export class Room extends DurableObject {
         await this.ctx.storage.put('subs', subs.filter((s) => s.endpoint !== m.endpoint));
       }
     } else if (me.role === 'host') {
-      if (m.t === 'push' && typeof m.data === 'string') await this.push(m);
+      if (m.t === 'push' && typeof m.data === 'string' && m.data.length <= MAX_PUSH_DATA && this.pushAllowed()) await this.push(m);
       else if (m.t === 'forget') await this.ctx.storage.deleteAll();
     }
   }
@@ -150,6 +156,15 @@ export class Room extends DurableObject {
     return v;
   }
 
+  /** Si cabe otro aviso este minuto (la cuenta vive en memoria: al hibernar empieza de cero). */
+  pushAllowed() {
+    const now = Date.now();
+    this.pushes = (this.pushes ?? []).filter((t) => now - t < 60_000);
+    if (this.pushes.length >= PUSH_PER_MINUTE) return false;
+    this.pushes.push(now);
+    return true;
+  }
+
   /** Aviso del Mac para los móviles que no están mirando (el contenido va cifrado por midterm). */
   async push(m) {
     if (this.phones().some((p) => p.visible)) return;
@@ -173,6 +188,21 @@ export class Room extends DurableObject {
     );
     if (dead.length) await this.ctx.storage.put('subs', subs.filter((s) => !dead.includes(s.endpoint)));
   }
+}
+
+/** Una suscripción de un servicio de avisos conocido, con claves de tamaño razonable. */
+function validSub(sub) {
+  if (typeof sub?.endpoint !== 'string' || sub.endpoint.length > 1024) return false;
+  const { p256dh, auth } = sub.keys ?? {};
+  if (typeof p256dh !== 'string' || typeof auth !== 'string' || p256dh.length > 128 || auth.length > 64) return false;
+  let url;
+  try {
+    url = new URL(sub.endpoint);
+  } catch {
+    return false;
+  }
+  const host = url.hostname.toLowerCase();
+  return url.protocol === 'https:' && PUSH_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
 }
 
 function newId() {
