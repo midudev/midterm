@@ -76,8 +76,11 @@ pub fn monospace_families() -> Vec<String> {
             };
             let mono = copy(kCTFontTraitsAttribute)
                 .and_then(|t| t.downcast_into::<CFDictionary>())
-                .and_then(|t| t.find(kCTFontSymbolicTrait as *const _).map(|v| *v as CFTypeRef))
-                .and_then(|v| CFType::wrap_under_get_rule(v).downcast_into::<CFNumber>())
+                // Retenido mientras vive el diccionario (`t` se suelta al acabar este cierre).
+                .and_then(|t| {
+                    t.find(kCTFontSymbolicTrait as *const _).map(|v| CFType::wrap_under_get_rule(*v as CFTypeRef))
+                })
+                .and_then(|v| v.downcast_into::<CFNumber>())
                 .and_then(|n| n.to_i64())
                 .is_some_and(|bits| bits as u32 & MONOSPACE != 0);
             let family = copy(kCTFontFamilyNameAttribute).and_then(|f| f.downcast_into::<CFString>());

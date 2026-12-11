@@ -37,7 +37,7 @@ pub fn window(number: isize) -> Result<(usize, usize, Vec<u8>), &'static str> {
         let (w, h, stride) = (CGImageGetWidth(img), CGImageGetHeight(img), CGImageGetBytesPerRow(img));
         let data = CGDataProviderCopyData(CGImageGetDataProvider(img));
         let mut out = Vec::with_capacity(w * h * 3);
-        if !data.is_null() && stride >= w * 4 {
+        if !data.is_null() && stride >= w * 4 && !CFDataGetBytePtr(data).is_null() {
             let bytes = std::slice::from_raw_parts(CFDataGetBytePtr(data), CFDataGetLength(data).max(0) as usize);
             for row in bytes.chunks(stride).take(h) {
                 for px in row[..(w * 4).min(row.len())].as_chunks::<4>().0 {

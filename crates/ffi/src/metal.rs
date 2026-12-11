@@ -26,9 +26,12 @@ fn bytes_per_pixel(format: MTLPixelFormat) -> usize {
 
 /// La zona `x, y, w, h` de la textura; comprueba que cabe y que `len` bytes la cubren.
 fn region(tex: &Texture, [x, y, w, h]: [usize; 4], len: usize) -> (MTLRegion, usize) {
-    assert!(x + w <= tex.width() && y + h <= tex.height(), "zona fuera de la textura");
-    let row = w * bytes_per_pixel(tex.pixelFormat());
-    assert!(len >= row * h, "faltan bytes para la zona");
+    // Con `checked_*`: en release no hay comprobación de desbordamiento, y una cuenta que diera
+    // la vuelta pasaría los `assert` y Metal leería o escribiría fuera.
+    let fits = |a: usize, b: usize, max: usize| a.checked_add(b).is_some_and(|end| end <= max);
+    assert!(fits(x, w, tex.width()) && fits(y, h, tex.height()), "zona fuera de la textura");
+    let row = w.checked_mul(bytes_per_pixel(tex.pixelFormat())).expect("zona demasiado grande");
+    assert!(row.checked_mul(h).is_some_and(|need| len >= need), "faltan bytes para la zona");
     (MTLRegion { origin: MTLOrigin { x, y, z: 0 }, size: MTLSize { width: w, height: h, depth: 1 } }, row)
 }
 

@@ -306,12 +306,14 @@ fn procargs(pid: i32) -> Option<Vec<u8>> {
     // `ARG_MAX` (1 MB) en el hilo principal por cada PID.
     let small = max.min(16 * 1024);
     let mut buf = vec![0u8; small];
-    if let Some(n) = sysctl_mib(&mut [libc::CTL_KERN, libc::KERN_PROCARGS2, pid], &mut buf) {
-        buf.truncate(n);
-        return Some(buf);
-    }
-    if small >= max {
-        return None;
+    match sysctl_mib(&mut [libc::CTL_KERN, libc::KERN_PROCARGS2, pid], &mut buf) {
+        // Lleno puede venir recortado: el núcleo no falla si no cabe, copia lo que quepa.
+        Some(n) if n < small || small >= max => {
+            buf.truncate(n);
+            return Some(buf);
+        },
+        None if small >= max => return None,
+        _ => {},
     }
     // Reservada a ceros: el sistema no da memoria real hasta que el núcleo escribe en ella.
     let mut buf = vec![0u8; max];
