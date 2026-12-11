@@ -7,6 +7,8 @@
 //! aplanadas (cabecera, línea, contexto plegado…) con su posición en altos de línea, así que
 //! encontrar la primera visible es una búsqueda binaria y el zoom no mueve nada de sitio.
 
+mod code;
+
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -103,13 +105,24 @@ enum Hit {
     Fold,
     /// El buscador del visor de ficheros: un botón o (`None`) la tarjeta.
     Find(Option<SearchButton>),
+    Suggestion(usize),
+    Suggest,
+    Save,
+    Search,
+    Undo,
+    Redo,
+    Problems,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Drag {
     /// `from`: la fracción al empezar a arrastrar, la que recupera al plegarse y desplegarse.
-    Divider { from: f32 },
-    Thumb { grab: f32 },
+    Divider {
+        from: f32,
+    },
+    Thumb {
+        grab: f32,
+    },
     /// Seleccionando texto en el fichero que se edita.
     Select,
 }
@@ -133,7 +146,11 @@ pub enum Intent {
     /// Enviar comentarios de revisión acumulados al agente (`prompt`, cantidad).
     SendReview(String, usize),
     /// Aceptar (`stage: true`) o descartar (`stage: false`) un hunk individual.
-    ApplyHunk { file: usize, hunk: usize, stage: bool },
+    ApplyHunk {
+        file: usize,
+        hunk: usize,
+        stage: bool,
+    },
     /// Devolver el foco al terminal.
     Unfocus,
 }
@@ -161,6 +178,7 @@ pub struct FilePage {
     pub pane: usize,
     pub path: PathBuf,
     pub lang: &'static Lang,
+    icon: Option<crate::fileicons::Symbol>,
     focus: Option<usize>,
     content: Option<Result<crate::source::Source, String>>,
     mask: Option<PageMask>,
@@ -217,6 +235,7 @@ pub struct DiffView {
     /// El fichero que se está editando a mano. En el visor de ficheros, siempre que se pueda.
     edit: Option<Edit>,
     find: Option<Find>,
+    code: code::Code,
     /// Último clic (cuándo, dónde y cuántos seguidos), para el doble y el triple clic.
     clicks: Option<(Instant, f32, f32, u8)>,
     rows: Vec<Row>,
@@ -264,6 +283,7 @@ impl DiffView {
             expanded: HashMap::new(),
             edit: None,
             find: None,
+            code: code::Code::default(),
             clicks: None,
             rows: Vec::new(),
             ys: Vec::new(),
@@ -288,7 +308,8 @@ impl DiffView {
 
     pub fn for_source(pane: usize, path: PathBuf, focus: Option<usize>) -> Self {
         let lang = syntax::detect(&path.to_string_lossy());
-        let file = FilePage { pane, path, lang, focus, content: None, mask: None };
+        let icon = crate::fileicons::of(&path, false);
+        let file = FilePage { pane, path, lang, icon, focus, content: None, mask: None };
         Self { file: Some(file), ..Self::new() }
     }
 
@@ -337,7 +358,13 @@ impl DiffView {
                 None => self.edit = None,
             },
         }
+        // El fichero vacío también tiene una primera línea editable.
+        if let Some(e) = self.edit.as_ref().filter(|_| self.total == 0.0) {
+            edited = Some(e.source(file.lang));
+            self.total = 1.0;
+        }
         file.content = Some(edited.map_or(result, Ok));
+        self.code = code::Code::default();
         self.find_refresh();
     }
 
@@ -878,17 +905,9 @@ impl DiffView {
         if let Some(Hit::Code(fi, line_no)) = self.hover {
             let fi = fi as usize;
             let f = set.files.get(fi)?;
-            let hi = f
-                .hunks
-                .iter()
-                .position(|h| line_no >= h.new_first() && line_no <= h.new_end())
-                .unwrap_or(0);
-            let snippet = f
-                .lines
-                .iter()
-                .find(|l| l.new == line_no)
-                .map(|l| f.text(l).trim().to_owned())
-                .unwrap_or_default();
+            let hi = f.hunks.iter().position(|h| line_no >= h.new_first() && line_no <= h.new_end()).unwrap_or(0);
+            let snippet =
+                f.lines.iter().find(|l| l.new == line_no).map(|l| f.text(l).trim().to_owned()).unwrap_or_default();
             return Some((fi, hi.min(f.hunks.len().saturating_sub(1)), line_no, snippet));
         }
         // 2. Si no, tomamos la fila visible cerca de la parte superior (HEADER + LEAD).
@@ -933,14 +952,8 @@ impl DiffView {
         let Some((fi, hi, line, snippet)) = self.target_hunk() else { return Intent::None };
         let Some(f) = self.set.as_ref().and_then(|s| s.files.get(fi)) else { return Intent::None };
         let hunk_ctx = f.hunks.get(hi).map(|h| h.context.clone()).unwrap_or_default();
-        self.comment_draft = Some(CommentDraft {
-            path: f.path.clone(),
-            line,
-            hunk_ctx,
-            snippet,
-            text: String::new(),
-            cursor: 0,
-        });
+        self.comment_draft =
+            Some(CommentDraft { path: f.path.clone(), line, hunk_ctx, snippet, text: String::new(), cursor: 0 });
         Intent::Redraw
     }
 
@@ -1063,6 +1076,7 @@ impl DiffView {
     /// Deja de editar y guarda lo pendiente (`Ok(true)` si ha escrito algo). Si no se puede
     /// guardar, sigue editando y devuelve el aviso.
     pub fn stop_edit(&mut self) -> Result<bool, String> {
+        self.code.dismiss();
         if self.edit.is_none() {
             return Ok(false);
         }
@@ -1157,7 +1171,7 @@ impl DiffView {
     /// con las líneas; luego deja el cursor a la vista sin mover lo de alrededor.
     fn edited(&mut self, keep: Option<(u32, f32)>) {
         if self.file.is_some() {
-            return self.page_edited();
+            return self.page_edited(false);
         }
         let Some(fi) = self.edit_index() else { return };
         let (Some(e), Some(set)) = (self.edit.as_mut(), self.set.as_mut()) else { return };
@@ -1227,12 +1241,15 @@ impl DiffView {
     // ───────────────────────── Visor de ficheros ─────────────────────────
 
     /// Tras una tecla en el visor: lo que se dibuja pasa a ser lo editado y el cursor, a la vista.
-    fn page_edited(&mut self) {
+    fn page_edited(&mut self, offer: bool) {
         let (Some(e), Some(file)) = (self.edit.as_mut(), self.file.as_mut()) else { return };
         if !e.take_splices().is_empty() {
             file.content = Some(Ok(e.source(file.lang)));
+            file.focus = None;
+            self.code.changed(file, e, offer);
             file.mask = None;
             self.total = e.lines() as f32;
+            self.request_analysis();
             self.clamp();
             self.find_refresh();
         }
@@ -1286,6 +1303,7 @@ impl DiffView {
     /// ⌘F en el visor: abre el buscador con lo seleccionado (si es de una línea); si ya estaba
     /// abierto, le devuelve las teclas.
     pub fn open_find(&mut self) -> Intent {
+        self.code.dismiss();
         let Some(e) = self.edit.as_ref().filter(|_| self.file.is_some()) else { return Intent::None };
         if let Some(f) = self.find.as_mut() {
             f.focused = true;
@@ -1354,6 +1372,7 @@ impl DiffView {
 
     /// ⏎ / ⇧⏎ (y ⌘G / ⌘⇧G): la siguiente o la anterior, dando la vuelta.
     pub fn find_step(&mut self, delta: i32) -> Intent {
+        self.code.dismiss();
         let Some(f) = self.find.as_ref().filter(|f| !f.hits.is_empty()) else { return Intent::None };
         let n = f.hits.len() as i64;
         let i = match f.current {
@@ -1458,12 +1477,44 @@ impl DiffView {
         let (ctrl, alt, shift) = (mods.control_key(), mods.alt_key(), mods.shift_key());
         let page = (self.view_rows() - 3.0).max(1.0) as usize;
         let keep = self.keep();
-        let Some(e) = self.edit.as_mut() else { return Intent::None };
         let named = match &ev.logical_key {
             Key::Named(n) => Some(*n),
             _ => None,
         };
+        let visible = self.code.visible();
+        if visible && !alt && !ctrl {
+            match named {
+                Some(NamedKey::ArrowDown | NamedKey::ArrowUp) => {
+                    self.code.step(if named == Some(NamedKey::ArrowDown) { 1 } else { -1 });
+                    return Intent::Redraw;
+                },
+                Some(NamedKey::Tab | NamedKey::Enter) if !shift => return self.accept(None),
+                Some(NamedKey::Escape) => {
+                    self.code.dismiss();
+                    return Intent::Redraw;
+                },
+                _ => {},
+            }
+        }
+        if named == Some(NamedKey::Escape) && self.code.detail.take().is_some() {
+            return Intent::Redraw;
+        }
+        self.code.dismiss();
+        if (ctrl && named == Some(NamedKey::Space)) || (alt && named == Some(NamedKey::Escape)) {
+            return self.suggestions();
+        }
+        if named == Some(NamedKey::F8) {
+            return self.problem(shift);
+        }
+        if named == Some(NamedKey::Backspace) && !alt && !ctrl && self.erase_pair() {
+            self.edited(keep);
+            return Intent::Redraw;
+        }
+        let Some(e) = self.edit.as_mut() else { return Intent::None };
         match named {
+            Some(NamedKey::ArrowUp | NamedKey::ArrowDown) if alt && !ctrl => {
+                e.move_lines(named == Some(NamedKey::ArrowDown), shift);
+            },
             // En el visor, Esc cierra el buscador si está abierto y si no, el visor (guardando).
             Some(NamedKey::Escape) if self.find.is_some() => return self.find_close(),
             Some(NamedKey::Escape) if self.file.is_some() => return Intent::Close,
@@ -1502,20 +1553,29 @@ impl DiffView {
                 }
             },
             _ => match ev.text.as_deref() {
-                Some(s) if !s.is_empty() && !s.chars().all(char::is_control) => e.insert(s),
+                Some(s) if !s.is_empty() && !s.chars().all(char::is_control) => return self.type_code(s),
                 _ => return Intent::None,
             },
         }
-        self.edited(keep);
+        if visible && named == Some(NamedKey::Backspace) {
+            self.page_edited(true);
+        } else {
+            self.edited(keep);
+        }
         Intent::Redraw
     }
 
     /// Atajos con ⌘ mientras se edita (`key` como lo nombra la App: "s", "←", "⌫"…). `paste`:
     /// el texto del portapapeles, para ⌘V. `None` si el atajo no es de la edición.
     pub fn edit_cmd(&mut self, key: &str, shift: bool, paste: Option<String>) -> Option<Intent> {
-        if self.finding() && key == "v" {
-            return Some(paste.map_or(Intent::None, |p| self.find_text(&p)));
+        if self.finding() {
+            return match key {
+                "v" => Some(paste.map_or(Intent::None, |p| self.find_text(&p))),
+                "z" | "y" | "x" | "a" | "⌫" => Some(Intent::None),
+                _ => None,
+            };
         }
+        self.code.dismiss();
         let keep = self.keep();
         let e = self.edit.as_mut()?;
         match key {
@@ -1525,7 +1585,13 @@ impl DiffView {
                     Err(msg) => Intent::Toast(msg),
                 })
             },
-            "z" if shift => {
+            "⏎" if self.file.is_some() => e.open_line(shift),
+            "/" => {
+                if let Some(marker) = syntax::detect(&e.path).comment() {
+                    e.toggle_comment(marker);
+                }
+            },
+            "z" | "y" if shift || key == "y" => {
                 if !e.redo() {
                     return Some(Intent::None);
                 }
@@ -1543,7 +1609,7 @@ impl DiffView {
                 return Some(Intent::Clipboard(text));
             },
             "v" => match paste.filter(|p| !p.is_empty()) {
-                Some(p) => e.insert(&p),
+                Some(p) => e.replace_selection(&p),
                 None => return Some(Intent::None),
             },
             "←" => e.motion(Motion::LineStart, shift),
@@ -1559,11 +1625,8 @@ impl DiffView {
 
     /// Texto del método de entrada (acentos, dictado) mientras se edita.
     pub fn edit_text(&mut self, text: &str) -> Intent {
-        let keep = self.keep();
-        let Some(e) = self.edit.as_mut() else { return Intent::None };
-        e.insert(text);
-        self.edited(keep);
-        Intent::Redraw
+        self.code.dismiss();
+        self.type_code(text)
     }
 
     /// Cuántos clics seguidos van en el mismo sitio (1, 2 o 3).
@@ -1625,9 +1688,21 @@ impl DiffView {
         let hit = self.hit_at(x, y);
         let icon = match hit {
             Some(Hit::Divider) => CursorIcon::ColResize,
-            Some(Hit::Close | Hit::Maximize | Hit::Header(_) | Hit::Side(_) | Hit::Fold | Hit::Find(Some(_))) => {
-                CursorIcon::Pointer
-            },
+            Some(
+                Hit::Save
+                | Hit::Search
+                | Hit::Suggest
+                | Hit::Undo
+                | Hit::Redo
+                | Hit::Problems
+                | Hit::Suggestion(_)
+                | Hit::Close
+                | Hit::Maximize
+                | Hit::Header(_)
+                | Hit::Side(_)
+                | Hit::Fold
+                | Hit::Find(Some(_)),
+            ) => CursorIcon::Pointer,
             Some(Hit::Code(..)) => CursorIcon::Text,
             Some(Hit::Gap(f, _)) => {
                 let expandable =
@@ -1640,6 +1715,10 @@ impl DiffView {
             },
             _ => CursorIcon::Default,
         };
+        // El espacio tras la última línea acepta clics, pero no muestra su diagnóstico.
+        let hit = hit.filter(
+            |h| !matches!(h,Hit::Code(_,n) if self.is_page() && y >= self.body.y + (*n as f32-self.scroll)*self.cell.1),
+        );
         let intent = if hit != self.hover {
             self.hover = hit;
             Intent::Redraw
@@ -1665,8 +1744,22 @@ impl DiffView {
             });
         }
         let was_focused = std::mem::replace(&mut self.focused, true);
-        let focus = if was_focused { Intent::None } else { Intent::Redraw };
-        Some(match self.hit_at(x, y) {
+        let hit = self.hit_at(x, y);
+        let focus = if was_focused && !self.code.visible() && self.code.detail.is_none() {
+            Intent::None
+        } else {
+            Intent::Redraw
+        };
+        if !matches!(hit, Some(Hit::Suggestion(_))) {
+            self.code.dismiss();
+        }
+        Some(match hit {
+            Some(Hit::Undo | Hit::Redo) => self.edit_cmd("z", hit == Some(Hit::Redo), None).unwrap_or(focus),
+            Some(Hit::Save) => self.edit_cmd("s", false, None).unwrap_or(focus),
+            Some(Hit::Search) => self.open_find(),
+            Some(Hit::Suggest) => self.suggestions(),
+            Some(Hit::Problems) => self.problem(shift),
+            Some(Hit::Suggestion(i)) => self.accept(Some(i)),
             Some(Hit::Divider) => {
                 self.drag = Some(Drag::Divider { from: self.frac });
                 focus
@@ -1753,6 +1846,12 @@ impl DiffView {
                 return if old != self.side_scroll { Intent::Redraw } else { Intent::None };
             }
         }
+        if self.code.visible() && matches!(self.hit_at(x, y), Some(Hit::Suggestion(_))) {
+            if dy != 0.0 {
+                self.code.step(if dy < 0.0 { 1 } else { -1 });
+            }
+            return Intent::Redraw;
+        }
         let a = self.scroll_by(-dy / ch);
         let b = if dx != 0.0 { self.hscroll_by(-dx / cw) } else { Intent::None };
         if a == Intent::Redraw || b == Intent::Redraw {
@@ -1777,6 +1876,10 @@ impl DiffView {
     /// Dibuja el panel. Devuelve dónde está el cursor de edición (para el método de entrada).
     pub fn draw(&mut self, ctx: &mut Ctx, preedit: Option<&str>) -> Option<(f32, f32)> {
         self.hits.clear();
+        self.code.redact = ctx.redact;
+        if ctx.redact || !self.focused {
+            self.code.dismiss();
+        }
         let theme = ctx.theme;
         let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
         self.cell = (cw, ch);
@@ -1836,7 +1939,12 @@ impl DiffView {
                 box_h,
             );
             let bg = if theme.dark { Color::hex("#141414").unwrap() } else { theme.bg };
-            ctx.rounded(L_PANE_UI, Rect::new(card.x - line, card.y - line, card.w + 2.0 * line, card.h + 2.0 * line), (8.0 * s).round(), theme.accent.alpha(0.6));
+            ctx.rounded(
+                L_PANE_UI,
+                Rect::new(card.x - line, card.y - line, card.w + 2.0 * line, card.h + 2.0 * line),
+                (8.0 * s).round(),
+                theme.accent.alpha(0.6),
+            );
             ctx.rounded(L_PANE_UI, card, (7.0 * s).round(), bg);
             let loc = format!("{}:{}", draft.path, draft.line);
             ctx.text(L_PANE_UI, card.x + pad, card.y + (6.0 * s).round(), &loc, theme.accent, font::UI | font::SMALL);
@@ -1857,7 +1965,9 @@ impl DiffView {
 
         if self.file.is_some() {
             let caret = self.draw_source(ctx, &pal, preedit);
+            self.draw_problem(ctx, &pal);
             self.draw_find(ctx);
+            self.draw_suggestions(ctx, &pal, caret);
             self.draw_scrollbar(ctx);
             return caret.filter(|_| !self.finding());
         }
@@ -2127,12 +2237,31 @@ impl DiffView {
         let mut k = find.map_or(0, |f| f.hits.partition_point(|(l, _)| *l + 1 < first as usize));
         for n in first..=end {
             let y = (body.y + ((n - 1) as f32 - self.scroll) * ch).round();
-            let focus = file.focus == Some(n as usize);
+            let active = focused && self.edit.as_ref().is_some_and(|e| e.cur.line + 1 == n as usize);
+            let focus = active || file.focus == Some(n as usize);
             if focus {
-                ctx.frame.rect(L_TERM, body.x, y, body.w, ch, pal.accent.alpha(0.12));
+                ctx.frame.rect(
+                    L_TERM,
+                    body.x,
+                    y,
+                    body.w,
+                    ch,
+                    if active { pal.fg.alpha(0.045) } else { pal.accent.alpha(0.12) },
+                );
             }
-            draw_number(ctx, &g, y, n, if focus { pal.accent } else { pal.faint });
             let text = src.line(n);
+            let problems = self.code.on_line(n as usize - 1);
+            let number = if !problems.is_empty() {
+                pal.del
+            } else if focus {
+                pal.accent
+            } else {
+                pal.faint
+            };
+            draw_number(ctx, &g, y, n, number);
+            if let Some(e) = &self.edit {
+                code::decorations(ctx, &g, (y, hscroll), text, e.indent_width(), problems);
+            }
             // Lo que encuentra el buscador, debajo del texto; la actual, más marcada.
             while let Some((_, r)) = find.and_then(|f| f.hits.get(k)).filter(|(l, _)| *l + 1 == n as usize) {
                 let x0 = x_of(diffedit::display_col(text, r.start)).max(g.code_x);
@@ -2269,14 +2398,41 @@ impl DiffView {
         let right = bx + bs - (6.0 * s).round();
 
         if let Some(file) = &self.file {
-            let x = bar.x + 1.5 * cw;
-            // Con cambios sin guardar, «● sin guardar» a la derecha del nombre si cabe.
-            let tag = self.edit.as_ref().filter(|e| e.dirty()).map(|_| format!("● {}", i18n::t(S::DiffUnsaved)));
-            let tag_w = tag.as_ref().map_or(0.0, |t| ctx.text_width(t) + 2.0 * cw);
-            let room = ((right - x - tag_w) / cw).max(0.0) as usize;
-            let end = ctx.text(L_UI, x, ty, &truncate(file.name(), room), dim(pal.fg), font::BOLD);
-            if let Some(t) = tag.filter(|_| room > 4) {
-                ctx.text(L_UI, end + 1.5 * cw, ty, &t, dim(pal.accent), font::REGULAR);
+            let mut x = bar.x + 1.5 * cw;
+            let mut end = right;
+            let mid = bar.y + bar.h / 2.0;
+            let sm = font::UI | font::SMALL;
+            let sty = (mid - ctx.fonts.cell(sm).h / 2.0).round();
+            if !self.code.problems.is_empty() && end - x > 24.0 * cw {
+                let label = format!("{}   F8", i18n::plural(self.code.problems.len(), S::CodeProblem, S::CodeProblems));
+                let w = ctx.text_width_in(&label, sm) + 2.0 * cw;
+                let r = Rect::new(end - w, (mid - ch * 0.68).round(), w, (ch * 1.36).round());
+                let alpha = if self.hover == Some(Hit::Problems) { 0.2 } else { 0.1 };
+                ctx.rounded(L_UI, r, 5.0 * s, pal.del.alpha(alpha));
+                ctx.text(L_UI, r.x + cw, sty, &label, pal.del, sm);
+                self.hits.push((r, Hit::Problems));
+                end -= w + cw;
+            }
+            if let Some(symbol) = file.icon.filter(|_| end - x > 8.0 * cw) {
+                let size = (ch * 0.82).round();
+                let (ink, own) = ctx.renderer.file_logo(symbol, ctx.theme.dark, size as u32);
+                for glyph in [ink, own].into_iter().flatten() {
+                    ctx.frame.glyph(L_UI, &glyph, x.round(), (mid - size / 2.0).round(), dim(pal.fg));
+                }
+                x += size + cw;
+            }
+            let dirty = self.edit.as_ref().is_some_and(Edit::dirty);
+            let name_style = font::UI | font::BOLD;
+            let name = ctx.fit(file.name(), end - x - if dirty { 2.0 * cw } else { 0.0 }, name_style);
+            x = ctx.text(L_UI, x, (mid - ctx.fonts.cell(name_style).h / 2.0).round(), &name, dim(pal.fg), name_style);
+            if dirty {
+                let d = (6.0 * s).round();
+                ctx.rounded(L_UI, Rect::new(x + cw, (mid - d / 2.0).round(), d, d), d / 2.0, pal.accent);
+                x += cw + d;
+            }
+            if let Some(parent) = file.path.parent().and_then(|p| p.file_name()).filter(|_| end - x > 8.0 * cw) {
+                let dir = ctx.fit_tail(&parent.to_string_lossy(), end - x - 2.0 * cw, sm);
+                ctx.text(L_UI, x + 1.5 * cw, sty, &dir, pal.muted, sm);
             }
             return;
         }
@@ -2330,14 +2486,19 @@ impl DiffView {
         }
     }
 
-    fn draw_footer(&self, ctx: &mut Ctx, pal: &Pal, r: Rect) {
+    fn draw_footer(&mut self, ctx: &mut Ctx, pal: &Pal, r: Rect) {
         let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
         let line = s.round().max(1.0);
         ctx.rect(L_UI, r, pal.bg);
         ctx.frame.rect(L_UI, r.x, r.y, r.w, line, ctx.theme.border);
         let mid_y = r.y + line + (r.h - line) / 2.0;
         let ty = (mid_y - ch / 2.0).round();
-        let editing = [("esc", i18n::t(S::DiffDone)), ("⌘S", i18n::t(S::DiffSave)), ("⌘Z", i18n::t(S::DiffUndo))];
+        let editing = [
+            ("esc", i18n::t(S::DiffDone)),
+            ("⌘S", i18n::t(S::DiffSave)),
+            ("⌘Z", i18n::t(S::DiffUndo)),
+            ("⇧⌘Z", i18n::t(S::DiffRedo)),
+        ];
         let browsing = [
             ("↑↓", i18n::t(S::DiffScroll)),
             ("n p", i18n::t(S::DiffHunk)),
@@ -2351,13 +2512,10 @@ impl DiffView {
         ];
         // El visor de ficheros se edita directamente: sus atajos llevan ⌘.
         let expand = i18n::t(if self.covers { S::DiffDock } else { S::DiffExpand });
-        let page = [
-            ("⌘F", i18n::t(S::DiffFind)),
-            ("⌘E", expand),
-            ("⌘R", i18n::t(S::DiffReload)),
-            ("⌘S", i18n::t(S::DiffSave)),
-            ("esc", i18n::t(S::DiffClose)),
-        ];
+        if self.is_page() && self.editing() && !self.finding() {
+            self.draw_code_footer(ctx, pal, r);
+            return;
+        }
         let read_only = [
             ("↑↓", i18n::t(S::DiffScroll)),
             ("⌘E", expand),
@@ -2368,8 +2526,7 @@ impl DiffView {
             [("⏎", i18n::t(S::DiffFindNext)), ("⇧⏎", i18n::t(S::DiffFindPrev)), ("esc", i18n::t(S::DiffClose))];
         let hints: &[(&str, &str)] = match (self.file.is_some(), self.edit.is_some()) {
             (true, _) if self.finding() => &finding,
-            (true, true) => &page,
-            (true, false) => &read_only,
+            (true, _) => &read_only,
             (false, true) => &editing,
             (false, false) => &browsing,
         };
@@ -2452,14 +2609,14 @@ impl DiffView {
                 .collect();
             let counts_w = parts.iter().map(|(t, _)| ctx.text_width(t) + cw).sum::<f32>() - cw;
             let name_x = item.x + pad - 4.0 * s + 2.0 * cw;
-            let room = ((item.x + item.w - pad - counts_w - name_x) / cw).floor().max(1.0) as usize;
+            let end = item.x + item.w - pad - counts_w.max(0.0) - cw;
             let (dir, name) = split_path(&f.path);
-            let name_t = truncate(name, room);
-            let nx =
-                ctx.text(L_UI, name_x, ty, &name_t, if is_cur { pal.fg } else { pal.fg.alpha(0.88) }, font::REGULAR);
-            let used = name_t.chars().count() + 1;
-            if !dir.is_empty() && room > used + 3 {
-                ctx.text(L_UI, nx + cw, ty, &truncate_left(dir, room - used), pal.faint, font::REGULAR);
+            let name_t = ctx.fit(name, end - name_x, font::UI);
+            let uy = (y + (row_h - ctx.fonts.cell(font::UI).h) / 2.0).round();
+            let nx = ctx.text(L_UI, name_x, uy, &name_t, if is_cur { pal.fg } else { pal.fg.alpha(0.88) }, font::UI);
+            if !dir.is_empty() && end - nx > 4.0 * cw {
+                let d = ctx.fit_tail(dir, end - nx - cw, font::UI);
+                ctx.text(L_UI, nx + cw, uy, &d, pal.faint, font::UI);
             }
             let mut cx = item.x + item.w - pad - counts_w.max(0.0);
             for (t, c) in &parts {
@@ -2592,10 +2749,6 @@ fn split_path(p: &str) -> (&str, &str) {
     }
 }
 
-fn width(s: &str) -> usize {
-    s.chars().map(|c| c.width().unwrap_or(0)).sum()
-}
-
 /// Recorta por la izquierda: `…/actions/`.
 fn truncate_left(s: &str, max: usize) -> String {
     let w: usize = s.chars().map(|c| c.width().unwrap_or(0)).sum();
@@ -2723,24 +2876,20 @@ fn draw_header(
 
     // Ruta: carpeta atenuada y nombre; si no cabe se recorta la carpeta por la izquierda. En un
     // renombrado, la ruta anterior va delante y ocupa como mucho un tercio.
-    let mut room = ((right - x - badge_w - 1.5 * cw) / cw).floor().max(4.0) as usize;
+    let end = right - badge_w - 1.5 * cw;
     let (dir, name) = split_path(&f.path);
-    let name_w = width(name);
-    if let Some(old) = f.old_path.as_deref().filter(|_| f.status == Status::Renamed) {
-        let t = format!("{old} → ");
-        if room > name_w + 8 {
-            let t = truncate_left(&t, (room / 3).max(6));
-            x = ctx.text(layer, x, ty, &t, pal.faint, font::REGULAR);
-            room = room.saturating_sub(width(&t));
-        }
+    let bold = font::UI | font::BOLD;
+    let name_w = ctx.text_width_in(name, bold);
+    let uy = (r.y + (r.h - ctx.fonts.cell(font::UI).h) / 2.0).round();
+    if let Some(old) = f.old_path.as_deref().filter(|_| f.status == Status::Renamed && end - x > name_w + 8.0 * cw) {
+        let t = ctx.fit_tail(&format!("{old} → "), ((end - x) / 3.0).min(end - x - name_w), font::UI);
+        x = ctx.text(layer, x, uy, &t, pal.faint, font::UI);
     }
-    if name_w >= room {
-        x = ctx.text(layer, x, ty, &truncate(name, room), pal.fg, font::BOLD);
-    } else {
-        let d = truncate_left(dir, room - name_w);
-        x = ctx.text(layer, x, ty, &d, pal.muted, font::REGULAR);
-        x = ctx.text(layer, x, ty, name, pal.fg, font::BOLD);
+    if end - x > name_w + cw {
+        let d = ctx.fit_tail(dir, end - x - name_w, font::UI);
+        x = ctx.text(layer, x, uy, &d, pal.muted, font::UI);
     }
+    x = ctx.text(layer, x, uy, &ctx.fit(name, end - x, bold), pal.fg, bold);
 
     if !badge.is_empty() {
         let bh = (ch * 1.25).round();

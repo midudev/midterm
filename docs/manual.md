@@ -94,6 +94,22 @@ Las rutas relativas se buscan en la carpeta de la shell y en las que recibe el c
 
 Clic en una carpeta: `cd carpeta` en el prompt (con algo en marcha, la abre en el Finder). Clic en código o texto (Markdown, JS/TS, HTML, CSS, Rust, JSON…): lo abre en un visor de midterm donde se edita (`ruta:42`, en esa línea; hasta 4 MB, los mayores solo lectura), seleccionando con el ratón o `⇧` y deshaciendo con `⌘Z`. Sus atajos llevan `⌘`: `⌘F` busca (`⏎`/`⇧⏎` o `⌘G`/`⌘⇧G`; clic en el texto vuelve a editar), `⌘E` amplía o acopla, `⌘R` recarga sin pisar lo no guardado, `⌘S` guarda y `Esc` cierra guardando. También guarda al cambiar de fichero, hacer clic en el terminal o salir; si cambió en disco, avisa y sobrescribe al repetir. Otros ficheros se abren con su app. En lo que escribes, el clic sigue moviendo el cursor. `⌘`+clic: en el Finder; `⌘⌥`+clic: con su app. La tarjeta se cierra al apartar el ratón, escribir o desplazarte, y no sale en programas con ratón (vim, htop…). Lectura y miniaturas en otro hilo, con caché pequeña. `file_preview = false` lo desactiva.
 
+**Editor de código**
+
+Al abrir un fichero desde el árbol ya puedes escribir. La barra inferior permite deshacer, rehacer y pedir sugerencias con un clic.
+
+| Atajo | Acción |
+| --- | --- |
+| `⌘Z` / `⇧⌘Z` o `⌘Y` | Deshacer / rehacer. En Linux también puedes usar `Ctrl+Z` / `Ctrl+Mayús+Z` o `Ctrl+Y`. |
+| `Ctrl+Espacio` o `⌥Esc` | Pedir sugerencias. También aparecen al escribir. Elige con `↑↓`, acepta con `Tab`, `↩` o clic y cierra la lista con `Esc`. |
+| `F8` / `⇧F8` | Ir al error siguiente / anterior. También puedes pulsar el contador o pasar el ratón por la línea para leer un mensaje largo. |
+| `⌘/` | Comentar o descomentar líneas en lenguajes con comentario de línea. |
+| `⌥↑↓` / `⇧⌥↑↓` | Mover / duplicar la línea o el bloque seleccionado. |
+| `⌘↩` / `⇧⌘↩` | Insertar una línea debajo / encima. |
+| `Tab` / `⇧Tab` | Aumentar / reducir la sangría de un bloque. |
+
+El editor sugiere palabras del lenguaje y nombres del fichero. Para ficheros editables de hasta 512 KiB, analiza en segundo plano el texto sin guardar y marca errores de sintaxis en JS, JSX, TS, TSX, Rust, Python, Go, HTML, CSS, JSON y TOML. Si encuentra Node y una instalación global de TypeScript o la que incluye VS Code, también comprueba tipos y sugiere miembros en JS y TS. Usa `MIDTERM_NO_TYPESCRIPT=1` para desactivar ese servicio local. En modo directo oculta las sugerencias y el texto de los errores.
+
 **Control remoto** (el botón del móvil arriba a la derecha, menú midterm › Control remoto… o la paleta): usa midterm desde el móvil con el Mac encendido, por 4G o desde otra red, sin abrir puertos ni instalar nada. Sale una tarjeta con un código QR: escanéalo con la cámara y se abre la web (en iPhone, «Añadir a pantalla de inicio» para tenerla como app y recibir avisos). En el móvil ves tus agentes y terminales, primero los que te necesitan, con Aprobar (`⏎`) y Rechazar (`esc`) a un toque; dentro de una sesión, la pantalla en vivo con su historial, teclas (`esc`, `tab`, flechas, `⌃C`…), un campo para escribir al agente (si está trabajando, el mensaje va a la cola) y un modo de tecleo directo. «Ajustar al móvil» adapta el panel al ancho del teléfono mientras lo miras y lo devuelve al salir. Si un agente te necesita o termina y llevas 45 s sin tocar el Mac, llega un aviso al móvil (no si tienes la web delante). Todo va cifrado de punta a punta (AES-256-GCM): la clave va en el `#` del enlace, que nunca llega al servidor, y el relé (un Worker de Cloudflare) solo reenvía bytes que no puede leer. Mientras esté activo, el Mac no se duerme solo (`caffeinate -i`). «Código nuevo» cambia la clave y desvincula los móviles; «Desactivar» lo apaga. Se recuerda en `remote.json` (`~/Library/Application Support/midterm`); `MIDTERM_REMOTE_RELAY` usa otro relé (el tuyo: `remote/README.md`).
 
 **Paleta** (`⌘P`): todas las acciones y búsqueda difusa en el historial de zsh; el comando elegido queda escrito sin ejecutarse.

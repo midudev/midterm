@@ -4,6 +4,7 @@
 // seguras: aquí el compilador no deja escribir código inseguro.
 #![forbid(unsafe_code)]
 
+mod analysis;
 mod agents;
 mod anim;
 mod agentstatus;

@@ -1875,7 +1875,7 @@ fn news_lines(ctx: &Ctx, notes: &[String], width: f32, style: u8, max: usize) ->
 
 /// `s` partido por palabras en `max` líneas de `width` como mucho; lo que no cabe se recorta
 /// con «…» en la última.
-fn wrap_fit(ctx: &Ctx, s: &str, width: f32, style: u8, max: usize) -> Vec<String> {
+pub(crate) fn wrap_fit(ctx: &Ctx, s: &str, width: f32, style: u8, max: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut rest = s.trim();
     while !rest.is_empty() && lines.len() < max {

@@ -635,7 +635,7 @@ fn kind_of(path: &Path, ext: &str) -> String {
     i18n::tf(kind, &[&name])
 }
 
-fn lang_name(ext: &str) -> Option<&'static str> {
+pub(crate) fn lang_name(ext: &str) -> Option<&'static str> {
     Some(match ext {
         "rs" => "Rust",
         "ts" | "mts" | "cts" => "TypeScript",
@@ -936,16 +936,6 @@ fn columns(text: &str) -> usize {
     text.chars().fold(0, |col, c| col + if c == '\t' { TAB - col % TAB } else { c.width().unwrap_or(0) })
 }
 
-/// «…/Dev/midterm/src» si no cabe entera.
-fn truncate_left(s: &str, max: usize) -> String {
-    let n = s.chars().count();
-    if n <= max || max < 2 {
-        return s.to_string();
-    }
-    let tail: String = s.chars().skip(n - (max - 1)).collect();
-    format!("…{tail}")
-}
-
 /// La tarjeta, junto al ratón: encima de la fila de la ruta si cabe y si no debajo.
 /// `row`: arriba y abajo de esa fila, en píxeles; `area`: donde puede ir.
 pub fn draw_card(ctx: &mut Ctx, p: &Preview, mouse: (f32, f32), row: (f32, f32), area: Rect) {
@@ -983,8 +973,8 @@ pub fn draw_card(ctx: &mut Ctx, p: &Preview, mouse: (f32, f32), row: (f32, f32),
         Body::Entries { items, more } => {
             let rows = items.len() + (*more > 0) as usize;
             let fit = ((room / entry_h).floor() as usize).clamp(1, rows.max(1));
-            let widest = items.iter().map(|(n, _)| n.chars().count()).max().unwrap_or(0);
-            ((widest + 4) as f32 * cw, fit as f32 * entry_h)
+            let widest = items.iter().map(|(n, _)| ctx.text_width_in(n, font::UI)).fold(0.0, f32::max);
+            (widest + 4.0 * cw, fit as f32 * entry_h)
         },
         Body::Image(t) => {
             let k = ((max_w - 2.0 * pad) / t.w as f32).min(room / t.h as f32).min(1.0);
@@ -994,7 +984,8 @@ pub fn draw_card(ctx: &mut Ctx, p: &Preview, mouse: (f32, f32), row: (f32, f32),
         Body::Note(_) => (0.0, ch),
         Body::Icon => (0.0, (48.0 * s).round().min(room)),
     };
-    let head_w = (p.name.chars().count().max(p.meta.chars().count()) + 4) as f32 * cw;
+    let bold = font::UI | font::BOLD;
+    let head_w = ctx.text_width_in(&p.name, bold).max(ctx.text_width(&p.meta)) + 4.0 * cw;
     let w = (body_w.max(head_w) + 2.0 * pad).clamp(min_w, max_w).round();
     let h = (chrome + body_h).round();
     let y = if h <= above || above >= below { row.0 - gap - h } else { row.1 + gap };
@@ -1026,13 +1017,14 @@ pub fn draw_card(ctx: &mut Ctx, p: &Preview, mouse: (f32, f32), row: (f32, f32),
         ctx.frame.glyph(L_TOP, &g, left, iy, if p.dir { theme.accent } else { theme.muted });
     }
     let nx = left + icon_px as f32 + (0.6 * cw).round();
-    ctx.text(L_TOP, nx, ty, &truncate(&p.name, chars_fit(nx)), theme.fg, font::BOLD);
+    let dy = ((ch - ctx.fonts.cell(font::UI).h) / 2.0).round();
+    ctx.text(L_TOP, nx, ty + dy, &ctx.fit(&p.name, x + w - pad - nx, bold), theme.fg, bold);
     ty += head_row;
     ctx.text(L_TOP, left, ty, &truncate(&p.meta, chars_fit(left)), theme.muted, font::REGULAR);
     if !p.folder.is_empty() {
         ty += head_row;
         let faint = theme.muted.mix(bg, 0.35);
-        ctx.text(L_TOP, left, ty, &truncate_left(&p.folder, chars_fit(left)), faint, font::REGULAR);
+        ctx.text(L_TOP, left, ty + dy, &ctx.fit_tail(&p.folder, x + w - pad - left, font::UI), faint, font::UI);
     }
     ty += head_row + body_pad - (head_row - ch);
     ctx.rect(L_TOP, Rect::new(x + line, ty, w - 2.0 * line, line), theme.border);
@@ -1108,7 +1100,7 @@ pub fn draw_card(ctx: &mut Ctx, p: &Preview, mouse: (f32, f32), row: (f32, f32),
                 }
                 let tx = left + 2.0 * cw;
                 let color = if name.starts_with('.') { theme.muted } else { theme.fg };
-                ctx.text(L_TOP, tx, ly, &truncate(name, chars_fit(tx)), color, font::REGULAR);
+                ctx.text(L_TOP, tx, ly + dy, &ctx.fit(name, clip - tx, font::UI), color, font::UI);
             }
             let hidden = more + items.len() - shown;
             if hidden > 0 {

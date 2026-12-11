@@ -56,6 +56,7 @@ pub enum UserEvent {
     Diff(Box<crate::diff::DiffSet>),
     /// Ficheros del proyecto leídos para la barra lateral (ver `crate::filetree`).
     Files(Box<crate::filetree::Loaded>),
+    Analysis(u64, u64, Box<crate::analysis::Report>),
     Source(u64, Result<crate::source::Source, String>),
     /// Vista previa de un fichero leída en otro hilo.
     Peek(Box<crate::peek::Loaded>),

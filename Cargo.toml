@@ -27,6 +27,15 @@ midterm-platform = { path = "crates/platform" }
 rustix = { version = "1", features = ["process", "termios", "fs", "param", "event"] }
 memchr = "2"
 unicode-width = "0.2"
+# Análisis local de la sintaxis en el editor, también sin Node ni servidores de lenguaje.
+tree-sitter = "0.26"
+tree-sitter-javascript = "0.23"
+tree-sitter-typescript = "0.23"
+tree-sitter-rust = "0.24"
+tree-sitter-python = "0.23"
+tree-sitter-go = "0.23"
+tree-sitter-html = "0.23"
+tree-sitter-css = "0.23"
 # Control remoto desde el móvil (`remote`): TLS del sistema (Security.framework en macOS, OpenSSL
 # en Linux) para hablar con el relé, AES-256-GCM de punta a punta y el QR para vincular. Sin tokio
 # ni rustls.

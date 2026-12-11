@@ -362,6 +362,24 @@ impl App {
             return false;
         }
         let mods = self.mods;
+        // En Linux las combinaciones habituales del editor también funcionan sin Mayús.
+        if mods.control_key() && !mods.alt_key() && self.active_reader().is_some_and(|d| d.editing()) {
+            if let Key::Character(k) = ev.key_without_modifiers().as_ref() {
+                let key = k.to_lowercase();
+                if matches!(key.as_str(), "z" | "y" | "/")
+                    || (cfg!(target_os = "linux") && matches!(key.as_str(), "s" | "a" | "c" | "x" | "v" | "f"))
+                {
+                    if key == "f" {
+                        return self.page_find(None);
+                    }
+                    let paste = (key == "v").then(|| self.clipboard.get());
+                    if let Some(i) = self.active_reader_mut().and_then(|d| d.edit_cmd(&key, mods.shift_key(), paste)) {
+                        self.diff_intent(i);
+                        return true;
+                    }
+                }
+            }
+        }
         let Some(d) = self.active_reader_mut() else { return false };
         let i = d.key(ev, mods);
         self.diff_intent(i);
@@ -372,6 +390,7 @@ impl App {
     pub(super) fn diff_cmd(&mut self, ev: &KeyEvent) -> bool {
         let (shift, alt, ctrl) = (self.mods.shift_key(), self.mods.alt_key(), self.mods.control_key());
         let key = match ev.key_without_modifiers().as_ref() {
+            _ if ev.logical_key.as_ref() == Key::Character("/") => "/".into(),
             Key::Character(s) => s.to_lowercase(),
             Key::Named(NamedKey::ArrowLeft) => "←".into(),
             Key::Named(NamedKey::ArrowRight) => "→".into(),

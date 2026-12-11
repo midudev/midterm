@@ -216,6 +216,8 @@ pub struct App {
     active: usize,
     next_id: usize,
     mods: ModifiersState,
+    #[cfg(target_os = "linux")]
+    ctrl_shift: bool,
     lalt: bool,
     ralt: bool,
     mouse: Mouse,
@@ -490,6 +492,8 @@ impl App {
             active: 0,
             next_id: 1,
             mods: ModifiersState::empty(),
+            #[cfg(target_os = "linux")]
+            ctrl_shift: false,
             lalt: false,
             ralt: false,
             mouse: Mouse::default(),
@@ -4494,10 +4498,20 @@ impl ApplicationHandler<UserEvent> for App {
                 self.files_sync(true);
                 self.redraw();
             },
+            UserEvent::Analysis(gen, revision, report) => {
+                if self.switch_to_diff(gen) {
+                    if let Some(d) = self.file_panel.as_mut().filter(|d| d.gen == gen) {
+                        if d.analyzed(revision, *report) {
+                            self.redraw();
+                        }
+                    }
+                }
+            },
             UserEvent::Source(gen, result) => {
                 if self.switch_to_diff(gen) {
                     if let Some(d) = self.file_panel.as_mut().filter(|d| d.gen == gen) {
                         d.source_loaded(result);
+                        d.start_analysis(self.proxy.clone());
                         self.redraw();
                     }
                 }
@@ -4742,6 +4756,10 @@ impl ApplicationHandler<UserEvent> for App {
             },
             WindowEvent::ModifiersChanged(m) => {
                 let had_cmd = self.cmd_held();
+                #[cfg(target_os = "linux")]
+                {
+                    self.ctrl_shift = m.state() == (ModifiersState::CONTROL | ModifiersState::SHIFT);
+                }
                 self.mods = crate::os::app_mods(m.state());
                 self.lalt = m.lalt_state() == winit::keyboard::ModifiersKeyState::Pressed;
                 self.ralt = m.ralt_state() == winit::keyboard::ModifiersKeyState::Pressed;
@@ -4757,6 +4775,13 @@ impl ApplicationHandler<UserEvent> for App {
                 crate::os::touched();
                 // En Linux los atajos de los menús llegan aquí (en macOS, a la barra de menús).
                 match crate::menu::shortcut(&event, self.mods) {
+                    // Ctrl+Mayús+Z en el editor es rehacer. Super+Z sigue siendo deshacer.
+                    #[cfg(target_os = "linux")]
+                    Some(crate::menu::MenuAction::Undo)
+                        if self.ctrl_shift && self.active_reader().is_some_and(|d| d.focused && d.editing()) =>
+                    {
+                        self.handle_menu(crate::menu::MenuAction::Redo)
+                    },
                     Some(action) => self.handle_menu(action),
                     None => self.on_key(event),
                 }
@@ -5235,6 +5260,12 @@ impl App {
                         self.mouse.pos = (x * s, y * s);
                         self.mouse.outside = false;
                     },
+                    Some("source") => {
+                        if let (Some(id), Some(path)) = (self.focused_id(), it.next()) {
+                            self.open_source(id, PathBuf::from(path), it.next().and_then(|n| n.parse().ok()));
+                        }
+                    },
+                    Some("redo") => self.handle_menu(crate::menu::MenuAction::Redo),
                     Some("undo") => self.handle_menu(crate::menu::MenuAction::Undo),
                     Some("quit") => self.exit = true,
                     Some("hover") => {

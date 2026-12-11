@@ -178,6 +178,14 @@ pub fn send_key(window: &Window, key: &str, mods: &str) {
     use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
     use objc2_foundation::{NSPoint, NSString};
     let (code, chars): (u16, &str) = match key {
+        "z" => (6, "z"),
+        "s" => (1, "s"),
+        "y" => (16, "y"),
+        "tab" => (48, "\t"),
+        "enter" => (36, "\r"),
+        "up" => (126, "\u{f700}"),
+        "down" => (125, "\u{f701}"),
+        "space" => (49, " "),
         "t" => (17, "t"),
         "c" => (8, "c"),
         "l" => (37, "l"),

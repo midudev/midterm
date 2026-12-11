@@ -401,6 +401,12 @@ strings! {
     DiffEdit => "edit", "editar";
     DiffDone => "done", "terminar";
     DiffSave => "save", "guardar";
+    CodeSyntax => "Syntax error", "Error de sintaxis";
+    CodeExpected => "Expected ‘{}’", "Se esperaba «{}»";
+    CodeSuggest => "suggest", "sugerir";
+    CodeProblem => "{} problem", "{} problema";
+    CodeProblems => "{} problems", "{} problemas";
+    DiffRedo => "redo", "rehacer";
     DiffUndo => "undo", "deshacer";
     DiffEditing => "editing", "editando";
     DiffFind => "find", "buscar";
