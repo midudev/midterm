@@ -34,19 +34,21 @@ fn summarize_space(
     (icons, label)
 }
 
+/// Alinea las pestañas con las tarjetas hasta que alcanzan el botón fijo de la barra lateral.
+/// Al seguir arrastrando el borde, la tira ya está en su posición de barra plegada.
+fn tabs_start(side: f32, toggle: Rect, scale: f32) -> f32 {
+    let cards = side + (floatglue::CARD_MARGIN_PT * scale).round();
+    let controls = toggle.x + toggle.w + (6.0 * scale).round();
+    cards.max(controls).round()
+}
+
 impl App {
-    /// Dónde empieza la tira de pestañas de espacios: tras la barra lateral (alineada con el
-    /// borde izquierdo de las tarjetas) o, plegada, tras los botones de la ventana y el de
-    /// desplegarla.
     pub(super) fn space_bar_inset(&self) -> f32 {
         let inset = self.bar_inset();
         let side = self.sidebar_width();
         let Some(g) = &self.gfx else { return side.max(inset) };
-        if side > 0.0 {
-            return (side + (floatglue::CARD_MARGIN_PT * g.scale).round()).round();
-        }
         let t = crate::sidebar::toggle_rect(&g.fonts, g.scale, inset);
-        (t.x + t.w + (6.0 * g.scale).round()).round()
+        tabs_start(side, t, g.scale)
     }
 
     /// Resumen de todos los espacios de la ventana actual para dibujarlos en la franja superior.
@@ -139,6 +141,23 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dragging_sidebar_keeps_tabs_clear_of_window_controls() {
+        for scale in [1.0, 1.5, 2.0] {
+            let toggle = Rect::new(78.0 * scale, 4.0 * scale, 30.0 * scale, 30.0 * scale);
+            let closed = tabs_start(0.0, toggle, scale);
+            assert_eq!(closed, 114.0 * scale);
+            assert_eq!(tabs_start(55.0 * scale, toggle, scale), closed);
+            let mut last = closed;
+            for px in 1..=(288.0 * scale) as u32 {
+                let start = tabs_start(px as f32, toggle, scale);
+                assert!((last..=last + 1.0).contains(&start));
+                last = start;
+            }
+            assert_eq!(last, 300.0 * scale);
+        }
+    }
 
     #[test]
     fn summarizes_agents_terminal_and_projects() {

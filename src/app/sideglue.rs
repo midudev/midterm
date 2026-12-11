@@ -45,12 +45,15 @@ impl App {
             return false;
         }
         let scale = self.gfx.as_ref().map_or(1.0, |g| g.scale);
-        if self.sidebar.end_resize(scale) {
-            self.sidebar.open = false;
-            self.sidebar.blur();
-        }
-        self.sidebar.leave();
-        self.relayout();
+        // Por debajo del mínimo, completa el cierre o vuelve al mínimo desde el punto de suelta.
+        self.animate_sidebar(|app| {
+            if app.sidebar.end_resize(scale) {
+                app.sidebar.open = false;
+                app.sidebar.blur();
+            }
+            app.sidebar.leave();
+            app.relayout();
+        });
         self.redraw();
         let (x, y) = self.mouse.pos;
         self.on_mouse_move(x, y);

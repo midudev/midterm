@@ -175,6 +175,17 @@ fn presence(w: f32, scale: f32) -> f32 {
     ((w - CLOSE_W * scale) / ((MIN_W - CLOSE_W) * scale)).clamp(0.0, 1.0)
 }
 
+/// Ancho y opacidad del contenido tras el borde. Al soltar por debajo del mínimo seguimos
+/// con el mismo fundido del arrastre, tanto si se pliega como si vuelve al mínimo.
+fn content_layout(visible: f32, scale: f32, sliding: Option<f32>) -> (f32, f32) {
+    let min = (MIN_W * scale).round();
+    match sliding {
+        Some(full) if full > min && full > visible => (full, (visible / full).powi(2)),
+        _ if visible < min => (min, presence(visible, scale).powi(2)),
+        _ => (visible, 1.0),
+    }
+}
+
 /// Arrastrando el borde derecho de la barra.
 #[derive(Clone, Copy, Debug)]
 pub struct Resize {
@@ -703,17 +714,17 @@ impl Sidebar {
         // Del mismo fondo que la ventana (negro puro en el tema oscuro), sin nada que la separe.
         let bg = Color([theme.chrome.0[0], theme.chrome.0[1], theme.chrome.0[2], 1.0]);
         ctx.rect(L_TERM, rect, bg);
-        // El borde, que se agarra para cambiar el ancho: invisible en reposo; resaltado (como un
-        // divisor) al pasar por encima o arrastrándolo.
+        // El borde empieza donde se puede agarrar, bajo los controles fijos de la ventana.
+        let bar_h = crate::draw::bar_height(ctx.fonts, s);
         let grip = match (self.resize.is_some(), self.edge_hover) {
             (true, _) => Some(crate::draw::Grip::Drag),
             (_, true) => Some(crate::draw::Grip::Hover),
             _ => None,
         };
-        if let Some(grip) = grip {
-            crate::draw::draw_grip(ctx, Rect::new(rect.x + rect.w - line, rect.y, line, rect.h), grip);
+        if let Some(grip) = grip.filter(|_| rect.h > bar_h) {
+            let edge = Rect::new(rect.x + rect.w - line, rect.y + bar_h, line, rect.h - bar_h);
+            crate::draw::draw_grip(ctx, edge, grip);
         }
-        let bar_h = crate::draw::bar_height(ctx.fonts, s);
         if self.view == View::Archived && archived.is_empty() {
             self.armed = false;
         }
@@ -727,17 +738,8 @@ impl Sidebar {
         // Arrastrando el borde por debajo del mínimo, lo de dentro no se estruja: se queda a su
         // ancho mínimo, se va por la izquierda tras el borde y se funde. Fundido del todo, soltar
         // la pliega. El botón de plegar no se mueve ni se funde: es lo que quedará.
-        let (rect, alpha) = match (&self.resize, self.sliding) {
-            (Some(_), _) => {
-                let full = rect.w.max((MIN_W * s).round());
-                // Al cuadrado: se nota en cuanto pasa del mínimo.
-                (Rect::new(rect.x + rect.w - full, rect.y, full, rect.h), presence(rect.w, s).powi(2))
-            },
-            (None, Some(full)) if full > rect.w => {
-                (Rect::new(rect.x + rect.w - full, rect.y, full, rect.h), (rect.w / full).powi(2))
-            },
-            _ => (rect, 1.0),
-        };
+        let (full, alpha) = content_layout(rect.w, s, self.sliding.filter(|_| self.resize.is_none()));
+        let rect = Rect::new(rect.x + rect.w - full, rect.y, full, rect.h);
         let inside = ctx.frame.mark();
 
         // La cabecera (`header`): sesión y proyecto nuevos, el buscador y los filtros.
@@ -860,6 +862,22 @@ impl Sidebar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn releasing_a_narrow_sidebar_preserves_its_fade() {
+        let scale = 2.0;
+        let min = MIN_W * scale;
+        let close = CLOSE_W * scale;
+        // Al cerrarse no reaparece lo que ya no se veía al soltar.
+        for w in [close, close / 2.0, 1.0] {
+            assert_eq!(content_layout(w, scale, Some(close)), (min, 0.0));
+        }
+        // Al volver al mínimo parte de la misma posición y opacidad.
+        let half = (min + close) / 2.0;
+        assert_eq!(content_layout(half, scale, None), content_layout(half, scale, Some(min)));
+        assert_eq!(content_layout(half, scale, Some(min)), (min, 0.25));
+        assert_eq!(content_layout(min, scale, Some(min)), (min, 1.0));
+    }
 
     #[test]
     fn dragging_the_edge_closes_it_only_once_faded() {
