@@ -4,10 +4,11 @@ version = "0.1.0"
 edition = "2021"
 # La más alta que piden las dependencias (alacritty_terminal → home).
 rust-version = "1.88"
-description = "Una terminal mínima, rápida y ligera para macOS"
+description = "Una terminal mínima, rápida y ligera para macOS y Linux (también WSL2)"
+license = "GPL-3.0-only"
 
 [workspace]
-members = ["crates/ffi"]
+members = ["crates/ffi", "crates/platform"]
 
 [dependencies]
 alacritty_terminal = "0.26"
@@ -20,10 +21,30 @@ toml = "1"
 libc = "0.2"
 # Todo el código `unsafe` (llamadas a C y Objective-C) va en este crate, tras funciones seguras.
 midterm-ffi = { path = "crates/ffi" }
+# Lo que cambia de un sistema a otro sin `unsafe` (abrir enlaces, carpetas, WSL): un fichero por sistema.
+midterm-platform = { path = "crates/platform" }
 # Llamadas al sistema (señales, terminal, descriptores) con tipos seguros. Ya viene con alacritty.
 rustix = { version = "1", features = ["process", "termios", "fs", "param", "event"] }
 memchr = "2"
 unicode-width = "0.2"
+# Control remoto desde el móvil (`remote`): TLS del sistema (Security.framework en macOS, OpenSSL
+# en Linux) para hablar con el relé, AES-256-GCM de punta a punta y el QR para vincular. Sin tokio
+# ni rustls.
+native-tls = "0.2"
+aes-gcm = "0.10"
+sha2 = "0.10"
+getrandom = "0.3"
+base64 = "0.22"
+qrcode = { version = "0.14", default-features = false }
+
+# Cada sistema compila solo lo suyo (ver `docs/linux.md`): lo de Apple no se compila en Linux, ni
+# lo de Linux en macOS.
+[target.'cfg(target_os = "linux")'.dependencies]
+# Enseñar en la ventana (Wayland o X11, también WSLg) lo que pinta la CPU (`renderer/linux.rs`).
+# Las bibliotecas del sistema se cargan al arrancar (`dlopen`): el binario no depende de ellas.
+softbuffer = { version = "0.4", default-features = false, features = ["wayland", "wayland-dlopen", "x11", "x11-dlopen"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
 # Renderizado con Metal. winit 0.30 y crossfont siguen en objc2 0.5 (winit 0.31 ya usa esta):
 # hasta entonces conviven las dos, sin coste medible en el binario.
 objc2 = "0.6"
@@ -83,14 +104,6 @@ core-foundation = "0.10"
 # vienen ya con crossfont, en estas versiones.
 core-text = "21"
 core-graphics = "0.24"
-# Control remoto desde el móvil (`remote`): TLS del sistema (Security.framework) para hablar con
-# el relé, AES-256-GCM de punta a punta y el QR para vincular. Sin tokio ni rustls.
-native-tls = "0.2"
-aes-gcm = "0.10"
-sha2 = "0.10"
-getrandom = "0.3"
-base64 = "0.22"
-qrcode = { version = "0.14", default-features = false }
 
 [profile.release]
 opt-level = 3
