@@ -504,8 +504,8 @@ impl App {
                     self.notices.retain(|n| n.pane != pane);
                     self.redraw_all();
                 },
-                smart::NoticePart::Approve => self.respond_permission(pane, true),
-                smart::NoticePart::Reject => self.respond_permission(pane, false),
+                smart::NoticePart::Approve => self.respond_permission(pane, true, self.notice_seen(pane)),
+                smart::NoticePart::Reject => self.respond_permission(pane, false, self.notice_seen(pane)),
                 smart::NoticePart::Card => self.go_to_pane(pane),
             }
         }
@@ -513,18 +513,29 @@ impl App {
     }
 
     /// Aprueba (`Enter`) o rechaza (`Esc`) el permiso de un agente en segundo plano sin quitar
-    /// el foco de donde está el usuario.
-    pub(super) fn respond_permission(&mut self, pane: usize, approve: bool) {
+    /// el foco de donde está el usuario. `seen`: la pregunta tal como se ha visto (`ask_key`),
+    /// en el aviso o en el móvil; `None` si quien contesta no la manda.
+    pub(super) fn respond_permission(&mut self, pane: usize, approve: bool, seen: Option<String>) {
         let name = self.notices.iter().find(|n| n.pane == pane).map(|n| n.name.clone()).unwrap_or_default();
         let bytes = if approve { vec![b'\r'] } else { vec![0x1b] };
-        let sent = if let Some(p) = self.panes.get(&pane) {
-            p.write(bytes);
-            true
+        // Solo si el agente sigue preguntando lo mismo: entre que se ve la pregunta (y más desde
+        // el móvil) y se contesta, puede haber pasado a otro permiso o a la shell, y ese Enter
+        // aprobaría otra orden o ejecutaría lo que hubiera escrito.
+        let live = self.live_permission(pane);
+        let same =
+            live.as_ref().is_some_and(|w| seen.as_ref().is_none_or(|s| *s == ask_key(&w.text, w.detail.as_deref())));
+        let sent = same
+            && self.panes.get(&pane).is_some_and(|p| {
+                p.write(bytes);
+                true
+            });
+        if sent || live.is_none() {
+            self.notices.retain(|n| n.pane != pane);
+            crate::notify::clear(pane);
         } else {
-            false
-        };
-        self.notices.retain(|n| n.pane != pane);
-        crate::notify::clear(pane);
+            // Pregunta otra cosa: el aviso pasa a enseñarla.
+            self.sync_waiting_notices(Instant::now());
+        }
         if sent && !name.is_empty() {
             self.toast(i18n::tf(if approve { S::NoticeApproved } else { S::NoticeRejected }, &[&name]));
         }
@@ -536,8 +547,24 @@ impl App {
         let Some(pane) = self.notices.iter().find(|n| n.permission).map(|n| n.pane) else {
             return false;
         };
-        self.respond_permission(pane, approve);
+        self.respond_permission(pane, approve, self.notice_seen(pane));
         true
+    }
+
+    /// La pregunta que enseña el aviso del panel (ver `ask_key`).
+    fn notice_seen(&self, pane: usize) -> Option<String> {
+        self.notices.iter().find(|n| n.pane == pane).map(|n| ask_key(&n.text, n.detail.as_deref()))
+    }
+
+    /// Lo que pregunta ahora el agente del panel, si espera un permiso (Aprobar/Rechazar). Solo
+    /// con un agente reconocido por su proceso en primer plano: el `OSC 7501` lo puede imprimir
+    /// cualquiera (un `cat`, `less`, otra máquina por ssh), y ese Enter iría a otro programa.
+    fn live_permission(&self, pane: usize) -> Option<WaitingContent> {
+        let p = self.panes.get(&pane).filter(|p| p.agent.is_some())?;
+        let sh = p.shared.lock();
+        let st = agentstatus::status(&sh, p.agent, Instant::now())?;
+        let w = waiting_notice_content(&st, &sh.term, true);
+        (st.state == State::Waiting && w.permission).then_some(w)
     }
 
     /// El ratón entra en un aviso, en sus botones o sale. Mientras está encima no caduca; al salir le
@@ -759,7 +786,7 @@ impl App {
                 return false;
             }
             if sh.last_output != n.synced {
-                let w = waiting_notice_content(&st, &sh.term);
+                let w = waiting_notice_content(&st, &sh.term, p.agent.is_some());
                 if n.text != w.text
                     || n.detail != w.detail
                     || n.detail_mono != w.detail_mono
@@ -802,7 +829,7 @@ impl App {
         let (st, waiting, synced) = {
             let sh = p.shared.lock();
             let st = agentstatus::status(&sh, p.agent, Instant::now());
-            let waiting = st.as_ref().filter(|_| done.is_none()).map(|st| waiting_notice_content(st, &sh.term));
+            let waiting = st.as_ref().filter(|_| done.is_none()).map(|st| waiting_notice_content(st, &sh.term, p.agent.is_some()));
             (st, waiting, sh.last_output)
         };
         let Some(st) = st else { return };
@@ -896,6 +923,12 @@ impl App {
     }
 }
 
+/// Una pregunta de permiso para comparar la vista con la de ahora: su texto y su detalle (la
+/// orden). El móvil manda lo mismo (`seen` en `answer`, ver `remote/public/app.js`).
+pub(super) fn ask_key(text: &str, detail: Option<&str>) -> String {
+    format!("{text}\n{}", detail.unwrap_or_default())
+}
+
 /// Qué enseñar en el aviso cuando el agente espera una decisión o respuesta del usuario.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct WaitingContent {
@@ -922,12 +955,18 @@ struct ScreenPrompt {
     is_question: bool,
 }
 
+/// `detected`: el panel tiene un agente reconocido por su proceso en primer plano. Si no, el
+/// `OSC 7501` lo puede haber impreso cualquiera (un `cat`, otra máquina por ssh) y el aviso no
+/// ofrece Aprobar/Rechazar: ese Enter iría a otro programa (ver `live_permission`).
 pub(super) fn waiting_notice_content(
     st: &agentstatus::Status,
     term: &alacritty_terminal::Term<crate::pane::EventProxy>,
+    detected: bool,
 ) -> WaitingContent {
     let screen = extract_waiting_screen(term);
-    compose_waiting_content(st.kind.as_deref(), st.msg.as_deref(), screen.as_ref())
+    let mut w = compose_waiting_content(st.kind.as_deref(), st.msg.as_deref(), screen.as_ref());
+    w.permission &= detected;
+    w
 }
 
 fn compose_waiting_content(

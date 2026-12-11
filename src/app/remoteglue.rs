@@ -279,7 +279,9 @@ impl App {
             },
             "answer" => {
                 if let Some(id) = pane.filter(|p| self.panes.contains_key(p)) {
-                    self.respond_permission(id, msg["yes"].as_bool().unwrap_or(false));
+                    // `seen`: la pregunta que enseñaba el móvil (las versiones anteriores no la mandan).
+                    let seen = msg["seen"].as_str().map(str::to_string);
+                    self.respond_permission(id, msg["yes"].as_bool().unwrap_or(false), seen);
                     self.remote_tick();
                 }
             },
@@ -395,7 +397,7 @@ impl App {
             let ask = (st.state == State::Waiting)
                 .then(|| self.panes.get(&row.pane))
                 .flatten()
-                .map(|p| smartglue::waiting_notice_content(st, &p.shared.lock().term))
+                .map(|p| smartglue::waiting_notice_content(st, &p.shared.lock().term, p.agent.is_some()))
                 .map(|w| json!({ "text": w.text, "detail": w.detail, "mono": w.detail_mono, "permission": w.permission }));
             sessions.push(json!({
                 "id": row.pane,
@@ -486,7 +488,7 @@ impl App {
         let (st, ask) = {
             let sh = p.shared.lock();
             let st = agentstatus::status(&sh, p.agent, Instant::now());
-            let ask = st.as_ref().filter(|_| done.is_none()).map(|st| smartglue::waiting_notice_content(st, &sh.term));
+            let ask = st.as_ref().filter(|_| done.is_none()).map(|st| smartglue::waiting_notice_content(st, &sh.term, p.agent.is_some()));
             (st, ask)
         };
         let Some(st) = st else { return };

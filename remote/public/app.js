@@ -639,7 +639,11 @@ function bindRow(node, s) {
 }
 
 async function answer(id, yes, node) {
-  if (!(await send({ t: 'answer', pane: id, yes }))) return;
+  // La pregunta que se está viendo: el Mac solo contesta si el agente sigue preguntando eso
+  // (`ask_key` en src/app/smartglue.rs).
+  const a = byId(id)?.ask;
+  const seen = a ? `${a.text ?? ''}\n${a.detail ?? ''}` : undefined;
+  if (!(await send({ t: 'answer', pane: id, yes, seen }))) return;
   node?.classList.add('leaving');
   toast(yes ? L.approved : L.rejected);
   // Hasta que el Mac lo confirme, ya no se pregunta.

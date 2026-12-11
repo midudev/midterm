@@ -340,7 +340,16 @@ impl Shared {
         }
         match self.program.iter_mut().find(|(t, _)| *t == task) {
             Some(entry) => entry.1 = state,
-            None => self.program.push((task, state)),
+            None => {
+                // Con tope: cualquier salida puede mandar `7501` con ids nuevos sin fin, y la lista
+                // se recorre en cada evento (con el candado puesto) y en cada frame.
+                if self.program.len() >= MAX_TASKS {
+                    if let Some(i) = self.program.iter().position(|(t, _)| !t.is_empty()) {
+                        self.program.remove(i);
+                    }
+                }
+                self.program.push((task, state));
+            },
         }
         finished
     }
@@ -412,6 +421,9 @@ pub struct Pane {
     /// Último desplazamiento por el historial, para mostrar la barra un momento.
     scrolled_at: Option<Instant>,
 }
+
+/// Tareas de un programa (`OSC 7501` con `id=`) que se siguen a la vez; las más antiguas se olvidan.
+const MAX_TASKS: usize = 64;
 
 /// Lo que tiene la shell para acabar tras el SIGHUP (historial, `zshexit`…) antes del SIGKILL.
 pub const HANGUP_GRACE: Duration = Duration::from_secs(3);
