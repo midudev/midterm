@@ -243,6 +243,15 @@ fn typing(s: &Shared, u: &Url) -> bool {
     })
 }
 
+/// Una dirección que se puede dar al sistema (`open`, `xdg-open`) sin más: web o correo. El resto
+/// de esquemas los decide quien la escribe (un enlace OSC 8, una página) y abren o ejecutan cosas:
+/// `file:` lanza apps y guiones `.command`, `smb:` monta carpetas, `vscode:`… los de cada app.
+pub fn safe_to_open(uri: &str) -> bool {
+    ["http://", "https://", "mailto:"]
+        .iter()
+        .any(|s| uri.len() > s.len() && uri.as_bytes()[..s.len()].eq_ignore_ascii_case(s.as_bytes()))
+}
+
 /// La dirección que se abre: `0.0.0.0` y `[::]` (un servidor que escucha en todas, como
 /// `python -m http.server` o `uvicorn --host 0.0.0.0`) son esta máquina.
 pub fn target(uri: &str) -> String {
@@ -426,6 +435,25 @@ mod tests {
         assert!(u.room);
         // Sin sitio a la derecha para los botones.
         assert!(!find(&t, 2, 2, 5)[0].room);
+    }
+
+    #[test]
+    fn only_web_and_mail_go_to_the_system() {
+        for ok in ["https://midu.dev", "HTTP://localhost:3000/x", "mailto:a@b.c"] {
+            assert!(safe_to_open(ok), "{ok}");
+        }
+        for no in [
+            "file:///Applications/Calculator.app",
+            "smb://host/share",
+            "vscode://x",
+            "-aTerminal",
+            "https://",
+            "",
+            "javascript:alert(1)",
+            "ñttps://x",
+        ] {
+            assert!(!safe_to_open(no), "{no}");
+        }
     }
 
     #[test]

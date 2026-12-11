@@ -3004,7 +3004,15 @@ impl App {
             if button == MouseButton::Left && self.cmd_held() {
                 if let Some((p, link)) = &self.hovered_link {
                     if *p == pid {
-                        platform::open(&link.uri);
+                        // El destino lo elige quien escribe el enlace, y el texto puede decir otra
+                        // cosa: al sistema solo va la web. Un `file://` (`ls --hyperlink`) es una
+                        // ruta que se abre con su app (si no se ejecutaría: ver `peek::launches`);
+                        // el resto (`smb:`, `vscode:`…) no se abre.
+                        if crate::urls::safe_to_open(&link.uri) {
+                            platform::open(&link.uri);
+                        } else if let Some((path, _)) = crate::peek::file_url(&link.uri).filter(|(p, _)| p.exists()) {
+                            crate::peek::reveal(&path, true);
+                        }
                         return;
                     }
                 }

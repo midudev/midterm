@@ -416,7 +416,8 @@ impl App {
                             }
                         }
                         self.redraw();
-                    } else {
+                    } else if crate::urls::safe_to_open(&url) {
+                        // Solo web: `window.open('smb://…')` o `file:` abrirían otras apps.
                         platform::open(&url);
                     }
                 },
@@ -453,7 +454,9 @@ impl App {
                 if is_local(&url) {
                     self.switch_to_pane(pane);
                     self.web_navigate(pane, &url);
-                } else {
+                } else if crate::urls::safe_to_open(&url) {
+                    // Solo web: la página decide el esquema (`smb:`, `vscode:`, `file:`…), y
+                    // `window.open` no necesita un clic.
                     platform::open(&url);
                 }
             },

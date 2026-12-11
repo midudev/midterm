@@ -187,13 +187,23 @@ pub fn path_at<T>(term: &Term<T>, p: Point, bases: &[PathBuf]) -> Option<PathHit
     path_from_extract(extract_line(term, p)?, bases)
 }
 
-/// El destino de un enlace OSC 8 local, incluidos espacios escapados y `#L42`. `file://` con la
-/// máquina vacía, `localhost` o esta misma; con espacios sin escapar no es una URL.
+/// El destino de un enlace OSC 8 a un fichero de código, con su línea (`#L42`).
 fn local_source_url(uri: &str) -> Option<(PathBuf, Option<usize>)> {
+    file_url(uri).filter(|(path, _)| crate::source::supported(path) && path.is_file())
+}
+
+/// La ruta de una URL `file://` de esta máquina, incluidos espacios escapados, y la línea de
+/// `#L42`. `file://` con la máquina vacía, `localhost` o esta misma; con espacios sin escapar no
+/// es una URL.
+pub fn file_url(uri: &str) -> Option<(PathBuf, Option<usize>)> {
     use std::sync::OnceLock;
     static HOST: OnceLock<String> = OnceLock::new();
 
-    if uri.len() < 7 || !uri[..7].eq_ignore_ascii_case("file://") || uri.contains(|c: char| c.is_whitespace() || c.is_control()) {
+    // `get`: el enlace puede ser cualquier cosa (`smb://é…`), y cortar a mitad de un carácter
+    // haría saltar la app entera.
+    if !uri.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://"))
+        || uri.contains(|c: char| c.is_whitespace() || c.is_control())
+    {
         return None;
     }
     let (rest, anchor) = match uri[7..].split_once('#') {
@@ -209,7 +219,7 @@ fn local_source_url(uri: &str) -> Option<(PathBuf, Option<usize>)> {
         return None;
     }
     let path = PathBuf::from(percent_decode(path)?);
-    if !path.is_absolute() || !crate::source::supported(&path) || !path.is_file() {
+    if !path.is_absolute() {
         return None;
     }
     let line = anchor.and_then(|a| a.strip_prefix('L')?.parse().ok());
@@ -746,13 +756,46 @@ fn quote(s: &str) -> String {
     }
 }
 
-/// ⌘ clic: muestra la ruta en el Finder; con ⌥, la abre con su app.
+/// ⌘ clic: muestra la ruta en el Finder; con ⌥, la abre con su app. Lo que al abrirse se
+/// ejecutaría (ver `launches`) solo se muestra: el texto de la salida lo elige quien la escribe.
 pub fn reveal(path: &Path, open: bool) {
-    if open {
+    if open && !launches(path) {
         platform::open(&path.to_string_lossy());
     } else {
         platform::reveal(path);
     }
+}
+
+/// Abrirla con su app lanzaría o ejecutaría algo: una app o un paquete (`.app`, `.pkg`…), un
+/// guion que el sistema pasa al Terminal (`.command`, `.tool`, `.terminal`), un ejecutable (el
+/// Finder lo abre en el Terminal) o una referencia que abre otra cosa (`.webloc`, `.desktop`…).
+pub fn launches(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    const EXT: [&str; 18] = [
+        "app",
+        "command",
+        "tool",
+        "terminal",
+        "pkg",
+        "mpkg",
+        "jar",
+        "workflow",
+        "action",
+        "prefpane",
+        "saver",
+        "fileloc",
+        "webloc",
+        "inetloc",
+        "mobileconfig",
+        "shortcut",
+        "desktop",
+        "appimage",
+    ];
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    if ext.is_some_and(|e| EXT.contains(&e.as_str())) {
+        return true;
+    }
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 // ───────────────────────── Estado ─────────────────────────
@@ -1094,6 +1137,23 @@ pub fn draw_card(ctx: &mut Ctx, p: &Preview, mouse: (f32, f32), row: (f32, f32),
 mod tests {
     use super::*;
     use crate::pane::{term_config, Dims};
+
+    #[test]
+    fn what_would_run_is_only_shown() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("midterm-launches-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (doc, script) = (dir.join("notes.txt"), dir.join("build"));
+        std::fs::write(&doc, "x").unwrap();
+        std::fs::write(&script, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!launches(&doc) && !launches(&dir));
+        assert!(launches(&script));
+        for name in ["Evil.APP", "run.command", "x.terminal", "a.webloc", "b.desktop"] {
+            assert!(launches(&dir.join(name)), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use alacritty_terminal::event::VoidListener;
     use alacritty_terminal::vte::ansi::{CursorShape, Processor, StdSyncHandler};
 
@@ -1161,6 +1221,8 @@ mod tests {
         assert_eq!(at(&osc(&bare), 0, 4, &dir).map(|h| h.line_no), Some(Some(42)));
         assert!(at(&osc(&uri.replace("%20", " ")), 0, 4, &dir).is_none(), "sin escapar no es una URL");
         assert_eq!(percent_decode("a%20b%C3%B1").as_deref(), Some("a bñ"));
+        assert_eq!(file_url("smb://é/x"), None);
+        assert_eq!(file_url("FILE:///"), Some((PathBuf::from("/"), None)));
         assert_eq!(percent_decode("a%2"), None);
 
         // Partida por el ajuste de línea.
