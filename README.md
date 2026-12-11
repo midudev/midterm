@@ -1,57 +1,200 @@
+<p align="right">
+  <strong>English</strong> · <a href="README.es.md">Español</a>
+</p>
+
 <p align="center">
-  <img src="assets/hero.png" alt="midterm: un terminal con bloques de comandos y, al lado, el panel de cambios de git" />
+  <img src="assets/hero.png" alt="midterm workspace showing the Agents sidebar on the left, a Claude Code card verifying a change with midterm MCP tools, a terminal card with command blocks and git chips, and a live local preview in the built-in WebKit browser" />
 </p>
 
 <h1 align="center">midterm</h1>
 
 <p align="center">
-  La terminal para macOS hecha para programar con agentes.<br />
-  Nativa, rápida y ligera: 0 % de CPU en reposo y ~3 MB de memoria propia.
+  <strong>The native terminal built for coding with AI agents.</strong><br />
+  Fast, lightweight, and local-first — 0% idle CPU, ~3 MB own memory, zero Electron, zero accounts, zero telemetry.
 </p>
 
-## Por qué midterm
+<p align="center">
+  <a href="#why-midterm">Features</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#essential-shortcuts">Shortcuts</a> ·
+  <a href="#configuration">Configuration</a> ·
+  <a href="#documentation">Docs</a>
+</p>
 
-- **Empieza por lo que quieres hacer.** Al abrirla, escribe o dicta lo que necesitas, elige agente (Claude Code, Codex, Grok…) y carpeta, y se pone en marcha. O abre una terminal de siempre.
-- **Tus agentes, a la vista.** Cada pestaña lleva el logo del agente que corre en ella, y midterm te avisa cuando uno te necesita o termina. `⌘J` te lleva a él.
-- **Ven lo mismo que tú.** Tus agentes pueden leer los otros paneles y usar el navegador integrado para comprobar sus cambios. Sin configurar nada.
-- **Un navegador al lado.** Arranca un servidor (`npm run dev`) y la página se abre sola junto al terminal.
-- **Cada comando, un bloque.** Su salida, cuánto tardó y si falló, a un clic. `⌘C` copia la salida entera.
-- **Git sin salir.** El prompt enseña la rama y los cambios, y `⌘E` abre el diff con resaltado de sintaxis.
-- **Escribe como en un editor.** Clic para mover el cursor, sugerencias de tu historial y `↑` para buscar en él.
-- **Vuelve donde lo dejaste.** Ventanas, pestañas y paneles se restauran al abrir, y las conversaciones de Claude Code se reanudan solas.
-- **Modo directo.** Para grabar o emitir: tapa claves y contraseñas, agranda el texto y enseña las teclas que pulsas.
+---
 
-Sin cuenta, sin telemetría y sin Electron: Rust, Metal y el núcleo de Alacritty.
+**midterm** is a native terminal emulator written in Rust on top of the Alacritty core — rendered with Metal on macOS and a tile-based CPU renderer on Linux and WSL2. It keeps your AI coding agents, terminal blocks, git diffs, local dev servers, and live browser preview together in one calm, keyboard-first workspace.
 
-## Instalar
+## Why midterm
 
-Necesitas macOS 27 o posterior, [Rust](https://rustup.rs) y las herramientas de Xcode (`xcode-select --install`).
+### Built for AI coding agents
+
+- **Start from what you want to build.** Launch into a prompt box where you can type (or dictate by voice on macOS), attach files, pick a recent folder, agent, and model, and get moving — or open a regular shell.
+- **Every agent in one sidebar.** Track running agents across all windows and spaces grouped by project folder, with instant search (`⇧⌘F`), filters (*All*, *Waiting*, *Working*), signed-in account quota rings, and archived conversations. Recognizes **20 agents** out of the box with official SVG logos and process detection: Claude Code, Codex, Antigravity, Gemini CLI, GitHub Copilot CLI, opencode, Amp, Grok Build, Qwen Code, Kiro, Mistral Vibe, Goose, Cline, Kimi, Junie, Kilo Code, MiniMax CLI, Pi, Hermes Agent, and OpenClaw.
+- **Know the second an agent needs you.** Real-time status indicators (including full Claude Code `OSC 7501` support: working, subagents, permission prompts, and turn duration), in-window notices, native OS notifications, and Dock bounce. Press `⌘J` from anywhere to jump straight to the agent waiting on you.
+- **Agents see what you see (built-in MCP).** Agents running inside midterm can read other panes (`list_panes`, `read_pane`) and drive the built-in browser (`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_fill`, `browser_screenshot`, `browser_console`, `browser_network`, `browser_eval`, and more) to inspect their own changes. Auto-registers with zero setup for Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, opencode, and Pi.
+- **Local usage analytics & background updates.** Inspect token usage, activity heatmaps, models, projects, and API-equivalent cost (`⇧⌘U`) parsed purely from local logs — nothing is ever uploaded. Installed agents can also update automatically in the background with release-note alerts.
+
+### Workspace, browser & code tools
+
+- **Spaces & auto-tiling cards.** Tabs are spaces of rounded, auto-tiling cards. Drag headers to rearrange, resize or collapse panes into vertical strips, maximize (`⇧⌘↩`), pop any pane into a floating card (`⌥⌘F`), and undo accidental closes (`⌘Z`).
+- **Built-in WebKit browser & PiP (macOS).** Start a dev server (`npm run dev`, `vite`, `cargo run`…) and open it right beside your terminal in a native `WKWebView` (0 MB added to the `.app`, vs ~250 MB for Chromium). Pick DOM elements directly into your agent prompt, and watch `agent-browser` sessions in a floating Picture-in-Picture viewer.
+- **Git diff & inline file Quick Peek.** Press `⌘E` (or click the branch/diff prompt chip) to open a virtualized, syntax-highlighted git diff panel with word-level highlights and inline editing. Hover any file path in terminal output for a Quick Peek card (highlighted code, Quick Look thumbnails for images/PDFs, or directory listings); click to edit inline or `cd` into folders.
+- **Smart panels.** Dedicated side panels for **Agents** (`⇧⌘A`), **Ports** (`⇧⌘L` — auto-detects Vite, Next.js, Astro, and lets you open or stop servers), and **Processes** (`⇧⌘M` — live CPU/RAM monitor linked to the pane that spawned each process).
+
+### A fast, modern terminal
+
+- **Command blocks & custom prompt.** Every command and its output form a selectable block with duration and exit status (`⌘↑` / `⌘↓`, `⌘C` copies the full output). The built-in chip prompt shows your folder, project tech icon, git branch, and diff stats with no Nerd Font required (or set `prompt = "shell"` to keep Starship, Powerlevel10k, etc.).
+- **Editor-style input.** Click anywhere in the command line to move the cursor, accept fish-style inline autosuggestions (`⇥` / `→`), browse your zsh history interactively (`↑`), or open the fuzzy command palette (`⌘P`).
+- **Pick up where you left off.** Windows, spaces, card layouts, scrollback, and Claude Code conversations (`claude --resume`) restore automatically when you reopen midterm.
+
+### Remote control & Stream mode
+
+- **Control from your phone.** Scan a QR code to monitor and control agents and terminals from your phone over 4G or any network — approve or reject prompts in one tap, read live output, queue messages, and get Web Push alerts when away from your desk. End-to-end encrypted (`AES-256-GCM`) via a zero-knowledge Cloudflare Worker relay (self-hostable).
+- **Stream mode.** Made for demos, recordings, and livestreams: redacts API keys, JWTs, `.env` dumps, and private keys across terminal output, diffs, and previews; enlarges font size; and displays an on-screen keystroke overlay while suppressing password prompts.
+
+### Native engineering
+
+- **Rust + Metal / softbuffer + Alacritty core.** No Electron, no account, no telemetry. **0% idle CPU**, **~3 MB** own heap memory, **~3.9 MB** release binary on macOS (**~6 MB** on Linux with Wayland, X11, and WSLg support).
+
+## Platform support
+
+| Capability | macOS (27+) | Linux (Wayland / X11) & WSL2 |
+| --- | :---: | :---: |
+| Terminal, blocks, custom prompt (zsh), bash & fish integration | Yes | Yes |
+| Spaces, floating cards, Agents sidebar, usage stats, Smart panels | Yes | Yes |
+| Git diff panel, Quick Peek, Stream mode, Remote control | Yes | Yes |
+| MCP pane tools (`list_panes`, `read_pane`) | Yes | Yes |
+| Native renderer | Metal + CPU | CPU (`softbuffer`) |
+| Built-in WebKit browser & MCP `browser_*` tools | Yes | — *(opens system browser)* |
+| Voice dictation & background blur | Yes | — |
+
+See [`docs/linux.md`](docs/linux.md) for Linux-specific shortcuts (`Ctrl+Shift` maps to `⌘`) and full details.
+
+## Install
+
+### macOS
+
+Requires **macOS 27+**, [Rust](https://rustup.rs) (1.88+), and the Xcode Command Line Tools (`xcode-select --install`).
 
 ```sh
 git clone https://github.com/midudev/midterm && cd midterm
 ./scripts/install.sh
 ```
 
-Se instala en `/Applications/Midterm.app`. Para actualizarla, `git pull` y el mismo comando.
+Installs to `/Applications/Midterm.app`. To update later, run `git pull && ./scripts/install.sh`.
 
-**En Linux y WSL2** (X11 o Wayland; en WSL, con WSLg) se instala y se actualiza con apt, dnf, zypper o pacman desde los repositorios de `pkg.midudev.com`, o con los paquetes sueltos, el AppImage o el `.tar.gz` de [Releases](https://github.com/midudev/midterm/releases). Para compilarlo hacen falta Rust y las cabeceras de fontconfig, FreeType y OpenSSL; se instala en `~/.local` con `./scripts/install-linux.sh`. Allí Ctrl+Mayús hace de `⌘` y no hay navegador integrado ni dictado: ver [`docs/linux.md`](docs/linux.md).
+### Linux & WSL2
 
-## Lo esencial
+Works on **X11**, **Wayland**, and **WSL2** (via WSLg) on `x86_64` and `arm64` (glibc 2.35+: Ubuntu 22.04+, Debian 12+, Fedora 36+, openSUSE Tumbleweed, Arch).
 
-| Atajo | Acción |
-|---|---|
-| `⌘T` / `⌘D` | Nuevo espacio / nueva ventana |
-| `⌘P` | Paleta de comandos e historial |
-| `⌘E` | Cambios de git |
-| `⌘J` | Ir al agente que te necesita |
-| `⌘↑` / `⌘↓` | Bloque anterior / siguiente |
-| `⌘,` | Preferencias |
+Signed repositories are hosted at `pkg.midudev.com` so updates arrive through your system package manager:
 
-## Más
+<details>
+<summary><strong>Debian, Ubuntu & WSL (apt)</strong></summary>
 
-- [Manual](docs/manual.md): todas las funciones, los atajos y las opciones de `config.toml`.
-- [Desarrollo](docs/desarrollo.md): compilar, probar y cómo está hecha por dentro.
+```sh
+sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://pkg.midudev.com/midterm/midterm.gpg | sudo tee /etc/apt/keyrings/midterm.gpg >/dev/null
+echo "deb [signed-by=/etc/apt/keyrings/midterm.gpg] https://pkg.midudev.com/midterm/deb stable main" |
+  sudo tee /etc/apt/sources.list.d/midterm.list
+sudo apt update && sudo apt install midterm
+```
 
-## Licencia
+</details>
 
-[GPL-3.0](LICENSE): puedes usarla, estudiarla, cambiarla y repartirla, y si repartes una versión cambiada, con su código y con la misma licencia. La fuente Hack lleva la suya ([`assets/fonts/LICENSE-Hack.md`](assets/fonts/LICENSE-Hack.md)), y los datos de terceros de `model/data/external`, la que indica [`model/data/README.md`](model/data/README.md).
+<details>
+<summary><strong>Fedora & RHEL 10 (dnf)</strong></summary>
+
+```sh
+sudo curl -fsSL -o /etc/yum.repos.d/midterm.repo https://pkg.midudev.com/midterm/rpm/midterm.repo
+sudo dnf install midterm
+```
+
+</details>
+
+<details>
+<summary><strong>openSUSE (zypper)</strong></summary>
+
+```sh
+sudo zypper addrepo -f https://pkg.midudev.com/midterm/rpm/midterm.repo
+sudo zypper install midterm
+```
+
+</details>
+
+<details>
+<summary><strong>Arch Linux (pacman)</strong></summary>
+
+```sh
+curl -fsSL https://pkg.midudev.com/midterm/midterm.asc | sudo pacman-key --add -
+sudo pacman-key --lsign-key D2757C92046F49C9C3C24C8A718F01D0243D776F
+printf '\n[midterm]\nServer = https://pkg.midudev.com/midterm/arch/$arch\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Syu midterm
+```
+
+</details>
+
+<details>
+<summary><strong>Build from source (Linux / WSL)</strong></summary>
+
+Requires Rust and the development headers for `fontconfig`, `FreeType`, and `OpenSSL`:
+
+```sh
+sudo apt install build-essential pkg-config libfontconfig-dev libfreetype-dev libssl-dev
+git clone https://github.com/midudev/midterm && cd midterm
+./scripts/install-linux.sh
+```
+
+Installs to `~/.local`.
+
+</details>
+
+Standalone `.deb`, `.rpm`, `.pkg.tar.zst`, `AppImage`, and `.tar.gz` archives (with signed `SHA256SUMS.asc`) are also available on [GitHub Releases](https://github.com/midudev/midterm/releases).
+
+## Essential shortcuts
+
+> On Linux and WSL, `Ctrl+Shift` replaces `⌘`, `Ctrl+Shift+Alt` replaces `⇧⌘`, and `Ctrl+Alt` replaces `⌥⌘` / `⌃⌘`.
+
+| Shortcut | Action |
+| --- | --- |
+| `⌘T` / `⌘D` | New space / new terminal card in current space |
+| `⌥⌘D` / `⇧⌘D` | Split right / split down |
+| `⇧⌘↩` / `⌥⌘F` | Maximize card / float card |
+| `⌘Z` *(over tab bar)* | Reopen last closed card or space |
+| `⌘J` | Jump to the agent that needs you |
+| `⇧⌘F` | Search agents in sidebar |
+| `⌘P` | Command palette & fuzzy history |
+| `⌘E` | Git diff panel |
+| `⇧⌘A` / `⇧⌘L` / `⇧⌘M` | Agents / Ports / Processes smart panels |
+| `⇧⌘U` | Agent usage analytics |
+| `⌘↑` / `⌘↓` | Previous / next command block (`⌘C` copies output) |
+| `↑` *(at prompt)* | Interactive history menu |
+| `⌘,` / `⌘⌥,` | Preferences / edit `config.toml` |
+
+## Configuration
+
+Open Preferences with `⌘,` (changes apply live with instant theme and font previews), or edit `~/.config/midterm/config.toml` directly (`⌘⌥,`):
+
+```toml
+language = "en"              # "en" | "es"
+theme = "dark"               # system, dark, light, dracula, nord, one-dark,
+                             # tokyo-night, catppuccin-mocha/latte, gruvbox-dark/light
+font_size = 13.0
+prompt = "midterm"           # "midterm" (chips) | "shell" (keep your own prompt)
+stream_mode = false          # redact secrets, enlarge text, show keystrokes
+```
+
+See the [Manual](docs/manual.md) for every available setting, theme, and shell integration option (zsh, bash, fish).
+
+## Documentation
+
+- [Manual](docs/manual.md) — full feature guide, all shortcuts, shell integration, and `config.toml` reference *(in Spanish)*
+- [Linux & WSL](docs/linux.md) — signed repos, standalone packages, Linux shortcuts, platform differences, and WSL2 testing *(in Spanish)*
+- [Development](docs/desarrollo.md) — building, testing, live watch script, and internal architecture *(in Spanish)*
+- [Remote Control Relay](remote/README.md) — end-to-end encryption protocol and self-hosting the Cloudflare Worker *(in Spanish)*
+- [Benchmarks](scripts/bench/README.md) — memory footprint, throughput, and CPU benchmark suite *(in Spanish)*
+
+## License
+
+[GPL-3.0](LICENSE) — you may use, study, modify, and redistribute midterm; redistributed modified versions must include their source code under the same license. The bundled Hack font is licensed under [`assets/fonts/LICENSE-Hack.md`](assets/fonts/LICENSE-Hack.md), and third-party evaluation data under `model/data/external` follows the terms in [`model/data/README.md`](model/data/README.md).
