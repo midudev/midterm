@@ -1740,8 +1740,13 @@ impl Home {
         let ib = kh;
         let iy = key.y;
         let mic = Rect::new(key.x - (u * 0.5).round() - ib, iy, ib, ib);
-        self.mic_button(ctx, mic, bg);
-        let clip = Rect::new(mic.x - (u * 0.2).round() - ib, iy, ib, ib);
+        // Sin dictado en el sistema (`voice::AVAILABLE`), el clip ocupa el sitio del micrófono.
+        let clip = if crate::voice::AVAILABLE {
+            self.mic_button(ctx, mic, bg);
+            Rect::new(mic.x - (u * 0.2).round() - ib, iy, ib, ib)
+        } else {
+            mic
+        };
         self.icon_button(ctx, clip, Icon::Paperclip, Hit::Attach);
         // Escuchando, la tecla que para (como ⇥ junto al agente).
         let mut end = clip.x;
