@@ -23,6 +23,12 @@ Para medir rendimiento y memoria, el banco de pruebas: [`scripts/bench/README.md
 
 **Otros sistemas.** midterm funciona también en Linux y WSL2. Lo que cambia de un sistema a otro tiene una fachada con la interfaz común (`notify.rs`) y un fichero por sistema (`notify/macos.rs`, `notify/linux.rs`) del que solo se compila el suyo; lo que necesita `unsafe` va en `crates/ffi`. Qué cambia en Linux, los atajos, cómo instalarlo y probarlo, y lo que falta: [`docs/linux.md`](linux.md).
 
+## Web de presentación
+
+La carpeta [`web/`](../web/) contiene el sitio estático en español. Abre `web/index.html` o usa `python3 -m http.server 4182 --bind 127.0.0.1 --directory web` y visita [localhost](http://127.0.0.1:4182/). No necesita instalar paquetes.
+
+Si cambias el manual, las instrucciones de Linux, la licencia o la captura principal, ejecuta `./scripts/web.sh` con Pandoc instalado. Regenera `manual.html` y actualiza las copias de la licencia y la captura. El recorrido y los ejemplos están en `web/index.html`.
+
 ## Cómo está hecho
 
 | Fichero | Qué hace |

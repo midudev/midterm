@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#040314">
+  <title>midterm — A native terminal for coding with AI agents</title>
+  <meta name="description" content="A native Rust terminal for macOS, Linux and WSL2. Track your AI agents, review changes and control sessions from your phone. Open source, with no telemetry.">
+  <link rel="alternate" hreflang="en" href="./">
+  <link rel="alternate" hreflang="es" href="es.html">
+  <link rel="icon" href="mark.svg">
+  <link rel="preload" href="noche.webp" as="image">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="site.js"></script>
+</head>
+<body id="inicio">
+  <header>
+    <a class="brand" href="#inicio"><img src="mark.svg" width="31" height="28" alt="">midterm</a>
+    <nav aria-label="Main">
+      <a href="#funciones">Features</a>
+      <a href="#instalar">Install</a>
+      <a href="manual.html">Manual <span aria-hidden="true">↗</span></a>
+      <a class="keys" href="manual.html#shortcuts" aria-label="Shortcuts">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <rect x="1" y="5" width="22" height="14" rx="3"/>
+          <path d="M5 9h2m2 0h2m2 0h2m2 0h2M5 12h2m2 0h2m2 0h2m2 0h2M8 15h8"/>
+        </svg><span>Shortcuts</span>
+      </a>
+      <a class="language" href="es.html" hreflang="es" lang="es" aria-label="Español" title="Español">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+          <circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4" ry="9.5"/><path d="M2.5 12h19"/>
+        </svg>ES
+      </a>
+    </nav>
+  </header>
+  <main>
+    <section class="hero" aria-label="Introduction">
+      <div class="sky" aria-hidden="true"></div>
+      <h1><img src="title.svg" alt="midterm" width="650" height="120"></h1>
+      <p>The native terminal for coding<br> with AI agents.</p>
+      <div class="actions">
+        <a href="#instalar" data-os="mac">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.2 0c.2 1.6-.5 3.2-1.4 4.2-1 1.1-2.4 1.9-3.9 1.8-.2-1.6.6-3 1.5-4A5.9 5.9 0 0 1 17.2 0ZM21 8.3a5.4 5.4 0 0 0-2.6 4.6c0 3.6 3.1 4.8 3.1 4.8-.3 1.1-1 2.5-1.8 3.6-1.1 1.6-2.1 2.7-3.6 2.7s-2.1-1-4-1-2.6 1-4 1c-1.5 0-2.6-1.4-3.6-2.8C2.4 18.1.9 12.6 3 9.1a5.8 5.8 0 0 1 5-3c1.6 0 3.1 1.1 4.1 1.1s2.8-1.3 4.7-1.2A5.8 5.8 0 0 1 21 8.3Z"/></svg>
+          Install on macOS
+        </a>
+        <a href="#instalar" data-os="linux">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M12 1C8 1 7 4 7 7c0 4-5 7-4 11l-2 2 1 2 6 1 2-1h4l2 1 6-1 1-2-2-2c1-5-4-7-4-11 0-3-1-6-5-6ZM8 7a1.5 2 0 1 0 3 0 1.5 2 0 1 0-3 0m5 0a1.5 2 0 1 0 3 0 1.5 2 0 1 0-3 0m-4 3 3-2 3 2-3 2zm0 2 3 1 3-1 3 5-3 3H9l-3-3z"/></svg>
+          Linux / WSL
+        </a>
+      </div>
+      <a class="explore" href="#funciones" aria-label="Explore features"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v18M4 13l8 8 8-8" stroke="currentColor" fill="none" stroke-width="2"/></svg></a>
+      <div class="gallery" role="group" aria-label="Midterm screenshots">
+        <div class="window">
+          <a href="midterm.png" class="selected" aria-label="Enlarge browser screenshot">
+            <img src="midterm.png" width="2400" height="1480" alt="Claude Code checks a chart in the built-in browser alongside the tests and Vite server.">
+          </a>
+          <a href="diff.webp" aria-label="Enlarge Git diff screenshot">
+            <img src="diff.webp" width="2160" height="1284" fetchpriority="low" alt="The file tree marks two modified files. The Git diff highlights changes to the latency chart.">
+          </a>
+          <a href="usage.webp" aria-label="Enlarge agent usage screenshot">
+            <img src="usage.webp" width="2160" height="1284" fetchpriority="low" alt="The usage panel shows token counts, tasks and time spent by agents over 30 days.">
+          </a>
+        </div>
+        <div class="slides" hidden>
+          <button aria-pressed="true">Browser</button>
+          <button aria-pressed="false">Git diff</button>
+          <button aria-pressed="false">Usage</button>
+          <button class="playback" data-play="Play slideshow" data-pause="Pause slideshow">
+            <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <path class="pause" d="M3 2h3v12H3zm7 0h3v12h-3z"/>
+              <path class="play" d="M4 1l10 7-10 7z"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </section>
+    <section id="funciones" aria-label="Feature tour">
+      <div class="tour-nav">
+        <a href="#inicio" aria-label="Back to top"><img src="mark.svg" alt="" width="26" height="23"></a>
+        <nav aria-label="Chapters"></nav>
+        <a href="#instalar">Install ↓</a>
+      </div>
+      <div class="tour">
+        <div class="chapters">
+          <article id="agentes" data-name="Agents">
+            <h2>Who needs<br> you?</h2>
+            <p>Describe a task, attach files and pick an agent, model and folder. On macOS, you can dictate the task too.</p>
+            <p>Midterm recognizes <strong>20 agents</strong> and groups sessions by project. Tab icons show who’s working and who’s waiting. Search across windows, filter by status or jump straight from a notification to a permission request.</p>
+            <p class="shortcut"><kbd data-linux="Ctrl + Shift + J">⌘ J</kbd> Jump to agent</p>
+            <figure>
+              <figcaption>Agents <small>pulso-web</small></figcaption>
+              <div class="agents">
+                <div><img src="claude.svg" alt="">Claude Code <span class="orange">Needs permission</span></div>
+                <div><img src="openai.svg" alt="">Codex <span class="green">Working</span></div>
+                <div><img src="gemini.svg" alt="">Gemini CLI <span>Done</span></div>
+              </div>
+              <div class="prompt">Allow Claude to run <b>pnpm test</b>?</div>
+            </figure>
+          </article>
+          <article id="terminal" data-name="Terminal">
+            <h2>One command,<br> one block.</h2>
+            <p>Step through commands and copy their full output. Each block keeps the runtime, exit code, directory and Git status.</p>
+            <p>In zsh, click to edit, press Tab to accept suggestions and search your history from the command palette. Keep your own prompt or use bash or fish.</p>
+            <p class="shortcut"><kbd data-linux="Ctrl + Shift + ↑">⌘ ↑</kbd> Previous block</p>
+            <figure>
+              <figcaption>Terminal <small>zsh</small></figcaption>
+              <pre><span class="green">~/pulso-web   ⎇ main</span>  <span class="orange">± 2</span>
+❯ pnpm test
+
+<span class="green">✓</span> metrics.test.ts       12 tests
+<span class="green">✓</span> LatencyCard.test.tsx   8 tests
+
+<span class="green">20 passed</span>                    0.6s</pre>
+              <pre>❯ git <span class="ghost">diff --stat</span></pre>
+            </figure>
+          </article>
+          <article id="espacios" data-name="Spaces">
+            <h2>A space for every project.</h2>
+            <p>Split, drag, collapse or expand panes. Float one above the rest to keep it in sight.</p>
+            <p>Reopen a pane you closed by accident. When you come back, pick up where you left off with your windows, folders, scrollback and Claude Code conversations.</p>
+            <p class="shortcut"><kbd data-linux="Ctrl + Shift + D">⌘ D</kbd> New pane</p>
+            <figure>
+              <figcaption>pulso-web <small>billing-api　＋</small></figcaption>
+              <div class="panes"><div>Codex<pre>❯ Add the chart
+
+<span class="green">✓</span> Tests
+<span class="green">✓</span> Types</pre></div><div>Terminal<pre>❯ pnpm dev
+<span class="green">VITE ready</span></pre></div><div>Ports<pre>:5173  <span class="green">●</span> Vite</pre></div></div>
+            </figure>
+          </article>
+          <article id="codigo" data-name="Code">
+            <h2>Review every change.</h2>
+            <p>The file tree follows the active directory and marks Git changes. Search by name, drag paths into the prompt or hover over a path for a preview.</p>
+            <p>Open the diff, compare changes word by word and edit the code in the same pane.</p>
+            <p class="shortcut"><kbd data-linux="Ctrl + Shift + E">⌘ E</kbd> Git changes</p>
+            <figure>
+              <figcaption>src/LatencyCard.tsx <small><span class="green">+2</span> <span class="red">−1</span></small></figcaption>
+              <pre>  export function LatencyCard() {
+    const data = useMetrics()
+<span class="minus">-   return &lt;Value /&gt;</span><span class="plus">+   const p95 = data.p95
++   return &lt;Chart value={p95} /&gt;</span>  }</pre>
+            </figure>
+          </article>
+          <article id="navegador" data-name="Browser">
+            <h2>Let your agent test it.</h2>
+            <p>The built-in MCP server lets your agent read other panes and find your local development server.</p>
+            <p>On macOS, your agent can open WebKit, click, fill in forms and check the console. Send a DOM element to the prompt or follow an agent-browser session in a floating window.</p>
+            <p>On Linux, links open in your default browser.</p>
+            <figure>
+              <figcaption>localhost:5173 <small>WebKit</small></figcaption>
+              <div class="graph">P95 latency　<strong>41 ms</strong>
+                <svg viewBox="0 0 420 75" aria-hidden="true"><path pathLength="1" d="M0 63Q20 65 32 52T78 33T134 39T190 37T241 31T307 24T365 14T420 10" stroke="currentColor" fill="none" stroke-width="3"/></svg>
+              </div>
+              <pre><span class="green">✓</span> read_pane()
+<span class="green">✓</span> browser_navigate()
+<span class="green">✓</span> browser_console()  <span class="ghost">0 errors</span></pre>
+            </figure>
+          </article>
+          <article id="actividad" data-name="Activity">
+            <h2>What’s still running?</h2>
+            <p>Open or stop servers from Ports. In Processes, trace CPU and memory usage back to the pane that started each task.</p>
+            <p>Check your quotas and see token usage and estimated API costs by project and model, calculated from local logs. Archive conversations and see what’s new when agents update.</p>
+            <p class="shortcut"><kbd data-linux="Ctrl + Shift + Alt + U">⇧ ⌘ U</kbd> View usage</p>
+            <figure>
+              <figcaption>Processes <small>CPU　　 Memory</small></figcaption>
+              <pre>vite        :5173      1.2%    92 MB
+node        :3000      0.7%    48 MB</pre>
+              <div class="subhead">Usage by project <small>7 days</small></div>
+              <div class="meters">pulso-web <meter value="68" max="100">68%</meter>68%
+                billing-api <meter value="32" max="100">32%</meter>32%</div>
+            </figure>
+          </article>
+          <article id="remoto" data-name="Mobile">
+            <h2>Your terminal in your pocket.</h2>
+            <p>Scan a QR code to pair your phone. Get notifications, approve or deny requests, read terminal output and queue messages from another network.</p>
+            <p>Keep your computer on. Messages are end-to-end encrypted, and you can host your own relay.</p>
+            <figure class="phone">
+              <figcaption>midterm <small>● Connected</small></figcaption>
+              <div>Claude Code<pre>❯ pnpm test
+
+<span class="green">✓</span> 20 tests passed</pre></div>
+              <div class="prompt">Check the mobile layout too.<small>Queued</small></div>
+            </figure>
+          </article>
+          <article id="directo" data-name="Streaming">
+            <h2>Share your screen with confidence.</h2>
+            <p>Stream mode masks keys, passwords and .env values in output, diffs and previews. It also enlarges the text and shows the shortcuts you press.</p>
+            <p>Preview themes, fonts and cursor styles as you change them. Save your preferences in <code>config.toml</code>.</p>
+            <p class="shortcut"><kbd data-linux="Ctrl + Shift + ,">⌘ ,</kbd> Preferences</p>
+            <figure>
+              <figcaption>Terminal <small class="red">● Live</small></figcaption>
+              <pre>❯ cat .env
+
+API_KEY=<span class="secret"></span>
+DATABASE_URL=<span class="secret"></span>
+JWT_SECRET=<span class="secret"></span></pre>
+              <div class="cast"><kbd>⌘</kbd> <kbd>P</kbd></div>
+            </figure>
+          </article>
+        </div>
+      </div>
+    </section>
+    <section class="reference" aria-label="Learn more">
+      <details>
+        <summary>All 20 supported agents</summary>
+        <p>Claude Code, Codex, Antigravity, Gemini CLI, GitHub Copilot CLI, opencode, Amp, Grok Build, Qwen Code, Kiro, Mistral Vibe, Goose, Cline, Kimi, Junie, Kilo Code, MiniMax CLI, Pi, Hermes Agent and OpenClaw.</p>
+        <p>Midterm registers its MCP server automatically with Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, opencode and Pi.</p>
+      </details>
+      <details>
+        <summary>Native engine and compatibility</summary>
+        <p>Built in Rust on the Alacritty core, with Metal and CPU rendering on macOS and CPU rendering on Linux. Supports 24-bit color, Unicode, emoji, IME, mouse input, OSC 8 links, OSC 52 clipboard access and synchronized updates.</p>
+        <p>On Linux, Ctrl + Shift replaces ⌘. Use Ctrl + Shift + Alt for ⇧⌘ and Ctrl + Alt for ⌥⌘. <a href="manual.html#linux">Compare platforms</a></p>
+      </details>
+      <details>
+        <summary>All shortcuts and settings</summary>
+        <p>The <a href="manual.html">Midterm manual</a> covers keyboard shortcuts, configuration and shell integration for zsh, bash and fish.</p>
+      </details>
+    </section>
+    <section id="instalar">
+      <h2>Install midterm<span>_</span></h2>
+      <p>No Midterm account required. No telemetry.</p>
+      <div class="installer">
+        <div class="systems" hidden>
+          <button data-os="mac" aria-controls="mac">macOS</button>
+          <button data-os="linux" aria-controls="linux">Linux / WSL</button>
+        </div>
+        <p>To build this version, you need access to the <a href="https://github.com/midudev/midterm">private repository</a>.</p>
+        <div id="mac">
+          <h3>macOS 27 or later</h3>
+          <p>You’ll need <a href="https://rustup.rs/">Rust 1.88+</a> and the Xcode Command Line Tools. The installer places Midterm in Applications.</p>
+          <pre><code>git clone https://github.com/midudev/midterm &amp;&amp;
+cd midterm &amp;&amp;
+./scripts/install.sh</code></pre>
+        </div>
+        <div id="linux">
+          <h3>Linux and WSL2 with WSLg</h3>
+          <p>For X11 or Wayland on x86_64 and arm64. Build on Debian or Ubuntu with <a href="https://rustup.rs/">Rust 1.88+</a> and Git.</p>
+          <pre><code>sudo apt install build-essential pkg-config libfontconfig-dev libfreetype-dev libssl-dev libxkbcommon-dev &amp;&amp;
+git clone https://github.com/midudev/midterm &amp;&amp;
+cd midterm &amp;&amp;
+./scripts/install-linux.sh</code></pre>
+          <p><a href="manual.html#linux">Linux requirements and differences ↗</a></p>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <a class="brand" href="#inicio"><img src="mark.svg" width="27" height="24" alt="">midterm</a>
+    <a href="licencia.txt">GPL-3.0</a>
+    <a href="manual.html">Manual</a>
+    <a href="#inicio" aria-label="Back to top">↑</a>
+  </footer>
+</body>
+</html>
