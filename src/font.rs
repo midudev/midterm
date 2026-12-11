@@ -1,4 +1,6 @@
-//! Carga de fuentes y rasterizado nativo (CoreText).
+//! Carga de fuentes y rasterizado: las del terminal con crossfont y la de la interfaz con la del
+//! sistema. Lo que cambia de un sistema a otro (la fuente de la interfaz, las familias por defecto,
+//! las fuentes que viajan con la app) está en `macos.rs` y `linux.rs`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -7,6 +9,18 @@ use crossfont::{
     FontDesc, FontKey, GlyphKey, Metrics, Rasterize, RasterizedGlyph, Rasterizer, Size, Slant, Style, Weight,
 };
 use unicode_width::UnicodeWidthChar;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as sys;
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as sys;
+
+use sys::system;
 
 pub const REGULAR: u8 = 0;
 pub const BOLD: u8 = 1;
@@ -50,10 +64,6 @@ pub struct Cell {
     pub baseline: f32,
 }
 
-#[cfg(target_os = "macos")]
-const DEFAULT_FAMILIES: &[&str] = &["Hack", "Geist Mono", "JetBrains Mono", "SF Mono", "Menlo", "Monaco"];
-#[cfg(not(target_os = "macos"))]
-const DEFAULT_FAMILIES: &[&str] = &["Hack", "Geist Mono", "JetBrains Mono", "DejaVu Sans Mono", "monospace"];
 
 pub struct Fonts {
     rasterizer: Rasterizer,
@@ -93,18 +103,16 @@ impl Fonts {
 
     /// `size_pt` en puntos, `scale` = factor de escala de la pantalla (2.0 en Retina).
     pub fn new(family: Option<&str>, size_pt: f32, scale: f32, line_height: f32) -> Result<Fonts, String> {
-        #[cfg(target_os = "macos")]
-        bundled::register();
+        sys::register_bundled();
         let mut rasterizer = Rasterizer::new().map_err(|e| e.to_string())?;
         let px = size_pt * scale;
-        // CoreText interpreta el tamaño como píxeles del bitmap; FreeType convierte pt→px a 96 ppp.
-        let size = if cfg!(target_os = "macos") { Size::new(px) } else { Size::from_px(px) };
+        let size = sys::size(px);
 
         let mut candidates: Vec<&str> = Vec::new();
         if let Some(f) = family {
             candidates.push(f);
         }
-        candidates.extend(DEFAULT_FAMILIES.iter().copied());
+        candidates.extend(sys::DEFAULT_FAMILIES.iter().copied());
 
         let style = |slant, weight| Style::Description { slant, weight };
         let mut chosen = None;
@@ -138,7 +146,7 @@ impl Fonts {
         let strike_y = (baseline - m.strikeout_position - m.strikeout_thickness.max(1.0) / 2.0).round();
 
         let small_px = (px * SMALL_RATIO).round().max(1.0);
-        let small_size = if cfg!(target_os = "macos") { Size::new(small_px) } else { Size::from_px(small_px) };
+        let small_size = sys::size(small_px);
         let small_desc = FontDesc::new(family.as_str(), style(Slant::Normal, Weight::Normal));
         let small_key = rasterizer.load_font(&small_desc, small_size).unwrap_or(regular);
         let _ = rasterizer.get_glyph(GlyphKey { character: '0', font_key: small_key, size: small_size });
@@ -151,7 +159,7 @@ impl Fonts {
 
         // Sin bajar de 8 pt, que las cifras se lean también sin Retina.
         let badge_px = (px * BADGE_RATIO).max(8.0 * scale).round().max(1.0);
-        let badge_size = if cfg!(target_os = "macos") { Size::new(badge_px) } else { Size::from_px(badge_px) };
+        let badge_size = sys::size(badge_px);
         let badge_desc = FontDesc::new(family.as_str(), style(Slant::Normal, Weight::Bold));
         let badge_key = rasterizer.load_font(&badge_desc, badge_size).unwrap_or(small_key);
         let _ = rasterizer.get_glyph(GlyphKey { character: '0', font_key: badge_key, size: badge_size });
@@ -265,119 +273,8 @@ fn ui_face(style: u8) -> usize {
     }
 }
 
-/// La fuente del sistema, que no tiene nombre de familia que pedirle a crossfont: se le pide a
-/// CoreText y se rasteriza aquí, igual que hace crossfont con las demás.
-mod system {
-    use core_graphics::base::{kCGBitmapByteOrder32Host, kCGImageAlphaPremultipliedFirst, CGGlyph};
-    use core_graphics::color_space::CGColorSpace;
-    use core_graphics::context::CGContext;
-    use core_graphics::geometry::{CGPoint, CGRect, CGSize};
-    use core_text::font::{kCTFontEmphasizedSystemFontType, kCTFontSystemFontType, new_ui_font_for_language, CTFont};
-    use core_text::font_descriptor::kCTFontDefaultOrientation;
-    use crossfont::{BitmapBuffer, RasterizedGlyph};
-
-    use super::Cell;
-
-    pub struct Face {
-        font: CTFont,
-        pub cell: Cell,
-        /// Avances precalculados para ASCII imprimible (-1.0 si no está en la fuente).
-        pub ascii: [f32; 128],
-    }
-
-    impl Face {
-        /// `px`: tamaño en píxeles físicos.
-        pub fn new(emphasized: bool, px: f32) -> Face {
-            let kind = if emphasized { kCTFontEmphasizedSystemFontType } else { kCTFontSystemFontType };
-            let font = new_ui_font_for_language(kind, px as f64, None);
-            let (ascent, descent) = (font.ascent().round() as f32, font.descent().round() as f32);
-            let h = ascent + descent + font.leading().round() as f32;
-            let mut face = Face { font, cell: Cell { w: 1.0, h: h.max(1.0), baseline: h - descent }, ascii: [-1.0; 128] };
-            for b in 32u8..127 {
-                if let Some(w) = face.advance(b as char) {
-                    face.ascii[b as usize] = w;
-                }
-            }
-            let zero = face.ascii[b'0' as usize];
-            face.cell.w = (if zero >= 0.0 { zero } else { px * 0.6 }).round().max(1.0);
-            face
-        }
-
-        /// Glifo de `c`, si la fuente lo tiene (los de fuera del plano básico, no).
-        fn index(&self, c: char) -> Option<CGGlyph> {
-            ffi::text::glyph(&self.font, c)
-        }
-
-        pub fn advance(&self, c: char) -> Option<f32> {
-            let glyph = self.index(c)?;
-            Some(ffi::text::advance(&self.font, glyph) as f32)
-        }
-
-        /// Blanco sobre negro, como crossfont: el renderer se queda con la cobertura.
-        pub fn rasterize(&self, c: char) -> Option<RasterizedGlyph> {
-            let glyph = self.index(c)?;
-            let b = self.font.get_bounding_rects_for_glyphs(kCTFontDefaultOrientation, &[glyph]);
-            let left = b.origin.x.floor() as i32;
-            let width = (b.origin.x - f64::from(left) + b.size.width).ceil() as i32;
-            let descent = (-b.origin.y).ceil() as i32;
-            let top = (b.size.height + b.origin.y).ceil() as i32;
-            let height = descent + top;
-            let empty = |buffer| RasterizedGlyph { character: c, width: 0, height: 0, top: 0, left: 0, advance: (0, 0), buffer };
-            if width <= 0 || height <= 0 {
-                return Some(empty(BitmapBuffer::Rgb(Vec::new())));
-            }
-            let (w, h) = (width as usize, height as usize);
-            let cg = CGContext::create_bitmap_context(
-                None,
-                w,
-                h,
-                8,
-                w * 4,
-                &CGColorSpace::create_device_rgb(),
-                kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host,
-            );
-            cg.set_rgb_fill_color(0.0, 0.0, 0.0, 1.0);
-            cg.fill_rect(CGRect::new(&CGPoint::new(0.0, 0.0), &CGSize::new(w as f64, h as f64)));
-            cg.set_allows_font_smoothing(true);
-            cg.set_should_smooth_fonts(true);
-            cg.set_allows_antialiasing(true);
-            cg.set_should_antialias(true);
-            cg.set_rgb_fill_color(1.0, 1.0, 1.0, 1.0);
-            let origin = CGPoint::new(f64::from(-left), f64::from(descent));
-            self.font.draw_glyphs(&[glyph], &[origin], cg.clone());
-            // BGRA en memoria (orden del host, alfa primero).
-            let mut cg = cg;
-            let buffer = cg.data().as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0]]).collect();
-            Some(RasterizedGlyph {
-                character: c,
-                width,
-                height,
-                top,
-                left,
-                advance: (0, 0),
-                buffer: BitmapBuffer::Rgb(buffer),
-            })
-        }
-    }
-}
-
-/// Familias monoespaciadas disponibles (instaladas + la incluida), en orden alfabético.
-#[cfg(target_os = "macos")]
-pub fn monospace_families() -> Vec<String> {
-    bundled::register();
-    let mut out: Vec<String> =
-        ffi::text::monospace_families().into_iter().filter(|f| !f.starts_with('.') && f != "LastResort").collect();
-    crate::sort::by_cached_key(&mut out, |f| f.to_lowercase());
-    out.dedup();
-    out
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn monospace_families() -> Vec<String> {
-    DEFAULT_FAMILIES.iter().map(|s| s.to_string()).collect()
-}
-
-pub use preload::{main_display_scale, start as preload};
+pub use preload::start as preload;
+pub use sys::{main_display_scale, monospace_families};
 
 /// Carga de las fuentes en otro hilo mientras AppKit arranca: son unos 45 ms que, hechos en el
 /// hilo principal, retrasan el primer frame.
@@ -415,40 +312,4 @@ mod preload {
         (spec.0.as_deref() == family && (spec.1, spec.2, spec.3) == (size_pt, scale, line_height)).then_some(fonts)
     }
 
-    pub fn main_display_scale() -> Option<f32> {
-        let mode = core_graphics::display::CGDisplay::main().display_mode()?;
-        let (px, pt) = (mode.pixel_width(), mode.width());
-        (pt > 0).then(|| px as f32 / pt as f32)
-    }
-}
-
-/// Fuentes que viajan con la app (Hack): se registran solo para este proceso,
-/// así funcionan aunque no estén instaladas en el sistema.
-#[cfg(target_os = "macos")]
-mod bundled {
-    use std::path::PathBuf;
-    use std::sync::Once;
-
-    /// `Midterm.app/Contents/Resources/fonts` o, al ejecutar con `cargo run`, `assets/fonts`.
-    fn fonts_dir() -> Option<PathBuf> {
-        let exe = std::env::current_exe().ok()?;
-        let in_bundle = exe.parent()?.parent()?.join("Resources/fonts");
-        let dev = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/fonts"));
-        [in_bundle, dev].into_iter().find(|d| d.is_dir())
-    }
-
-
-    pub fn register() {
-        static ONCE: Once = Once::new();
-        ONCE.call_once(|| {
-            let Some(dir) = fonts_dir() else { return };
-            let Ok(entries) = std::fs::read_dir(dir) else { return };
-            for e in entries.flatten() {
-                let p = e.path();
-                if p.extension().is_some_and(|x| x == "ttf" || x == "otf") {
-                    ffi::text::register_font(&p);
-                }
-            }
-        });
-    }
 }
