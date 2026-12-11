@@ -219,7 +219,7 @@ fn number_spec(f: Field) -> (f32, f32, f32) {
     match f {
         Field::FontSize | Field::StreamFontSize => (6.0, 72.0, 1.0),
         Field::LineHeight => (0.8, 2.0, 0.05),
-        Field::Padding => (0.0, 40.0, 1.0),
+        Field::Padding => (config::MIN_PADDING, 40.0, 1.0),
         _ => (0.3, 1.0, 0.05),
     }
 }
@@ -1210,7 +1210,7 @@ mod tests {
         new.font_family = Some("Menlo".into());
         new.font_size = 15.0;
         new.line_height = 1.2;
-        new.padding = 6.0;
+        new.padding = 12.0;
         new.background_opacity = 0.85;
         new.background_blur = true;
         new.cursor_style = "beam".into();
@@ -1248,6 +1248,10 @@ mod tests {
         let mut c = Config::default();
         adjust(&mut c, Field::LineHeight, 1, &[], false);
         assert_eq!(c.line_height, 1.1);
+        adjust(&mut c, Field::Padding, -20, &[], false);
+        assert_eq!(c.padding, config::MIN_PADDING);
+        adjust(&mut c, Field::Padding, 1, &[], false);
+        assert_eq!(c.padding, config::MIN_PADDING + 1.0);
         c.background_opacity = 0.3;
         adjust(&mut c, Field::Opacity, -1, &[], false);
         assert_eq!(c.background_opacity, 0.3);

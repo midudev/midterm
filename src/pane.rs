@@ -405,10 +405,6 @@ pub struct Pane {
     pub shell_name: String,
     /// Agente que tiene el terminal (Claude Code, Codex…), para el logo de la pestaña.
     pub agent: Option<Agent>,
-    /// El panel va a todo lo ancho, sin el margen mínimo de los terminales: tiene un agente, o la
-    /// pantalla de inicio acaba de lanzarle uno (así no cambia de ancho al reconocerlo). Vuelve a
-    /// ser terminal cuando el agente acaba o la shell vuelve al prompt sin él (ver `refresh_agent`).
-    pub full_bleed: bool,
     probe: Option<Probe>,
     /// Objetivo (`/goal`) de Claude Code, que entonces no resume el tema en el título.
     pub goal: crate::goal::GoalWatch,
@@ -655,7 +651,6 @@ impl Pane {
             scroll_accum: 0.0,
             shell_name,
             agent: None,
-            full_bleed: false,
             probe: None,
             goal: Default::default(),
             own_prompt,
@@ -848,7 +843,7 @@ impl Pane {
     /// Mira qué grupo de procesos tiene el terminal y, si es otro, si es un agente. Mientras no
     /// cambia solo cuesta una llamada al sistema; un programa que no lo es se vuelve a mirar
     /// durante unos segundos, por si es un lanzador (`npx`, un script…) que aún no lo ha
-    /// arrancado. Devuelve `true` si cambia el agente. También pone al día `full_bleed`.
+    /// arrancado. Devuelve `true` si cambia el agente.
     pub fn refresh_agent(&mut self) -> bool {
         let shell = self.pid() as i32;
         let pgid = agents::foreground_pgid(self.pty().file()).filter(|&g| g != shell);
@@ -872,20 +867,8 @@ impl Pane {
             },
         };
         let changed = agent != self.agent;
-        if agent.is_some() {
-            self.full_bleed = true;
-        } else if self.full_bleed && (self.agent.is_some() || self.back_at_prompt()) {
-            self.full_bleed = false;
-        }
         self.agent = agent;
         changed
-    }
-
-    /// La shell está en el prompt y no esperando a un agente de la pantalla de inicio: si lo
-    /// lanzó, ya ha acabado (o no llegó a arrancar).
-    fn back_at_prompt(&self) -> bool {
-        let s = self.shared.lock();
-        s.at_prompt && !s.veiled()
     }
 
     /// Con Claude Code sin tema en el título («Claude Code», como tras un `/goal`) o con

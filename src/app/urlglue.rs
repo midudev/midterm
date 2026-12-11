@@ -9,7 +9,7 @@ impl App {
     pub(super) fn url_hit(&self, pid: usize, rect: Rect, x: f32, y: f32, prev: Option<&Hover>) -> Option<Hover> {
         let g = self.gfx.as_ref()?;
         let p = self.panes.get(&pid)?;
-        let pad = self.pane_pad(pid, g.scale);
+        let pad = self.cfg.grid_pad(g.scale);
         let s = p.shared.lock();
         let origin = draw::grid_origin(&s.term, rect, pad, g.fonts.cell_h);
         let prev = prev.filter(|h| h.pane == pid).map(|h| &h.url);

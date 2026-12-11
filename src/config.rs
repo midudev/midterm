@@ -138,7 +138,7 @@ language = "en"           # "en" (English) | "es" (Español)
 # font_family = "Hack"         # default: Hack (bundled) → Geist Mono → JetBrains Mono → SF Mono → Menlo
 font_size = 13.0
 line_height = 1.05        # with Hack, 1:2 cells (keeps the Claude Code logo and block glyphs in proportion)
-padding = 16.0
+padding = 16.0            # text margin in points (minimum 9), shared by the shell and agents
 scrollback = 5000         # the main memory cost: ~24 bytes per cell
 theme = "dark"            # "dark" | "light" (Vercel's Geist)
 option_as_alt = "none"    # "none" | "left" | "right" | "both"
@@ -201,7 +201,16 @@ pub fn config_mtime() -> Option<SystemTime> {
     std::fs::metadata(config_path()).and_then(|m| m.modified()).ok()
 }
 
+/// Con 9 pt la primera columna queda bajo el icono de la cabecera.
+pub const MIN_PADDING: f32 = 9.0;
+
 impl Config {
+    /// Margen del texto en píxeles. Es independiente del proceso para que detectar un agente
+    /// no redimensione el PTY ni recoloque las líneas que ya se veían.
+    pub fn grid_pad(&self, scale: f32) -> f32 {
+        (self.padding * scale).round()
+    }
+
     /// Carga la config; si no existe o tiene errores, usa valores por defecto.
     pub fn load() -> (Config, Option<String>) {
         match std::fs::read_to_string(config_path()) {
@@ -244,7 +253,7 @@ impl Config {
         self.stream_font_size =
             if self.stream_font_size.is_nan() { 18.0 } else { self.stream_font_size.clamp(6.0, 72.0) };
         self.line_height = self.line_height.clamp(0.8, 3.0);
-        self.padding = self.padding.clamp(0.0, 80.0);
+        self.padding = if self.padding.is_nan() { MIN_PADDING } else { self.padding.clamp(MIN_PADDING, 80.0) };
         self.scrollback = self.scrollback.min(200_000);
         self.background_opacity =
             if self.background_opacity.is_nan() { 1.0 } else { self.background_opacity.clamp(0.3, 1.0) };
@@ -469,6 +478,15 @@ mod tests {
         let cfg: Config = toml::from_str(DEFAULT_CONFIG).unwrap();
         assert_eq!(cfg.font_size, 13.0);
         assert!(cfg.shell_integration);
+    }
+
+    #[test]
+    fn legacy_zero_padding_keeps_the_text_margin() {
+        let cfg: Config = toml::from_str("padding = 0.0").unwrap();
+        let cfg = cfg.sanitized();
+        assert_eq!(cfg.padding, 9.0);
+        assert_eq!(cfg.grid_pad(2.0), 18.0);
+        assert_eq!(Config::default().grid_pad(1.5), 24.0);
     }
 
     #[test]

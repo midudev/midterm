@@ -414,7 +414,7 @@ impl App {
         }
         let scale = self.scale();
         let (cw, ch) = self.gfx.as_ref().map_or((8.0, 16.0), |g| (g.fonts.cell_w, g.fonts.cell_h));
-        let pad = super::grid_pad(self.cfg.padding, false, scale);
+        let pad = self.cfg.grid_pad(scale);
         let hh = (HEADER_PT * scale).round();
         let gap = self.layout.sizes.gap;
         let comfort_w = (50.0 * cw + 2.0 * pad).max(self.layout.sizes.min.0 * 1.35);

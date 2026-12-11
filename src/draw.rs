@@ -507,6 +507,56 @@ pub fn grid_origin<T>(term: &Term<T>, rect: Rect, pad: f32, cell_h: f32) -> (f32
     ((rect.x + pad).round(), (rect.y + pad + slack).round())
 }
 
+/// Las bandas y separadores de ancho completo de las interfaces de texto llegan al borde
+/// de la tarjeta. Se reconocen por la propia fila para que se vean igual antes de detectar
+/// al agente y cuando ya solo quedan en el historial.
+fn row_edges(row: &Row<Cell>) -> (Option<AnsiColor>, Option<char>) {
+    let first = &row[Column(0)];
+    let last = &row[Column(row.len() - 1)];
+    let bg = (first.bg != AnsiColor::Named(NamedColor::Background)
+        && first.bg == last.bg
+        && row[..].iter().all(|c| c.bg == first.bg && !c.flags.contains(Flags::INVERSE)))
+    .then_some(first.bg);
+    let rule = (matches!(first.c, '─' | '━' | '═')
+        && first.c == last.c
+        && row[..].iter().all(|c| c.c == first.c && !c.flags.intersects(Flags::HIDDEN | Flags::INVERSE)))
+    .then_some(first.c);
+    (bg, rule)
+}
+
+/// Solo se pintan los dos márgenes. Texto, cursor, selección y ratón usan las celdas originales.
+fn draw_row_edges(ctx: &mut Ctx, row: &Row<Cell>, colors: &Colors, rect: Rect, ox: f32, y: f32) {
+    let (bg, rule) = row_edges(row);
+    if bg.is_none() && rule.is_none() {
+        return;
+    }
+    let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
+    let right = ox + row.len() as f32 * cw;
+    let left_gap = ox - rect.x;
+    let right_gap = rect.x + rect.w - right;
+    // Un móvil puede haber fijado un número de columnas distinto del que cabe aquí.
+    if right_gap < 0.0 || right_gap > left_gap + cw {
+        return;
+    }
+    for (x, w, col) in [(rect.x, left_gap, 0), (right, right_gap, row.len() - 1)] {
+        if let Some(bg) = bg {
+            ctx.frame.rect(L_TERM, x, y, w, ch, resolve(bg, ctx.theme, colors));
+        }
+        if let Some(c) = rule {
+            let cell = &row[Column(col)];
+            let mut fg = resolve(cell.fg, ctx.theme, colors);
+            if cell.flags.contains(Flags::BOLD) && cell.fg == AnsiColor::Named(NamedColor::Foreground) {
+                fg = resolve(AnsiColor::Named(NamedColor::BrightForeground), ctx.theme, colors);
+            }
+            if cell.flags.contains(Flags::DIM) {
+                fg = fg.mix(resolve(cell.bg, ctx.theme, colors), 0.4);
+            }
+            let light = ctx.fonts.underline_h.max(ctx.scale.round());
+            crate::boxdraw::draw(ctx.frame, L_TERM, c, x, y, w, ch, fg, light);
+        }
+    }
+}
+
 pub struct PaneDrawn {
     /// Posición del cursor (para la ventana de IME).
     pub cursor: Option<(f32, f32)>,
@@ -650,6 +700,10 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
             let peek = ((gap / ch).ceil() as usize).min(above_lines);
             draw_peek_rows(ctx, term, colors, selection, d.rect, fade_y, ox, oy, offset, peek);
         }
+    }
+
+    for r in 0..rows {
+        draw_row_edges(ctx, &term.grid()[Line(r as i32 - offset)], colors, d.rect, ox, oy + r as f32 * ch);
     }
 
     // La rejilla, los chips y las coincidencias van en el mismo orden (fila, columna).
@@ -1018,6 +1072,7 @@ fn draw_peek_rows<T>(
         let line = Line(-offset - k as i32);
         let y = oy - k as f32 * ch;
         let row = &grid[line];
+        draw_row_edges(ctx, row, colors, rect, ox, y);
         for col in 0..cols {
             let cell = &row[Column(col)];
             if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
@@ -2535,6 +2590,20 @@ mod tests {
     use crate::scanner::Scanner;
     use alacritty_terminal::event::VoidListener;
     use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
+
+    #[test]
+    fn only_full_rows_bleed_into_the_margin() {
+        let mut t = Term::new(term_config(100, CursorShape::Block, false), &Dims { cols: 6, rows: 5 }, VoidListener);
+        let mut p: Processor<StdSyncHandler> = Processor::new();
+        let sample = "\x1b[44m> test\x1b[0m\r\n──────\r\n──  ──\r\n\x1b[44mab\x1b[0mcd\x1b[44mef\x1b[0m\r\n╭────╮";
+        p.advance(&mut t, sample.as_bytes());
+        let edges = |r| row_edges(&t.grid()[Line(r)]);
+        assert_eq!(edges(0), (Some(AnsiColor::Named(NamedColor::Blue)), None));
+        assert_eq!(edges(1), (None, Some('─')));
+        for r in 2..5 {
+            assert_eq!(edges(r), (None, None));
+        }
+    }
 
     #[test]
     fn a_named_key_is_one_key() {

@@ -164,10 +164,6 @@ impl Layout {
 /// Tamaño mínimo de un panel al redimensionar (columnas, filas). Una columna más estrecha
 /// no se puede leer: se pliega en una pestaña vertical.
 const MIN_PANE: (f32, f32) = (12.0, 3.0);
-/// Margen mínimo alrededor de la rejilla de un terminal, en puntos: sin él, el texto toca el
-/// borde de la tarjeta. Con 9, la primera columna cae bajo el icono de la cabecera. Los agentes
-/// no lo llevan: van a todo lo ancho y ya dejan su propio margen (ver `Pane::full_bleed`).
-const TERM_MIN_PAD_PT: f32 = 9.0;
 /// Cada cuánto se repinta el título de una cabecera mientras se desliza.
 const MARQUEE_FRAME: Duration = Duration::from_millis(16);
 
@@ -369,11 +365,11 @@ pub struct App {
     web_hover: Option<usize>,
 }
 
-/// Margen alrededor de la rejilla de un panel, en píxeles: `padding` de la configuración, con
-/// `TERM_MIN_PAD_PT` como mínimo si es un terminal (no `full_bleed`).
-fn grid_pad(padding_pt: f32, full_bleed: bool, scale: f32) -> f32 {
-    let pt = if full_bleed { padding_pt } else { padding_pt.max(TERM_MIN_PAD_PT) };
-    (pt * scale).round()
+/// La misma rejilla al crear el PTY y al redimensionarlo.
+fn grid_dims(rect: Rect, pad: f32, cell: (f32, f32)) -> Dims {
+    let cols = ((rect.w - 2.0 * pad) / cell.0).floor().max(2.0) as usize;
+    let rows = ((rect.h - 2.0 * pad) / cell.1).floor().max(1.0) as usize;
+    Dims { cols, rows }
 }
 
 fn option_as_alt_mode(cfg: &Config) -> &str {
@@ -818,7 +814,6 @@ impl App {
 
     fn relayout(&mut self) {
         let x0 = self.sidebar_width();
-        let pad_pt = self.cfg.padding;
         let bare = self.active_is_home();
         let show_tools = self.show_top_tools();
         let diff_covers = self.diff_covers();
@@ -845,6 +840,7 @@ impl App {
         let sizes = self.sizes();
         let g = self.gfx.as_ref().unwrap();
         let cell = (g.fonts.cell_w, g.fonts.cell_h);
+        let pad = self.cfg.grid_pad(scale);
         let mut active_layout = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut focus_moved = false;
         let floats = self.layout_floats(content);
@@ -894,14 +890,12 @@ impl App {
                     continue;
                 }
                 p.done_folded = None;
-                let pad = grid_pad(pad_pt, p.full_bleed, scale);
-                let cols = ((r.w - 2.0 * pad) / cell.0).floor().max(2.0) as usize;
-                let rows = ((r.h - 2.0 * pad) / cell.1).floor().max(1.0) as usize;
+                let dims = grid_dims(*r, pad, cell);
                 // Ajustado a la pantalla de un móvil: se queda así hasta que lo suelte.
-                if self.remote.holds(*id, Dims { cols, rows }) {
+                if self.remote.holds(*id, dims) {
                     continue;
                 }
-                p.resize(Dims { cols, rows }, cell);
+                p.resize(dims, cell);
             }
             active_layout = (rects, divs, folded, cards);
         }
@@ -924,7 +918,7 @@ impl App {
     /// lo mínimo que mide una abierta.
     fn sizes(&self) -> layout::Sizes {
         let Some(g) = self.gfx.as_ref() else { return layout::Sizes::default() };
-        let pad = grid_pad(self.cfg.padding, false, g.scale);
+        let pad = self.cfg.grid_pad(g.scale);
         if !self.active_is_home() {
             let hh = (floatglue::HEADER_PT * g.scale).round();
             let b = g.scale.round().max(1.0);
@@ -1074,18 +1068,10 @@ impl App {
         }
     }
 
-    /// Margen alrededor de la rejilla del panel `pid`, en píxeles (ver `grid_pad`).
-    fn pane_pad(&self, pid: usize, scale: f32) -> f32 {
-        grid_pad(self.cfg.padding, self.panes.get(&pid).is_some_and(|p| p.full_bleed), scale)
-    }
-
     /// Filas y columnas que caben en un rectángulo, para un terminal nuevo.
     fn dims_for(&self, r: Rect) -> Dims {
         let Some(g) = self.gfx.as_ref() else { return Dims { cols: 80, rows: 24 } };
-        let pad = grid_pad(self.cfg.padding, false, g.scale);
-        let cols = ((r.w - 2.0 * pad) / g.fonts.cell_w).floor().max(2.0) as usize;
-        let rows = ((r.h - 2.0 * pad) / g.fonts.cell_h).floor().max(1.0) as usize;
-        Dims { cols, rows }
+        grid_dims(r, self.cfg.grid_pad(g.scale), (g.fonts.cell_w, g.fonts.cell_h))
     }
 
     fn spawn_pane(&mut self, cwd: Option<PathBuf>, dims: Dims) -> Option<usize> {
@@ -2760,7 +2746,7 @@ impl App {
     fn grid_point(&self, pid: usize, rect: Rect, x: f32, y: f32) -> Option<(Point, Side)> {
         let g = self.gfx.as_ref()?;
         let pane = self.panes.get(&pid)?;
-        let pad = self.pane_pad(pid, g.scale);
+        let pad = self.cfg.grid_pad(g.scale);
         let (cw, ch) = (g.fonts.cell_w, g.fonts.cell_h);
         let ((ox, oy), offset) = {
             let s = pane.shared.lock();
@@ -3063,7 +3049,7 @@ impl App {
             self.mouse.press_pos = (x, y);
 
             // Clic en el margen izquierdo: selecciona el bloque.
-            let pad = self.gfx.as_ref().map_or(0.0, |g| self.pane_pad(pid, g.scale));
+            let pad = self.gfx.as_ref().map_or(0.0, |g| self.cfg.grid_pad(g.scale));
             if x < rect.x + pad && pad > 0.0 {
                 if let Some(p) = self.panes.get_mut(&pid) {
                     let s = p.shared.lock();
@@ -3343,7 +3329,7 @@ impl App {
         let p = self.panes.get(&pid)?;
         // Solo sobre el texto, no en el margen del panel. Todo en un único bloqueo y sin tocar
         // el disco mientras se sujeta el candado del terminal.
-        let pad = self.pane_pad(pid, g.scale);
+        let pad = self.cfg.grid_pad(g.scale);
         let (cw, ch) = (g.fonts.cell_w, g.fonts.cell_h);
         let (extract, command) = {
             let s = p.shared.lock();
@@ -3774,7 +3760,6 @@ impl App {
         let title_owned = self.window_title();
         let title = title_owned.as_str();
         let window_focused = self.focused;
-        let pad_pt = self.cfg.padding;
         let dim_inactive = self.cfg.dim_inactive_panes;
         let stats_rect = self.stats_follow();
         // Con la barra lateral enfocada, los paneles se dibujan como sin foco.
@@ -3867,7 +3852,7 @@ impl App {
         }
         let (w, h) = (size.width as f32, size.height as f32);
         let scale = g.scale;
-        let pad_of = move |p: &Pane| grid_pad(pad_pt, p.full_bleed, scale);
+        let pad = self.cfg.grid_pad(scale);
         let multi = self.layout.panes.len() > 1;
         let mut cursor_px = None;
         let mut history_drawn = None;
@@ -4069,7 +4054,7 @@ impl App {
                     pane,
                     PaneDraw {
                         rect: *rect,
-                        pad: pad_of(pane),
+                        pad,
                         focused: focused && !diff_focus,
                         window_focused,
                         dim: dim_inactive && multi && !focused,
@@ -4086,12 +4071,12 @@ impl App {
                 if let Some(h) = self.peek.on(*pid) {
                     let (origin, offset, rows) = {
                         let s = pane.shared.lock();
-                        let origin = draw::grid_origin(&s.term, *rect, pad_of(pane), ctx.fonts.cell_h);
+                        let origin = draw::grid_origin(&s.term, *rect, pad, ctx.fonts.cell_h);
                         (origin, s.term.grid().display_offset() as i32, s.term.screen_lines())
                     };
                     crate::peek::draw_underline(&mut ctx, &h.hit, origin, offset, rows);
                 }
-                crate::urls::draw(&mut ctx, pane, *rect, pad_of(pane), self.url_hover.as_ref().filter(|h| h.pane == *pid));
+                crate::urls::draw(&mut ctx, pane, *rect, pad, self.url_hover.as_ref().filter(|h| h.pane == *pid));
                 if !diff_covers {
                     self.queue.draw(&mut ctx, *pid, *rect, hover);
                 }
@@ -4167,7 +4152,6 @@ impl App {
             if let Some(hm) = self.history.as_ref().filter(|_| !diff_covers) {
                 let rect = self.layout.rect_of(hm.pane);
                 if let (Some(rect), Some(p)) = (rect, self.panes.get(&hm.pane)) {
-                    let pad = pad_of(p);
                     let (anchor, (_, top)) = {
                         let s = p.shared.lock();
                         (history::anchor(&s), draw::grid_origin(&s.term, rect, pad, ctx.fonts.cell_h))
@@ -4182,7 +4166,7 @@ impl App {
                     let ch = ctx.fonts.cell_h;
                     let ((_, oy), offset) = {
                         let s = pane.shared.lock();
-                        (draw::grid_origin(&s.term, r, pad_of(pane), ch), s.term.grid().display_offset() as i32)
+                        (draw::grid_origin(&s.term, r, pad, ch), s.term.grid().display_offset() as i32)
                     };
                     let first = hv.hit.runs.first().map_or(0, |r| r.line) + offset;
                     let last = hv.hit.runs.last().map_or(0, |r| r.line) + offset;
@@ -4440,15 +4424,12 @@ impl ApplicationHandler<UserEvent> for App {
                 // el tema de su conversación (Claude Code `/goal`, Antigravity).
                 let mut redraw = false;
                 let mut agent_cwd = None;
-                let mut bleed_changed = false;
                 let agy_query = self.panes.get_mut(&pid).and_then(|p| {
-                    let bleed = p.full_bleed;
                     let changed = p.refresh_agent();
                     if changed && p.agent.is_some() {
                         agent_cwd = p.cwd();
                     }
-                    bleed_changed = p.full_bleed != bleed;
-                    redraw |= changed || bleed_changed;
+                    redraw |= changed;
                     p.refresh_goal(&mut redraw)
                 });
                 if let Some(dir) = agent_cwd {
@@ -4462,10 +4443,6 @@ impl ApplicationHandler<UserEvent> for App {
                     });
                 }
                 if redraw && self.switch_to_pane(pid) {
-                    // Pasa de terminal a agente o al revés: cambia su margen y, con él, su rejilla.
-                    if bleed_changed {
-                        self.relayout();
-                    }
                     self.redraw();
                 }
             },

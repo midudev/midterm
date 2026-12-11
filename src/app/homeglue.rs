@@ -198,13 +198,9 @@ impl App {
             self.record_agent_project(h.cwd());
             self.leave_home(id, h);
         }
-        let Some(p) = self.panes.get_mut(&id) else { return };
+        let Some(p) = self.panes.get(&id) else { return };
         // Sin la integración de zsh no llegan las marcas del prompt: se escribe ya.
         let marks = self.cfg.shell_integration && p.shell_name == "zsh";
-        // Con las marcas, a todo lo ancho desde ya: así no cambia de ancho al reconocer el agente,
-        // y si no arranca vuelve a ser terminal en el prompt (ver `Pane::full_bleed`).
-        p.full_bleed = marks;
-        let p = &*p;
         // Como un pegado, la orden llega entera de una vez. Tecleada, zsh redibuja y resalta la
         // línea tras cada carácter y un mensaje largo tarda en aparecer (3000 caracteres, ~1 s).
         // zsh entiende el pegado aunque aún no lo haya activado (lo hace justo tras la marca).
