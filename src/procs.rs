@@ -53,13 +53,7 @@ pub struct System {
 }
 
 /// Presión de memoria, como la gráfica del Monitor de Actividad.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Pressure {
-    #[default]
-    Normal,
-    Warn,
-    Critical,
-}
+pub use ffi::proc::Pressure;
 
 pub struct Snapshot {
     pub procs: Vec<Proc>,
@@ -103,7 +97,7 @@ pub fn stop(pid: u32, force: bool) -> bool {
 
 /// Sigue vivo. Un zombi (ha terminado y su padre aún no lo ha recogido) ya no cuenta.
 pub fn alive(pid: u32) -> bool {
-    mac::bsd_info(pid).is_some_and(|b| b.pbi_status != libc::SZOMB)
+    ffi::proc::info(pid as i32).is_some_and(|i| !i.zombie)
 }
 
 /// Procesos que no se ofrece parar: midterm mismo y `loginwindow` (cerraría la sesión).
@@ -121,13 +115,11 @@ struct Fixed {
 
 /// Recuerda la lectura anterior para sacar la CPU por diferencia.
 struct Sampler {
-    /// `mach_timebase_info`: los tiempos de CPU van en ticks de `mach_absolute_time`.
-    timebase: (u64, u64),
     /// Por pid y hora de arranque (un pid se puede reutilizar).
     fixed: HashMap<(u32, u64), Fixed>,
     cpu_ns: HashMap<(u32, u64), u64>,
     at: Option<Instant>,
-    ticks: Option<[u32; 4]>,
+    ticks: Option<ffi::proc::CpuTimes>,
 }
 
 fn cpu_percent(ns: u64, previous_ns: Option<u64>, elapsed_ns: Option<f64>) -> f32 {
@@ -139,9 +131,7 @@ fn cpu_percent(ns: u64, previous_ns: Option<u64>, elapsed_ns: Option<f64>) -> f3
 
 impl Sampler {
     fn new() -> Sampler {
-        let (numer, denom) = ffi::proc::timebase();
         Sampler {
-            timebase: (numer as u64, denom as u64),
             fixed: HashMap::new(),
             cpu_ns: HashMap::new(),
             at: None,
@@ -163,18 +153,15 @@ impl Sampler {
         let now = Instant::now();
         let me = rustix::process::getuid().as_raw();
         let mut cpu_ns = HashMap::new();
-        for pid in mac::all_pids() {
-            let Some(info) = mac::task_info(pid) else { continue };
-            let b = &info.pbsd;
-            if b.pbi_uid != me || b.pbi_status == libc::SZOMB {
+        for pid in ffi::proc::all_pids() {
+            let Some(task) = ffi::proc::task(pid as i32) else { continue };
+            if task.info.uid != me || task.info.zombie {
                 continue;
             }
-            let start_us = b.pbi_start_tvsec * 1_000_000 + b.pbi_start_tvusec;
-            let ns = (info.ptinfo.pti_total_user + info.ptinfo.pti_total_system) * self.timebase.0 / self.timebase.1;
-            cpu_ns.insert((pid, start_us), ns);
+            cpu_ns.insert((pid, task.info.start_us), task.cpu_ns);
         }
         self.cpu_ns = cpu_ns;
-        self.ticks = ffi::proc::cpu_ticks().or(self.ticks);
+        self.ticks = ffi::proc::cpu_times().or(self.ticks);
         self.at = Some(now);
     }
 
@@ -183,26 +170,24 @@ impl Sampler {
         let elapsed = self.at.map(|t| now.duration_since(t).as_nanos() as f64).filter(|e| *e > 0.0);
         let me = rustix::process::getuid().as_raw();
         let mut raw = Vec::new();
-        for pid in mac::all_pids() {
-            // Falla con los procesos de otros usuarios.
-            let Some(info) = mac::task_info(pid) else { continue };
-            let b = &info.pbsd;
-            if b.pbi_uid != me || b.pbi_status == libc::SZOMB {
+        for pid in ffi::proc::all_pids() {
+            // En macOS falla con los procesos de otros usuarios.
+            let Some(task) = ffi::proc::task(pid as i32) else { continue };
+            if task.info.uid != me || task.info.zombie {
                 continue;
             }
-            raw.push((pid, info));
+            raw.push((pid, task));
         }
-        let parent: HashMap<u32, u32> = raw.iter().map(|(pid, i)| (*pid, i.pbsd.pbi_ppid)).collect();
+        let parent: HashMap<u32, u32> = raw.iter().map(|(pid, t)| (*pid, t.info.ppid)).collect();
         let mut cpu_ns = HashMap::with_capacity(raw.len());
         let mut procs = Vec::with_capacity(raw.len());
-        for (pid, info) in raw {
-            let (b, t) = (&info.pbsd, &info.ptinfo);
-            let start_us = b.pbi_start_tvsec * 1_000_000 + b.pbi_start_tvusec;
+        for (pid, task) in raw {
+            let info = &task.info;
+            let start_us = info.start_us;
             let key = (pid, start_us);
-            let ns = (t.pti_total_user + t.pti_total_system) * self.timebase.0 / self.timebase.1;
-            let cpu = cpu_percent(ns, self.cpu_ns.get(&key).copied(), elapsed);
-            cpu_ns.insert(key, ns);
-            let fixed = self.fixed.entry(key).or_insert_with(|| read_fixed(pid, b));
+            let cpu = cpu_percent(task.cpu_ns, self.cpu_ns.get(&key).copied(), elapsed);
+            cpu_ns.insert(key, task.cpu_ns);
+            let fixed = self.fixed.entry(key).or_insert_with(|| read_fixed(pid, info));
             let mut ancestors = vec![pid];
             while let Some(&pp) = parent.get(ancestors.last().unwrap()) {
                 if pp <= 1 || ancestors.len() > 64 || ancestors.contains(&pp) {
@@ -218,9 +203,9 @@ impl Sampler {
                 cwd: crate::pane::process_cwd(pid).filter(|c| c.as_os_str() != "/"),
                 ancestors,
                 cpu,
-                mem: mac::footprint(pid).unwrap_or(t.pti_resident_size),
+                mem: ffi::proc::footprint(pid as i32).unwrap_or(task.resident),
                 started: SystemTime::UNIX_EPOCH + Duration::from_micros(start_us),
-                suspended: b.pbi_status == libc::SSTOP,
+                suspended: info.stopped,
                 system: fixed.system,
                 ports: crate::ports::listening_ports(pid),
             });
@@ -232,15 +217,12 @@ impl Sampler {
     }
 
     fn system(&mut self) -> System {
-        let ticks = ffi::proc::cpu_ticks();
+        let ticks = ffi::proc::cpu_times();
         let cpu = match (self.ticks, ticks) {
             (Some(a), Some(b)) => {
-                let d: Vec<u64> = (0..4).map(|i| b[i].wrapping_sub(a[i]) as u64).collect();
-                let busy = d[libc::CPU_STATE_USER as usize]
-                    + d[libc::CPU_STATE_SYSTEM as usize]
-                    + d[libc::CPU_STATE_NICE as usize];
-                let total = busy + d[libc::CPU_STATE_IDLE as usize];
-                if total > 0 {
+                let busy = b.busy.wrapping_sub(a.busy);
+                let total = busy.wrapping_add(b.idle.wrapping_sub(a.idle));
+                if total > 0 && busy <= total {
                     busy as f32 / total as f32 * 100.0
                 } else {
                     0.0
@@ -249,21 +231,15 @@ impl Sampler {
             _ => 0.0,
         };
         self.ticks = ticks.or(self.ticks);
-        let (mem_used, mem_total) = mac::memory();
-        let pressure = match mac::sysctl_int("kern.memorystatus_vm_pressure_level") {
-            Some(4) => Pressure::Critical,
-            Some(2) => Pressure::Warn,
-            _ => Pressure::Normal,
-        };
-        System { cpu, mem_used, mem_total, pressure }
+        let mem = ffi::proc::memory().unwrap_or_default();
+        System { cpu, mem_used: mem.used, mem_total: mem.total, pressure: ffi::proc::pressure() }
     }
 }
 
-fn read_fixed(pid: u32, b: &libc::proc_bsdinfo) -> Fixed {
+fn read_fixed(pid: u32, info: &ffi::proc::Info) -> Fixed {
     let args = crate::ports::process_args(pid);
     let path = crate::ports::process_path(pid).unwrap_or_default();
-    let comm = mac::cstr(&b.pbi_name).filter(|s| !s.is_empty()).or_else(|| mac::cstr(&b.pbi_comm)).unwrap_or_default();
-    let name = display_name(&args, &path, &comm);
+    let name = display_name(&args, &path, &info.name);
     Fixed {
         command: crate::ports::command_label(&args, &name),
         app: app_name(&path),
@@ -291,48 +267,6 @@ fn app_name(path: &str) -> Option<String> {
     Some(path[start..end].to_string()).filter(|s| !s.is_empty())
 }
 
-mod mac {
-    pub(super) fn all_pids() -> Vec<u32> {
-        ffi::proc::all_pids()
-    }
-
-    /// `PROC_PIDTASKALLINFO`: el proceso (padre, usuario, estado, arranque) y su tarea (tiempo de
-    /// CPU, hilos, memoria residente) en una sola llamada.
-    pub(super) fn task_info(pid: u32) -> Option<ffi::proc::TaskAllInfo> {
-        ffi::proc::task_all_info(pid as i32)
-    }
-
-    pub(super) fn bsd_info(pid: u32) -> Option<ffi::proc::BsdInfo> {
-        ffi::proc::bsd_info(pid as i32)
-    }
-
-    /// Huella física (`ri_phys_footprint`): la memoria que el Monitor de Actividad le atribuye.
-    pub(super) fn footprint(pid: u32) -> Option<u64> {
-        ffi::proc::footprint(pid as i32)
-    }
-
-    /// Memoria usada y total, como el Monitor de Actividad: la de las apps (anónima menos la
-    /// purgable), la fija del kernel y la comprimida.
-    pub(super) fn memory() -> (u64, u64) {
-        static TOTAL: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-        let total = *TOTAL.get_or_init(|| ffi::proc::sysctl_u64("hw.memsize").unwrap_or(0));
-        let Some(vm) = ffi::proc::vm_stats() else { return (0, total) };
-        let page = rustix::param::page_size() as u64;
-        let app = (vm.internal_page_count as u64).saturating_sub(vm.purgeable_count as u64);
-        let used = (app + vm.wire_count as u64 + vm.compressor_page_count as u64) * page;
-        (used.min(total.max(used)), total)
-    }
-
-    pub(super) fn sysctl_int(name: &str) -> Option<i32> {
-        ffi::proc::sysctl_i32(name)
-    }
-
-    pub(super) fn cstr(b: &[libc::c_char]) -> Option<String> {
-        let bytes: Vec<u8> = b.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
-        Some(String::from_utf8_lossy(&bytes).into_owned())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,6 +282,11 @@ mod tests {
         assert_eq!(me.ancestors[0], std::process::id());
         assert!(protected(me));
         assert_eq!(me.cpu, 0.0);
+        // Algo de CPU entre una lectura y otra: Linux la cuenta en ticks de 10 ms.
+        let t = std::time::Instant::now();
+        while t.elapsed() < std::time::Duration::from_millis(30) {
+            std::hint::black_box(t.elapsed());
+        }
         let snap = s.read();
         let me = snap.procs.iter().find(|p| p.pid == std::process::id()).unwrap();
         assert!(me.cpu > 0.0, "cpu {}", me.cpu);

@@ -125,7 +125,32 @@ browser_screenshot to see it (pass an element to capture just that: far fewer to
 for anything else. A ref stays valid while its element \
 is in the page: after a navigation, or when a tool says a ref is stale, use the new ones.";
 
+/// Sin navegador integrado (Linux, `web::AVAILABLE`): solo los paneles.
+const INSTRUCTIONS_NO_BROWSER: &str = "You are running inside midterm, a terminal for working with \
+coding agents. Other panes of the same window may hold dev servers or test watchers. Use list_panes \
+to see them and read_pane to read a pane's recent commands and output (for example the errors of \
+`npm run dev`).";
+
+fn instructions() -> &'static str {
+    if crate::web::AVAILABLE {
+        INSTRUCTIONS
+    } else {
+        INSTRUCTIONS_NO_BROWSER
+    }
+}
+
+/// Las herramientas: sin navegador integrado, solo las de los paneles.
 fn tools() -> Value {
+    let mut all = all_tools();
+    if !crate::web::AVAILABLE {
+        if let Some(list) = all.as_array_mut() {
+            list.retain(|t| !t["name"].as_str().is_some_and(|n| n.starts_with("browser_")));
+        }
+    }
+    all
+}
+
+fn all_tools() -> Value {
     let pane = json!({ "type": "integer", "description": "Pane id from list_panes." });
     let browser = json!({
         "type": "integer",
@@ -375,7 +400,7 @@ fn handle(msg: &Value, inside: bool, call: impl FnOnce(&str, Value) -> Outcome) 
                 "serverInfo": { "name": "midterm", "version": env!("CARGO_PKG_VERSION") },
             });
             if inside {
-                r["instructions"] = INSTRUCTIONS.into();
+                r["instructions"] = instructions().into();
             }
             r
         },
@@ -946,7 +971,7 @@ fn ancestors(pid: u32) -> Vec<u32> {
 }
 
 fn parent(pid: u32) -> Option<u32> {
-    ffi::proc::bsd_info(pid as i32).map(|info| info.pbi_ppid)
+    ffi::proc::info(pid as i32).map(|info| info.ppid)
 }
 
 // ───────────────────────── El puente (`midterm mcp`) ─────────────────────────
@@ -1081,7 +1106,9 @@ mod tests {
         let list = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" });
         let r = handle(&list, true, |_, _| unreachable!()).unwrap();
         let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert!(names.contains(&"read_pane") && names.contains(&"browser_screenshot"));
+        assert!(names.contains(&"read_pane"));
+        // Las del navegador, solo si hay navegador integrado (no en Linux).
+        assert_eq!(names.contains(&"browser_screenshot"), crate::web::AVAILABLE);
         // Fuera de midterm, sin herramientas ni instrucciones.
         let r = handle(&list, false, |_, _| unreachable!()).unwrap();
         assert_eq!(r["result"]["tools"], json!([]));
@@ -1103,7 +1130,7 @@ mod tests {
 
     #[test]
     fn tool_schemas_are_consistent() {
-        let tools = tools();
+        let tools = all_tools();
         let tools = tools.as_array().unwrap();
         let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         for n in ["browser_click", "browser_fill", "browser_press", "browser_scroll", "browser_wait", "browser_network", "browser_batch"] {

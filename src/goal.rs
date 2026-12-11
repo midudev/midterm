@@ -355,6 +355,10 @@ mod tests {
 
     #[test]
     fn reads_antigravity_summary_from_wal_db_and_applies_to_watch() {
+        // Viene con macOS; en Linux, solo si está instalado (sin él, no hay título).
+        if !std::path::Path::new("/usr/bin/sqlite3").exists() {
+            return;
+        }
         let dir = std::env::temp_dir().join(format!("midterm-agy-goal-{}", std::process::id()));
         let presence = dir.join("presence");
         std::fs::create_dir_all(&presence).unwrap();

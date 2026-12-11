@@ -1,7 +1,7 @@
 //! Puertos TCP en escucha de tus procesos: qué servidores web tienes en marcha, quién los ha
 //! lanzado y desde qué carpeta.
 //!
-//! Se leen con libproc (lo mismo que usa `lsof`), sin lanzar ningún proceso: se recorren los
+//! Se leen con `ffi::proc` (libproc en macOS, `/proc` en Linux), sin lanzar ningún proceso: se recorren los
 //! descriptores de cada proceso del usuario y se quedan los sockets TCP en `LISTEN`. Después se
 //! le pregunta a cada puerto nuevo, una sola vez, si habla HTTP (y el `<title>` de su página).
 //! Todo va en un hilo que duerme mientras nadie pide una lectura: con el panel cerrado no cuesta
@@ -171,18 +171,18 @@ pub fn scan(cache: &mut HashMap<(u32, u16), Option<Http>>) -> Vec<Port> {
 }
 
 fn listeners() -> Vec<Port> {
-    let procs = mac::processes();
+    let procs = os::processes();
     let me = rustix::process::getuid().as_raw();
     let parent: HashMap<u32, u32> = procs.iter().map(|p| (p.pid, p.ppid)).collect();
     let mut out: Vec<Port> = Vec::new();
     for p in procs.iter().filter(|p| p.uid == me && p.pid != 0) {
-        let socks = mac::listening(p.pid);
+        let socks = os::listening(p.pid);
         if socks.is_empty() {
             continue;
         }
-        let pname = mac::pid_name(p.pid).unwrap_or_default();
-        let path = mac::pid_path(p.pid).unwrap_or_default();
-        let args = mac::args(p.pid);
+        let pname = os::pid_name(p.pid).unwrap_or_default();
+        let path = os::pid_path(p.pid).unwrap_or_default();
+        let args = os::args(p.pid);
         let command = command_label(&args, &pname);
         // El nombre del proceso puede ser raro (Claude Code se llama como su versión): mejor el
         // del ejecutable con que se lanzó.
@@ -244,7 +244,7 @@ fn listeners_under(roots: &[u32]) -> Vec<Port> {
             break;
         }
         let pid = chain[0];
-        for child in mac::children(pid) {
+        for child in os::children(pid) {
             if chain.len() < 64 && !chain.contains(&child) {
                 let mut c = Vec::with_capacity(chain.len() + 1);
                 c.push(child);
@@ -252,12 +252,12 @@ fn listeners_under(roots: &[u32]) -> Vec<Port> {
                 stack.push(c);
             }
         }
-        let socks = mac::listening(pid);
+        let socks = os::listening(pid);
         if socks.is_empty() {
             continue;
         }
-        let path = mac::pid_path(pid).unwrap_or_default();
-        let args = mac::args(pid);
+        let path = os::pid_path(pid).unwrap_or_default();
+        let args = os::args(pid);
         let fallback = path.rsplit('/').next().unwrap_or("").to_string();
         let command = command_label(&args, &fallback);
         let process = args
@@ -421,25 +421,25 @@ pub fn stop(pid: u32, force: bool) -> bool {
 /// El proceso sigue escuchando en algún puerto. Uno que ha terminado (o es un zombi a la espera
 /// de que su padre lo recoja) ya no tiene descriptores, así que no.
 pub fn listens(pid: u32) -> bool {
-    !mac::listening(pid).is_empty()
+    !os::listening(pid).is_empty()
 }
 
 // Lo mismo que se mira aquí de cada proceso, para el panel de procesos.
 
 /// Puertos TCP en los que escucha, sin repetir.
 pub fn listening_ports(pid: u32) -> Vec<u16> {
-    let mut v: Vec<u16> = mac::listening(pid).into_iter().map(|s| s.port).collect();
+    let mut v: Vec<u16> = os::listening(pid).into_iter().map(|s| s.port).collect();
     crate::sort::ascending(&mut v);
     v.dedup();
     v
 }
 
 pub fn process_args(pid: u32) -> Vec<String> {
-    mac::args(pid)
+    os::args(pid)
 }
 
 pub fn process_path(pid: u32) -> Option<String> {
-    mac::pid_path(pid)
+    os::pid_path(pid)
 }
 
 /// Binario de macOS (no es tuyo aunque se ejecute con tu usuario).
@@ -633,7 +633,7 @@ fn short_arg(a: &str) -> String {
     a.trim_end_matches('/').rsplit('/').next().unwrap_or(a).to_string()
 }
 
-// ───────────────────────── libproc ─────────────────────────
+// ───────────────────────── Lo que se pregunta al sistema ─────────────────────────
 
 struct Proc {
     pid: u32,
@@ -647,42 +647,21 @@ struct Sock {
     addr: IpAddr,
 }
 
-mod mac {
+/// Las preguntas al sistema, con la misma interfaz en todos (`ffi::proc`).
+mod os {
     use super::{IpAddr, Ipv4Addr, Ipv6Addr, Proc, Sock};
-
-    const SOCKINFO_TCP: i32 = 2;
-    const TSI_S_LISTEN: i32 = 1;
-    const INI_IPV4: u8 = 0x1;
-    const INI_IPV6: u8 = 0x2;
-
-    // `struct socket_fdinfo` de `<sys/proc_info.h>` (`ffi::proc::socket_info`). Solo se leen
-    // unos campos, por su posición: un `proc_fileinfo` (24 bytes) y luego `socket_info`, cuyo
-    // `soi_proto` (la unión con `tcp_sockinfo`) empieza en el byte 240.
-    const OFF_FAMILY: usize = 24 + 160;
-    const OFF_KIND: usize = 24 + 232;
-    const PROTO: usize = 24 + 240;
-    // Dentro de `in_sockinfo` (y de `tcp_sockinfo`, que empieza por ella).
-    const OFF_LPORT: usize = PROTO + 4;
-    const OFF_VFLAG: usize = PROTO + 24;
-    const OFF_LADDR: usize = PROTO + 48;
-    const OFF_TCP_STATE: usize = PROTO + 80;
-
-    fn i32_at(b: &[u8], off: usize) -> i32 {
-        i32::from_ne_bytes(b[off..off + 4].try_into().unwrap())
-    }
 
     pub(super) fn processes() -> Vec<Proc> {
         // Sin reservar `name` para todos los procesos del sistema: solo se pide para los que escuchan.
         let procs = ffi::proc::all_pids().into_iter().filter_map(|pid| {
-            let info = ffi::proc::bsd_info(pid as i32)?;
-            Some(Proc { pid, ppid: info.pbi_ppid, uid: info.pbi_uid })
+            let info = ffi::proc::info(pid as i32)?;
+            Some(Proc { pid, ppid: info.ppid, uid: info.uid })
         });
         procs.collect()
     }
 
     pub(super) fn pid_name(pid: u32) -> Option<String> {
-        let info = ffi::proc::bsd_info(pid as i32)?;
-        cstr(&info.pbi_name).filter(|s| !s.is_empty()).or_else(|| cstr(&info.pbi_comm))
+        ffi::proc::info(pid as i32).map(|i| i.name)
     }
 
     /// Hijos directos del proceso.
@@ -690,84 +669,37 @@ mod mac {
         ffi::proc::children(pid)
     }
 
-    fn cstr(b: &[libc::c_char]) -> Option<String> {
-        let bytes: Vec<u8> = b.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
-        Some(String::from_utf8_lossy(&bytes).into_owned())
-    }
-
     /// Sockets TCP en `LISTEN` del proceso.
     pub(super) fn listening(pid: u32) -> Vec<Sock> {
-        let pid = pid as i32;
-        let infos = ffi::proc::socket_fds(pid).into_iter().filter_map(|fd| ffi::proc::socket_info(pid, fd));
-        infos.filter_map(|info| parse_socket(&info)).collect()
+        ffi::proc::listening(pid as i32).into_iter().map(sock).collect()
     }
 
-    pub(super) fn parse_socket(b: &[u8]) -> Option<Sock> {
-        let family = i32_at(b, OFF_FAMILY);
-        if i32_at(b, OFF_KIND) != SOCKINFO_TCP || !(family == libc::AF_INET || family == libc::AF_INET6) {
-            return None;
-        }
-        if i32_at(b, OFF_TCP_STATE) != TSI_S_LISTEN {
-            return None;
-        }
-        // El puerto va en orden de red dentro de un `int`.
-        let port = u16::from_be(i32_at(b, OFF_LPORT) as u16);
-        if port == 0 {
-            return None;
-        }
-        let vflag = b[OFF_VFLAG];
-        let (addr, public) = if vflag & INI_IPV4 != 0 && vflag & INI_IPV6 == 0 {
-            // `in4in6_addr`: 12 bytes de relleno y la dirección IPv4.
-            let a = Ipv4Addr::new(b[OFF_LADDR + 12], b[OFF_LADDR + 13], b[OFF_LADDR + 14], b[OFF_LADDR + 15]);
-            if a.is_unspecified() {
-                (IpAddr::V4(Ipv4Addr::LOCALHOST), true)
-            } else {
-                (IpAddr::V4(a), !a.is_loopback())
-            }
-        } else {
-            let raw: [u8; 16] = b[OFF_LADDR..OFF_LADDR + 16].try_into().ok()?;
-            let a = Ipv6Addr::from(raw);
-            if let Some(v4) = a.to_ipv4_mapped() {
-                (IpAddr::V4(if v4.is_unspecified() { Ipv4Addr::LOCALHOST } else { v4 }), !v4.is_loopback())
-            } else if a.is_unspecified() {
-                // `::` con IPv4 mapeado (lo normal en Node): mejor conectar por IPv4.
-                let v4 = vflag & INI_IPV4 != 0;
-                (if v4 { IpAddr::V4(Ipv4Addr::LOCALHOST) } else { IpAddr::V6(Ipv6Addr::LOCALHOST) }, true)
-            } else {
-                (IpAddr::V6(a), !a.is_loopback())
-            }
+    /// Dónde conectar y si se ve desde fuera de la máquina.
+    pub(super) fn sock(l: ffi::proc::Listener) -> Sock {
+        let (addr, public) = match l.addr {
+            IpAddr::V4(a) if a.is_unspecified() => (IpAddr::V4(Ipv4Addr::LOCALHOST), true),
+            IpAddr::V4(a) => (IpAddr::V4(a), !a.is_loopback()),
+            IpAddr::V6(a) => {
+                if let Some(v4) = a.to_ipv4_mapped() {
+                    (IpAddr::V4(if v4.is_unspecified() { Ipv4Addr::LOCALHOST } else { v4 }), !v4.is_loopback())
+                } else if a.is_unspecified() {
+                    // `::` con IPv4 mapeado (lo normal en Node): mejor conectar por IPv4.
+                    (if l.dual { IpAddr::V4(Ipv4Addr::LOCALHOST) } else { IpAddr::V6(Ipv6Addr::LOCALHOST) }, true)
+                } else {
+                    (IpAddr::V6(a), !a.is_loopback())
+                }
+            },
         };
-        Some(Sock { port, public, addr })
+        Sock { port: l.port, public, addr }
     }
 
     pub(super) fn pid_path(pid: u32) -> Option<String> {
         ffi::proc::path(pid as i32)
     }
 
-    /// Argumentos del proceso (`KERN_PROCARGS2`): `argc`, la ruta del ejecutable, relleno y
-    /// luego `argv`.
+    /// Argumentos del proceso (`argv`).
     pub(super) fn args(pid: u32) -> Vec<String> {
-        let raw = ffi::proc::args(pid as i32, 256 * 1024).unwrap_or_default();
-        parse_procargs(&raw)
-    }
-
-    pub(super) fn parse_procargs(b: &[u8]) -> Vec<String> {
-        if b.len() < 4 {
-            return Vec::new();
-        }
-        let argc = i32::from_ne_bytes(b[..4].try_into().unwrap()).clamp(0, 256) as usize;
-        let mut i = 4;
-        while i < b.len() && b[i] != 0 {
-            i += 1;
-        }
-        while i < b.len() && b[i] == 0 {
-            i += 1;
-        }
-        let mut out = Vec::with_capacity(argc);
-        for part in b[i..].split(|&c| c == 0).take(argc) {
-            out.push(String::from_utf8_lossy(part).into_owned());
-        }
-        out
+        ffi::proc::args(pid as i32).map(|a| a.argv).unwrap_or_default()
     }
 }
 
@@ -817,6 +749,10 @@ mod tests {
         // read la mantiene viva si la señal interrumpe el primero; ambos acaban al cerrar stdin.
         use std::os::fd::OwnedFd;
         use std::process::{Command, Stdio};
+        // Viene con macOS; en Linux, si está instalada.
+        if !std::path::Path::new("/bin/zsh").exists() {
+            return;
+        }
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let mut child = Command::new("/bin/zsh")
             .args(["-fc", "trap 'print term' TERM; print ok; read -t 5 || read -t 5"])
@@ -872,13 +808,13 @@ mod tests {
     fn public_listener_and_procargs() {
         let l = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
         let port = l.local_addr().unwrap().port();
-        let socks = mac::listening(std::process::id());
+        let socks = os::listening(std::process::id());
         let s = socks.iter().find(|s| s.port == port).expect("own listener");
         assert!(s.public);
         assert_eq!(s.addr, IpAddr::V4(Ipv4Addr::LOCALHOST));
-        let args = mac::args(std::process::id());
+        let args = os::args(std::process::id());
         assert!(!args.is_empty());
-        assert!(mac::pid_path(std::process::id()).is_some());
+        assert!(os::pid_path(std::process::id()).is_some());
         drop(l);
     }
 
@@ -941,10 +877,18 @@ mod tests {
     }
 
     #[test]
-    fn procargs_layout() {
-        let mut b = 2i32.to_ne_bytes().to_vec();
-        b.extend_from_slice(b"/usr/bin/node\0\0\0\0node\0server.js\0PATH=/bin\0");
-        assert_eq!(mac::parse_procargs(&b), vec!["node".to_string(), "server.js".to_string()]);
+    fn where_to_connect() {
+        use ffi::proc::Listener;
+        let v6 = |a: Ipv6Addr, dual| os::sock(Listener { port: 1, addr: IpAddr::V6(a), dual });
+        let any6 = v6(Ipv6Addr::UNSPECIFIED, true);
+        assert!(any6.public && any6.addr == IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert_eq!(v6(Ipv6Addr::UNSPECIFIED, false).addr, IpAddr::V6(Ipv6Addr::LOCALHOST));
+        let lo6 = v6(Ipv6Addr::LOCALHOST, false);
+        assert!(!lo6.public && lo6.addr == IpAddr::V6(Ipv6Addr::LOCALHOST));
+        let mapped = v6(Ipv4Addr::new(192, 168, 1, 2).to_ipv6_mapped(), true);
+        assert!(mapped.public && mapped.addr == IpAddr::V4(Ipv4Addr::new(192, 168, 1, 2)));
+        let lo4 = os::sock(Listener { port: 1, addr: IpAddr::V4(Ipv4Addr::LOCALHOST), dual: false });
+        assert!(!lo4.public);
     }
 
     #[test]

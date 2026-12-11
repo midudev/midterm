@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.88"
 description = "La frontera de midterm con C y Objective-C: el único código con `unsafe`, tras funciones seguras"
+license = "GPL-3.0-only"
 publish = false
 
 [lib]
@@ -15,6 +16,17 @@ harness = false
 
 [dependencies]
 libc = "0.2"
+
+# Cada sistema compila solo lo suyo: lo de Apple no se descarga ni se compila en Linux, y al revés.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs", "net", "param", "process"] }
+# El portapapeles de Wayland y X11 (`clipboard`), el mismo que usa Alacritty.
+copypasta = { version = "0.10", default-features = false, features = ["wayland", "x11"] }
+raw-window-handle = "0.6"
+# Registrar las fuentes que viajan con la app (`font`). Ya viene con crossfont, en esta versión.
+yeslogic-fontconfig-sys = "6"
+
+[target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std", "NSArray", "NSAttributedString", "NSData", "NSDictionary", "NSEnumerator", "NSError", "NSGeometry", "NSRange", "NSString", "NSURL", "NSValue", "objc2-core-foundation",

@@ -218,8 +218,8 @@ pub fn codex_session(pids: &[i32]) -> Option<String> {
 
 /// Cuándo arrancó el proceso.
 fn start_time(pid: i32) -> Option<SystemTime> {
-    let info = ffi::proc::bsd_info(pid)?;
-    Some(UNIX_EPOCH + Duration::from_secs(info.pbi_start_tvsec))
+    let info = ffi::proc::info(pid)?;
+    Some(UNIX_EPOCH + Duration::from_secs(info.start_us / 1_000_000))
 }
 
 /// De las conversaciones de `base` escritas desde `start` en la carpeta `cwd`, el id de la última

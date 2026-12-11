@@ -168,24 +168,8 @@ fn proc_path(pid: i32) -> Option<String> {
 
 /// Ruta con la que se ejecutó el proceso y sus primeros argumentos.
 fn proc_args(pid: i32) -> Option<(String, Vec<String>)> {
-    parse_procargs(&ffi::proc::args(pid, ffi::proc::arg_max())?)
-}
-
-/// `KERN_PROCARGS2`: argc (i32), la ruta del ejecutable, ceros de relleno y los argumentos
-/// separados por ceros (y después el entorno).
-fn parse_procargs(buf: &[u8]) -> Option<(String, Vec<String>)> {
-    let argc = i32::from_ne_bytes(buf.get(..4)?.try_into().ok()?);
-    let rest = &buf[4..];
-    let end = rest.iter().position(|&b| b == 0)?;
-    let exec = String::from_utf8_lossy(&rest[..end]).into_owned();
-    let rest = &rest[end..];
-    let start = rest.iter().position(|&b| b != 0).unwrap_or(rest.len());
-    let argv = rest[start..]
-        .split(|&b| b == 0)
-        .take(argc.clamp(0, 8) as usize)
-        .map(|a| String::from_utf8_lossy(a).into_owned())
-        .collect();
-    Some((exec, argv))
+    let a = ffi::proc::args(pid)?;
+    Some((a.exec, a.argv.into_iter().take(8).collect()))
 }
 
 #[cfg(test)]
@@ -249,13 +233,7 @@ mod tests {
 
     #[test]
     fn parses_kernel_process_arguments() {
-        let mut buf = 2i32.to_ne_bytes().to_vec();
-        buf.extend_from_slice(b"/usr/local/bin/claude\0\0\0\0claude\0--resume\0HOME=/x\0");
-        let (exec, argv) = parse_procargs(&buf).unwrap();
-        assert_eq!(exec, "/usr/local/bin/claude");
-        assert_eq!(argv, ["claude", "--resume"]);
-        assert_eq!(parse_procargs(&[1, 0]), None);
-        // El propio proceso de los tests.
+        // El propio proceso de los tests (el formato del núcleo se prueba en `ffi::proc`).
         let me = std::process::id() as i32;
         let (exec, argv) = proc_args(me).unwrap();
         let real = proc_path(me).unwrap();
@@ -272,6 +250,10 @@ mod tests {
         use std::io::{Read, Write};
         use std::time::{Duration, Instant};
 
+        // Viene con macOS; en Linux, si está instalada.
+        if !std::path::Path::new("/bin/zsh").exists() {
+            return;
+        }
         let opts = tty::Options {
             shell: Some(Shell::new("/bin/zsh".into(), vec!["-f".into(), "-i".into()])),
             ..Default::default()
