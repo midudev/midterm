@@ -41,13 +41,13 @@ printf '\n[midterm]\nServer = https://pkg.midudev.com/midterm/arch/$arch\n' | su
 sudo pacman -Syu midterm
 ```
 
-Al instalar por primera vez, dnf y zypper piden aceptar la clave: tiene que ser la de la huella `D275 7C92 046F 49C9 C3C2  4C8A 718F 01D0 243D 776F` («Midterm packages <miduga@gmail.com>»). Está también en el repositorio, en [`assets/linux/midterm.asc`](../assets/linux/midterm.asc).
+Al instalar por primera vez, dnf y zypper piden aceptar la clave: tiene que ser la de la huella `D275 7C92 046F 49C9 C3C2  4C8A 718F 01D0 243D 776F` («Midterm packages <miduga@gmail.com>»). Con apt, compruébala antes de `apt update`: `gpg --show-keys /etc/apt/keyrings/midterm.gpg` tiene que enseñar esa misma huella. Está también en el repositorio, en [`assets/linux/midterm.asc`](../assets/linux/midterm.asc).
 
 Los paquetes dejan el programa en `/usr/bin/midterm`, la fuente en `/usr/share/midterm/fonts`, la entrada del menú, los iconos y la licencia. Piden fontconfig, FreeType, OpenSSL 3 y xkbcommon; las bibliotecas de Wayland y de X11 van como recomendadas (apt, dnf y zypper las instalan por defecto; en Arch son opcionales y un escritorio ya las tiene). En Arch, que ya va por OpenSSL 4, la 3 llega con `openssl-3`. En WSL la entrada queda en `/usr/share/applications`, que es donde la busca el menú Inicio.
 
 ### Sin repositorio
 
-Cada versión deja también en [Releases](https://github.com/midudev/midterm/releases) los mismos paquetes sueltos, un AppImage y un `.tar.gz`, con sus sumas en `SHA256SUMS` (`sha256sum -c SHA256SUMS --ignore-missing`). Con estos, las versiones nuevas hay que bajarlas a mano.
+Cada versión deja también en [Releases](https://github.com/midudev/midterm/releases) los mismos paquetes sueltos, un AppImage y un `.tar.gz`, con sus sumas en `SHA256SUMS`, firmadas con la misma clave en `SHA256SUMS.asc`: `gpg --verify SHA256SUMS.asc SHA256SUMS` (con la clave importada) y luego `sha256sum -c SHA256SUMS --ignore-missing`. Con estos, las versiones nuevas hay que bajarlas a mano.
 
 | Fichero | Para | Instalarlo |
 |---|---|---|
@@ -209,10 +209,12 @@ Con `--platform linux/amd64` salen los de x86_64 (con Rosetta, unas dos veces m�
 ### Publicar una versión
 
 1. Subir `version` en `Cargo.toml` (y `cargo check` para que cambie `Cargo.lock`), y hacer commit.
-2. `git tag v<versión> && git push origin v<versión>`. `.github/workflows/linux-packages.yml` compila en x86_64 y arm64 (runners `ubuntu-24.04` y `ubuntu-24.04-arm`, dentro de `ubuntu:22.04`), firma los `.rpm` y los de Arch, y los deja con un `SHA256SUMS` común en la release de la etiqueta, que crea como borrador con las notas sacadas de los commits. Si la etiqueta no coincide con `Cargo.toml`, falla antes de compilar.
-3. Revisar la release y publicarla desde GitHub. Entonces `.github/workflows/linux-repo.yml` sube los paquetes a los repositorios y desde ese momento les llegan a todos con su gestor. Las marcadas como prerelease no se suben.
+2. `git tag v<versión> && git push origin v<versión>`. `.github/workflows/linux-packages.yml` compila en x86_64 y arm64 (runners `ubuntu-24.04` y `ubuntu-24.04-arm`, dentro de `ubuntu:22.04`), firma los `.rpm` y los de Arch, y los deja con un `SHA256SUMS` común y firmado (`SHA256SUMS.asc`) en la release de la etiqueta, que crea como borrador con las notas sacadas de los commits. Si la etiqueta no coincide con `Cargo.toml`, falla antes de compilar.
+3. Revisar la release y publicarla desde GitHub. Entonces `.github/workflows/linux-repo.yml` sube los paquetes a los repositorios y desde ese momento les llegan a todos con su gestor. Antes comprueba la firma de `SHA256SUMS` y que cada paquete del bucket esté en unas sumas firmadas (`sums/` en el bucket): uno colado con el token de R2, sin la clave, no llega a los índices. Las marcadas como prerelease no se suben.
 
-Si la release ya existe (por ejemplo, con la app de macOS), le añade los ficheros sin tocar lo demás. `linux-packages.yml` lanzado a mano (Actions → Run workflow) solo deja los paquetes como artefactos, sin firmar ni release; `linux-repo.yml` a mano, con una etiqueta, vuelve a subir los paquetes de esa release y rehace los índices.
+Si la release ya existe (por ejemplo, con la app de macOS), le añade los ficheros sin tocar lo demás. `linux-packages.yml` lanzado a mano (Actions → Run workflow) solo deja los paquetes como artefactos, sin firmar ni release; `linux-repo.yml` a mano, con una etiqueta, vuelve a subir los paquetes de esa release y rehace los índices (lanzado desde esa etiqueta en *Use workflow from*: el entorno `release` no deja entrar a las ramas).
+
+Los secretos (`PACKAGES_SIGNING_KEY` y los de R2) van en el entorno `release` del repositorio (Settings → Environments), no en los secretos del repositorio: el entorno solo admite las etiquetas `v*` (*Deployment branches and tags*), así que un workflow subido a otra rama no puede leerlos.
 
 ### Los repositorios
 

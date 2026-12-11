@@ -45,7 +45,14 @@ if [ "${1:-}" = --uninstall ]; then
 fi
 
 export PATH="$HOME/.cargo/bin:$PATH"
-cargo build --release
+# Con sudo (para instalar en /usr/local), se compila como tu usuario: como root correrían los
+# build.rs y las macros de todas las dependencias, y target/ y ~/.cargo quedarían de root.
+if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+  sudo -u "$SUDO_USER" env PATH="$PATH" HOME="$(getent passwd "$SUDO_USER" | cut -d: -f6)" \
+    ${CARGO_TARGET_DIR:+CARGO_TARGET_DIR="$CARGO_TARGET_DIR"} cargo build --release
+else
+  cargo build --release
+fi
 TARGET=${CARGO_TARGET_DIR:-target}
 
 install -Dm755 "$TARGET/release/midterm" "$BIN"

@@ -30,6 +30,8 @@ jobs:
   publish:
     if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
     runs-on: ubuntu-24.04
+    # La clave de firma y el token de R2, en los secretos de este entorno (ver linux-packages.yml).
+    environment: release
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
       GH_TOKEN: ${{ github.token }}
@@ -61,7 +63,8 @@ jobs:
       - name: Download the packages of the release
         run: |
           gh release download "$TAG" --dir dist \
-            --pattern '*.deb' --pattern '*.rpm' --pattern '*.pkg.tar.zst' --pattern '*.pkg.tar.zst.sig'
+            --pattern '*.deb' --pattern '*.rpm' --pattern '*.pkg.tar.zst' --pattern '*.pkg.tar.zst.sig' \
+            --pattern SHA256SUMS --pattern SHA256SUMS.asc
           ls -la dist
 
       - name: Download the repositories

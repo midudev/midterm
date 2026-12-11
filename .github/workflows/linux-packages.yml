@@ -71,6 +71,9 @@ jobs:
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
+    # La clave de firma va en los secretos de este entorno (no en los del repositorio), que solo
+    # deja entrar a las etiquetas v*: un workflow en otra rama no la ve. Ver docs/linux.md.
+    environment: release
     permissions:
       contents: write
     env:
@@ -99,11 +102,9 @@ jobs:
           gpg --batch --quiet --import <<<"$PACKAGES_SIGNING_KEY"
           scripts/linux-repo.sh sign dist
 
+      # SHA256SUMS firmado (SHA256SUMS.asc): linux-repo.yml solo publica lo que esté en él.
       - name: Checksums
-        working-directory: dist
-        run: |
-          rm SHA256SUMS-*
-          sha256sum -- * >SHA256SUMS
+        run: scripts/linux-repo.sh checksums dist
 
       - name: Upload to the release
         run: |
