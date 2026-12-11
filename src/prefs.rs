@@ -619,7 +619,13 @@ pub fn save(changes: &[(&str, String)]) -> Result<(), String> {
         return Ok(());
     }
     let path = config::config_path();
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| config::DEFAULT_CONFIG.to_string());
+    // Los valores por defecto solo si no existe: si no se puede leer (un byte que no es UTF-8,
+    // permisos), guardar encima borraría toda tu configuración.
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => config::DEFAULT_CONFIG.to_string(),
+        Err(e) => return Err(tf(S::SaveWriteFailed, &[&e])),
+    };
     // `IgnoredAny`: comprueba la sintaxis igual que leerlo a un `toml::Table`, sin construir el árbol
     // (y sin meter en el binario el código que lo construye).
     if toml::from_str::<serde::de::IgnoredAny>(&text).is_err() {

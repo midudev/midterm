@@ -209,7 +209,9 @@ impl Config {
                 Ok(cfg) => (cfg.sanitized(), None),
                 Err(e) => (Config::default(), Some(format!("config.toml: {}", e.message()))),
             },
-            Err(_) => (Config::default(), None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Config::default(), None),
+            // Que se vea: si no, parece que se ha ignorado sin más.
+            Err(e) => (Config::default(), Some(format!("config.toml: {e}"))),
         }
     }
 

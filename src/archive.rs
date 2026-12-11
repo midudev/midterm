@@ -116,7 +116,15 @@ impl Archive {
     /// Archiva `e` con lo que se veía en su terminal. Devuelve su id.
     pub fn add(&mut self, mut e: Entry, screen: &[u8]) -> std::io::Result<u64> {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.dir)?;
-        let mut list = read(&self.dir);
+        let mut list = match read_checked(&self.dir) {
+            Some(list) => list,
+            // De otra versión (o roto): se aparta en vez de pisarlo con solo esta entrada.
+            None => {
+                let file = self.dir.join("archive.toml");
+                std::fs::rename(&file, file.with_extension("toml.bak"))?;
+                Vec::new()
+            },
+        };
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         e.id = now.max(list.iter().map(|x| x.id + 1).max().unwrap_or(0));
         e.screen = None;
@@ -144,7 +152,9 @@ impl Archive {
 
     /// Lo borra del archivo, sin recuperarlo.
     pub fn forget(&mut self, id: u64) {
-        let (gone, list): (Vec<Entry>, Vec<Entry>) = read(&self.dir).into_iter().partition(|e| e.id == id);
+        // Si no se entiende el fichero, mejor no tocarlo (se reescribiría vacío).
+        let Some(stored) = read_checked(&self.dir) else { return };
+        let (gone, list): (Vec<Entry>, Vec<Entry>) = stored.into_iter().partition(|e| e.id == id);
         if write(&self.dir, &list).is_ok() {
             for e in &gone {
                 self.remove_screen(e);
@@ -179,11 +189,18 @@ fn safe_name(name: &str) -> bool {
 }
 
 fn read(dir: &Path) -> Vec<Entry> {
-    let Ok(text) = std::fs::read_to_string(dir.join("archive.toml")) else { return Vec::new() };
-    match toml::from_str::<Stored>(&text) {
-        Ok(s) if s.version == VERSION => s.entries,
-        _ => Vec::new(),
-    }
+    read_checked(dir).unwrap_or_default()
+}
+
+/// Lo archivado; vacío si aún no hay nada. `None` si el fichero existe pero no se entiende (de
+/// otra versión de midterm, roto): quien escribe no debe pisarlo.
+fn read_checked(dir: &Path) -> Option<Vec<Entry>> {
+    let text = match std::fs::read_to_string(dir.join("archive.toml")) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
+    };
+    toml::from_str::<Stored>(&text).ok().filter(|s| s.version == VERSION).map(|s| s.entries)
 }
 
 /// Se escribe aparte y se cambia de una vez por el anterior.
@@ -313,6 +330,22 @@ mod tests {
         a.add(entry("tres"), b"x").unwrap();
         a.clear();
         assert!(!dir.exists() && a.entries.is_empty());
+    }
+
+    #[test]
+    fn keeps_an_archive_it_cannot_read() {
+        // De una versión más nueva de midterm: ni `forget` ni `add` lo pisan.
+        let dir = scratch("other-version");
+        std::fs::create_dir_all(&dir).unwrap();
+        let newer = "version = 999\n[[entries]]\nid = 1\n";
+        std::fs::write(dir.join("archive.toml"), newer).unwrap();
+        let mut a = Archive::at(dir.clone());
+        a.forget(1);
+        assert_eq!(std::fs::read_to_string(dir.join("archive.toml")).unwrap(), newer);
+        a.add(entry("uno"), b"").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("archive.toml.bak")).unwrap(), newer);
+        assert_eq!(Archive::at(dir.clone()).entries.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
