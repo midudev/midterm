@@ -67,3 +67,11 @@ Para medir rendimiento y memoria, el banco de pruebas: [`scripts/bench/README.md
 El truco de los bloques: al recibir `133;A`, midterm abre un hipervínculo OSC 8 interno (`midterm:<id>`), que se cierra al ejecutar el comando. Así las celdas del prompt llevan la marca, que se mueve con el texto al hacer scroll, al redimensionar (reflow) y al salir del historial. No hay que llevar la cuenta de números de línea.
 
 Para medir la memoria propia: `cargo run --release --features memstats`.
+
+## Publicar una versión (macOS y Homebrew)
+
+La firma con *Developer ID Application* y la notarización de Apple se hacen en el Mac: ni el certificado ni las credenciales de `notarytool` salen del llavero.
+
+- `./scripts/release.sh --dry-run` (o `./scripts/package-macos.sh`): compila `Midterm.app` en release, la firma con hardened runtime y [`assets/entitlements.plist`](../assets/entitlements.plist), la notariza con el perfil de llavero `MIDTERM_NOTARY_PROFILE` (por defecto `midulive`), la grapa y deja `target/dist/Midterm-X.Y.Z-macos-arm64.zip` y su `.sha256`.
+- `./scripts/release.sh X.Y.Z`: actualiza la versión en `Cargo.toml`, `Cargo.lock` y `assets/Info.plist`, empaqueta y notariza la app, sube el commit con la etiqueta `vX.Y.Z` (lo que dispara `.github/workflows/linux-packages.yml` para los paquetes de Linux) y sube el `.zip` de macOS al borrador de la release en GitHub.
+- `./scripts/release.sh --publish X.Y.Z`: cuando terminen los paquetes de Linux (o con `--macos-only`), publica la release en GitHub (disparando `.github/workflows/linux-repo.yml` para `pkg.midudev.com`) y actualiza `Casks/midterm.rb` en `midudev/homebrew-tap` a partir de [`assets/homebrew/midterm.rb`](../assets/homebrew/midterm.rb). Si la release ya estaba publicada, `./scripts/release.sh --tap X.Y.Z` actualiza solo el tap.

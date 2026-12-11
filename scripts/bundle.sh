@@ -11,12 +11,17 @@ esac
 cargo build --profile "$profile"
 
 APP="target/Midterm.app"
+VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/fonts"
 cp "target/$profile/midterm" "$APP/Contents/MacOS/midterm"
 cp assets/Info.plist "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
 # Textos traducidos del Info.plist (los de los permisos del dictado por voz)
 cp -R assets/*.lproj "$APP/Contents/Resources/"
+# Fuente Hack y licencias: viajan dentro del bundle para cualquier Mac.
+cp assets/fonts/*.ttf assets/fonts/LICENSE-Hack.md "$APP/Contents/Resources/fonts/"
+cp LICENSE "$APP/Contents/Resources/LICENSE"
 
 # Icono (.icns) a partir del PNG de 1024 px
 ICONSET="target/midterm.iconset"
