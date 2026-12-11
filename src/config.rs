@@ -187,18 +187,14 @@ pub fn config_path() -> PathBuf {
     config_dir().join("config.toml")
 }
 
+/// Dónde guarda midterm sus datos: `~/Library/Application Support/midterm` en macOS y
+/// `~/.local/share/midterm` (XDG) en Linux.
 pub fn data_dir() -> PathBuf {
-    if cfg!(target_os = "macos") {
-        return home_dir().join("Library/Application Support/midterm");
-    }
-    if let Some(x) = std::env::var_os("XDG_DATA_HOME") {
-        return PathBuf::from(x).join("midterm");
-    }
-    home_dir().join(".local/share/midterm")
+    platform::data_dir()
 }
 
 pub fn home_dir() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+    platform::home_dir()
 }
 
 pub fn config_mtime() -> Option<SystemTime> {

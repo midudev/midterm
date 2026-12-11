@@ -11,12 +11,9 @@
 
 use std::collections::HashSet;
 
-use objc2::rc::Retained;
-use objc2_app_kit::NSView;
-
 use super::*;
 use crate::ports::{Port, Watcher};
-use crate::web::{self, WebView};
+use crate::web::{self, host_view, WebView};
 use crate::webpane::{Intent as WebIntent, WebPane};
 use crate::webpip::{Intent as PipIntent, WebPip};
 
@@ -41,12 +38,7 @@ pub(super) struct AutoState {
     /// Terminal y puerto de `agent-browser` cuyo PiP has cerrado a mano.
     pip_dismissed: HashSet<(usize, u16)>,
     /// Sin App Nap mientras un agente usa algún navegador (`App::web_drive`).
-    awake: Option<ffi::appkit::Awake>,
-}
-
-/// La vista de winit de la ventana, donde se ponen las páginas.
-fn host_view(window: &Window) -> Option<Retained<NSView>> {
-    ffi::appkit::view(window)
+    awake: Option<web::Awake>,
 }
 
 /// Es una dirección de esta máquina (un servidor de desarrollo).
@@ -80,8 +72,13 @@ impl App {
     }
 
     /// Abre `url` en el navegador de la pestaña actual (o en uno nuevo a la derecha) y le da el
-    /// foco: desde el panel de puertos o el banco.
+    /// foco: desde el panel de puertos o el banco. Sin navegador integrado, en el del sistema.
     pub(super) fn web_open(&mut self, url: &str) {
+        // Sin navegador integrado (Linux), en el del sistema.
+        if !web::AVAILABLE {
+            platform::open(url);
+            return;
+        }
         if self.tabs.get(self.active).is_none() {
             return;
         }
@@ -350,7 +347,7 @@ impl App {
         let Some(v) = self.webs.get(&id).and_then(|w| w.view.as_ref()) else { return };
         v.drive(Instant::now() + DRIVE_FOR);
         if self.web_auto.awake.is_none() {
-            self.web_auto.awake = ffi::appkit::Awake::new("An agent is using the browser");
+            self.web_auto.awake = web::Awake::new("An agent is using the browser");
         }
         if !v.shown() && !v.parked() {
             if let Some(host) = &host {
@@ -420,7 +417,7 @@ impl App {
                         }
                         self.redraw();
                     } else {
-                        clipboard::open(&url);
+                        platform::open(&url);
                     }
                 },
                 web::Event::PickCancelled | web::Event::Picked(_) => {},
@@ -457,7 +454,7 @@ impl App {
                     self.switch_to_pane(pane);
                     self.web_navigate(pane, &url);
                 } else {
-                    clipboard::open(&url);
+                    platform::open(&url);
                 }
             },
             web::Event::PickCancelled => {
@@ -538,7 +535,7 @@ impl App {
                 self.web_navigate(id, &u);
                 return;
             },
-            WebIntent::External(u) => clipboard::open(&u),
+            WebIntent::External(u) => platform::open(&u),
             WebIntent::Pick => {
                 self.toggle_web_pick(id);
                 return;
@@ -846,7 +843,7 @@ impl App {
                 self.web_pip_toggle_expand(id);
                 return;
             },
-            PipIntent::External(u) => clipboard::open(&u),
+            PipIntent::External(u) => platform::open(&u),
             PipIntent::FocusPage => {
                 pip.focused = true;
             },
@@ -1147,45 +1144,8 @@ impl App {
     /// por `+`) como `NSEvent` a la ventana actual, por el mismo camino que una de verdad pero sin
     /// salir del proceso.
     pub(super) fn bench_webkey(&mut self, key: &str, mods: &str) {
-        use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
-        use objc2_foundation::{NSPoint, NSString};
-        let (code, chars): (u16, &str) = match key {
-            "t" => (17, "t"),
-            "c" => (8, "c"),
-            "l" => (37, "l"),
-            "r" => (15, "r"),
-            "w" => (13, "w"),
-            "escape" => (53, "\u{1b}"),
-            _ => return,
-        };
-        let mut flags = 0usize;
-        for m in mods.split('+') {
-            flags |= match m {
-                "cmd" => 1 << 20,
-                "shift" => 1 << 17,
-                "alt" => 1 << 19,
-                "ctrl" => 1 << 18,
-                _ => 0,
-            };
-        }
-        let Some(g) = self.gfx.as_ref() else { return };
-        let Some(host) = host_view(&g.window) else { return };
-        let Some(window) = host.window() else { return };
-        let s = NSString::from_str(chars);
-        let ev = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-            NSEventType::KeyDown,
-            NSPoint::new(0.0, 0.0),
-            NSEventModifierFlags(flags),
-            0.0,
-            window.windowNumber(),
-            None,
-            &s,
-            &s,
-            false,
-            code,
-        );
-        if let Some(ev) = ev {
-            window.sendEvent(&ev);
+        if let Some(g) = self.gfx.as_ref() {
+            super::native::send_key(&g.window, key, mods);
         }
     }
 
@@ -1199,8 +1159,7 @@ impl App {
     /// Banco: el estado del navegador, en stderr.
     pub(super) fn bench_webstate(&self) {
         let focused = self.focused_id();
-        if let Some(host) = self.gfx.as_ref().and_then(|g| host_view(&g.window)) {
-            let visible = host.window().is_some_and(|w| w.occlusionState().contains(objc2_app_kit::NSWindowOcclusionState::Visible));
+        if let Some(visible) = self.gfx.as_ref().and_then(|g| super::native::window_visible(&g.window)) {
             eprintln!("webstate window_visible={visible}");
         }
         for (id, w) in &self.webs {

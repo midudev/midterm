@@ -157,6 +157,7 @@ impl Sidebar {
             let ui = ctx.fonts.cell(font::UI);
             let small = ctx.fonts.cell(font::UI | font::SMALL);
             let kpad = (u * 0.7).round();
+            let keys = &*crate::os::key_label(keys);
             let kw = ctx.text_width_in(keys, font::UI | font::SMALL);
             let room = r.x + r.w - kpad - c.text;
             let lw = ctx.text_width_in(label, font::UI);

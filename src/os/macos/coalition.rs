@@ -13,10 +13,9 @@ use std::time::{Duration, Instant};
 
 use rustix::process::{kill_process, Pid, Signal};
 
-/// Cuándo arrancó el proceso (segundos y microsegundos), si sigue vivo (un zombi ya ha acabado).
-fn born(pid: i32) -> Option<(u64, u64)> {
-    let b = ffi::proc::bsd_info(pid).filter(|b| b.pbi_status != libc::SZOMB)?;
-    Some((b.pbi_start_tvsec, b.pbi_start_tvusec))
+/// Cuándo arrancó el proceso (microsegundos desde 1970), si sigue vivo (un zombi ya ha acabado).
+fn born(pid: i32) -> Option<u64> {
+    ffi::proc::info(pid).filter(|i| !i.zombie).map(|i| i.start_us)
 }
 
 /// Servicio XPC (de WebKit, del autorrelleno, de AppKit…): también van en la coalición, pero los

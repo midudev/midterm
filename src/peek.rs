@@ -187,28 +187,49 @@ pub fn path_at<T>(term: &Term<T>, p: Point, bases: &[PathBuf]) -> Option<PathHit
     path_from_extract(extract_line(term, p)?, bases)
 }
 
-/// El destino de un enlace OSC 8 local, incluidos espacios escapados y `#L42`.
+/// El destino de un enlace OSC 8 local, incluidos espacios escapados y `#L42`. `file://` con la
+/// máquina vacía, `localhost` o esta misma; con espacios sin escapar no es una URL.
 fn local_source_url(uri: &str) -> Option<(PathBuf, Option<usize>)> {
-    use objc2_foundation::{NSProcessInfo, NSString, NSURL};
     use std::sync::OnceLock;
     static HOST: OnceLock<String> = OnceLock::new();
 
-    let url = NSURL::URLWithString(&NSString::from_str(uri))?;
-    if let Some(host) = url.host() {
-        let host = host.to_string();
-        if !host.is_empty()
-            && !host.eq_ignore_ascii_case("localhost")
-            && !host.eq_ignore_ascii_case(HOST.get_or_init(|| NSProcessInfo::processInfo().hostName().to_string()))
-        {
-            return None;
-        }
+    if uri.len() < 7 || !uri[..7].eq_ignore_ascii_case("file://") || uri.contains(|c: char| c.is_whitespace() || c.is_control()) {
+        return None;
     }
-    let path = PathBuf::from(url.path()?.to_string());
+    let (rest, anchor) = match uri[7..].split_once('#') {
+        Some((r, a)) => (r, Some(a)),
+        None => (&uri[7..], None),
+    };
+    let rest = rest.split('?').next().unwrap_or("");
+    let (host, path) = rest.find('/').map_or((rest, ""), |i| rest.split_at(i));
+    if !host.is_empty()
+        && !host.eq_ignore_ascii_case("localhost")
+        && !host.eq_ignore_ascii_case(HOST.get_or_init(crate::os::hostname))
+    {
+        return None;
+    }
+    let path = PathBuf::from(percent_decode(path)?);
     if !path.is_absolute() || !crate::source::supported(&path) || !path.is_file() {
         return None;
     }
-    let line = uri.rsplit_once('#').and_then(|(_, anchor)| anchor.strip_prefix('L')?.parse().ok());
+    let line = anchor.and_then(|a| a.strip_prefix('L')?.parse().ok());
     Some((path, line))
+}
+
+/// `%20` → espacio, como en las URL. `None` si un `%` no va seguido de dos cifras hexadecimales
+/// o lo que sale no es UTF-8.
+fn percent_decode(s: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut bytes = s.bytes();
+    while let Some(b) = bytes.next() {
+        if b == b'%' {
+            let hex = [bytes.next()?, bytes.next()?];
+            out.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
+        } else {
+            out.push(b);
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// Celda sin enlace: ni OSC 8 (eso se abre con ⌘ clic) ni chip del prompt.
@@ -727,11 +748,11 @@ fn quote(s: &str) -> String {
 
 /// ⌘ clic: muestra la ruta en el Finder; con ⌥, la abre con su app.
 pub fn reveal(path: &Path, open: bool) {
-    let mut cmd = std::process::Command::new("open");
-    if !open {
-        cmd.arg("-R");
+    if open {
+        platform::open(&path.to_string_lossy());
+    } else {
+        platform::reveal(path);
     }
-    crate::clipboard::spawn_reaped(cmd.arg(path));
 }
 
 // ───────────────────────── Estado ─────────────────────────
@@ -1136,6 +1157,11 @@ mod tests {
         let linked = at(&osc(&uri), 0, 4, &dir).unwrap();
         assert_eq!((linked.path, linked.line_no), (path, Some(42)));
         assert!(at(&osc(&uri.replace("localhost", "remote.invalid")), 0, 4, &dir).is_none());
+        let bare = uri.replace("localhost", "");
+        assert_eq!(at(&osc(&bare), 0, 4, &dir).map(|h| h.line_no), Some(Some(42)));
+        assert!(at(&osc(&uri.replace("%20", " ")), 0, 4, &dir).is_none(), "sin escapar no es una URL");
+        assert_eq!(percent_decode("a%20b%C3%B1").as_deref(), Some("a bñ"));
+        assert_eq!(percent_decode("a%2"), None);
 
         // Partida por el ajuste de línea.
         let long = format!("{}/src/app.rs", dir.display());

@@ -5,6 +5,10 @@
 use super::*;
 use winit::dpi::LogicalPosition;
 
+pub(super) use super::native::{
+    center_window_buttons, keep_window_still, mouse_in_window, set_window_animation, show_window, titlebar_double_click,
+};
+
 macro_rules! per_window {
     ($($field:ident: $ty:ty = $init:expr,)*) => {
         /// Lo que es de cada ventana (los paneles, la configuración y el tema son de todas).
@@ -116,152 +120,6 @@ pub(super) struct NewWindow {
     pub(super) pos: Option<LogicalPosition<f64>>,
     pub(super) size: Option<LogicalSize<f64>>,
     pub(super) zoom: f32,
-}
-
-/// Centra en vertical los botones de la ventana (cerrar, minimizar y zoom) en una barra de
-/// `bar_h` puntos. AppKit los deja a la altura de su barra de título, más baja que la de
-/// pestañas, y los recoloca al cambiar el tamaño, el foco o la pantalla completa: hay que volver
-/// a llamarla tras cada cambio. En pantalla completa no hay botones en la barra y no se toca.
-#[cfg(target_os = "macos")]
-pub(super) fn center_window_buttons(window: &Window, bar_h: f32) {
-    use objc2_app_kit::NSWindowButton;
-
-    if window.fullscreen().is_some() || bar_h <= 0.0 {
-        return;
-    }
-    let Some(ns_window) = ffi::appkit::view(window).and_then(|v| v.window()) else { return };
-    let (bar_h, scale) = (bar_h as f64, window.scale_factor());
-    let buttons = [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton]
-        .map(|kind| ns_window.standardWindowButton(kind));
-    let Some(close) = &buttons[0] else { return };
-    let Some(titlebar) = ffi::appkit::superview(close) else { return };
-    let Some(container) = ffi::appkit::superview(&titlebar) else { return };
-    // El contenedor de la barra de título pasa a medir lo que la de pestañas, pegado arriba
-    // (en AppKit la y crece hacia arriba). Si no, los botones quedarían fuera y no se podrían pulsar.
-    let win = ns_window.frame();
-    let mut frame = container.frame();
-    let top = win.size.height - bar_h;
-    if frame.size.height != bar_h || frame.origin.y != top {
-        frame.size.height = bar_h;
-        frame.origin.y = top;
-        container.setFrame(frame);
-    }
-    let tb = titlebar.frame();
-    for b in buttons.iter().flatten() {
-        let mut origin = b.frame().origin;
-        let y = ((tb.size.height - b.frame().size.height) / 2.0 * scale).round() / scale;
-        if origin.y != y {
-            origin.y = y;
-            b.setFrameOrigin(origin);
-        }
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(super) fn center_window_buttons(_window: &Window, _bar_h: f32) {}
-
-/// Amplía la ventana o la devuelve a su tamaño, como el botón verde con ⌥ (el doble clic en la
-/// barra de pestañas). `Window::set_maximized` hace en macOS toda la animación del zoom ahí
-/// mismo, dentro del evento que se está atendiendo: winit guarda los `Resized` de cada paso
-/// para cuando acabe y el contenido no sigue a la ventana. Pedido para la siguiente vuelta del
-/// bucle, cada paso llega a tiempo de pintarse (ver `WindowEvent::Resized`).
-#[cfg(target_os = "macos")]
-pub(super) fn toggle_zoom(window: &Window) {
-    if let Some(ns_window) = ffi::appkit::view(window).and_then(|v| v.window()) {
-        ffi::appkit::zoom_later(&ns_window);
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(super) fn toggle_zoom(window: &Window) {
-    window.set_maximized(!window.is_maximized());
-}
-
-/// Sin animaciones (`anim::off`), macOS abre y cierra la ventana sin su zoom; con ellas, el de
-/// siempre.
-#[cfg(target_os = "macos")]
-pub(super) fn set_window_animation(window: &Window) {
-    use objc2_app_kit::NSWindowAnimationBehavior;
-    if let Some(ns_window) = ffi::appkit::view(window).and_then(|v| v.window()) {
-        let off = crate::anim::off();
-        ns_window.setAnimationBehavior(if off { NSWindowAnimationBehavior::None } else { NSWindowAnimationBehavior::Default });
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(super) fn set_window_animation(_window: &Window) {}
-
-/// Enseña una ventana creada oculta, como lo hace winit al crearla: al frente y, si `active`,
-/// con el teclado.
-#[cfg(target_os = "macos")]
-pub(super) fn show_window(window: &Window, active: bool) {
-    if let Some(ns_window) = ffi::appkit::view(window).and_then(|v| v.window()) {
-        if active {
-            ns_window.makeKeyAndOrderFront(None);
-        } else {
-            ns_window.orderFront(None);
-        }
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(super) fn show_window(window: &Window, _active: bool) {
-    window.set_visible(true);
-}
-
-/// Que macOS no mueva la ventana por su cuenta al pulsar en nuestra vista. Con el contenido
-/// bajo la barra de título, que `center_window_buttons` estira a todo el alto de la de pestañas,
-/// AppKit pregunta a la vista si un clic ahí puede mover la ventana; `NSView` dice que sí
-/// mientras no sea opaca, y entonces es el servidor de ventanas quien la arrastra (aunque se
-/// pulse en una pestaña) y quien atiende el doble clic, que chocaba con el nuestro. Así toda la
-/// barra es nuestra: `tab_bar_click` mueve la ventana desde los huecos y hace el doble clic.
-#[cfg(target_os = "macos")]
-pub(super) fn keep_window_still(window: &Window) {
-    if let Some(view) = ffi::appkit::view(window) {
-        ffi::appkit::keep_window_still(&view);
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(super) fn keep_window_still(_window: &Window) {}
-
-/// El doble clic en la barra de pestañas: lo que pida Ajustes del Sistema (Escritorio y Dock,
-/// "Doble clic en la barra de título de una ventana para"). Minimizar, no hacer nada o, si no,
-/// ampliar con `toggle_zoom`.
-#[cfg(target_os = "macos")]
-pub(super) fn titlebar_double_click(window: &Window) {
-    use objc2_foundation::{NSString, NSUserDefaults};
-
-    let key = NSString::from_str("AppleActionOnDoubleClick");
-    let action = NSUserDefaults::standardUserDefaults().stringForKey(&key).map(|s| s.to_string());
-    match action.as_deref() {
-        Some("Minimize") => window.set_minimized(true),
-        Some("None") => {},
-        _ => toggle_zoom(window),
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(super) fn titlebar_double_click(window: &Window) {
-    toggle_zoom(window);
-}
-
-/// Dónde está ahora el ratón dentro de la ventana, en píxeles físicos y con el origen arriba a
-/// la izquierda (como `CursorMoved`). Mientras se arrastra un archivo desde otra app macOS no
-/// manda movimientos del ratón, así que al soltarlo hay que preguntarlo.
-#[cfg(target_os = "macos")]
-pub(super) fn mouse_in_window(window: &Window) -> Option<(f32, f32)> {
-    let view = ffi::appkit::view(window)?;
-    let in_window = view.window()?.mouseLocationOutsideOfEventStream();
-    // La vista de winit está volteada (`isFlipped`): convertida, la y ya crece hacia abajo.
-    let p = view.convertPoint_fromView(in_window, None);
-    let scale = window.scale_factor();
-    Some(((p.x * scale) as f32, (p.y * scale) as f32))
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(super) fn mouse_in_window(_window: &Window) -> Option<(f32, f32)> {
-    None
 }
 
 /// Pruebas (`MIDTERM_BACKGROUND=1`): las ventanas se abren sin quitarle el foco a la app que

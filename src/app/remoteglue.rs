@@ -477,7 +477,7 @@ impl App {
         }
         self.remote_tick();
         // En el banco de pruebas se puede fingir que no estás delante del Mac.
-        let away = ffi::idle::seconds() >= AWAY_SECS
+        let away = crate::os::idle_seconds() >= AWAY_SECS
             || (cfg!(feature = "bench") && std::env::var_os("MIDTERM_REMOTE_AWAY").is_some());
         if !away {
             return;

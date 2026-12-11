@@ -1,10 +1,20 @@
-//! Barra de menús principal de macOS (Midterm, File, Edit, View, Shell, Window, Help) y panel
-//! «Acerca de». Se construye con los textos de `i18n` y se reconstruye en vivo al cambiar idioma.
+//! Los menús de la app (Midterm, File, Edit, View, Shell, Window, Help) con sus atajos, y el panel
+//! «Acerca de». La lista es la misma en todos los sistemas (`menus`); cada uno la enseña a su
+//! manera: macOS, en la barra de menús (`macos.rs`), que se reconstruye en vivo al cambiar de
+//! idioma; Linux, que no tiene una barra común, con los mismos atajos de teclado (`linux.rs`) y
+//! el resto desde la paleta de órdenes.
 
-use winit::event_loop::EventLoopProxy;
+use crate::i18n::S;
 
-use crate::i18n::{t, S};
-use crate::pane::UserEvent;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{install, rebuild, shortcut, show_about};
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::{install, rebuild, shortcut, show_about};
 
 pub const REPO_URL: &str = "https://github.com/midudev/midterm";
 pub const MANUAL_URL: &str = "https://github.com/midudev/midterm/blob/main/docs/manual.md";
@@ -85,6 +95,7 @@ pub enum MenuAction {
 }
 
 impl MenuAction {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn from_id(id: isize) -> Option<Self> {
         use MenuAction::*;
         const ALL: &[MenuAction] = &[
@@ -149,90 +160,124 @@ impl MenuAction {
     }
 }
 
-/// Instala la barra de menús y conecta sus acciones con el bucle de eventos de winit.
-#[cfg(target_os = "macos")]
-pub fn install(proxy: EventLoopProxy<UserEvent>) {
-    let menus = build_specs();
-    ffi::menu::install(
-        &menus,
-        Some(Box::new(move |id| {
-            if let Some(action) = MenuAction::from_id(id) {
-                let _ = proxy.send_event(UserEvent::Menu(action));
+
+/// Modificadores de un atajo, tal como se escriben en macOS (⌘ ⇧ ⌥ ⌃). Linux los traduce
+/// (ver `linux.rs`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mods {
+    pub cmd: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub ctrl: bool,
+}
+
+const NONE: Mods = Mods { cmd: false, shift: false, alt: false, ctrl: false };
+const CMD: Mods = Mods { cmd: true, shift: false, alt: false, ctrl: false };
+const CMD_SHIFT: Mods = Mods { cmd: true, shift: true, alt: false, ctrl: false };
+const CMD_ALT: Mods = Mods { cmd: true, shift: false, alt: true, ctrl: false };
+const CMD_CTRL: Mods = Mods { cmd: true, shift: false, alt: false, ctrl: true };
+const CTRL: Mods = Mods { cmd: false, shift: false, alt: false, ctrl: true };
+const CTRL_SHIFT: Mods = Mods { cmd: false, shift: true, alt: false, ctrl: true };
+
+/// Teclas de los atajos que no son un carácter: las flechas. Las demás van tal cual (`"t"`,
+/// `"\t"`, `"\r"`).
+pub const UP: &str = "↑";
+pub const DOWN: &str = "↓";
+
+/// Lo que hace la orden estándar del sistema si hay un campo de texto con el foco (el navegador
+/// integrado, un diálogo) antes que la de midterm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub enum Responder {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+/// Qué dispara una entrada al pulsarla o con su atajo.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub enum Target {
+    Action(MenuAction),
+    /// Una orden de la ventana o la app que en macOS hace el sistema (`hide:`,
+    /// `performMiniaturize:`…). En Linux no hay.
+    System(&'static str),
+    /// La del campo de texto con el foco si lo hay (ver `Responder`); si no, la de midterm.
+    Responder(Responder, MenuAction),
+}
+
+/// El nombre de un menú: el de la app o un texto traducido.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub enum Title {
+    App,
+    Text(S),
+}
+
+/// Menús que el sistema completa con lo suyo (Servicios, la lista de ventanas, la búsqueda de
+/// la Ayuda).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub enum Role {
+    Normal,
+    Services,
+    Window,
+    Help,
+}
+
+#[derive(Clone, Debug)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub enum Entry {
+    Item { title: S, key: &'static str, mods: Mods, target: Target },
+    Separator,
+    Submenu(Menu),
+}
+
+#[derive(Clone, Debug)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub struct Menu {
+    pub title: Title,
+    pub role: Role,
+    pub items: Vec<Entry>,
+}
+
+impl Menu {
+    /// Las entradas con atajo, también las de los submenús: (tecla, modificadores, qué hace).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn shortcuts(&self, out: &mut Vec<(&'static str, Mods, Target)>) {
+        for e in &self.items {
+            match e {
+                Entry::Item { key, mods, target, .. } if !key.is_empty() => out.push((key, *mods, *target)),
+                Entry::Submenu(m) => m.shortcuts(out),
+                _ => {},
             }
-        })),
-    );
+        }
+    }
 }
 
-#[cfg(not(target_os = "macos"))]
-pub fn install(_proxy: EventLoopProxy<UserEvent>) {}
-
-/// Reconstruye la barra de menús con el idioma actual (por ejemplo, al cambiar `language`).
-#[cfg(target_os = "macos")]
-pub fn rebuild() {
-    let menus = build_specs();
-    ffi::menu::install(&menus, None);
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn rebuild() {}
-
-/// Muestra el panel nativo «Acerca de Midterm».
-#[cfg(target_os = "macos")]
-pub fn show_about() {
-    let build = option_env!("MIDTERM_BUILD").unwrap_or("1");
-    let info = ffi::menu::AboutInfo {
-        name: "Midterm",
-        version: env!("CARGO_PKG_VERSION"),
-        build,
-        tagline: t(S::AboutTagline),
-        links: &[("GitHub", REPO_URL), (t(S::AboutManual), MANUAL_URL), (t(S::AboutIssues), ISSUES_URL)],
-        copyright: "© 2026 midudev",
-    };
-    ffi::menu::show_about(&info);
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn show_about() {}
-
-#[cfg(target_os = "macos")]
-fn build_specs() -> Vec<ffi::menu::MenuSpec> {
-    use ffi::menu::{Entry, MenuSpec, Modifiers, ResponderKind, Role, Target};
-
-    const NONE: Modifiers = Modifiers { cmd: false, shift: false, alt: false, ctrl: false };
-    const CMD: Modifiers = Modifiers { cmd: true, shift: false, alt: false, ctrl: false };
-    const CMD_SHIFT: Modifiers = Modifiers { cmd: true, shift: true, alt: false, ctrl: false };
-    const CMD_ALT: Modifiers = Modifiers { cmd: true, shift: false, alt: true, ctrl: false };
-    const CMD_CTRL: Modifiers = Modifiers { cmd: true, shift: false, alt: false, ctrl: true };
-    const CTRL: Modifiers = Modifiers { cmd: false, shift: false, alt: false, ctrl: true };
-    const CTRL_SHIFT: Modifiers = Modifiers { cmd: false, shift: true, alt: false, ctrl: true };
-
-    let act = |title: S, key: &str, mods: Modifiers, a: MenuAction| Entry::Item {
-        title: t(title).into(),
-        key: key.into(),
+/// Todos los menús, en orden.
+fn menus() -> Vec<Menu> {
+    let act = |title: S, key: &'static str, mods: Mods, a: MenuAction| Entry::Item { title, key, mods, target: Target::Action(a) };
+    let sys = |title: S, key: &'static str, mods: Mods, selector: &'static str| Entry::Item {
+        title,
+        key,
         mods,
-        target: Target::Action(a as isize),
+        target: Target::System(selector),
     };
-    let std_item = |title: S, key: &str, mods: Modifiers, selector: &'static str| Entry::Item {
-        title: t(title).into(),
-        key: key.into(),
+    let resp = |title: S, key: &'static str, mods: Mods, r: Responder, a: MenuAction| Entry::Item {
+        title,
+        key,
         mods,
-        target: Target::Standard(selector),
+        target: Target::Responder(r, a),
     };
-    let resp = |title: S, key: &str, mods: Modifiers, kind: ResponderKind, a: MenuAction| Entry::Item {
-        title: t(title).into(),
-        key: key.into(),
-        mods,
-        target: Target::ResponderOr { kind, fallback_id: a as isize },
-    };
-
-    // Constantes Unicode de AppKit para flechas en keyEquivalent (NSUpArrowFunctionKey / NSDownArrowFunctionKey).
-    const UP: &str = "\u{F700}";
-    const DOWN: &str = "\u{F701}";
 
     vec![
         // 1. Midterm (App menu)
-        MenuSpec {
-            title: "Midterm".into(),
+        Menu {
+            title: Title::App,
             role: Role::Normal,
             items: vec![
                 act(S::MenuAbout, "", NONE, MenuAction::About),
@@ -243,18 +288,18 @@ fn build_specs() -> Vec<ffi::menu::MenuSpec> {
                 Entry::Separator,
                 act(S::MenuRemote, "", NONE, MenuAction::Remote),
                 Entry::Separator,
-                Entry::Submenu(MenuSpec { title: t(S::MenuServices).into(), role: Role::Services, items: vec![] }),
+                Entry::Submenu(Menu { title: Title::Text(S::MenuServices), role: Role::Services, items: vec![] }),
                 Entry::Separator,
-                std_item(S::MenuHide, "h", CMD, "hide:"),
-                std_item(S::MenuHideOthers, "h", CMD_ALT, "hideOtherApplications:"),
-                std_item(S::MenuShowAll, "", NONE, "unhideAllApplications:"),
+                sys(S::MenuHide, "h", CMD, "hide:"),
+                sys(S::MenuHideOthers, "h", CMD_ALT, "hideOtherApplications:"),
+                sys(S::MenuShowAll, "", NONE, "unhideAllApplications:"),
                 Entry::Separator,
                 act(S::MenuQuit, "q", CMD, MenuAction::Quit),
             ],
         },
         // 2. File
-        MenuSpec {
-            title: t(S::MenuFile).into(),
+        Menu {
+            title: Title::Text(S::MenuFile),
             role: Role::Normal,
             items: vec![
                 act(S::MenuNewSpace, "t", CMD, MenuAction::NewSpace),
@@ -271,17 +316,17 @@ fn build_specs() -> Vec<ffi::menu::MenuSpec> {
             ],
         },
         // 3. Edit
-        MenuSpec {
-            title: t(S::MenuEdit).into(),
+        Menu {
+            title: Title::Text(S::MenuEdit),
             role: Role::Normal,
             items: vec![
-                resp(S::MenuUndo, "z", CMD, ResponderKind::Undo, MenuAction::Undo),
-                resp(S::MenuRedo, "z", CMD_SHIFT, ResponderKind::Redo, MenuAction::Redo),
+                resp(S::MenuUndo, "z", CMD, Responder::Undo, MenuAction::Undo),
+                resp(S::MenuRedo, "z", CMD_SHIFT, Responder::Redo, MenuAction::Redo),
                 Entry::Separator,
-                resp(S::MenuCut, "x", CMD, ResponderKind::Cut, MenuAction::Cut),
-                resp(S::MenuCopy, "c", CMD, ResponderKind::Copy, MenuAction::Copy),
-                resp(S::MenuPaste, "v", CMD, ResponderKind::Paste, MenuAction::Paste),
-                resp(S::MenuSelectAll, "a", CMD, ResponderKind::SelectAll, MenuAction::SelectAll),
+                resp(S::MenuCut, "x", CMD, Responder::Cut, MenuAction::Cut),
+                resp(S::MenuCopy, "c", CMD, Responder::Copy, MenuAction::Copy),
+                resp(S::MenuPaste, "v", CMD, Responder::Paste, MenuAction::Paste),
+                resp(S::MenuSelectAll, "a", CMD, Responder::SelectAll, MenuAction::SelectAll),
                 Entry::Separator,
                 act(S::MenuFind, "f", CMD, MenuAction::Find),
                 act(S::MenuFindNext, "g", CMD, MenuAction::FindNext),
@@ -292,8 +337,8 @@ fn build_specs() -> Vec<ffi::menu::MenuSpec> {
             ],
         },
         // 4. View
-        MenuSpec {
-            title: t(S::MenuView).into(),
+        Menu {
+            title: Title::Text(S::MenuView),
             role: Role::Normal,
             items: vec![
                 act(S::MenuPalette, "p", CMD, MenuAction::Palette),
@@ -316,8 +361,8 @@ fn build_specs() -> Vec<ffi::menu::MenuSpec> {
             ],
         },
         // 5. Shell
-        MenuSpec {
-            title: t(S::MenuShell).into(),
+        Menu {
+            title: Title::Text(S::MenuShell),
             role: Role::Normal,
             items: vec![
                 act(S::MenuJumpAgent, "j", CMD, MenuAction::JumpAgent),
@@ -335,12 +380,12 @@ fn build_specs() -> Vec<ffi::menu::MenuSpec> {
             ],
         },
         // 6. Window
-        MenuSpec {
-            title: t(S::MenuWindow).into(),
+        Menu {
+            title: Title::Text(S::MenuWindow),
             role: Role::Window,
             items: vec![
-                std_item(S::MenuMinimize, "m", CMD, "performMiniaturize:"),
-                std_item(S::MenuZoom, "", NONE, "performZoom:"),
+                sys(S::MenuMinimize, "m", CMD, "performMiniaturize:"),
+                sys(S::MenuZoom, "", NONE, "performZoom:"),
                 Entry::Separator,
                 act(S::MenuNextTab, "\t", CTRL, MenuAction::NextTab),
                 act(S::MenuPrevTab, "\t", CTRL_SHIFT, MenuAction::PrevTab),
@@ -348,12 +393,12 @@ fn build_specs() -> Vec<ffi::menu::MenuSpec> {
                 Entry::Separator,
                 act(S::MenuNextPane, "]", CMD, MenuAction::NextPane),
                 Entry::Separator,
-                std_item(S::MenuBringAllToFront, "", NONE, "arrangeInFront:"),
+                sys(S::MenuBringAllToFront, "", NONE, "arrangeInFront:"),
             ],
         },
         // 7. Help
-        MenuSpec {
-            title: t(S::MenuHelp).into(),
+        Menu {
+            title: Title::Text(S::MenuHelp),
             role: Role::Help,
             items: vec![
                 act(S::MenuManual, "", NONE, MenuAction::OpenManual),
@@ -377,14 +422,24 @@ mod tests {
         assert_eq!(MenuAction::from_id(9999), None);
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn specs_have_standard_top_level_menus_and_roles() {
-        use ffi::menu::Role;
-        let specs = build_specs();
-        assert_eq!(specs.len(), 7);
-        assert_eq!(specs[0].title, "Midterm");
-        assert!(specs.iter().any(|m| m.role == Role::Window));
-        assert!(specs.iter().any(|m| m.role == Role::Help));
+    fn standard_top_level_menus_and_roles() {
+        let menus = menus();
+        assert_eq!(menus.len(), 7);
+        assert!(matches!(menus[0].title, Title::App));
+        assert!(menus.iter().any(|m| m.role == Role::Window));
+        assert!(menus.iter().any(|m| m.role == Role::Help));
+    }
+
+    /// Cada atajo hace una sola cosa.
+    #[test]
+    fn shortcuts_are_unique() {
+        let mut all = Vec::new();
+        for m in menus() {
+            m.shortcuts(&mut all);
+        }
+        for (i, (key, mods, _)) in all.iter().enumerate() {
+            assert!(!all[..i].iter().any(|(k, m, _)| k == key && m == mods), "{key:?} {mods:?}");
+        }
     }
 }

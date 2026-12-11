@@ -339,7 +339,7 @@ impl App {
         out
     }
 
-    /// Diálogo de macOS para elegir ficheros (o una carpeta), empezando en la carpeta de la
+    /// Diálogo del sistema para elegir ficheros (o una carpeta), empezando en la carpeta de la
     /// pantalla: lo elegido vuelve como `UserEvent::Picked`.
     fn home_pick(&self, id: usize, folder: bool) {
         let dir = self.homes.get(&id).map(|h| h.cwd().to_path_buf());
@@ -351,44 +351,16 @@ impl App {
         self.pick(None, true, None);
     }
 
-    /// Diálogo de macOS para elegir ficheros o una carpeta, para la pantalla de inicio `pane`
-    /// (o, sin pantalla, para abrir una sesión en la carpeta). Un `NSOpenPanel` colgado de la
-    /// ventana: aparece al momento (con `osascript` tardaba más de 2 s en salir) y no bloquea el
-    /// bucle de eventos; lo elegido llega como `UserEvent::Picked`.
+    /// Diálogo del sistema para elegir ficheros o una carpeta, para la pantalla de inicio `pane`
+    /// (o, sin pantalla, para abrir una sesión en la carpeta): lo elegido llega como
+    /// `UserEvent::Picked`.
     fn pick(&self, pane: Option<usize>, folder: bool, dir: Option<&Path>) {
-        use block2::RcBlock;
-        use objc2::MainThreadMarker;
-        use objc2_app_kit::{NSModalResponse, NSModalResponseOK};
-        use objc2_foundation::{NSString, NSURL};
-
-        // Los eventos (y la respuesta del diálogo) llegan en el hilo principal.
-        let Some(mtm) = MainThreadMarker::new() else { return };
-        let ns_window = self.gfx.as_ref().and_then(|g| ffi::appkit::view(&g.window)).and_then(|v| v.window());
-        let proxy = self.proxy.clone();
-        // Si macOS no puede mostrar el diálogo, no pasa nada (antes cerraba la app de golpe).
-        let Some(panel) = ffi::appkit::open_panel(mtm) else { return };
-        panel.setCanChooseFiles(!folder);
-        panel.setCanChooseDirectories(folder);
-        panel.setAllowsMultipleSelection(!folder);
-        panel.setCanCreateDirectories(folder);
-        if let Some(dir) = dir.and_then(Path::to_str) {
-            panel.setDirectoryURL(Some(&NSURL::fileURLWithPath_isDirectory(&NSString::from_str(dir), true)));
-        }
-        let p = panel.clone();
-        let done = RcBlock::new(move |response: NSModalResponse| {
-            // Cancelar no hace nada.
-            if response != NSModalResponseOK {
-                return;
-            }
-            let paths: Vec<PathBuf> = p.URLs().iter().filter_map(|u| u.path()).map(|s| PathBuf::from(s.to_string())).collect();
-            if !paths.is_empty() {
-                let _ = proxy.send_event(UserEvent::Picked { pane, folder, paths });
+        let proxy = std::sync::Mutex::new(self.proxy.clone());
+        crate::dialog::pick(self.gfx.as_ref().map(|g| &*g.window), folder, dir, move |paths| {
+            if let Ok(p) = proxy.lock() {
+                let _ = p.send_event(UserEvent::Picked { pane, folder, paths });
             }
         });
-        match ns_window {
-            Some(w) => panel.beginSheetModalForWindow_completionHandler(&w, &done),
-            None => panel.beginWithCompletionHandler(&done),
-        }
     }
 
     /// Lo elegido en el diálogo: la carpeta de trabajo o ficheros para el mensaje.

@@ -61,7 +61,7 @@ pub fn reduced() -> bool {
         if let Some((_, v)) = c.get().filter(|(at, _)| now.duration_since(*at) < Duration::from_secs(1)) {
             return v;
         }
-        let v = objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+        let v = crate::os::reduce_motion();
         c.set(Some((now, v)));
         v
     })

@@ -267,8 +267,9 @@ impl Ctx<'_> {
 
     /// Ancho de un atajo dibujado con `keys_in` y el mismo `style`.
     pub fn keys_width_in(&mut self, keys: &str, style: u8) -> f32 {
+        let keys = crate::os::key_caps(keys);
         let m = self.key_metrics(style);
-        self.keys_width_with(&m, keys)
+        self.keys_width_with(&m, &keys)
     }
 
     /// Dibuja un atajo ("⇧⌘D", "esc") como una fila de teclas que acaba en `right`, centrada en
@@ -282,6 +283,8 @@ impl Ctx<'_> {
     /// Como `keys`, con las teclas a la medida de `style` (`font::SMALL`: las de los tooltips).
     #[allow(clippy::too_many_arguments)]
     pub fn keys_in(&mut self, layer: usize, keys: &str, right: f32, mid_y: f32, bg: Color, fg: Color, style: u8) {
+        // Con las teclas de este sistema (en Linux, Ctrl+Mayús hace de ⌘).
+        let keys = &*crate::os::key_caps(keys);
         let m = self.key_metrics(style);
         let theme = self.theme;
         let line = (self.scale * 0.5).round().max(1.0);

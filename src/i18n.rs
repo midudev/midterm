@@ -92,6 +92,8 @@ macro_rules! strings {
     ($($key:ident => $en:literal, $es:literal;)*) => {
         /// A piece of UI text. Look it up with `t()` / `tf()`.
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        // En Linux no hay panel «Acerca de» (ni algunos textos de macOS).
+        #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
         pub enum S { $($key),* }
 
         static EN: &[&str] = &[$($en),*];
@@ -329,7 +331,7 @@ strings! {
     CommandRunningCopied => "A command is running: copied to the clipboard", "Hay un comando en curso: copiado al portapapeles";
     PathCopied => "Copied: {}", "Copiado: {}";
     WindowFailed => "couldn't create the window", "no se pudo crear la ventana";
-    MetalFailed => "Metal: {}", "Metal: {}";
+    RendererFailed => "Can't draw the window ({})", "No se puede pintar la ventana ({})";
     NoMonospaceFont => "no monospace font found", "no se encontró ninguna fuente monoespaciada";
     StartFailed => "couldn't start: {}", "no se pudo iniciar: {}";
     CliHelp => "Usage: midterm [--cwd <directory>] [--diff] [--agents] [--ports] [--procs]\n       midterm mcp\n\n  --diff    also opens the changes panel (git diff)\n  --agents  also opens the agents panel\n  --ports   also opens the ports panel (web servers)\n  --procs   also opens the processes panel (CPU and memory)\n  mcp       MCP server (stdio) for the coding agents running in midterm",

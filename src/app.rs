@@ -39,6 +39,7 @@ mod branchglue;
 mod diffglue;
 mod homeglue;
 mod mcpglue;
+mod native;
 mod newsglue;
 mod remoteglue;
 mod reopenglue;
@@ -59,7 +60,8 @@ mod windows;
 pub use windows::background;
 
 struct Gfx {
-    window: Window,
+    /// Compartida con el renderer en Linux (softbuffer la necesita mientras viva).
+    window: std::sync::Arc<Window>,
     renderer: Renderer,
     fonts: Fonts,
     scale: f32,
@@ -599,28 +601,14 @@ impl App {
         if let Some(p) = pos {
             attrs = attrs.with_position(p);
         }
-        #[cfg(target_os = "macos")]
-        {
-            use winit::platform::macos::{OptionAsAlt, WindowAttributesExtMacOS};
-            let oaa = match option_as_alt_mode(&self.cfg) {
-                "both" => OptionAsAlt::Both,
-                "left" => OptionAsAlt::OnlyLeft,
-                "right" => OptionAsAlt::OnlyRight,
-                _ => OptionAsAlt::None,
-            };
-            attrs = attrs
-                .with_titlebar_transparent(true)
-                .with_fullsize_content_view(true)
-                .with_title_hidden(true)
-                .with_option_as_alt(oaa);
-        }
+        attrs = native::window_attrs(attrs, &self.cfg);
 
         // Sin animaciones, se crea oculta para quitarle antes el zoom con que macOS la abre.
         let still = crate::anim::off();
         if still {
             attrs = attrs.with_visible(false);
         }
-        let window = el.create_window(attrs).map_err(|_| i18n::t(S::WindowFailed))?;
+        let window = std::sync::Arc::new(el.create_window(attrs).map_err(|_| i18n::t(S::WindowFailed))?);
         if still {
             windows::set_window_animation(&window);
             windows::show_window(&window, !background());
@@ -632,7 +620,9 @@ impl App {
             window.set_outer_position(p);
         }
         windows::keep_window_still(&window);
-        let renderer = Renderer::new(&window).map_err(|e| i18n::tf(S::MetalFailed, &[&e]))?;
+        // En Linux el portapapeles va con la conexión de la ventana (Wayland o X11).
+        self.clipboard.attach(&window);
+        let renderer = Renderer::new(&window).map_err(|e| i18n::tf(S::RendererFailed, &[&e]))?;
         let scale = window.scale_factor() as f32;
         let fonts = Fonts::load(self.cfg.font_family.as_deref(), self.font_size(), scale, self.cfg.line_height)?;
         window.set_ime_allowed(true);
@@ -1414,11 +1404,7 @@ impl App {
             Action::Remote => self.open_remote_card(),
             Action::OpenConfig => {
                 let path = Config::ensure_file();
-                if cfg!(target_os = "macos") {
-                    clipboard::spawn_reaped(std::process::Command::new("open").arg("-t").arg(&path));
-                } else {
-                    clipboard::open(&path.to_string_lossy());
-                }
+                platform::open_text(&path);
             },
             Action::ReloadConfig => self.reload_config(true),
             Action::SelectAll => {
@@ -1647,9 +1633,9 @@ impl App {
             MenuAction::MoveTabToWindow => self.do_action(Action::MoveTabToWindow),
             MenuAction::NextPane => self.do_action(Action::NextPane),
 
-            MenuAction::OpenManual => clipboard::open(crate::menu::MANUAL_URL),
-            MenuAction::ReportIssue => clipboard::open(crate::menu::ISSUES_URL),
-            MenuAction::OpenGitHub => clipboard::open(crate::menu::REPO_URL),
+            MenuAction::OpenManual => platform::open(crate::menu::MANUAL_URL),
+            MenuAction::ReportIssue => platform::open(crate::menu::ISSUES_URL),
+            MenuAction::OpenGitHub => platform::open(crate::menu::REPO_URL),
         }
     }
 
@@ -1765,15 +1751,8 @@ impl App {
 
     /// La parte de `apply_config` de cada ventana.
     fn apply_config_window(&mut self, old: &Config) {
-        #[cfg(target_os = "macos")]
         if let Some(g) = &self.gfx {
-            use winit::platform::macos::{OptionAsAlt, WindowExtMacOS};
-            g.window.set_option_as_alt(match option_as_alt_mode(&self.cfg) {
-                "both" => OptionAsAlt::Both,
-                "left" => OptionAsAlt::OnlyLeft,
-                "right" => OptionAsAlt::OnlyRight,
-                _ => OptionAsAlt::None,
-            });
+            native::apply_config(&g.window, &self.cfg);
         }
         self.apply_window_opacity();
         if old.animations != self.cfg.animations {
@@ -3015,7 +2994,7 @@ impl App {
             if button == MouseButton::Left && self.cmd_held() {
                 if let Some((p, link)) = &self.hovered_link {
                     if *p == pid {
-                        clipboard::open(&link.uri);
+                        platform::open(&link.uri);
                         return;
                     }
                 }
@@ -4727,7 +4706,7 @@ impl ApplicationHandler<UserEvent> for App {
             },
             WindowEvent::ModifiersChanged(m) => {
                 let had_cmd = self.cmd_held();
-                self.mods = m.state();
+                self.mods = crate::os::app_mods(m.state());
                 self.lalt = m.lalt_state() == winit::keyboard::ModifiersKeyState::Pressed;
                 self.ralt = m.ralt_state() == winit::keyboard::ModifiersKeyState::Pressed;
                 if had_cmd != self.cmd_held() {
@@ -4738,7 +4717,14 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
             },
-            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => self.on_key(event),
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => {
+                crate::os::touched();
+                // En Linux los atajos de los menús llegan aquí (en macOS, a la barra de menús).
+                match crate::menu::shortcut(&event, self.mods) {
+                    Some(action) => self.handle_menu(action),
+                    None => self.on_key(event),
+                }
+            },
             WindowEvent::Ime(ime) => match ime {
                 Ime::Preedit(text, _) => {
                     self.preedit = (!text.is_empty()).then_some(text);
@@ -4794,7 +4780,10 @@ impl ApplicationHandler<UserEvent> for App {
                     self.redraw();
                 }
             },
-            WindowEvent::MouseInput { state, button, .. } => self.on_mouse_button(state, button),
+            WindowEvent::MouseInput { state, button, .. } => {
+                crate::os::touched();
+                self.on_mouse_button(state, button)
+            },
             WindowEvent::MouseWheel { delta, .. } => self.on_scroll(delta),
             WindowEvent::DroppedFile(path) => self.drop_file(path),
             _ => {},
@@ -4861,9 +4850,11 @@ impl ApplicationHandler<UserEvent> for App {
         // Cierra los PTYs (SIGHUP a cada shell, sin esperar a que acaben: ver `Drop for Pane`)
         // antes de soltar las ventanas.
         self.panes.clear();
+        // Antes de que se cierre la conexión con el servidor gráfico (Linux).
+        self.clipboard.release();
         // Lo que siga corriendo (`nohup`, demonios de los agentes) dejaría la app en el Dock
         // «en segundo plano» aunque este proceso ya haya acabado.
-        crate::coalition::close(crate::pane::HANGUP_GRACE);
+        crate::os::close_leftovers(crate::pane::HANGUP_GRACE);
     }
 }
 
@@ -5091,22 +5082,8 @@ mod bench {
         cfg!(feature = "bench") && std::env::var_os("MIDTERM_BENCH_UNOCCLUDED").is_some()
     }
 
-    /// Vuelca a `path` (PPM) la ventana tal como la compone el sistema, con sus capas de Core
-    /// Animation: lo que de verdad se ve. Un proceso puede capturar sus propias ventanas sin
-    /// permiso de grabación de pantalla.
     #[cfg(feature = "bench")]
-    pub fn window_shot(window: &winit::window::Window, path: &str) {
-        let Some(ns_window) = ffi::appkit::view(window).and_then(|v| v.window()) else { return };
-        match ffi::shot::window(ns_window.windowNumber()) {
-            Ok((w, h, rgb)) => {
-                let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
-                out.extend_from_slice(&rgb);
-                let _ = std::fs::write(path, out);
-                eprintln!("shot: {w}x{h}");
-            },
-            Err(e) => eprintln!("shot: {e}"),
-        }
-    }
+    pub(super) use super::native::{shot, window_number, window_shot};
 }
 
 #[cfg(feature = "bench")]
@@ -5153,6 +5130,16 @@ impl App {
                     Some("web") => {
                         let url = it.next().unwrap_or("http://localhost:8000").to_string();
                         self.web_open(&url);
+                    },
+                    // Lo que se abre fuera de midterm (en WSL, en Windows): `open URL|ruta`,
+                    // `opentext ruta`, `reveal ruta` y `notify título|cuerpo`.
+                    Some("open") => platform::open(&it.collect::<Vec<_>>().join(" ")),
+                    Some("opentext") => platform::open_text(std::path::Path::new(&it.collect::<Vec<_>>().join(" "))),
+                    Some("reveal") => platform::reveal(std::path::Path::new(&it.collect::<Vec<_>>().join(" "))),
+                    Some("notify") => {
+                        let text = it.collect::<Vec<_>>().join(" ");
+                        let (title, body) = text.split_once('|').unwrap_or((&text, ""));
+                        crate::notify::send(0, title, body);
                     },
                     Some("webkey") => {
                         let key = it.next().unwrap_or("").to_string();
@@ -5333,14 +5320,14 @@ impl App {
                     // parar el bucle de eventos: para ver las transiciones tal como salen.
                     Some("shots") => {
                         let (prefix, n, ms) = (it.next(), it.next().and_then(|v| v.parse::<usize>().ok()), it.next().and_then(|v| v.parse::<u64>().ok()));
-                        let number = self.gfx.as_ref().and_then(|g| ffi::appkit::view(&g.window)?.window()).map(|w| w.windowNumber());
+                        let number = self.gfx.as_ref().and_then(|g| bench::window_number(&g.window));
                         if let (Some(prefix), Some(n), Some(ms), Some(number)) = (prefix.map(str::to_string), n, ms, number) {
                             std::thread::spawn(move || {
                                 let start = Instant::now();
                                 for i in 0..n {
                                     let due = start + Duration::from_millis(ms * i as u64);
                                     std::thread::sleep(due.saturating_duration_since(Instant::now()));
-                                    if let Ok((w, h, rgb)) = ffi::shot::window(number) {
+                                    if let Ok((w, h, rgb)) = bench::shot(number) {
                                         let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
                                         out.extend_from_slice(&rgb);
                                         let _ = std::fs::write(format!("{prefix}_{i:02}.ppm"), out);

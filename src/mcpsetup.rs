@@ -71,7 +71,7 @@ pub fn start(proxy: EventLoopProxy<UserEvent>) {
     if cfg!(feature = "bench") {
         return;
     }
-    let Some(exe) = bundled_exe() else { return };
+    let Some(exe) = crate::os::installed_exe() else { return };
     let _ = std::thread::Builder::new().name("mcp-setup".into()).spawn(move || {
         std::thread::sleep(FIRST);
         let added = register(&exe);
@@ -79,12 +79,6 @@ pub fn start(proxy: EventLoopProxy<UserEvent>) {
             let _ = proxy.send_event(UserEvent::McpConnected(added));
         }
     });
-}
-
-/// La ruta del ejecutable, si es el de una app instalada (dentro de un `.app`).
-fn bundled_exe() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
-    exe.to_str()?.contains(".app/Contents/MacOS/").then_some(exe)
 }
 
 /// Hay que (re)registrar el agente: nunca se hizo o se hizo con otra ruta.

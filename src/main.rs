@@ -14,8 +14,8 @@ mod blocks;
 mod boxdraw;
 mod branches;
 mod clipboard;
-mod coalition;
 mod config;
+mod dialog;
 mod diff;
 mod diffedit;
 mod diffview;
@@ -35,6 +35,7 @@ mod mcpsetup;
 mod menu;
 mod models;
 mod notify;
+mod os;
 mod palette;
 mod pane;
 mod peek;
@@ -153,12 +154,7 @@ fn main() {
     // Las fuentes se cargan en otro hilo mientras AppKit crea la aplicación y la ventana.
     app::App::preload_fonts();
     let mut builder = EventLoop::<pane::UserEvent>::with_user_event();
-    #[cfg(target_os = "macos")]
-    {
-        use winit::platform::macos::EventLoopBuilderExtMacOS;
-        builder.with_default_menu(false);
-        builder.with_activate_ignoring_other_apps(!app::background());
-    }
+    os::event_loop(&mut builder, app::background());
     let event_loop = match builder.build() {
         Ok(el) => el,
         Err(e) => {

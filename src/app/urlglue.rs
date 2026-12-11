@@ -22,7 +22,7 @@ impl App {
         let uri = urls::target(uri);
         match b {
             Button::Inside => self.web_open(&uri),
-            Button::Outside => clipboard::open(&uri),
+            Button::Outside => platform::open(&uri),
         }
         self.redraw();
     }
