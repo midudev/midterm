@@ -21,6 +21,8 @@ Los tests van en debug: `cargo test` recompila en menos de 1 s tras un cambio y 
 
 Para medir rendimiento y memoria, el banco de pruebas: [`scripts/bench/README.md`](../scripts/bench/README.md).
 
+**Otros sistemas.** midterm funciona también en Linux y WSL2. Lo que cambia de un sistema a otro tiene una fachada con la interfaz común (`notify.rs`) y un fichero por sistema (`notify/macos.rs`, `notify/linux.rs`) del que solo se compila el suyo; lo que necesita `unsafe` va en `crates/ffi`. Qué cambia en Linux, los atajos, cómo instalarlo y probarlo, y lo que falta: [`docs/linux.md`](linux.md).
+
 ## Cómo está hecho
 
 | Fichero | Qué hace |
@@ -30,8 +32,8 @@ Para medir rendimiento y memoria, el banco de pruebas: [`scripts/bench/README.md
 | `logos.rs` | Logos de los agentes: trazados SVG, relleno con antialiasing, degradados y desenfoque gaussiano |
 | `scanner.rs` | Intercepta OSC 133 y marca el prompt dentro de la propia rejilla; recoge el estado de Claude Code (OSC 7501) y el progreso (OSC 9;4); reconoce XTVERSION para contestarla |
 | `blocks.rs` | Reconstruye los bloques a partir de esas marcas y detecta enlaces |
-| `renderer.rs` | Metal: rectángulos y glifos instanciados en capas sobre un `CAMetalLayer`, atlas que crece bajo demanda |
-| `font.rs` | Fuentes con CoreText (vía `crossfont`) y reserva automática para emoji y CJK |
+| `renderer.rs` | El frame (rectángulos y glifos instanciados, en capas) y la caché de glifos, con atlas que crecen bajo demanda. Lo pinta `renderer/soft.rs` por CPU y lo enseña `renderer/macos.rs` (Metal y Core Animation) o `renderer/linux.rs` (softbuffer) |
+| `font.rs` | Fuentes vía `crossfont` (CoreText en macOS, fontconfig y FreeType en Linux) y reserva automática para emoji y CJK |
 | `boxdraw.rs` | Caracteres de caja y bloque dibujados a mano |
 | `diff.rs` | Pide los cambios a `git` en paralelo, parsea el diff y calcula las palabras que cambian |
 | `diffview.rs` | Panel de cambios: filas virtualizadas, cabecera fija, contexto desplegable, teclado y ratón |
@@ -44,20 +46,23 @@ Para medir rendimiento y memoria, el banco de pruebas: [`scripts/bench/README.md
 | `themes.rs` | Temas incluidos y apariencia del sistema |
 | `app.rs` | Ventana, teclado, ratón, pestañas, paneles y acciones |
 | `app/windows.rs` | Varias ventanas en el mismo proceso: la del evento en curso usa los campos de `App` y las demás guardan los suyos aparte |
+| `app/native/` | Lo que la ventana hace distinto en cada sistema: cómo se crea, ampliar, la barra de título |
+| `menu.rs` | Los menús y sus atajos, comunes: en macOS, la barra de menús (`menu/macos.rs`); en Linux, los atajos (`menu/linux.rs`) |
+| `os/` | Preguntas al sistema sin `unsafe`: idioma, «reducir movimiento», tiempo sin usar el equipo, modificadores y cómo se escriben los atajos |
 | `app/tabdrag.rs` | Arrastrar pestañas: reordenar, llevar a otra ventana, sacar a una nueva o soltar como columna |
 | `smart.rs` | Paneles inteligentes (agentes, puertos y procesos): filas, botones, teclado, avisos en la ventana y botones de la barra |
 | `smart/procview.rs` | Vista del panel de procesos: columnas, orden, filtro y parar |
 | `app/smartglue.rs` | Los paneles inteligentes dentro de la App: como hojas del árbol de paneles, sus datos de todas las ventanas y los avisos |
 | `agentstatus.rs` | Estado de cada agente (OSC 7501 o, si no lo cuenta, por su salida) |
-| `ports.rs` | Puertos en escucha con libproc (sin `lsof`), su proceso y carpeta, y si hablan HTTP (título y framework) |
-| `web.rs` | El navegador: `WKWebView` cargado con `dlopen` y creado al usarlo, con clases de Objective‑C hechas en tiempo de ejecución (atajos, foco y avisos de navegación) |
+| `ports.rs` | Puertos en escucha con `ffi::proc` (sin `lsof`), su proceso y carpeta, y si hablan HTTP (título y framework) |
+| `web.rs` | El navegador (`web/macos.rs`): `WKWebView` cargado con `dlopen` y creado al usarlo, con clases de Objective‑C hechas en tiempo de ejecución (atajos, foco y avisos de navegación). En Linux no hay (`web/linux.rs`) |
 | `webpane.rs` | El panel del navegador: la barra (atrás, adelante, recargar, la dirección editable) y el aviso cuando no carga |
 | `app/webglue.rs` | El navegador dentro de la App: la página encima de cada panel tras cada frame, el foco, y los servidores de los terminales que se abren solos |
-| `procs.rs` | Tus procesos con libproc: CPU por diferencia entre lecturas, memoria, arranque, puertos, y la CPU y memoria de la máquina |
+| `procs.rs` | Tus procesos con `ffi::proc` (libproc en macOS, `/proc` en Linux): CPU por diferencia entre lecturas, memoria, arranque, puertos, y la CPU y memoria de la máquina |
 | `redact.rs` | Modo directo: encuentra los secretos de una línea, de un fichero o de la rejilla visible (juntando las filas partidas), sin expresiones regulares |
 | `keycast.rs` | Modo directo: el visor de las teclas pulsadas, con su fundido |
 | `app/procglue.rs` | El panel de procesos dentro de la App: lecturas mientras se ve, filas con la pestaña que los lanzó y pararlos |
-| `notify.rs` | Avisos del Centro de notificaciones (UserNotifications por el runtime de Objective‑C, sin dependencias) |
+| `notify.rs` | Avisos: del Centro de notificaciones en macOS (UserNotifications por el runtime de Objective‑C, sin dependencias), `notify-send` en Linux y avisos de Windows en WSL |
 
 El truco de los bloques: al recibir `133;A`, midterm abre un hipervínculo OSC 8 interno (`midterm:<id>`), que se cierra al ejecutar el comando. Así las celdas del prompt llevan la marca, que se mueve con el texto al hacer scroll, al redimensionar (reflow) y al salir del historial. No hay que llevar la cuenta de números de línea.
 

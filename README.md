@@ -34,6 +34,8 @@ git clone https://github.com/midudev/midterm && cd midterm
 
 Se instala en `/Applications/Midterm.app`. Para actualizarla, `git pull` y el mismo comando.
 
+**En Linux y WSL2** (X11 o Wayland; en WSL, con WSLg) se instala y se actualiza con apt, dnf, zypper o pacman desde los repositorios de `pkg.midudev.com`, o con los paquetes sueltos, el AppImage o el `.tar.gz` de [Releases](https://github.com/midudev/midterm/releases). Para compilarlo hacen falta Rust y las cabeceras de fontconfig, FreeType y OpenSSL; se instala en `~/.local` con `./scripts/install-linux.sh`. Allí Ctrl+Mayús hace de `⌘` y no hay navegador integrado ni dictado: ver [`docs/linux.md`](docs/linux.md).
+
 ## Lo esencial
 
 | Atajo | Acción |
@@ -49,3 +51,7 @@ Se instala en `/Applications/Midterm.app`. Para actualizarla, `git pull` y el mi
 
 - [Manual](docs/manual.md): todas las funciones, los atajos y las opciones de `config.toml`.
 - [Desarrollo](docs/desarrollo.md): compilar, probar y cómo está hecha por dentro.
+
+## Licencia
+
+[GPL-3.0](LICENSE): puedes usarla, estudiarla, cambiarla y repartirla, y si repartes una versión cambiada, con su código y con la misma licencia. La fuente Hack lleva la suya ([`assets/fonts/LICENSE-Hack.md`](assets/fonts/LICENSE-Hack.md)), y los datos de terceros de `model/data/external`, la que indica [`model/data/README.md`](model/data/README.md).
