@@ -7,6 +7,8 @@
 //! multilínea…) cabe en un byte: el visor guarda solo ese byte por línea y colorea al vuelo
 //! lo que hay en pantalla.
 
+mod markdown;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tok {
     Plain,
@@ -20,7 +22,12 @@ pub enum Tok {
     Tag,
     Attr,
     Punct,
-    Heading,
+    Heading(u8),
+    Marker,
+    Strong,
+    Emphasis,
+    Link,
+    CodeKey,
 }
 
 /// Estado al empezar una línea.
@@ -31,7 +38,6 @@ const S_TRIPLE_D: u8 = 3;
 const S_TRIPLE_S: u8 = 4;
 const S_STRING: u8 = 5;
 const S_MARKUP_COMMENT: u8 = 6;
-const S_FENCE: u8 = 7;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Family {
@@ -70,6 +76,27 @@ pub struct Lang {
     commands: bool,
     /// Identificadores en Mayúscula son tipos (y EN_MAYÚSCULAS, constantes).
     caps_types: bool,
+}
+
+impl Lang {
+    pub fn code(&self) -> bool {
+        self.family == Family::Code
+    }
+
+    pub fn words(&self) -> impl Iterator<Item = &'static str> {
+        self.keywords.iter().chain(self.consts).chain(self.types).copied()
+    }
+
+    pub fn ident(&self, c: char) -> bool {
+        c.is_alphanumeric() || c == '_' || (self.dollar && c == '$') || (self.dash_ident && c == '-')
+    }
+
+    pub fn comment(&self) -> Option<&'static str> {
+        if self.name == "css" {
+            return None;
+        }
+        self.line_comments.first().copied()
+    }
 }
 
 const fn lang(name: &'static str) -> Lang {
@@ -723,6 +750,10 @@ pub fn detect(path: &str) -> &'static Lang {
         Some((_, e)) => e,
         None => return &PLAIN,
     };
+    by_extension(ext)
+}
+
+fn by_extension(ext: &str) -> &'static Lang {
     match ext {
         "js" | "mjs" | "cjs" | "jsx" | "ts" | "mts" | "cts" | "tsx" | "astro" | "vue" | "svelte" => &JS,
         "rs" => &RUST,
@@ -858,7 +889,7 @@ pub fn highlight(lang: &Lang, line: &str, state: u8, out: &mut Vec<(u32, Tok)>) 
             push(out, line.len(), Tok::Plain);
             NORMAL
         },
-        Family::Markdown => markdown(line, state, out),
+        Family::Markdown => markdown::line(line, state, Some(out)),
         Family::Code => code(lang, line, state, out),
     }
 }
@@ -869,11 +900,7 @@ pub fn highlight(lang: &Lang, line: &str, state: u8, out: &mut Vec<(u32, Tok)>) 
 pub fn advance(lang: &Lang, line: &str, state: u8) -> u8 {
     match lang.family {
         Family::Plain => NORMAL,
-        Family::Markdown => match (markdown_fence(line.trim_start()), state) {
-            (true, S_FENCE) => NORMAL,
-            (true, _) => S_FENCE,
-            (false, _) => state,
-        },
+        Family::Markdown => markdown::line(line, state, None),
         Family::Code => code_state(lang, line, state),
     }
 }
@@ -1321,90 +1348,10 @@ fn code(lang: &Lang, line: &str, state: u8, out: &mut Vec<(u32, Tok)>) -> u8 {
     NORMAL
 }
 
-fn markdown_fence(trimmed: &str) -> bool {
-    trimmed.starts_with("```") || trimmed.starts_with("~~~")
-}
-
-fn markdown(line: &str, state: u8, out: &mut Vec<(u32, Tok)>) -> u8 {
-    let n = line.len();
-    let t = line.trim_start();
-    let fence = markdown_fence(t);
-    if state == S_FENCE {
-        push(out, n, if fence { Tok::Punct } else { Tok::Str });
-        return if fence { NORMAL } else { S_FENCE };
-    }
-    if fence {
-        push(out, n, Tok::Punct);
-        return S_FENCE;
-    }
-    if t.starts_with('#') {
-        push(out, n, Tok::Heading);
-        return NORMAL;
-    }
-    if t.starts_with('>') {
-        push(out, n, Tok::Comment);
-        return NORMAL;
-    }
-    let b = line.as_bytes();
-    let mut i = n - t.len();
-    push(out, i, Tok::Plain);
-    // Marcador de lista.
-    let list = t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ");
-    let digits = t.bytes().take_while(|d| d.is_ascii_digit()).count();
-    if list {
-        i += 1;
-        push(out, i, Tok::Keyword);
-    } else if digits > 0 && t.as_bytes().get(digits) == Some(&b'.') {
-        i += digits + 1;
-        push(out, i, Tok::Keyword);
-    }
-    while i < n {
-        let c = b[i];
-        if c == b'`' {
-            let end = find(b, i + 1, "`").map(|p| p + 1).unwrap_or(n);
-            i = end;
-            push(out, i, Tok::Str);
-            continue;
-        }
-        if c == b'[' {
-            if let Some(close) = find(b, i + 1, "](") {
-                if let Some(end) = find(b, close + 2, ")") {
-                    push(out, close + 1, Tok::Func);
-                    i = end + 1;
-                    push(out, i, Tok::Comment);
-                    continue;
-                }
-            }
-        }
-        if (c == b'*' || c == b'_') && b.get(i + 1) == Some(&c) {
-            let pat = if c == b'*' { "**" } else { "__" };
-            if let Some(end) = find(b, i + 2, pat) {
-                i = end + 2;
-                push(out, i, Tok::Heading);
-                continue;
-            }
-        }
-        if c == b'|' {
-            i += 1;
-            push(out, i, Tok::Punct);
-            continue;
-        }
-        if c == b'<' && b.get(i + 1).is_some_and(|d| d.is_ascii_alphabetic() || *d == b'/') {
-            let end = find(b, i + 1, ">").map(|p| p + 1).unwrap_or(n);
-            i = end;
-            push(out, i, Tok::Tag);
-            continue;
-        }
-        i += utf8_len(c);
-        push(out, i.min(n), Tok::Plain);
-    }
-    NORMAL
-}
-
 // ───────────────────────── Colores ─────────────────────────
 
 /// Los colores del tema Geist de Vercel: las variables `--shiki-token-*` de vercel.com/geist
-/// (`gray-1000`, `gray-900`, `pink-900`, `green-900`, `blue-900` y `purple-900`), claras u
+/// (`gray-1000`, `gray-900`, `pink-900`, `green-900`, `blue-900`, `purple-900` y `amber-900`), claras u
 /// oscuras según el tema, repartidas como en el tema `css-variables` de Shiki. El estilo
 /// (cursiva, negrita) no es del tema: es el de siempre.
 pub fn paint(lang: &Lang, tok: Tok, dark: bool) -> (crate::config::Color, u8) {
@@ -1418,9 +1365,12 @@ pub fn paint(lang: &Lang, tok: Tok, dark: bool) -> (crate::config::Color, u8) {
     let constant = geist(0x0064e2, 0x50a8ff);
     let function = geist(0x7c00c9, 0xc472fb);
     let color = match tok {
-        Tok::Plain | Tok::Punct | Tok::Heading => text,
-        Tok::Comment => geist(0x4d4d4d, 0xa1a1a1),
-        Tok::Keyword => keyword,
+        Tok::Plain | Tok::Punct | Tok::Strong | Tok::Emphasis => text,
+        Tok::Heading(1) => constant,
+        Tok::Heading(2) | Tok::Link => function,
+        Tok::Heading(_) => geist(0x925000, 0xffb224),
+        Tok::Comment | Tok::Marker => geist(0x4d4d4d, 0xa1a1a1),
+        Tok::Keyword | Tok::CodeKey => keyword,
         // Las claves de JSON y YAML van como palabras clave; los atributos de HTML, como funciones.
         Tok::Attr if lang.keys && !lang.tags => keyword,
         Tok::Func | Tok::Type | Tok::Attr => function,
@@ -1428,8 +1378,8 @@ pub fn paint(lang: &Lang, tok: Tok, dark: bool) -> (crate::config::Color, u8) {
         Tok::Number | Tok::Const => constant,
     };
     let style = match tok {
-        Tok::Comment => crate::font::ITALIC,
-        Tok::Heading => crate::font::BOLD,
+        Tok::Comment | Tok::Emphasis => crate::font::ITALIC,
+        Tok::Heading(_) | Tok::Strong => crate::font::BOLD,
         _ => crate::font::REGULAR,
     };
     (color, style)
@@ -1541,6 +1491,89 @@ mod tests {
     }
 
     #[test]
+    fn markdown_frontmatter_and_rules() {
+        let md = detect("SKILL.md");
+        let mut state = NORMAL;
+        for (line, word, expected) in [
+            ("---", "---", Tok::Marker),
+            ("name: astro", "name", Tok::CodeKey),
+            ("metadata:", "metadata", Tok::CodeKey),
+            ("  authors: \"Astro Team\"", "\"Astro Team\"", Tok::Str),
+            ("  enabled: true", "true", Tok::Const),
+            ("---", "---", Tok::Marker),
+            ("# Astro Usage Guide", "Astro Usage Guide", Tok::Heading(1)),
+            ("---", "---", Tok::Marker),
+            ("name: astro", "name: astro", Tok::Plain),
+            ("## Quick Reference", "Quick Reference", Tok::Heading(2)),
+            ("### Example `astro.config.ts`", "astro.config.ts", Tok::Str),
+        ] {
+            let (v, next) = toks(md, line, state);
+            assert_eq!(next, advance(md, line, state));
+            assert_eq!(tok_of(&v, word), Some(expected), "{line}");
+            state = next;
+        }
+        let after_rule = advance(md, "---", NORMAL);
+        let body = advance(md, "Comienzo del documento.", after_rule);
+        assert_eq!(tok_of(&toks(md, "# Título", body).0, "Título"), Some(Tok::Heading(1)));
+        for dark in [false, true] {
+            let color = |tok| paint(md, tok, dark).0;
+            assert_ne!(color(Tok::Heading(1)), color(Tok::Heading(2)));
+            assert_ne!(color(Tok::Heading(2)), color(Tok::Heading(3)));
+            assert_ne!(color(Tok::Marker), color(Tok::Plain));
+            assert_eq!(color(Tok::CodeKey), paint(&YAML, Tok::Attr, dark).0);
+        }
+    }
+
+    #[test]
+    fn markdown_inline() {
+        let md = detect("readme.mdx");
+        let (v, _) = toks(md, "- **Consulta [la guía](a(b)c) y `npm` ahora** o *mañana*.", NORMAL);
+        for (word, tok) in [
+            ("-", Tok::Keyword),
+            ("Consulta", Tok::Strong),
+            ("la guía", Tok::Link),
+            ("a(b)c", Tok::Comment),
+            ("npm", Tok::Str),
+            ("ahora", Tok::Strong),
+            ("mañana", Tok::Emphasis),
+        ] {
+            assert_eq!(tok_of(&v, word), Some(tok), "{word}");
+        }
+        let (v, _) = toks(md, "1. [x] Listo", NORMAL);
+        assert_eq!(tok_of(&v, "[x]"), Some(Tok::Str));
+        let (v, _) = toks(md, "> ``a ` b``", NORMAL);
+        assert_eq!(tok_of(&v, "a ` b"), Some(Tok::Str));
+        for line in ["#etiqueta", r"\*hola\*", "sin_cambio_aquí", "3.14", "`sin cerrar", "ñ **😅"] {
+            assert_eq!(toks(md, line, NORMAL).0, [(line.to_owned(), Tok::Plain)]);
+        }
+    }
+
+    #[test]
+    fn markdown_fenced_code() {
+        let md = detect("a.md");
+        let mut state = NORMAL;
+        for (line, word, expected) in [
+            ("```rust", "rust", Tok::Type),
+            ("fn demo() {}", "fn", Tok::Keyword),
+            ("```", "```", Tok::Marker),
+            ("~~~ts title=test", "ts title=test", Tok::Type),
+            ("const x = /* abre", "const", Tok::Keyword),
+            ("```", "```", Tok::Comment),
+            ("sigue */ 1", "sigue */", Tok::Comment),
+            ("~~~", "~~~", Tok::Marker),
+            ("````md", "md", Tok::Type),
+            ("```", "```", Tok::Str),
+            ("````", "````", Tok::Marker),
+            ("# Fin", "Fin", Tok::Heading(1)),
+        ] {
+            let (v, next) = toks(md, line, state);
+            assert_eq!(next, advance(md, line, state));
+            assert_eq!(tok_of(&v, word), Some(expected), "{line}");
+            state = next;
+        }
+    }
+
+    #[test]
     fn others() {
         let (v, st) = toks(detect("x.py"), "def foo(self): \"\"\"doc", NORMAL);
         assert_eq!(tok_of(&v, "foo"), Some(Tok::Func));
@@ -1557,9 +1590,6 @@ mod tests {
         assert_eq!(tok_of(&v, "# fin"), Some(Tok::Comment));
         let (v, _) = toks(detect("Cargo.toml"), "[dependencies]", NORMAL);
         assert_eq!(v[0].1, Tok::Type);
-        let (v, st) = toks(detect("README.md"), "```rust", NORMAL);
-        assert_eq!(v[0].1, Tok::Punct);
-        assert_eq!(st, S_FENCE);
         let (v, _) = toks(detect("a.css"), ".btn { color: #fff !important; }", NORMAL);
         assert_eq!(tok_of(&v, "btn"), Some(Tok::Func));
         assert_eq!(tok_of(&v, "#fff"), Some(Tok::Number));
