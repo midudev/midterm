@@ -54,7 +54,7 @@ pub fn send(pane: usize, title: &str, body: &str) {
 fn notify_send(pane: usize, title: &str, body: &str) {
     let body = markup_escape(body);
     let child = Command::new("notify-send")
-        .args(["--app-name=Midterm", "--icon=midterm", "--print-id", "--action=default=Midterm", "--wait"])
+        .args(["--app-name=Midterm", "--icon=midterm", "--print-id", "--action=default=Midterm", "--wait", "--"])
         .args([title, &body])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -84,7 +84,7 @@ fn notify_send(pane: usize, title: &str, body: &str) {
         forget(n);
     } else if !ok {
         // Un libnotify antiguo (sin acciones ni `--wait`): el aviso, sin más.
-        let _ = Command::new("notify-send").args(["--app-name=Midterm", "--icon=midterm", title, &body]).status();
+        let _ = Command::new("notify-send").args(["--app-name=Midterm", "--icon=midterm", "--", title, &body]).status();
     }
 }
 
