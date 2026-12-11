@@ -131,7 +131,7 @@ _midterm_init() {
     pc=${PROMPT_COMMAND-}
     PROMPT_COMMAND="_midterm_precmd_first${pc:+; $pc}; _midterm_precmd_last"
   fi
-  PS0='${_midterm_v[_midterm_ran=1]}$(_midterm_preexec)'"${PS0-}"
+  PS0='${_midterm_v[_midterm_ran=1]-}$(_midterm_preexec)'"${PS0-}"
   builtin bind -x '"\e[7717~": _midterm_nohist_line' 2>/dev/null
 }
 
