@@ -468,11 +468,14 @@ fn socket_of(dir: &Path, pid: u32) -> PathBuf {
 /// El socket de la midterm en la que corre este proceso: el de `MIDTERM_SOCKET` o, si el agente
 /// no ha pasado la variable, el de su antecesor que sea midterm.
 fn find_socket() -> Option<UnixStream> {
-    if let Some(s) = std::env::var_os(ENV).and_then(|p| UnixStream::connect(p).ok()) {
+    // Solo un socket de tu usuario: sin `XDG_RUNTIME_DIR`, en Linux la carpeta es `/tmp`, y otro
+    // usuario podría dejar ahí un `midterm-<pid>.sock` y hacerse pasar por midterm ante el agente.
+    let connect = |p: &Path| UnixStream::connect(p).ok().filter(|s| peer(s).is_some());
+    if let Some(s) = std::env::var_os(ENV).and_then(|p| connect(Path::new(&p))) {
         return Some(s);
     }
     let dir = temp_dir();
-    ancestors(std::process::id()).into_iter().skip(1).find_map(|pid| UnixStream::connect(socket_of(&dir, pid)).ok())
+    ancestors(std::process::id()).into_iter().skip(1).find_map(|pid| connect(&socket_of(&dir, pid)))
 }
 
 /// Borra el socket (al salir).
