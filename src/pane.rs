@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, OnceLock};
@@ -23,6 +23,7 @@ use crate::scanner::{ProgramState, ScanEvent, Scanner, STATUS_REPLY, VERSION_REP
 
 const ZSHENV: &str = include_str!("../assets/shell/zsh/.zshenv");
 const ZSH_INTEGRATION: &str = include_str!("../assets/shell/midterm.zsh");
+const BASH_INTEGRATION: &str = include_str!("../assets/shell/midterm.bash");
 const MAX_BLOCKS: usize = 2000;
 
 /// Filas que ocupa el primer prompt propio encima del cursor: la de los chips y la vacía de
@@ -77,6 +78,7 @@ pub enum UserEvent {
     /// Puertos de los procesos que han lanzado los paneles (para abrir sus servidores solos).
     WebPorts(Vec<crate::ports::Port>),
     /// Algo del dictado por voz de la sesión `u64` (ver `crate::voice`).
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     Voice(u64, crate::voice::Event),
     /// Un agente llama a una herramienta de midterm (ver `crate::mcp`).
     Mcp(Box<crate::mcp::Call>),
@@ -93,6 +95,7 @@ pub enum UserEvent {
     /// Título resumido de una conversación de Antigravity leído en segundo plano (ver `crate::goal`).
     AgentTopic(usize, String, Option<String>),
     /// Elemento pulsado en la barra de menús de macOS (ver `crate::menu`).
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     Menu(crate::menu::MenuAction),
     /// Algo del control remoto desde el móvil (ver `crate::remote`).
     Remote(Box<crate::remote::Event>),
@@ -418,7 +421,7 @@ impl Drop for Pane {
     /// principal, una shell lenta en salir congelaba la app al cerrar la pestaña, y una que no
     /// muere con SIGHUP (`trap '' HUP`) la dejaba viva y sin ventanas tras ⌘Q (winit las cierra
     /// antes de llamar a `exiting`). El SIGHUP sale ya; la espera va en otro hilo, que pasado
-    /// `HANGUP_GRACE` la mata. Al salir de la app no se espera aquí: ver `coalition::close`.
+    /// `HANGUP_GRACE` la mata. Al salir de la app no se espera aquí: ver `os::close_leftovers`.
     fn drop(&mut self) {
         let Some(pty) = self.pty.take() else { return };
         // La shell es hija nuestra y no se ha recogido (solo la recoge `pty`): el pid es suyo.
@@ -541,8 +544,14 @@ impl Pane {
         if std::env::var_os("LANG").is_none() && std::env::var_os("LC_ALL").is_none() {
             env.insert("LANG".into(), default_lang().to_string());
         }
+        let mut args = vec!["-l".to_string()];
+        if opts.integration && shell_name == "bash" && bash_is_modern(&shell) {
+            if let Some(script) = shell_integration_files().map(|f| f.bash) {
+                args = bash_integration(&script, opts.restore.as_ref().and_then(|r| r.run.as_deref()), &mut env);
+            }
+        }
         if opts.integration && shell_name == "zsh" {
-            if let Some((zdotdir, script)) = shell_integration_files() {
+            if let Some(ShellFiles { zdotdir, zsh: script, .. }) = shell_integration_files() {
                 if let Some(orig) = std::env::var_os("ZDOTDIR") {
                     env.insert("MIDTERM_ORIG_ZDOTDIR".into(), orig.to_string_lossy().into_owned());
                 }
@@ -564,7 +573,7 @@ impl Pane {
 
         let cwd = opts.cwd.filter(|p| p.is_dir()).or_else(|| Some(config::home_dir()));
         let options = tty::Options {
-            shell: Some(tty::Shell::new(shell, vec!["-l".into()])),
+            shell: Some(tty::Shell::new(shell, args)),
             working_directory: cwd,
             env,
             ..Default::default()
@@ -1316,7 +1325,7 @@ pub fn default_shell() -> String {
 fn default_lang() -> &'static str {
     static LANG: OnceLock<String> = OnceLock::new();
     LANG.get_or_init(|| {
-        if let Some(s) = apple_locale() {
+        if let Some(s) = crate::os::locale() {
             let loc = s.trim().split('@').next().unwrap_or("");
             let ok = loc.len() == 5
                 && loc.as_bytes()[2] == b'_'
@@ -1330,34 +1339,77 @@ fn default_lang() -> &'static str {
     })
 }
 
-/// `AppleLocale` de las preferencias globales: lo que da `defaults read -g AppleLocale`, pero sin
-/// lanzar un proceso (unos 7 ms en el hilo principal al abrir la primera pestaña).
-fn apple_locale() -> Option<String> {
-    use objc2_foundation::{NSString, NSUserDefaults};
-    // Las preferencias de la app y, detrás, las globales (`-g`), donde está.
-    let value = NSUserDefaults::standardUserDefaults().stringForKey(&NSString::from_str("AppleLocale"));
-    value.map(|s| s.to_string())
+/// Los ficheros de integración con las shells, en la carpeta de datos.
+#[derive(Clone)]
+struct ShellFiles {
+    /// El `ZDOTDIR` con el `.zshenv` que carga `zsh`.
+    zdotdir: PathBuf,
+    zsh: PathBuf,
+    bash: PathBuf,
 }
 
-/// Escribe (una vez por arranque) los ficheros de integración con zsh.
-fn shell_integration_files() -> Option<(PathBuf, PathBuf)> {
-    static FILES: OnceLock<Option<(PathBuf, PathBuf)>> = OnceLock::new();
+/// Escribe (una vez por arranque) los ficheros de integración con zsh y bash.
+fn shell_integration_files() -> Option<ShellFiles> {
+    static FILES: OnceLock<Option<ShellFiles>> = OnceLock::new();
     FILES
         .get_or_init(|| {
             let dir = config::data_dir().join("shell");
-            let zdot = dir.join("zsh");
-            std::fs::create_dir_all(&zdot).ok()?;
+            let zdotdir = dir.join("zsh");
+            std::fs::create_dir_all(&zdotdir).ok()?;
             let write = |p: PathBuf, content: &str| -> Option<PathBuf> {
                 if std::fs::read_to_string(&p).ok().as_deref() != Some(content) {
                     std::fs::write(&p, content).ok()?;
                 }
                 Some(p)
             };
-            write(zdot.join(".zshenv"), ZSHENV)?;
-            let script = write(dir.join("midterm.zsh"), ZSH_INTEGRATION)?;
-            Some((zdot, script))
+            write(zdotdir.join(".zshenv"), ZSHENV)?;
+            let zsh = write(dir.join("midterm.zsh"), ZSH_INTEGRATION)?;
+            let bash = write(dir.join("midterm.bash"), BASH_INTEGRATION)?;
+            Some(ShellFiles { zdotdir, zsh, bash })
         })
         .clone()
+}
+
+/// ¿Es un bash 4.4 o posterior? Con uno anterior (el 3.2 de macOS) `--posix -l` lee tus ficheros
+/// de login antes que `ENV` y se queda en modo POSIX: se lanza sin integración. Se pregunta una
+/// vez por ruta.
+fn bash_is_modern(path: &str) -> bool {
+    static SEEN: OnceLock<std::sync::Mutex<HashMap<String, bool>>> = OnceLock::new();
+    let seen = SEEN.get_or_init(Default::default);
+    if let Some(&ok) = seen.lock().unwrap().get(path) {
+        return ok;
+    }
+    let out = std::process::Command::new(path)
+        .args(["--norc", "--noprofile", "-c", "echo ${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
+    let ok = out.ok().is_some_and(|o| {
+        let v: Vec<u32> = String::from_utf8_lossy(&o.stdout).split_whitespace().filter_map(|n| n.parse().ok()).collect();
+        matches!(v[..], [major, minor] if (major, minor) >= (4, 4))
+    });
+    seen.lock().unwrap().insert(path.to_string(), ok);
+    ok
+}
+
+/// Argumentos y entorno para que bash cargue la integración: `--posix` hace que solo lea `ENV`
+/// (el script), que sale del modo POSIX y carga tu configuración como una shell de login (ver
+/// `midterm.bash`). `run` es la orden que se reanuda al recuperar la sesión.
+fn bash_integration(script: &Path, run: Option<&str>, env: &mut HashMap<String, String>) -> Vec<String> {
+    if let Some(orig) = std::env::var_os("ENV") {
+        env.insert("MIDTERM_ORIG_ENV".into(), orig.to_string_lossy().into_owned());
+    }
+    env.insert("ENV".into(), script.to_string_lossy().into_owned());
+    env.insert("MIDTERM_BASH_INJECT".into(), "1".into());
+    // En modo POSIX el historial por defecto sería ~/.sh_history.
+    if std::env::var_os("HISTFILE").is_none() {
+        env.insert("HISTFILE".into(), config::home_dir().join(".bash_history").to_string_lossy().into_owned());
+        env.insert("MIDTERM_BASH_UNEXPORT_HISTFILE".into(), "1".into());
+    }
+    if let Some(cmd) = run {
+        env.insert("MIDTERM_RUN".into(), cmd.into());
+    }
+    vec!["--posix".into(), "-l".into()]
 }
 
 #[cfg(target_os = "macos")]
@@ -1383,6 +1435,27 @@ mod tests {
     use super::*;
     use alacritty_terminal::event::VoidListener;
     use alacritty_terminal::index::{Column, Line, Point};
+
+    #[test]
+    fn bash_loads_the_integration_through_env_in_posix_mode() {
+        let mut env = HashMap::new();
+        let args = bash_integration(Path::new("/x/midterm.bash"), Some("claude --resume 1"), &mut env);
+        assert_eq!(args, ["--posix", "-l"]);
+        assert_eq!(env.get("ENV").map(String::as_str), Some("/x/midterm.bash"));
+        assert_eq!(env.get("MIDTERM_BASH_INJECT").map(String::as_str), Some("1"));
+        assert_eq!(env.get("MIDTERM_RUN").map(String::as_str), Some("claude --resume 1"));
+        // Sin HISTFILE propio, el de bash (en modo POSIX sería ~/.sh_history).
+        if std::env::var_os("HISTFILE").is_none() {
+            assert!(env.get("HISTFILE").is_some_and(|h| h.ends_with("/.bash_history")));
+            assert!(env.contains_key("MIDTERM_BASH_UNEXPORT_HISTFILE"));
+        }
+        assert!(BASH_INTEGRATION.contains("MIDTERM_BASH_INJECT") && BASH_INTEGRATION.contains("MIDTERM_RUN"));
+        // El de macOS es el 3.2: se queda sin integración.
+        if std::path::Path::new("/bin/bash").exists() && cfg!(target_os = "macos") {
+            assert!(!bash_is_modern("/bin/bash"));
+        }
+        assert!(!bash_is_modern("/no/existe/bash"));
+    }
 
     fn term(cols: usize, rows: usize) -> Term<VoidListener> {
         Term::new(term_config(100, CursorShape::Block, false), &Dims { cols, rows }, VoidListener)
