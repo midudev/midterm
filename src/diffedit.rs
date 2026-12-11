@@ -75,8 +75,9 @@ struct Step {
     removed: Vec<String>,
     inserted: Vec<String>,
     before: (Pos, Option<Pos>),
-    after: Pos,
+    after: (Pos, Option<Pos>),
     group: Group,
+    time: std::time::Instant,
 }
 
 #[derive(Debug, PartialEq)]
@@ -186,14 +187,13 @@ impl Edit {
     }
 
     /// Edita un fichero cualquiera (el visor de ficheros): `path` absoluta y lo leído de disco.
-    /// No hay versión de git; la alineación es con lo que había al abrirlo.
+    /// Sin diff, no se duplica el fichero ni se vuelve a alinear al teclear.
     pub fn plain(path: String, src: &Source) -> Edit {
         let mut lines: Vec<String> = (1..=src.lines()).map(|n| src.line(n).to_string()).collect();
         if lines.is_empty() {
             lines.push(String::new());
         }
-        let ops = vec![Op::Eq; lines.len()];
-        Edit::new(path, lines.clone(), lines, ops, HashMap::new(), src.text().to_string())
+        Edit::new(path, Vec::new(), lines, Vec::new(), HashMap::new(), src.text().to_string())
     }
 
     fn new(
@@ -344,6 +344,10 @@ impl Edit {
 
     /// Cambia las líneas `a..b` por `with` y vuelve a alinear el bloque de cambios que tocan.
     fn splice(&mut self, a: usize, b: usize, with: Vec<String>) -> Vec<String> {
+        if self.ops.is_empty() {
+            self.splices.push((a, b - a, with.len()));
+            return self.lines.splice(a..b, with).collect();
+        }
         let total = self.ops.len();
         let (mut l, mut r) = (total, total);
         let mut w = 0;
@@ -392,7 +396,15 @@ impl Edit {
             let before = (self.cur, self.anchor);
             let inserted = new.clone();
             let removed = self.splice(a, b, new);
-            self.push_step(Step { at: a, removed, inserted, before, after: cur, group });
+            self.push_step(Step {
+                at: a,
+                removed,
+                inserted,
+                before,
+                after: (cur, anchor),
+                group,
+                time: std::time::Instant::now(),
+            });
             self.dirty = true;
         }
         self.cur = self.clamp(cur);
@@ -421,13 +433,15 @@ impl Edit {
                 s.removed.len() == 1 && s.inserted.len() == 1 && last.removed.len() == 1 && last.inserted.len() == 1;
             if s.group != Group::Other
                 && s.group == last.group
+                && s.time.duration_since(last.time) < std::time::Duration::from_secs(1)
                 && single
                 && last.at == s.at
-                && last.after == s.before.0
+                && last.after == s.before
                 && s.before.1.is_none()
             {
                 last.inserted = s.inserted;
                 last.after = s.after;
+                last.time = s.time;
                 return;
             }
         }
@@ -446,6 +460,116 @@ impl Edit {
         let (a, b) = self.sel_or_cur();
         let group = if text.contains(['\n', '\r']) || a != b { Group::Other } else { Group::Type };
         self.replace(a, b, text, group);
+    }
+
+    /// Pegado, sugerencia o transformación: un paso propio, incluso si es una sola letra.
+    pub fn replace_selection(&mut self, text: &str) {
+        let (a, b) = self.sel_or_cur();
+        self.replace(a, b, text, Group::Other);
+    }
+
+    pub fn complete(&mut self, start: usize, end: usize, text: &str) {
+        let l = self.cur.line;
+        self.replace(Pos::new(l, start), Pos::new(l, end), text, Group::Other);
+    }
+
+    /// Rodea la selección o deja el cursor entre los dos signos.
+    pub fn surround(&mut self, open: char, close: char) {
+        let (a, b) = self.sel_or_cur();
+        let text = self.text_between(a, b);
+        let mut lines: Vec<_> = format!("{open}{text}{close}").split('\n').map(str::to_owned).collect();
+        lines[0].insert_str(0, &self.lines[a.line][..a.col]);
+        lines.last_mut().unwrap().push_str(&self.lines[b.line][b.col..]);
+        let shift = |p: Pos| Pos::new(p.line, p.col + usize::from(p.line == a.line));
+        self.apply(a.line, b.line + 1, lines, shift(self.cur), self.anchor.map(shift), Group::Other);
+    }
+
+    pub fn erase_pair(&mut self) {
+        let p = self.cur;
+        self.replace(Pos::new(p.line, p.col - 1), Pos::new(p.line, p.col + 1), "", Group::Other);
+    }
+
+    fn selected_lines(&self) -> std::ops::Range<usize> {
+        let (a, b) = self.sel_or_cur();
+        a.line..b.line + usize::from(a.line == b.line || b.col != 0)
+    }
+
+    /// ⌥↑↓ mueve líneas. Con ⇧ deja una copia en el sitio.
+    pub fn move_lines(&mut self, down: bool, duplicate: bool) {
+        let range = self.selected_lines();
+        let (a, b) = (range.start, range.end);
+        let mut lines = self.lines[range].to_vec();
+        let (from, to, offset) = match (duplicate, down) {
+            (true, true) => (b, b, (b - a) as isize),
+            (true, false) => (a, a, 0),
+            (false, true) if b < self.lines.len() => {
+                lines.insert(0, self.lines[b].clone());
+                (a, b + 1, 1)
+            },
+            (false, false) if a > 0 => {
+                lines.push(self.lines[a - 1].clone());
+                (a - 1, b, -1)
+            },
+            _ => return,
+        };
+        let count = self.lines.len() + lines.len() - (to - from);
+        let moved = |p: Pos| {
+            let n = p.line.saturating_add_signed(offset);
+            if n == count {
+                Pos::new(n - 1, self.lines[b - 1].len())
+            } else {
+                Pos::new(n, p.col)
+            }
+        };
+        self.apply(from, to, lines, moved(self.cur), self.anchor.map(moved), Group::Other);
+    }
+
+    pub fn toggle_comment(&mut self, marker: &str) {
+        let range = self.selected_lines();
+        let mut lines = self.lines[range.clone()].to_vec();
+        let remove = lines.iter().any(|s| !s.trim().is_empty())
+            && lines.iter().all(|s| s.trim().is_empty() || s.trim_start_matches([' ', '\t']).starts_with(marker));
+        let (mut cur, mut anchor) = (self.cur, self.anchor);
+        for (i, s) in range.clone().zip(&mut lines) {
+            if s.trim().is_empty() && range.len() > 1 {
+                continue;
+            }
+            let at = s.len() - s.trim_start_matches([' ', '\t']).len();
+            let delta = if remove {
+                let n = marker.len() + usize::from(s[at + marker.len()..].starts_with(' '));
+                s.drain(at..at + n);
+                -(n as isize)
+            } else {
+                s.insert_str(at, &format!("{marker} "));
+                (marker.len() + 1) as isize
+            };
+            for p in std::iter::once(&mut cur).chain(anchor.iter_mut()) {
+                if p.line == i && p.col >= at {
+                    p.col = p.col.saturating_add_signed(delta).max(at);
+                }
+            }
+        }
+        self.apply(range.start, range.end, lines, cur, anchor, Group::Other);
+    }
+
+    pub fn open_line(&mut self, above: bool) {
+        let i = self.cur.line;
+        let s = &self.lines[i];
+        let mut indent = s[..s.len() - s.trim_start_matches([' ', '\t']).len()].to_owned();
+        if !above && s.trim_end().ends_with(['{', '(', '[']) {
+            indent.push_str(&self.indent);
+        }
+        let at = i + usize::from(!above);
+        let pos = Pos::new(at, indent.len());
+        self.apply(at, at, vec![indent], pos, None, Group::Other);
+    }
+
+    pub fn indent_width(&self) -> usize {
+        if self.indent == "\t" {
+            TAB
+        } else {
+            self.indent.len()
+        }
     }
 
     /// ⏎: con la sangría de la línea, y una más tras `{`, `(` o `[`.
@@ -467,7 +591,7 @@ impl Edit {
             let mid = Pos::new(a.line + 1, indent.len());
             self.cur = mid;
             if let Some(s) = self.undo.last_mut() {
-                s.after = mid;
+                s.after.0 = mid;
             }
         } else {
             self.replace(a, b, &format!("\n{indent}"), Group::Other);
@@ -624,6 +748,13 @@ impl Edit {
         s
     }
 
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
     pub fn undo(&mut self) -> bool {
         let Some(s) = self.undo.pop() else { return false };
         self.splice(s.at, s.at + s.inserted.len(), s.removed.clone());
@@ -631,18 +762,18 @@ impl Edit {
         self.anchor = s.before.1.map(|p| self.clamp(p));
         self.goal = None;
         self.redo.push(s);
-        self.dirty = self.disk_text() != self.base;
+        self.dirty = !self.at_base();
         true
     }
 
     pub fn redo(&mut self) -> bool {
         let Some(s) = self.redo.pop() else { return false };
         self.splice(s.at, s.at + s.removed.len(), s.inserted.clone());
-        self.cur = self.clamp(s.after);
-        self.anchor = None;
+        self.cur = self.clamp(s.after.0);
+        self.anchor = s.after.1.map(|p| self.clamp(p));
         self.goal = None;
         self.undo.push(s);
-        self.dirty = self.disk_text() != self.base;
+        self.dirty = !self.at_base();
         true
     }
 
@@ -753,6 +884,13 @@ impl Edit {
 
     // ───────────────────────── Disco ─────────────────────────
 
+    fn at_base(&self) -> bool {
+        if self.base.is_empty() {
+            return self.lines.len() == 1 && self.lines[0].is_empty();
+        }
+        self.disk_text() == self.base
+    }
+
     fn disk_text(&self) -> String {
         let nl = if self.crlf { "\r\n" } else { "\n" };
         let mut s = self.lines.join(nl);
@@ -775,6 +913,10 @@ impl Edit {
         }
         let text = self.disk_text();
         std::fs::write(&path, &text).map_err(|e| SaveError::Io(e.to_string()))?;
+        // La siguiente tecla no se agrupa con la última anterior a ⌘S.
+        if let Some(step) = self.undo.last_mut() {
+            step.group = Group::Other;
+        }
         self.base = text;
         self.dirty = false;
         self.force = false;
@@ -1071,6 +1213,51 @@ mod tests {
         // Con el disco distinto del diff, no se empieza a editar.
         assert!(matches!(Edit::start(&f, &root), Err(StartError::Stale)));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn saves_pastes_and_new_edits_bound_history() {
+        let (root, f) = setup("history");
+        let mut e = Edit::start(&f, &root).unwrap();
+        e.insert("a");
+        e.insert("b");
+        e.save(&root).unwrap();
+        e.insert("c");
+        e.replace_selection("paste");
+        assert!(e.undo());
+        assert_eq!(e.line(0), "abcl1");
+        assert!(e.undo());
+        assert!(!e.dirty());
+        assert_eq!(e.line(0), "abl1");
+        assert!(e.redo() && e.undo());
+        e.insert("z");
+        assert!(!e.can_redo());
+        assert!(e.undo());
+        assert_eq!(e.line(0), "abl1");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn line_shortcuts_restore_selection() {
+        let src = Source::new("one\n  dos\n  三\nlast\n".into(), crate::syntax::detect("a.ts"));
+        let mut e = Edit::plain("a.ts".into(), &src);
+        e.select(Pos::new(1, 0), Pos::new(3, 0));
+        e.toggle_comment("//");
+        assert_eq!((e.line(1), e.line(2), e.line(3)), ("  // dos", "  // 三", "last"));
+        e.toggle_comment("//");
+        e.move_lines(false, false);
+        assert_eq!((e.line(0), e.line(1), e.line(2)), ("  dos", "  三", "one"));
+        let selection = e.selection();
+        assert!(e.undo() && e.redo());
+        assert_eq!(e.selection(), selection);
+        e.move_lines(true, true);
+        assert_eq!(e.copy(), "  dos\n  三\n");
+        assert_eq!(e.lines(), 6);
+        assert!(e.undo());
+        e.surround('(', ')');
+        assert_eq!(e.copy(), "  dos\n  三\n");
+        assert!(e.undo() && e.redo());
+        assert_eq!(e.copy(), "  dos\n  三\n");
     }
 
     #[test]
