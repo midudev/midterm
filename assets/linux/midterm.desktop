@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Midterm
+GenericName=Terminal
+Comment=A terminal for working with coding agents
+Comment[es]=Una terminal para trabajar con agentes de programación
+Exec=midterm
+Icon=midterm
+Terminal=false
+Categories=System;TerminalEmulator;Development;
+Keywords=terminal;shell;agents;claude;codex;
+StartupWMClass=midterm
+StartupNotify=true

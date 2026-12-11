@@ -1,0 +1,80 @@
+# Sube los paquetes de una release a los repositorios de apt, dnf/zypper y pacman, en
+# https://pkg.midudev.com/midterm (el bucket R2 midterm-packages), para que se actualicen con el
+# gestor de paquetes. Ver scripts/linux-repo.sh y docs/linux.md.
+#
+# - Al publicar una release en GitHub (las marcadas como prerelease no).
+# - A mano, con la etiqueta de una release ya publicada: para rehacer los índices.
+#
+# Secretos: PACKAGES_SIGNING_KEY (la clave privada de assets/linux/midterm.asc), R2_ACCOUNT_ID,
+# R2_ACCESS_KEY_ID y R2_SECRET_ACCESS_KEY (un token que solo puede escribir en el bucket).
+name: Linux repositories
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release to publish (vX.Y.Z)
+        required: true
+
+permissions:
+  contents: read
+
+# De uno en uno: cada run parte de lo que dejó el anterior en el bucket.
+concurrency:
+  group: linux-repositories
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUCKET: s3://midterm-packages/midterm
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      AWS_ENDPOINT_URL: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+      AWS_DEFAULT_REGION: auto
+      # Las sumas que la AWS CLI manda por defecto desde la 2.23, que R2 no siempre acepta.
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the repository tools
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            apt-utils createrepo-c rpm pacman-package-manager makepkg libarchive-tools zstd >/dev/null
+
+      - name: Import the signing key
+        env:
+          PACKAGES_SIGNING_KEY: ${{ secrets.PACKAGES_SIGNING_KEY }}
+        run: gpg --batch --quiet --import <<<"$PACKAGES_SIGNING_KEY"
+
+      - name: Download the packages of the release
+        run: |
+          gh release download "$TAG" --dir dist \
+            --pattern '*.deb' --pattern '*.rpm' --pattern '*.pkg.tar.zst' --pattern '*.pkg.tar.zst.sig'
+          ls -la dist
+
+      - name: Download the repositories
+        run: aws s3 sync "$BUCKET" repo --no-progress --only-show-errors
+
+      - name: Update the repositories
+        run: scripts/linux-repo.sh update dist repo
+
+      # En tres pasadas, para que nadie vea un índice que nombre algo que aún no está: primero los
+      # paquetes, luego los índices (sin caché en Cloudflare) y al final se borra lo viejo.
+      - name: Upload the repositories
+        run: |
+          aws s3 sync repo "$BUCKET" --no-progress --only-show-errors \
+            --exclude '*Release*' --exclude '*repomd.xml*' --exclude '*/midterm.db*' --exclude '*/midterm.files*'
+          aws s3 sync repo "$BUCKET" --no-progress --only-show-errors --cache-control no-cache
+          aws s3 sync repo "$BUCKET" --no-progress --only-show-errors --delete

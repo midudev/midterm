@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# Los paquetes de Linux de midterm, para la arquitectura de la máquina (x86_64 o aarch64), en
+# target/dist:
+#
+#   midterm_<v>-1_amd64.deb            Debian, Ubuntu (también en WSL)
+#   midterm-<v>-1.x86_64.rpm           Fedora, openSUSE, RHEL 10
+#   midterm-<v>-1-x86_64.pkg.tar.zst   Arch
+#   Midterm-<v>-x86_64.AppImage        cualquier distribución con glibc 2.35 o posterior
+#   midterm-<v>-linux-x86_64.tar.gz    el programa y sus ficheros, para descomprimir y usar
+#
+#   scripts/package-linux.sh              compila en release y empaqueta
+#   NO_BUILD=1 scripts/package-linux.sh   con el binario de release que ya haya
+#
+# Lo usa .github/workflows/linux-packages.yml en un Ubuntu 22.04: se compila en la glibc más
+# antigua que se admite, así vale en las posteriores. Necesita Rust, las cabeceras (ver
+# docs/linux.md), curl, file e ImageMagick; nFPM, linuxdeploy y appimagetool los baja con su
+# suma SHA-256 comprobada.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[ "$(uname -s)" = Linux ] || { echo "Esto es para Linux" >&2; exit 1; }
+
+ARCH=$(uname -m)
+case "$ARCH" in
+  x86_64)
+    NFPM_ARCH=amd64 NFPM_TAR=Linux_x86_64
+    NFPM_SHA=381db5efc5b65219f14b91aae0493577191ac399d1108abd5d1387a6ff900dd6
+    LINUXDEPLOY_SHA=c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
+    APPIMAGETOOL_SHA=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+    RUNTIME_SHA=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+    ;;
+  aarch64)
+    NFPM_ARCH=arm64 NFPM_TAR=Linux_arm64
+    NFPM_SHA=c28f963b7fca909f4cd26d2b3b0103bd091dcf528850e82bda9beb6ffd610a6d
+    LINUXDEPLOY_SHA=620095110d693282b8ebeb244a95b5e911cf8f65f76c88b4b47d16ae6346fcff
+    APPIMAGETOOL_SHA=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
+    RUNTIME_SHA=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
+    ;;
+  *) echo "Arquitectura no admitida: $ARCH" >&2; exit 1 ;;
+esac
+NFPM_VERSION=2.49.1
+LINUXDEPLOY_VERSION=1-alpha-20251107-1
+APPIMAGETOOL_VERSION=1.9.1
+RUNTIME_VERSION=20251108
+
+VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+TARGET=$(realpath -m "${CARGO_TARGET_DIR:-target}")
+WORK="$TARGET/package"
+STAGE="$WORK/root"
+DIST="$TARGET/dist"
+TOOLS="$TARGET/package-tools"
+
+# Baja una herramienta si no está ya, y comprueba su suma.
+fetch() {
+  local url=$1 sha=$2 out=$3
+  if [ -f "$out" ] && echo "$sha  $out" | sha256sum -c --status; then return; fi
+  curl -fsSL -o "$out.part" "$url"
+  echo "$sha  $out.part" | sha256sum -c --quiet
+  mv "$out.part" "$out"
+  chmod +x "$out"
+}
+mkdir -p "$TOOLS"
+fetch "https://github.com/goreleaser/nfpm/releases/download/v$NFPM_VERSION/nfpm_${NFPM_VERSION}_$NFPM_TAR.tar.gz" \
+  "$NFPM_SHA" "$TOOLS/nfpm.tar.gz"
+tar -xzf "$TOOLS/nfpm.tar.gz" -C "$TOOLS" nfpm
+fetch "https://github.com/linuxdeploy/linuxdeploy/releases/download/$LINUXDEPLOY_VERSION/linuxdeploy-$ARCH.AppImage" \
+  "$LINUXDEPLOY_SHA" "$TOOLS/linuxdeploy"
+fetch "https://github.com/AppImage/appimagetool/releases/download/$APPIMAGETOOL_VERSION/appimagetool-$ARCH.AppImage" \
+  "$APPIMAGETOOL_SHA" "$TOOLS/appimagetool"
+# El runtime que va delante del AppImage (appimagetool lo bajaría sin fijar la versión).
+fetch "https://github.com/AppImage/type2-runtime/releases/download/$RUNTIME_VERSION/runtime-$ARCH" \
+  "$RUNTIME_SHA" "$TOOLS/runtime"
+
+[ -n "${NO_BUILD:-}" ] || cargo build --release --locked
+
+# Lo que se instala, como queda en /usr. Las fuentes van en share/midterm/fonts, donde las busca
+# el programa (al lado de bin/).
+rm -rf "$WORK" "$DIST"
+mkdir -p "$STAGE/usr/bin" "$STAGE/usr/share/midterm/fonts" "$STAGE/usr/share/applications" "$DIST"
+install -m755 "$TARGET/release/midterm" "$STAGE/usr/bin/midterm"
+install -m644 assets/fonts/*.ttf assets/fonts/LICENSE-Hack.md "$STAGE/usr/share/midterm/fonts/"
+install -m644 assets/linux/midterm.desktop "$STAGE/usr/share/applications/"
+install -Dm644 LICENSE "$STAGE/usr/share/licenses/midterm/LICENSE"
+install -Dm644 assets/linux/copyright "$STAGE/usr/share/doc/midterm/copyright"
+for s in 512 256 128 64 48; do
+  mkdir -p "$STAGE/usr/share/icons/hicolor/${s}x$s/apps"
+  convert assets/icon-1024.png -resize "${s}x$s" "$STAGE/usr/share/icons/hicolor/${s}x$s/apps/midterm.png"
+done
+
+# .deb, .rpm y el de Arch (las rutas de nfpm.yaml son relativas a $WORK).
+export VERSION NFPM_ARCH
+for packager in deb rpm archlinux; do
+  (cd "$WORK" && "$TOOLS/nfpm" package --config "$OLDPWD/assets/linux/nfpm.yaml" --packager "$packager" --target "$DIST/" >/dev/null)
+done
+
+# AppImage: linuxdeploy mete OpenSSL (que no traen todas las distribuciones con la misma versión)
+# y apunta el binario a él con RPATH, sin LD_LIBRARY_PATH que heredarían las shells de los
+# paneles. fontconfig, FreeType, Wayland y X11 son los del sistema.
+export APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1   # sin FUSE (contenedores); el binario ya va sin símbolos
+APPDIR="$WORK/AppDir"
+cp -a "$STAGE" "$APPDIR"
+(cd "$WORK" && "$TOOLS/linuxdeploy" --appdir "$APPDIR" --executable "$APPDIR/usr/bin/midterm" \
+  --desktop-file "$APPDIR/usr/share/applications/midterm.desktop" \
+  --icon-file "$APPDIR/usr/share/icons/hicolor/256x256/apps/midterm.png" >"$WORK/linuxdeploy.log" 2>&1) ||
+  { tail -20 "$WORK/linuxdeploy.log" >&2; exit 1; }
+(cd "$WORK" && env ARCH="$ARCH" "$TOOLS/appimagetool" --no-appstream --runtime-file "$TOOLS/runtime" "$APPDIR" \
+  "$DIST/Midterm-$VERSION-$ARCH.AppImage" >"$WORK/appimagetool.log" 2>&1) ||
+  { tail -20 "$WORK/appimagetool.log" >&2; exit 1; }
+
+# .tar.gz: bin/ y share/, para descomprimir donde se quiera.
+TARBALL="midterm-$VERSION-linux-$ARCH"
+mkdir -p "$WORK/$TARBALL"
+cp -a "$STAGE/usr/." "$WORK/$TARBALL/"
+tar -C "$WORK" -czf "$DIST/$TARBALL.tar.gz" "$TARBALL"
+
+(cd "$DIST" && sha256sum -- * >"SHA256SUMS-$ARCH")
+ls -la "$DIST"
