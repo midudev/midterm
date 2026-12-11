@@ -38,7 +38,7 @@ impl App {
         self.load_source();
     }
 
-    fn load_source(&mut self) {
+    pub(super) fn load_source(&mut self) {
         let Some(view) = self.file_panel.as_mut() else { return };
         if view.loading {
             return;
@@ -201,8 +201,10 @@ impl App {
         }
     }
 
-    /// Otro panel o pestaña del terminal: si está en otra carpeta, el panel lo sigue.
+    /// Otro panel o pestaña del terminal: si está en otra carpeta, el panel lo sigue (y el árbol de
+    /// ficheros de la barra lateral).
     pub(super) fn diff_follow_focus(&mut self) {
+        self.files_sync(false);
         let Some(d) = self.diff.as_ref() else { return };
         let cwd = self.focused_pane().and_then(|p| p.cwd());
         if cwd.is_some() && cwd != d.cwd {

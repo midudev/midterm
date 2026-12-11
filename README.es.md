@@ -40,6 +40,7 @@
 - **Espacios y tarjetas autoajustables.** Cada pestaña es un espacio de tarjetas redondeadas que se reparten el espacio solas. Arrastra sus cabeceras para recolocarlas, redimensiona o pliega paneles en tiras verticales, amplía (`⇧⌘↩`), haz flotar cualquier panel (`⌥⌘F`) y deshaz cierres accidentales (`⌘Z`).
 - **Navegador WebKit integrado y PiP (macOS).** Arranca un servidor (`npm run dev`, `vite`, `cargo run`…) y ábrelo junto al terminal en un `WKWebView` nativo (0 MB añadidos al `.app`, frente a ~250 MB de Chromium). Selecciona elementos del DOM para enviarlos directos al prompt del agente, y sigue sesiones de `agent-browser` en un visor flotante Picture-in-Picture.
 - **Cambios de git y vista previa de ficheros (Quick Peek).** Pulsa `⌘E` (o haz clic en el chip de rama o cambios del prompt) para abrir un panel virtualizado de `git diff` con resaltado de sintaxis, diferencias por palabra y edición en línea. Pasa el ratón por cualquier ruta en la salida del terminal para previsualizar código, miniaturas de Quick Look (imágenes, PDFs…) o carpetas; haz clic para editar en línea o entrar con `cd`.
+- **Ficheros del proyecto.** Pulsa `⇧⌘E` para recorrer el proyecto del panel activo en la barra lateral: un árbol que sigue la carpeta del terminal en el que estás, con el logo de la tecnología de cada fichero y su estado en git (lo que acaba de tocar tu agente aparece mientras lo hace). Haz clic para abrir un fichero en el editor integrado, arrástralo a un terminal o al prompt de un agente para pegar su ruta, o busca en todo el proyecto por nombre.
 - **Paneles inteligentes.** Paneles dedicados para **Agentes** (`⇧⌘A`), **Puertos** (`⇧⌘L` — detecta Vite, Next.js, Astro y te deja abrir o parar servidores) y **Procesos** (`⇧⌘M` — monitor en vivo de CPU/RAM enlazado al panel que lanzó cada proceso).
 
 ### Una terminal rápida y moderna
@@ -166,6 +167,7 @@ También tienes paquetes sueltos `.deb`, `.rpm`, `.pkg.tar.zst`, `AppImage` y `.
 | `⇧⌘F` | Buscar agentes en la barra lateral |
 | `⌘P` | Paleta de comandos e historial difuso |
 | `⌘E` | Panel de cambios de git |
+| `⇧⌘E` | Ficheros del proyecto en la barra lateral |
 | `⇧⌘A` / `⇧⌘L` / `⇧⌘M` | Paneles de Agentes / Puertos / Procesos |
 | `⇧⌘U` | Uso de los agentes |
 | `⌘↑` / `⌘↓` | Bloque de comandos anterior / siguiente (`⌘C` copia la salida) |

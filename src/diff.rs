@@ -182,7 +182,7 @@ fn tilde(p: &Path) -> String {
 
 /// El `git` a usar. Al abrir la app desde el Finder el PATH es el mínimo, así que se prueba
 /// también Homebrew. `/usr/bin/git` sin las Command Line Tools abriría su instalador.
-fn git_bin() -> Option<&'static str> {
+pub(crate) fn git_bin() -> Option<&'static str> {
     static BIN: OnceLock<Option<&'static str>> = OnceLock::new();
     *BIN.get_or_init(|| {
         for p in ["/opt/homebrew/bin/git", "/usr/local/bin/git"] {

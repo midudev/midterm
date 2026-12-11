@@ -37,6 +37,7 @@ Para medir rendimiento y memoria, el banco de pruebas: [`scripts/bench/README.md
 | `boxdraw.rs` | Caracteres de caja y bloque dibujados a mano |
 | `diff.rs` | Pide los cambios a `git` en paralelo, parsea el diff y calcula las palabras que cambian |
 | `diffview.rs` | Panel de cambios: filas virtualizadas, cabecera fija, contexto desplegable, teclado y ratón |
+| `filetree.rs` | Ficheros del proyecto para la barra lateral: carpetas, `git status` y `check-ignore` en otro hilo, la lista para el buscador y el logo de cada fichero. La vista es `sidebar/tree.rs` |
 | `syntax.rs` | Resaltado de sintaxis mínimo por líneas (el estado entre líneas cabe en un byte) |
 | `draw.rs` | Construye cada frame: paneles, bloques, pestañas, buscador y paleta |
 | `peek.rs` | Vista previa de ficheros: encuentra la ruta bajo el ratón, lee su contenido en otro hilo y dibuja la tarjeta |

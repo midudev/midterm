@@ -20,6 +20,8 @@ mod diff;
 mod diffedit;
 mod diffview;
 mod draw;
+mod fileicons;
+mod filetree;
 mod font;
 mod goal;
 mod history;

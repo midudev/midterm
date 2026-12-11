@@ -40,6 +40,7 @@
 - **Spaces & auto-tiling cards.** Tabs are spaces of rounded, auto-tiling cards. Drag headers to rearrange, resize or collapse panes into vertical strips, maximize (`⇧⌘↩`), pop any pane into a floating card (`⌥⌘F`), and undo accidental closes (`⌘Z`).
 - **Built-in WebKit browser & PiP (macOS).** Start a dev server (`npm run dev`, `vite`, `cargo run`…) and open it right beside your terminal in a native `WKWebView` (0 MB added to the `.app`, vs ~250 MB for Chromium). Pick DOM elements directly into your agent prompt, and watch `agent-browser` sessions in a floating Picture-in-Picture viewer.
 - **Git diff & inline file Quick Peek.** Press `⌘E` (or click the branch/diff prompt chip) to open a virtualized, syntax-highlighted git diff panel with word-level highlights and inline editing. Hover any file path in terminal output for a Quick Peek card (highlighted code, Quick Look thumbnails for images/PDFs, or directory listings); click to edit inline or `cd` into folders.
+- **Project files.** Press `⇧⌘E` to browse the active pane's project in the sidebar: a tree that follows the folder of the terminal you're in, with each file's tech logo and its git status (what your agent just touched shows up as it happens). Click to open a file in the built-in editor, drag it into a terminal or agent prompt to paste its path, or search the whole project by name.
 - **Smart panels.** Dedicated side panels for **Agents** (`⇧⌘A`), **Ports** (`⇧⌘L` — auto-detects Vite, Next.js, Astro, and lets you open or stop servers), and **Processes** (`⇧⌘M` — live CPU/RAM monitor linked to the pane that spawned each process).
 
 ### A fast, modern terminal
@@ -166,6 +167,7 @@ Standalone `.deb`, `.rpm`, `.pkg.tar.zst`, `AppImage`, and `.tar.gz` archives (w
 | `⇧⌘F` | Search agents in sidebar |
 | `⌘P` | Command palette & fuzzy history |
 | `⌘E` | Git diff panel |
+| `⇧⌘E` | Project files in sidebar |
 | `⇧⌘A` / `⇧⌘L` / `⇧⌘M` | Agents / Ports / Processes smart panels |
 | `⇧⌘U` | Agent usage analytics |
 | `⌘↑` / `⌘↓` | Previous / next command block (`⌘C` copies output) |

@@ -115,6 +115,7 @@ strings! {
     ActSearchAgents => "Search agents", "Buscar agentes";
     ActChanges => "View changes (git diff)", "Ver cambios (git diff)";
     ActAgents => "Agents panel", "Panel de agentes";
+    ActFiles => "Project files", "Ficheros del proyecto";
     ActPorts => "Ports panel (web servers)", "Panel de puertos (servidores web)";
     ActProcs => "Processes panel (CPU and memory)", "Panel de procesos (CPU y memoria)";
     ActJumpAgent => "Go to the agent that needs you", "Ir al agente que te necesita";
@@ -528,6 +529,16 @@ strings! {
     UsageMoney => "¤{}", "{} ¤";
     UsageDecimal => ".", ",";
     SideArchived => "Archived", "Archivadas";
+    SideFiles => "Files", "Ficheros";
+    SideShowFiles => "Project files", "Ficheros del proyecto";
+    SideSearchFiles => "Search files", "Buscar ficheros";
+    SideFoldAll => "Collapse folders", "Plegar las carpetas";
+    SideNoFolder => "No folder", "Sin carpeta";
+    SideNoFolderDetail => "Open a terminal to see its files", "Abre un terminal para ver sus ficheros";
+    SideEmptyFolder => "Empty folder", "Carpeta vacía";
+    SideFolderError => "Can't read this folder", "No se puede leer esta carpeta";
+    SideNoFileMatches => "No file matches", "Ningún fichero coincide";
+    SideFilesLoading => "Looking for files…", "Buscando ficheros…";
     SideShowArchived => "Archived conversations", "Conversaciones archivadas";
     SideBackToAgents => "Back to agents", "Volver a los agentes";
     SideSearchArchived => "Search archived", "Buscar en archivadas";
@@ -699,6 +710,7 @@ strings! {
     MenuPalette => "Command Palette…", "Paleta de comandos…";
     MenuAgents => "Agents Sidebar", "Barra de agentes";
     MenuChanges => "Changes (git diff)", "Cambios (git diff)";
+    MenuFiles => "Files", "Ficheros";
     MenuPorts => "Ports Panel", "Panel de puertos";
     MenuProcs => "Processes Panel", "Panel de procesos";
     MenuStats => "Agent Usage", "Uso de los agentes";

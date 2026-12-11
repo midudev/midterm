@@ -7,17 +7,20 @@
 //! La lista es la del panel de agentes (`SmartPane::draw_list`); este módulo pone la cabecera,
 //! filtra y reparte el teclado y el ratón. Lo que hay que hacer vuelve como `Intent`.
 //!
-//! Abajo, el botón de la caja cambia a las conversaciones archivadas (`archived`, con los datos
-//! en `crate::archive`): se recuperan o se borran una a una, y la papelera de arriba las borra
-//! todas (pide un segundo clic).
+//! Abajo, dos botones cambian de vista: los ficheros del proyecto del panel activo (`tree`, con
+//! los datos en `crate::filetree`) y las conversaciones archivadas (`archived`, con los datos en
+//! `crate::archive`), que se recuperan o se borran una a una (la papelera de arriba las borra
+//! todas: pide un segundo clic).
 
 mod accounts;
 mod archived;
 mod header;
+mod tree;
 
 use crate::agents::Agent;
 use crate::usage::Account;
 
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use winit::event::KeyEvent;
@@ -117,6 +120,10 @@ enum Hit {
     Back,
     /// Abajo: las conversaciones archivadas (o, viéndolas, volver a los agentes).
     Archive,
+    /// Abajo: los ficheros del proyecto (o, viéndolos, volver a los agentes).
+    Files,
+    /// Viendo los ficheros: plegar todas las carpetas.
+    FoldAll,
     /// Viendo las archivadas: borrarlas todas.
     EmptyArchive,
     Account(Agent),
@@ -128,6 +135,7 @@ enum Hit {
 enum View {
     Agents,
     Archived,
+    Files,
 }
 
 /// Lo que la App tiene que hacer tras un evento de la barra.
@@ -152,6 +160,15 @@ pub enum Intent {
     Forget(u64),
     /// Borrar todo el archivo.
     EmptyArchive,
+    /// Leer ficheros del proyecto en otro hilo.
+    FilesJob(crate::filetree::Job),
+    /// Volver a mirar la carpeta del panel activo y releer ya.
+    FilesSync,
+    /// Abrir un fichero del árbol (en el visor o con su app), o enseñarlo en el Finder.
+    OpenFile(PathBuf),
+    RevealFile(PathBuf),
+    /// Se ha soltado una fila del árbol fuera de la barra: su ruta, donde haya caído.
+    DropFile(PathBuf),
 }
 
 /// Lo más estrecha y lo más ancha que se queda la barra al arrastrar su borde, en puntos.
@@ -275,6 +292,9 @@ pub struct Sidebar {
     /// La cuenta con el detalle abierto.
     account: Option<Agent>,
     strip: accounts::Strip,
+    tree: tree::Tree,
+    /// El fichero abierto en el visor (se resalta en el árbol).
+    pub open_file: Option<PathBuf>,
 }
 
 impl Default for Sidebar {
@@ -308,29 +328,111 @@ impl Sidebar {
             armed: false,
             account: None,
             strip: accounts::Strip::default(),
+            tree: tree::Tree::default(),
+            open_file: None,
         }
     }
 
-    /// Cambia entre los agentes y las archivadas (lo buscado se borra: es de la otra lista).
-    fn switch_view(&mut self) -> Intent {
-        self.view = if self.view == View::Agents { View::Archived } else { View::Agents };
+    /// Pasa a `view` o, si ya está en ella, vuelve a los agentes (lo buscado se borra: es de la
+    /// otra lista).
+    fn switch_view(&mut self, view: View) -> Intent {
+        self.view = if self.view == view { View::Agents } else { view };
         self.query.clear();
         self.searching = false;
         self.armed = false;
         self.list.reset_selection();
         self.archived.reset();
-        if self.view == View::Archived {
-            Intent::ShowArchive
-        } else {
-            Intent::Redraw
+        self.tree.reset();
+        match self.view {
+            View::Archived => Intent::ShowArchive,
+            View::Files => Intent::FilesSync,
+            View::Agents => Intent::Redraw,
         }
     }
 
     /// Vuelve a los agentes si está viendo las archivadas (ya no queda ninguna).
     pub fn show_agents(&mut self) {
         if self.view == View::Archived {
-            self.switch_view();
+            self.switch_view(View::Archived);
         }
+    }
+
+    // ───────────────────────── Ficheros ─────────────────────────
+
+    /// Está enseñando los ficheros.
+    pub fn files_shown(&self) -> bool {
+        self.open && self.view == View::Files
+    }
+
+    /// ⇧⌘E: a los ficheros o, si ya se ven, de vuelta a los agentes.
+    pub fn toggle_files(&mut self) -> Intent {
+        self.account = None;
+        self.switch_view(View::Files)
+    }
+
+    /// El árbol sigue al panel activo, que está en `cwd` (ver `tree::Tree::sync`). Solo mientras
+    /// se ven los ficheros.
+    pub fn files_sync(&mut self, cwd: Option<&Path>, force: bool, now: Instant) -> Option<crate::filetree::Job> {
+        if !self.files_shown() {
+            return None;
+        }
+        self.tree.sync(cwd, force, now)
+    }
+
+    /// Cuándo toca repasar los ficheros que se ven.
+    pub fn files_due(&self) -> Option<Instant> {
+        self.files_shown().then(|| self.tree.due()).flatten()
+    }
+
+    pub fn files_expects(&self, gen: u64) -> bool {
+        self.tree.expects(gen)
+    }
+
+    /// Lo leído en otro hilo: si hay que repintar y, si se pidió algo mientras, lo siguiente.
+    pub fn files_loaded(&mut self, l: crate::filetree::Loaded, now: Instant) -> (bool, Option<crate::filetree::Job>) {
+        self.tree.loaded(l, now)
+    }
+
+    /// La carpeta del árbol.
+    pub fn files_root(&self) -> Option<&Path> {
+        self.tree.root()
+    }
+
+    fn tree_intent(&mut self, a: tree::Act) -> Intent {
+        match a {
+            tree::Act::None => Intent::None,
+            tree::Act::Redraw => Intent::Redraw,
+            tree::Act::Sync => Intent::FilesSync,
+            tree::Act::Open(p) => Intent::OpenFile(p),
+            tree::Act::Reveal(p) => Intent::RevealFile(p),
+            tree::Act::Drop(p) => Intent::DropFile(p),
+        }
+    }
+
+    /// Se ha pulsado una fila del árbol y no se ha soltado (un clic o el principio de arrastrarla).
+    pub fn holding(&self) -> bool {
+        self.tree.holding()
+    }
+
+    /// Arrastrando una fila del árbol.
+    pub fn dragging(&self) -> bool {
+        self.tree.dragging()
+    }
+
+    /// El ratón se mueve con una fila pulsada. true si hay que repintar.
+    pub fn drag_move(&mut self, x: f32, y: f32, scale: f32) -> bool {
+        self.tree.drag_move(x, y, scale)
+    }
+
+    /// Una fila pulsada que no recibió el soltar: se olvida.
+    pub fn cancel_hold(&mut self) {
+        self.tree.cancel_press();
+    }
+
+    /// Se suelta el botón con una fila pulsada. `inside`: sobre la barra.
+    pub fn release(&mut self, inside: bool) -> Intent {
+        let a = self.tree.release(inside);
+        self.tree_intent(a)
     }
 
     fn archived_intent(a: archived::Act) -> Intent {
@@ -411,6 +513,13 @@ impl Sidebar {
     fn changed(&mut self) -> Intent {
         self.list.reset_selection();
         self.archived.reset();
+        self.tree.reset();
+        // Buscando ficheros: hace falta la lista de todos.
+        if self.view == View::Files && !self.query.trim().is_empty() {
+            if let Some(job) = self.tree.list_job(Instant::now()) {
+                return Intent::FilesJob(job);
+            }
+        }
         Intent::Redraw
     }
 
@@ -483,8 +592,11 @@ impl Sidebar {
             }
         }
         if named == Some(NamedKey::Escape) {
-            // Viendo las archivadas, se vuelve a los agentes.
-            return if self.view == View::Archived { self.switch_view() } else { Intent::Unfocus };
+            // Viendo las archivadas o los ficheros, se vuelve a los agentes.
+            return match self.view {
+                View::Agents => Intent::Unfocus,
+                v => self.switch_view(v),
+            };
         }
         // «/» abre el buscador, como en tantas listas.
         if text_mods && ev.key_without_modifiers().as_ref() == Key::Character("/") {
@@ -493,6 +605,10 @@ impl Sidebar {
         }
         if self.view == View::Archived {
             return Self::archived_intent(self.archived.key(ev, mods));
+        }
+        if self.view == View::Files {
+            let a = self.tree.key(ev, mods, self.query.trim());
+            return self.tree_intent(a);
         }
         match self.list.key(ev, mods) {
             smart::Intent::Unfocus => Intent::Unfocus,
@@ -516,14 +632,13 @@ impl Sidebar {
         self.searching = true;
     }
 
-    /// Texto (método de entrada, pegado) para el buscador. true si lo está escribiendo.
-    pub fn type_text(&mut self, s: &str) -> bool {
+    /// Texto (método de entrada, pegado) para el buscador. `None` si no lo está escribiendo.
+    pub fn type_text(&mut self, s: &str) -> Option<Intent> {
         if !self.searching {
-            return false;
+            return None;
         }
         self.query.extend(s.chars().filter(|c| !c.is_control()));
-        self.changed();
-        true
+        Some(self.changed())
     }
 
     // ───────────────────────── Ratón ─────────────────────────
@@ -532,7 +647,8 @@ impl Sidebar {
         self.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, h)| *h)
     }
 
-    pub fn press(&mut self, x: f32, y: f32) -> Intent {
+    /// Clic en (`x`, `y`); `cmd`: con ⌘ pulsado.
+    pub fn press(&mut self, x: f32, y: f32, cmd: bool) -> Intent {
         let hit = self.hit_at(x, y);
         if hit != Some(Hit::AccountDetail) {
             self.account = None;
@@ -570,9 +686,23 @@ impl Sidebar {
             },
             Some(Hit::NewProject) => Intent::NewProject,
             Some(Hit::NewSession) => Intent::NewSession,
-            Some(Hit::Archive | Hit::Back) => {
+            Some(Hit::Archive) => {
                 self.focused = true;
-                self.switch_view()
+                self.switch_view(View::Archived)
+            },
+            Some(Hit::Files) => {
+                self.focused = true;
+                self.switch_view(View::Files)
+            },
+            Some(Hit::Back) => {
+                self.focused = true;
+                let v = self.view;
+                self.switch_view(v)
+            },
+            Some(Hit::FoldAll) => {
+                self.focused = true;
+                self.tree.fold_all();
+                Intent::Redraw
             },
             Some(Hit::EmptyArchive) => {
                 self.focused = true;
@@ -587,6 +717,12 @@ impl Sidebar {
                 self.focused = true;
                 self.searching = false;
                 Self::archived_intent(self.archived.press(x, y))
+            },
+            None if self.list_rect.contains(x, y) && self.view == View::Files => {
+                self.focused = true;
+                self.searching = false;
+                let a = self.tree.press(x, y, cmd);
+                self.tree_intent(a)
             },
             None if self.list_rect.contains(x, y) => {
                 self.focused = true;
@@ -633,12 +769,16 @@ impl Sidebar {
             let (c, i) = self.archived.mouse_move(x, y);
             changed |= c;
             icon = i;
+        } else if in_list && self.view == View::Files {
+            let (c, i) = self.tree.mouse_move(x, y);
+            changed |= c;
+            icon = i;
         } else if in_list {
             let (c, i) = self.list.mouse_move(x, y);
             changed |= c;
             icon = i;
         } else {
-            changed |= self.list.leave() | self.archived.leave();
+            changed |= self.list.leave() | self.archived.leave() | self.tree.leave();
         }
         (changed, icon)
     }
@@ -647,6 +787,7 @@ impl Sidebar {
         self.hover.take().is_some()
             | self.list.leave()
             | self.archived.leave()
+            | self.tree.leave()
             | std::mem::take(&mut self.armed)
             | std::mem::take(&mut self.edge_hover)
     }
@@ -688,6 +829,7 @@ impl Sidebar {
         match self.view {
             View::Agents => self.list.wheel(dy),
             View::Archived => self.archived.wheel(dy),
+            View::Files => self.tree.wheel(dy),
         }
     }
 
@@ -775,43 +917,26 @@ impl Sidebar {
                 let now = crate::restore::now_secs();
                 self.archived.draw(ctx, body, self.focused && !self.searching, archived, &self.query, now);
             },
+            View::Files => {
+                self.moving = false;
+                let focused = self.focused && !self.searching;
+                self.tree.draw(ctx, body, focused, &self.query, self.open_file.as_deref());
+            },
         }
 
-        // Abajo, tapando lo que se salga de la lista: la caja de las archivadas, con cuántas hay
-        // (encendida mientras se ven), alineada con el buscador.
+        // Abajo, tapando lo que se salga de la lista: los botones de las otras vistas (los
+        // ficheros y las archivadas, con cuántas hay), encendidos mientras se ven, alineados con
+        // el buscador.
         ctx.rect(L_PANE_UI, foot, bg);
         ctx.frame.rect(L_PANE_UI, foot.x, foot.y, foot.w, line, theme.border);
         let fb = Rect::new(rect.x + pad, foot.y + ((fh - hh) / 2.0).round(), foot.w - 2.0 * pad, hh);
-        let on = self.view == View::Archived;
-        let over = self.hover == Some(Hit::Archive);
-        if on || over {
-            ctx.rounded(L_PANE_UI, fb, (6.0 * s).round(), theme.fg.alpha(if on { 0.08 } else { 0.05 }));
-        }
-        let foot_font = font::UI | font::SMALL;
-        let small = ctx.fonts.cell(foot_font);
-        let ipx = (small.h * 0.85).round();
-        let fix = fb.x + (cw * 0.5).round();
-        if let Some(g) = ctx.renderer.icon(Icon::Archive, ipx as u32) {
-            let c = if on {
-                theme.accent
-            } else if over {
-                theme.fg
-            } else {
-                theme.muted
-            };
-            ctx.frame.glyph(L_PANE_UI, &g, fix, (fb.y + (hh - ipx) / 2.0).round(), c);
-        }
+        let gap = (cw * 0.5).round();
+        let half = ((fb.w - gap) / 2.0).floor();
+        let files_b = Rect::new(fb.x, fb.y, half, hh);
+        let archive_b = Rect::new(fb.x + half + gap, fb.y, fb.x + fb.w - (fb.x + half + gap), hh);
         let count = if archived.is_empty() { String::new() } else { archived.len().to_string() };
-        let count_w = ctx.text_width_in(&count, foot_font);
-        let count_x = (fb.x + fb.w - (cw * 0.8).round() - count_w).round();
-        let ltx = fix + ipx + (cw * 0.7).round();
-        let fty = (fb.y + (hh - small.h) / 2.0).round();
-        let label = ctx.fit(t(S::SideArchived), count_x - cw - ltx, foot_font);
-        ctx.text(L_PANE_UI, ltx, fty, &label, if on || over { theme.fg } else { theme.muted }, foot_font);
-        if !count.is_empty() {
-            ctx.text(L_PANE_UI, count_x, fty, &count, theme.muted, foot_font);
-        }
-        self.hits.push((fb, Hit::Archive));
+        self.foot_button(ctx, files_b, Icon::Folder, t(S::SideFiles), "", Hit::Files, View::Files);
+        self.foot_button(ctx, archive_b, Icon::Archive, t(S::SideArchived), &count, Hit::Archive, View::Archived);
         if row_h > 0.0 {
             let open: Vec<Agent> = data.agents.iter().filter_map(|a| a.status.agent).collect();
             self.draw_accounts(ctx, account_row, pad, hh, accounts, &open, bg);
@@ -820,7 +945,8 @@ impl Sidebar {
             self.strip = Default::default();
         }
         ctx.frame.fade_since(inside, alpha);
-        if self.resize.is_some() {
+        self.tree.draw_drag(ctx, bg);
+        if self.resize.is_some() || self.tree.dragging() {
             return;
         }
 
@@ -835,16 +961,23 @@ impl Sidebar {
                 let label = if self.armed { S::SideEmptyConfirm } else { S::SideEmptyArchive };
                 self.rect_of(Hit::EmptyArchive).map(|r| (r, t(label), ""))
             },
-            Some(Hit::Archive) => {
-                // Encima del botón: debajo se saldría de la ventana (`draw_tooltip` lo pone a
-                // 6 pt bajo lo que se le da).
-                let (label, keys) = if on { (S::SideBackToAgents, "esc") } else { (S::SideShowArchived, "") };
-                let above = (fb.y - smart::tooltip_height(ctx.fonts) - 12.0 * s).round();
-                Some((Rect::new(fb.x, above, fb.w, 0.0), t(label), keys))
+            // Encima de los botones de abajo: debajo se saldría de la ventana (`draw_tooltip` lo pone
+            // a 6 pt bajo lo que se le da).
+            Some(Hit::Archive | Hit::Files) => {
+                let (b, view, show, keys) = if self.hover == Some(Hit::Files) {
+                    (files_b, View::Files, S::SideShowFiles, "⇧⌘E")
+                } else {
+                    (archive_b, View::Archived, S::SideShowArchived, "")
+                };
+                let (label, keys) = if self.view == view { (S::SideBackToAgents, "esc") } else { (show, keys) };
+                let above = (b.y - smart::tooltip_height(ctx.fonts) - 12.0 * s).round();
+                Some((Rect::new(b.x, above, b.w, 0.0), t(label), keys))
             },
+            Some(Hit::FoldAll) => self.rect_of(Hit::FoldAll).map(|r| (r, t(S::SideFoldAll), "")),
             None => match self.view {
                 View::Agents => self.list.button_tip(),
                 View::Archived => self.archived.tip(),
+                View::Files => None,
             }
             .map(|(r, label)| (r, label, "")),
             _ => None,
@@ -856,6 +989,44 @@ impl Sidebar {
 
     fn rect_of(&self, hit: Hit) -> Option<Rect> {
         self.hits.iter().find(|(_, h)| *h == hit).map(|(r, _)| *r)
+    }
+
+    /// Un botón de abajo: el icono, el nombre y, si hay, una cuenta a la derecha. Encendido
+    /// mientras se ve su vista.
+    #[allow(clippy::too_many_arguments)]
+    fn foot_button(&mut self, ctx: &mut Ctx, b: Rect, icon: Icon, label: &str, count: &str, hit: Hit, view: View) {
+        let theme = ctx.theme;
+        let (cw, s) = (ctx.fonts.cell_w, ctx.scale);
+        let on = self.view == view;
+        let over = self.hover == Some(hit);
+        if on || over {
+            ctx.rounded(L_PANE_UI, b, (6.0 * s).round(), theme.fg.alpha(if on { 0.08 } else { 0.05 }));
+        }
+        let foot_font = font::UI | font::SMALL;
+        let small = ctx.fonts.cell(foot_font);
+        let ipx = (small.h * 0.85).round();
+        let fix = b.x + (cw * 0.5).round();
+        if let Some(g) = ctx.renderer.icon(icon, ipx as u32) {
+            let c = if on {
+                theme.accent
+            } else if over {
+                theme.fg
+            } else {
+                theme.muted
+            };
+            ctx.frame.glyph(L_PANE_UI, &g, fix, (b.y + (b.h - ipx) / 2.0).round(), c);
+        }
+        let count_w = ctx.text_width_in(count, foot_font);
+        let count_x = (b.x + b.w - (cw * 0.8).round() - count_w).round();
+        let ltx = fix + ipx + (cw * 0.7).round();
+        let fty = (b.y + (b.h - small.h) / 2.0).round();
+        let end = if count.is_empty() { b.x + b.w - (cw * 0.5).round() } else { count_x - cw };
+        let label = ctx.fit(label, end - ltx, foot_font);
+        ctx.text(L_PANE_UI, ltx, fty, &label, if on || over { theme.fg } else { theme.muted }, foot_font);
+        if !count.is_empty() {
+            ctx.text(L_PANE_UI, count_x, fty, count, theme.muted, foot_font);
+        }
+        self.hits.push((b, hit));
     }
 }
 

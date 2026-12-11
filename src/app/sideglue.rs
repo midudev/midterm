@@ -41,6 +41,16 @@ impl App {
     /// Suelta el borde de la barra, si se estaba arrastrando: con lo de dentro ya fundido, se
     /// pliega (como con su botón); si no, se queda con el ancho nuevo. true si se arrastraba.
     pub(super) fn sidebar_release(&mut self) -> bool {
+        // Una fila del árbol de ficheros pulsada: era un clic o se suelta donde se ha arrastrado.
+        if self.sidebar.holding() {
+            let inside = self.mouse.pos.0 < self.sidebar_width();
+            let i = self.sidebar.release(inside);
+            self.sidebar_intent(i);
+            self.redraw();
+            let (x, y) = self.mouse.pos;
+            self.on_mouse_move(x, y);
+            return true;
+        }
         if self.sidebar.resize.is_none() {
             return false;
         }
@@ -80,6 +90,8 @@ impl App {
             app.sidebar.toggle_hover = false;
             app.relayout();
         });
+        // Abriéndola con los ficheros a la vista: los del panel activo de ahora.
+        self.files_sync(true);
         self.redraw();
     }
 
@@ -92,10 +104,20 @@ impl App {
         }
         let refresh = self.account_usage.tick(&self.proxy, now);
         let usage = self.tick_sidebar_usage(now);
-        let next = match (refresh, usage) {
+        let mut next = match (refresh, usage) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
+        // Los ficheros que se ven se repasan de vez en cuando; con la ventana detrás (pero a la
+        // vista, en otra pantalla), más despacio. Al volver a ella se releen enseguida.
+        let slow = if self.focused { Duration::ZERO } else { Duration::from_secs(9) };
+        if let Some(due) = self.sidebar.files_due().map(|d| d + slow) {
+            if now >= due {
+                self.files_sync(false);
+            } else {
+                next = Some(next.map_or(due, |n| n.min(due)));
+            }
+        }
         if self.sidebar.animating(now) {
             self.animate_after(Duration::from_millis(16));
         }
@@ -114,13 +136,21 @@ impl App {
         None
     }
 
+    /// Al navegar o buscar en la barra, las pulsaciones dejan de editar el fichero.
+    fn focus_sidebar(&mut self) {
+        self.sidebar.focused = true;
+        if let Some(view) = self.file_panel.as_mut() {
+            view.focused = false;
+        }
+    }
+
     /// ⇧⌘F: el buscador de agentes, desplegando la barra si está plegada.
     pub(super) fn search_agents(&mut self) {
         if self.sidebar_width() == 0.0 {
             self.toggle_sidebar();
         }
         if self.sidebar_width() > 0.0 {
-            self.sidebar.focused = true;
+            self.focus_sidebar();
             self.sidebar.focus_search();
         }
         self.redraw();
@@ -130,16 +160,18 @@ impl App {
     pub(super) fn sidebar_shortcut(&mut self) {
         if self.sidebar_width() == 0.0 {
             self.toggle_sidebar();
-            self.sidebar.focused = self.sidebar_width() > 0.0;
+            if self.sidebar_width() > 0.0 {
+                self.focus_sidebar();
+            }
         } else if self.sidebar.focused {
             self.toggle_sidebar();
         } else {
-            self.sidebar.focused = true;
+            self.focus_sidebar();
         }
         self.redraw();
     }
 
-    fn sidebar_intent(&mut self, i: SideIntent) {
+    pub(super) fn sidebar_intent(&mut self, i: SideIntent) {
         match i {
             SideIntent::None => {},
             SideIntent::Redraw => self.redraw(),
@@ -165,6 +197,17 @@ impl App {
             SideIntent::Restore(id) => self.restore_archived(id),
             SideIntent::Forget(id) => self.forget_archived(id),
             SideIntent::EmptyArchive => self.empty_archive(),
+            SideIntent::FilesJob(job) => {
+                self.spawn_files(job);
+                self.redraw();
+            },
+            SideIntent::FilesSync => {
+                self.files_sync(true);
+                self.redraw();
+            },
+            SideIntent::OpenFile(path) => self.open_tree_file(path),
+            SideIntent::RevealFile(path) => crate::peek::reveal(&path, false),
+            SideIntent::DropFile(path) => self.drop_tree_file(path),
             SideIntent::Smart(si) => match si {
                 smart::Intent::Go(pane) => {
                     self.sidebar.blur();
@@ -228,7 +271,8 @@ impl App {
         if !self.sidebar.focused {
             return false;
         }
-        if self.sidebar.type_text(text) {
+        if let Some(i) = self.sidebar.type_text(text) {
+            self.sidebar_intent(i);
             self.redraw();
         }
         true
@@ -245,8 +289,9 @@ impl App {
             }
             return true;
         }
-        // Un arrastre del borde que no recibió el soltar.
+        // Un arrastre del borde (o de una fila) que no recibió el soltar.
         if pressed {
+            self.sidebar.cancel_hold();
             self.sidebar_release();
         }
         if let Some(edge) = self.sidebar_edge_at(x, y).filter(|_| pressed && button == MouseButton::Left) {
@@ -264,10 +309,16 @@ impl App {
             return false;
         }
         let i = match button {
-            MouseButton::Left => self.sidebar.press(x, y),
+            MouseButton::Left => {
+                let cmd = self.cmd_held();
+                self.sidebar.press(x, y, cmd)
+            },
             MouseButton::Middle => self.sidebar.middle_press(x, y),
             _ => return true,
         };
+        if self.sidebar.focused {
+            self.focus_sidebar();
+        }
         self.sidebar_intent(i);
         self.redraw();
         true
@@ -283,6 +334,16 @@ impl App {
                 self.redraw();
             }
             self.set_cursor_icon(CursorIcon::ColResize);
+            return true;
+        }
+        // Una fila del árbol de ficheros pulsada: puede empezar a arrastrarse, también fuera.
+        if self.sidebar.holding() {
+            let scale = self.gfx.as_ref().map_or(1.0, |g| g.scale);
+            if self.sidebar.drag_move(x, y, scale) {
+                self.redraw();
+            }
+            let icon = if self.sidebar.dragging() { CursorIcon::Grabbing } else { CursorIcon::Pointer };
+            self.set_cursor_icon(icon);
             return true;
         }
         // Una selección o un divisor que se arrastran siguen siendo suyos aunque pasen por encima.

@@ -7,6 +7,8 @@ use std::f32::consts::PI;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
     Folder,
+    /// Contorno con espacio abajo a la derecha para la insignia del árbol.
+    FolderBadge,
     Branch,
     /// Vista previa de un fichero sin miniatura.
     File,
@@ -72,6 +74,8 @@ pub enum Icon {
     Plus,
     /// Control remoto desde el móvil (Lucide `smartphone`).
     Smartphone,
+    /// Plegar todas las carpetas del árbol de ficheros (Lucide `chevrons-down-up`).
+    Fold,
 }
 
 /// Grosor del trazo, en unidades de la caja de 24.
@@ -111,14 +115,18 @@ impl Icon {
 
     fn shape(self) -> Shape {
         match self {
-            Icon::Folder => {
+            Icon::Folder | Icon::FolderBadge => {
                 let mut p = Vec::new();
-                arc(&mut p, (20.0, 18.0), 2.0, 90.0, 0.0);
+                if self == Icon::FolderBadge {
+                    p.push((22.0, 9.0));
+                } else {
+                    arc(&mut p, (20.0, 18.0), 2.0, 90.0, 0.0);
+                }
                 arc(&mut p, (20.0, 8.0), 2.0, 0.0, -90.0);
                 p.extend_from_slice(&[(12.1, 6.0), (10.4, 5.1), (9.6, 3.9), (7.9, 3.0)]);
                 arc(&mut p, (4.0, 5.0), 2.0, -90.0, -180.0);
                 arc(&mut p, (4.0, 18.0), 2.0, 180.0, 90.0);
-                p.push(p[0]);
+                p.push(if self == Icon::FolderBadge { (9.0, 20.0) } else { p[0] });
                 Shape { lines: vec![p], rings: vec![] }
             },
             Icon::File => {
@@ -157,6 +165,9 @@ impl Icon {
             Icon::Close => lines(vec![vec![(18.0, 6.0), (6.0, 18.0)], vec![(6.0, 6.0), (18.0, 18.0)]]),
             Icon::Unfold => {
                 lines(vec![vec![(7.0, 15.0), (12.0, 20.0), (17.0, 15.0)], vec![(7.0, 9.0), (12.0, 4.0), (17.0, 9.0)]])
+            },
+            Icon::Fold => {
+                lines(vec![vec![(7.0, 20.0), (12.0, 15.0), (17.0, 20.0)], vec![(7.0, 4.0), (12.0, 9.0), (17.0, 4.0)]])
             },
             Icon::Command => {
                 // Cuadrado central con un lazo de 3/4 de vuelta en cada esquina.
@@ -514,6 +525,7 @@ mod tests {
     fn icons_have_ink() {
         for icon in [
             Icon::Folder,
+            Icon::FolderBadge,
             Icon::File,
             Icon::Branch,
             Icon::ChevronDown,
@@ -549,6 +561,7 @@ mod tests {
             Icon::Float,
             Icon::Plus,
             Icon::Smartphone,
+            Icon::Fold,
         ] {
             let px = rasterize(icon, 32);
             let ink = px.iter().filter(|&&a| a > 128).count();

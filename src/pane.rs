@@ -54,6 +54,8 @@ pub enum UserEvent {
     Activity,
     /// Cambios de git cargados para el panel de cambios.
     Diff(Box<crate::diff::DiffSet>),
+    /// Ficheros del proyecto leídos para la barra lateral (ver `crate::filetree`).
+    Files(Box<crate::filetree::Loaded>),
     Source(u64, Result<crate::source::Source, String>),
     /// Vista previa de un fichero leída en otro hilo.
     Peek(Box<crate::peek::Loaded>),

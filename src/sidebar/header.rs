@@ -4,7 +4,7 @@
 //!
 //! - Arriba, la acción principal: sesión nueva, un botón sin fondo (solo se resalta bajo el
 //!   ratón) con su atajo; al lado, cuadrado, proyecto nuevo. Viendo las archivadas: volver (con
-//!   `esc`) y la papelera.
+//!   `esc`) y la papelera; viendo los ficheros: volver y plegar las carpetas.
 //! - En medio, el buscador: un campo hundido, con la tecla que lo abre (`/`) a la derecha y `esc`
 //!   mientras se escribe.
 //! - Debajo, los filtros: un control segmentado con la marca de estado de la lista en cada uno
@@ -80,7 +80,7 @@ impl Sidebar {
         let search = Rect::new(c.left, actions.y + h + (u * 0.55).round(), actions.w, h);
         self.draw_search(ctx, &c, search, bg);
         let below = search.y + search.h;
-        if self.view == View::Archived {
+        if self.view != View::Agents {
             return (below + u * 0.5).round();
         }
         let tabs = Rect::new(c.left, below + (u * 0.45).round(), actions.w, (u * 1.75).round());
@@ -180,14 +180,15 @@ impl Sidebar {
         let gap = (ctx.fonts.cell(font::UI).h * 0.4).round();
         let (icon, label, keys, hit) = match self.view {
             View::Agents => (Icon::SquarePen, t(S::SideNewSession), "⇧⌘T", Hit::NewSession),
-            View::Archived => (Icon::ArrowLeft, t(S::SideBackToAgents), "esc", Hit::Back),
+            View::Archived | View::Files => (Icon::ArrowLeft, t(S::SideBackToAgents), "esc", Hit::Back),
         };
         let side = match self.view {
             View::Agents => Some((Icon::FolderPlus, Hit::NewProject, None)),
             View::Archived if archived > 0 => {
                 Some((Icon::Trash, Hit::EmptyArchive, self.armed.then_some(ctx.theme.error)))
             },
-            View::Archived => None,
+            View::Files if self.tree.any_expanded() => Some((Icon::Fold, Hit::FoldAll, None)),
+            View::Archived | View::Files => None,
         };
         let mut end = row.x + row.w;
         if let Some((sicon, shit, tint)) = side {
@@ -234,7 +235,11 @@ impl Sidebar {
         let room = end - c.text;
         let ty = (mid - ui.h / 2.0).round();
         let shown = if self.query.is_empty() {
-            let ph = if self.view == View::Archived { S::SideSearchArchived } else { S::SideSearch };
+            let ph = match self.view {
+                View::Agents => S::SideSearch,
+                View::Archived => S::SideSearchArchived,
+                View::Files => S::SideSearchFiles,
+            };
             let ph = ctx.fit(t(ph), room, font::UI);
             ctx.text(L_PANE_UI, c.text, ty, &ph, theme.muted, font::UI);
             String::new()

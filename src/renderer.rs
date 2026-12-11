@@ -40,6 +40,9 @@ const TECH_COLOR_STYLE: u8 = 0xFA;
 /// Lo mismo para los logos de las empresas de modelos (estadísticas).
 const PROVIDER_INK_STYLE: u8 = 0xF9;
 const PROVIDER_COLOR_STYLE: u8 = 0xF8;
+/// Iconos del explorador (archivos e insignias de carpeta).
+const FILE_INK_STYLE: u8 = 0xF7;
+const FILE_COLOR_STYLE: u8 = 0xF6;
 /// Estilo de los anillos de progreso: la clave lleva el tamaño y el porcentaje.
 const RING_STYLE: u8 = 0xFC;
 
@@ -735,6 +738,23 @@ impl Glyphs {
     pub fn tech_logo(&mut self, tech: crate::techs::Tech, size: u32) -> (Option<GlyphEntry>, Option<GlyphEntry>) {
         let c = tech.cache_key(size);
         self.logo_art([(c, TECH_INK_STYLE), (c, TECH_COLOR_STYLE)], tech.logo(), size)
+    }
+
+    /// Icono de un fichero o insignia de una carpeta. Se conserva la variante de cada tema.
+    pub fn file_logo(
+        &mut self,
+        symbol: crate::fileicons::Symbol,
+        dark: bool,
+        size: u32,
+    ) -> (Option<GlyphEntry>, Option<GlyphEntry>) {
+        use crate::fileicons::Symbol;
+        match symbol {
+            Symbol::Agent(agent) => self.logo(agent, size),
+            Symbol::Catalog(id) => {
+                let (c, art) = crate::fileicons::artwork(id, dark, size);
+                self.logo_art([(c, FILE_INK_STYLE), (c, FILE_COLOR_STYLE)], art, size)
+            },
+        }
     }
 
     /// Logo de la empresa/proveedor de un modelo (página de estadísticas), como `logo`.

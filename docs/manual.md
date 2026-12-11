@@ -40,6 +40,15 @@ Funciones, atajos y opciones. Para empezar, el [README](../README.md).
 
 Solo dibuja lo visible (200 000 líneas cuestan como 20) y pide los cambios a `git` en otro hilo (~15 ms en un repo normal). Sin librerías: `git` y un resaltador propio de ~1000 líneas.
 
+**Ficheros** (`⇧⌘E` o el botón «Ficheros» al pie de la barra lateral): el árbol de la carpeta del panel activo en la barra lateral, desde la raíz de su repositorio (o, fuera de uno, desde la carpeta del terminal; en la pantalla de inicio, la elegida en ella). Sigue al panel al cambiar de pestaña o de carpeta y recuerda lo desplegado de cada proyecto. Cada fichero lleva el logo de su tecnología y lo que dice git, como en el panel de cambios: el nombre en el color de su cambio con la letra a la derecha (`M`, `A`, `U`, `R`), un punto en las carpetas con cambios dentro y lo ignorado (y `.git`) atenuado; arriba, la carpeta y la rama. Se relee cada 3 s mientras se ve (cada 12 s con la ventana detrás), al terminar un comando o un turno de un agente y al volver a la ventana: así se ve lo que va tocando el agente.
+
+- Clic en una carpeta la despliega o la pliega; en un fichero, lo abre en el visor de midterm (el código y el texto; lo demás, con su app). `⌘`+clic: en el Finder.
+- Arrastrar un fichero o una carpeta a un terminal escribe su ruta (en la pantalla de inicio, lo adjunta), como al soltarlo desde el Finder.
+- Con el foco en la barra: `↑↓`/`j k` eligen, `→`/`l` despliega (o entra), `←`/`h` pliega (o sube a la carpeta de arriba), `↩` abre y `Esc` vuelve a los agentes. El botón de arriba pliega todas las carpetas.
+- El buscador (`/` o `⇧⌘F`) busca por nombre en todo el proyecto (los ficheros que git sigue o no ignora; fuera de un repo, sin carpetas ocultas ni de dependencias) y `↩` abre el primero.
+
+`git status` (sin `--ignored`, que recorre lo ignorado: 25 veces más lento) y `git check-ignore` solo con lo que se ve, en otro hilo (~20 ms); las carpetas se leen al desplegarlas.
+
 **Actividad en las pestañas**: mientras un comando trabaja, su pestaña lleva un indicador que gira (también la activa; con paneles divididos basta uno). Los programas a pantalla completa (vim, htop, less…) no cuentan. Con **Claude Code** sigue su estado real (midterm contesta su consulta `OSC 7501`): gira solo mientras trabaja y pasa a un punto del color de acento si espera que apruebes un permiso o contestes. Si termina un turno en otra pestaña, sale el punto verde (o rojo) y, si tardó y la ventana está en segundo plano, el aviso en el Dock. También entiende la barra de progreso `OSC 9;4` (ConEmu, Windows Terminal).
 
 **Título de la pestaña**: la carpeta con la home abreviada, el comando en marcha y el título del programa sin su indicador animado (Claude Code pone el tema de tu petición): `~/Dev/midterm · claude · Arreglar los tests de login`. Se omite lo que no aporta (el «Claude Code» inicial, carpeta o comando repetidos). Si no cabe, el final se desvanece y al pasar el ratón se desliza para leerlo entero.
@@ -120,6 +129,7 @@ Clic en una carpeta: `cd carpeta` en el prompt (con algo en marcha, la abre en e
 | `⌘1`…`⌘9`, `⌃⇥`, `⌘⇧←/→` | Cambiar de pestaña |
 | `⌘P` | Paleta de comandos e historial |
 | `⌘E` | Panel de cambios (git diff) |
+| `⇧⌘E` | Ficheros del proyecto (en la barra lateral) |
 | `⇧⌘A` / `⇧⌘L` / `⇧⌘M` | Panel de agentes / puertos / procesos |
 | `⇧⌘U` | Uso de los agentes |
 | `⌘J` | Ir al agente que te necesita |

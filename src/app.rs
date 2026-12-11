@@ -50,6 +50,7 @@ mod sideglue;
 mod smartglue;
 mod spaceglue;
 mod statsglue;
+mod treeglue;
 mod floatglue;
 mod maxglue;
 mod motion;
@@ -1432,6 +1433,7 @@ impl App {
                 }
             },
             Action::Changes => self.toggle_diff(),
+            Action::Files => self.toggle_files(),
             Action::Agents => self.sidebar_shortcut(),
             Action::Ports => self.smart_shortcut(crate::smart::Kind::Ports),
             Action::Procs => self.smart_shortcut(crate::smart::Kind::Procs),
@@ -1577,6 +1579,7 @@ impl App {
             },
             MenuAction::Agents => self.do_action(Action::Agents),
             MenuAction::Changes => self.do_action(Action::Changes),
+            MenuAction::Files => self.do_action(Action::Files),
             MenuAction::Ports => self.do_action(Action::Ports),
             MenuAction::Procs => self.do_action(Action::Procs),
             MenuAction::Stats => self.do_action(Action::Stats),
@@ -4156,6 +4159,7 @@ impl App {
             if side_w > 0.0 {
                 let r = Rect::new(0.0, 0.0, side_w, h);
                 self.sidebar.sliding = sliding.map(|s| s.2);
+                self.sidebar.open_file = self.file_panel.as_ref().and_then(|v| v.file.as_ref()).map(|f| f.path.clone());
                 // Con todos los agentes: los que no pasan su filtro o su búsqueda los funde ella.
                 self.sidebar.draw(&mut ctx, r, traffic, &smart_data, &self.archive.entries, &self.account_usage.accounts, w);
             } else if let Some(t) = toggle.or_else(|| {
@@ -4487,6 +4491,7 @@ impl ApplicationHandler<UserEvent> for App {
                 if self.diff.is_some() {
                     self.reload_diff();
                 }
+                self.files_sync(true);
                 self.redraw();
             },
             UserEvent::Source(gen, result) => {
@@ -4502,6 +4507,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.diff_loaded(*set);
                 }
             },
+            UserEvent::Files(loaded) => self.files_loaded(*loaded),
             UserEvent::Peek(loaded) => {
                 self.switch_to_peek(&loaded);
                 if self.peek.loaded(*loaded) {
@@ -4576,6 +4582,8 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 self.remote_agent_event(pane, Some((ok, secs)));
                 self.agent_event(pane, Some((ok, secs)));
+                // Lo que ha tocado el agente, en el árbol de ficheros.
+                self.files_sync(true);
             },
             UserEvent::CommandDone { pane, exit, secs } => {
                 self.switch_to_pane(pane);
@@ -4727,6 +4735,7 @@ impl ApplicationHandler<UserEvent> for App {
                     if self.diff.is_some() {
                         self.reload_diff();
                     }
+                    self.files_sync(true);
                 }
                 // El aviso de foco al programa (`CSI I` / `CSI O`) lo da `report_focus`.
                 self.redraw();
@@ -5390,6 +5399,7 @@ impl App {
                             Some("stats") => Action::Stats,
                             Some("remote") => Action::Remote,
                             Some("changes") => Action::Changes,
+                            Some("files") => Action::Files,
                             Some("find") => Action::Find,
                             Some("searchagents") => Action::SearchAgents,
                             Some("theme") => Action::ToggleTheme,

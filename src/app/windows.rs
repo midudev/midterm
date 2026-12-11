@@ -215,6 +215,19 @@ impl App {
         id.is_some_and(|id| self.switch_to(id))
     }
 
+    /// Hace actual la ventana cuyo árbol de ficheros espera este trabajo. false si ninguna.
+    pub(super) fn switch_to_files(&mut self, gen: u64) -> bool {
+        if self.sidebar.files_expects(gen) {
+            return true;
+        }
+        let id = self
+            .others
+            .iter()
+            .find(|w| w.sidebar.files_expects(gen))
+            .and_then(|w| w.gfx.as_ref().map(|g| g.window.id()));
+        id.is_some_and(|id| self.switch_to(id))
+    }
+
     /// Hace actual la ventana que espera esta vista previa (si no es la actual).
     pub(super) fn switch_to_peek(&mut self, l: &crate::peek::Loaded) {
         if self.peek.expects(l) {
