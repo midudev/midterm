@@ -56,7 +56,7 @@ fn spec(m: &Menu) -> ffi::menu::MenuSpec {
         .map(|e| match e {
             Entry::Item { title, key, mods, target } => E::Item {
                 title: t(*title).into(),
-                key: key_equivalent(key).into(),
+                key: key_equivalent(key, *mods),
                 mods: modifiers(*mods),
                 target: match *target {
                     Target::Action(a) => T::Action(a as isize),
@@ -93,13 +93,14 @@ fn spec(m: &Menu) -> ffi::menu::MenuSpec {
     }
 }
 
-/// La tecla como la espera AppKit: las flechas son sus constantes Unicode (`NSUpArrowFunctionKey`,
-/// `NSDownArrowFunctionKey`).
-fn key_equivalent(key: &str) -> &str {
+/// AppKit compara el carácter con Mayús aplicada (⇧⌘Z produce «Z») y usa sus propias
+/// constantes Unicode para las flechas.
+fn key_equivalent(key: &str, mods: Mods) -> String {
     match key {
-        UP => "\u{F700}",
-        DOWN => "\u{F701}",
-        k => k,
+        UP => "\u{F700}".into(),
+        DOWN => "\u{F701}".into(),
+        k if mods.shift => k.to_ascii_uppercase(),
+        k => k.into(),
     }
 }
 
@@ -115,7 +116,23 @@ mod tests {
     fn specs_have_the_app_menu_and_the_arrows() {
         let specs = specs();
         assert_eq!(specs[0].title, "Midterm");
-        assert_eq!(key_equivalent(UP), "\u{F700}");
-        assert_eq!(key_equivalent("t"), "t");
+        assert_eq!(key_equivalent(UP, crate::menu::CMD), "\u{F700}");
+        assert_eq!(key_equivalent("t", crate::menu::CMD), "t");
+    }
+
+    #[test]
+    fn undo_and_redo_match_the_characters_sent_by_appkit() {
+        use ffi::menu::{Entry, ResponderKind, Target};
+        let menus = specs();
+        let shortcut = |kind| {
+            menus.iter().flat_map(|m| &m.items).find_map(|e| match e {
+                Entry::Item { key, mods, target: Target::ResponderOr { kind: k, .. }, .. } if *k == kind => {
+                    Some((key.as_str(), mods.cmd, mods.shift))
+                },
+                _ => None,
+            })
+        };
+        assert_eq!(shortcut(ResponderKind::Undo), Some(("z", true, false)));
+        assert_eq!(shortcut(ResponderKind::Redo), Some(("Z", true, true)));
     }
 }

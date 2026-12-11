@@ -108,10 +108,18 @@ pub struct AboutInfo<'a> {
 
 fn dispatch_or_fallback(mtm: MainThreadMarker, sel: Sel, sender: &NSMenuItem) {
     let app = NSApplication::sharedApplication(mtm);
+    // NSWindow acepta undo: y redo: incluso sin cambios nativos. Si el teclado está en la
+    // vista de winit, el historial lo lleva Midterm. WebKit y los campos nativos son otras
+    // vistas y deben seguir recibiendo la acción por la cadena de respuesta.
+    let midterm_history = (sel == sel!(undo:) || sel == sel!(redo:))
+        && app.keyWindow().is_some_and(|window| {
+            let (Some(view), Some(first)) = (window.contentView(), window.firstResponder()) else { return false };
+            std::ptr::eq(Retained::as_ptr(&view).cast(), Retained::as_ptr(&first))
+        });
     // SAFETY: enviamos un selector estándar de edición (copy:, paste:, etc.) al First Responder
     // (`to: nil`) con el elemento del menú como remitente. Nuestro `MenuTarget` no está en la
     // cadena de respuesta, así que nunca puede reentrar aquí.
-    let handled = unsafe { app.sendAction_to_from(sel, None, Some(sender)) };
+    let handled = !midterm_history && unsafe { app.sendAction_to_from(sel, None, Some(sender)) };
     if !handled {
         if let Some(f) = ON_ACTION.get() {
             f(sender.tag());
