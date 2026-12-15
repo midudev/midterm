@@ -138,6 +138,7 @@ fn web_class() -> Option<&'static AnyClass> {
         unsafe {
             b.add_method(sel!(performKeyEquivalent:), perform_key_equivalent as extern "C" fn(_, _, _) -> _);
             b.add_method(sel!(keyDown:), key_down as extern "C" fn(_, _, _));
+            b.add_method(sel!(doCommandBySelector:), do_command as extern "C" fn(_, _, _));
             b.add_method(sel!(flagsChanged:), flags_changed as extern "C" fn(_, _, _));
             b.add_method(sel!(mouseMoved:), mouse_moved as extern "C" fn(_, _, _));
             b.add_method(sel!(hitTest:), hit_test as extern "C" fn(_, _, _) -> _);
@@ -292,6 +293,22 @@ extern "C" fn key_down(this: &AnyObject, _: Sel, event: *mut AnyObject) {
         }
         if let Some(sup) = wk() {
             let _: () = msg_send![super(this, sup), keyDown: event];
+        }
+    }
+}
+
+/// Lo que el sistema dice que hace una tecla (`moveLeft:`, `insertNewline:`…). Las que no tienen
+/// nada asignado, como ⌘C, llegan como `noop:`: WebKit se lo pasa a la siguiente vista para saber
+/// si alguien lo atiende, y la de winit acepta cualquier comando sin hacer nada. WebKit daba la
+/// tecla por atendida y no la devolvía, así que el menú (Copiar, Pegar…) nunca la veía.
+extern "C" fn do_command(this: &AnyObject, _: Sel, command: Sel) {
+    if command == sel!(noop:) {
+        return;
+    }
+    // SAFETY: como `perform_key_equivalent`.
+    unsafe {
+        if let Some(sup) = wk() {
+            let _: () = msg_send![super(this, sup), doCommandBySelector: command];
         }
     }
 }
@@ -2241,6 +2258,9 @@ mod tests {
     fn webkit_classes_register() {
         let view = super::web_class().expect("MidtermWebView");
         assert!(view.instance_method(sel!(performKeyEquivalent:)).is_some());
+        // El nuestro, no el de WebKit: sin él, ⌘C y compañía no llegan al menú (`do_command`).
+        let command = |c: &AnyClass| c.instance_method(sel!(doCommandBySelector:)).map(|m| m.implementation() as usize);
+        assert_ne!(command(view), command(wk().unwrap()));
         let delegate = super::delegate().expect("MidtermWebDelegate");
         assert!(delegate.class().instance_method(sel!(webView:didFinishNavigation:)).is_some());
         assert!(delegate.class().instance_method(sel!(webView:decidePolicyForNavigationAction:decisionHandler:)).is_some());
