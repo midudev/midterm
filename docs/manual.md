@@ -4,33 +4,97 @@ Funciones, atajos y opciones. Para empezar, el [README](../README.md).
 
 ## Lo que hace
 
+### Comandos e historial
+
 **Bloques de comandos** (zsh): cada comando y su salida forman un bloque.
 
 - Una línea fina los separa; los que fallan llevan barra y fondo rojos.
 - Al pasar el ratón: duración y código de salida (`✓ 1.2 s`, `✗ 1 · 0.3 s`).
 - `⌘↑`/`⌘↓` los recorren, `⌘C` copia la salida del seleccionado y `⌘⇧C` su comando. Clic en el margen izquierdo lo selecciona.
 
-**Prompt propio** (zsh): una fila de chips y el cursor debajo, sin depender de tu configuración. Carpeta y cursor salen al instante; git va en segundo plano (mientras, los últimos datos de esa carpeta). En un repo, la rama (o el commit en *detached HEAD*) y los cambios: `± 0` si está limpio, o ficheros y líneas añadidas y borradas (`± 3 +12 -4`). Un chip nunca se parte: pasa entero a la fila siguiente o, si no cabe ni solo, no sale (también al redimensionar); los que piden otra fila esperan al siguiente prompt para no mover el texto. Los dibuja midterm (sin Nerd Font). En paneles nuevos el cursor sale ya bajo el hueco de los chips, que entran con un fundido. Para el tuyo (starship, p10k…): `prompt = "shell"`.
+#### Personalizar el prompt
+
+**Prompt propio** (zsh): una fila de chips y el cursor debajo, sin depender de tu configuración. Carpeta y cursor salen al instante; git va en segundo plano (mientras, los últimos datos de esa carpeta). En un repo, la rama (o el commit en *detached HEAD*) y los cambios: `± 0` si está limpio, o ficheros y líneas añadidas y borradas (`± 3 +12 -4`).
+
+Un chip nunca se parte: pasa entero a la fila siguiente o, si no cabe ni solo, no sale (también al redimensionar); los que piden otra fila esperan al siguiente prompt para no mover el texto. Los dibuja midterm (sin Nerd Font). En paneles nuevos el cursor sale ya bajo el hueco de los chips, que entran con un fundido.
+
+Para el tuyo (starship, p10k…): `prompt = "shell"`.
+
+#### Editar un comando
 
 **Edición tipo Warp**: un clic en el comando que escribes lleva el cursor ahí; `⌥←/→` por palabras, `⌘←/→` inicio y fin, `⌘⌫` borra la línea y `⇧↩` añade una línea sin ejecutar (también en Claude Code). El comando se pone verde si existe (programa, alias, función o builtin); con zsh-syntax-highlighting manda el suyo.
 
-**Tarjetas flotantes autoajustables**: al entrar, la pantalla inicial ocupa toda la ventana, sin barra de pestañas. Cada terminal que abres (un agente, `⌘D`, `⇧⌘T` o `+`) es una tarjeta (esquinas redondeadas y cabecera) que se reparte el espacio sola; si no caben, las más estrechas se pliegan en píldoras verticales. Arrastrar su cabecera (o `⌘`+arrastrar desde cualquier punto) la recoloca en el mosaico: sobre otra tarjeta va al lado más cercano al ratón (en su centro, se cambian de sitio); en el borde de la zona de paneles, ocupa una columna (o fila) entera. Se marca el hueco que ocupará y, al soltarla, todas se deslizan a su sitio; fuera de un destino no cambia nada. Su botón de flotar (o `⌥⌘F`) la despega encima de las demás, doble clic en la cabecera la amplía y cerrar la última (`⌘W` o `×`) vuelve a la pantalla inicial.
+#### Buscar en el historial
 
-**Paneles redimensionables**: arrastra el hueco entre dos paneles o usa `⌃⌘`+flechas. Doble clic en el hueco lo reparte a partes iguales; `⌃⌘0` iguala todos. Mínimo 12 columnas × 3 filas: si sigues estrechando, la columna se pliega en una pestaña vertical con lo que ejecuta y su actividad, sin mover las demás. Un clic en ella, `⌘⌥`+flechas o tirar de su borde la abre a un tamaño legible. Plegada, el programa conserva su tamaño y su salida no se reordena.
+**Historial con `↑`** (zsh, como Warp): en el prompt, `↑` abre un menú con tus últimos comandos y cuándo se ejecutaron (el más reciente abajo), filtrado por lo escrito (`git`+`↑`: solo los de git) y mientras escribes. `↑↓` elige, `↩` ejecuta, `⇥` o clic lo deja para editar y `Esc` (o `↓` desde el último) cierra.
+
+Junta `~/.zsh_history` con lo de esta sesión aunque zsh no lo haya guardado y omite los que empiezan por espacio. En comandos de varias líneas, `↑` sube de línea. `history_menu = false` lo desactiva.
+
+#### Completar comandos y rutas
+
+**Sugerencias** (zsh, como fish): tras el cursor, tenue, el comando más reciente del historial que empieza por lo escrito; `⇥`, `→` o `⌘→` lo aceptan y `⌥→`, palabra a palabra.
+
+Sin historial, completa una ruta que solo puede ser una (`ls ~/Dev/mid` → `term/`).
+
+Tras `cd`/`pushd`, la primera carpeta existente que encaje (`cd sr` → `c/`, o en medio del nombre: `cd rust` → `aprenderust.dev/`, también en `$cdpath`; con `cd ` o `cd src/`, solo si hay una), saltando las del historial que aquí no existen.
+
+`⇥` solo acepta con la sugerencia visible y justo tras completar no sugiere, para que el segundo `⇥` abra el menú. Lo calcula zsh sin lanzar procesos y solo al cambiar lo escrito. Con zsh-autosuggestions se usan las suyas, pintadas igual. `autosuggest = false` lo desactiva.
+
+#### Abrir la paleta de comandos
+
+**Paleta** (`⌘P`): todas las acciones y búsqueda difusa en el historial de zsh; el comando elegido queda escrito sin ejecutarse.
+
+### Espacios y paneles
+
+**Tarjetas flotantes autoajustables**: al entrar, la pantalla inicial ocupa toda la ventana, sin barra de pestañas. Cada terminal que abres (un agente, `⌘D`, `⇧⌘T` o `+`) es una tarjeta (esquinas redondeadas y cabecera) que se reparte el espacio sola; si no caben, las más estrechas se pliegan en píldoras verticales.
+
+#### Reorganizar los paneles
+
+Arrastrar su cabecera (o `⌘`+arrastrar desde cualquier punto) la recoloca en el mosaico: sobre otra tarjeta va al lado más cercano al ratón (en su centro, se cambian de sitio); en el borde de la zona de paneles, ocupa una columna (o fila) entera. Se marca el hueco que ocupará y, al soltarla, todas se deslizan a su sitio; fuera de un destino no cambia nada.
+
+Su botón de flotar (o `⌥⌘F`) la despega encima de las demás, doble clic en la cabecera la amplía y cerrar la última (`⌘W` o `×`) vuelve a la pantalla inicial.
+
+#### Cambiar el tamaño de un panel
+
+**Paneles redimensionables**: arrastra el hueco entre dos paneles o usa `⌃⌘`+flechas. Doble clic en el hueco lo reparte a partes iguales; `⌃⌘0` iguala todos.
+
+Mínimo 12 columnas × 3 filas: si sigues estrechando, la columna se pliega en una pestaña vertical con lo que ejecuta y su actividad, sin mover las demás. Un clic en ella, `⌘⌥`+flechas o tirar de su borde la abre a un tamaño legible. Plegada, el programa conserva su tamaño y su salida no se reordena.
 
 **Ampliar un panel** (`⇧⌘↩` o su botón): llena la pestaña y los demás quedan a los lados como tiras con su nombre, el logo del agente y su actividad (gira mientras trabaja; punto verde o rojo al terminar). Clic en una tira o `⌘⌥`+flechas amplía esa. `⇧⌘↩`, restaurar, dividir o igualar devuelve la pestaña como estaba, con sus tamaños. Se recuerda al cerrar.
 
-**Paneles flotantes** (`⌥⌘F` o los controles de la esquina superior derecha, con dos o más paneles): cualquier panel (terminal, navegador, puertos…) flota dentro de la ventana a ~65 % × 78 %, con cabecera. Se arrastra por la cabecera (o con `⌘` desde cualquier punto) y se imanta a los bordes; sus bordes y esquinas cambian el tamaño. Se ancla a la esquina más cercana, así sigue en su sitio al redimensionar la ventana. Sus botones lo pliegan en una píldora con su estado (un clic la abre), lo devuelven al mosaico (junto al panel de debajo; también `⌥⌘F`) o lo cierran. Un clic lo sube encima. Llevado al borde de la zona se marca la columna (o fila) que ocupará y, al soltarlo, vuelve al mosaico; en otro sitio sigue flotando. Se recuerdan al cerrar.
+#### Poner un panel sobre los demás
 
-**Transiciones**: al dividir, cerrar, ampliar, plegar o mover paneles, cada uno se desliza a su sitio (~200 ms). Con «Reducir movimiento» (Ajustes del Sistema → Accesibilidad) no se anima. `animations = false` (Preferencias → Animaciones) las quita todas: transiciones, fundidos, hover, títulos que se deslizan y el zoom de macOS al abrir y cerrar ventanas; el cursor parpadea sin fundido. Los indicadores de actividad siguen girando: no adornan, dicen que algo trabaja.
+**Paneles flotantes** (`⌥⌘F` o los controles de la esquina superior derecha, con dos o más paneles): cualquier panel (terminal, navegador, puertos…) flota dentro de la ventana a ~65 % × 78 %, con cabecera.
 
-**La sesión vuelve al abrir**: al salir (`⌘Q`, Dock, apagar o cerrar sesión) se guardan ventanas (sitio y tamaño), pestañas, divisiones, paneles inteligentes y lo que mostraba cada terminal (colores y bloques). Al abrir vuelve igual, cada terminal en su carpeta con lo anterior sobre el prompt y una línea tenue «Sesión recuperada · fecha». Lo que corría no sigue, pero las conversaciones de Claude Code se reanudan (`claude --resume` con su id de `~/.claude/sessions`). Cerrar la última ventana la descarta (solo se recuerda dónde estaba). Va en `~/Library/Application Support/midterm/session/`, solo legible por ti; una segunda midterm a la vez (`cargo run`) ni recupera ni guarda. `restore_session = false` lo desactiva.
+Se arrastra por la cabecera (o con `⌘` desde cualquier punto) y se imanta a los bordes; sus bordes y esquinas cambian el tamaño. Se ancla a la esquina más cercana, así sigue en su sitio al redimensionar la ventana.
 
-**Historial con `↑`** (zsh, como Warp): en el prompt, `↑` abre un menú con tus últimos comandos y cuándo se ejecutaron (el más reciente abajo), filtrado por lo escrito (`git`+`↑`: solo los de git) y mientras escribes. `↑↓` elige, `↩` ejecuta, `⇥` o clic lo deja para editar y `Esc` (o `↓` desde el último) cierra. Junta `~/.zsh_history` con lo de esta sesión aunque zsh no lo haya guardado y omite los que empiezan por espacio. En comandos de varias líneas, `↑` sube de línea. `history_menu = false` lo desactiva.
+Sus botones lo pliegan en una píldora con su estado (un clic la abre), lo devuelven al mosaico (junto al panel de debajo; también `⌥⌘F`) o lo cierran. Un clic lo sube encima.
 
-**Sugerencias** (zsh, como fish): tras el cursor, tenue, el comando más reciente del historial que empieza por lo escrito; `⇥`, `→` o `⌘→` lo aceptan y `⌥→`, palabra a palabra. Sin historial, completa una ruta que solo puede ser una (`ls ~/Dev/mid` → `term/`). Tras `cd`/`pushd`, la primera carpeta existente que encaje (`cd sr` → `c/`, o en medio del nombre: `cd rust` → `aprenderust.dev/`, también en `$cdpath`; con `cd ` o `cd src/`, solo si hay una), saltando las del historial que aquí no existen. `⇥` solo acepta con la sugerencia visible y justo tras completar no sugiere, para que el segundo `⇥` abra el menú. Lo calcula zsh sin lanzar procesos y solo al cambiar lo escrito. Con zsh-autosuggestions se usan las suyas, pintadas igual. `autosuggest = false` lo desactiva.
+Llevado al borde de la zona se marca la columna (o fila) que ocupará y, al soltarlo, vuelve al mosaico; en otro sitio sigue flotando. Se recuerdan al cerrar.
 
-**Cambios (git diff)** (`⌘E` o clic en el chip de la rama o de los cambios): panel a la derecha con los cambios sin confirmar del repo del panel activo, incluidos los ficheros sin seguimiento. Cada fichero va en su tarjeta con `+añadidas −quitadas`, sintaxis resaltada y las palabras cambiadas dentro de cada línea. El contexto oculto se despliega con un clic; lockfiles y diffs enormes empiezan plegados. Se recarga al terminar cada comando y al volver a la ventana, y sigue al terminal activo. Arrastrando su borde a la derecha se pliega en una pestaña vertical con el resumen; un clic (o `⌘E`) lo abre.
+#### Desactivar las animaciones
+
+**Transiciones**: al dividir, cerrar, ampliar, plegar o mover paneles, cada uno se desliza a su sitio (~200 ms).
+
+Con «Reducir movimiento» (Ajustes del Sistema → Accesibilidad) no se anima. `animations = false` (Preferencias → Animaciones) las quita todas: transiciones, fundidos, hover, títulos que se deslizan y el zoom de macOS al abrir y cerrar ventanas; el cursor parpadea sin fundido. Los indicadores de actividad siguen girando: no adornan, dicen que algo trabaja.
+
+#### Recuperar la sesión anterior
+
+**La sesión vuelve al abrir**: al salir (`⌘Q`, Dock, apagar o cerrar sesión) se guardan ventanas (sitio y tamaño), pestañas, divisiones, paneles inteligentes y lo que mostraba cada terminal (colores y bloques). Al abrir vuelve igual, cada terminal en su carpeta con lo anterior sobre el prompt y una línea tenue «Sesión recuperada · fecha».
+
+Lo que corría no sigue, pero las conversaciones de Claude Code se reanudan (`claude --resume` con su id de `~/.claude/sessions`). Cerrar la última ventana la descarta (solo se recuerda dónde estaba).
+
+Va en `~/Library/Application Support/midterm/session/`, solo legible por ti; una segunda midterm a la vez (`cargo run`) ni recupera ni guarda. `restore_session = false` lo desactiva.
+
+### Git y ficheros
+
+**Cambios (git diff)** (`⌘E` o clic en el chip de la rama o de los cambios): panel a la derecha con los cambios sin confirmar del repo del panel activo, incluidos los ficheros sin seguimiento.
+
+Cada fichero va en su tarjeta con `+añadidas −quitadas`, sintaxis resaltada y las palabras cambiadas dentro de cada línea. El contexto oculto se despliega con un clic; lockfiles y diffs enormes empiezan plegados.
+
+Se recarga al terminar cada comando y al volver a la ventana, y sigue al terminal activo. Arrastrando su borde a la derecha se pliega en una pestaña vertical con el resumen; un clic (o `⌘E`) lo abre.
+
+#### Recorrer un diff con el teclado
 
 - `↑↓`/`j k` desplazan; `n`/`p`, cambio siguiente/anterior; `]`/`[` (o `⇥`), fichero siguiente/anterior.
 - `↩` pliega el fichero, `a` pliega o despliega todos y `e` despliega su contexto.
@@ -40,7 +104,13 @@ Funciones, atajos y opciones. Para empezar, el [README](../README.md).
 
 Solo dibuja lo visible (200 000 líneas cuestan como 20) y pide los cambios a `git` en otro hilo (~15 ms en un repo normal). Sin librerías: `git` y un resaltador propio de ~1000 líneas.
 
-**Ficheros** (`⇧⌘E` o el botón «Ficheros» al pie de la barra lateral): el árbol de la carpeta del panel activo en la barra lateral, desde la raíz de su repositorio (o, fuera de uno, desde la carpeta del terminal; en la pantalla de inicio, la elegida en ella). Sigue al panel al cambiar de pestaña o de carpeta y recuerda lo desplegado de cada proyecto. Cada fichero lleva el logo de su tecnología y lo que dice git, como en el panel de cambios: el nombre en el color de su cambio con la letra a la derecha (`M`, `A`, `U`, `R`), un punto en las carpetas con cambios dentro y lo ignorado (y `.git`) atenuado; arriba, la carpeta y la rama. Se relee cada 3 s mientras se ve (cada 12 s con la ventana detrás), al terminar un comando o un turno de un agente y al volver a la ventana: así se ve lo que va tocando el agente.
+#### Explorar los ficheros del proyecto
+
+**Ficheros** (`⇧⌘E` o el botón «Ficheros» al pie de la barra lateral): el árbol de la carpeta del panel activo en la barra lateral, desde la raíz de su repositorio (o, fuera de uno, desde la carpeta del terminal; en la pantalla de inicio, la elegida en ella). Sigue al panel al cambiar de pestaña o de carpeta y recuerda lo desplegado de cada proyecto.
+
+Cada fichero lleva el logo de su tecnología y lo que dice git, como en el panel de cambios: el nombre en el color de su cambio con la letra a la derecha (`M`, `A`, `U`, `R`), un punto en las carpetas con cambios dentro y lo ignorado (y `.git`) atenuado; arriba, la carpeta y la rama.
+
+Se relee cada 3 s mientras se ve (cada 12 s con la ventana detrás), al terminar un comando o un turno de un agente y al volver a la ventana: así se ve lo que va tocando el agente.
 
 - Clic en una carpeta la despliega o la pliega; en un fichero, lo abre en el visor de midterm (el código y el texto; lo demás, con su app). `⌘`+clic: en el Finder.
 - Arrastrar un fichero o una carpeta a un terminal escribe su ruta (en la pantalla de inicio, lo adjunta), como al soltarlo desde el Finder.
@@ -49,28 +119,95 @@ Solo dibuja lo visible (200 000 líneas cuestan como 20) y pide los cambios a `g
 
 `git status` (sin `--ignored`, que recorre lo ignorado: 25 veces más lento) y `git check-ignore` solo con lo que se ve, en otro hilo (~20 ms); las carpetas se leen al desplegarlas.
 
-**Actividad en las pestañas**: mientras un comando trabaja, su pestaña lleva un indicador que gira (también la activa; con paneles divididos basta uno). Los programas a pantalla completa (vim, htop, less…) no cuentan. Con **Claude Code** sigue su estado real (midterm contesta su consulta `OSC 7501`): gira solo mientras trabaja y pasa a un punto del color de acento si espera que apruebes un permiso o contestes. Si termina un turno en otra pestaña, sale el punto verde (o rojo) y, si tardó y la ventana está en segundo plano, el aviso en el Dock. También entiende la barra de progreso `OSC 9;4` (ConEmu, Windows Terminal).
+### Agentes y actividad
+
+Pulsa `⌘J` para saltar al agente que te necesita. Con `⇧⌘A` ves todas las sesiones y con `⇧⌘U` consultas el uso.
+
+#### Interpretar la actividad de las pestañas
+
+**Actividad en las pestañas**: mientras un comando trabaja, su pestaña lleva un indicador que gira (también la activa; con paneles divididos basta uno). Los programas a pantalla completa (vim, htop, less…) no cuentan.
+
+Con **Claude Code** sigue su estado real (midterm contesta su consulta `OSC 7501`): gira solo mientras trabaja y pasa a un punto del color de acento si espera que apruebes un permiso o contestes.
+
+Si termina un turno en otra pestaña, sale el punto verde (o rojo) y, si tardó y la ventana está en segundo plano, el aviso en el Dock. También entiende la barra de progreso `OSC 9;4` (ConEmu, Windows Terminal).
 
 **Título de la pestaña**: la carpeta con la home abreviada, el comando en marcha y el título del programa sin su indicador animado (Claude Code pone el tema de tu petición): `~/Dev/midterm · claude · Arreglar los tests de login`. Se omite lo que no aporta (el «Claude Code» inicial, carpeta o comando repetidos). Si no cabe, el final se desvanece y al pasar el ratón se desliza para leerlo entero.
 
-**Logo del agente en la pestaña**: junto al botón de cerrar, el del agente que corre: Claude Code, Codex, Antigravity (`agy`), Gemini CLI, GitHub Copilot CLI, opencode, Amp, Grok Build (`grok`, también como `agent` o el antiguo `cursor-agent`: absorbió a Cursor Agent), Qwen Code, Kiro, Mistral Vibe, Goose, Cline, Kimi, Junie, Kilo Code, MiniMax CLI (`mmx`), Pi, Hermes Agent y OpenClaw. Se detecta por el proceso del terminal (vale con alias, `npx`, scripts o sin integración con la shell) y, mientras no cambie el programa, cuesta una llamada al sistema. Los monocromos toman el color del título y los de color llevan el suyo. Son los SVG oficiales, que midterm rellena sin dependencias.
+#### Identificar los agentes compatibles
+
+<!-- agents --> Claude Code, Codex, Gemini CLI, Antigravity, GitHub Copilot CLI, opencode, Grok Build, Pi, Amp, Cline, Goose, Hermes Agent, Junie, Kilo Code, Kimi, Kiro, MiniMax CLI, Mistral Vibe, OpenClaw y Qwen Code.
+
+La pestaña muestra el logo del agente junto al botón de cerrar. Midterm reconoce Antigravity como `agy`, MiniMax CLI como `mmx` y Grok Build como `grok`, `agent` o `cursor-agent`.
+
+Se detecta por el proceso del terminal (vale con alias, `npx`, scripts o sin integración con la shell) y, mientras no cambie el programa, cuesta una llamada al sistema. Los monocromos toman el color del título y los de color llevan el suyo. Son los SVG oficiales, que midterm rellena sin dependencias.
+
+#### Abrir los paneles de actividad
 
 **Paneles inteligentes** (los tres botones de arriba a la derecha): agentes, servidores web y procesos. Son paneles de la pestaña en una columna a la derecha (agentes, puertos y procesos, de arriba abajo): se redimensionan, se mueven con `⌘⌥`+flechas, se pliegan y se cierran con `⌘W`. Su botón los vuelve a cerrar.
 
-- **Agentes** (`⇧⌘A`): los de todas las pestañas y ventanas, primero los que te necesitan. De Claude Code (`OSC 7501`) se ve si trabaja y desde cuándo, qué hace («Revisando src/app.rs»), sus subagentes, si espera un permiso o una respuesta, o si terminó (bien o con error). Codex, Gemini CLI, opencode, Amp… se reconocen por su proceso: activos o en reposo. Clic (o `↩`) lleva a su panel; `s` (o ■) le manda `Esc`. En la barra lateral, clic central (o `e`) lo archiva, como al cerrar una pestaña.
-- Sobre **Archivadas**, los iconos de los agentes con sesión iniciada; el círculo es el porcentaje semanal disponible (un guion: no disponible). Al pulsarlo, el consumo y la próxima renovación en hora local. Con el foco en la barra, `Tab` recorre las cuentas y `Esc` cierra el detalle.
-- **Puertos** (`⇧⌘L`): tus servidores web con título de la página, framework (Vite, Next.js, Astro…), comando, carpeta y pestaña que lo lanzó (clic para ir); avisa si escucha en todas las interfaces («visible en la red»). `↩` lo abre en el navegador de midterm, `c` copia la URL y `x` (o la papelera) lo para sin preguntar: «Parando…» hasta que suelta el puerto y a los 2 s se mata (`x` otra vez, ya). Los no web (bases de datos, inspector de Node, AirPlay…) van plegados abajo (`a`). Se leen con libproc cada 3 s, solo con el panel visible; cada puerto nuevo se sondea una vez por HTTP (Redis, Postgres y compañía, nunca).
-- **Avisos**: si un agente que no ves te necesita o termina, sale una tarjeta arriba a la derecha (clic o `⌘J` para ir) y el botón de agentes cuenta los que esperan. En segundo plano es un aviso de macOS (te lleva al panel) y, si te espera, rebota el Dock. `agent_notifications = false` quita los de macOS. `⌘J` salta siempre al agente que más te necesita.
-- **Agentes al día**: cada 6 h, en segundo plano y con prioridad mínima, cada agente se actualiza con su orden (`claude update`, `codex update`, `opencode upgrade`…). Si alguno sube de versión (también por su cuenta), una tarjeta muestra la anterior y la nueva, sus primeros cambios y cuántos más; pulsarla abre las notas en el navegador de midterm (releases de GitHub de Claude Code, Codex, Copilot CLI, opencode, Kimi, Goose, Pi, Hermes Agent y OpenClaw; del resto, solo la versión). En segundo plano es un aviso de macOS y la tarjeta te espera. Registro en `agent-updates.log` y versiones en `agent-versions.json` (`~/Library/Application Support/midterm`). `update_agents = false` lo desactiva.
-- **Procesos** (`⇧⌘M`): CPU (% de un núcleo) y memoria (huella física), como el Monitor de Actividad, tiempo en marcha, comando o app dueña (los ayudantes de Chrome son «Google Chrome»), carpeta, puertos, pid y pestaña que lo lanzó (clic para ir). Arriba, CPU total y RAM usada («RAM 18/36 GB», amarilla o roja con presión de memoria). Escribe para buscar por nombre, comando, carpeta, pid o puerto: elige el que mejor encaja, `⏎` va a su pestaña y `Esc` borra. Orden por CPU, memoria o recientes (`⇥` o clic en la columna). `⌘⌫` (o la papelera) lo para como en puertos (`⌘⌫` otra vez o `⇧⌘⌫`, lo mata ya). midterm y `loginwindow` no se pueden parar; los de macOS salen atenuados. libproc cada 2 s (~3 ms), solo con el panel visible. Los de otros usuarios no salen: macOS no deja leerlos sin privilegios.
-- `midterm --agents --ports --procs` abre con esos paneles puestos.
-- **Uso de los agentes** (`⇧⌘U`, icono de la gráfica o paleta): lo gastado en 7, 30, 90 días o siempre (`←→` o `1`…`4`): tokens de entrada (y de caché) y de salida (y por turno), tareas y tiempo de agente con su evolución; tokens por día (entrada arriba, salida abajo, escalas distintas; por semanas si no caben), cuándo trabajan (día × hora), modelos, agentes y tareas que más gastan, proyectos, herramientas, compactaciones, subagentes, líneas cambiadas y coste a precio de API. Al pasar el ratón, el detalle; clic en un agente filtra (`Esc` lo quita; otra vez, cierra). Lee los registros locales de Claude Code, Codex, Grok Build, Copilot, Antigravity, Junie y OpenCode, cada fichero una vez, con caché en `stats.json`: abre en milisegundos (`r` relee). No envía nada.
+#### Ver sesiones y cuentas
 
-**Navegador**: las direcciones web de la salida (`Local: http://localhost:5173`, el enlace de un PR…) se subrayan al pasar el ratón y un clic las abre en tu navegador. A su derecha llevan dos botones: el globo la abre en el navegador de midterm (un panel a la derecha; si la pestaña ya tiene uno, lo reutiliza) y la flecha, en tu navegador. Con sitio libre a la derecha se ven siempre; si no, al pasar el ratón por la dirección. `0.0.0.0` y `[::]` se abren como `localhost`. Es un `WKWebView` (el motor de Safari, ya en macOS: 0 MB en el `.app` frente a ~250 de Chromium; sus procesos, ~50 MB con una página sencilla, solo existen desde que abres el primero). Barra: atrás, adelante, recargar, dirección (clic o `⌘L`; `3000` o `:3000` es `localhost:3000` y `/ruta`, el mismo servidor), abrir fuera y cerrar. Con la página enfocada, los `⌘` son de midterm salvo los de editar (`⌘C/V/X/A/Z`); `⌘R` recarga, `⌘.` detiene, `⌘+`/`⌘-`/`⌘0` hacen zoom y `⌥⌘I` abre el inspector. Los `target="_blank"` locales se abren en el panel y los de fuera, en tu navegador.
+- **Agentes** (`⇧⌘A`): los de todas las pestañas y ventanas, primero los que te necesitan.
+- De Claude Code (`OSC 7501`) se ve si trabaja y desde cuándo, qué hace («Revisando src/app.rs»), sus subagentes, si espera un permiso o una respuesta, o si terminó (bien o con error). Codex, Gemini CLI, opencode, Amp… se reconocen por su proceso: activos o en reposo.
+- Clic (o `↩`) lleva a su panel; `s` (o ■) le manda `Esc`. En la barra lateral, clic central (o `e`) lo archiva, como al cerrar una pestaña.
+- Sobre **Archivadas**, los iconos de los agentes con sesión iniciada; el círculo es el porcentaje semanal disponible (un guion: no disponible). Al pulsarlo, el consumo y la próxima renovación en hora local. Con el foco en la barra, `Tab` recorre las cuentas y `Esc` cierra el detalle.
+
+#### Ver los puertos abiertos
+
+- **Puertos** (`⇧⌘L`): tus servidores web con título de la página, framework (Vite, Next.js, Astro…), comando, carpeta y pestaña que lo lanzó (clic para ir); avisa si escucha en todas las interfaces («visible en la red»).
+- `↩` lo abre en el navegador de midterm, `c` copia la URL y `x` (o la papelera) lo para sin preguntar: «Parando…» hasta que suelta el puerto y a los 2 s se mata (`x` otra vez, ya).
+- Los no web (bases de datos, inspector de Node, AirPlay…) van plegados abajo (`a`).
+- Se leen con libproc cada 3 s, solo con el panel visible; cada puerto nuevo se sondea una vez por HTTP (Redis, Postgres y compañía, nunca).
+
+#### Configurar avisos
+
+- **Avisos**: si un agente que no ves te necesita o termina, sale una tarjeta arriba a la derecha (clic o `⌘J` para ir) y el botón de agentes cuenta los que esperan. En segundo plano es un aviso de macOS (te lleva al panel) y, si te espera, rebota el Dock. `agent_notifications = false` quita los de macOS. `⌘J` salta siempre al agente que más te necesita.
+
+#### Actualizar agentes
+
+- **Agentes al día**: cada 6 h, en segundo plano y con prioridad mínima, cada agente se actualiza con su orden (`claude update`, `codex update`, `opencode upgrade`…).
+- Si alguno sube de versión (también por su cuenta), una tarjeta muestra la anterior y la nueva, sus primeros cambios y cuántos más; pulsarla abre las notas en el navegador de midterm (releases de GitHub de Claude Code, Codex, Copilot CLI, opencode, Kimi, Goose, Pi, Hermes Agent y OpenClaw; del resto, solo la versión).
+- En segundo plano es un aviso de macOS y la tarjeta te espera.
+- Registro en `agent-updates.log` y versiones en `agent-versions.json` (`~/Library/Application Support/midterm`).
+- `update_agents = false` lo desactiva.
+
+#### Localizar y detener un proceso
+
+- **Procesos** (`⇧⌘M`): CPU (% de un núcleo) y memoria (huella física), como el Monitor de Actividad, tiempo en marcha, comando o app dueña (los ayudantes de Chrome son «Google Chrome»), carpeta, puertos, pid y pestaña que lo lanzó (clic para ir).
+- Arriba, CPU total y RAM usada («RAM 18/36 GB», amarilla o roja con presión de memoria).
+- Escribe para buscar por nombre, comando, carpeta, pid o puerto: elige el que mejor encaja, `⏎` va a su pestaña y `Esc` borra.
+- Orden por CPU, memoria o recientes (`⇥` o clic en la columna).
+- `⌘⌫` (o la papelera) lo para como en puertos (`⌘⌫` otra vez o `⇧⌘⌫`, lo mata ya). midterm y `loginwindow` no se pueden parar; los de macOS salen atenuados.
+- libproc cada 2 s (~3 ms), solo con el panel visible. Los de otros usuarios no salen: macOS no deja leerlos sin privilegios.
+- `midterm --agents --ports --procs` abre con esos paneles puestos.
+
+#### Consultar el uso de los agentes
+
+- **Uso de los agentes** (`⇧⌘U`, icono de la gráfica o paleta): lo gastado en 7, 30, 90 días o siempre (`←→` o `1`…`4`): tokens de entrada (y de caché) y de salida (y por turno), tareas y tiempo de agente con su evolución; tokens por día (entrada arriba, salida abajo, escalas distintas; por semanas si no caben), cuándo trabajan (día × hora), modelos, agentes y tareas que más gastan, proyectos, herramientas, compactaciones, subagentes, líneas cambiadas y coste a precio de API.
+- Al pasar el ratón, el detalle; clic en un agente filtra (`Esc` lo quita; otra vez, cierra).
+- Lee los registros locales de Claude Code, Codex, Grok Build, Copilot, Antigravity, Junie y OpenCode, cada fichero una vez, con caché en `stats.json`: abre en milisegundos (`r` relee). No envía nada.
+
+### Navegador y MCP
+
+**Navegador**: las direcciones web de la salida (`Local: http://localhost:5173`, el enlace de un PR…) se subrayan al pasar el ratón y un clic las abre en tu navegador.
+
+A su derecha llevan dos botones: el globo la abre en el navegador de midterm (un panel a la derecha; si la pestaña ya tiene uno, lo reutiliza) y la flecha, en tu navegador. Con sitio libre a la derecha se ven siempre; si no, al pasar el ratón por la dirección. `0.0.0.0` y `[::]` se abren como `localhost`.
+
+#### Usar el navegador integrado
+
+Es un `WKWebView` (el motor de Safari, ya en macOS: 0 MB en el `.app` frente a ~250 de Chromium; sus procesos, ~50 MB con una página sencilla, solo existen desde que abres el primero).
+
+Barra: atrás, adelante, recargar, dirección (clic o `⌘L`; `3000` o `:3000` es `localhost:3000` y `/ruta`, el mismo servidor), abrir fuera y cerrar.
+
+Con la página enfocada, los `⌘` son de midterm salvo los de editar (`⌘C/V/X/A/Z`); `⌘R` recarga, `⌘.` detiene, `⌘+`/`⌘-`/`⌘0` hacen zoom y `⌥⌘I` abre el inspector. Los `target="_blank"` locales se abren en el panel y los de fuera, en tu navegador.
+
+#### Conectar un agente por MCP
 
 **Herramientas para los agentes** (MCP): los agentes en midterm pueden leer otros paneles (p. ej. los errores del `npm run dev` de al lado) y usar el navegador integrado para comprobar sus cambios.
 
 No hay que configurar nada: al abrir, midterm se registra (una vez por agente, en segundo plano y para tu usuario, no por proyecto) como servidor MCP en Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, opencode y Pi con la orden de cada uno (`claude mcp add --scope user midterm -- …/midterm mcp`), y avisa al terminar. Si lo quitas de un agente no vuelve, salvo si mueves la app. Registro en `mcp-agents.json` y `mcp-agents.log` (`~/Library/Application Support/midterm/`). Las sesiones abiertas lo ven al reiniciarlas. En otros agentes: servidor MCP stdio `/Applications/Midterm.app/Contents/MacOS/midterm mcp`. `agent_tools = false` lo apaga todo (ni socket ni registro; lo registrado deja de ofrecer herramientas).
+
+#### Consultar las herramientas MCP
 
 - `list_panes`: paneles de todas las ventanas con su carpeta, lo que ejecutan y la dirección de los navegadores.
 - `read_pane`: últimos bloques de un terminal (comando, código de salida, duración y salida; lo que sigue en marcha, con lo que lleva) o sus últimas líneas.
@@ -80,9 +217,13 @@ No hay que configurar nada: al abrir, midterm se registra (una vez por agente, e
 - `browser_console`: `console.*`, errores sin capturar, promesas rechazadas y recursos que no cargan.
 - `browser_eval`: ejecuta JavaScript (con `await`) y devuelve el resultado en JSON.
 
+#### Cómo funciona la conexión
+
 El navegador no tiene que verse: mientras un agente lo usa (y hasta 2 min después de su última herramienta), la página sigue pintando, animándose y reproduciendo vídeo aunque esté en otra pestaña, plegada, bajo el panel de cambios o con la ventana detrás de otra app, así que las capturas y las pruebas de reproducción funcionan. Luego vuelve a pararse, como una pestaña de fondo. Solo con la ventana minimizada o midterm oculto (`⌘H`) no hay capturas.
 
 Escucha en un socket Unix de tu carpeta temporal, solo legible por tu usuario (`MIDTERM_SOCKET` en cada panel), y solo atiende a procesos que descienden de la shell de un panel, así sabe qué panel llama. Fuera de midterm, `midterm mcp` no ofrece herramientas, así que tenerlo registrado no molesta.
+
+### Vista previa de ficheros
 
 **Vista previa de ficheros** (como Quick Peek de better-claude): al pasar el ratón por una ruta existente en la salida (`ls`, `git status`, un error del compilador, una respuesta de Claude Code…) se subraya y se abre al lado una tarjeta con su contenido, sin quitar el foco:
 
@@ -90,11 +231,27 @@ Escucha en un socket Unix de tu carpeta temporal, solo legible por tu usuario (`
 - **Imágenes, vídeos, PDF, fuentes…**: la miniatura de Quick Look; sin ella (un `.zip`, una app), el icono del Finder.
 - **Carpetas**: sus primeras entradas y cuántas tiene.
 
+#### Resolver las rutas
+
 Las rutas relativas se buscan en la carpeta de la shell y en las que recibe el comando (tras `ls src`, `app.rs` es `src/app.rs`). Entiende `~/`, comillas, paréntesis y puntuación alrededor, `a/` y `b/` de `git diff`, rutas partidas por el ajuste de línea y nombres con espacios en las columnas de `ls`.
 
-Clic en una carpeta: `cd carpeta` en el prompt (con algo en marcha, la abre en el Finder). Clic en código o texto (Markdown, JS/TS, HTML, CSS, Rust, JSON…): lo abre en un visor de midterm donde se edita (`ruta:42`, en esa línea; hasta 4 MB, los mayores solo lectura), seleccionando con el ratón o `⇧` y deshaciendo con `⌘Z`. Sus atajos llevan `⌘`: `⌘F` busca (`⏎`/`⇧⏎` o `⌘G`/`⌘⇧G`; clic en el texto vuelve a editar), `⌘E` amplía o acopla, `⌘R` recarga sin pisar lo no guardado, `⌘S` guarda y `Esc` cierra guardando. También guarda al cambiar de fichero, hacer clic en el terminal o salir; si cambió en disco, avisa y sobrescribe al repetir. Otros ficheros se abren con su app. En lo que escribes, el clic sigue moviendo el cursor. `⌘`+clic: en el Finder; `⌘⌥`+clic: con su app. La tarjeta se cierra al apartar el ratón, escribir o desplazarte, y no sale en programas con ratón (vim, htop…). Lectura y miniaturas en otro hilo, con caché pequeña. `file_preview = false` lo desactiva.
+#### Abrir, editar y guardar un fichero
 
-**Editor de código**
+Clic en una carpeta: `cd carpeta` en el prompt (con algo en marcha, la abre en el Finder).
+
+Clic en código o texto (Markdown, JS/TS, HTML, CSS, Rust, JSON…): lo abre en un visor de midterm donde se edita (`ruta:42`, en esa línea; hasta 4 MB, los mayores solo lectura), seleccionando con el ratón o `⇧` y deshaciendo con `⌘Z`.
+
+Sus atajos llevan `⌘`: `⌘F` busca (`⏎`/`⇧⏎` o `⌘G`/`⌘⇧G`; clic en el texto vuelve a editar), `⌘E` amplía o acopla, `⌘R` recarga sin pisar lo no guardado, `⌘S` guarda y `Esc` cierra guardando.
+
+También guarda al cambiar de fichero, hacer clic en el terminal o salir; si cambió en disco, avisa y sobrescribe al repetir.
+
+Otros ficheros se abren con su app. En lo que escribes, el clic sigue moviendo el cursor. `⌘`+clic: en el Finder; `⌘⌥`+clic: con su app.
+
+#### Desactivar la vista previa
+
+La tarjeta se cierra al apartar el ratón, escribir o desplazarte, y no sale en programas con ratón (vim, htop…). Lectura y miniaturas en otro hilo, con caché pequeña. `file_preview = false` lo desactiva.
+
+### Editor de código
 
 Al abrir un fichero desde el árbol ya puedes escribir. La barra inferior permite deshacer, rehacer y pedir sugerencias con un clic.
 
@@ -108,19 +265,56 @@ Al abrir un fichero desde el árbol ya puedes escribir. La barra inferior permit
 | `⌘↩` / `⇧⌘↩` | Insertar una línea debajo / encima. |
 | `Tab` / `⇧Tab` | Aumentar / reducir la sangría de un bloque. |
 
-El editor sugiere palabras del lenguaje y nombres del fichero. Para ficheros editables de hasta 512 KiB, analiza en segundo plano el texto sin guardar y marca errores de sintaxis en JS, JSX, TS, TSX, Rust, Python, Go, HTML, CSS, JSON y TOML. Si encuentra Node y una instalación global de TypeScript o la que incluye VS Code, también comprueba tipos y sugiere miembros en JS y TS. Usa `MIDTERM_NO_TYPESCRIPT=1` para desactivar ese servicio local. En modo directo oculta las sugerencias y el texto de los errores.
+#### Sugerencias y diagnósticos
 
-**Control remoto** (el botón del móvil arriba a la derecha, menú midterm › Control remoto… o la paleta): usa midterm desde el móvil con el Mac encendido, por 4G o desde otra red, sin abrir puertos ni instalar nada. Sale una tarjeta con un código QR: escanéalo con la cámara y se abre la web (en iPhone, «Añadir a pantalla de inicio» para tenerla como app y recibir avisos). En el móvil ves tus agentes y terminales, primero los que te necesitan, con Aprobar (`⏎`) y Rechazar (`esc`) a un toque; dentro de una sesión, la pantalla en vivo con su historial, teclas (`esc`, `tab`, flechas, `⌃C`…), un campo para escribir al agente (si está trabajando, el mensaje va a la cola) y un modo de tecleo directo. «Ajustar al móvil» adapta el panel al ancho del teléfono mientras lo miras y lo devuelve al salir. Si un agente te necesita o termina y llevas 45 s sin tocar el Mac, llega un aviso al móvil (no si tienes la web delante). Todo va cifrado de punta a punta (AES-256-GCM): la clave va en el `#` del enlace, que nunca llega al servidor, y el relé (un Worker de Cloudflare) solo reenvía bytes que no puede leer. Mientras esté activo, el Mac no se duerme solo (`caffeinate -i`). «Código nuevo» cambia la clave y desvincula los móviles; «Desactivar» lo apaga. Se recuerda en `remote.json` (`~/Library/Application Support/midterm`); `MIDTERM_REMOTE_RELAY` usa otro relé (el tuyo: `remote/README.md`).
+El editor sugiere palabras del lenguaje y nombres del fichero. Para ficheros editables de hasta 512 KiB, analiza en segundo plano el texto sin guardar y marca errores de sintaxis en JS, JSX, TS, TSX, Rust, Python, Go, HTML, CSS, JSON y TOML.
 
-**Paleta** (`⌘P`): todas las acciones y búsqueda difusa en el historial de zsh; el comando elegido queda escrito sin ejecutarse.
+Si encuentra Node y una instalación global de TypeScript o la que incluye VS Code, también comprueba tipos y sugiere miembros en JS y TS. Usa `MIDTERM_NO_TYPESCRIPT=1` para desactivar ese servicio local. En modo directo oculta las sugerencias y el texto de los errores.
+
+### Control remoto
+
+1. Deja el Mac encendido. Puedes conectarte desde otra red sin abrir puertos.
+2. Pulsa el icono del móvil arriba a la derecha o elige **Control remoto** en la paleta.
+3. Escanea el código QR con la cámara del móvil. En iPhone, elige **Añadir a pantalla de inicio** para recibir avisos.
+
+#### Aprobar tareas desde el móvil
+
+En el móvil ves tus agentes y terminales, primero los que te necesitan, con Aprobar (`⏎`) y Rechazar (`esc`) a un toque; dentro de una sesión, la pantalla en vivo con su historial, teclas (`esc`, `tab`, flechas, `⌃C`…), un campo para escribir al agente (si está trabajando, el mensaje va a la cola) y un modo de tecleo directo.
+
+«Ajustar al móvil» adapta el panel al ancho del teléfono mientras lo miras y lo devuelve al salir.
+
+Si un agente te necesita o termina y llevas 45 s sin tocar el Mac, llega un aviso al móvil (no si tienes la web delante).
+
+#### Cifrado y desvinculación
+
+Todo va cifrado de punta a punta (AES-256-GCM): la clave va en el `#` del enlace, que nunca llega al servidor, y el relé (un Worker de Cloudflare) solo reenvía bytes que no puede leer.
+
+Mientras esté activo, el Mac no se duerme solo (`caffeinate -i`).
+
+«Código nuevo» cambia la clave y desvincula los móviles; «Desactivar» lo apaga. Se recuerda en `remote.json` (`~/Library/Application Support/midterm`); `MIDTERM_REMOTE_RELAY` usa otro relé (el tuyo: `remote/README.md`).
+
+### Modo directo
 
 **Modo directo** (vídeos y directos): Preferencias → Directo, «Modo directo» en la paleta o `stream_mode = true`.
 
+#### Qué datos se ocultan
+
 - **Tapa secretos** con una pastilla gris, en la salida y al escribir: claves conocidas (`sk-…` de OpenAI y Anthropic, `ghp_…`, `AKIA…`, Stripe, Slack, Google, Hugging Face, npm…), JWT, `Bearer …`, contraseñas en URL (`postgres://usuario:CONTRASEÑA@…`), valores con nombre de secreto (`API_KEY=…`, `"password": "…"`, `--token …`), un `.env` volcado entero (`cat .env`, `env`, con bordes de `bat` o en un diff) y claves privadas (`-----BEGIN … PRIVATE KEY-----`). También en vista previa (`.env`, `id_ed25519`), cambios, historial, paleta, pestañas y procesos. Tapa de más antes que de menos: `max_tokens: 4096` o un hash de git se ven, pero algún `token: valor` de código puede taparse.
+
+#### Texto y teclas en pantalla
+
 - **Agranda el texto** a `stream_font_size` (18 pt por defecto).
 - **Enseña las teclas que pulsas** abajo en el centro, como KeyCastr: los atajos como teclas (`⌘` `T`, `⌃` `C` ×2, `esc`) y lo escrito en el prompt como texto, que se desvanece a los 1,6 s. Lo tecleado dentro de un programa no sale (puede ser una contraseña), ni nada mientras uno pide una sin eco (`sudo`, `ssh`). Se apaga sin salir del modo con «Enseñar las teclas» (Preferencias → Directo), «Enseñar/ocultar las teclas» en la paleta o `stream_keys = false`.
 
-**Preferencias** (`⌘,`): idioma (inglés por defecto o español, `language = "en" | "es"`), tema, fuente, tamaño, interlineado, margen, cursor (forma y parpadeo), opacidad y desenfoque del fondo, historial, sugerencias, Option como Alt, copiar al seleccionar, atenuar paneles, vista previa de ficheros y aviso al terminar. Se aplican al momento y se guardan en `config.toml` tocando solo su línea, así que tus comentarios se quedan. En Tema y Fuente, `↩` abre una lista con buscador: `↑↓` prueba cada opción en vivo, `↩` la elige y `Esc` deja la que tenías. Las fuentes son las monoespaciadas instaladas.
+### Preferencias y terminal
+
+**Preferencias** (`⌘,`): idioma (inglés por defecto o español, `language = "en" | "es"`), tema, fuente, tamaño, interlineado, margen, cursor (forma y parpadeo), opacidad y desenfoque del fondo, historial, sugerencias, Option como Alt, copiar al seleccionar, atenuar paneles, vista previa de ficheros y aviso al terminar.
+
+Se aplican al momento y se guardan en `config.toml` tocando solo su línea, así que tus comentarios se quedan.
+
+En Tema y Fuente, `↩` abre una lista con buscador: `↑↓` prueba cada opción en vivo, `↩` la elige y `Esc` deja la que tenías. Las fuentes son las monoespaciadas instaladas.
+
+#### Compatibilidad del terminal
 
 **Y además**: enlaces OSC 8, arrastrar ficheros pega su ruta, aviso en el Dock al terminar un comando largo con la ventana en segundo plano y recarga de `config.toml` al volver a la ventana.
 

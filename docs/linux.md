@@ -67,8 +67,9 @@ En arm64 son los mismos con `arm64` (el `.deb`) o `aarch64` (el resto).
 ```sh
 sudo apt install build-essential pkg-config libfontconfig-dev libfreetype-dev libssl-dev   # Debian, Ubuntu, WSL
 ./scripts/install-linux.sh                 # compila y lo instala en ~/.local (PREFIX=… para otro sitio)
-./scripts/install-linux.sh --uninstall
 ```
+
+Para desinstalarlo, ejecuta `./scripts/install-linux.sh --uninstall`.
 
 Deja el programa en `~/.local/bin/midterm`, la fuente Hack en `~/.local/share/midterm/fonts` (la busca al lado del binario, en `../share/midterm/fonts`), una entrada en el menú de aplicaciones y el icono.
 

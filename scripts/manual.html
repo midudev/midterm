@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="$lang$">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="alternate" hreflang="en" href="manual.html">
+  <link rel="alternate" hreflang="es" href="manual.es.html">
+  <link rel="icon" href="mark.svg">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="manual.css">
+  <script defer src="manual.js"></script>
+  <script defer src="sky.js"></script>
+  <title>$if(es)$Manual de midterm$else$Midterm manual$endif$</title>
+</head>
+<body class="guide">
+  <header>
+    <a class="brand" href="$home$"><img src="mark.svg" width="30" height="26" alt="">midterm</a>
+    <a class="home" href="#start">Manual</a>
+    <button type="button" class="find" aria-haspopup="dialog" hidden>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+      <span>$if(es)$Buscar en el manual$else$Search the manual$endif$</span><kbd>/</kbd>
+    </button>
+    <a class="language" href="$alternate$" hreflang="$other$" lang="$other$">$if(es)$English$else$Español$endif$</a>
+    <button class="menu" aria-controls="topics" aria-expanded="false" hidden>$if(es)$Índice$else$Topics$endif$ ☰</button>
+  </header>
+  <div class="book">
+    <nav id="topics" aria-label="$if(es)$Índice$else$Contents$endif$">
+      <a href="#start">$if(es)$Primeros pasos$else$Getting started$endif$</a>
+      $table-of-contents$
+    </nav>
+    <main>
+      <section id="start">
+        <div class="banner">
+          <div class="sky" aria-hidden="true"></div>
+          <h1>$if(es)$Primeros pasos$else$Getting started$endif$<span aria-hidden="true">_</span></h1>
+        </div>
+        <h2>$if(es)$Prueba estos atajos$else$Try these shortcuts$endif$</h2>
+        <p class="platform">macOS · <a href="#$if(es)$atajos-de-linux$else$linux-shortcuts$endif$">$if(es)$Ver equivalencias en Linux$else$See Linux equivalents$endif$</a></p>
+        <div class="examples">
+          <details name="example" open>
+            <summary><kbd>⌘ D</kbd>$if(es)$Abrir otro panel$else$Open another pane$endif$</summary>
+            <p>$if(es)$Deja el servidor en un panel y ejecuta las pruebas en otro. Los dos se abren en la misma carpeta.$else$Keep your server running in one pane and run tests in another. Both open in the same folder.$endif$</p>
+            <a href="#$if(es)$espacios-y-paneles$else$spaces-and-panes$endif$">$if(es)$Organizar paneles$else$Arrange panes$endif$ →</a>
+            <figure class="spaces"><img src="spaces.webp" alt="$if(es)$Tres paneles con las pruebas, el servidor y Git.$else$Three panes with tests, a server and Git.$endif$"></figure>
+          </details>
+          <details name="example">
+            <summary><kbd>⌘ E</kbd>$if(es)$Revisar cambios$else$Review changes$endif$</summary>
+            <p>$if(es)$En un repositorio Git, abre el diff. Pulsa <kbd>n</kbd> para ir al siguiente cambio y <kbd>p</kbd> para volver.$else$Open the diff in a Git repository. Press <kbd>n</kbd> for the next change or <kbd>p</kbd> for the previous one.$endif$</p>
+            <a href="#$if(es)$recorrer-un-diff-con-el-teclado$else$navigate-a-diff-with-the-keyboard$endif$">$if(es)$Recorrer el diff$else$Navigate the diff$endif$ →</a>
+            <figure class="diff"><img src="diff.webp" alt="$if(es)$Cambios en LatencyCard.tsx.$else$Changes to LatencyCard.tsx.$endif$"></figure>
+          </details>
+          <details name="example">
+            <summary><kbd>⇧ ⌘ U</kbd>$if(es)$Consultar el uso$else$Check usage$endif$</summary>
+            <p>$if(es)$Elige un periodo y pulsa en un agente para ver sus tokens y tareas. Pulsa <kbd>Esc</kbd> para quitar el filtro.$else$Choose a time range and click an agent to see its tokens and tasks. Press <kbd>Esc</kbd> to clear the filter.$endif$</p>
+            <a href="#$if(es)$consultar-el-uso-de-los-agentes$else$check-agent-usage$endif$">$if(es)$Ver actividad$else$Explore activity$endif$ →</a>
+            <figure class="usage"><img src="usage.webp" alt="$if(es)$Uso de agentes en los últimos 30 días.$else$Agent usage over the last 30 days.$endif$"></figure>
+          </details>
+        </div>
+        <div class="quick">
+          <a href="#$if(es)$atajos$else$shortcuts$endif$"><span aria-hidden="true">⌨</span>$if(es)$Todos los atajos$else$All shortcuts$endif$</a>
+          <a href="#$if(es)$configuración$else$configuration$endif$"><span aria-hidden="true">⚙︎</span>$if(es)$Configuración$else$Configuration$endif$</a>
+          <a href="#linux"><img src="tux.png" width="21" height="25" alt="">Linux / WSL</a>
+        </div>
+      </section>
+$body$
+    </main>
+  </div>
+  <dialog aria-label="$if(es)$Buscar en el manual$else$Search the manual$endif$">
+    <form method="dialog">
+      <input type="search" aria-label="$if(es)$Buscar$else$Search$endif$" placeholder="$if(es)$Busca una acción, un atajo o un ajuste…$else$Find an action, shortcut or setting…$endif$" autofocus>
+      <button type="button" aria-label="$if(es)$Cerrar$else$Close$endif$"><kbd>Esc</kbd></button>
+    </form>
+    <div class="results"></div>
+    <p role="status"></p>
+  </dialog>
+</body>
+</html>

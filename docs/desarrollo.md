@@ -25,9 +25,11 @@ Para medir rendimiento y memoria, el banco de pruebas: [`scripts/bench/README.md
 
 ## Web de presentación
 
-La carpeta [`web/`](../web/) contiene el sitio estático en español. Abre `web/index.html` o usa `python3 -m http.server 4182 --bind 127.0.0.1 --directory web` y visita [localhost](http://127.0.0.1:4182/). No necesita instalar paquetes.
+La carpeta [`web/`](../web/) contiene el sitio estático en inglés y español. Abre `web/index.html` o `web/es.html`, o usa `python3 -m http.server 4182 --bind 127.0.0.1 --directory web` y visita [localhost](http://127.0.0.1:4182/). No necesita instalar paquetes.
 
-Si cambias el manual, las instrucciones de Linux, la licencia o la captura principal, ejecuta `./scripts/web.sh` con Pandoc instalado. Regenera `manual.html` y actualiza las copias de la licencia y la captura. El recorrido y los ejemplos están en `web/index.html`.
+Ejecuta `./scripts/web.sh` con Pandoc después de cambiar los manuales en Markdown, las instrucciones de Linux, la plantilla `scripts/manual.html` o la lista de agentes de las portadas. Regenera `web/manual.html` y `web/manual.es.html` y actualiza las copias de la licencia y la captura principal.
+
+Los títulos de nivel 3 agrupan las funciones por tema y los de nivel 4 crean desplegables. En ambos Markdown, `<!-- agents -->` indica qué párrafo sustituir por los logos y nombres de la portada.
 
 ## Cómo está hecho
 
