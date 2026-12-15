@@ -1155,6 +1155,14 @@ impl App {
         }
     }
 
+    /// Banco: un clic como `NSEvent` en un punto de la ventana actual (lo recibe la página si la
+    /// hay ahí, con su gesto de usuario).
+    pub(super) fn bench_webclick(&mut self, x: f64, y: f64) {
+        if let Some(g) = self.gfx.as_ref() {
+            super::native::send_click(&g.window, x, y);
+        }
+    }
+
     /// Banco: que las páginas pinten aunque la ventana esté tapada.
     pub(super) fn bench_webvisible(&self) {
         for v in self.webs.values().filter_map(|w| w.view.as_ref()) {

@@ -62,6 +62,11 @@ pub fn send_key(_window: &Window, _key: &str, _mods: &str) {
 }
 
 #[cfg(feature = "bench")]
+pub fn send_click(_window: &Window, _x: f64, _y: f64) {
+    eprintln!("webclick: no disponible en Linux");
+}
+
+#[cfg(feature = "bench")]
 pub fn window_visible(_window: &Window) -> Option<bool> {
     None
 }

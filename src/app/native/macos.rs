@@ -223,6 +223,36 @@ pub fn send_key(window: &Window, key: &str, mods: &str) {
     }
 }
 
+/// Pruebas: un clic (pulsar y soltar) como `NSEvent` en el punto (`x`, `y`) de la ventana, desde
+/// arriba a la izquierda: a diferencia de `click`, lo recibe la vista que haya ahí (una página).
+#[cfg(feature = "bench")]
+pub fn send_click(window: &Window, x: f64, y: f64) {
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+    use objc2_foundation::NSPoint;
+    let Some(view) = ffi::appkit::view(window) else { return };
+    let Some(window) = view.window() else { return };
+    let at = NSPoint::new(x, view.frame().size.height - y);
+    for (kind, pressure) in [(NSEventType::LeftMouseDown, 1.0), (NSEventType::LeftMouseUp, 0.0)] {
+        let ev = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            at,
+            NSEventModifierFlags(0),
+            objc2_foundation::NSProcessInfo::processInfo().systemUptime(),
+            window.windowNumber(),
+            None,
+            0,
+            1,
+            pressure,
+        );
+        // Directo a la vista: `sendEvent` se come el primer clic de una ventana sin activar.
+        let (Some(ev), Some(hit)) = (ev, view.hitTest(at)) else { return };
+        match kind {
+            NSEventType::LeftMouseDown => hit.mouseDown(&ev),
+            _ => hit.mouseUp(&ev),
+        }
+    }
+}
+
 /// Pruebas: ¿se ve la ventana (no está tapada ni minimizada)?
 #[cfg(feature = "bench")]
 pub fn window_visible(window: &Window) -> Option<bool> {

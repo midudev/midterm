@@ -5189,6 +5189,10 @@ impl App {
                         let key = it.next().unwrap_or("").to_string();
                         self.bench_webkey(&key, it.next().unwrap_or(""));
                     },
+                    Some("webclick") => {
+                        let mut n = || it.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                        self.bench_webclick(n(), n());
+                    },
                     Some("webstate") => self.bench_webstate(),
                     Some("webvisible") => self.bench_webvisible(),
                     Some("search") => {
