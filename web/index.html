@@ -9,7 +9,7 @@
   <link rel="alternate" hreflang="en" href="./">
   <link rel="alternate" hreflang="es" href="es.html">
   <link rel="icon" href="mark.svg">
-  <link rel="preload" href="noche.webp" as="image">
+  <script defer src="sky.js"></script>
   <link rel="stylesheet" href="style.css">
   <script defer src="site.js"></script>
 </head>
@@ -44,12 +44,33 @@
           Install on macOS
         </a>
         <a href="#instalar" data-os="linux">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M12 1C8 1 7 4 7 7c0 4-5 7-4 11l-2 2 1 2 6 1 2-1h4l2 1 6-1 1-2-2-2c1-5-4-7-4-11 0-3-1-6-5-6ZM8 7a1.5 2 0 1 0 3 0 1.5 2 0 1 0-3 0m5 0a1.5 2 0 1 0 3 0 1.5 2 0 1 0-3 0m-4 3 3-2 3 2-3 2zm0 2 3 1 3-1 3 5-3 3H9l-3-3z"/></svg>
+          <!-- Tux by Larry Ewing (lewing@isc.tamu.edu), made with GIMP. https://commons.wikimedia.org/wiki/File:Tux.png -->
+          <img src="tux.png" alt="" width="24" height="28">
           Linux / WSL
         </a>
       </div>
       <a class="explore" href="#funciones" aria-label="Explore features"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v18M4 13l8 8 8-8" stroke="currentColor" fill="none" stroke-width="2"/></svg></a>
       <div class="gallery" role="group" aria-label="Midterm screenshots">
+        <div class="slides" hidden>
+          <button aria-pressed="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M2 9h20M6 6.5h.1m3 0h.1"/></svg>
+            <span>Test the app</span><span class="compact">Test app</span>
+          </button>
+          <button aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 8v8m12 0v-3a4 4 0 0 0-4-4h-1"/><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="19" r="2.5"/></svg>
+            <span>Review changes</span><span class="compact">Review diff</span>
+          </button>
+          <button aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 20V10m8 10V4m8 16v-7"/></svg>
+            <span>Track usage</span><span class="compact">Track usage</span>
+          </button>
+          <button class="playback" data-play="Play slideshow" data-pause="Pause slideshow">
+            <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <path class="pause" d="M3 2h3v12H3zm7 0h3v12h-3z"/>
+              <path class="play" d="M4 1l10 7-10 7z"/>
+            </svg>
+          </button>
+        </div>
         <div class="window">
           <a href="midterm.png" class="selected" aria-label="Enlarge browser screenshot">
             <img src="midterm.png" width="2400" height="1480" alt="Claude Code checks a chart in the built-in browser alongside the tests and Vite server.">
@@ -60,17 +81,6 @@
           <a href="usage.webp" aria-label="Enlarge agent usage screenshot">
             <img src="usage.webp" width="2160" height="1284" fetchpriority="low" alt="The usage panel shows token counts, tasks and time spent by agents over 30 days.">
           </a>
-        </div>
-        <div class="slides" hidden>
-          <button aria-pressed="true">Browser</button>
-          <button aria-pressed="false">Git diff</button>
-          <button aria-pressed="false">Usage</button>
-          <button class="playback" data-play="Play slideshow" data-pause="Pause slideshow">
-            <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-              <path class="pause" d="M3 2h3v12H3zm7 0h3v12h-3z"/>
-              <path class="play" d="M4 1l10 7-10 7z"/>
-            </svg>
-          </button>
         </div>
       </div>
     </section>
@@ -85,127 +95,81 @@
           <article id="agentes" data-name="Agents">
             <h2>Who needs<br> you?</h2>
             <p>Describe a task, attach files and pick an agent, model and folder. On macOS, you can dictate the task too.</p>
-            <p>Midterm recognizes <strong>20 agents</strong> and groups sessions by project. Tab icons show who’s working and who’s waiting. Search across windows, filter by status or jump straight from a notification to a permission request.</p>
+            <p>Midterm recognizes <a href="#agents"><strong>20 agents</strong></a> and groups sessions by project. Tab icons show who’s working and who’s waiting. Search across windows, filter by status or jump straight from a notification to a permission request.</p>
             <p class="shortcut"><kbd data-linux="Ctrl + Shift + J">⌘ J</kbd> Jump to agent</p>
-            <figure>
-              <figcaption>Agents <small>pulso-web</small></figcaption>
-              <div class="agents">
-                <div><img src="claude.svg" alt="">Claude Code <span class="orange">Needs permission</span></div>
-                <div><img src="openai.svg" alt="">Codex <span class="green">Working</span></div>
-                <div><img src="gemini.svg" alt="">Gemini CLI <span>Done</span></div>
-              </div>
-              <div class="prompt">Allow Claude to run <b>pnpm test</b>?</div>
-            </figure>
+            <figure class="sessions"><img src="midterm.png" loading="lazy" decoding="async" alt="Agents grouped by project with one permission pending and one task running."></figure>
           </article>
           <article id="terminal" data-name="Terminal">
             <h2>One command,<br> one block.</h2>
             <p>Step through commands and copy their full output. Each block keeps the runtime, exit code, directory and Git status.</p>
             <p>In zsh, click to edit, press Tab to accept suggestions and search your history from the command palette. Keep your own prompt or use bash or fish.</p>
             <p class="shortcut"><kbd data-linux="Ctrl + Shift + ↑">⌘ ↑</kbd> Previous block</p>
-            <figure>
-              <figcaption>Terminal <small>zsh</small></figcaption>
-              <pre><span class="green">~/pulso-web   ⎇ main</span>  <span class="orange">± 2</span>
-❯ pnpm test
-
-<span class="green">✓</span> metrics.test.ts       12 tests
-<span class="green">✓</span> LatencyCard.test.tsx   8 tests
-
-<span class="green">20 passed</span>                    0.6s</pre>
-              <pre>❯ git <span class="ghost">diff --stat</span></pre>
-            </figure>
+            <figure class="blocks"><img src="midterm.png" loading="lazy" decoding="async" alt="A pnpm test block with 20 passing tests, followed by a Vite dev server."></figure>
           </article>
           <article id="espacios" data-name="Spaces">
             <h2>A space for every project.</h2>
             <p>Split, drag, collapse or expand panes. Float one above the rest to keep it in sight.</p>
             <p>Reopen a pane you closed by accident. When you come back, pick up where you left off with your windows, folders, scrollback and Claude Code conversations.</p>
             <p class="shortcut"><kbd data-linux="Ctrl + Shift + D">⌘ D</kbd> New pane</p>
-            <figure>
-              <figcaption>pulso-web <small>billing-api　＋</small></figcaption>
-              <div class="panes"><div>Codex<pre>❯ Add the chart
-
-<span class="green">✓</span> Tests
-<span class="green">✓</span> Types</pre></div><div>Terminal<pre>❯ pnpm dev
-<span class="green">VITE ready</span></pre></div><div>Ports<pre>:5173  <span class="green">●</span> Vite</pre></div></div>
-            </figure>
+            <figure class="spaces"><img src="spaces.webp" loading="lazy" decoding="async" alt="Three pulse-web panes showing tests, the dev server and Git status."></figure>
           </article>
           <article id="codigo" data-name="Code">
             <h2>Review every change.</h2>
             <p>The file tree follows the active directory and marks Git changes. Search by name, drag paths into the prompt or hover over a path for a preview.</p>
             <p>Open the diff, compare changes word by word and edit the code in the same pane.</p>
             <p class="shortcut"><kbd data-linux="Ctrl + Shift + E">⌘ E</kbd> Git changes</p>
-            <figure>
-              <figcaption>src/LatencyCard.tsx <small><span class="green">+2</span> <span class="red">−1</span></small></figcaption>
-              <pre>  export function LatencyCard() {
-    const data = useMetrics()
-<span class="minus">-   return &lt;Value /&gt;</span><span class="plus">+   const p95 = data.p95
-+   return &lt;Chart value={p95} /&gt;</span>  }</pre>
-            </figure>
+            <figure class="diff"><img src="diff.webp" loading="lazy" decoding="async" alt="The LatencyCard.tsx diff highlights the new P95 latency chart."></figure>
           </article>
           <article id="navegador" data-name="Browser">
             <h2>Let your agent test it.</h2>
             <p>The built-in MCP server lets your agent read other panes and find your local development server.</p>
             <p>On macOS, your agent can open WebKit, click, fill in forms and check the console. Send a DOM element to the prompt or follow an agent-browser session in a floating window.</p>
             <p>On Linux, links open in your default browser.</p>
-            <figure>
-              <figcaption>localhost:5173 <small>WebKit</small></figcaption>
-              <div class="graph">P95 latency　<strong>41 ms</strong>
-                <svg viewBox="0 0 420 75" aria-hidden="true"><path pathLength="1" d="M0 63Q20 65 32 52T78 33T134 39T190 37T241 31T307 24T365 14T420 10" stroke="currentColor" fill="none" stroke-width="3"/></svg>
-              </div>
-              <pre><span class="green">✓</span> read_pane()
-<span class="green">✓</span> browser_navigate()
-<span class="green">✓</span> browser_console()  <span class="ghost">0 errors</span></pre>
-            </figure>
+            <figure class="browser"><img src="midterm.png" loading="lazy" decoding="async" alt="The WebKit pane shows the P95 latency chart on localhost:5173."></figure>
           </article>
           <article id="actividad" data-name="Activity">
             <h2>What’s still running?</h2>
             <p>Open or stop servers from Ports. In Processes, trace CPU and memory usage back to the pane that started each task.</p>
             <p>Check your quotas and see token usage and estimated API costs by project and model, calculated from local logs. Archive conversations and see what’s new when agents update.</p>
             <p class="shortcut"><kbd data-linux="Ctrl + Shift + Alt + U">⇧ ⌘ U</kbd> View usage</p>
-            <figure>
-              <figcaption>Processes <small>CPU　　 Memory</small></figcaption>
-              <pre>vite        :5173      1.2%    92 MB
-node        :3000      0.7%    48 MB</pre>
-              <div class="subhead">Usage by project <small>7 days</small></div>
-              <div class="meters">pulso-web <meter value="68" max="100">68%</meter>68%
-                billing-api <meter value="32" max="100">32%</meter>32%</div>
-            </figure>
+            <figure class="usage"><img src="usage.webp" loading="lazy" decoding="async" alt="Agent usage with tokens, tasks and working time over 30 days."></figure>
           </article>
           <article id="remoto" data-name="Mobile">
             <h2>Your terminal in your pocket.</h2>
             <p>Scan a QR code to pair your phone. Get notifications, approve or deny requests, read terminal output and queue messages from another network.</p>
             <p>Keep your computer on. Messages are end-to-end encrypted, and you can host your own relay.</p>
-            <figure class="phone">
-              <figcaption>midterm <small>● Connected</small></figcaption>
-              <div>Claude Code<pre>❯ pnpm test
-
-<span class="green">✓</span> 20 tests passed</pre></div>
-              <div class="prompt">Check the mobile layout too.<small>Queued</small></div>
-            </figure>
+            <figure class="phone"><img src="phone-en.webp" loading="lazy" decoding="async" alt="Claude Code requests permission to run pnpm test on the phone."></figure>
           </article>
           <article id="directo" data-name="Streaming">
             <h2>Share your screen with confidence.</h2>
             <p>Stream mode masks keys, passwords and .env values in output, diffs and previews. It also enlarges the text and shows the shortcuts you press.</p>
             <p>Preview themes, fonts and cursor styles as you change them. Save your preferences in <code>config.toml</code>.</p>
             <p class="shortcut"><kbd data-linux="Ctrl + Shift + ,">⌘ ,</kbd> Preferences</p>
-            <figure>
-              <figcaption>Terminal <small class="red">● Live</small></figcaption>
-              <pre>❯ cat .env
-
-API_KEY=<span class="secret"></span>
-DATABASE_URL=<span class="secret"></span>
-JWT_SECRET=<span class="secret"></span></pre>
-              <div class="cast"><kbd>⌘</kbd> <kbd>P</kbd></div>
-            </figure>
+            <figure class="stream"><img src="stream.webp" loading="lazy" decoding="async" alt="Streaming mode hides .env values and displays the ⌘P shortcut."></figure>
           </article>
         </div>
       </div>
     </section>
+    <section id="agents" aria-labelledby="agents-title">
+      <h2 id="agents-title"><span>20</span> supported agents</h2>
+      <ul class="featured" role="list">
+        <li><img src="claude.svg" width="38" height="38" loading="lazy" alt="">Claude Code<span class="mcp" role="img" aria-label="Automatic MCP setup"></span></li>
+        <li><img src="openai.svg" width="38" height="38" loading="lazy" alt="">Codex<span class="mcp" role="img" aria-label="Automatic MCP setup"></span></li>
+        <li><img src="gemini.svg" width="38" height="38" loading="lazy" alt="">Gemini CLI</li>
+        <li><img src="antigravity.svg" width="38" height="38" loading="lazy" alt="">Antigravity<span class="mcp" role="img" aria-label="Automatic MCP setup"></span></li>
+        <li><img src="copilot.svg" width="38" height="38" loading="lazy" alt="">GitHub Copilot CLI<span class="mcp" role="img" aria-label="Automatic MCP setup"></span></li>
+        <li><img src="opencode.svg" width="38" height="38" loading="lazy" alt="">opencode<span class="mcp" role="img" aria-label="Automatic MCP setup"></span></li>
+        <li><img src="grok.svg" width="38" height="38" loading="lazy" alt="">Grok Build<span class="mcp" role="img" aria-label="Automatic MCP setup"></span></li>
+        <li><img src="pi.svg" width="38" height="38" loading="lazy" alt="">Pi<span class="mcp" role="img" aria-label="Automatic MCP setup"></span></li>
+      </ul>
+      <p><span class="mcp"></span>Midterm registers its MCP server automatically for these agents.</p>
+      <ul class="more-agents" role="list">
+        <li>Amp</li><li>Cline</li><li>Goose</li><li>Hermes Agent</li>
+        <li>Junie</li><li>Kilo Code</li><li>Kimi</li><li>Kiro</li>
+        <li>MiniMax CLI</li><li>Mistral Vibe</li><li>OpenClaw</li><li>Qwen Code</li>
+      </ul>
+    </section>
     <section class="reference" aria-label="Learn more">
-      <details>
-        <summary>All 20 supported agents</summary>
-        <p>Claude Code, Codex, Antigravity, Gemini CLI, GitHub Copilot CLI, opencode, Amp, Grok Build, Qwen Code, Kiro, Mistral Vibe, Goose, Cline, Kimi, Junie, Kilo Code, MiniMax CLI, Pi, Hermes Agent and OpenClaw.</p>
-        <p>Midterm registers its MCP server automatically with Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, opencode and Pi.</p>
-      </details>
       <details>
         <summary>Native engine and compatibility</summary>
         <p>Built in Rust on the Alacritty core, with Metal and CPU rendering on macOS and CPU rendering on Linux. Supports 24-bit color, Unicode, emoji, IME, mouse input, OSC 8 links, OSC 52 clipboard access and synchronized updates.</p>

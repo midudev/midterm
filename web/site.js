@@ -2,7 +2,6 @@ const tour = document.querySelector('.tour')
 const nav = document.querySelector('.tour-nav nav')
 const stage = document.createElement('div')
 stage.className = 'stage'
-stage.setAttribute('aria-hidden', 'true')
 const chapters = Array.from(tour.querySelectorAll('article'), article => {
   const link = document.createElement('a')
   link.textContent = article.dataset.name
@@ -35,14 +34,16 @@ function setupGallery() {
   let index = 0
   let visible = false
   let playing = !reduce.matches
-  let timer
 
   function scheduleSlide() {
-    clearTimeout(timer)
-    if (playing && visible && !document.hidden) {
-      timer = setTimeout(() => show(index + 1), 5500)
-    }
+    controls.classList.toggle('visible', visible && !document.hidden)
+    controls.classList.toggle('playing', playing)
   }
+
+  // La propia barra lleva el tiempo. Al salir de la pantalla conserva el punto exacto.
+  controls.addEventListener('animationend', event => {
+    if (playing && event.animationName === 'progress') show(index + 1)
+  })
 
   function show(next) {
     index = (next + shots.length) % shots.length
@@ -95,7 +96,7 @@ function setupGallery() {
   new IntersectionObserver(([entry]) => {
     visible = entry.isIntersecting
     scheduleSlide()
-  }).observe(frame)
+  }).observe(frame.parentElement)
   document.addEventListener('visibilitychange', scheduleSlide)
   reduce.addEventListener('change', () => setPlaying(!reduce.matches))
   setPlaying(playing)
@@ -103,14 +104,10 @@ function setupGallery() {
 }
 setupGallery()
 
-const sky = document.querySelector('.sky')
 let active
 let pending = false
 function update() {
   pending = false
-  if (scrollY < innerHeight * 2) {
-    sky.style.transform = reduce.matches ? '' : `translateY(${Math.min(90, scrollY * .18)}px)`
-  }
   const mid = innerHeight * .52
   const current = chapters.find(({ article }) => article.getBoundingClientRect().bottom > mid) ?? chapters.at(-1)
   if (active === current) return
@@ -118,6 +115,7 @@ function update() {
   for (const chapter of chapters) {
     const selected = current === chapter
     chapter.figure.classList.toggle('current', selected)
+    chapter.figure.setAttribute('aria-hidden', String(wide.matches && !selected))
     if (selected) chapter.link.setAttribute('aria-current', 'location')
     else chapter.link.removeAttribute('aria-current')
   }
