@@ -301,9 +301,16 @@
 <li><code>read_pane</code>: últimos bloques de un terminal (comando, código de salida, duración y salida; lo que sigue en marcha, con lo que lleva) o sus últimas líneas.</li>
 <li><code>browser_navigate</code>: carga (o recarga) una dirección y espera a que termine. Sin navegador en la pestaña del agente, abre uno al lado sin quitarte el foco.</li>
 <li><code>browser_snapshot</code>: esquema en texto de lo visible (encabezados, texto, enlaces, botones, campos e imágenes) o el HTML de un selector.</li>
-<li><code>browser_screenshot</code>: captura de lo visible, en píxeles CSS.</li>
+<li><code>browser_click</code>: hace clic en un elemento por referencia, texto visible o selector CSS. Espera a que esté listo y dice qué cambió.</li>
+<li><code>browser_fill</code>: rellena un campo y, si se pide, envía el formulario. También vale para listas, casillas y campos de React, Vue, Svelte o Angular.</li>
+<li><code>browser_press</code>: pulsa una tecla o un atajo.</li>
+<li><code>browser_scroll</code>: desplaza la página o lleva un elemento a la vista.</li>
+<li><code>browser_wait</code>: espera a un elemento, un texto, una dirección o a que la red quede inactiva.</li>
+<li><code>browser_batch</code>: encadena hasta 20 de estos pasos en una llamada y se detiene en el primero que falla.</li>
+<li><code>browser_screenshot</code>: captura de lo visible o de un solo elemento, en píxeles CSS.</li>
 <li><code>browser_console</code>: <code>console.*</code>, errores sin capturar, promesas rechazadas y recursos que no cargan.</li>
-<li><code>browser_eval</code>: ejecuta JavaScript (con <code>await</code>) y devuelve el resultado en JSON.</li>
+<li><code>browser_network</code>: peticiones <code>fetch</code> y <code>XMLHttpRequest</code>, con su estado y duración.</li>
+<li><code>browser_eval</code>: ejecuta JavaScript (con <code>await</code>) y devuelve el resultado en JSON, para lo que no cubren las demás.</li>
 </ul>
 </section>
 <section id="cómo-funciona-la-conexión" class="level4">

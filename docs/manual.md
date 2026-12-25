@@ -213,9 +213,16 @@ No hay que configurar nada: al abrir, midterm se registra (una vez por agente, e
 - `read_pane`: últimos bloques de un terminal (comando, código de salida, duración y salida; lo que sigue en marcha, con lo que lleva) o sus últimas líneas.
 - `browser_navigate`: carga (o recarga) una dirección y espera a que termine. Sin navegador en la pestaña del agente, abre uno al lado sin quitarte el foco.
 - `browser_snapshot`: esquema en texto de lo visible (encabezados, texto, enlaces, botones, campos e imágenes) o el HTML de un selector.
-- `browser_screenshot`: captura de lo visible, en píxeles CSS.
+- `browser_click`: hace clic en un elemento por referencia, texto visible o selector CSS. Espera a que esté listo y dice qué cambió.
+- `browser_fill`: rellena un campo y, si se pide, envía el formulario. También vale para listas, casillas y campos de React, Vue, Svelte o Angular.
+- `browser_press`: pulsa una tecla o un atajo.
+- `browser_scroll`: desplaza la página o lleva un elemento a la vista.
+- `browser_wait`: espera a un elemento, un texto, una dirección o a que la red quede inactiva.
+- `browser_batch`: encadena hasta 20 de estos pasos en una llamada y se detiene en el primero que falla.
+- `browser_screenshot`: captura de lo visible o de un solo elemento, en píxeles CSS.
 - `browser_console`: `console.*`, errores sin capturar, promesas rechazadas y recursos que no cargan.
-- `browser_eval`: ejecuta JavaScript (con `await`) y devuelve el resultado en JSON.
+- `browser_network`: peticiones `fetch` y `XMLHttpRequest`, con su estado y duración.
+- `browser_eval`: ejecuta JavaScript (con `await`) y devuelve el resultado en JSON, para lo que no cubren las demás.
 
 #### Cómo funciona la conexión
 

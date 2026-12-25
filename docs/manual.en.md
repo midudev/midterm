@@ -136,9 +136,16 @@ For another agent, add the stdio server `/Applications/Midterm.app/Contents/MacO
 - `read_pane` returns recent command blocks, including exit codes, durations and output, or the last lines of a terminal.
 - `browser_navigate` opens or reloads a page and waits for it. It can open a browser next to the agent without taking focus.
 - `browser_snapshot` returns a text outline of the page or HTML for a selector.
-- `browser_screenshot` captures the visible page in CSS pixels.
+- `browser_click` clicks an element by ref, visible text or CSS selector. It waits for the element to be ready and reports what changed.
+- `browser_fill` fills in a field and can submit the form. It also handles selects, checkboxes and React, Vue, Svelte or Angular inputs.
+- `browser_press` presses a key or shortcut.
+- `browser_scroll` scrolls the page or brings an element into view.
+- `browser_wait` waits for an element, text, a URL or an idle network.
+- `browser_batch` chains up to 20 of these steps in one call and stops at the first failure.
+- `browser_screenshot` captures the visible page or a single element in CSS pixels.
 - `browser_console` reports console messages, uncaught errors, rejected promises and failed resources.
-- `browser_eval` runs JavaScript with support for `await` and returns JSON.
+- `browser_network` lists `fetch` and `XMLHttpRequest` requests with their status and duration.
+- `browser_eval` runs JavaScript with support for `await` and returns JSON, for anything the other tools don’t cover.
 
 #### How the connection works
 
