@@ -30,6 +30,7 @@ jobs:
   publish:
     if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     # La clave de firma y el token de R2, en los secretos de este entorno (ver linux-packages.yml).
     environment: release
     env:
