@@ -313,10 +313,22 @@
 <li><code>browser_scroll</code>: desplaza la página o lleva un elemento a la vista.</li>
 <li><code>browser_wait</code>: espera a un elemento, un texto, una dirección o a que la red quede inactiva.</li>
 <li><code>browser_batch</code>: encadena hasta 20 de estos pasos en una llamada y se detiene en el primero que falla.</li>
-<li><code>browser_screenshot</code>: captura de lo visible o de un solo elemento, en píxeles CSS.</li>
+<li><code>browser_screenshot</code>: captura la vista al 75 % o un elemento a tamaño completo. Usa <code>scale: 1</code> para ver la vista a tamaño completo.</li>
 <li><code>browser_console</code>: <code>console.*</code>, errores sin capturar, promesas rechazadas y recursos que no cargan.</li>
 <li><code>browser_network</code>: peticiones <code>fetch</code> y <code>XMLHttpRequest</code>, con su estado y duración.</li>
 <li><code>browser_eval</code>: ejecuta JavaScript (con <code>await</code>) y devuelve el resultado en JSON, para lo que no cubren las demás.</li>
+</ul>
+</section>
+<section id="ahorrar-tokens-al-comprobar-una-página" class="level4">
+<h4>Ahorrar tokens al comprobar una página</h4>
+<p><code>browser_navigate</code> devuelve controles con referencias como <code>@e3</code>. Las acciones siguientes cuentan qué ha cambiado. Si ya conoces los pasos, agrúpalos con <code>browser_batch</code>. El lote confirma los pasos completados juntos y conserva los avisos. Puedes terminarlo con <code>snapshot</code> para elegir qué leer. Este ejemplo busca, espera los resultados y devuelve solo el contenido de la lista.</p>
+<pre class="json"><code>{&quot;steps&quot;:[{&quot;tool&quot;:&quot;fill&quot;,&quot;text&quot;:&quot;Buscar&quot;,&quot;value&quot;:&quot;midterm&quot;,&quot;submit&quot;:true},{&quot;tool&quot;:&quot;wait&quot;,&quot;selector&quot;:&quot;#resultados&quot;},{&quot;tool&quot;:&quot;snapshot&quot;,&quot;selector&quot;:&quot;#resultados&quot;,&quot;max_chars&quot;:800}]}</code></pre>
+<ul>
+<li>Con <code>snapshot: false</code> se omite el resumen automático. Los errores y los pasos de lectura explícitos se mantienen. Si el agente cancela una espera o un lote, los pasos pendientes se descartan.</li>
+<li>En <code>browser_snapshot</code>, usa <code>interactive: true</code> para ver los controles y mensajes de estado o <code>filter: "Factura 23"</code> para localizar una fila con sus botones. La vista completa incluye las URL, las opciones y los valores de los campos, salvo las contraseñas.</li>
+<li>Usa <code>changes: true</code> en <code>browser_snapshot</code>, <code>browser_console</code>, <code>browser_network</code> o <code>read_pane</code> para ver las novedades desde la última consulta de ese agente al mismo panel con los mismos filtros. La primera consulta establece la referencia. En un terminal con integración de shell recibirás la salida añadida y los cambios de estado del comando. Si se reescribe la salida, volverás a ver el bloque actual.</li>
+<li>Las lecturas de paneles, esquemas, HTML y resultados de JavaScript muestran hasta 6000 caracteres por defecto. La consola y la red muestran los últimos 3000. Ajusta <code>max_chars</code> hasta 60 000. Para continuar un esquema o HTML, repite la consulta con el <code>offset</code> indicado.</li>
+<li>Para diagnosticar un fallo usa <code>errors_only: true</code> en la consola o <code>failed_only: true</code> en la red. Los registros agrupan las repeticiones consecutivas. En la red verás la cantidad y el intervalo de latencias para cada grupo de peticiones con el mismo resultado.</li>
 </ul>
 </section>
 <section id="cómo-funciona-la-conexión" class="level4">

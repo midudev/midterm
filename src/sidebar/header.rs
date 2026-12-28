@@ -5,7 +5,7 @@
 //! - Arriba, la acción principal: sesión nueva, un botón sin fondo (solo se resalta bajo el
 //!   ratón) con su atajo; al lado, cuadrado, proyecto nuevo. Viendo las archivadas: volver (con
 //!   `esc`) y la papelera; viendo los ficheros: volver y plegar las carpetas.
-//! - En medio, el buscador: un campo hundido, con la tecla que lo abre (`/`) a la derecha y `esc`
+//! - En medio, el buscador: un campo hundido, con el atajo que lo abre (`⇧⌘F`) a la derecha y `esc`
 //!   mientras se escribe.
 //! - Debajo, los filtros: un control segmentado con la marca de estado de la lista en cada uno
 //!   (el punto amarillo de los que te esperan, el anillo de los que trabajan) y cuántos hay.
@@ -117,6 +117,24 @@ impl Sidebar {
         fill
     }
 
+    /// Atajo compacto de la cabecera, sobre la misma línea base que la etiqueta. Devuelve
+    /// el espacio que queda para el texto, dando prioridad a `min_text` en barras estrechas.
+    fn shortcut(ctx: &mut Ctx, row: Rect, left: f32, min_text: f32, keys: &str, over: bool) -> f32 {
+        let ui = ctx.fonts.cell(font::UI);
+        let style = font::UI | font::SMALL;
+        let right = row.x + row.w - (ui.h * 0.7).round();
+        let keys = crate::os::key_label(keys);
+        let x = right - ctx.text_width_in(&keys, style);
+        if keys.is_empty() || x - ui.h < left + min_text {
+            return right - left;
+        }
+        let ty = (row.y + (row.h - ui.h) / 2.0).round();
+        let y = ty + (ui.baseline - ctx.fonts.cell(style).baseline).round();
+        let color = if over { ctx.theme.fg.mix(ctx.theme.muted, 0.5) } else { ctx.theme.muted };
+        ctx.text(L_PANE_UI, x.round(), y, &keys, color, style);
+        x - ui.h - left
+    }
+
     /// Un botón: el icono en el canal (centrado si el botón es cuadrado), el texto en la columna
     /// de los títulos y, si caben, las teclas de su atajo al final.
     #[allow(clippy::too_many_arguments)]
@@ -152,23 +170,10 @@ impl Sidebar {
             ctx.frame.glyph(L_PANE_UI, &g, ix.round(), (mid - isz / 2.0).round(), color);
         }
         if !label.is_empty() {
-            // El atajo, en pequeño y sin teclas dibujadas (dentro de un botón, cajas dentro de una
-            // caja pesan demasiado): como en los menús de macOS.
-            let ui = ctx.fonts.cell(font::UI);
-            let small = ctx.fonts.cell(font::UI | font::SMALL);
-            let kpad = (u * 0.7).round();
-            let keys = &*crate::os::key_label(keys);
-            let kw = ctx.text_width_in(keys, font::UI | font::SMALL);
-            let room = r.x + r.w - kpad - c.text;
             let lw = ctx.text_width_in(label, font::UI);
-            let with_keys = !keys.is_empty() && lw + u + kw <= room;
+            let room = Self::shortcut(ctx, r, c.text, lw, keys, over);
             let ty = (mid - u / 2.0).round();
-            if with_keys {
-                let kc = if over { theme.fg.mix(theme.muted, 0.5) } else { theme.muted };
-                let kx = (r.x + r.w - kpad - kw).round();
-                ctx.text(L_PANE_UI, kx, ty + (ui.baseline - small.baseline).round(), keys, kc, font::UI | font::SMALL);
-            }
-            let label = ctx.fit(label, if with_keys { room - kw - u } else { room }, font::UI);
+            let label = ctx.fit(label, room, font::UI);
             ctx.text(L_PANE_UI, c.text.round(), ty, &label, color, font::UI);
         }
         self.hits.push((r, hit));
@@ -218,21 +223,20 @@ impl Sidebar {
             let ic = if active { theme.fg } else { theme.muted };
             ctx.frame.glyph(L_PANE_UI, &g, (c.axis - isz / 2.0).round(), (mid - isz / 2.0).round(), ic);
         }
-        let kpad = ((row.h - ctx.keys_width("/")) / 2.0).round();
-        let right = row.x + row.w - kpad;
-        let key = if active { "esc" } else { "⇧⌘F" };
-        let kw = ctx.keys_width(key);
-        let key_over = active && self.hover == Some(Hit::Clear);
-        ctx.keys(L_PANE_UI, key, right, mid, fill, if key_over { theme.fg } else { theme.muted });
-        let end = right - kw - ui.h * 0.6;
-        self.hits.push((Rect::new(row.x, row.y, end - row.x, row.h), Hit::Search));
-        if active {
+        let room = if active {
+            let kpad = ((row.h - ctx.keys_width("/")) / 2.0).round();
+            let right = row.x + row.w - kpad;
+            let key_over = self.hover == Some(Hit::Clear);
+            ctx.keys(L_PANE_UI, "esc", right, mid, fill, if key_over { theme.fg } else { theme.muted });
+            let end = right - ctx.keys_width("esc") - ui.h * 0.6;
+            self.hits.push((Rect::new(row.x, row.y, end - row.x, row.h), Hit::Search));
             self.hits.push((Rect::new(end, row.y, row.x + row.w - end, row.h), Hit::Clear));
+            end - c.text
         } else {
-            self.hits.push((Rect::new(end, row.y, row.x + row.w - end, row.h), Hit::Search));
-        }
+            self.hits.push((row, Hit::Search));
+            Self::shortcut(ctx, row, c.text, ui.h * 2.0, "⇧⌘F", over)
+        };
 
-        let room = end - c.text;
         let ty = (mid - ui.h / 2.0).round();
         let shown = if self.query.is_empty() {
             let ph = match self.view {

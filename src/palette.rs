@@ -242,12 +242,20 @@ impl Fuzzy {
     }
 
     pub fn score(&self, text: &str) -> Option<i32> {
+        if text.is_ascii() {
+            self.score_chars(text.bytes().map(char::from))
+        } else {
+            self.score_chars(text.chars())
+        }
+    }
+
+    fn score_chars(&self, text: impl Iterator<Item = char>) -> Option<i32> {
         let mut query = self.0.iter();
         let Some(mut want) = query.next() else { return Some(0) };
         let mut score = 0;
         let mut last = None;
         let mut prev = ' ';
-        let mut chars = text.chars().enumerate();
+        let mut chars = text.enumerate();
         while let Some((i, c)) = chars.next() {
             let lower = if c.is_ascii() { c.to_ascii_lowercase() } else { c.to_lowercase().next().unwrap_or(c) };
             if lower == *want {
@@ -255,7 +263,7 @@ impl Fuzzy {
                 if last == Some(i.wrapping_sub(1)) {
                     score += 6;
                 }
-                if " /-_.:".contains(prev) {
+                if matches!(prev, ' ' | '/' | '-' | '_' | '.' | ':') {
                     score += 8;
                 }
                 if let Some(l) = last {

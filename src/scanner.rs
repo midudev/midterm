@@ -13,6 +13,8 @@
 //! de la pestaña: el estado de Claude Code (`OSC 7501`, que solo lo manda si respondemos a su
 //! pregunta `OSC 7501;?`) y la barra de progreso de ConEmu / Windows Terminal (`OSC 9;4`).
 
+use std::io::Write;
+
 pub const MARK_SCHEME: &str = "midterm:";
 
 /// Respuesta a `OSC 7501;?`: Claude Code la espera antes de la de DA1 para publicar su estado.
@@ -176,69 +178,72 @@ impl Scanner {
         self.next_id = id.max(1);
     }
 
-    /// El lote para el parser del PTY. El texto ordinario se lee directamente de la entrada.
-    /// Una secuencia partida en dos lotes sigue pasando siempre por el autómata.
+    /// El lote para el parser del PTY. También con colores y movimientos de cursor se
+    /// puede entregar directamente la entrada cuando no hay nada que reescribir.
+    #[inline(always)]
     pub fn filtered<'a>(&mut self, input: &'a [u8], out: &'a mut Vec<u8>, events: &mut Vec<ScanEvent>) -> &'a [u8] {
         out.clear();
-        if self.state == State::Ground {
+        let from = if self.state == State::Ground {
             let Some(esc) = memchr::memchr(0x1b, input) else { return input };
-            out.extend_from_slice(&input[..esc]);
             self.state = State::Esc;
-            self.feed(&input[esc + 1..], out, events);
+            esc + 1
         } else {
-            self.feed(input, out, events);
+            0
+        };
+        let tail = self.scan(input, from, out, events);
+        if out.is_empty() {
+            return tail;
         }
+        out.extend_from_slice(tail);
         out
     }
 
-    /// Procesa `input`, escribe en `out` los bytes que deben llegar al parser y en `events`
-    /// los eventos de integración encontrados.
-    ///
-    /// Va por tramos, no byte a byte: el PTY entrega trozos de ~1 KB y este bucle se ejecuta para
-    /// cada uno, así que cada tramo se busca de golpe (`memchr`) y se copia de una vez.
+    #[cfg(test)]
     pub fn feed(&mut self, input: &[u8], out: &mut Vec<u8>, events: &mut Vec<ScanEvent>) {
-        let mut i = 0;
+        let tail = self.scan(input, 0, out, events);
+        out.extend_from_slice(tail);
+    }
+
+    /// Solo vuelca el tramo pendiente antes de un OSC, para que las posiciones de los
+    /// eventos incluyan todo lo anterior. Devuelve el último tramo sin copiarlo.
+    fn scan<'a>(&mut self, input: &'a [u8], mut i: usize, out: &mut Vec<u8>, events: &mut Vec<ScanEvent>) -> &'a [u8] {
+        let mut start = 0;
         while i < input.len() {
             let rest = &input[i..];
             match self.state {
                 // Texto: todo lo que no sea ESC pasa tal cual.
                 State::Ground => match memchr::memchr(0x1b, rest) {
                     Some(n) => {
-                        out.extend_from_slice(&rest[..n]);
                         self.state = State::Esc; // ESC retenido hasta saber qué viene
                         i += n + 1;
                     },
-                    None => {
-                        out.extend_from_slice(rest);
-                        return;
-                    },
+                    None => break,
                 },
                 State::Esc => {
                     let b = rest[0];
+                    // Si el ESC venía del lote anterior o cerró un OSC sin ST, no está en
+                    // el tramo pendiente y hay que devolverlo aquí salvo si abre otro OSC.
+                    if i == start && b != b']' {
+                        out.push(0x1b);
+                    }
                     match b {
                         b']' => {
+                            if i > start {
+                                out.extend_from_slice(&input[start..i - 1]);
+                            }
+                            start = i + 1;
                             self.state = State::Osc;
                             self.osc.clear();
                             self.osc_overflow = false;
                         },
                         b'[' => {
-                            out.extend_from_slice(b"\x1b[");
                             self.state = State::Csi;
                             self.csi_len = 0;
                         },
-                        b'P' | b'X' | b'^' | b'_' => {
-                            out.extend_from_slice(&[0x1b, b]);
-                            self.state = State::Str;
-                        },
-                        0x1b => out.push(0x1b),
-                        0x20..=0x2f => {
-                            out.extend_from_slice(&[0x1b, b]);
-                            self.state = State::EscInter;
-                        },
-                        _ => {
-                            out.extend_from_slice(&[0x1b, b]);
-                            self.state = State::Ground;
-                        },
+                        b'P' | b'X' | b'^' | b'_' => self.state = State::Str,
+                        0x1b => {},
+                        0x20..=0x2f => self.state = State::EscInter,
+                        _ => self.state = State::Ground,
                     }
                     i += 1;
                 },
@@ -247,13 +252,10 @@ impl Scanner {
                     let first_final = if self.state == State::Csi { 0x40 } else { 0x30 };
                     match rest.iter().position(|&b| b == 0x1b || (first_final..=0x7e).contains(&b)) {
                         Some(n) if rest[n] == 0x1b => {
-                            out.extend_from_slice(&rest[..n]);
                             self.state = State::Esc;
                             i += n + 1;
                         },
                         Some(n) => {
-                            // Pasa al emulador también (no la conoce y la ignora).
-                            out.extend_from_slice(&rest[..=n]);
                             if self.state == State::Csi {
                                 self.csi_end(&rest[..n], rest[n], events);
                             }
@@ -261,11 +263,10 @@ impl Scanner {
                             i += n + 1;
                         },
                         None => {
-                            out.extend_from_slice(rest);
                             if self.state == State::Csi {
                                 self.csi_push(rest);
                             }
-                            return;
+                            break;
                         },
                     }
                 },
@@ -278,7 +279,7 @@ impl Scanner {
                         self.osc_overflow = true;
                     }
                     self.osc.extend_from_slice(&body[..body.len().min(room)]);
-                    let Some(n) = end else { return };
+                    let Some(n) = end else { return &[] };
                     if rest[n] == 0x07 {
                         self.finish_osc(true, out, events);
                         self.state = State::Ground;
@@ -286,6 +287,7 @@ impl Scanner {
                         self.state = State::OscEsc;
                     }
                     i += n + 1;
+                    start = i;
                 },
                 State::OscEsc => {
                     self.finish_osc(false, out, events);
@@ -296,56 +298,61 @@ impl Scanner {
                         // ESC que no es ST: cierra el OSC y empieza otra secuencia con este byte.
                         self.state = State::Esc;
                     }
+                    start = i;
                 },
                 // DCS, SOS, PM, APC: pasan enteros hasta su ST (o BEL).
                 State::Str => match memchr::memchr2(0x07, 0x1b, rest) {
                     Some(n) => {
-                        out.extend_from_slice(&rest[..=n]);
                         self.state = if rest[n] == 0x1b { State::StrEsc } else { State::Ground };
                         i += n + 1;
                     },
-                    None => {
-                        out.extend_from_slice(rest);
-                        return;
-                    },
+                    None => break,
                 },
                 State::StrEsc => {
-                    out.push(rest[0]);
                     self.state = if rest[0] == b'\\' { State::Ground } else { State::Str };
                     i += 1;
                 },
             }
         }
+        // El último ESC espera al primer byte del siguiente lote.
+        let end = input.len().saturating_sub(usize::from(self.state == State::Esc));
+        &input[start..end]
     }
 
     fn finish_osc(&mut self, bel: bool, out: &mut Vec<u8>, events: &mut Vec<ScanEvent>) {
+        // Los manejadores cambian las marcas. Préstales el contenido sin duplicarlo y
+        // recupera el mismo buffer para la siguiente secuencia.
+        let osc = std::mem::take(&mut self.osc);
+        self.emit_osc(&osc, bel, out, events);
+        self.osc = osc;
+    }
+
+    fn emit_osc(&mut self, osc: &[u8], bel: bool, out: &mut Vec<u8>, events: &mut Vec<ScanEvent>) {
         if !self.osc_overflow {
-            if let Some(rest) = self.osc.strip_prefix(b"133;") {
-                let rest = rest.to_vec();
-                self.handle_133(&rest, out, events);
+            if let Some(rest) = osc.strip_prefix(b"133;") {
+                self.handle_133(rest, out, events);
                 return;
             }
-            if let Some(rest) = self.osc.strip_prefix(b"7717;") {
-                let rest = rest.to_vec();
-                self.handle_chip(&rest, out);
+            if let Some(rest) = osc.strip_prefix(b"7717;") {
+                self.handle_chip(rest, out);
                 return;
             }
-            if let Some(rest) = self.osc.strip_prefix(b"7501;") {
+            if let Some(rest) = osc.strip_prefix(b"7501;") {
                 events.extend(parse_status(rest));
                 return;
             }
-            if let Some(rest) = self.osc.strip_prefix(b"9;4").filter(|r| r.is_empty() || r[0] == b';') {
+            if let Some(rest) = osc.strip_prefix(b"9;4").filter(|r| r.is_empty() || r[0] == b';') {
                 let state = rest.get(1..).unwrap_or(&[]).split(|b| *b == b';').next().unwrap_or(&[]);
                 events.push(ScanEvent::Progress(matches!(state, b"1" | b"3")));
                 return;
             }
         }
         // Un OSC 8 ajeno con nuestro esquema también marcaría celdas.
-        if self.osc.starts_with(b"8;") && self.osc.windows(MARK_SCHEME.len()).any(|w| w == MARK_SCHEME.as_bytes()) {
+        if osc.starts_with(b"8;") && osc.windows(MARK_SCHEME.len()).any(|w| w == MARK_SCHEME.as_bytes()) {
             self.marked = true;
         }
         out.extend_from_slice(b"\x1b]");
-        out.extend_from_slice(&self.osc);
+        out.extend_from_slice(osc);
         if bel {
             out.push(0x07);
         } else {
@@ -362,7 +369,7 @@ impl Scanner {
 
     fn open_mark(&mut self, out: &mut Vec<u8>) {
         let id = self.current;
-        out.extend_from_slice(format!("\x1b]8;id=mt{id};{MARK_SCHEME}{id}\x1b\\").as_bytes());
+        let _ = write!(out, "\x1b]8;id=mt{id};{MARK_SCHEME}{id}\x1b\\");
         self.mark_open = true;
         self.marked = true;
     }
@@ -378,21 +385,23 @@ impl Scanner {
         if !self.mark_open {
             return;
         }
-        let kind: String = payload
+        let mut kind = payload
             .strip_prefix(b"chip=")
             .unwrap_or(&[])
             .iter()
-            .filter(|b| b.is_ascii_alphanumeric() || **b == b'-')
+            .copied()
+            .filter(|b| b.is_ascii_alphanumeric() || *b == b'-')
             .take(64)
-            .map(|&b| b as char)
-            .collect();
-        if kind.is_empty() {
+            .peekable();
+        if kind.peek().is_none() {
             self.open_mark(out);
         } else {
             // Un id distinto por chip: dos chips iguales seguidos no se funden en uno.
             self.chips += 1;
             let (id, n) = (self.current, self.chips);
-            out.extend_from_slice(format!("\x1b]8;id=mt{id}c{n};{MARK_SCHEME}{id}:{kind}\x1b\\").as_bytes());
+            let _ = write!(out, "\x1b]8;id=mt{id}c{n};{MARK_SCHEME}{id}:");
+            out.extend(kind);
+            out.extend_from_slice(b"\x1b\\");
             self.marked = true;
         }
     }
@@ -513,13 +522,7 @@ fn base64(v: &[u8]) -> Option<Vec<u8>> {
 
 /// `cmd=` va siempre al final y puede contener ';', así que devolvemos el resto desde cada ';'.
 fn split_once_each(args: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let mut starts = vec![0];
-    for (i, b) in args.iter().enumerate() {
-        if *b == b';' {
-            starts.push(i + 1);
-        }
-    }
-    starts.into_iter().map(move |s| &args[s..])
+    std::iter::once(args).chain(memchr::memchr_iter(b';', args).map(|i| &args[i + 1..]))
 }
 
 #[cfg(test)]
@@ -723,6 +726,27 @@ mod tests {
     }
 
     #[test]
+    fn ansi_is_borrowed_and_split_escapes_keep_offsets() {
+        let input = b"\x1b[32mverde\x1b[0m\x1b[>0q\x1b[3;4H\x1bPabc\x1b\\";
+        let (mut out, mut events) = (Vec::new(), Vec::new());
+        let got = Scanner::new().filtered(input, &mut out, &mut events);
+        assert!(std::ptr::eq(got, input.as_slice()));
+        assert_eq!(events, [ScanEvent::VersionQuery]);
+
+        let stream = b"\x1b]133;A\x07\x1b[32m$ \x1b]133;B\x1b\\ls\x1b]133;C;cmd=ls;pwd\x07\x1b]9;4;1\x1b[0mfin";
+        for at in 0..=stream.len() {
+            let (mut s, mut reference) = (Scanner::new(), Scanner::new());
+            for chunk in [&stream[..at], &[], &stream[at..]] {
+                let (mut bytes, mut expected) = (Vec::new(), Vec::new());
+                reference.feed_reference(chunk, &mut bytes, &mut expected);
+                events.clear();
+                assert_eq!(s.filtered(chunk, &mut out, &mut events), bytes, "corte {at}");
+                assert_eq!(events, expected, "corte {at}");
+            }
+        }
+    }
+
+    #[test]
     fn passthrough() {
         let input = b"hola \x1b[31mrojo\x1b[0m \x1b]0;titulo\x07 \x1b(B fin \x1bPq#0\x1b\\";
         let (out, ev) = run(&[input]);
@@ -817,6 +841,11 @@ mod tests {
         assert_eq!(parse_mark("midterm:1:git"), Some((1, Some("git"))));
         assert_eq!(parse_mark("midterm:12"), Some((12, None)));
         assert_eq!(parse_mark("https://x"), None);
+
+        // El límite cuenta los bytes válidos, aunque el chip llegue en varios lotes.
+        let (out, _) = run(&[b"\x1b]133;A\x07\x1b]7717;chip=g!it-", &[b'a'; 80], b"\x07"]);
+        let suffix = format!("midterm:1:git-{}\x1b\\", "a".repeat(60));
+        assert!(out.ends_with(suffix.as_bytes()));
     }
 
     #[test]

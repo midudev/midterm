@@ -43,13 +43,13 @@ struct Shared {
     pending: Cell<bool>,
     /// Lo último de la consola de la página (ver `CONSOLE_JS`).
     console: RefCell<VecDeque<ConsoleLine>>,
-    /// Mensajes de consola apuntados desde que existe la vista (para `console_since`).
+    /// Mensajes de consola apuntados desde que existe la vista.
     logged: Cell<u64>,
     /// Las últimas peticiones de la página y las marcas de página nueva (ver `CONSOLE_JS`).
     network: RefCell<VecDeque<NetLine>>,
     /// Las que siguen sin respuesta, por su número en la página.
     inflight: RefCell<BTreeMap<u64, NetPending>>,
-    /// Entradas de `network` apuntadas desde que existe la vista (para `network_since`).
+    /// Entradas de `network` apuntadas desde que existe la vista.
     requests: Cell<u64>,
     /// La primera referencia `@eN` libre para el próximo esquema (ver `app/mcppage.js`): siguen
     /// contando entre páginas para que una referencia vieja nunca señale a otro elemento.
@@ -93,7 +93,16 @@ const CONSOLE_HANDLER: &str = "midtermConsole";
 /// Se inyecta al empezar cada documento: copia a midterm lo que la página escribe en la consola,
 /// sus errores sin capturar, las promesas rechazadas sin `catch`, lo que no se ha podido cargar
 /// y sustituye el icono `[?]` de WebKit en imágenes rotas por un marcador discreto.
-const CONSOLE_JS: &str = r#"(() => {
+/// El ayudante MCP se transmite una vez por documento y se inicializa al usarlo. Cada sondeo de
+/// una espera solo envía la llamada, incluso si hay decenas de intentos.
+const CONSOLE_JS: &str = concat!(
+    r#"(() => {
+  let page;
+  Object.defineProperty(window, '__midtermPage', { get: () => page ??= Object.freeze("#,
+    include_str!("../app/mcppage.js"),
+    r#") });
+})();
+(() => {
   const h = window.webkit && webkit.messageHandlers && webkit.messageHandlers.midtermConsole;
   if (!window.__midtermConsole) {
     window.__midtermConsole = true;
@@ -106,7 +115,7 @@ ${v.stack}` : `${v.name}: ${v.message}`;
         try { const s = JSON.stringify(v); return s === undefined ? String(v) : s; } catch { return String(v); }
       };
       const send = (level, args) => {
-        try { h.postMessage(JSON.stringify([level, Array.from(args, fmt).join(' ').slice(0, 4000)])); } catch {}
+        try { h.postMessage(JSON.stringify([level, Array.from(args, fmt).join(' ').slice(0, 4000).toWellFormed()])); } catch {}
       };
       for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
         const orig = console[level];
@@ -157,7 +166,7 @@ ${v.stack}` : `${v.name}: ${v.message}`;
     const post = (o) => { if (h) try { h.postMessage(JSON.stringify(['__midterm_net', JSON.stringify(o)])); } catch {} };
     // Recortadas antes de nada: un `fetch` de una URL `data:` de varios MB no debe cruzar a midterm
     // (ni pasar por `new URL`).
-    const cut = (s, n) => (s.length > n ? s.slice(0, n) + '…' : s);
+    const cut = (s, n) => (s.length > n ? s.slice(0, n) + '…' : s).toWellFormed();
     const abs = (u) => {
       u = String(u);
       if (u.startsWith('data:')) return cut(u.slice(0, u.indexOf(',') + 1), 100) + `… (${u.length} chars)`;
@@ -200,18 +209,40 @@ ${v.stack}` : `${v.name}: ${v.message}`;
       const req = new WeakMap();
       const open = X.open, send = X.send;
       X.open = function (m, u) {
-        try { req.set(this, { m: String(m || 'GET').toUpperCase(), u: abs(u) }); } catch {}
-        return open.apply(this, arguments);
+        const previous = req.get(this);
+        const next = { m: 'GET', u: '' };
+        try { next.m = String(m || 'GET').toUpperCase(); next.u = abs(u); } catch {}
+        req.set(this, next);
+        let result;
+        try { result = open.apply(this, arguments); } catch (e) {
+          if (previous) req.set(this, previous);
+          else req.delete(this);
+          throw e;
+        }
+        // open() puede sustituir una petición sin emitir abort ni loadend.
+        if (previous?.finish) previous.finish(0, 'aborted');
+        return result;
       };
       X.send = function () {
         const r = req.get(this) || { m: 'GET', u: '' };
+        if (r.finish) return send.apply(this, arguments);
         const id = begin('xhr', r.m, r.u);
-        let e = '';
-        this.addEventListener('error', () => { e = 'network error'; });
-        this.addEventListener('abort', () => { e = 'aborted'; });
-        this.addEventListener('timeout', () => { e = 'timeout'; });
-        this.addEventListener('loadend', () => end(id, this.status, e));
-        try { return send.apply(this, arguments); } catch (x) { end(id, 0, why(x)); throw x; }
+        const listeners = new AbortController();
+        const options = { signal: listeners.signal, capture: true };
+        const finish = (status, error) => {
+          if (r.finish !== finish) return;
+          delete r.finish;
+          listeners.abort();
+          end(id, status, error);
+        };
+        r.finish = finish;
+        // La página puede reutilizar el objeto desde onload, antes del loadend anterior.
+        this.addEventListener('load', () => finish(this.status, ''), options);
+        this.addEventListener('error', () => finish(0, 'network error'), options);
+        this.addEventListener('abort', () => finish(0, 'aborted'), options);
+        this.addEventListener('timeout', () => finish(0, 'timeout'), options);
+        this.addEventListener('loadend', () => { if (this.readyState === 4) finish(this.status, ''); }, options);
+        try { return send.apply(this, arguments); } catch (x) { finish(0, why(x)); throw x; }
       };
     }
   }
@@ -271,7 +302,8 @@ ${v.stack}` : `${v.name}: ${v.message}`;
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', scan, { once: true });
   else scan();
   addEventListener('load', scan, { once: true });
-})();"#;
+})();"#
+);
 
 thread_local! {
     /// Las vistas vivas, por su `ffi::web::View::id`.
@@ -371,7 +403,8 @@ fn on_event(id: usize, ev: ffi::web::Event) {
 /// `rgb(r, g, b)` (o `rgba` opaco), como lo da `getComputedStyle`, de 0 a 1.
 fn css_rgb(s: &str) -> Option<[f32; 4]> {
     let inner = s.trim().strip_prefix("rgba(").or_else(|| s.trim().strip_prefix("rgb("))?.strip_suffix(')')?;
-    let v: Vec<f32> = inner.split([',', ' ', '/']).filter(|p| !p.is_empty()).map(|p| p.parse().ok()).collect::<Option<_>>()?;
+    let v: Vec<f32> =
+        inner.split([',', ' ', '/']).filter(|p| !p.is_empty()).map(|p| p.parse().ok()).collect::<Option<_>>()?;
     match v[..] {
         [r, g, b] => Some([r / 255.0, g / 255.0, b / 255.0, 1.0]),
         [r, g, b, a] if a > 0.99 => Some([r / 255.0, g / 255.0, b / 255.0, 1.0]),
@@ -482,18 +515,28 @@ impl Shared {
         for p in left.into_values() {
             let ms = p.since.elapsed().as_millis() as u64;
             let error = "unfinished: the page changed".to_string();
-            self.push_net(NetLine { at: Instant::now(), kind: p.kind, method: p.method, url: p.url, status: 0, ms, error });
+            self.push_net(NetLine {
+                at: Instant::now(),
+                kind: p.kind,
+                method: p.method,
+                url: p.url,
+                status: 0,
+                ms,
+                error,
+            });
         }
         let at = Instant::now();
-        let mark = NetLine { at, kind: "page".into(), method: String::new(), url: url.into(), status: 0, ms: 0, error: String::new() };
+        let mark = NetLine {
+            at,
+            kind: "page".into(),
+            method: String::new(),
+            url: url.into(),
+            status: 0,
+            ms: 0,
+            error: String::new(),
+        };
         self.push_net(mark);
     }
-}
-
-/// Lo de `q` apuntado después de `mark` (cuando `total` lo apuntado hasta ahora), lo que siga ahí.
-fn since<T: Clone>(q: &VecDeque<T>, total: u64, mark: u64) -> Vec<T> {
-    let n = (total.saturating_sub(mark) as usize).min(q.len());
-    q.iter().skip(q.len() - n).cloned().collect()
 }
 
 /// Cuánto más allá del borde derecho de la ventana se aparca una página (`WebView::park`), en
@@ -806,14 +849,8 @@ impl WebView {
 
 /// Para los agentes (ver `crate::mcp`).
 impl WebView {
-    /// Los mensajes de consola guardados, del más viejo al más nuevo; `clear` los vacía.
-    pub fn console(&self, clear: bool) -> Vec<ConsoleLine> {
-        let mut c = self.shared.console.borrow_mut();
-        if clear {
-            c.drain(..).collect()
-        } else {
-            c.iter().cloned().collect()
-        }
+    pub fn clear_console(&self) {
+        self.shared.console.borrow_mut().clear();
     }
 
     /// Los mensajes de consola guardados, sin copiarlos.
@@ -831,32 +868,23 @@ impl WebView {
         self.shared.inflight.borrow().len()
     }
 
-    /// Marca para `console_since`: cuántos mensajes se han apuntado hasta ahora.
+    /// Cuántos mensajes se han apuntado hasta ahora, incluso si se vació el registro.
     pub fn console_mark(&self) -> u64 {
         self.shared.logged.get()
     }
 
-    /// Los mensajes de consola llegados después de `mark` (los que sigan guardados).
-    pub fn console_since(&self, mark: u64) -> Vec<ConsoleLine> {
-        since(&self.shared.console.borrow(), self.shared.logged.get(), mark)
+    pub fn clear_network(&self) {
+        self.shared.network.borrow_mut().clear();
     }
 
-    /// Las peticiones acabadas (con las marcas de página nueva), de la más vieja a la más nueva,
-    /// y las que siguen en curso; `clear` vacía las acabadas.
-    pub fn network(&self, clear: bool) -> (Vec<NetLine>, Vec<NetPending>) {
-        let mut n = self.shared.network.borrow_mut();
-        let done = if clear { n.drain(..).collect() } else { n.iter().cloned().collect() };
-        (done, self.shared.inflight.borrow().values().cloned().collect())
+    /// Las peticiones que siguen en curso. El informe muestra como mucho las 20 primeras.
+    pub fn network_pending(&self) -> Ref<'_, BTreeMap<u64, NetPending>> {
+        self.shared.inflight.borrow()
     }
 
-    /// Marca para `network_since`.
+    /// Cuántas peticiones y marcas de página se han apuntado hasta ahora.
     pub fn network_mark(&self) -> u64 {
         self.shared.requests.get()
-    }
-
-    /// Las peticiones acabadas después de `mark` (las que sigan guardadas).
-    pub fn network_since(&self, mark: u64) -> Vec<NetLine> {
-        since(&self.shared.network.borrow(), self.shared.requests.get(), mark)
     }
 
     /// La primera referencia `@eN` libre del navegador (ver `app/mcppage.js`), para leerla y
@@ -873,7 +901,12 @@ impl WebView {
 
     /// Como `snapshot`, de la parte `rect` (píxeles CSS de la vista, desde arriba a la izquierda) y
     /// a `scale` de su tamaño.
-    pub fn snapshot_area(&self, rect: Option<[f64; 4]>, scale: f64, done: impl FnOnce(Result<Vec<u8>, String>) + 'static) {
+    pub fn snapshot_area(
+        &self,
+        rect: Option<[f64; 4]>,
+        scale: f64,
+        done: impl FnOnce(Result<Vec<u8>, String>) + 'static,
+    ) {
         // La vista va en puntos: un píxel CSS son `zoom` puntos.
         let z = self.zoom().max(0.01);
         self.view.snapshot_area(rect.map(|r| r.map(|v| v * z)), scale, done);
@@ -1121,15 +1154,5 @@ mod tests {
         assert!(n[2].failed() && n[2].error.contains("unfinished"));
         assert!(n[3].page() && !n[3].failed() && n[3].url == "http://x/next");
         assert_eq!(s.requests.get(), 4);
-    }
-
-    #[test]
-    fn since_takes_what_came_after_the_mark() {
-        let q: VecDeque<u32> = [5, 6, 7].into_iter().collect();
-        // Apuntados 7 en total (los 4 primeros ya no están): desde la marca 5, los 2 últimos.
-        assert_eq!(since(&q, 7, 5), vec![6, 7]);
-        assert_eq!(since(&q, 7, 7), Vec::<u32>::new());
-        // Más nuevos de los que quedan (se vació la lista): todos los que hay.
-        assert_eq!(since(&q, 10, 0), vec![5, 6, 7]);
     }
 }

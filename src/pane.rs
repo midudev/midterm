@@ -1141,7 +1141,10 @@ fn reader_loop(
             let mut input_at = None;
             let mut from = 0;
             let mut cuts = [input.map(|(_, at)| (at, false)), wipe.map(|(_, at)| (at, true))];
-            crate::sort::by_key(&mut cuts, |c| c.map(|(at, _)| at));
+            // Como mucho dos cortes. Evita reservar un vector en cada lectura del PTY.
+            if matches!(cuts, [Some((a, _)), Some((b, _))] if b < a) {
+                cuts.swap(0, 1);
+            }
             for (at, wipe) in cuts.into_iter().flatten().filter(|(at, _)| *at <= out.len()) {
                 parser.advance(&mut s.term, &out[from..at]);
                 from = at;

@@ -25,6 +25,8 @@ pub struct Needle {
     fold: bool,
     /// Prefijo que se puede conservar si falla el carácter siguiente (KMP).
     fallback: Vec<usize>,
+    /// Para saltar directamente entre candidatos en líneas ASCII del editor.
+    ascii: Option<Box<[u8]>>,
 }
 
 impl Needle {
@@ -46,12 +48,36 @@ impl Needle {
             }
             fallback[i] = prefix;
         }
-        Some(Needle { chars, fold, fallback })
+        // Acotar las comparaciones de sufijos: para consultas largas se mantiene KMP.
+        let ascii = (query.len() <= 32 && query.is_ascii()).then(|| Box::from(query.as_bytes()));
+        Some(Needle { chars, fold, fallback, ascii })
     }
 
     /// Pasa a `f` las coincidencias de una línea de texto (rangos de bytes, sin solaparse), hasta
     /// que devuelve `false`. Lo usa el buscador del visor de ficheros.
     pub fn each_in(&self, text: &str, f: &mut dyn FnMut(std::ops::Range<usize>) -> bool) -> bool {
+        if let Some(q) = &self.ascii {
+            // Una letra no ASCII puede pasar a ASCII al convertirla a minúscula (p. ej. İ).
+            if !self.fold || text.is_ascii() {
+                let bytes = text.as_bytes();
+                let other = if self.fold { q[0].to_ascii_uppercase() } else { q[0] };
+                let mut from = 0;
+                while let Some(i) = memchr::memchr2(q[0], other, &bytes[from..]) {
+                    let start = from + i;
+                    let end = start + q.len();
+                    let Some(candidate) = bytes.get(start..end) else { break };
+                    if candidate == q.as_ref() || (self.fold && candidate.eq_ignore_ascii_case(q)) {
+                        if !f(start..end) {
+                            return false;
+                        }
+                        from = end;
+                    } else {
+                        from = start + 1;
+                    }
+                }
+                return true;
+            }
+        }
         let mut starts: VecDeque<usize> = VecDeque::new();
         for (i, ch) in text.char_indices() {
             let c = if self.fold { lower(ch) } else { ch };
@@ -274,6 +300,30 @@ mod tests {
         assert_eq!(found("camión", "el CAMIÓN"), [(3, 10)]);
         assert_eq!(found("aa", "aaaa"), [(0, 2), (2, 4)]);
         assert_eq!(found("a漢a漢b", "za漢a漢a漢b"), [(5, 14)]);
+    }
+
+    #[test]
+    fn short_search_agrees_with_kmp() {
+        let texts =
+            ["abaABABaBaBa: ÉΛİΣK", "aaaaaaabaaaBaabaaaaaaa", "A\taba\tA\tABA b\tBb aa aa", "İ k K K ab İİ i", ""];
+        for q in ["a", "A", "aba", "aBa", "aaaa", "aab", "\t", " aa", "i", "k", "É", "a".repeat(33).as_str()] {
+            let mut reference = Needle::new(q).unwrap();
+            reference.ascii = None;
+            let needle = Needle::new(q).unwrap();
+            for text in texts {
+                for cap in [1, 2, usize::MAX] {
+                    let run = |n: &Needle| {
+                        let mut hits = Vec::new();
+                        let done = n.each_in(text, &mut |r| {
+                            hits.push(r);
+                            hits.len() < cap
+                        });
+                        (done, hits)
+                    };
+                    assert_eq!(run(&needle), run(&reference), "{q:?} in {text:?}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -6,7 +6,8 @@
 //! `UserEvent::Files`. `git status` sin `--ignored` (que recorre lo ignorado: 25 veces más lento
 //! en este mismo repo) y, para lo ignorado, `git check-ignore` solo con lo que se ve.
 
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -349,19 +350,28 @@ fn list(root: &Path) -> Vec<String> {
 /// Los ficheros de `files` que casan con `query`, los mejores primero (como mucho `limit`). Cuenta
 /// más casar con el nombre que con la carpeta.
 pub fn search(files: &[String], query: &str, limit: usize) -> Vec<usize> {
+    if limit == 0 {
+        return Vec::new();
+    }
     let q = crate::palette::Fuzzy::new(query);
-    let mut scored: Vec<(i32, usize)> = files
-        .iter()
-        .enumerate()
-        .filter_map(|(i, f)| {
-            let name = f.rsplit('/').next().unwrap_or(f);
-            let s = q.score(name).map(|s| s + 20).or_else(|| q.score(f))?;
-            Some((s, i))
-        })
-        .collect();
-    crate::sort::by(&mut scored, |a, b| b.0.cmp(&a.0).then(files[a.1].len().cmp(&files[b.1].len())));
-    scored.truncate(limit);
-    scored.into_iter().map(|(_, i)| i).collect()
+    // El peor de los visibles está arriba. El índice conserva el orden original en los empates.
+    let mut best = BinaryHeap::with_capacity(limit.min(files.len()));
+    for (i, path) in files.iter().enumerate() {
+        let score = match path.rsplit_once('/') {
+            Some((_, name)) => q.score(name).map(|s| s + 20).or_else(|| q.score(path)),
+            None => q.score(path).map(|s| s + 20),
+        };
+        let Some(score) = score else { continue };
+        let key = (Reverse(score), path.len(), i);
+        if best.len() < limit {
+            best.push(key);
+        } else if let Some(mut worst) = best.peek_mut() {
+            if key < *worst {
+                *worst = key;
+            }
+        }
+    }
+    best.into_sorted_vec().into_iter().map(|(_, _, i)| i).collect()
 }
 
 #[cfg(test)]
@@ -418,6 +428,30 @@ mod tests {
         let found = search(&files, "sidebar", 10);
         assert_eq!(files[found[0]], "src/sidebar.rs");
         assert!(search(&files, "zzz", 10).is_empty());
+    }
+
+    #[test]
+    fn limited_search_matches_stable_sort() {
+        let files: Vec<_> = (0..1200)
+            .map(|i| format!("dir{:03}/{}", i % 137, ["app.ts", "A.ts", "lib/a.ts", "índice.md"][i % 4]))
+            .collect();
+        for query in ["a", "ts", "dir", "í", "dt", " ", "zzz"] {
+            let q = crate::palette::Fuzzy::new(query);
+            let mut all: Vec<_> = files
+                .iter()
+                .enumerate()
+                .filter_map(|(i, path)| {
+                    let name = path.rsplit('/').next().unwrap();
+                    let score = q.score(name).map(|s| s + 20).or_else(|| q.score(path))?;
+                    Some((Reverse(score), path.len(), i))
+                })
+                .collect();
+            crate::sort::by_key(&mut all, |&(score, len, _)| (score, len));
+            for limit in [0, 1, 299, 300, 301, usize::MAX] {
+                let expected: Vec<_> = all.iter().take(limit).map(|&(_, _, i)| i).collect();
+                assert_eq!(search(&files, query, limit), expected, "{query:?} {limit}");
+            }
+        }
     }
 
     #[test]

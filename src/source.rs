@@ -53,6 +53,7 @@ pub struct Source {
     starts: Vec<u32>,
     states: Vec<u8>,
     private_keys: Vec<Range<u32>>,
+    normalized: bool,
 }
 
 impl Source {
@@ -64,7 +65,8 @@ impl Source {
         }
         let has_key = text.contains("PRIVATE KEY");
         let mut key_start = None;
-        let mut src = Source { text, starts, states: Vec::new(), private_keys: Vec::new() };
+        let normalized = text.ends_with('\n') && !text.as_bytes().contains(&b'\r');
+        let mut src = Source { text, starts, states: Vec::new(), private_keys: Vec::new(), normalized };
         let mut states = Vec::with_capacity(src.starts.len());
         let mut st = syntax::NORMAL;
         for n in 1..=src.lines() {
@@ -86,6 +88,62 @@ impl Source {
         }
         src.states = states;
         src
+    }
+
+    /// Sustituye líneas completas (desde cero) en la copia del visor. La primera edición
+    /// normaliza los saltos de disco. Si hay claves privadas se rehace también su índice.
+    pub fn replace_lines(&mut self, lang: &Lang, old: Range<usize>, lines: &[String]) -> bool {
+        if !self.normalized
+            || !self.private_keys.is_empty()
+            || lines.iter().any(|l| l.contains("PRIVATE KEY") || l.contains(['\n', '\r']))
+        {
+            return false;
+        }
+        let offset = |i| self.starts.get(i).map_or(self.text.len(), |&s| s as usize);
+        let (start, end) = (offset(old.start), offset(old.end));
+        let mut state = self.states.get(old.start).copied().unwrap_or_else(|| {
+            // Inserción al final: el índice solo guarda el estado al inicio de cada línea.
+            syntax::advance(lang, self.line(self.lines()), self.state(self.lines()))
+        });
+        if old.len() == 1 && lines.len() == 1 {
+            // Una pulsación normal: conserva el salto de línea y evita otra copia.
+            self.text.replace_range(start..end - 1, &lines[0]);
+        } else {
+            let mut text = String::with_capacity(lines.iter().map(|l| l.len() + 1).sum());
+            for line in lines {
+                text.push_str(line);
+                text.push('\n');
+            }
+            self.text.replace_range(start..end, &text);
+        }
+        let first = old.start;
+        let after = first + lines.len();
+        if old.len() != lines.len() {
+            self.starts.splice(old.clone(), std::iter::repeat_n(0, lines.len()));
+            self.states.splice(old, std::iter::repeat_n(syntax::NORMAL, lines.len()));
+        }
+        let mut at = start;
+        for (i, line) in (first..after).zip(lines) {
+            self.starts[i] = at as u32;
+            at += line.len() + 1;
+            self.states[i] = state;
+            state = syntax::advance(lang, line, state);
+        }
+        if at != end {
+            for s in &mut self.starts[after..] {
+                *s = *s - end as u32 + at as u32;
+            }
+        }
+        // Un comentario o una cadena pueden cambiar cómo empieza la línea siguiente.
+        // Al coincidir el estado, el resto del texto y sus estados ya son los de antes.
+        for i in after..self.states.len() {
+            if self.states[i] == state {
+                break;
+            }
+            self.states[i] = state;
+            state = syntax::advance(lang, self.line(i as u32 + 1), state);
+        }
+        true
     }
 
     pub fn lines(&self) -> u32 {
@@ -170,5 +228,53 @@ mod tests {
         let src = Source::new(lines, syntax::detect("app.ts"));
         assert_eq!(src.redactions(300, 301, "app.ts"), vec![vec![0..6], vec![0..6]]);
         assert!(src.redactions(503, 503, "app.ts")[0].is_empty());
+    }
+
+    #[test]
+    fn edits_match_full_reindex() {
+        use crate::diffedit::{Edit, Pos};
+
+        for (name, text) in [
+            ("app.ts", "uno\ndos\ntres\n*/\nfin\n"),
+            ("notas.md", "---\r\ntitle: Hola\r\n---\r\ntexto"),
+            ("main.py", "uno\ndos\n"),
+            ("empty.rs", ""),
+        ] {
+            let lang = syntax::detect(name);
+            let mut src = Source::new(text.into(), lang);
+            let mut e = Edit::plain(name.into(), &src);
+            let mut check = |e: &mut Edit| {
+                assert!(e.update_source(&mut src, lang));
+                assert!(!e.update_source(&mut src, lang));
+                let expected = e.source(lang);
+                assert_eq!(src.text, expected.text);
+                assert_eq!(src.starts, expected.starts);
+                assert_eq!(src.states, expected.states);
+                assert_eq!(src.private_keys, expected.private_keys);
+            };
+            for s in ["/*", "*/\n", "\"\"\"", "🚀\r\nmañana", "\n```ts\n", "\n-----BEGIN PRIVATE KEY-----\n"] {
+                e.place(Pos::default(), false);
+                e.replace_selection(s);
+                check(&mut e);
+                e.place(Pos::new(e.lines() - 1, 0), false);
+                e.open_line(false);
+                check(&mut e);
+                e.cut();
+                check(&mut e);
+                e.undo();
+                check(&mut e);
+                e.redo();
+                check(&mut e);
+            }
+            e.select_all();
+            e.insert("uno\ndos\ntres");
+            check(&mut e);
+            e.place(Pos::new(1, 0), false);
+            e.cut();
+            check(&mut e);
+            e.insert("abc");
+            e.insert("def");
+            check(&mut e);
+        }
     }
 }

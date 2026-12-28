@@ -326,16 +326,13 @@ impl DiffView {
         }
         self.loading = false;
         file.mask = None;
-        let mut edited = None;
+        let dirty = self.edit.as_ref().is_some_and(Edit::dirty);
         let writable = crate::source::writable(&file.path);
         match &result {
-            Ok(src) if writable && src.text().len() <= EDIT_LIMIT => match self.edit.as_mut() {
-                Some(e) if e.dirty() || e.base() == src.text() => {
-                    if e.dirty() {
-                        edited = Some(e.source(file.lang));
-                        self.total = e.lines() as f32;
-                    }
-                },
+            // Si no se ha podido leer, lo que no se ha guardado tampoco se pierde.
+            _ if dirty => {},
+            Ok(src) if writable && src.text().len() <= EDIT_LIMIT => match self.edit.as_ref() {
+                Some(e) if e.base() == src.text() => {},
                 old => {
                     let mut e = Edit::plain(file.path.to_string_lossy().into_owned(), src);
                     e.cur = match (old, file.focus) {
@@ -349,21 +346,16 @@ impl DiffView {
                     self.edit = Some(e);
                 },
             },
-            // Si no se ha podido leer, lo que no se ha guardado tampoco se pierde.
-            _ => match self.edit.as_ref().filter(|e| e.dirty()) {
-                Some(e) => {
-                    edited = Some(e.source(file.lang));
-                    self.total = e.lines() as f32;
-                },
-                None => self.edit = None,
-            },
+            _ => self.edit = None,
         }
-        // El fichero vacío también tiene una primera línea editable.
-        if let Some(e) = self.edit.as_ref().filter(|_| self.total == 0.0) {
-            edited = Some(e.source(file.lang));
-            self.total = 1.0;
-        }
-        file.content = Some(edited.map_or(result, Ok));
+        // El fichero vacío tiene una línea editable. Al guardar el primer salto final,
+        // también queda una línea vacía en el editor que el lector de disco no cuenta.
+        file.content = Some(if let Some(e) = self.edit.as_ref().filter(|e| dirty || e.lines() != lines) {
+            self.total = e.lines() as f32;
+            Ok(e.source(file.lang))
+        } else {
+            result
+        });
         self.code = code::Code::default();
         self.find_refresh();
     }
@@ -1243,8 +1235,8 @@ impl DiffView {
     /// Tras una tecla en el visor: lo que se dibuja pasa a ser lo editado y el cursor, a la vista.
     fn page_edited(&mut self, offer: bool) {
         let (Some(e), Some(file)) = (self.edit.as_mut(), self.file.as_mut()) else { return };
-        if !e.take_splices().is_empty() {
-            file.content = Some(Ok(e.source(file.lang)));
+        let Some(Ok(src)) = &mut file.content else { return };
+        if e.update_source(src, file.lang) {
             file.focus = None;
             self.code.changed(file, e, offer);
             file.mask = None;
@@ -3391,6 +3383,22 @@ new file mode 100644
         reload(&mut v, &path);
         assert_eq!(shown(&v, 1), "otro");
         assert_eq!(v.edit.as_ref().unwrap().line(0), "otro");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn keep_editing_empty_last_line_after_reload() {
+        let (mut v, path) = page("eol", "uno\ndos");
+        v.edit_cmd("↓", false, None);
+        v.edit_text("\n");
+        assert_eq!(v.stop_edit(), Ok(true));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "uno\ndos\n");
+        reload(&mut v, &path);
+        assert_eq!(v.total, 3.0);
+        v.edit_text("tres");
+        assert_eq!(shown(&v, 3), "tres");
+        assert_eq!(v.stop_edit(), Ok(true));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "uno\ndos\ntres");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

@@ -6,7 +6,7 @@
 //! nunca se llama.
 
 use std::cell::{Cell, Ref, RefCell};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -36,6 +36,7 @@ pub fn set_notify(_f: impl Fn(usize, Event) + 'static) {}
 pub struct WebView {
     console: RefCell<VecDeque<ConsoleLine>>,
     network: RefCell<VecDeque<NetLine>>,
+    inflight: RefCell<BTreeMap<u64, NetPending>>,
     refs: Rc<Cell<u64>>,
 }
 
@@ -150,9 +151,7 @@ impl WebView {
         false
     }
 
-    pub fn console(&self, _clear: bool) -> Vec<ConsoleLine> {
-        Vec::new()
-    }
+    pub fn clear_console(&self) {}
 
     pub fn console_lines(&self) -> Ref<'_, VecDeque<ConsoleLine>> {
         self.console.borrow()
@@ -170,20 +169,14 @@ impl WebView {
         0
     }
 
-    pub fn console_since(&self, _mark: u64) -> Vec<ConsoleLine> {
-        Vec::new()
-    }
+    pub fn clear_network(&self) {}
 
-    pub fn network(&self, _clear: bool) -> (Vec<NetLine>, Vec<NetPending>) {
-        (Vec::new(), Vec::new())
+    pub fn network_pending(&self) -> Ref<'_, BTreeMap<u64, NetPending>> {
+        self.inflight.borrow()
     }
 
     pub fn network_mark(&self) -> u64 {
         0
-    }
-
-    pub fn network_since(&self, _mark: u64) -> Vec<NetLine> {
-        Vec::new()
     }
 
     pub fn refs(&self) -> Rc<Cell<u64>> {
@@ -194,7 +187,12 @@ impl WebView {
         done(Err(unavailable()));
     }
 
-    pub fn snapshot_area(&self, _rect: Option<[f64; 4]>, _scale: f64, done: impl FnOnce(Result<Vec<u8>, String>) + 'static) {
+    pub fn snapshot_area(
+        &self,
+        _rect: Option<[f64; 4]>,
+        _scale: f64,
+        done: impl FnOnce(Result<Vec<u8>, String>) + 'static,
+    ) {
         done(Err(unavailable()));
     }
 

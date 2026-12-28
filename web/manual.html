@@ -273,10 +273,22 @@
 <li><code>browser_scroll</code> scrolls the page or brings an element into view.</li>
 <li><code>browser_wait</code> waits for an element, text, a URL or an idle network.</li>
 <li><code>browser_batch</code> chains up to 20 of these steps in one call and stops at the first failure.</li>
-<li><code>browser_screenshot</code> captures the visible page or a single element in CSS pixels.</li>
+<li><code>browser_screenshot</code> captures the viewport at 75% or a single element at full size. Use <code>scale: 1</code> for a full-size viewport.</li>
 <li><code>browser_console</code> reports console messages, uncaught errors, rejected promises and failed resources.</li>
 <li><code>browser_network</code> lists <code>fetch</code> and <code>XMLHttpRequest</code> requests with their status and duration.</li>
 <li><code>browser_eval</code> runs JavaScript with support for <code>await</code> and returns JSON, for anything the other tools don’t cover.</li>
+</ul>
+</section>
+<section id="use-fewer-tokens-when-checking-a-page" class="level4">
+<h4>Use fewer tokens when checking a page</h4>
+<p><code>browser_navigate</code> lists controls with refs such as <code>@e3</code>. Subsequent actions report what changed. When you know the steps, group them with <code>browser_batch</code>. A batch confirms completed steps together and keeps individual warnings. End with <code>snapshot</code> to choose what to read. This example submits a search, waits for results and returns just the list.</p>
+<pre class="json"><code>{&quot;steps&quot;:[{&quot;tool&quot;:&quot;fill&quot;,&quot;text&quot;:&quot;Search&quot;,&quot;value&quot;:&quot;midterm&quot;,&quot;submit&quot;:true},{&quot;tool&quot;:&quot;wait&quot;,&quot;selector&quot;:&quot;#results&quot;},{&quot;tool&quot;:&quot;snapshot&quot;,&quot;selector&quot;:&quot;#results&quot;,&quot;max_chars&quot;:800}]}</code></pre>
+<ul>
+<li>Use <code>snapshot: false</code> to skip automatic summaries. Errors and explicit reads still appear. Cancelling a wait or batch stops the remaining steps.</li>
+<li>In <code>browser_snapshot</code>, use <code>interactive: true</code> for controls and status messages or <code>filter: "Invoice 23"</code> to find a table row with its buttons. The full outline includes link URLs, options and field values, except passwords.</li>
+<li>Set <code>changes: true</code> on <code>browser_snapshot</code>, <code>browser_console</code>, <code>browser_network</code> or <code>read_pane</code> for updates since the same agent’s last read in that pane with matching filters. The first read sets the baseline. With shell integration, terminal updates include appended output and command status changes. If a command rewrites its output, you get the current block again.</li>
+<li>Pane output, outlines, HTML and JavaScript results default to 6,000 characters. Console and network logs default to the last 3,000. Set <code>max_chars</code> up to 60,000. To continue an outline or HTML result, repeat the query with the returned <code>offset</code>.</li>
+<li>Use <code>errors_only: true</code> in the console or <code>failed_only: true</code> in the network log to focus on failures. Logs group consecutive repeats. Repeated requests with the same outcome show a count and a latency range.</li>
 </ul>
 </section>
 <section id="how-the-connection-works" class="level4">

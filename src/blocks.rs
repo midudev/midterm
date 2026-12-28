@@ -164,6 +164,25 @@ pub fn spans<T>(term: &Term<T>) -> Vec<Span> {
     out
 }
 
+/// Igual que `spans(term).into_iter().rev()`, pero se detiene cuando el lector ya tiene
+/// suficientes comandos. No reserva ni recorre todo el historial para ver los últimos tres.
+pub fn recent_spans<T>(term: &Term<T>) -> impl Iterator<Item = Span> + '_ {
+    let rows = term.topmost_line().0..=term.bottommost_line().0;
+    let mut marks = rows.rev().filter_map(|line| row_mark(term, Line(line)).map(|id| (line, id))).peekable();
+    let mut end = term.grid().cursor.point.line.0;
+    std::iter::from_fn(move || {
+        let (cmd_end, id) = marks.next()?;
+        let mut start = cmd_end;
+        // Los prompts de varias líneas pueden llevar filas sin marca en medio.
+        while let Some((line, _)) = marks.next_if(|&(_, other)| id == other) {
+            start = line;
+        }
+        let span = Span { id, start, cmd_end, end: end.max(cmd_end) };
+        end = end.min(start.saturating_sub(1));
+        Some(span)
+    })
+}
+
 /// Texto de un rango de filas, sin espacios ni líneas vacías al final.
 pub fn rows_text<T>(term: &Term<T>, from: i32, to: i32) -> String {
     if to < from {
@@ -370,6 +389,12 @@ mod hint_tests {
                     } else {
                         misses += 1;
                     }
+                }
+                // También el lector del MCP, con saltos del cursor y órdenes de varias líneas.
+                if step % 10 == 0 {
+                    let recent: Vec<_> = recent_spans(&term).collect();
+                    let all: Vec<_> = spans(&term).into_iter().rev().collect();
+                    assert_eq!(recent, all, "bloques: ronda {round}, paso {step}");
                 }
                 // El ratón sobre una fila cualquiera.
                 if rnd(4) == 0 {

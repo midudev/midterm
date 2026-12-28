@@ -5,20 +5,57 @@
 //! Llegan como `UserEvent::Mcp` al hilo principal y se contestan por su `Reply`: al momento o,
 //! lo que espera a WebKit, desde su bloque de respuesta.
 
+use std::collections::VecDeque;
+
 use serde_json::{json, Value};
 
 use super::*;
-use crate::mcp::{self, secs, Call, Outcome, Reply};
+use crate::mcp::{self, secs, Call, Client, CommandMark, Log, Outcome, Reply, TerminalView, TEXT_MAX};
 use crate::web::{ConsoleLine, NetLine, NetPending, WebView};
 
-/// Lo más que devuelve una herramienta de texto (caracteres).
-const TEXT_MAX: usize = 60_000;
 /// Lo más de la salida de cada bloque.
 const BLOCK_MAX: usize = 20_000;
-/// Lo más del esquema de una página.
-const OUTLINE_MAX: usize = 30_000;
+/// Presupuesto por defecto para lecturas explícitas. Las acciones usan límites menores en mcp.rs.
+const READ_DEFAULT: usize = 6_000;
+const LOG_DEFAULT: usize = 3_000;
 /// Filas que devuelve `read_pane` de un terminal sin bloques.
 const SCREEN_LINES: i32 = 200;
+
+fn budget(args: &Value, default: usize) -> usize {
+    args["max_chars"].as_u64().map_or(default, |n| n.clamp(1, TEXT_MAX as u64) as usize)
+}
+
+/// Mantén la orden y su estado aunque su salida llene por sí sola el presupuesto.
+fn command_block(cmd: &str, status: &str, output: &str, max: usize) -> String {
+    let head = format!("$ {}\n[{status}]\n", mcp::clip(cmd, max / 3));
+    let room = max.saturating_sub(head.chars().count()).clamp(1, BLOCK_MAX);
+    let output = if output.is_empty() { "(no output)".to_string() } else { mcp::tail(output, room) };
+    head + &output
+}
+
+/// Solo repite la cabecera si cambia el estado. Que el proceso termine no obliga al
+/// agente a leer la salida entera por segunda vez.
+fn command_update(
+    previous: Option<CommandMark>,
+    mark: CommandMark,
+    cmd: &str,
+    status: &str,
+    output: &str,
+    max: usize,
+) -> String {
+    if let Some(old) = previous {
+        if let Some(added) = old.appended(mark, output) {
+            if old.same_status(mark) {
+                return mcp::tail(added, max.min(BLOCK_MAX));
+            }
+            if added.is_empty() {
+                return format!("$ {}\n[{status}]", mcp::clip(cmd, max / 3));
+            }
+            return command_block(cmd, status, added, max);
+        }
+    }
+    command_block(cmd, status, output, max)
+}
 
 /// Convierte el valor de `browser_eval` en texto: JSON, con los elementos del DOM como su HTML.
 const SERIALIZE_JS: &str = r#"const __midtermSerialize = (v) => {
@@ -27,7 +64,10 @@ const SERIALIZE_JS: &str = r#"const __midtermSerialize = (v) => {
   const seen = new WeakSet();
   try {
     const s = JSON.stringify(v, (k, x) => {
-      if (typeof Element !== 'undefined' && x instanceof Element) return x.outerHTML.length > 2000 ? x.outerHTML.slice(0, 2000) + '…' : x.outerHTML;
+      if (typeof Element !== 'undefined' && x instanceof Element) {
+        const html = x.outerHTML;
+        return html.length > 2000 ? html.slice(0, 2000) + '…' : html;
+      }
       if (typeof Node !== 'undefined' && x instanceof Node) return x.textContent;
       if (typeof NodeList !== 'undefined' && (x instanceof NodeList || x instanceof HTMLCollection)) return Array.from(x);
       if (x instanceof Error) return x.stack ? `${x.name}: ${x.message}\n${x.stack}` : `${x.name}: ${x.message}`;
@@ -37,38 +77,39 @@ const SERIALIZE_JS: &str = r#"const __midtermSerialize = (v) => {
       if (x instanceof Set) return Array.from(x);
       if (x && typeof x === 'object') { if (seen.has(x)) return '[circular]'; seen.add(x); }
       return x;
-    }, 2);
+    });
     return s === undefined ? String(v) : s;
   } catch (e) { return String(v); }
 };"#;
 
-/// Lo que hacen dentro de la página el esquema y las acciones (`M.snapshot`, `M.click`…).
-const PAGE_JS: &str = include_str!("mcppage.js");
+/// WebKit instala el ayudante una vez por documento (ver `web/macos.rs`).
+const PAGE_JS: &str = "window.__midtermPage";
 
 impl App {
     pub(super) fn mcp_call(&mut self, call: Call) {
-        let Call { chain, tool, args, reply } = call;
+        if call.cancelled() {
+            return;
+        }
+        let Call { client, tool, args, reply, .. } = call;
         // El panel del agente: el de la shell más cercana entre sus antecesores.
         let caller =
-            chain.iter().find_map(|pid| self.panes.iter().find(|(_, p)| p.pid() == *pid).map(|(id, _)| *id));
+            client.chain.iter().find_map(|pid| self.panes.iter().find(|(_, p)| p.pid() == *pid).map(|(id, _)| *id));
         let Some(caller) = caller else {
             return reply.send(Err("This agent is not running inside a midterm pane.".into()));
         };
         let r = match tool.as_str() {
             "list_panes" => Ok(vec![mcp::text(self.mcp_list(caller))]),
-            "read_pane" => self.mcp_read(&args),
+            "read_pane" => self.mcp_read(&client, &args),
             "browser_navigate" => self.mcp_navigate(caller, &args),
             "_browser_state" => self.mcp_browser_state(&args),
             "browser_snapshot" | "browser_screenshot" | "browser_console" | "browser_network" | "browser_eval"
-            | "browser_click" | "browser_fill" | "browser_press" | "browser_scroll" | "_browser_check" | "_browser_look"
-            | "_browser_rect" => {
-                match self.mcp_browser(caller, &args) {
-                    Ok(id) => {
-                        self.web_drive(id);
-                        return self.mcp_page(id, &tool, &args, reply);
-                    },
-                    Err(e) => Err(e),
-                }
+            | "browser_click" | "browser_fill" | "browser_press" | "browser_scroll" | "_browser_check"
+            | "_browser_look" | "_browser_rect" => match self.mcp_browser(caller, &args) {
+                Ok(id) => {
+                    self.web_drive(id);
+                    return self.mcp_page(id, &client, &tool, &args, reply);
+                },
+                Err(e) => Err(e),
             },
             _ => Err(format!("Unknown tool: {tool}")),
         };
@@ -125,10 +166,11 @@ impl App {
                 }
             }
         }
-        serde_json::to_string_pretty(&json!({ "you": caller, "panes": list })).unwrap_or_default()
+        json!({ "you": caller, "panes": list }).to_string()
     }
 
-    fn mcp_read(&self, args: &Value) -> Outcome {
+    fn mcp_read(&self, client: &Client, args: &Value) -> Outcome {
+        let max = budget(args, READ_DEFAULT);
         let id = args["pane"].as_u64().ok_or("Missing `pane` (see list_panes).")? as usize;
         let Some(p) = self.panes.get(&id) else {
             return Err(if self.webs.contains_key(&id) {
@@ -136,6 +178,11 @@ impl App {
             } else {
                 format!("There is no terminal pane {id} (see list_panes).")
             });
+        };
+        let changes = args["changes"] == true;
+        let report = |view, text: &str| {
+            let content = client.terminal_text((id, view, max), text, changes);
+            Ok(vec![mcp::text(content)])
         };
         let s = p.shared.lock();
         let term = &s.term;
@@ -150,17 +197,22 @@ impl App {
         if lines.is_some() || alt || !s.integration {
             let text = match (lines, alt) {
                 (Some(n), _) => screen(n),
-                (None, true) => format!("(full-screen program: its current screen)\n{}", screen(term.screen_lines() as i32)),
+                (None, true) => {
+                    format!("(full-screen program: its current screen)\n{}", screen(term.screen_lines() as i32))
+                },
                 (None, false) => screen(SCREEN_LINES),
             };
-            return Ok(vec![mcp::text(mcp::tail(&text, TEXT_MAX))]);
+            drop(s);
+            let view =
+                if alt { TerminalView::Screen(lines) } else { TerminalView::Lines(lines.unwrap_or(SCREEN_LINES)) };
+            return report(view, &text);
         }
         let want = args["blocks"].as_u64().unwrap_or(3).clamp(1, 30) as usize;
         let mut parts = Vec::new();
-        for span in blocks::spans(term).iter().rev() {
-            if parts.len() >= want {
-                break;
-            }
+        let mut left = max;
+        let mut previous = None;
+        let mut seen = false;
+        for span in blocks::recent_spans(term) {
             if s.restored_banner == Some(span.id) {
                 continue;
             }
@@ -184,15 +236,30 @@ impl App {
                 },
                 None => "unknown".into(),
             };
-            let out = blocks::span_output(term, span);
-            let out = if out.is_empty() { "(no output)".to_string() } else { mcp::tail(&out, BLOCK_MAX) };
-            parts.push(format!("$ {cmd}\n[{status}]\n{out}"));
+            let output = blocks::span_output(term, &span);
+            let mark = CommandMark::new(span.id, &cmd, &status, &output);
+            if !seen {
+                previous = client.remember_command((id, TerminalView::Commands(want), max), mark, changes);
+                seen = true;
+            }
+            let block = command_update(previous, mark, &cmd, &status, &output, left);
+            if !block.is_empty() {
+                left = left.saturating_sub(block.chars().count() + 2);
+                parts.push(block);
+            }
+            // Los bloques anteriores al último comando visto ya habían terminado.
+            if previous.is_some_and(|p| p.id == span.id) || parts.len() >= want || left < 80 {
+                break;
+            }
         }
-        if parts.is_empty() {
-            return Ok(vec![mcp::text(format!("(no commands yet)\n{}", screen(SCREEN_LINES)))]);
+        if !seen {
+            let text = screen(SCREEN_LINES);
+            drop(s);
+            return report(TerminalView::Commands(want), &format!("(no commands yet)\n{text}"));
         }
+        drop(s);
         parts.reverse();
-        Ok(vec![mcp::text(mcp::tail(&parts.join("\n\n"), TEXT_MAX))])
+        Ok(vec![mcp::text(if parts.is_empty() { "No changes.".into() } else { parts.join("\n\n") })])
     }
 
     // ───────────────────────── Navegador ─────────────────────────
@@ -232,7 +299,9 @@ impl App {
         };
         let current = target.and_then(|id| self.webs.get(&id)).map(|w| w.url.clone()).unwrap_or_default();
         // Para que `mcp::run` sepa cuándo ha llegado la página nueva (su marca en el registro de red).
-        let mark = target.and_then(|id| self.webs.get(&id)?.view.as_ref()).map_or(0, |v| v.network_mark());
+        let view = target.and_then(|id| self.webs.get(&id)?.view.as_ref());
+        let mark = view.map_or(0, WebView::network_mark);
+        let console = view.map_or(0, WebView::console_mark);
         let url = match args["url"].as_str().map(str::trim).filter(|u| !u.is_empty()) {
             Some(u) => Some(crate::webpane::normalize(u, &current).ok_or_else(|| format!("Not a URL: {u}"))?),
             None => None,
@@ -266,8 +335,9 @@ impl App {
         };
         // Aunque su pestaña no se vea, que cargue y pinte (`web_drive`).
         self.web_drive(id);
-        let inflight = self.webs.get(&id).and_then(|w| w.view.as_ref()).map_or(0, |v| v.inflight());
-        Ok(vec![json!({ "pane": id, "network": mark, "inflight": inflight })])
+        let view = self.webs.get(&id).and_then(|w| w.view.as_ref()).ok_or("WebKit could not open the browser.")?;
+        let inflight = view.inflight();
+        Ok(vec![json!({ "pane": id, "network": mark, "console": console, "inflight": inflight })])
     }
 
     /// Para `mcp::run`: si la página sigue cargando y cómo ha quedado.
@@ -294,21 +364,23 @@ impl App {
         if let Some(v) = v {
             state["inflight"] = v.inflight().into();
             if let Some(mark) = args["console"].as_u64() {
-                let errors = v.console_since(mark).into_iter().filter(|l| l.level == "error");
+                let lines = v.console_lines();
+                let errors = since(&lines, v.console_mark(), mark).filter(|l| l.level == "error");
                 state["errors"] = errors.take(5).map(|l| mcp::clip(&l.text, 300)).collect::<Vec<_>>().into();
             }
             if let Some(mark) = args["network"].as_u64() {
-                let since = v.network_since(mark);
+                let lines = v.network_lines();
+                let since = since(&lines, v.network_mark(), mark);
                 // Páginas nuevas desde la marca: una carga tan rápida que no se ha visto en curso.
-                state["pages"] = since.iter().filter(|l| l.page()).count().into();
-                let failed = since.into_iter().filter(NetLine::failed);
-                state["failed"] = failed.take(5).map(|l| net_desc(&l, &url)).collect::<Vec<_>>().into();
+                state["pages"] = since.clone().filter(|l| l.page()).count().into();
+                let failed = since.filter(|l| l.failed());
+                state["failed"] = failed.take(5).map(|l| net_desc(l, &url)).collect::<Vec<_>>().into();
             }
         }
         Ok(vec![state])
     }
 
-    fn mcp_page(&self, id: usize, tool: &str, args: &Value, reply: Reply) {
+    fn mcp_page(&self, id: usize, client: &Client, tool: &str, args: &Value, reply: Reply) {
         let Some(w) = self.webs.get(&id) else { return reply.send(Err(format!("Browser pane {id} was closed."))) };
         // `web_drive` la ha creado: sin vista es que no hay WebKit.
         let Some(v) = w.view.as_ref() else {
@@ -316,15 +388,27 @@ impl App {
         };
         match tool {
             "browser_console" => {
-                let lines = v.console(args["clear"].as_bool().unwrap_or(false));
-                reply.send(Ok(vec![mcp::text(mcp::tail(&console_text(&lines), TEXT_MAX))]));
+                let errors = args["errors_only"].as_bool().unwrap_or(false);
+                let log = if errors { Log::Errors } else { Log::Console };
+                let text = log_read(client, id, log, args, &v.console_lines(), v.console_mark(), |lines| {
+                    console_text(lines, errors)
+                });
+                if args["clear"] == true {
+                    v.clear_console();
+                }
+                reply.send(Ok(vec![mcp::text(text)]));
             },
             "browser_network" => {
-                let (done, pending) = v.network(args["clear"].as_bool().unwrap_or(false));
                 let page = v.url().unwrap_or_else(|| w.url.clone());
                 let failed_only = args["failed_only"].as_bool().unwrap_or(false);
-                let text = network_text(&done, &pending, &page, failed_only);
-                reply.send(Ok(vec![mcp::text(mcp::tail(&text, TEXT_MAX))]));
+                let log = if failed_only { Log::Failed } else { Log::Network };
+                let text = log_read(client, id, log, args, &v.network_lines(), v.network_mark(), |lines| {
+                    network_text(lines, v.network_pending().values(), &page, failed_only)
+                });
+                if args["clear"] == true {
+                    v.clear_network();
+                }
+                reply.send(Ok(vec![mcp::text(text)]));
             },
             "browser_screenshot" => {
                 // Se ve o está aparcada (`web_drive`): solo falla con la ventana minimizada o la app
@@ -341,7 +425,7 @@ impl App {
                     <[f64; 4]>::try_from(v).ok()
                 });
                 let scale = args["scale"].as_f64().unwrap_or(1.0);
-                v.snapshot_area(rect, scale, move |r| reply.send(r.map(|png| vec![mcp::png(&png)])));
+                v.snapshot_area(rect, scale, move |r| reply.screenshot(r));
             },
             "_browser_rect" => {
                 let refs = v.refs();
@@ -356,7 +440,7 @@ impl App {
                     if let Ok(v) = &r {
                         refs.set(refs.get().max(v["n"].as_u64().unwrap_or(0)));
                     }
-                    reply.send(r.map(|v| vec![v]));
+                    reply.send(r.map(|v| vec![json!({"pane":id,"rect":v["rect"],"what":v["what"]})]));
                 });
             },
             "browser_eval" => {
@@ -365,7 +449,8 @@ impl App {
                     return reply.send(Err("Missing `script`.".into()));
                 }
                 let source = script.to_string();
-                v.eval(eval_bodies(script), move |r| reply.send(eval_result(&source, r)));
+                let max = budget(args, READ_DEFAULT);
+                v.eval(eval_bodies(script, max), move |r| reply.send(eval_result(&source, r, max)));
             },
             "browser_click" | "browser_fill" | "browser_press" | "browser_scroll" => {
                 let refs = v.refs();
@@ -392,23 +477,23 @@ impl App {
             // mirada o, en una página nueva, sus controles.
             "_browser_look" => {
                 let refs = v.refs();
-                let max = args["max"].as_u64().unwrap_or(3000);
-                let mode = args["mode"].as_str().unwrap_or("auto");
-                let o = json!({ "mode": mode, "max": max, "start": refs.get() });
+                let max = args["max"].as_u64().unwrap_or(mcp::LIST_MAX as u64);
+                let o = json!({ "mode": "auto", "client": client.id, "max": max, "start": refs.get() });
                 v.eval(page_body(&format!("JSON.stringify(M.snapshot({o}))")), move |r| {
                     let r = page_result(r).and_then(|t| snapshot_parse(&t, &refs));
-                    reply.send(r.map(|(text, mode)| vec![json!({ "text": text, "mode": mode })]))
+                    reply.send(r.map(|s| vec![json!({ "text": s.text, "mode": s.mode })]))
                 });
             },
-            _ => self.mcp_snapshot(w, v, args, reply),
+            _ => self.mcp_snapshot(w, v, client.id, args, reply),
         }
     }
 
-    fn mcp_snapshot(&self, w: &crate::webpane::WebPane, v: &WebView, args: &Value, reply: Reply) {
-        let mut head = format!("URL: {}", v.url().unwrap_or_else(|| w.url.clone()));
+    fn mcp_snapshot(&self, w: &crate::webpane::WebPane, v: &WebView, client: u64, args: &Value, reply: Reply) {
+        let mut head = format!("URL: {}", mcp::clip(&v.url().unwrap_or_else(|| w.url.clone()), 300));
         if let Some(t) = v.title() {
-            head.push_str(&format!("\nTitle: {t}"));
+            head.push_str(&format!("\nTitle: {}", mcp::clip(&t, 120)));
         }
+        let status_at = head.len();
         if v.loading() {
             head.push_str("\nStill loading.");
         }
@@ -417,28 +502,30 @@ impl App {
         }
         let errors = errors_since_load(v.console_lines().iter());
         if errors > 0 {
-            head.push_str(&format!("\nConsole: {errors} errors since the page loaded (see browser_console)."));
+            head.push_str(&format!("\nConsole errors: {errors}"));
         }
         let failed = failed_since_load(v.network_lines().iter());
         if failed > 0 {
-            head.push_str(&format!("\nNetwork: {failed} failed requests since the page loaded (see browser_network)."));
+            head.push_str(&format!("\nFailed requests: {failed}"));
         }
         let mut o = target(args).unwrap_or_else(|| json!({}));
+        o["max"] = budget(args, READ_DEFAULT).into();
+        o["offset"] = args["offset"].as_u64().unwrap_or(0).into();
+        o["client"] = client.into();
         if args["html"].as_bool().unwrap_or(false) {
             return v.eval(page_body(&format!("M.html({o})")), move |r| {
-                reply.send(page_result(r).map(|t| vec![mcp::text(format!("{head}\n\n{}", mcp::tail(&t, TEXT_MAX)))]))
+                reply.send(page_result(r).map(|t| vec![mcp::text(format!("{head}\n\n{t}"))]))
             });
         }
         let refs = v.refs();
         o["mode"] = snapshot_mode(args).into();
-        o["max"] = OUTLINE_MAX.into();
+        if let Some(filter) = args["filter"].as_str() {
+            o["filter"] = filter.into();
+        }
         o["start"] = refs.get().into();
         v.eval(page_body(&format!("JSON.stringify(M.snapshot({o}))")), move |r| {
             let r = page_result(r).and_then(|t| snapshot_parse(&t, &refs));
-            reply.send(r.map(|(t, mode)| {
-                let t = if t.is_empty() && mode == "diff" { "(no changes since your last look)".into() } else { t };
-                vec![mcp::text(format!("{head}\n\n{}", mcp::tail(&t, TEXT_MAX)))]
-            }))
+            reply.send(r.map(|s| vec![mcp::text(s.report(&head, status_at))]))
         });
     }
 }
@@ -481,14 +568,36 @@ fn page_result(r: Result<String, String>) -> Result<String, String> {
     }
 }
 
-/// Lo que devuelve `M.snapshot`: el esquema y cómo ha salido (`full`, `interactive`, `diff`); la
-/// siguiente referencia libre se guarda.
-fn snapshot_parse(json: &str, refs: &std::cell::Cell<u64>) -> Result<(String, String), String> {
-    let v: Value = serde_json::from_str(json).map_err(|e| format!("Bad outline from the page: {e}"))?;
-    if let Some(n) = v["n"].as_u64() {
-        refs.set(refs.get().max(n));
+/// Lo que devuelve `M.snapshot`. Cada conexión recuerda la URL y el título de su última vista.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Snapshot {
+    text: String,
+    #[serde(default)]
+    mode: String,
+    #[serde(default)]
+    same_page: bool,
+    n: u64,
+}
+
+impl Snapshot {
+    fn report(self, head: &str, status_at: usize) -> String {
+        // Los avisos de carga, consola y red siguen siendo relevantes aunque la URL no cambie.
+        let diff = self.mode == "diff";
+        let head = if diff && self.same_page { head[status_at..].trim_start() } else { head };
+        let text = if self.text.is_empty() && diff { "No changes.".into() } else { self.text };
+        if head.is_empty() {
+            text
+        } else {
+            format!("{head}\n\n{text}")
+        }
     }
-    Ok((v["text"].as_str().unwrap_or("").to_string(), v["mode"].as_str().unwrap_or("full").to_string()))
+}
+
+fn snapshot_parse(json: &str, refs: &std::cell::Cell<u64>) -> Result<Snapshot, String> {
+    let s: Snapshot = serde_json::from_str(json).map_err(|e| format!("Bad outline from the page: {e}"))?;
+    refs.set(refs.get().max(s.n));
+    Ok(s)
 }
 
 /// Qué esquema pide `browser_snapshot`: lo cambiado (`changes`), los controles (`interactive`) o
@@ -539,6 +648,9 @@ fn action_call(tool: &str, args: &Value, start: u64) -> Result<String, String> {
     let t = target(args);
     let mut a = t.clone().unwrap_or_else(|| json!({}));
     a["start"] = start.into();
+    if args["_batch"] == true {
+        a["batch"] = true.into();
+    }
     if let Some(n) = args["attempt"].as_u64() {
         a["attempt"] = n.into();
     }
@@ -575,7 +687,10 @@ fn action_call(tool: &str, args: &Value, start: u64) -> Result<String, String> {
             }
             let y = args["y"].as_f64();
             if t.is_none() && dir.is_none() && y.is_none() {
-                return Err("Pass `direction` (up, down, top or bottom), `y`, or a `ref`/`selector` to scroll into view.".into());
+                return Err(
+                    "Pass `direction` (up, down, top or bottom), `y`, or a `ref`/`selector` to scroll into view."
+                        .into(),
+                );
             }
             a["direction"] = dir.into();
             a["y"] = y.into();
@@ -619,7 +734,9 @@ fn parse_key(spec: &str) -> Result<Value, String> {
     }
     label.push(if key == " " { "Space" } else { &key });
     let label = label.join("+");
-    Ok(json!({ "key": key, "code": code, "keyCode": key_code, "shift": shift, "ctrl": ctrl, "alt": alt, "meta": meta, "label": label }))
+    Ok(
+        json!({ "key": key, "code": code, "keyCode": key_code, "shift": shift, "ctrl": ctrl, "alt": alt, "meta": meta, "label": label }),
+    )
 }
 
 /// `key`, `code` y `keyCode` de una tecla por su nombre o su carácter (teclado de EE. UU.).
@@ -683,10 +800,10 @@ fn key_names(name: &str, shift: bool) -> Option<(String, String, u32)> {
 /// JavaScript no llega), no se cumple aún; un selector inválido es un error.
 fn wait_check(v: &WebView, id: usize, args: &Value, reply: Reply) {
     let mut native: Vec<(bool, String)> = Vec::new();
-    if let Some(want) = args["url"].as_str().filter(|u| !u.trim().is_empty()) {
+    let gone = args["gone"] == true;
+    if let Some(want) = args["url"].as_str().map(str::trim).filter(|u| !u.is_empty()) {
         let now = v.url().unwrap_or_default();
-        let ok = now.contains(want.trim());
-        native.push((ok, if ok { format!("the URL is {now}") } else { format!("the URL is {now}, without {want:?}") }));
+        native.push(url_check(&now, want, gone));
     }
     let idle = args["network_idle"].as_bool().unwrap_or(false);
     if idle && v.loading() {
@@ -708,7 +825,7 @@ fn wait_check(v: &WebView, id: usize, args: &Value, reply: Reply) {
     if js.as_object().is_none_or(|o| o.is_empty()) {
         return reply.send(Ok(answer(native, None)));
     }
-    js["gone"] = args["gone"].as_bool().unwrap_or(false).into();
+    js["gone"] = gone.into();
     v.eval(page_body(&format!("M.check({js})")), move |r| {
         let page = match r {
             Ok(t) => match t.strip_prefix(EVAL_THREW) {
@@ -725,16 +842,35 @@ fn wait_check(v: &WebView, id: usize, args: &Value, reply: Reply) {
     });
 }
 
+fn url_check(now: &str, want: &str, gone: bool) -> (bool, String) {
+    let has = now.contains(want);
+    let condition = if has { "contains" } else { "lacks" };
+    (has != gone, format!("URL {} {condition} {:?}", mcp::clip(now, 300), mcp::clip(want, 100)))
+}
+
 /// Cuerpos para `browser_eval`: primero como expresión (`document.title`) y, si no lo es, como
 /// cuerpo de función (con `return`). El valor sale ya en texto (`SERIALIZE_JS`).
 ///
 /// Lo que lanza el script al ejecutarse vuelve como texto marcado con `EVAL_THREW`: así un error
 /// de WebKit es siempre de sintaxis (no se ha ejecutado nada) y probar el siguiente cuerpo no
 /// repite nada (un clic, un `fetch`).
-fn eval_bodies(script: &str) -> Vec<String> {
+fn eval_bodies(script: &str, max: usize) -> Vec<String> {
+    // Recortar antes de cruzar el proceso de WebKit. Dos unidades UTF-16 por carácter como
+    // máximo y uno extra para que eval_result pueda detectar e indicar el recorte exacto.
+    let units = 2 * (max + 1);
     let wrap = |inner: &str| {
         format!(
-            "{SERIALIZE_JS}\nlet __midtermValue;\ntry {{\n__midtermValue = await (async () => {{\n{inner}\n}})();\n}} catch (e) {{\nreturn '{EVAL_THREW}' + (e instanceof Error ? `${{e.name}}: ${{e.message}}` : __midtermSerialize(e));\n}}\nreturn __midtermSerialize(__midtermValue);"
+            r#"{SERIALIZE_JS}
+let __midtermValue;
+try {{
+  __midtermValue = await (async () => {{
+{inner}
+  }})();
+}} catch (e) {{
+  const msg = e instanceof Error ? `${{e.name}}: ${{e.message}}` : __midtermSerialize(e);
+  return '{EVAL_THREW}' + msg.slice(0, {units}).toWellFormed();
+}}
+return __midtermSerialize(__midtermValue).slice(0, {units}).toWellFormed();"#
         )
     };
     let expr = script.trim().trim_end_matches(';');
@@ -745,19 +881,60 @@ fn eval_bodies(script: &str) -> Vec<String> {
 const EVAL_THREW: &str = "\u{1}";
 
 /// Lo que devuelve `browser_eval`, con pistas para lo que suele confundir.
-fn eval_result(script: &str, r: Result<String, String>) -> Outcome {
+fn eval_result(script: &str, r: Result<String, String>, max: usize) -> Outcome {
     let text = r.map_err(|e| match e.contains("SyntaxError") {
         true => format!("{e} (the script is not valid JavaScript)"),
         false => e,
     })?;
     if let Some(e) = text.strip_prefix(EVAL_THREW) {
-        return Err(mcp::tail(e, TEXT_MAX));
+        return Err(mcp::clip(e, max));
     }
     let returns = script.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).any(|w| w == "return");
     if text == "undefined" && !returns {
         return Ok(vec![mcp::text("undefined (statements give no value: add `return` to the last one)")]);
     }
-    Ok(vec![mcp::text(mcp::tail(&text, TEXT_MAX))])
+    let mut result = mcp::clip(&text, max);
+    if result != text {
+        result.push_str(" [truncated: narrow script or raise max_chars]");
+    }
+    Ok(vec![mcp::text(result)])
+}
+
+/// Entradas conservadas desde la marca, sin copiar sus cadenas en cada sondeo.
+fn since<T>(q: &VecDeque<T>, total: u64, mark: u64) -> std::collections::vec_deque::Iter<'_, T> {
+    let start = q.len().saturating_sub(total.saturating_sub(mark) as usize);
+    q.range(start..)
+}
+
+fn log_read<T>(
+    client: &Client,
+    pane: usize,
+    log: Log,
+    args: &Value,
+    lines: &VecDeque<T>,
+    total: u64,
+    render: impl FnOnce(std::collections::vec_deque::Iter<'_, T>) -> String,
+) -> String {
+    let last = client.previous_read(pane, log, total).filter(|_| args["changes"] == true);
+    let missed = last.map_or(0, |m| (total - m).saturating_sub(lines.len() as u64));
+    let text = render(since(lines, total, last.unwrap_or(0)));
+    let report = if text.is_empty() {
+        match (last, log) {
+            (Some(_), _) => "No changes.",
+            (_, Log::Console) => "No console messages.",
+            (_, Log::Errors) => "No console errors.",
+            (_, Log::Network) => "No fetch or XMLHttpRequest requests yet.",
+            (_, Log::Failed) => "No failed requests.",
+        }
+        .into()
+    } else {
+        mcp::tail(&text, budget(args, LOG_DEFAULT))
+    };
+    if missed > 0 {
+        format!("[{missed} earlier entries unavailable]\n{report}")
+    } else {
+        report
+    }
 }
 
 /// Errores de consola desde la última carga de página.
@@ -793,23 +970,46 @@ fn short_url(url: &str, page: &str) -> String {
 
 /// Una petición en una línea: `POST /api/save → 500 (120 ms)`.
 fn net_desc(l: &NetLine, page: &str) -> String {
+    net_run(&[l], page)
+}
+
+/// Un sondeo repetido conserva la cantidad, el estado y el intervalo de latencias.
+fn net_run(group: &[&NetLine], page: &str) -> String {
+    let l = group[0];
     let outcome = match (l.status, l.error.as_str()) {
         (_, e) if !e.is_empty() => format!("failed: {}", mcp::clip(e, 200)),
         (0, _) => "opaque response (no-cors)".into(),
         (s, _) => s.to_string(),
     };
     let xhr = if l.kind == "xhr" { ", xhr" } else { "" };
-    format!("{} {} → {outcome} ({} ms{xhr})", l.method, short_url(&l.url, page), l.ms)
+    let repeats = if group.len() > 1 { format!(" ×{}", group.len()) } else { String::new() };
+    let (min, max) = group.iter().fold((l.ms, l.ms), |(min, max), r| (min.min(r.ms), max.max(r.ms)));
+    let time = if min == max { min.to_string() } else { format!("{min}–{max}") };
+    format!("{} {} → {outcome}{repeats} ({time} ms{xhr})", l.method, short_url(&l.url, page))
 }
 
-fn network_text(done: &[NetLine], pending: &[NetPending], page: &str, failed_only: bool) -> String {
+fn network_text<'a, 'b>(
+    done: impl IntoIterator<Item = &'a NetLine>,
+    pending: impl ExactSizeIterator<Item = &'b NetPending>,
+    page: &str,
+    failed_only: bool,
+) -> String {
     let mut out = Vec::new();
     // Con `failed_only`, la marca de una página solo si le sigue algo.
     let mut mark = None;
-    for l in done {
+    let done: Vec<_> = done.into_iter().collect();
+    for group in done.chunk_by(|a, b| {
+        !a.page()
+            && a.kind == b.kind
+            && a.status == b.status
+            && a.method == b.method
+            && a.url == b.url
+            && a.error == b.error
+    }) {
+        let l = group[group.len() - 1];
         let ago = secs(l.at.elapsed());
         if l.page() {
-            let line = format!("── page loaded {ago} ago: {} ──", l.url);
+            let line = format!("Page -{ago} {}", mcp::clip(&l.url, 200));
             if failed_only {
                 mark = Some(line);
             } else {
@@ -821,34 +1021,37 @@ fn network_text(done: &[NetLine], pending: &[NetPending], page: &str, failed_onl
             continue;
         }
         out.extend(mark.take());
-        out.push(format!("[{ago} ago] {}", net_desc(l, page)));
+        out.push(format!("-{ago} {}", net_run(group, page)));
     }
-    if !failed_only && !pending.is_empty() {
+    if !failed_only && pending.len() > 0 {
         out.push(format!("In flight ({}):", pending.len()));
-        for p in pending.iter().take(20) {
+        for p in pending.take(20) {
             out.push(format!("  {} {} (for {})", p.method, short_url(&p.url, page), secs(p.since.elapsed())));
         }
-    }
-    if out.is_empty() {
-        return if failed_only { "No failed requests." } else { "No fetch or XMLHttpRequest requests yet." }.into();
     }
     out.join("\n")
 }
 
-fn console_text(lines: &[ConsoleLine]) -> String {
-    if lines.is_empty() {
-        return "No console messages.".into();
-    }
-    let out: Vec<String> = lines
-        .iter()
-        .map(|l| {
-            let ago = secs(l.at.elapsed());
-            match l.level.as_str() {
-                "page" => format!("── page loaded {ago} ago: {} ──", l.text),
-                level => format!("[{level}, {ago} ago] {}", l.text),
+fn console_text<'a>(lines: impl IntoIterator<Item = &'a ConsoleLine>, errors_only: bool) -> String {
+    let mut out = Vec::new();
+    let mut page = None;
+    let lines: Vec<_> = lines.into_iter().collect();
+    for group in lines.chunk_by(|a, b| a.level != "page" && a.level == b.level && a.text == b.text) {
+        let l = &group[group.len() - 1];
+        let ago = secs(l.at.elapsed());
+        if l.level == "page" {
+            let mark = format!("Page -{ago} {}", mcp::clip(&l.text, 200));
+            if errors_only {
+                page = Some(mark);
+            } else {
+                out.push(mark);
             }
-        })
-        .collect();
+        } else if !errors_only || l.level == "error" {
+            out.extend(page.take());
+            let repeats = if group.len() > 1 { format!(" ×{}", group.len()) } else { String::new() };
+            out.push(format!("[{}{} -{ago}] {}", l.level, repeats, l.text));
+        }
+    }
     out.join("\n")
 }
 
@@ -857,8 +1060,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn budgets_keep_the_command_and_the_latest_output() {
+        assert_eq!(budget(&json!({}), READ_DEFAULT), READ_DEFAULT);
+        assert_eq!(budget(&json!({"max_chars":0}), LOG_DEFAULT), 1);
+        assert_eq!(budget(&json!({"max_chars":100_000}), READ_DEFAULT), TEXT_MAX);
+        let output = "ejemplo\n".repeat(500) + "falló 😿";
+        let part = command_block("bun test", "exit 1", &output, 100);
+        assert!(part.starts_with("$ bun test\n[exit 1]"));
+        assert!(part.contains("omitted") && part.ends_with("falló 😿"));
+        let value = eval_result("data", Ok("hola😺mundo".into()), 5).unwrap();
+        assert!(value[0]["text"].as_str().unwrap().starts_with("hola😺… [truncated"));
+    }
+
+    #[test]
+    fn terminal_deltas_ignore_truncation_but_keep_repeated_errors_and_exit() {
+        let client = Client::new(1, vec![]);
+        let key = (3, TerminalView::Commands(3), 100);
+        let read = |id, status, output: &str| {
+            let mark = CommandMark::new(id, "bun dev", status, output);
+            let last = client.remember_command(key, mark, true);
+            command_update(last, mark, "bun dev", status, output, key.2)
+        };
+        let mut output = "GET /home 200\n".repeat(800) + "OK";
+        assert!(read(1, "running for 1.0 s", &output).contains("omitted"));
+        for _ in 0..3 {
+            output.push_str("\nGET /pedidos 500");
+            assert_eq!(read(1, "running for 12 s", &output), "GET /pedidos 500");
+        }
+        assert_eq!(read(1, "running for 15 s", &output), "");
+        assert_eq!(read(1, "exit 1 · 20 s", &output), "$ bun dev\n[exit 1 · 20 s]");
+        assert!(read(2, "running for 1.0 s", &output).contains("omitted"));
+        assert!(read(2, "running for 1.0 s", "redibujado").ends_with("\nredibujado"));
+        assert_eq!(read(2, "exit 0", "redibujado\n¡Listo!"), "$ bun dev\n[exit 0]\n¡Listo!");
+    }
+
+    #[test]
+    fn polls_and_actions_do_not_resend_the_entire_page_helper() {
+        let check = &page_body("M.check({})")[0];
+        let click = &action_body("M.click({})")[0];
+        for body in [check, click] {
+            assert!(body.contains("__midtermPage"));
+            assert!(body.len() < 512);
+        }
+    }
+
+    #[test]
     fn eval_tries_an_expression_then_a_body() {
-        let b = eval_bodies("document.title;");
+        let b = eval_bodies("document.title;", READ_DEFAULT);
         assert_eq!(b.len(), 2);
         assert!(b[0].contains("return (\ndocument.title\n);"));
         assert!(b[1].contains("\ndocument.title;\n"));
@@ -866,10 +1114,14 @@ mod tests {
 
     #[test]
     fn eval_results_and_hints() {
+        let eval_result = |s: &str, r| super::eval_result(s, r, READ_DEFAULT);
         assert_eq!(eval_result("1", Ok("1".into())).unwrap()[0]["text"], "1");
         let thrown = eval_result("x()", Ok(format!("{EVAL_THREW}ReferenceError: x"))).unwrap_err();
         assert_eq!(thrown, "ReferenceError: x");
-        assert!(eval_result("a(); b()", Ok("undefined".into())).unwrap()[0]["text"].as_str().unwrap().contains("return"));
+        assert!(eval_result("a(); b()", Ok("undefined".into())).unwrap()[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("return"));
         assert_eq!(eval_result("return f()", Ok("undefined".into())).unwrap()[0]["text"], "undefined");
         assert!(eval_result("foo(", Err("SyntaxError: x".into())).unwrap_err().contains("not valid"));
     }
@@ -903,7 +1155,9 @@ mod tests {
         let call = action_call("browser_click", &json!({ "ref": "@e2", "double": true }), 7).unwrap();
         assert_eq!(call, r#"M.click({"double":true,"ref":"e2","start":7})"#);
         // El número de intento llega a la página (el primero marca desde cuándo esperar).
-        assert!(action_call("browser_click", &json!({ "ref": "e2", "attempt": 3 }), 0).unwrap().contains(r#""attempt":3"#));
+        assert!(action_call("browser_click", &json!({ "ref": "e2", "attempt": 3 }), 0)
+            .unwrap()
+            .contains(r#""attempt":3"#));
         assert!(action_call("browser_click", &json!({}), 0).unwrap_err().contains("text"));
         let call = action_call("browser_click", &json!({ "text": "Sign in" }), 0).unwrap();
         assert!(call.contains(r#""text":"Sign in""#));
@@ -911,7 +1165,9 @@ mod tests {
         let call = action_call("browser_fill", &json!({ "selector": "#q", "value": "hola" }), 0).unwrap();
         assert!(call.starts_with("M.fill(") && call.contains(r#""value":"hola""#) && call.contains(r#""clear":true"#));
         // Por texto, solo campos.
-        assert!(action_call("browser_fill", &json!({ "text": "Email", "value": "a" }), 0).unwrap().contains(r#""field":true"#));
+        assert!(action_call("browser_fill", &json!({ "text": "Email", "value": "a" }), 0)
+            .unwrap()
+            .contains(r#""field":true"#));
         let call = action_call("browser_fill", &json!({ "ref": "e1", "value": true, "submit": true }), 0).unwrap();
         assert!(call.contains(r#""value":"true""#) && call.contains(r#""submit":true"#));
         let call = action_call("browser_fill", &json!({ "ref": "e1", "value": 42, "clear": false }), 0).unwrap();
@@ -927,20 +1183,31 @@ mod tests {
         assert!(action_call("browser_scroll", &json!({ "ref": "e5" }), 0).is_ok());
         assert!(action_call("browser_scroll", &json!({ "y": 0 }), 0).is_ok());
         assert!(action_call("browser_scroll", &json!({}), 0).is_err());
-        assert!(action_call("browser_scroll", &json!({ "direction": "sideways" }), 0).unwrap_err().contains("direction"));
+        assert!(action_call("browser_scroll", &json!({ "direction": "sideways" }), 0)
+            .unwrap_err()
+            .contains("direction"));
     }
 
     #[test]
     fn keys() {
         let k = |s: &str| parse_key(s).unwrap();
         let enter = k("Enter");
-        assert_eq!((enter["key"].as_str(), enter["code"].as_str(), enter["keyCode"].as_u64()), (Some("Enter"), Some("Enter"), Some(13)));
+        assert_eq!(
+            (enter["key"].as_str(), enter["code"].as_str(), enter["keyCode"].as_u64()),
+            (Some("Enter"), Some("Enter"), Some(13))
+        );
         assert_eq!(k("return")["key"], "Enter");
         assert_eq!(k("esc")["key"], "Escape");
         let tab = k("shift+tab");
-        assert_eq!((tab["key"].as_str(), tab["shift"].as_bool(), tab["label"].as_str()), (Some("Tab"), Some(true), Some("Shift+Tab")));
+        assert_eq!(
+            (tab["key"].as_str(), tab["shift"].as_bool(), tab["label"].as_str()),
+            (Some("Tab"), Some(true), Some("Shift+Tab"))
+        );
         let all = k("Cmd+Shift+a");
-        assert_eq!((all["key"].as_str(), all["code"].as_str(), all["meta"].as_bool()), (Some("A"), Some("KeyA"), Some(true)));
+        assert_eq!(
+            (all["key"].as_str(), all["code"].as_str(), all["meta"].as_bool()),
+            (Some("A"), Some("KeyA"), Some(true))
+        );
         assert_eq!(all["label"], "Shift+Meta+A");
         assert_eq!(k("Control + a")["ctrl"], true);
         assert_eq!((k("a")["key"].as_str(), k("a")["keyCode"].as_u64()), (Some("a"), Some(65)));
@@ -970,7 +1237,8 @@ mod tests {
 
         let refs = std::cell::Cell::new(10);
         let parsed = snapshot_parse(r#"{"text":"@e11 button \"Go\"","n":11,"mode":"diff"}"#, &refs).unwrap();
-        assert_eq!(parsed, ("@e11 button \"Go\"".into(), "diff".into()));
+        assert_eq!(parsed.text, "@e11 button \"Go\"");
+        assert_eq!(parsed.mode, "diff");
         assert_eq!(refs.get(), 11);
         // La cuenta no baja (otro esquema de una página nueva, que empezó en la nuestra).
         snapshot_parse(r#"{"text":"","n":3}"#, &refs).unwrap();
@@ -986,10 +1254,32 @@ mod tests {
         assert_eq!(snapshot_mode(&json!({})), "full");
         assert!(action_body("M.click({})")[0].contains("M.watch()"));
         // El JavaScript de la página es una expresión con todas las funciones que se llaman.
-        assert!(PAGE_JS.trim_end().ends_with("})()"));
+        let page = include_str!("mcppage.js");
+        assert!(page.trim_end().ends_with("})()"));
         for f in ["snapshot", "html", "click", "fill", "press", "scroll", "check", "watch"] {
-            assert!(PAGE_JS.contains(&format!("const {f} = ")), "{f}");
+            assert!(page.contains(&format!("const {f} = ")), "{f}");
         }
+    }
+
+    #[test]
+    fn changes_omit_an_unchanged_address_but_keep_status_and_errors() {
+        let head = "URL: https://example.org/\nTitle: Example";
+        let with_error = format!("{head}\nConsole errors: 2");
+        let diff = |same_page| Snapshot { text: String::new(), mode: "diff".into(), same_page, n: 1 };
+        assert_eq!(diff(true).report(head, head.len()), "No changes.");
+        assert_eq!(diff(true).report(&with_error, head.len()), "Console errors: 2\n\nNo changes.");
+        assert!(diff(false).report(head, head.len()).starts_with(head));
+        let refs = std::cell::Cell::new(0);
+        let changed = snapshot_parse(r#"{"text":"Saved","n":1,"mode":"diff","samePage":true}"#, &refs).unwrap();
+        assert_eq!(changed.report(head, head.len()), "Saved");
+    }
+
+    #[test]
+    fn wait_can_confirm_a_redirect_away_from_a_url() {
+        assert!(url_check("/login", "login", false).0);
+        assert!(!url_check("/login", "login", true).0);
+        assert!(url_check("/dashboard", "login", true).0);
+        assert!(!url_check("/dashboard", "login", false).0);
     }
 
     fn net(kind: &str, method: &str, url: &str, status: u16, error: &str) -> NetLine {
@@ -1005,9 +1295,18 @@ mod tests {
         assert_eq!(short_url("http://localhost:30001/api", page), "http://localhost:30001/api");
         assert_eq!(short_url("https://cdn.example.com/a.js", page), "https://cdn.example.com/a.js");
 
-        assert_eq!(net_desc(&net("fetch", "GET", "http://localhost:3000/api", 200, ""), page), "GET /api → 200 (12 ms)");
-        assert_eq!(net_desc(&net("xhr", "POST", "http://localhost:3000/s", 500, ""), page), "POST /s → 500 (12 ms, xhr)");
-        assert_eq!(net_desc(&net("fetch", "GET", "http://a/b", 0, "Load failed"), page), "GET http://a/b → failed: Load failed (12 ms)");
+        assert_eq!(
+            net_desc(&net("fetch", "GET", "http://localhost:3000/api", 200, ""), page),
+            "GET /api → 200 (12 ms)"
+        );
+        assert_eq!(
+            net_desc(&net("xhr", "POST", "http://localhost:3000/s", 500, ""), page),
+            "POST /s → 500 (12 ms, xhr)"
+        );
+        assert_eq!(
+            net_desc(&net("fetch", "GET", "http://a/b", 0, "Load failed"), page),
+            "GET http://a/b → failed: Load failed (12 ms)"
+        );
         assert!(net_desc(&net("fetch", "GET", "http://a/b", 0, ""), page).contains("opaque"));
 
         let lines = [
@@ -1018,18 +1317,32 @@ mod tests {
             net("fetch", "POST", "http://localhost:3000/save", 500, ""),
         ];
         assert_eq!(failed_since_load(lines.iter()), 1);
-        let all = network_text(&lines, &[], page, false);
+        let all = network_text(&lines, [].iter(), page, false);
         assert_eq!(all.lines().count(), 5);
-        assert!(all.contains("── page loaded") && all.contains("GET /ok → 200"));
+        assert!(all.contains("Page -") && all.contains("GET /ok → 200"));
         // Solo las fallidas, con la marca de su página (la de la que no falló nada no sale).
-        let failed = network_text(&lines, &[], page, true);
+        let failed = network_text(&lines, [].iter(), page, true);
         let failed: Vec<&str> = failed.lines().collect();
         assert_eq!(failed.len(), 3);
-        assert!(failed[0].contains("/old → 404") && failed[1].starts_with("── page") && failed[2].contains("/save → 500"));
-        let pending = [NetPending { since: Instant::now(), kind: "fetch".into(), method: "GET".into(), url: "http://localhost:3000/slow".into() }];
-        assert!(network_text(&[], &pending, page, false).contains("In flight (1):\n  GET /slow"));
-        assert_eq!(network_text(&[], &pending, page, true), "No failed requests.");
-        assert!(network_text(&[], &[], page, false).starts_with("No fetch"));
+        assert!(
+            failed[0].contains("/old → 404") && failed[1].starts_with("Page -") && failed[2].contains("/save → 500")
+        );
+        let pending = [NetPending {
+            since: Instant::now(),
+            kind: "fetch".into(),
+            method: "GET".into(),
+            url: "http://localhost:3000/slow".into(),
+        }];
+        assert!(network_text(&[], pending.iter(), page, false).contains("In flight (1):\n  GET /slow"));
+        assert!(network_text(&[], pending.iter(), page, true).is_empty());
+        let client = Client::new(1, vec![]);
+        let empty = |log| {
+            log_read(&client, 1, log, &json!({}), &VecDeque::<NetLine>::new(), 0, |lines| {
+                network_text(lines, [].iter(), page, log == Log::Failed)
+            })
+        };
+        assert_eq!(empty(Log::Failed), "No failed requests.");
+        assert!(empty(Log::Network).starts_with("No fetch"));
     }
 
     #[test]
@@ -1037,6 +1350,55 @@ mod tests {
         let l = |level: &str| ConsoleLine { at: Instant::now(), level: level.into(), text: String::new() };
         assert_eq!(errors_since_load([l("error"), l("page"), l("log"), l("error")].iter()), 1);
         assert_eq!(errors_since_load([l("error"), l("warn")].iter()), 1);
-        assert!(console_text(&[l("page"), l("warn")]).contains("[warn,"));
+        let logs = [l("page"), l("warn"), l("warn"), l("error")];
+        assert!(console_text(&logs, false).contains("[warn ×2"));
+        let errors = console_text(&logs, true);
+        assert!(errors.contains("Page -") && errors.contains("[error") && !errors.contains("warn"));
+        assert!(console_text(&logs[..3], true).is_empty());
+    }
+
+    #[test]
+    fn since_takes_what_came_after_the_mark() {
+        let q: VecDeque<u32> = [5, 6, 7].into_iter().collect();
+        assert!(since(&q, 7, 5).copied().eq([6, 7]));
+        assert!(since(&q, 7, 7).next().is_none());
+        assert!(since(&q, 10, 0).copied().eq([5, 6, 7]));
+    }
+
+    #[test]
+    fn network_groups_repeated_polls_without_hiding_status_or_duration() {
+        let poll = net("fetch", "GET", "/poll", 200, "");
+        let mut lines = vec![poll; 50];
+        lines[25].ms = 123;
+        lines.push(net("fetch", "GET", "/poll", 503, ""));
+        lines.push(net("fetch", "GET", "/poll", 200, ""));
+        let summary = network_text(&lines, [].iter(), "/", false);
+        assert_eq!(summary.lines().count(), 3);
+        assert!(summary.contains("GET /poll → 200 ×50 (12–123 ms)"));
+        assert!(summary.contains("503"));
+        assert!(summary.ends_with("200 (12 ms)"));
+    }
+
+    #[test]
+    fn log_changes_are_local_to_each_connection_pane_and_filter() {
+        let first = Client::new(1, vec![]);
+        let second = Client::new(2, vec![]);
+        let line = |s: &str| ConsoleLine { at: Instant::now(), level: "log".into(), text: s.into() };
+        let mut lines = VecDeque::from([line("old")]);
+        let read = |client: &Client, pane, log, lines: &VecDeque<ConsoleLine>, total, changes| {
+            log_read(client, pane, log, &json!({"changes":changes}), lines, total, |lines| {
+                console_text(lines, log == Log::Errors)
+            })
+        };
+        assert!(read(&first, 1, Log::Console, &lines, 1, false).contains("old"));
+        assert_eq!(read(&first, 1, Log::Console, &lines, 1, true), "No changes.");
+        assert_eq!(read(&first, 1, Log::Errors, &lines, 1, true), "No console errors.");
+        lines.push_back(line("new"));
+        let delta = read(&first, 1, Log::Console, &lines, 2, true);
+        assert!(delta.contains("new") && !delta.contains("old"));
+        assert!(read(&first, 2, Log::Console, &lines, 2, true).contains("old"));
+        assert!(read(&second, 1, Log::Console, &lines, 2, true).contains("old"));
+        assert!(read(&first, 1, Log::Console, &lines, 9, true).contains("5 earlier entries unavailable"));
+        assert!(read(&first, 1, Log::Console, &lines, 2, true).contains("old"));
     }
 }

@@ -142,10 +142,24 @@ For another agent, add the stdio server `/Applications/Midterm.app/Contents/MacO
 - `browser_scroll` scrolls the page or brings an element into view.
 - `browser_wait` waits for an element, text, a URL or an idle network.
 - `browser_batch` chains up to 20 of these steps in one call and stops at the first failure.
-- `browser_screenshot` captures the visible page or a single element in CSS pixels.
+- `browser_screenshot` captures the viewport at 75% or a single element at full size. Use `scale: 1` for a full-size viewport.
 - `browser_console` reports console messages, uncaught errors, rejected promises and failed resources.
 - `browser_network` lists `fetch` and `XMLHttpRequest` requests with their status and duration.
 - `browser_eval` runs JavaScript with support for `await` and returns JSON, for anything the other tools don’t cover.
+
+#### Use fewer tokens when checking a page
+
+`browser_navigate` lists controls with refs such as `@e3`. Subsequent actions report what changed. When you know the steps, group them with `browser_batch`. A batch confirms completed steps together and keeps individual warnings. End with `snapshot` to choose what to read. This example submits a search, waits for results and returns just the list.
+
+```json
+{"steps":[{"tool":"fill","text":"Search","value":"midterm","submit":true},{"tool":"wait","selector":"#results"},{"tool":"snapshot","selector":"#results","max_chars":800}]}
+```
+
+- Use `snapshot: false` to skip automatic summaries. Errors and explicit reads still appear. Cancelling a wait or batch stops the remaining steps.
+- In `browser_snapshot`, use `interactive: true` for controls and status messages or `filter: "Invoice 23"` to find a table row with its buttons. The full outline includes link URLs, options and field values, except passwords.
+- Set `changes: true` on `browser_snapshot`, `browser_console`, `browser_network` or `read_pane` for updates since the same agent’s last read in that pane with matching filters. The first read sets the baseline. With shell integration, terminal updates include appended output and command status changes. If a command rewrites its output, you get the current block again.
+- Pane output, outlines, HTML and JavaScript results default to 6,000 characters. Console and network logs default to the last 3,000. Set `max_chars` up to 60,000. To continue an outline or HTML result, repeat the query with the returned `offset`.
+- Use `errors_only: true` in the console or `failed_only: true` in the network log to focus on failures. Logs group consecutive repeats. Repeated requests with the same outcome show a count and a latency range.
 
 #### How the connection works
 

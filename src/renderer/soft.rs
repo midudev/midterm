@@ -208,6 +208,7 @@ pub fn repaint(t: &mut Target, dmg: &Damage, sc: &Scene, cursor: bool, sprites: 
         }
     });
     let area = |i: &[f32]| [i[0], i[1], i[0] + i[2], i[1] + i[3]];
+    let mut ink = Ink::default();
     for (i, l) in sc.frame.layers.iter().enumerate() {
         if i == L_CURSOR && !cursor {
             continue;
@@ -221,7 +222,7 @@ pub fn repaint(t: &mut Target, dmg: &Damage, sc: &Scene, cursor: bool, sprites: 
             dmg.each(size, area(r), |clip| rect(t, clip, [0.0, 0.0], r, &Flat::of(r)));
         }
         for g in l.glyphs.chunks_exact(GLYPH_STRIDE) {
-            dmg.each(size, area(g), |clip| glyph(t, clip, [0.0, 0.0], sc, g));
+            dmg.each(size, area(g), |clip| glyph(t, clip, [0.0, 0.0], sc, g, &mut ink));
         }
     }
 }
@@ -281,6 +282,7 @@ pub fn paint(t: &mut Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, cur
     let (fx0, fx1) = (clip[0] as f32 + origin[0], clip[2] as f32 + origin[0]);
     let visible = |i: &[f32]| i[1] < fy1 && i[1] + i[3] > fy0 && i[0] < fx1 && i[0] + i[2] > fx0;
     let f = sc.frame;
+    let mut ink = Ink::default();
     for (i, l) in f.layers.iter().enumerate() {
         if i == L_CURSOR && !cursor {
             continue;
@@ -292,7 +294,7 @@ pub fn paint(t: &mut Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, cur
             rect(t, clip, origin, r, &Flat::of(r));
         }
         for g in l.glyphs.chunks_exact(GLYPH_STRIDE).filter(|g| visible(g)) {
-            glyph(t, clip, origin, sc, g);
+            glyph(t, clip, origin, sc, g, &mut ink);
         }
     }
 }
@@ -414,9 +416,45 @@ fn rect(t: &mut Target, clip: [usize; 4], origin: [f32; 2], r: &[f32], flat: &Fl
     }
 }
 
+/// Cuando se repite el color del texto, basta con mezclar cada cobertura de la máscara una
+/// vez sobre el mismo fondo. La esquina del glifo solo propone un fondo: se comprueba cada
+/// píxel por si cae sobre una selección, un borde u otra letra.
+struct Ink {
+    fg: [f32; 4],
+    bg: [u8; 4],
+    run: usize,
+    table: [[u8; 4]; 256],
+}
+
+impl Default for Ink {
+    fn default() -> Self {
+        Self { fg: [0.0; 4], bg: [0; 4], run: 0, table: [[0; 4]; 256] }
+    }
+}
+
+impl Ink {
+    fn prepare(&mut self, fg: [f32; 4], bg: [u8; 4], mask: impl Fn(&mut [u8; 4], u8)) -> bool {
+        // En tramos cortos de colores distintos cuesta más preparar la tabla que mezclar.
+        const MIN: usize = 6;
+        if self.fg != fg {
+            self.fg = fg;
+            self.run = 0;
+        }
+        self.run += 1;
+        if self.run == MIN {
+            self.bg = bg;
+            for (m, p) in self.table.iter_mut().enumerate() {
+                *p = bg;
+                mask(p, m as u8);
+            }
+        }
+        self.run >= MIN
+    }
+}
+
 /// Un glifo (x y w h u0 v0 u1 v1 r g b a tipo a_derecha), como `glyph_fs`. Las imágenes (tipo 2)
 /// se pintan si la escena trae una (`Scene::image`).
-fn glyph(t: &mut Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, g: &[f32]) {
+fn glyph(t: &mut Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, g: &[f32], ink: &mut Ink) {
     let (x, y, w, h) = (g[0] - origin[0], g[1] - origin[1], g[2], g[3]);
     let (x0, x1) = (edge(x, clip[0], clip[2]), edge(x + w, clip[0], clip[2]));
     let (y0, y1) = (edge(y, clip[1], clip[3]), edge(y + h, clip[1], clip[3]));
@@ -447,6 +485,15 @@ fn glyph(t: &mut Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, g: &[f3
         if fits(tu, x0, x1) && fits(tv, y0, y1) {
             let solid = (a0 >= 1.0).then(|| [quant(rgb[2]), quant(rgb[1]), quant(rgb[0]), 255]);
             let n = x1 - x0;
+            let mask = |p: &mut [u8; 4], m: u8| match (m, solid) {
+                (0, _) => {},
+                (255, Some(px)) => *p = px,
+                (m, _) => {
+                    let a = UNORM[m as usize] * a0;
+                    blend(p, [rgb[0] * a, rgb[1] * a, rgb[2] * a, a]);
+                },
+            };
+            let cached = !colored && ink.prepare([rgb[0], rgb[1], rgb[2], a0], *t.pixel(x0, y0), mask);
             for py in y0..y1 {
                 let row = (py as isize + tv) as usize * size + (x0 as isize + tu) as usize;
                 let dst = t.span(py, x0, x1).as_chunks_mut::<4>().0;
@@ -456,16 +503,17 @@ fn glyph(t: &mut Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, g: &[f3
                             blend(p, [UNORM[c[0] as usize] * a0, UNORM[c[1] as usize] * a0, UNORM[c[2] as usize] * a0, UNORM[c[3] as usize] * a0]);
                         }
                     }
+                } else if cached {
+                    for (p, &m) in dst.iter_mut().zip(&atlas[row..row + n]) {
+                        if *p == ink.bg {
+                            *p = ink.table[m as usize];
+                        } else {
+                            mask(p, m);
+                        }
+                    }
                 } else {
                     for (p, &m) in dst.iter_mut().zip(&atlas[row..row + n]) {
-                        match (m, solid) {
-                            (0, _) => {},
-                            (255, Some(px)) => *p = px,
-                            (m, _) => {
-                                let a = UNORM[m as usize] * a0;
-                                blend(p, [rgb[0] * a, rgb[1] * a, rgb[2] * a, a]);
-                            },
-                        }
+                        mask(p, m);
                     }
                 }
             }
@@ -575,6 +623,32 @@ mod tests {
             rect(&mut Target { px: &mut got, stride: w * 4, w, h }, [0, 0, w, h], [0.0, 0.0], r, &Flat::of(r));
             reference(&mut want, w, h, r);
             assert!(got == want, "{r:?}");
+        }
+    }
+
+    #[test]
+    fn repeated_glyphs_match_uncached_pixels() {
+        // Todas las coberturas, letras solapadas, fondos distintos y cambios de opacidad.
+        let atlas: Vec<_> = (0..=255u8).collect();
+        let f = Frame::new();
+        let sc = Scene { frame: &f, mask: (&atlas, 16), color: (&[], 0), image: None, clear: [0.0; 4] };
+        let (w, h) = (256, 20);
+        let mut ink = Ink::default();
+        for (red, alpha) in [(0.8, 1.0), (0.8, 0.6), (0.2, 0.6), (0.2, 1.0)] {
+            let mut got = [12, 42, 75, 211].repeat(w * h);
+            got[4 * 13 * w..].copy_from_slice(&canvas(w, h - 13));
+            let mut expected = got.clone();
+            for i in 0..20 {
+                let x = if i < 10 { i * 16 } else { 160 + (i - 10) * 10 } as f32;
+                let g = [x, 2.0, 16.0, 16.0, 0.0, 0.0, 1.0, 1.0, red, 0.3, 0.7, alpha, 0.0, alpha];
+                let draw = |px: &mut [u8], ink: &mut Ink| {
+                    let mut t = Target { px, stride: w * 4, w, h };
+                    glyph(&mut t, [0, 0, w, h], [0.0; 2], &sc, &g, ink);
+                };
+                draw(&mut got, &mut ink);
+                draw(&mut expected, &mut Ink::default());
+            }
+            assert!(got == expected, "red={red} alpha={alpha}");
         }
     }
 

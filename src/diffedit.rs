@@ -237,6 +237,23 @@ impl Edit {
         Source::new(text, lang)
     }
 
+    /// Una pulsación suele cambiar un solo tramo. Si hay varios, sus posiciones se refieren
+    /// a versiones intermedias que ya no tenemos: reconstruimos desde el texto final.
+    pub fn update_source(&mut self, src: &mut Source, lang: &crate::syntax::Lang) -> bool {
+        if self.splices.is_empty() {
+            return false;
+        }
+        let updated = match self.splices.as_slice() {
+            &[(at, gone, added)] => src.replace_lines(lang, at..at + gone, &self.lines[at..at + added]),
+            _ => false,
+        };
+        if !updated {
+            *src = self.source(lang);
+        }
+        self.splices.clear();
+        true
+    }
+
     /// Selecciona de `a` a `b` con el cursor en `b` (una coincidencia del buscador).
     pub fn select(&mut self, a: Pos, b: Pos) {
         self.anchor = Some(self.clamp(a));
@@ -414,15 +431,14 @@ impl Edit {
 
     /// Cambia el texto entre `from` y `to` por `text` y deja el cursor al final.
     fn replace(&mut self, from: Pos, to: Pos, text: &str, group: Group) {
-        let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        let head = self.lines[from.line][..from.col].to_string();
-        let tail = self.lines[to.line][to.col..].to_string();
+        let normalized = text.contains('\r').then(|| text.replace("\r\n", "\n").replace('\r', "\n"));
+        let text = normalized.as_deref().unwrap_or(text);
         let mut new: Vec<String> = text.split('\n').map(str::to_string).collect();
         let n = new.len();
         let last = new[n - 1].len();
         let cur = Pos::new(from.line + n - 1, if n == 1 { from.col + last } else { last });
-        new[0].insert_str(0, &head);
-        new[n - 1].push_str(&tail);
+        new[0].insert_str(0, &self.lines[from.line][..from.col]);
+        new[n - 1].push_str(&self.lines[to.line][to.col..]);
         self.apply(from.line, to.line + 1, new, cur, None, group);
     }
 
@@ -888,7 +904,18 @@ impl Edit {
         if self.base.is_empty() {
             return self.lines.len() == 1 && self.lines[0].is_empty();
         }
-        self.disk_text() == self.base
+        // Al deshacer o rehacer, compara con el formato de disco sin juntar todo el fichero.
+        let nl = if self.crlf { "\r\n" } else { "\n" };
+        let mut rest = self.base.as_str();
+        for (i, line) in self.lines.iter().enumerate() {
+            let Some(tail) = rest.strip_prefix(line.as_str()) else { return false };
+            rest = tail;
+            if self.eol || i + 1 < self.lines.len() {
+                let Some(tail) = rest.strip_prefix(nl) else { return false };
+                rest = tail;
+            }
+        }
+        rest.is_empty()
     }
 
     fn disk_text(&self) -> String {
@@ -1305,6 +1332,20 @@ mod tests {
         assert_eq!(e.save(&root), Ok(true));
         assert_eq!(std::fs::read_to_string(root.join("n.rs")).unwrap(), "fn main() {}\n");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn undo_compares_the_exact_disk_format() {
+        for text in ["", "uno", "uno\n", "uno\n\n", "uno\r\ndos", "uno\r\ndos\r\n", "uno\r\ndos\n"] {
+            let src = Source::new(text.into(), &crate::syntax::PLAIN);
+            let mut edit = Edit::plain("a.txt".into(), &src);
+            edit.replace_selection("café\r\n🙂\r");
+            assert!(edit.undo());
+            assert_eq!(edit.dirty(), !text.is_empty() && edit.disk_text() != text);
+            assert!(edit.redo());
+            assert!(edit.dirty());
+            assert_eq!(edit.line(1), "🙂");
+        }
     }
 
     #[test]

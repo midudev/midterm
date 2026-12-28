@@ -2,9 +2,9 @@
 // `app/mcpglue.rs`): el esquema con referencias `@eN` (`snapshot`), `click`, `fill`, `press`,
 // `scroll` y las comprobaciones de `browser_wait` (`check`).
 //
-// Es una expresión: cada herramienta la evalúa en la página (`const M = …`) y llama a una de sus
-// funciones. Lo que dura entre llamadas vive en la ventana: las referencias en `__midtermRefs` y
-// las peticiones en curso en `__midtermNet` (las cuenta `CONSOLE_JS`, en `web.rs`).
+// WebKit la instala una vez por documento y la inicializa al usarla. Las referencias se comparten
+// entre agentes, pero cada conexión compara con su propia última vista. Las peticiones se cuentan
+// en `__midtermNet` (ver `CONSOLE_JS` en `web/macos.rs`).
 //
 // Los errores (`throw new Error(…)`) le llegan al agente tal cual: deben decirle qué hacer. Los que
 // pueden arreglarse solos esperando (no existe aún, no se ve, está desactivado) van con `retry`:
@@ -12,9 +12,10 @@
 // Los eventos son sintéticos (`isTrusted` falso): lo que el navegador haría por su cuenta con uno
 // de verdad (mover el foco, escribir, enviar el formulario) se hace aquí a mano.
 (() => {
+  const boundary = (s, i) => i > 0 && i < s.length && /[\uDC00-\uDFFF]/.test(s[i]) ? i - 1 : i;
   const clip = (s, n) => {
     s = String(s ?? '').replace(/\s+/g, ' ').trim();
-    return s.length > n ? s.slice(0, n) + '…' : s;
+    return s.length > n ? s.slice(0, boundary(s, n)) + '…' : s;
   };
   const q = (s) => JSON.stringify(String(s));
   const win = (el) => (el.ownerDocument && el.ownerDocument.defaultView) || window;
@@ -44,7 +45,7 @@
     const idle = performance.now() - Math.max(D.last, D.from);
     return new Error((busy || idle < IDLE_GIVE_UP ? RETRY : GAVE_UP) + msg);
   };
-  const plain = (msg) => String(msg).replace(/^[\u0002\u0003]/, '');
+  const plain = (msg) => msg.startsWith(RETRY) || msg.startsWith(GAVE_UP) ? msg.slice(1) : msg;
 
   const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'META', 'LINK']);
   const BOX = new Set(['NAV', 'MAIN', 'HEADER', 'FOOTER', 'SECTION', 'ARTICLE', 'ASIDE', 'FORM', 'UL', 'OL', 'TABLE', 'DIALOG', 'FIELDSET']);
@@ -63,7 +64,7 @@
   // `display: contents` no tiene caja (checkVisibility dice que no), pero sus hijos se ven.
   const visible = (el) => !el.checkVisibility || el.checkVisibility({ visibilityProperty: true }) || css(el).display === 'contents';
   const disabled = (el) => {
-    try { if (el.matches(':disabled')) return true; } catch {}
+    if (el.matches(':disabled')) return true;
     return el.getAttribute('aria-disabled') === 'true';
   };
   const isField = (el) => el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || (el.tagName === 'INPUT' && !BUTTON_TYPES.has(el.type) && el.type !== 'hidden');
@@ -95,8 +96,8 @@
   const queryAll = (sel) => {
     let found;
     try { found = [...document.querySelectorAll(sel)]; } catch { throw new Error(`${q(sel)} is not a valid CSS selector.`); }
-    if (found.length) return found;
-    for (const r of roots(document)) { try { found.push(...r.querySelectorAll(sel)); } catch {} }
+    if (found.some(visible)) return found;
+    for (const r of roots(document)) for (const el of r.querySelectorAll(sel)) found.push(el);
     return found;
   };
 
@@ -105,7 +106,7 @@
   const registry = (start = 0) => {
     let R = window.__midtermRefs;
     if (!R) {
-      R = { n: start, base: start, byRef: new Map(), byEl: new WeakMap() };
+      R = { n: start, base: start, byRef: new Map(), byEl: new WeakMap(), views: new Map() };
       Object.defineProperty(window, '__midtermRefs', { value: R, configurable: true });
     } else if (start > R.n) R.n = start;
     return R;
@@ -126,8 +127,8 @@
     const want = norm(text);
     if (!want) throw new Error('`text` is empty.');
     const sel = field ? `${FIELDS},[role=checkbox],[role=switch],[role=radio],label` : `${CONTROLS},label,[onclick],[tabindex]`;
-    const pool = [];
-    for (const root of [document, ...roots(document)]) pool.push(...root.querySelectorAll(sel));
+    const pool = [], nested = roots(document);
+    for (const root of [document, ...nested]) for (const el of root.querySelectorAll(sel)) pool.push(el);
     const scored = [], seen = new Set();
     let hidden = 0;
     for (let el of pool) {
@@ -139,9 +140,10 @@
       seen.add(el);
       // Un primer filtro barato, antes de calcular su nombre.
       const raw = norm([el.textContent, el.getAttribute('aria-label'), el.getAttribute('placeholder'), el.title, el.tagName === 'INPUT' ? el.value : '', el.labels ? [...el.labels].map((l) => l.textContent).join(' ') : '', el.getAttribute('aria-labelledby') ? nameOf(el) : ''].join(' '));
-      if (!raw.includes(want)) continue;
-      if (!visible(el)) { hidden++; continue; }
-      const names = [nameOf(el), el.getAttribute('placeholder'), el.getAttribute('aria-label')].map(norm);
+      if (!raw.includes(want) && !norm(el.name).includes(want) && !el.querySelector('img[alt],[aria-label]')) continue;
+      const styledToggle = field && ['checkbox', 'radio'].includes(el.type) && el.labels && [...el.labels].some(visible);
+      if (!visible(el) && !styledToggle) { hidden++; continue; }
+      const names = [nameOf(el), el.getAttribute('placeholder'), el.getAttribute('aria-label'), el.name, !field && !isField(el) ? textOf(el) : ''].map(norm);
       const score = names.includes(want) ? 3 : names.some((n) => n.startsWith(want)) ? 2 : names.some((n) => n.includes(want)) ? 1 : 0;
       if (score) scored.push({ el, score });
     }
@@ -149,14 +151,14 @@
       // Sin control con ese nombre: el elemento más pequeño con ese texto (los manejadores de un
       // `div` lo reciben igual).
       let partial = null;
-      for (const root of [document.body, ...roots(document)]) {
+      for (const root of [document.body, ...nested]) {
         if (!root) continue;
         const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
         for (let n = w.nextNode(); n; n = w.nextNode()) {
           if (!norm(n.textContent).includes(want)) continue;
           const el = n.parentElement;
           if (!el || SKIP.has(el.tagName) || !visible(el)) continue;
-          if (norm(textOf(el)) === want) return { el, how: `text ${q(text)}`, note: '' };
+          if (norm(textOf(el)) === want) return { el, how: `text ${q(text)}`, note: '', exact: true };
           partial = partial || el;
         }
       }
@@ -166,7 +168,7 @@
     scored.sort((a, b) => b.score - a.score);
     const best = scored.filter((x) => x.score === scored[0].score);
     const note = best.length > 1 ? `${best.length} elements match the text ${q(text)}, used the first (pass its ref to pick another)` : '';
-    return { el: best[0].el, how: `text ${q(text)}`, note };
+    return { el: best[0].el, how: `text ${q(text)}`, note, exact: best[0].score === 3 };
   };
 
   // `{ref}`, `{text}` o `{selector}` → el elemento (entre varios, el primero visible). `start`: la
@@ -180,7 +182,7 @@
       const el = R.byRef.get(t.ref)?.deref();
       if (!el) throw new Error(`@${t.ref} is not a ref of this page (it comes from another page, or its element is gone): ${AGAIN}.`);
       if (!el.isConnected) throw new Error(`@${t.ref} is no longer in the page (the element was removed or re-rendered): ${AGAIN}.`);
-      return { el, how: '@' + t.ref, note: '' };
+      return { el, how: '@' + t.ref, note: '', exact: true };
     }
     if (t.text) return byText(t.text, !!t.field);
     const sel = String(t.selector || '');
@@ -188,7 +190,7 @@
     if (!all.length) throw retry(`No element matches the selector ${q(sel)}.`);
     const shown = all.filter(visible);
     const note = all.length > 1 ? `${all.length} elements match ${q(sel)}, used the first ${shown.length ? 'visible ' : ''}one` : '';
-    return { el: shown[0] || all[0], how: q(sel), note };
+    return { el: shown[0] || all[0], how: q(sel), note, exact: all.length === 1 };
   };
 
   const deepActive = () => {
@@ -222,7 +224,7 @@
   const nameOf = (el) => {
     const by = el.getAttribute('aria-labelledby');
     if (by) {
-      const t = by.split(/\s+/).map((id) => { const x = el.ownerDocument.getElementById(id); return x ? textOf(x) : ''; }).join(' ');
+      const t = by.split(/\s+/).map((id) => { const x = el.getRootNode().getElementById?.(id); return x ? textOf(x) : ''; }).join(' ');
       if (t.trim()) return t;
     }
     const aria = el.getAttribute('aria-label');
@@ -311,71 +313,101 @@
     if (ctl.readOnly && isText(ctl)) s.push('readonly');
     if (ctl.required) s.push('required');
     let bad = el.getAttribute('aria-invalid') === 'true';
-    try { bad = bad || ctl.matches(':user-invalid'); } catch {}
+    try { bad = bad || ctl.matches(':user-invalid'); } catch { /* Sin :user-invalid. */ }
     if (bad) s.push('invalid');
     if (ctl === active) s.push('focused');
     return s.length ? ` (${s.join(', ')})` : '';
   };
 
-  const valueOf = (el) => {
+  const optionName = (o) => o.getAttribute('label') || o.text;
+  const disabledOption = (o) => o.disabled || (o.parentElement?.tagName === 'OPTGROUP' && o.parentElement.hasAttribute('disabled'));
+  const selectedOptions = (el) => el.multiple ? [...el.selectedOptions] : el.selectedIndex < 0 ? [] : [el.options[el.selectedIndex]];
+  const valueOf = (el, brief) => {
     const ctl = el.tagName === 'LABEL' && el.control ? el.control : el;
     if (ctl.tagName === 'SELECT') {
-      const opts = [...ctl.options];
-      const now = [...ctl.selectedOptions].map((o) => q(clip(o.text, 60)));
-      const list = opts.slice(0, 8).map((o) => q(clip(o.text, 40))).join(', ');
-      return (now.length ? ` = ${now.join(', ')}` : '') + ` options: ${list}${opts.length > 8 ? `, … (${opts.length} in all)` : ''}`;
+      const opts = ctl.options, selected = selectedOptions(ctl);
+      const names = (xs, n) => {
+        const out = [];
+        for (let i = 0; i < Math.min(8, xs.length); i++) out.push(q(clip(optionName(xs[i]), n)));
+        return out.join(', ') + (xs.length > 8 ? `, … (${xs.length} in all)` : '');
+      };
+      const now = selected.length ? ` = ${names(selected, 60)}` : '';
+      return now + (brief && opts.length > 5 ? ` (${opts.length} options)` : ` options: ${names(opts, 40)}`);
     }
     if (ctl.isContentEditable) {
       const t = clip(textOf(ctl), 80);
+      if (brief && t) return ' (filled)';
       return t ? ` = ${q(t)}` : '';
     }
     if (!isField(ctl) || ctl.type === 'checkbox' || ctl.type === 'radio') return '';
+    if (brief && ctl.value && (isText(ctl) || ctl.type === 'file')) return ' (filled)';
     if (ctl.type === 'file') return ctl.files && ctl.files.length ? ` = ${[...ctl.files].map((f) => q(f.name)).join(', ')}` : '';
     if (!ctl.value) return '';
     return ctl.type === 'password' ? ' = "••••"' : ` = ${q(clip(ctl.value, 80))}`;
   };
 
-  const describe = (el, kind, name) => {
-    const ph = el.getAttribute('placeholder') || el.getAttribute('aria-placeholder') || (el.isContentEditable && el.getAttribute('data-placeholder'));
-    const value = valueOf(el);
+  const describe = (el, kind, name, ph, brief) => {
+    const value = valueOf(el, brief);
     let s = kind;
     if (name) s += ' ' + q(name);
+    else if (brief && ph) s += ' ' + q(ph);
     else if (!ph && !value) { const h = clip(hint(el), 60); s += h ? ` (unnamed ${h})` : ' (unnamed)'; }
     s += value;
-    if (ph) s += ` placeholder ${q(clip(ph, 60))}`;
+    if (ph && (name || !brief)) s += ` placeholder ${q(ph)}`;
     return s;
   };
 
   // ───────────── browser_snapshot ─────────────
 
-  // Lo más que se recorre de una página enorme (caracteres del esquema).
+  // Lo más que se recorre de una página enorme. Se cuenta la estructura antes de darle
+  // formato para que las vistas completa, compacta y de cambios cubran los mismos nodos.
   const LIMIT = 300000;
 
   // El esquema como entradas en orden: cajas (`box`: nav, form, filas…), encabezados (`head`),
   // texto (`line`) y controles (`ctl`, con su referencia). `sig` es lo que se compara entre
   // miradas: sin el valor de los campos (lo escrito no es un cambio que contar). `range`: dónde
   // empieza y acaba `modal`, si está.
-  const outline = (root, R, active, modal) => {
+  const outline = (root, R, active, modal, brief, known) => {
     const out = [];
     let size = 0, range = null;
-    const add = (t, d, text, sig) => {
+    const add = (t, d, text, sig, compact) => {
       if (!text || size > LIMIT) return;
-      out.push({ t, d, text, sig: sig || text });
-      size += text.length;
+      const entry = { t, d, text, sig: sig || t + ':' + text, compact };
+      out.push(entry);
+      size += t === 'ctl' ? Math.max(48, sig.length) : text.length;
+      return entry;
     };
     const control = (el, kind, d) => {
       const r = refFor(R, el), name = clip(nameOf(el), 100), st = states(el, active);
+      const placeholder = el.getAttribute('placeholder') || el.getAttribute('aria-placeholder') || (el.isContentEditable && el.getAttribute('data-placeholder'));
+      const ph = placeholder && norm(placeholder) !== norm(name) ? clip(placeholder, 60) : '';
       const href = el.tagName === 'A' && el.hasAttribute('href') ? ` → ${clip(el.getAttribute('href'), 150)}` : '';
       // El foco cambia con cada clic: no cuenta como cambio.
       const same = st.replace(/(, )?focused/, '').replace(' ()', '');
-      add('ctl', d, `@${r} ${describe(el, kind, name)}${st}${href}`, `@${r} ${kind} ${name}${same}${href}`);
+      const label = `@${r} ${kind} ${name || ph}${same}`;
+      const selection = el.tagName === 'SELECT' ? `#${el.options.length}:${selectedOptions(el).map(o => o.index).join(',')}` : '';
+      const sig = label + (name && ph ? ' placeholder ' + ph : '') + href + selection;
+      // Si ya estaba, no se va a imprimir en las diferencias. Evita leer campos y listas
+      // enteras solo para descartarlos. Los filtros sí necesitan la línea completa.
+      const line = known?.has(sig) ? label : `@${r} ${describe(el, kind, name, ph, brief)}${st}`;
+      // Las direcciones se conservan en la vista completa y al cambiar un enlace.
+      const entry = add('ctl', d, line + href, sig, href && name ? line : null);
+      if (entry) {
+        entry.ref = '@' + r;
+        entry.label = label;
+        if (el.tagName === 'SELECT') size += Math.min(8, el.options.length) * 44;
+      }
+      return name;
     };
     const controlsIn = (el, d) => {
+      const controls = [];
       for (const c of el.querySelectorAll(CONTROLS)) {
-        if (!visible(c)) continue;
+        if (size > LIMIT) break;
+        if (!visible(c) || c.getAttribute('aria-hidden') === 'true') continue;
         const k = kindOf(c);
-        if (k) control(c, k, d);
+        if (k) controls.push({ el: c, name: control(c, k, d) });
       }
+      return controls;
     };
     const walk = (node, d) => {
       if (node !== modal) return step(node, d);
@@ -396,8 +428,16 @@
         return;
       }
       if (/^H[1-6]$/.test(tag) || role === 'heading') {
-        add('head', d, `heading ${/^H[1-6]$/.test(tag) ? tag[1] : el.getAttribute('aria-level') || 2}: ${clip(textOf(el), 120)}`);
-        controlsIn(el, d + 1);
+        const level = /^H[1-6]$/.test(tag) ? tag[1] : clip(el.getAttribute('aria-level') || 2, 4);
+        const title = clip(textOf(el), 120);
+        const head = add('head', d, `heading ${level}: ${title}`);
+        const controls = controlsIn(el, d + 1);
+        // En los listados de noticias el propio título suele ser el enlace.
+        if (controls.length === 1 && title && controls[0].name === title) {
+          const link = out[out.length - 1];
+          head.compact = '';
+          link.compact = `h${level} ${link.compact || link.text}`;
+        }
         return;
       }
       const kind = kindOf(el, tag, role);
@@ -410,22 +450,41 @@
         return;
       }
       if (tag === 'INPUT') return;
-      if (tag === 'IMG') { add('line', d, `img ${q(clip(el.alt, 120))}`); return; }
-      if (tag === 'SVG') { const l = el.getAttribute('aria-label'); if (l) add('line', d, `svg ${q(clip(l, 80))}`); return; }
-      if (tag === 'TR') {
-        add('box', d, '| ' + [...el.cells].map((c) => clip(textOf(c), 60)).join(' | ') + ' |');
-        controlsIn(el, d + 1);
+      // Una confirmación puede ser la única señal del resultado de un lote. Se conserva
+      // también al listar los controles, sin duplicar los que contiene una región dinámica.
+      if ((tag === 'OUTPUT' || role === 'status' || role === 'alert' || /^(polite|assertive)$/.test(el.getAttribute('aria-live'))) && !el.shadowRoot && flat(el)) {
+        const message = clip(textOf(el), 240);
+        if (message) add('status', d, `${role || 'status'}: ${message}`);
         return;
       }
+      if (tag === 'IMG') { if (el.alt || el === root) add('line', d, `img ${q(clip(el.alt, 120))}`); return; }
+      if (tag === 'SVG') { const l = el.getAttribute('aria-label'); if (l) add('line', d, `svg ${q(clip(l, 80))}`); return; }
+      if (tag === 'TR') {
+        const cells = [...el.cells].map((c) => clip(textOf(c), 60));
+        const row = add('row', d, '| ' + cells.join(' | ') + ' |');
+        const controls = controlsIn(el, d + 1);
+        row.controls = controls.length;
+        // Los botones al final de una fila se describen debajo con su referencia.
+        for (let i = controls.length - 1; i >= 0 && cells.length > 1; i--) {
+          const { el: c, name } = controls[i];
+          if (!name || name !== cells[cells.length - 1] || !el.cells[cells.length - 1].contains(c)) break;
+          cells.pop();
+        }
+        if (cells.length < el.cells.length) row.compact = '| ' + cells.join(' | ') + ' |';
+        return;
+      }
+      if (tag === 'LABEL' && el !== root && el.control && visible(el.control) && !el.contains(el.control) && flat(el) && norm(textOf(el)) === norm(nameOf(el.control))) return;
       if (el.children.length && flat(el) && !el.shadowRoot) { add('line', d, clip(textOf(el), 300)); return; }
       // Una etiqueta con su campo: el nombre ya sale en la línea del campo.
       if (tag === 'LABEL' && el.querySelector('input, select, textarea')) { for (const c of el.children) walk(c, d); return; }
       if (BOX.has(tag) || BOX_ROLES.has(role)) {
         const by = el.getAttribute('aria-labelledby');
-        const named = el.getAttribute('aria-label') || (by ? by.split(/\s+/).map((id) => textOf(el.ownerDocument.getElementById(id) || {})).join(' ') : '');
+        const named = el.getAttribute('aria-label') || (by ? by.split(/\s+/).map((id) => textOf(el.getRootNode().getElementById(id) || {})).join(' ') : '');
         const n = clip(named, 80);
-        add('box', d, `${role || tag.toLowerCase()}${n ? ' ' + q(n) : ''}:`);
+        const box = add('box', d, `${role || tag.toLowerCase()}${n ? ' ' + q(n) : ''}:`);
+        const at = out.length;
         for (const c of kids(el)) walk(c, d + 1);
+        if (!n && !role && tag === 'ARTICLE' && out[at]?.t === 'head' && out[at].compact === '') box.compact = '';
         return;
       }
       for (const c of kids(el)) walk(c, d);
@@ -440,21 +499,27 @@
     const lines = [], stack = [];
     let size = 0, cut = false, count = 0, texts = 0;
     const put = (e) => {
+      if (mode === 'interactive' && e.compact === '') return;
       if (size > max) { cut = true; return; }
-      const l = '  '.repeat(Math.max(0, e.d - base)) + e.text;
+      const l = '  '.repeat(Math.max(0, Math.min(12, e.d - base))) + (mode === 'interactive' && e.compact || e.text);
       lines.push(l);
       size += l.length + 1;
     };
     const flush = () => { for (const c of stack) if (!c.shown) { put(c); c.shown = true; } };
     for (const e of entries) {
+      if (cut && mode !== 'diff') break;
       // Lo que ya no contiene a `e`: cajas que acaban, el encabezado anterior del mismo nivel.
       while (stack.length) {
         const t = stack[stack.length - 1];
-        if (t.d > e.d || (t.d === e.d && (t.t === 'box' || e.t === 'head'))) stack.pop();
+        if (t.d > e.d || (t.d === e.d && (t.t !== 'head' || e.t === 'head'))) stack.pop();
         else break;
       }
-      const fresh = mode === 'full' || (mode === 'diff' ? !seen.has(e.sig) : e.t === 'ctl');
-      if (e.t === 'box' || e.t === 'head') {
+      // Las líneas repetidas también cuentan: añadir una segunda fila igual es un cambio.
+      const remaining = seen?.get(e.sig) || 0;
+      if (remaining) seen.set(e.sig, remaining - 1);
+      const fresh = !e.skip && (mode === 'full' || (mode === 'diff' ? !remaining : e.t === 'ctl' || e.t === 'status'));
+      if (e.t === 'box' || e.t === 'head' || e.t === 'row') {
+        if (fresh && e.t !== 'box') texts++;
         stack.push({ ...e, shown: false });
         if (fresh && mode !== 'interactive') { flush(); count++; }
         continue;
@@ -463,69 +528,176 @@
       flush();
       put(e);
       count++;
-      if (e.t === 'line') texts++;
+      if (e.t === 'line' || e.t === 'status') texts++;
     }
     return { text: lines.join('\n'), cut, count, texts };
   };
 
-  // Lo que ha cambiado desde la última mirada (`old`) a la de ahora (`now`).
-  const changes = (entries, old, now, max) => {
-    const r = render(entries, 'diff', old.sigs, max);
-    const out = r.text ? [r.text + (r.cut ? '\n… (more changes: browser_snapshot to see the page)' : '')] : [];
-    const gone = [...old.refs].filter(([ref]) => !now.refs.has(ref));
-    // Un texto que cambia sale como nuevo: solo cuentan las líneas que se van sin otra en su lugar.
-    let lost = -r.texts;
-    for (const s of old.texts) if (!now.sigs.has(s)) lost++;
-    const parts = gone.slice(0, 5).map(([, t]) => clip(t.replace(/ → .*$/, ''), 80));
-    if (gone.length > 5) parts.push(`${gone.length - 5} more controls`);
-    if (lost > 0) parts.push(`${lost} line${lost > 1 ? 's' : ''} of text`);
-    if (parts.length) out.push(`Gone: ${parts.join('; ')}.`);
-    return { text: out.join('\n'), changed: r.count, gone: gone.length };
+  // Al mover una fila al principio, las posiciones de las demás también cambian. Describe
+  // solo el bloque movido y su destino. Si hay altas o bajas ya las describe el esquema.
+  const orderChange = (old, now, max) => {
+    if (old.size !== now.size || now.size < 2) return '';
+    const before = old.keys();
+    let start = 0;
+    for (const ref of now.keys()) {
+      if (before.next().value !== ref) break;
+      start++;
+    }
+    if (start === now.size) return '';
+    const a = [...old.keys()], b = [...now.keys()];
+    let end = b.length;
+    while (a[end - 1] === b[end - 1]) end--;
+    // Un traslado intercambia dos tramos contiguos. El más corto basta para describirlo.
+    const pivot = a.indexOf(b[start], start);
+    if (pivot < 0) return '';
+    let rotation = true, pos = pivot;
+    for (let i = start; i < end; i++) {
+      if (!old.has(b[i])) return '';
+      if (b[i] !== a[pos]) rotation = false;
+      if (++pos === end) pos = start;
+    }
+    if (rotation) {
+      const front = end - pivot, back = pivot - start;
+      if (front <= back) end = start + front;
+      else start += front;
+    }
+    let text = rotation ? `Moved to #${start + 1}:` : `Order from #${start + 1}:`;
+    for (let i = start; i < end; i++) {
+      if (text.length + 1 + b[i].length > Math.min(max, 300)) return text + ' … (more: browser_snapshot)';
+      text += ' ' + b[i];
+    }
+    return text;
   };
 
-  // `o`: { ref | selector, mode, max, start (la primera referencia libre) }. `mode`: `full`,
-  // `interactive`, `diff` (lo cambiado desde la última mirada a esta página) o `auto` (`diff` o,
-  // si es la primera mirada, `interactive`). Cada mirada a toda la página queda como la última.
+  // Sin referencias (p. ej. una tabla de datos) también se puede ordenar la página.
+  // Muestra el inicio del tramo que cambió, sin volver a exponer valores de campos.
+  const reordered = (entries, a, b, start, max) => {
+    let end = b.length;
+    while (end > start && a[end - 1] === b[end - 1]) end--;
+    const preview = [];
+    let i = 0;
+    for (const e of entries) {
+      if (e.skip || i++ < start) continue;
+      preview.push(e.ref || e.text);
+      if (i === end || preview.length === 3) break;
+    }
+    return clip('Order changed: ' + preview.join(' → '), Math.min(max, 200));
+  };
+
+  // Lo que ha cambiado desde la última mirada (`old`) a la de ahora (`now`).
+  const changes = (entries, old, now, max) => {
+    const a = old.sequence, b = now.sequence;
+    let first = 0;
+    if (a.length === b.length) {
+      while (first < b.length && a[first] === b[first]) first++;
+      if (first === b.length) return { text: '' };
+    }
+    const order = orderChange(old.refs, now.refs, max);
+    if (a.length === b.length && old.sigs.size === now.sigs.size) {
+      let same = true;
+      for (const [s, n] of now.sigs) if (old.sigs.get(s) !== n) { same = false; break; }
+      if (same) return { text: order || reordered(entries, a, b, first, max) };
+    }
+    const r = render(entries, 'diff', old.sigs, max);
+    const out = r.text ? [r.text] : [];
+    if (order) out.push(order);
+    const parts = [];
+    let gone = 0;
+    for (const [ref, label] of old.refs) {
+      if (now.refs.has(ref)) continue;
+      if (++gone <= 5) parts.push(clip(label, 80));
+    }
+    // Un texto que cambia sale como nuevo: solo cuentan las líneas que se van sin otra en su lugar.
+    let lost = -r.texts;
+    for (const [s, n] of old.sigs) if (s.startsWith('line:') || s.startsWith('head:') || s.startsWith('status:') || s.startsWith('row:')) lost += n;
+    if (gone > 5) parts.push(`${gone - 5} more controls`);
+    if (lost > 0) parts.push(`${lost} line${lost > 1 ? 's' : ''} of text`);
+    if (parts.length) out.push(`Gone: ${parts.join('; ')}.`);
+    const text = out.join('\n');
+    return { text: text.length > max || r.cut ? text.slice(0, boundary(text, max)) + '\n… (more: browser_snapshot)' : text };
+  };
+
+  // El offset es opaco para el agente. Evita partir un par UTF-16 y prefiere líneas completas.
+  const chunk = (s, o, more = false) => {
+    const start = boundary(s, o.offset || 0);
+    if (start >= s.length) return start ? '(end)' : '';
+    let end = boundary(s, start + o.max);
+    if (end === start) end += 2;
+    if (end >= s.length && !more) return s.slice(start);
+    const line = s.lastIndexOf('\n', end - 1);
+    if (line > start + o.max / 2) end = line + 1;
+    const same = [o.ref || o.selector ? 'selector' : '', o.filter ? 'filter' : ''].filter(Boolean).join(' and ');
+    const mode = o.mode === 'interactive' ? 'interactive:true,' : o.mode === 'html' ? 'html:true,' : '';
+    return s.slice(start, end) + `\n… ${same ? 'keep ' + same + ', ' : ''}browser_snapshot(${mode}offset:${end})`;
+  };
+
+  // La vista de una parte no reemplaza la del documento. Mantener pocas vistas por página
+  // limita la memoria aunque se conecten muchos agentes o se consulten muchos selectores.
   const snapshot = (o) => {
     const R = registry(o.start);
     for (const [k, w] of R.byRef) if (!w.deref()) R.byRef.delete(k);
-    const max = o.max || 30000, part = !!(o.ref || o.selector);
+    const max = o.max || 6000, part = !!(o.ref || o.selector);
     let mode = o.mode || 'full', root = document.body, modal = null;
     if (part) {
-      try { root = find(o).el; } catch (e) { return { text: plain(e.message), n: R.n, mode }; }
+      try { root = find(o).el; } catch (e) { throw new Error(plain(e.message), { cause: e }); }
     }
     if (!root) return { text: '(empty page)', n: R.n, mode };
-    if (mode === 'auto') mode = R.seen && !part ? 'diff' : 'interactive';
-    // Con un diálogo modal abierto, lo de detrás no se puede usar.
-    if (mode === 'interactive' && !part) { try { modal = document.querySelector('dialog:modal'); } catch {} }
-    const { entries, range, huge } = outline(root, R, deepActive(), modal);
-    const old = R.seen;
-    if (!part) {
-      const refs = new Map(), texts = new Set();
-      for (const e of entries) if (e.t === 'ctl') refs.set(e.sig.slice(0, e.sig.indexOf(' ')), e.text); else texts.add(e.sig);
-      R.seen = { sigs: new Set(entries.map((e) => e.sig)), refs, texts };
+    const filter = norm(o.filter);
+    const key = JSON.stringify([o.client || 0, o.ref, o.selector, filter]);
+    const old = R.views.get(key);
+    if (mode === 'auto') mode = old ? 'diff' : 'interactive';
+    if (mode === 'diff' && !old) mode = 'full';
+    if (mode === 'interactive' && !part) { try { modal = document.querySelector('dialog:modal'); } catch { /* Sin :modal. */ } }
+    const known = mode === 'diff' && !filter ? old.sigs : null;
+    const { entries, range, huge } = outline(root, R, deepActive(), modal, mode === 'interactive' || o.mode === 'auto', known);
+    const refs = new Map(), sigs = new Map(), sequence = [];
+    let rowControls = 0;
+    for (const e of entries) {
+      // Se dejan en su sitio para conservar los encabezados que rodean cada coincidencia.
+      if (filter) {
+        // Al buscar una fila por su texto hacen falta las referencias de sus botones.
+        if (rowControls) rowControls--;
+        else if (!norm(e.text).includes(filter)) { e.skip = true; continue; }
+        else rowControls = e.controls || 0;
+      }
+      sigs.set(e.sig, (sigs.get(e.sig) || 0) + 1);
+      sequence.push(e.sig);
+      if (e.t === 'ctl') refs.set(e.ref, e.label);
     }
-    if (mode === 'diff' && old && !part) return { ...changes(entries, old, R.seen, max), n: R.n, mode };
-    if (mode === 'diff') mode = 'interactive';
+    const now = { sigs, refs, sequence, url: document.URL, title: document.title };
+    R.views.delete(key);
+    R.views.set(key, now);
+    if (R.views.size > 8) R.views.delete(R.views.keys().next().value);
+    if (mode === 'diff') {
+      let { text } = changes(entries, old, now, max);
+      if (huge && text) text += '\n… (partial: narrow with selector)';
+      else if (huge && o.mode === 'diff') text = 'No changes in partial view.';
+      const samePage = old.url === now.url && old.title === now.title;
+      return { text, n: R.n, mode, samePage };
+    }
     let list = entries, base = 0, note = '';
     if (range) {
       list = entries.slice(range[0], range[1]);
       base = range[2];
-      note = 'A modal dialog is open: only its content is listed (the rest of the page is inert).';
+      note = 'Modal open.\n';
     }
-    let r = render(list, mode, null, max, base);
-    // Una página nueva sin controles: entera, para saber qué dice.
-    if (o.mode === 'auto' && !r.count) r = render(list, 'full', null, max, base);
-    let text = r.text;
-    if (r.cut || huge) text += `\n… (truncated: pass a selector to see one part${mode === 'interactive' ? '' : ', or interactive: true for just the controls'})`;
-    if (!text) text = mode === 'interactive' ? '(no interactive elements visible)' : '(nothing visible)';
-    if (note) text = note + '\n' + text;
+    const limit = max + (o.offset || 0);
+    let r = render(list, mode, null, limit, base);
+    if (o.mode === 'auto' && !r.count) {
+      mode = 'full';
+      r = render(list, mode, null, limit, base);
+    }
+    const empty = filter ? '(no matches)' : mode === 'interactive' ? '(no visible controls)' : '(nothing visible)';
+    let text = chunk(note + (r.text || empty), { ...o, mode, max }, r.cut);
+    if (huge) text += '\n… (partial: narrow with selector)';
     return { text, n: R.n, mode };
   };
 
   const html = (o) => {
-    if (!o.ref && !o.selector) return document.documentElement.outerHTML;
-    try { return find(o).el.outerHTML; } catch (e) { return plain(e.message); }
+    try {
+      const el = o.ref || o.selector ? find(o).el : document.documentElement;
+      return chunk(el.outerHTML, { ...o, mode: 'html' });
+    } catch (e) { throw new Error(plain(e.message), { cause: e }); }
   };
 
   // ───────────── Ratón ─────────────
@@ -588,11 +760,18 @@
   };
 
   const invalidField = (form) => [...form.elements].find((e) => e.willValidate && e.validity && !e.validity.valid);
+  // El lote ya confirma cuántos pasos completó. Las coincidencias parciales, ambigüedades
+  // y avisos siempre se describen para que el agente pueda comprobar lo que ha ocurrido.
+  const done = (a, f, verb, name, notes) => {
+    if (notes.length) return `${verb} ${name} — ${notes.join('; ')}.`;
+    if (a.batch && f.exact) return '';
+    return `${verb} ${a.ref ? '@' + a.ref : name}.`;
+  };
   // Si enviar el formulario desde `el` lo va a parar la validación del navegador.
-  const submitIssue = (el) => {
+  const submitIssue = (el, implicit = false) => {
     const form = el.form;
     if (!form || form.noValidate || el.formNoValidate) return '';
-    const submits = (el.tagName === 'BUTTON' && el.type === 'submit') || (el.tagName === 'INPUT' && (el.type === 'submit' || el.type === 'image' || isText(el)));
+    const submits = (el.tagName === 'BUTTON' && el.type === 'submit') || (el.tagName === 'INPUT' && (el.type === 'submit' || el.type === 'image' || (implicit && isText(el))));
     if (!submits) return '';
     const bad = invalidField(form);
     return bad ? `the browser blocks submitting the form because ${short(bad)} is invalid: ${bad.validationMessage}` : '';
@@ -619,7 +798,7 @@
     if (a.double) { m.click(2); m.dblclick(); }
     if (issue) notes.push(issue);
     await tick();
-    return `${a.double ? 'Double-clicked' : 'Clicked'} ${name}${notes.length ? ' — ' + notes.join('; ') : ''}.`;
+    return done(a, f, a.double ? 'Double-clicked' : 'Clicked', name, notes);
   };
 
   // ───────────── Escribir ─────────────
@@ -633,62 +812,85 @@
     if (d && d.set) d.set.call(el, v);
     else el[prop] = v;
   };
-  const inputEvent = (el, inputType, data) => {
+  const inputEvent = (el, inputType, data, before = false) => {
     const w = win(el);
+    const name = before ? 'beforeinput' : 'input';
+    const init = { bubbles: true, composed: true, cancelable: before, inputType, data };
     let e;
-    try { e = new w.InputEvent('input', { bubbles: true, composed: true, inputType, data }); } catch { e = new w.Event('input', { bubbles: true, composed: true }); }
-    el.dispatchEvent(e);
+    try { e = new w.InputEvent(name, init); } catch { e = new w.Event(name, init); }
+    return el.dispatchEvent(e);
   };
   const changeEvent = (el) => el.dispatchEvent(new (win(el).Event)('change', { bubbles: true }));
   const selection = (el) => {
-    try { if (el.selectionStart != null) return [el.selectionStart, el.selectionEnd]; } catch {}
+    try { if (el.selectionStart != null) return [el.selectionStart, el.selectionEnd]; } catch { /* Campo sin selección. */ }
     return [el.value.length, el.value.length];
   };
-  const caretTo = (el, a, b = a) => { try { el.setSelectionRange(a, b); } catch {} };
+  const caretTo = (el, a, b = a, dir = 'none') => { try { el.setSelectionRange(a, b, dir); } catch { /* Campo sin selección. */ } };
+
+  // El navegador mueve el cursor por grafemas, no por unidades UTF-16. Un emoji con un
+  // modificador o una letra con acento combinado se borran juntos.
+  let segmenter;
+  const stepText = (s, i, back, word) => {
+    if (back && !i || !back && i >= s.length) return i;
+    if (word) return back ? s.slice(0, i).replace(/\S+\s*$|\s+$/, '').length : i + (s.slice(i).match(/^\s*\S+|^\s+/) || [''])[0].length;
+    segmenter ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+    const part = segmenter.segment(s).containing(back ? i - 1 : i);
+    return back ? part.index : part.index + part.segment.length;
+  };
 
   // Escribe `s` donde está el cursor, como una tecla.
   const insert = (el, s) => {
-    if (el.isContentEditable) { el.ownerDocument.execCommand('insertText', false, s); return; }
+    if (el.isContentEditable) { el.ownerDocument.execCommand('insertText', false, s); return ''; }
     const v = el.value, [a, b] = selection(el);
-    if (el.maxLength >= 0 && v.length - (b - a) + s.length > el.maxLength) return;
+    if (el.maxLength >= 0 && v.length - (b - a) + s.length > el.maxLength) return 'maxlength reached';
+    const type = s === '\n' ? 'insertLineBreak' : 'insertText', data = s === '\n' ? null : s;
+    if (!inputEvent(el, type, data, true)) return 'the page cancelled beforeinput';
     nativeSet(el, 'value', v.slice(0, a) + s + v.slice(b));
     caretTo(el, a + s.length);
-    inputEvent(el, s === '\n' ? 'insertLineBreak' : 'insertText', s === '\n' ? null : s);
+    inputEvent(el, type, data);
+    return '';
   };
 
   const erase = (el, back, word) => {
-    if (el.isContentEditable) { el.ownerDocument.execCommand(back ? 'delete' : 'forwardDelete', false); return; }
+    if (el.isContentEditable) { el.ownerDocument.execCommand(back ? 'delete' : 'forwardDelete', false); return 'deleted text'; }
     const v = el.value;
     let [a, b] = selection(el);
     if (a === b) {
-      if (back) {
-        if (a === 0) return;
-        a = word ? v.slice(0, a).replace(/\S+\s*$|\s+$/, '').length : a - 1;
-      } else {
-        if (b >= v.length) return;
-        b = word ? b + (v.slice(b).match(/^\s*\S+|^\s+/) || [''])[0].length : b + 1;
-      }
+      if (back) a = stepText(v, a, true, word);
+      else b = stepText(v, b, false, word);
+      if (a === b) return 'nothing to delete';
     }
+    const type = 'delete' + (word ? 'Word' : 'Content') + (back ? 'Backward' : 'Forward');
+    if (!inputEvent(el, type, null, true)) return 'the page cancelled beforeinput';
     nativeSet(el, 'value', v.slice(0, a) + v.slice(b));
     caretTo(el, a);
-    inputEvent(el, back ? 'deleteContentBackward' : 'deleteContentForward', null);
+    inputEvent(el, type, null);
+    return 'deleted text';
   };
 
   const caret = (el, k) => {
     if (el.isContentEditable) {
       const dir = /Left|Up|Home/.test(k.key) ? 'backward' : 'forward';
       const unit = /Up|Down/.test(k.key) ? 'line' : /Home|End/.test(k.key) ? 'lineboundary' : k.alt ? 'word' : 'character';
-      try { win(el).getSelection().modify(k.shift ? 'extend' : 'move', dir, unit); } catch {}
+      try { win(el).getSelection().modify(k.shift ? 'extend' : 'move', dir, unit); } catch { /* Sin Selection.modify. */ }
       return;
     }
-    const [a, b] = selection(el), n = el.value.length, line = el.tagName === 'INPUT';
+    const [a, b] = selection(el), value = el.value;
+    const backward = el.selectionDirection === 'backward';
+    const anchor = backward ? b : a, pos = backward ? a : b;
+    const left = k.key === 'ArrowLeft', right = k.key === 'ArrowRight';
     let p;
-    if (k.key === 'ArrowLeft') p = a === b || k.shift ? Math.max(0, a - 1) : a;
-    else if (k.key === 'ArrowRight') p = a === b || k.shift ? Math.min(n, b + 1) : b;
-    else if (k.key === 'Home' || (k.key === 'ArrowUp' && line)) p = 0;
-    else if (k.key === 'End' || (k.key === 'ArrowDown' && line)) p = n;
+    if ((left || right) && !k.meta) {
+      p = a !== b && !k.shift ? (left ? a : b) : stepText(value, pos, left, k.alt || k.ctrl);
+    } else if (left || k.key === 'Home') {
+      p = k.ctrl || !pos ? 0 : value.lastIndexOf('\n', pos - 1) + 1;
+    } else if (right || k.key === 'End') {
+      const end = value.indexOf('\n', pos);
+      p = k.ctrl || end < 0 ? value.length : end;
+    } else if (k.key === 'ArrowUp' && (k.meta || el.tagName === 'INPUT')) p = 0;
+    else if (k.key === 'ArrowDown' && (k.meta || el.tagName === 'INPUT')) p = value.length;
     else return;
-    if (k.shift) caretTo(el, Math.min(a, p), Math.max(b, p));
+    if (k.shift) caretTo(el, Math.min(anchor, p), Math.max(anchor, p), p < anchor ? 'backward' : 'forward');
     else caretTo(el, p);
   };
 
@@ -703,7 +905,7 @@
     // `execCommand` pasa por `beforeinput`/`input` como al escribir: los editores (ProseMirror,
     // Lexical, Slate…) se enteran.
     let ok = false;
-    try { ok = v ? doc.execCommand('insertText', false, v) : !clear || doc.execCommand('delete', false); } catch {}
+    try { ok = v ? doc.execCommand('insertText', false, v) : !clear || doc.execCommand('delete', false); } catch { /* Se escribe a mano abajo. */ }
     if (!ok) {
       if (clear) root.textContent = v;
       else root.append(v);
@@ -715,22 +917,24 @@
 
   const choose = async (el, raw, clear, name, notes) => {
     const opts = [...el.options];
-    const norm = (s) => clip(s, 1e6).toLowerCase();
-    const pick = (w) => opts.find((o) => o.value === w)
-      || opts.find((o) => clip(o.text, 1e6) === clip(w, 1e6))
-      || opts.find((o) => norm(o.text) === norm(w))
-      || (norm(w) ? opts.find((o) => norm(o.text).includes(norm(w))) : undefined);
+    const pick = (w) => {
+      const want = norm(w);
+      return opts.find((o) => o.value === w)
+        || opts.find((o) => optionName(o) === w)
+        || opts.find((o) => norm(optionName(o)) === want)
+        || (want ? opts.find((o) => norm(optionName(o)).includes(want)) : undefined);
+    };
     const chosen = (Array.isArray(raw) ? raw : [raw]).map((x) => {
       const w = String(x ?? '');
       const o = pick(w);
       if (!o) {
-        const m = `${name} has no option ${q(w)}. Its options: ${opts.slice(0, 30).map((o) => q(clip(o.text, 50))).join(', ')}${opts.length > 30 ? ', …' : ''}.`;
+        const m = `${name} has no option ${q(clip(w, 60))}. Options: ${opts.slice(0, 8).map((o) => q(clip(optionName(o), 40))).join(', ')}${opts.length > 8 ? `, … (${opts.length} total)` : ''}.`;
         // Con sus opciones ya puestas no va a aparecer otra: se falla ya. Solo se espera si aún
         // está vacío (o con solo un «Elige…»), o la página dice que las está cargando.
-        const loading = !opts.some((x) => !x.disabled && x.value !== '') || el.getAttribute('aria-busy') === 'true';
+        const loading = !opts.some((x) => !disabledOption(x) && x.value !== '') || el.getAttribute('aria-busy') === 'true';
         throw loading ? retry(m) : new Error(m);
       }
-      if (o.disabled) throw new Error(`Option ${q(clip(o.text, 60))} of ${name} is disabled.`);
+      if (disabledOption(o)) throw new Error(`Option ${q(clip(optionName(o), 60))} of ${name} is disabled.`);
       return o;
     });
     if (!el.multiple && chosen.length !== 1) throw new Error(`${name} takes exactly one option.`);
@@ -743,9 +947,9 @@
     el.dispatchEvent(new (win(el).Event)('input', { bubbles: true, composed: true }));
     changeEvent(el);
     await tick();
-    const now = [...el.selectedOptions];
-    if (!chosen.every((o) => now.includes(o))) notes.push(`it now shows ${now.map((o) => q(clip(o.text, 60))).join(', ') || 'nothing'}: the page changed the selection`);
-    return `Selected ${chosen.map((o) => q(clip(o.text, 60))).join(', ')} in ${name}${notes.length ? ' — ' + notes.join('; ') : ''}.`;
+    if (!chosen.every((o) => o.selected)) notes.push('the page changed the selection');
+    const result = chosen.length > 5 ? `${chosen.length} options` : chosen.map((o) => q(clip(optionName(o), 60))).join(', ') || 'none';
+    return `Selected ${result} in ${name}${notes.length ? ' — ' + notes.join('; ') : ''}.`;
   };
 
   const fill = async (a) => {
@@ -776,33 +980,35 @@
       else el.click();
       await tick();
       if (now() !== want) notes.push(`it is still ${now() ? 'checked' : 'unchecked'}: the page did not take the change`);
-      return `${want ? 'Checked' : 'Unchecked'} ${name}${notes.length ? ' — ' + notes.join('; ') : ''}.`;
+      return done(a, f, want ? 'Checked' : 'Unchecked', name, notes);
     }
+    if (!visible(el)) throw retry(`${name} is hidden.`);
     if (type === 'file') throw new Error(`${name} is a file input: pages cannot choose files for it, ask the user to pick the file.`);
     if (tag === 'SELECT') return choose(el, raw, a.clear !== false, name, notes);
-    if (el.readOnly) throw new Error(`${name} is read-only.`);
+    if (el.readOnly || el.getAttribute('aria-readonly') === 'true') throw new Error(`${name} is read-only.`);
 
     const v = Array.isArray(raw) ? raw.join(', ') : String(raw ?? '');
-    if (visible(el)) into(el);
+    into(el);
     el.focus({ preventScroll: true });
     if (el.isContentEditable) editText(el, v, a.clear !== false);
     else {
       const next = a.clear === false ? el.value + v : v;
+      if (el.maxLength >= 0 && next.length > el.maxLength) throw new Error(`${name} exceeds maxlength ${el.maxLength}.`);
+      const type = v ? 'insertText' : 'deleteContentBackward';
+      if (!inputEvent(el, type, v || null, true)) throw new Error(`${name}: the page cancelled beforeinput.`);
       nativeSet(el, 'value', next);
       caretTo(el, next.length);
-      inputEvent(el, v ? 'insertText' : 'deleteContentBackward', v || null);
+      inputEvent(el, type, v || null);
       changeEvent(el);
       await tick();
-      if (el.value !== next) notes.push(type === 'password' ? 'the page changed the value' : `the field now shows ${q(clip(el.value, 80))}: the page changed or rejected the value`);
+      if (el.value !== next) notes.push('the page changed or rejected the value');
     }
     if (a.submit) {
       const did = keyOn(el, ENTER);
       notes.push(did ? `pressed Enter: ${did}` : 'pressed Enter');
       await tick();
     }
-    const what = type === 'password' ? `${[...v].length} characters` : q(clip(v, 200));
-    const done = a.clear === false ? `Appended ${what} to ${name}` : `Filled ${name} with ${what}`;
-    return `${done}${notes.length ? ' — ' + notes.join('; ') : ''}.`;
+    return done(a, f, a.clear === false ? 'Appended to' : 'Filled', name, notes);
   };
 
   // ───────────── Teclas ─────────────
@@ -810,11 +1016,38 @@
   const ENTER = { key: 'Enter', code: 'Enter', keyCode: 13, shift: false, ctrl: false, alt: false, meta: false };
 
   const moveFocus = (el, dir) => {
-    const doc = el.ownerDocument;
-    const all = [...doc.querySelectorAll(FOCUSABLE)].filter((e) => e.tabIndex >= 0 && !disabled(e) && visible(e) && !e.closest('[inert]'));
-    const list = [...all.filter((e) => e.tabIndex > 0).sort((x, y) => x.tabIndex - y.tabIndex), ...all.filter((e) => e.tabIndex === 0)];
+    // Recorre el orden compuesto: los controles de un componente van en la posición
+    // de su anfitrión, y los de un iframe accesible, en la del marco.
+    const all = [], groups = new Map();
+    const radio = (e) => e.tagName === 'INPUT' && e.type === 'radio' && e.name;
+    const scope = (e) => e.form || e.getRootNode();
+    const visit = (e) => {
+      if (e.nodeType !== 1 || SKIP.has(e.tagName) || e.hasAttribute('inert')) return;
+      if (e.tagName === 'IFRAME' || e.tagName === 'FRAME') {
+        if (e.tabIndex < 0 || !visible(e)) return;
+        const doc = frameDoc(e), at = all.length;
+        if (doc?.body) visit(doc.body);
+        if (all.length > at) return;
+      }
+      if ((e.tabIndex >= 0 || (isEditRoot(e) && !e.hasAttribute('tabindex'))) && !disabled(e) && visible(e)) {
+        if (radio(e)) {
+          const owner = scope(e);
+          if (!groups.has(owner)) groups.set(owner, new Map());
+          const group = groups.get(owner), prev = group.get(e.name);
+          if (!prev || e.checked || (dir < 0 && !prev.checked)) group.set(e.name, e);
+        }
+        all.push(e);
+      }
+      for (const child of kids(e)) visit(child);
+    };
+    let modal;
+    try { modal = el.ownerDocument.querySelector('dialog:modal') || document.querySelector('dialog:modal'); } catch { /* Sin :modal. */ }
+    visit(modal || document.body);
+    const list = all.filter((e) => !radio(e) || groups.get(scope(e)).get(e.name) === e);
+    const rank = (e) => e.tabIndex > 0 ? e.tabIndex : Infinity;
+    list.sort((a, b) => rank(a) - rank(b));
     if (!list.length) return null;
-    const i = list.indexOf(el);
+    const i = list.indexOf(radio(el) ? groups.get(scope(el))?.get(el.name) || el : el);
     const next = list[i < 0 ? (dir > 0 ? 0 : list.length - 1) : (i + dir + list.length) % list.length];
     next.focus();
     return next;
@@ -831,7 +1064,7 @@
       return `submitted the form (clicked ${short(btn)})${issue ? `, but ${issue}` : ''}`;
     }
     if ([...form.elements].filter((e) => e.tagName === 'INPUT' && isText(e)).length > 1) return 'nothing happened: the form has several fields and no submit button, so Enter does not submit it';
-    const issue = submitIssue(el);
+    const issue = submitIssue(el, true);
     form.requestSubmit();
     return issue ? `the form was not submitted: ${issue.replace(/^the browser blocks submitting the form because /, '')}` : 'submitted the form';
   };
@@ -872,8 +1105,20 @@
       const n = moveFocus(el, k.shift ? -1 : 1);
       return n ? `the focus moved to ${short(n)}` : '';
     }
+    if (k.key === 'Escape') {
+      let d = null, p = null;
+      try { d = doc.querySelector('dialog:modal'); p = doc.querySelector('[popover]:popover-open'); } catch { /* Sin popovers. */ }
+      if (p) { p.hidePopover(); return 'closed the popover'; }
+      if (d) {
+        if (!d.dispatchEvent(new (win(d).Event)('cancel', { cancelable: true }))) return 'close cancelled';
+        d.close();
+        return 'closed the dialog';
+      }
+      return '';
+    }
+    if ((text || edit) && (el.readOnly || el.getAttribute('aria-readonly') === 'true') && (printable || ['Backspace', 'Delete'].includes(k.key) || ((tag === 'TEXTAREA' || edit) && k.key === 'Enter'))) return 'read-only';
     if (k.key === 'Enter' && !mod) {
-      if (tag === 'TEXTAREA') { insert(el, '\n'); return 'inserted a line break'; }
+      if (tag === 'TEXTAREA') return insert(el, '\n') || 'inserted a line break';
       if (edit) { doc.execCommand(k.shift ? 'insertLineBreak' : 'insertParagraph', false); return 'inserted a line break'; }
       if ((tag === 'A' && el.hasAttribute('href')) || tag === 'BUTTON' || tag === 'SUMMARY' || (tag === 'INPUT' && BUTTON_TYPES.has(type))) {
         const issue = submitIssue(el);
@@ -888,8 +1133,8 @@
       return 'activated it';
     }
     if (text || edit) {
-      if (printable) { insert(el, k.key); return `typed ${q(k.key)}`; }
-      if ((k.key === 'Backspace' || k.key === 'Delete') && !k.ctrl && !k.meta) { erase(el, k.key === 'Backspace', k.alt); return 'deleted text'; }
+      if (printable) return insert(el, k.key) || 'typed';
+      if ((k.key === 'Backspace' || k.key === 'Delete') && !k.ctrl && !k.meta) return erase(el, k.key === 'Backspace', k.alt);
       if ((k.meta || k.ctrl) && k.key.toLowerCase() === 'a') {
         if (edit) doc.execCommand('selectAll', false);
         else el.select();
@@ -901,22 +1146,12 @@
     if (tag === 'SELECT' && !el.multiple && /^Arrow(Up|Down)$/.test(k.key)) {
       const step = k.key === 'ArrowDown' ? 1 : -1;
       let i = el.selectedIndex + step;
-      while (el.options[i] && el.options[i].disabled) i += step;
+      while (el.options[i] && disabledOption(el.options[i])) i += step;
       if (!el.options[i]) return '';
       nativeSet(el, 'selectedIndex', i);
       el.dispatchEvent(new (win(el).Event)('input', { bubbles: true, composed: true }));
       changeEvent(el);
-      return `selected ${q(clip(el.options[i].text, 60))}`;
-    }
-    if (k.key === 'Escape') {
-      let d = null, p = null;
-      try { d = doc.querySelector('dialog:modal'); p = doc.querySelector('[popover]:popover-open'); } catch {}
-      if (p) { p.hidePopover(); return 'closed the popover'; }
-      if (d) {
-        if (d.dispatchEvent(new (win(d).Event)('cancel', { cancelable: true }))) d.close();
-        return 'closed the dialog';
-      }
-      return '';
+      return `selected ${q(clip(optionName(el.options[i]), 60))}`;
     }
     if (mod) return '';
     // Teclas de desplazamiento, sin un campo con el foco.
@@ -935,8 +1170,9 @@
       const i = { ...init, ...extra };
       const e = new w.KeyboardEvent(type, i);
       // `keyCode`/`which` (que aún miran muchas librerías) no siempre se pueden poner al crearlo.
-      for (const p of ['keyCode', 'which', 'charCode']) if (e[p] !== i[p]) { try { Object.defineProperty(e, p, { get: () => i[p] }); } catch {} }
-      return el.dispatchEvent(e);
+      for (const p of ['keyCode', 'which', 'charCode']) if (e[p] !== i[p]) { try { Object.defineProperty(e, p, { get: () => i[p] }); } catch { /* Propiedad de solo lectura. */ } }
+      const target = type === 'keyup' && k.key === 'Tab' ? deepActive() : el;
+      return target.dispatchEvent(e);
     };
     const printable = [...k.key].length === 1 && !k.ctrl && !k.meta;
     let go = fire('keydown');
@@ -951,13 +1187,14 @@
 
   const press = async (a) => {
     let el, name;
-    if (a.ref || a.selector) {
+    if (a.ref || a.selector || a.text) {
       const f = find(a);
       el = f.el;
       name = who(el, f.how);
-      if (disabled(el)) throw retry(`${name} is disabled.`);
+      if (disabled(el) || el.closest('[inert]')) throw retry(`${name} is disabled.`);
+      if (!visible(el)) throw retry(`${name} is hidden.`);
       if (deepActive() !== el) {
-        if (visible(el)) into(el);
+        into(el);
         el.focus({ preventScroll: true });
       }
     } else {
@@ -966,14 +1203,15 @@
     }
     const did = keyOn(el, a.key);
     await tick();
-    return `Pressed ${a.key.label || a.key.key} on ${name}${did ? ': ' + did : ''}.`;
+    const key = el.type === 'password' && [...a.key.key].length === 1 ? 'key' : a.key.label || a.key.key;
+    return `Pressed ${key} on ${name}${did ? ': ' + did : ''}.`;
   };
 
   // ───────────── browser_scroll ─────────────
 
   const scroll = (a) => {
     let s;
-    if (a.ref || a.selector) {
+    if (a.ref || a.selector || a.text) {
       const f = find(a);
       if (!a.direction && a.y == null) {
         if (!visible(f.el)) throw retry(`${who(f.el, f.how)} is not visible, so it cannot be scrolled into view.`);
@@ -995,10 +1233,11 @@
 
   // ───────────── browser_wait ─────────────
 
-  const pageText = () => {
-    let t = document.body ? document.body.innerText : '';
-    for (const r of roots(document)) t += '\n' + (r.body ? r.body.innerText : [...r.children].map(textOf).join('\n'));
-    return t;
+  // Basta con que el documento principal contenga el texto. Solo se buscan otras raíces
+  // si hace falta, sin recorrer toda la página al acertar de primeras.
+  const hasText = (want) => {
+    if (document.body && norm(document.body.innerText).includes(want)) return true;
+    return roots(document).some((r) => norm(r.body ? r.body.innerText : [...r.children].map(textOf).join('\n')).includes(want));
   };
 
   // Una comprobación de `browser_wait` (las repite midterm hasta que se cumple o se acaba el tiempo).
@@ -1016,8 +1255,7 @@
       add(a.gone ? n === 0 : n > 0, n ? `${q(a.selector)} is visible${n > 1 ? ` (${n} elements)` : ''}` : all.length ? `${q(a.selector)} matches ${all.length} element${all.length > 1 ? 's' : ''}, none visible` : `nothing matches ${q(a.selector)}`);
     }
     if (a.text) {
-      const norm = (s) => String(s).replace(/\s+/g, ' ').trim().toLowerCase();
-      const has = norm(pageText()).includes(norm(a.text));
+      const has = hasText(norm(a.text));
       add(a.gone ? !has : has, `the text ${q(a.text)} is ${has ? '' : 'not '}on the page`);
     }
     if (a.network_idle) {

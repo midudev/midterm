@@ -219,10 +219,24 @@ No hay que configurar nada: al abrir, midterm se registra (una vez por agente, e
 - `browser_scroll`: desplaza la página o lleva un elemento a la vista.
 - `browser_wait`: espera a un elemento, un texto, una dirección o a que la red quede inactiva.
 - `browser_batch`: encadena hasta 20 de estos pasos en una llamada y se detiene en el primero que falla.
-- `browser_screenshot`: captura de lo visible o de un solo elemento, en píxeles CSS.
+- `browser_screenshot`: captura la vista al 75 % o un elemento a tamaño completo. Usa `scale: 1` para ver la vista a tamaño completo.
 - `browser_console`: `console.*`, errores sin capturar, promesas rechazadas y recursos que no cargan.
 - `browser_network`: peticiones `fetch` y `XMLHttpRequest`, con su estado y duración.
 - `browser_eval`: ejecuta JavaScript (con `await`) y devuelve el resultado en JSON, para lo que no cubren las demás.
+
+#### Ahorrar tokens al comprobar una página
+
+`browser_navigate` devuelve controles con referencias como `@e3`. Las acciones siguientes cuentan qué ha cambiado. Si ya conoces los pasos, agrúpalos con `browser_batch`. El lote confirma los pasos completados juntos y conserva los avisos. Puedes terminarlo con `snapshot` para elegir qué leer. Este ejemplo busca, espera los resultados y devuelve solo el contenido de la lista.
+
+```json
+{"steps":[{"tool":"fill","text":"Buscar","value":"midterm","submit":true},{"tool":"wait","selector":"#resultados"},{"tool":"snapshot","selector":"#resultados","max_chars":800}]}
+```
+
+- Con `snapshot: false` se omite el resumen automático. Los errores y los pasos de lectura explícitos se mantienen. Si el agente cancela una espera o un lote, los pasos pendientes se descartan.
+- En `browser_snapshot`, usa `interactive: true` para ver los controles y mensajes de estado o `filter: "Factura 23"` para localizar una fila con sus botones. La vista completa incluye las URL, las opciones y los valores de los campos, salvo las contraseñas.
+- Usa `changes: true` en `browser_snapshot`, `browser_console`, `browser_network` o `read_pane` para ver las novedades desde la última consulta de ese agente al mismo panel con los mismos filtros. La primera consulta establece la referencia. En un terminal con integración de shell recibirás la salida añadida y los cambios de estado del comando. Si se reescribe la salida, volverás a ver el bloque actual.
+- Las lecturas de paneles, esquemas, HTML y resultados de JavaScript muestran hasta 6000 caracteres por defecto. La consola y la red muestran los últimos 3000. Ajusta `max_chars` hasta 60 000. Para continuar un esquema o HTML, repite la consulta con el `offset` indicado.
+- Para diagnosticar un fallo usa `errors_only: true` en la consola o `failed_only: true` en la red. Los registros agrupan las repeticiones consecutivas. En la red verás la cantidad y el intervalo de latencias para cada grupo de peticiones con el mismo resultado.
 
 #### Cómo funciona la conexión
 
