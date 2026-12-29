@@ -24,9 +24,9 @@ Mac (midterm) ──wss──▶ Worker /ws/<sala> ──▶ Durable Object «Ro
 
 ```sh
 cd remote
-pnpm install
+bun install
 cf auth login           # una vez
-cf deploy               # o pnpm run deploy
+cf deploy               # o bun run deploy
 ```
 
 Queda en `https://midterm-remote.<tu-subdominio>.workers.dev`. Entra en el plan gratuito
