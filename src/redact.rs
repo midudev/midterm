@@ -524,6 +524,12 @@ fn named_values(l: &[char], out: &mut Vec<Range<usize>>) {
             },
             None => continue,
         }
+        // La clave de remote.json: 32 bytes en base64url sin relleno.
+        if l[s..e] == ['k', 'e', 'y'] && l.get(v) == Some(&'"') && pairing_key(l, v + 1) {
+            out.push(v + 1..v + 44);
+            i = v + 44;
+            continue;
+        }
         if !secret_name(&l[s..e]) {
             continue;
         }
@@ -598,10 +604,18 @@ fn in_set(c: char, set: Set) -> bool {
     }
 }
 
+fn pairing_key(l: &[char], start: usize) -> bool {
+    l.get(start..start + 43).is_some_and(|key| key.iter().all(|&c| in_set(c, Set::Word)))
+}
+
 /// Claves con formato conocido (`sk-…`, `ghp_…`, `AKIA…`, JWT, `Bearer …`), estén donde estén.
 fn known_tokens(l: &[char], out: &mut Vec<Range<usize>>) {
     for i in 0..l.len() {
         let c = l[i];
+        if c == '#' && i > 0 && l[i - 1] == '/' && pairing_key(l, i + 1) {
+            out.push(i + 1..i + 44);
+            continue;
+        }
         if i > 0 && (l[i - 1].is_ascii_alphanumeric() || l[i - 1] == '_') {
             continue;
         }
@@ -683,6 +697,14 @@ fn url_passwords(l: &[char], out: &mut Vec<Range<usize>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_pairing_links_and_settings() {
+        let key = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+        assert_eq!(hidden(&format!("https://example.org/#{key}")), vec![key]);
+        assert_eq!(hidden(&format!(r#""key": "{key}","#)), vec![key]);
+        assert!(hidden(r#""key": "item-1""#).is_empty());
+    }
 
     /// Lo tapado de una línea suelta, como texto.
     fn hidden(s: &str) -> Vec<String> {

@@ -504,8 +504,12 @@ impl App {
                     self.notices.retain(|n| n.pane != pane);
                     self.redraw_all();
                 },
-                smart::NoticePart::Approve => self.respond_permission(pane, true, self.notice_seen(pane)),
-                smart::NoticePart::Reject => self.respond_permission(pane, false, self.notice_seen(pane)),
+                smart::NoticePart::Approve => {
+                    self.respond_permission(pane, true, self.notice_seen(pane));
+                },
+                smart::NoticePart::Reject => {
+                    self.respond_permission(pane, false, self.notice_seen(pane));
+                },
                 smart::NoticePart::Card => self.go_to_pane(pane),
             }
         }
@@ -515,7 +519,7 @@ impl App {
     /// Aprueba (`Enter`) o rechaza (`Esc`) el permiso de un agente en segundo plano sin quitar
     /// el foco de donde está el usuario. `seen`: la pregunta tal como se ha visto (`ask_key`),
     /// en el aviso o en el móvil; `None` si quien contesta no la manda.
-    pub(super) fn respond_permission(&mut self, pane: usize, approve: bool, seen: Option<String>) {
+    pub(super) fn respond_permission(&mut self, pane: usize, approve: bool, seen: Option<String>) -> bool {
         let name = self.notices.iter().find(|n| n.pane == pane).map(|n| n.name.clone()).unwrap_or_default();
         let bytes = if approve { vec![b'\r'] } else { vec![0x1b] };
         // Solo si el agente sigue preguntando lo mismo: entre que se ve la pregunta (y más desde
@@ -540,6 +544,7 @@ impl App {
             self.toast(i18n::tf(if approve { S::NoticeApproved } else { S::NoticeRejected }, &[&name]));
         }
         self.redraw_all();
+        sent
     }
 
     /// Atajo rápido (`⌥⌘Y` / `⌥⌘N`): responde al primer aviso de permiso pendiente sin mover el foco.

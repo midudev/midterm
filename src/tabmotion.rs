@@ -70,7 +70,7 @@ pub struct TabMotion {
     last_highlight: Option<Rect>,
     /// Dónde empieza y acaba la tira: si cambia (otro tamaño de ventana, la barra lateral), todo
     /// va a su sitio sin animar, que lo que se mueve es la ventana.
-    frame: Option<(f32, f32, f32)>,
+    frame: Option<Rect>,
 }
 
 fn lerp(a: Rect, b: Rect, t: f32) -> Rect {
@@ -83,9 +83,8 @@ impl TabMotion {
     /// se dibuja cada una en este frame. `hovered`: el índice de la que está bajo el ratón.
     /// `still`: sin animaciones (reducir movimiento, o la ventana no se ve).
     pub fn update(&mut self, bar: &TabBar, tabs: &[TabInfo], hovered: Option<usize>, still: bool, now: Instant) -> Shown {
-        let (margin, pill_h) = (bar.plus.y, bar.plus.h);
-        let inset = bar.tabs.first().map_or(bar.new_space.x, |h| h.pill.x);
-        let frame = (inset, bar.plus.x, bar.height);
+        let frame = bar.strip;
+        let (inset, margin, pill_h) = (frame.x, frame.y, frame.h);
         let snap = still || self.frame != Some(frame);
         self.frame = Some(frame);
         let gap = bar.gap;
@@ -231,12 +230,13 @@ mod tests {
             tabs,
             gap: 4.0,
             new_space: Rect::new(end, 4.0, 30.0, 30.0),
-            plus: Rect::new(900.0, 4.0, 30.0, 30.0),
+            strip: Rect::new(10.0, 4.0, 890.0, 30.0),
             agents: Rect::default(),
             ports: Rect::default(),
             procs: Rect::default(),
             stats: Rect::default(),
             remote: Rect::default(),
+            revoke: Rect::default(),
         }
     }
 
@@ -300,7 +300,7 @@ mod tests {
         let one = [info(1, true)];
         m.update(&bar(1), &one, None, false, t0);
         let mut wide = bar(1);
-        wide.plus.x = 1200.0;
+        wide.strip.w = 1190.0;
         wide.tabs[0].pill.w = 160.0;
         let s = m.update(&wide, &one, None, false, t0 + Duration::from_millis(10));
         assert_eq!(s.tabs[0].pill.w, 160.0);

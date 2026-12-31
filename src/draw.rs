@@ -1488,8 +1488,8 @@ pub struct TabBar {
     pub gap: f32,
     /// Botón `+` pegado a los espacios para abrir un espacio nuevo.
     pub new_space: Rect,
-    /// Botón `+` arriba a la derecha para añadir un panel al espacio activo.
-    pub plus: Rect,
+    /// Franja disponible para los espacios y su botón de añadir.
+    pub strip: Rect,
     /// Botones de los paneles inteligentes, arriba a la derecha (ver `smart::draw_bar_buttons`).
     pub agents: Rect,
     pub ports: Rect,
@@ -1498,6 +1498,8 @@ pub struct TabBar {
     pub stats: Rect,
     /// Control remoto desde el móvil (la tarjeta del QR), a la derecha de los paneles.
     pub remote: Rect,
+    /// Acceso directo para invalidar el QR sin tener que mostrarlo.
+    pub revoke: Rect,
 }
 
 #[derive(Clone)]
@@ -1688,7 +1690,7 @@ pub fn bar_height(fonts: &Fonts, scale: f32) -> f32 {
 const MAX_SPACE_ICONS: usize = 4;
 
 /// Franja superior con las pestañas de Espacios a la izquierda (tras los botones de la ventana o
-/// la barra lateral) y, a la derecha, `+` junto a los accesos rápidos de uso, procesos, puertos y
+/// la barra lateral) y, a la derecha, los accesos rápidos de uso, procesos, puertos y
 /// control remoto.
 pub fn tab_bar_layout(
     fonts: &Fonts,
@@ -1697,6 +1699,7 @@ pub fn tab_bar_layout(
     inset: f32,
     tabs: &[TabInfo],
     show_tools: bool,
+    remote_on: bool,
 ) -> TabBar {
     let height = bar_height(fonts, scale);
     let margin = (4.0 * scale).round();
@@ -1710,22 +1713,52 @@ pub fn tab_bar_layout(
             tabs: Vec::new(),
             gap,
             new_space: Rect::default(),
-            plus: Rect::default(),
+            strip: Rect::default(),
             agents,
             ports: Rect::default(),
             procs: Rect::default(),
             stats: Rect::default(),
             remote: Rect::default(),
+            revoke: Rect::default(),
         };
     }
-    let remote = Rect::new(width - right - pill_h, margin, pill_h, pill_h);
-    let ports = Rect::new(remote.x - gap - pill_h, margin, pill_h, pill_h);
-    let procs = Rect::new(ports.x - gap - pill_h, margin, pill_h, pill_h);
-    let stats = Rect::new(procs.x - gap - pill_h, margin, pill_h, pill_h);
-    let plus = Rect::new(stats.x - gap - pill_h, margin, pill_h, pill_h);
+    // El botón de revocar se queda quieto aunque entren o salgan móviles. Nunca ocupa
+    // el sitio del icono que activaría un nuevo QR en un segundo clic.
+    let mut remote = Rect::new(width - right - pill_h, margin, pill_h, pill_h);
+    let mut revoke = Rect::default();
+    let mut edge = remote.x;
+    if remote_on {
+        use crate::i18n::{t, S};
+        let measure = |text: &str| {
+            text.chars().map(|c| fonts.advance(c, font::UI | font::SMALL | font::BOLD)).sum::<f32>().ceil()
+        };
+        let full = measure(t(S::RemoteOff)) + (20.0 * scale).round();
+        let short = measure(t(S::RemoteOffShort)) + (14.0 * scale).round();
+        let label = measure(t(S::RemoteIdle)).max(measure(t(S::RemoteMany))) + (10.0 * scale).round();
+        let room = remote.x - inset - 4.0 * (pill_h + gap) - gap;
+        if room >= full + label {
+            remote.x -= label;
+            remote.w += label;
+        }
+        let rw = if room >= full { full } else { short };
+        revoke = Rect::new(remote.x - gap - rw, margin, rw, pill_h);
+        edge = revoke.x;
+    }
+    // Si la ventana es mínima, conserva el acceso remoto.
+    let mut tool = || {
+        if remote_on && edge - (pill_h + gap) < inset {
+            return Rect::default();
+        }
+        edge -= gap + pill_h;
+        Rect::new(edge, margin, pill_h, pill_h)
+    };
+    let ports = tool();
+    let procs = tool();
+    let stats = tool();
 
-    let strip_right = (plus.x - 2.0 * gap).max(inset);
-    let avail = (strip_right - inset - pill_h - gap).max(0.0);
+    let strip_right = (edge - 2.0 * gap).max(inset);
+    let strip = Rect::new(inset, margin, strip_right - inset, pill_h);
+    let avail = (strip.w - pill_h - gap).max(0.0);
     let closable = tabs.len() > 1;
     let cs = (pill_h - 8.0 * scale).round().max((12.0 * scale).round());
     let close_room = if closable { cs + (4.0 * scale).round() } else { 0.0 };
@@ -1780,14 +1813,14 @@ pub fn tab_bar_layout(
     } else {
         Rect::default()
     };
-    TabBar { height, tabs: hits, gap, new_space, plus, agents, ports, procs, stats, remote }
+    TabBar { height, tabs: hits, gap, new_space, strip, agents, ports, procs, stats, remote, revoke }
 }
 
 /// Fuente de los títulos de los espacios, cabeceras de tarjetas y tiras plegadas: la del sistema.
 pub const TAB_FONT: u8 = font::UI;
 
 /// La barra de espacios con su movimiento (`TabMotion`): las pestañas donde van en este frame,
-/// el resaltado de la activa deslizándose y los `+`. `still`: sin animar.
+/// el resaltado de la activa deslizándose y el `+` de espacio nuevo. `still`: sin animar.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_tab_bar(
     ctx: &mut Ctx,
@@ -1800,7 +1833,7 @@ pub fn draw_tab_bar(
     still: bool,
     now: std::time::Instant,
 ) -> Option<f32> {
-    if bar.plus.w <= 0.0 && bar.tabs.is_empty() {
+    if bar.strip.w <= 0.0 {
         return None;
     }
     let theme = ctx.theme;
@@ -1843,11 +1876,9 @@ pub fn draw_tab_bar(
     marquees.retain(|m| m.id < tabs.len() && (m.hovered || m.shift > 0.0));
 
     // `over` con la caja final (la que se pulsa); se dibuja donde va en este frame.
-    let draw_plus = |ctx: &mut Ctx, r: Rect, hit: Rect| {
-        if r.w <= 0.0 {
-            return;
-        }
-        let over = inside(&hit);
+    let r = shown.new_space;
+    if r.w > 0.0 {
+        let over = inside(&bar.new_space);
         if over {
             ctx.rounded(L_UI, r, radius, theme.chrome.mix(theme.fg, 0.1));
         }
@@ -1857,9 +1888,7 @@ pub fn draw_tab_bar(
             let y = (r.y + (r.h - px) / 2.0).round();
             ctx.frame.glyph(L_UI, &g, x, y, if over { theme.fg } else { theme.muted });
         }
-    };
-    draw_plus(ctx, shown.new_space, bar.new_space);
-    draw_plus(ctx, bar.plus, bar.plus);
+    }
     wake
 }
 
@@ -2802,8 +2831,8 @@ mod tests {
             icons,
         };
         // Oculta herramientas y espacios en la pantalla inicial limpia.
-        let hidden = tab_bar_layout(&fonts, 2.0, 1600.0, 200.0, &[info("midterm", vec![], true)], false);
-        assert!(hidden.tabs.is_empty() && hidden.new_space.w == 0.0 && hidden.plus.w == 0.0);
+        let hidden = tab_bar_layout(&fonts, 2.0, 1600.0, 200.0, &[info("midterm", vec![], true)], false, false);
+        assert!(hidden.tabs.is_empty() && hidden.new_space.w == 0.0 && hidden.strip.w == 0.0);
 
         // Con un solo espacio, no enseña botón de cerrar y deja sitio libre para arrastrar.
         let one = tab_bar_layout(
@@ -2813,12 +2842,14 @@ mod tests {
             220.0,
             &[info("midterm", vec![SpaceIcon::Agent(Agent::Claude), SpaceIcon::Icon(Icon::Terminal)], true)],
             true,
+            false,
         );
         assert_eq!(one.tabs.len(), 1);
         assert_eq!(one.tabs[0].close.w, 0.0);
         assert!(one.new_space.w > 0.0);
         assert!(one.new_space.x > one.tabs[0].pill.x + one.tabs[0].pill.w);
-        assert!(one.new_space.x + one.new_space.w < one.plus.x);
+        assert_eq!(one.strip.x + one.strip.w, one.stats.x - 2.0 * one.gap);
+        assert!(one.new_space.x + one.new_space.w < one.stats.x);
 
         // Con varios espacios, todos tienen botón de cerrar y caben sin pisar los botones derechos.
         let many: Vec<TabInfo> = (0..8)
@@ -2830,13 +2861,36 @@ mod tests {
                 )
             })
             .collect();
-        let bar = tab_bar_layout(&fonts, 2.0, 1500.0, 220.0, &many, true);
+        let bar = tab_bar_layout(&fonts, 2.0, 1500.0, 220.0, &many, true, false);
         assert_eq!(bar.tabs.len(), 8);
         for hit in &bar.tabs {
             assert!(hit.close.w > 0.0);
-            assert!(hit.pill.x + hit.pill.w < bar.plus.x);
+            assert!(hit.pill.x + hit.pill.w < bar.stats.x);
         }
-        assert!(bar.new_space.x + bar.new_space.w <= bar.plus.x);
+        assert!(bar.new_space.x + bar.new_space.w <= bar.stats.x);
+    }
+
+    #[test]
+    fn revoke_stays_visible_and_separate_from_pairing_on_narrow_windows() {
+        for scale in [1.0, 2.0] {
+            let fonts = Fonts::new(None, 13.0, scale, 1.2).unwrap();
+            for width in [360.0, 420.0, 540.0, 800.0, 1100.0] {
+                let inset = if width >= 800.0 { 260.0 } else { 110.0 } * scale;
+                let layout = |on| tab_bar_layout(&fonts, scale, width * scale, inset, &[], true, on);
+                let bar = layout(true);
+                let off = layout(false);
+                assert_eq!(off.revoke.w, 0.0);
+                assert!(bar.revoke.w > bar.revoke.h && bar.revoke.x >= inset);
+                assert!(bar.revoke.x + bar.revoke.w < bar.remote.x);
+                assert!(bar.revoke.x + bar.revoke.w < off.remote.x);
+                for tool in [bar.new_space, bar.stats, bar.procs, bar.ports] {
+                    assert!(tool.x + tool.w <= bar.revoke.x);
+                }
+                if width >= 800.0 {
+                    assert!(bar.remote.w > bar.remote.h);
+                }
+            }
+        }
     }
 
     #[test]

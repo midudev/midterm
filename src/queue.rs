@@ -43,9 +43,14 @@ struct Hit {
     action: HitAction,
 }
 
+struct Prompt {
+    text: String,
+    remote: bool,
+}
+
 #[derive(Default)]
 pub struct PromptQueue {
-    items: HashMap<usize, VecDeque<String>>,
+    items: HashMap<usize, VecDeque<Prompt>>,
     composer: Option<Composer>,
     hits: Vec<Hit>,
 }
@@ -83,6 +88,22 @@ impl PromptQueue {
 
     /// Añade un prompt a la cola del panel si no está llena ni vacío.
     pub fn push(&mut self, pane: usize, msg: String) -> bool {
+        self.enqueue(pane, msg, false)
+    }
+
+    pub fn push_remote(&mut self, pane: usize, msg: String) -> bool {
+        self.enqueue(pane, msg, true)
+    }
+
+    /// Una revocación cancela los mensajes pendientes del móvil, sin perder los del escritorio.
+    pub fn revoke_remote(&mut self) {
+        self.items.retain(|_, q| {
+            q.retain(|msg| !msg.remote);
+            !q.is_empty()
+        });
+    }
+
+    fn enqueue(&mut self, pane: usize, msg: String, remote: bool) -> bool {
         let trimmed = msg.trim().to_owned();
         if trimmed.is_empty() {
             return false;
@@ -91,7 +112,7 @@ impl PromptQueue {
         if q.len() >= MAX_QUEUED {
             return false;
         }
-        q.push_back(trimmed);
+        q.push_back(Prompt { text: trimmed, remote });
         true
     }
 
@@ -102,7 +123,7 @@ impl PromptQueue {
         if q.is_empty() {
             self.items.remove(&pane);
         }
-        next
+        next.map(|msg| msg.text)
     }
 
     pub fn remove(&mut self, pane: usize, index: usize) {
@@ -281,7 +302,7 @@ impl PromptQueue {
 
                 let text_x = br.x + bw + (8.0 * s).round();
                 let max_w = (close_r.x - text_x - (6.0 * s).round()).max(20.0 * s);
-                let shown = ctx.fit(msg, max_w, SM);
+                let shown = ctx.fit(&msg.text, max_w, SM);
                 ctx.text(L_PANE_UI, text_x, y + ((row_h - sm_h) / 2.0).round(), &shown, theme.fg.alpha(0.9), SM);
 
                 if over_x {
@@ -344,5 +365,18 @@ mod tests {
         assert_eq!(q.pop_next(1).as_deref(), Some("tercero"));
         assert_eq!(q.pop_next(1), None);
         assert_eq!(q.len(1), 0);
+    }
+
+    #[test]
+    fn revoking_remote_preserves_desktop_prompts_in_order() {
+        let mut q = PromptQueue::new();
+        assert!(q.push(1, "primero".into()));
+        assert!(q.push_remote(1, "desde el móvil".into()));
+        assert!(q.push(1, "segundo".into()));
+        assert!(q.push_remote(2, "otro panel".into()));
+        q.revoke_remote();
+        assert_eq!(q.pop_next(1).as_deref(), Some("primero"));
+        assert_eq!(q.pop_next(1).as_deref(), Some("segundo"));
+        assert_eq!(q.pop_next(2), None);
     }
 }

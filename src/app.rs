@@ -712,9 +712,9 @@ impl App {
     }
 
     /// Si se enseñan los espacios y botones discretos de la franja superior: siempre con tarjetas
-    /// abiertas o varios espacios; en la pantalla inicial limpia, solo al acercar el ratón arriba.
+    /// abiertas, varios espacios o control remoto activo. En inicio, al acercar el ratón arriba.
     pub(super) fn show_top_tools(&self) -> bool {
-        if !self.bare_home() {
+        if self.remote.link.is_some() || !self.bare_home() {
             return true;
         }
         let Some(g) = &self.gfx else { return false };
@@ -848,7 +848,8 @@ impl App {
         let scale = g.scale;
         let size = g.window.inner_size();
         let (w, h) = (size.width as f32, size.height as f32);
-        let bar = draw::tab_bar_layout(&g.fonts, scale, w, space_inset, &space_infos, show_tools);
+        let remote_on = self.remote.link.is_some();
+        let bar = draw::tab_bar_layout(&g.fonts, scale, w, space_inset, &space_infos, show_tools, remote_on);
         windows::center_window_buttons(&g.window, bar.height / scale);
         let full = Rect::new(x0, bar.height, (w - x0).max(1.0), (h - bar.height).max(1.0));
         let area = match self.file_panel.as_mut().or(self.diff.as_mut()) {
@@ -1413,6 +1414,7 @@ impl App {
             Action::Preferences => self.toggle_prefs(),
             Action::Stats => self.toggle_stats(),
             Action::Remote => self.open_remote_card(),
+            Action::RevokeRemote => self.remote_revoke(false),
             Action::OpenConfig => {
                 let path = Config::ensure_file();
                 platform::open_text(&path);
@@ -2278,7 +2280,7 @@ impl App {
             tab.root.panes(&mut ids);
             ids.into_iter().find_map(|id| self.panes.get(&id).and_then(|p| p.cwd()))
         });
-        self.palette = Some(Palette::new(cwd.as_deref()));
+        self.palette = Some(Palette::new(cwd.as_deref(), self.remote.link.is_some()));
         self.palette_scroll = 0;
         self.palette_hover = None;
         self.redraw();
@@ -2838,6 +2840,12 @@ impl App {
             return;
         }
 
+        // El corte de acceso sigue a mano incluso con el QR o la paleta abiertos.
+        if pressed && button == MouseButton::Left && self.layout.bar.as_ref().is_some_and(|b| b.revoke.contains(x, y)) {
+            self.palette = None;
+            self.do_action(Action::RevokeRemote);
+            return;
+        }
         if let Some(p) = self.prefs.as_mut() {
             if pressed && button == MouseButton::Left {
                 let intent = p.click(x, y, &self.cfg);
@@ -3287,10 +3295,6 @@ impl App {
             self.new_space(None);
             return;
         }
-        if bar.plus.contains(x, y) && button == MouseButton::Left {
-            self.new_tab(None);
-            return;
-        }
         if button == MouseButton::Left {
             self.titlebar_press();
         }
@@ -3490,6 +3494,11 @@ impl App {
         }
 
         let bar_h = self.layout.bar.as_ref().map(|b| b.height).unwrap_or(0.0);
+        if self.layout.bar.as_ref().is_some_and(|b| b.revoke.contains(x, y)) {
+            self.set_cursor_icon(CursorIcon::Pointer);
+            self.redraw();
+            return;
+        }
         if self.remote.card.is_some() {
             self.remote_card_hover(x, y);
             return;
@@ -3553,7 +3562,7 @@ impl App {
         if y < bar_h {
             let tool = self.layout.bar.as_ref().is_some_and(|b| {
                 b.tabs.iter().any(|h| h.rect.contains(x, y))
-                    || [b.new_space, b.plus, b.agents, b.ports, b.procs, b.stats, b.remote]
+                    || [b.new_space, b.agents, b.ports, b.procs, b.stats, b.remote, b.revoke]
                         .iter()
                         .any(|r| r.w > 0.0 && r.contains(x, y))
             });
@@ -3816,7 +3825,7 @@ impl App {
         // último frame, o de la cabecera de un panel.
         let over_bar = hover.and_then(|(x, y)| {
             let b = self.layout.bar.as_ref()?;
-            [b.agents, b.ports, b.procs, b.stats, b.remote].iter().position(|r| r.w > 0.0 && r.contains(x, y))
+            [b.agents, b.ports, b.procs, b.stats, b.remote, b.revoke].iter().position(|r| r.w > 0.0 && r.contains(x, y))
         });
         let over_card = self.float_hover.filter(|(_, h)| h.is_button());
         let lit = over_bar
@@ -3824,7 +3833,7 @@ impl App {
             .or(over_card.map(|(id, h)| HoverKey::Card(id, h)))
             .or(self.web_pip_hover().map(HoverKey::Pip));
         self.hovers.set(lit, now);
-        let bar_glow: [f32; 5] = std::array::from_fn(|i| self.hovers.amount(HoverKey::Bar(i as u8), now));
+        let bar_glow: [f32; 6] = std::array::from_fn(|i| self.hovers.amount(HoverKey::Bar(i as u8), now));
         // El aviso breve de abajo: cuánto se ve y lo que le falta por subir. Al irse se funde en
         // su sitio; con «Reducir movimiento», tampoco sube al entrar.
         let toast_k = self.toast_presence(now);
@@ -4148,18 +4157,19 @@ impl App {
                     cursor_px = Some(caret);
                 }
             }
-            let bar = draw::tab_bar_layout(ctx.fonts, g.scale, w, space_inset, &space_infos, show_tools);
+            let remote_on = self.remote.link.is_some();
+            let bar = draw::tab_bar_layout(ctx.fonts, g.scale, w, space_inset, &space_infos, show_tools, remote_on);
             if let Some(n) =
                 draw::draw_tab_bar(&mut ctx, &bar, &space_infos, hover, spin, &mut self.space_marquees, &mut self.space_motion, still, now)
             {
                 marquee_wake = Some(marquee_wake.map_or(n, |w: f32| w.min(n)));
             }
+            let [a, p, q, st, rm, revoke] = bar_glow;
             if bar.ports.w > 0.0 {
-                let [a, p, q, st, rm] = bar_glow;
                 crate::smart::draw_bar_buttons(&mut ctx, [bar.agents, bar.ports, bar.procs], &bar_state, [a, p, q]);
                 crate::stats::draw_bar_button(&mut ctx, bar.stats, self.stats.is_some(), st);
-                remoteglue::draw_bar_button(&mut ctx, bar.remote, self.remote.card.is_some(), self.remote.link.is_some(), rm);
             }
+            remoteglue::draw_bar_button(&mut ctx, bar.remote, &self.remote, rm);
             if side_w > 0.0 {
                 let r = Rect::new(0.0, 0.0, side_w, h);
                 self.sidebar.sliding = sliding.map(|s| s.2);
@@ -4243,6 +4253,9 @@ impl App {
             if let Some(card) = self.remote.card.as_mut() {
                 remoteglue::draw_card(&mut ctx, card, self.remote.link.as_ref(), (w, h), bar.height, now);
             }
+            if bar.revoke.w > 0.0 {
+                remoteglue::draw_revoke(&mut ctx, bar.revoke, revoke);
+            }
             // Con el visor de teclas del modo directo, el aviso va encima.
             let keys_h = crate::keycast::draw(&mut ctx, &self.keycast, (w, h), now);
             if let (Some((t, ..)), Some(k)) = (&self.toast, toast_k) {
@@ -4259,12 +4272,12 @@ impl App {
             if let Some((x, y)) = hover.filter(|_| self.palette.is_none() && self.remote.card.is_none()) {
                 let tips = [
                     (bar.new_space, i18n::t(S::ActNewSpace), "⌘T"),
-                    (bar.plus, i18n::t(S::ActNewTab), "⌘D"),
                     (bar.agents, crate::smart::Kind::Agents.title(), "⇧⌘A"),
                     (bar.ports, crate::smart::Kind::Ports.title(), "⇧⌘L"),
                     (bar.procs, crate::smart::Kind::Procs.title(), "⇧⌘M"),
                     (bar.stats, i18n::t(S::StatsTitle), "⇧⌘U"),
                     (bar.remote, i18n::t(S::RemoteTitle), ""),
+                    (bar.revoke, i18n::t(S::RemoteOffTip), ""),
                 ];
                 if let Some((r, label, keys)) = tips.iter().find(|(r, _, _)| r.w > 0.0 && r.contains(x, y)) {
                     crate::smart::draw_tooltip(&mut ctx, *r, label, keys, w);
@@ -4567,7 +4580,11 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             },
             UserEvent::Menu(action) => self.handle_menu(action),
-            UserEvent::Remote(ev) => self.remote_event(*ev),
+            UserEvent::Remote(ev) => {
+                if let Some(ev) = ev.current() {
+                    self.remote_event(ev);
+                }
+            },
             UserEvent::AgentsUpdated(list) => self.agents_updated(list),
             UserEvent::McpConnected(agents) => {
                 let names: Vec<String> = agents.into_iter().map(crate::agentstatus::agent_name).collect();
@@ -5017,10 +5034,14 @@ impl App {
             self.redraw();
         }
         self.prune_dying();
-        let opening = self.palette.as_ref().map(|p| p.opened).into_iter().chain(self.prefs.as_ref().map(|p| p.opened));
+        let opening = [
+            self.palette.as_ref().map(|p| p.opened),
+            self.prefs.as_ref().map(|p| p.opened),
+            self.remote.card.as_ref().map(|c| c.opened),
+        ];
         if self.hovers.moving(now)
             || self.home_leaving.is_some()
-            || opening.into_iter().any(|at| crate::anim::opening(at, now) < 1.0)
+            || opening.into_iter().flatten().any(|at| crate::anim::opening(at, now) < 1.0)
             || self.space_motion.moving(now)
         {
             self.animate_after(crate::anim::FRAME);

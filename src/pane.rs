@@ -101,7 +101,7 @@ pub enum UserEvent {
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     Menu(crate::menu::MenuAction),
     /// Algo del control remoto desde el móvil (ver `crate::remote`).
-    Remote(Box<crate::remote::Event>),
+    Remote(Box<crate::remote::Pending>),
 }
 
 #[derive(Clone)]

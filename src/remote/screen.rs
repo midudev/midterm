@@ -139,8 +139,9 @@ impl Mirror {
         let s = self.shared.lock();
         let term = &s.term;
         let hist = if term.mode().contains(TermMode::ALT_SCREEN) { 0 } else { term.grid().history_size() };
-        let from = (have + 1).min(hist + 1);
-        let to = (have + OLDER_PAGE).min(hist);
+        let have = have.min(hist);
+        let from = have + 1;
+        let to = have.saturating_add(OLDER_PAGE).min(hist);
         let lines: Vec<Value> =
             (from..=to).rev().map(|j| encode(term, Line(-(j as i32)), &self.theme, term.colors(), None)).collect();
         json!({ "t": "older", "pane": self.pane, "lines": lines })

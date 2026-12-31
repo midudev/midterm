@@ -2,6 +2,7 @@
 //! móvil, qué hace cada orden suya, los paneles que se ajustan a su pantalla, los avisos push y
 //! la tarjeta del Mac con el QR para vincularlo.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
@@ -10,8 +11,8 @@ use super::*;
 use crate::agentstatus::{self, State};
 use crate::config::Color;
 use crate::font;
-use crate::renderer::{L_TOP, L_UI};
 use crate::remote::{self, screen::Mirror, Event, LinkState, Remote};
+use crate::renderer::{L_TOP, L_UI};
 
 /// Sin tocar el Mac este rato, los avisos de los agentes van también al móvil.
 const AWAY_SECS: f64 = 45.0;
@@ -46,31 +47,31 @@ impl RemoteState {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Button {
     Close,
+    ShowCode,
     Copy,
     NewCode,
     Off,
 }
 
 pub(super) struct Card {
-    opened: Instant,
+    pub(super) opened: Instant,
     hover: Option<Button>,
     hits: Vec<(Button, Rect)>,
     panel: Rect,
-    /// El QR del enlace (módulos oscuros) y su lado.
-    qr: Vec<bool>,
-    qr_side: usize,
+    /// Solo existe durante la vinculación. Consultar los accesos no revela el enlace.
+    qr: Option<qrcode::QrCode>,
 }
 
 impl Card {
-    fn new(url: &str) -> Card {
-        let (qr, qr_side) = match qrcode::QrCode::with_error_correction_level(url, qrcode::EcLevel::M) {
-            Ok(code) => {
-                let side = code.width();
-                (code.to_colors().into_iter().map(|c| c == qrcode::Color::Dark).collect(), side)
-            },
-            Err(_) => (Vec::new(), 0),
-        };
-        Card { opened: Instant::now(), hover: None, hits: Vec::new(), panel: Rect::default(), qr, qr_side }
+    fn new(url: Option<&str>) -> Card {
+        let qr = url.and_then(|url| qrcode::QrCode::with_error_correction_level(url, qrcode::EcLevel::M).ok());
+        Card { opened: Instant::now(), hover: None, hits: Vec::new(), panel: Rect::default(), qr }
+    }
+
+    fn hide_qr(&mut self) {
+        self.qr = None;
+        self.hover = None;
+        self.hits.clear();
     }
 
     fn hit(&self, x: f32, y: f32) -> Option<Button> {
@@ -81,83 +82,100 @@ impl Card {
 impl App {
     /// Al abrir midterm: si el control remoto estaba activo, se vuelve a conectar.
     pub(super) fn remote_boot(&mut self) {
-        let saved = remote::load();
-        if saved.on {
-            if let Some(key) = saved.key.as_deref().and_then(remote::link::Key::from_b64) {
-                self.remote_start(key, &saved);
+        if let Ok(saved) = remote::load() {
+            if saved.on {
+                self.remote_start(&saved);
             }
         }
     }
 
-    fn remote_start(&mut self, key: remote::link::Key, saved: &remote::Saved) {
+    fn remote_start(&mut self, saved: &remote::Saved) {
         let relay = remote::relay_url(saved);
+        let Some(key) = saved.key.as_deref().and_then(remote::link::Key::from_b64) else { return };
         self.remote.link = Remote::start(self.proxy.clone(), key, relay);
+        if self.remote.link.is_none() {
+            return self.toast(i18n::t(S::RemoteStartError));
+        }
         self.remote.logos.clear();
         if self.remote.mac.is_empty() {
             self.remote.mac = remote::computer_name();
         }
     }
 
-    /// Menú «Control remoto…»: lo activa (con su clave, la primera vez) y enseña el QR.
+    /// Solo se enseña un QR si se ha podido guardar la clave y arrancar la conexión.
     pub(super) fn open_remote_card(&mut self) {
         if self.remote.card.is_some() {
             self.remote.card = None;
             self.redraw_all();
             return;
         }
-        let mut saved = remote::load();
-        let key = saved.key.as_deref().and_then(remote::link::Key::from_b64).or_else(remote::link::Key::random);
-        let Some(key) = key else { return };
-        if !saved.on || saved.key.as_deref() != Some(&key.b64()) {
-            saved.on = true;
-            saved.key = Some(key.b64());
-            remote::save(&saved);
-        }
+        let mut pairing = false;
         if self.remote.link.is_none() {
-            self.remote_start(key, &saved);
+            if self.cfg.stream_mode {
+                return self.toast(i18n::t(S::RemotePrivate));
+            }
+            let Ok(mut saved) = remote::load() else { return self.toast(i18n::t(S::RemoteFileError)) };
+            if !remote::link::valid_relay(&remote::relay_url(&saved)) {
+                return self.toast(i18n::t(S::RemoteStartError));
+            }
+            if !saved.on || saved.key.as_deref().and_then(remote::link::Key::from_b64).is_none() {
+                let Some(key) = remote::link::Key::random() else { return self.toast(i18n::t(S::RemoteStartError)) };
+                saved.on = true;
+                saved.key = Some(key.b64());
+                if remote::save(&saved).is_err() {
+                    return self.toast(i18n::t(S::RemoteFileError));
+                }
+                pairing = true;
+            }
+            self.remote_start(&saved);
         }
         let Some(r) = &self.remote.link else { return };
         self.palette = None;
-        self.remote.card = Some(Card::new(&r.url()));
+        self.remote.card = Some(Card::new(pairing.then(|| r.url()).as_deref()));
         self.set_cursor_icon(CursorIcon::Default);
         self.redraw_all();
     }
 
-    fn remote_stop(&mut self) {
+    fn remote_disconnect(&mut self) {
+        self.remote.link = None;
+        self.remote.card = None;
+        self.queue.revoke_remote();
         for phone in self.remote.views.keys().cloned().collect::<Vec<_>>() {
             self.remote_unview(&phone);
         }
-        self.remote.link = None;
-        let mut saved = remote::load();
-        saved.on = false;
-        remote::save(&saved);
+        self.redraw_all();
     }
 
-    /// Clave nueva: los móviles vinculados dejan de tener acceso.
-    fn remote_rekey(&mut self) {
-        let Some(key) = remote::link::Key::random() else { return };
+    /// Desactivar también revoca la clave. En ambos casos se corta el acceso actual
+    /// aunque falle la escritura, sin anunciar un cambio que no sobreviviría al reinicio.
+    pub(super) fn remote_revoke(&mut self, renew: bool) {
+        let Some(r) = &self.remote.link else { return };
+        r.forget();
+        let opened = self.remote.card.as_ref().map(|card| card.opened);
+        self.remote_disconnect();
+        let Ok(mut saved) = remote::load() else { return self.toast(i18n::t(S::RemoteFileError)) };
+        saved.key = renew.then(remote::link::Key::random).flatten().map(|key| key.b64());
+        saved.on = saved.key.is_some();
+        if remote::save(&saved).is_err() {
+            return self.toast(i18n::t(S::RemoteFileError));
+        }
+        if !saved.on {
+            return self.toast(i18n::t(S::RemoteTurnedOff));
+        }
+        self.remote_start(&saved);
         if let Some(r) = &self.remote.link {
-            r.forget();
+            let mut card = Card::new((!self.cfg.stream_mode).then(|| r.url()).as_deref());
+            if let Some(opened) = opened {
+                card.opened = opened;
+            }
+            self.remote.card = Some(card);
+            self.toast(i18n::t(S::RemoteRekeyed));
         }
-        for phone in self.remote.views.keys().cloned().collect::<Vec<_>>() {
-            self.remote_unview(&phone);
-        }
-        self.remote.link = None;
-        let mut saved = remote::load();
-        saved.key = Some(key.b64());
-        saved.on = true;
-        remote::save(&saved);
-        self.remote_start(key, &saved);
-        if let (Some(r), Some(card)) = (&self.remote.link, self.remote.card.as_mut()) {
-            let opened = card.opened;
-            *card = Card::new(&r.url());
-            card.opened = opened;
-        }
-        self.toast(i18n::t(S::RemoteRekeyed));
     }
 
     pub(super) fn remote_event(&mut self, ev: Event) {
         match ev {
+            Event::Revoked => self.remote_disconnect(),
             Event::Link(state) => {
                 if let Some(r) = self.remote.link.as_mut() {
                     r.link = state;
@@ -168,25 +186,33 @@ impl App {
             },
             Event::Phones(list) => {
                 let Some(r) = self.remote.link.as_mut() else { return };
-                let new: Vec<String> =
-                    list.iter().filter(|p| !r.phones.iter().any(|q| q.id == p.id)).map(|p| p.name.clone()).collect();
+                let joined = list.iter().find(|p| !r.phones.iter().any(|q| q.id == p.id)).map(|p| p.name.clone());
                 // Un móvil que se bloquea o cambia de app suelta su panel: vuelve a su tamaño
                 // en el Mac. Al volver, el móvil lo pide otra vez.
-                let hidden: Vec<String> = list.iter().filter(|p| !p.visible).map(|p| p.id.clone()).collect();
+                let hidden: Vec<String> = self
+                    .remote
+                    .views
+                    .keys()
+                    .filter(|id| !list.iter().any(|p| p.visible && p.id == **id))
+                    .cloned()
+                    .collect();
                 r.phones = list;
                 for phone in hidden {
                     self.remote_unview(&phone);
                 }
                 let Some(r) = self.remote.link.as_mut() else { return };
                 // Alguien nuevo: que reciba el estado aunque no haya cambiado.
-                if !new.is_empty() {
+                if let Some(name) = joined {
                     r.sent_state.clear();
-                    let name = new.into_iter().find(|n| !n.is_empty()).unwrap_or_else(|| "📱".into());
-                    self.toast(i18n::tf(S::RemoteJoined, &[&name]));
+                    if let Some(card) = &mut self.remote.card {
+                        // La tarjeta ya muestra la conexión. Un aviso encima taparía sus botones.
+                        card.hide_qr();
+                    } else {
+                        self.toast(i18n::tf(S::RemoteJoined, &[&phone_name(&name)]));
+                    }
                 }
                 self.redraw_all();
             },
-            Event::Gone(phone) => self.remote_unview(&phone),
             Event::Msg { phone, msg } => self.remote_msg(&phone, &msg),
             Event::Tick => self.remote_tick(),
         }
@@ -199,7 +225,13 @@ impl App {
     }
 
     fn remote_msg(&mut self, phone: &str, msg: &Value) {
-        let pane = msg["pane"].as_u64().map(|p| p as usize);
+        let Some(r) = &self.remote.link else { return };
+        let Some(client) = r.phones.iter().find(|p| p.id == phone) else { return };
+        let pane = msg["pane"].as_u64().and_then(|p| usize::try_from(p).ok());
+        let current = self.remote.views.get(phone).map(|(id, _)| *id);
+        if !allowed(msg, client.visible, pane, current) || pane.is_some_and(|p| self.homes.contains_key(&p)) {
+            return;
+        }
         match msg["t"].as_str().unwrap_or_default() {
             "hi" => {
                 let state = self.remote_state();
@@ -266,7 +298,7 @@ impl App {
                 });
                 if working {
                     // Como en el Mac: lo que se escribe mientras el agente trabaja, a la cola.
-                    if self.queue.push(id, text) {
+                    if self.queue.push_remote(id, text) {
                         let n = self.queue.len(id);
                         self.remote_note(phone, &i18n::tf(S::RemoteQueued, &[&n]));
                         self.redraw_all();
@@ -278,10 +310,12 @@ impl App {
                 }
             },
             "answer" => {
-                if let Some(id) = pane.filter(|p| self.panes.contains_key(p)) {
-                    // `seen`: la pregunta que enseñaba el móvil (las versiones anteriores no la mandan).
-                    let seen = msg["seen"].as_str().map(str::to_string);
-                    self.respond_permission(id, msg["yes"].as_bool().unwrap_or(false), seen);
+                if let Some(id) = pane {
+                    let (Some(seen), Some(yes)) = (msg["seen"].as_str(), msg["yes"].as_bool()) else { return };
+                    let sent = self.respond_permission(id, yes, Some(seen.to_owned()));
+                    if let Some(r) = &self.remote.link {
+                        r.send(Some(phone), json!({ "t": "answered", "pane": id, "yes": yes, "sent": sent }));
+                    }
                     self.remote_tick();
                 }
             },
@@ -427,9 +461,11 @@ impl App {
                         s.running().map(|b| (b.command.clone(), b.started))
                     };
                     let (state, cmd, since) = match running {
-                        Some((cmd, started)) => {
-                            ("running", cmd.map(|c| one_line(&c)), started.map(|t| now.saturating_duration_since(t).as_secs()))
-                        },
+                        Some((cmd, started)) => (
+                            "running",
+                            cmd.map(|c| one_line(&c)),
+                            started.map(|t| now.saturating_duration_since(t).as_secs()),
+                        ),
                         None => ("shell", None, None),
                     };
                     sessions.push(json!({
@@ -488,7 +524,10 @@ impl App {
         let (st, ask) = {
             let sh = p.shared.lock();
             let st = agentstatus::status(&sh, p.agent, Instant::now());
-            let ask = st.as_ref().filter(|_| done.is_none()).map(|st| smartglue::waiting_notice_content(st, &sh.term, p.agent.is_some()));
+            let ask = st
+                .as_ref()
+                .filter(|_| done.is_none())
+                .map(|st| smartglue::waiting_notice_content(st, &sh.term, p.agent.is_some()));
             (st, ask)
         };
         let Some(st) = st else { return };
@@ -550,25 +589,52 @@ impl App {
                 self.remote.card = None;
                 self.redraw_all();
             },
-            Button::Copy => {
-                if let Some(r) = &self.remote.link {
+            Button::ShowCode | Button::Copy => {
+                if self.cfg.stream_mode {
+                    return self.toast(i18n::t(S::RemotePrivate));
+                }
+                let (Some(r), Some(card)) = (&self.remote.link, &mut self.remote.card) else { return };
+                if b == Button::ShowCode {
+                    let opened = card.opened;
+                    *card = Card::new(Some(&r.url()));
+                    card.opened = opened;
+                    self.redraw_all();
+                } else if card.qr.is_some() {
                     self.clipboard.set(&r.url());
                     self.toast(i18n::t(S::RemoteCopied));
                 }
             },
-            Button::NewCode => self.remote_rekey(),
-            Button::Off => {
-                self.remote.card = None;
-                self.remote_stop();
-                self.toast(i18n::t(S::RemoteTurnedOff));
-                self.redraw_all();
-            },
+            Button::NewCode => self.remote_revoke(true),
+            Button::Off => self.remote_revoke(false),
         }
     }
 }
 
+fn phone_name(name: &str) -> &str {
+    match name {
+        "" => i18n::t(S::RemoteDevice),
+        "Navegador" => i18n::t(S::WebTab),
+        other => other,
+    }
+}
+
+fn connection_count(count: usize) -> Cow<'static, str> {
+    match count {
+        0 => i18n::t(S::RemoteIdle).into(),
+        1 => i18n::t(S::RemoteOne).into(),
+        _ => i18n::tf(S::RemoteMany, &[&count]).into(),
+    }
+}
+
 /// La tarjeta del Mac: el QR para vincular el móvil, cómo está la conexión y sus botones.
-pub(super) fn draw_card(ctx: &mut Ctx, card: &mut Card, link: Option<&Remote>, win: (f32, f32), top: f32, now: Instant) {
+pub(super) fn draw_card(
+    ctx: &mut Ctx,
+    card: &mut Card,
+    link: Option<&Remote>,
+    win: (f32, f32),
+    top: f32,
+    now: Instant,
+) {
     let theme = ctx.theme;
     let s = ctx.scale;
     let k = crate::anim::opening(card.opened, now);
@@ -579,26 +645,49 @@ pub(super) fn draw_card(ctx: &mut Ctx, card: &mut Card, link: Option<&Remote>, w
     const SMALL: u8 = font::UI | font::SMALL;
     let ui_h = ctx.fonts.cell(UI).h;
     let small_h = ctx.fonts.cell(SMALL).h;
-    let pad = (24.0 * s).round();
-    let w = (420.0 * s).min(win.0 - 40.0 * s).max(260.0 * s).round();
+    if ctx.redact && card.qr.is_some() {
+        card.hide_qr();
+    }
+    let pairing = card.qr.is_some();
+    // En ventanas bajas el QR y la explicación van en paralelo, con los botones debajo.
+    let beside = pairing && win.1 - top < 430.0 * s;
+    let compact = beside || win.1 - top < 250.0 * s;
+    let pad = (if compact { 10.0 } else { 24.0 } * s).round();
+    let max_w = if beside { 560.0 } else { 420.0 };
+    let w = (max_w * s).min(win.0 - if compact { 16.0 } else { 40.0 } * s).max(260.0 * s).round();
     let inner = w - 2.0 * pad;
-    let body_lines = wrap(ctx, i18n::t(S::RemoteBody), inner, UI);
-    let note_lines = wrap(ctx, i18n::t(S::RemoteAwake), inner, SMALL);
-    let qr_box = (220.0 * s).min(inner).round();
-    let line_gap = (ui_h * 1.35).round();
-    let btn_h = (34.0 * s).round();
-    let h = pad
-        + ui_h * 1.4
-        + (12.0 * s).round()
+    let btn_h = (if compact { 28.0 } else { 34.0 } * s).round();
+    let section_gap = (if compact { 7.0 } else { 18.0 } * s).round();
+    let chrome = 2.0 * pad + btn_h + section_gap;
+    let room = win.1 - top - chrome - 20.0 * s;
+    let side = if beside { room.min(inner * 0.39).max(70.0 * s).floor() } else { 0.0 };
+    let text_w = if beside { inner - side - 12.0 * s } else { inner };
+    let body_style = if beside { SMALL } else { UI };
+    let body = if ctx.redact {
+        S::RemotePrivate
+    } else if beside {
+        S::RemoteBodyShort
+    } else if pairing {
+        S::RemoteBody
+    } else {
+        S::RemoteManage
+    };
+    let body_lines = wrap(ctx, i18n::t(body), text_w, body_style);
+    let note_lines = if compact { Vec::new() } else { wrap(ctx, i18n::t(S::RemoteAwake), inner, SMALL) };
+    let line_gap = (ctx.fonts.cell(body_style).h * if compact { 1.15 } else { 1.35 }).round();
+    let header = (ui_h * 1.4 + if compact { 4.0 } else { 12.0 } * s).round();
+    let text_h = header
         + body_lines.len() as f32 * line_gap
-        + (18.0 * s).round()
-        + qr_box
-        + (18.0 * s).round()
+        + section_gap
         + line_gap
-        + note_lines.len() as f32 * (small_h * 1.35).round()
-        + (18.0 * s).round()
-        + btn_h
-        + pad;
+        + note_lines.len() as f32 * (small_h * 1.35).round();
+    let qr_space = if pairing && !beside {
+        let wanted = (220.0 * s).min(inner).round() + section_gap;
+        wanted.min((room - text_h).max(130.0 * s + section_gap))
+    } else {
+        0.0
+    };
+    let h = chrome + side.max(text_h + qr_space);
     let x = ((win.0 - w) / 2.0).round();
     let y = (top + ((win.1 - top - h) / 2.0).max(16.0 * s) * 0.6 - drop).round();
     let panel = Rect::new(x, y, w, h.round());
@@ -612,91 +701,108 @@ pub(super) fn draw_card(ctx: &mut Ctx, card: &mut Card, link: Option<&Remote>, w
     ctx.rounded(L_TOP, panel, radius, card_bg);
 
     // Título y la tecla para cerrar.
-    let mut cy = y + pad;
-    ctx.text(L_TOP, x + pad, cy, i18n::t(S::RemoteTitle), theme.fg, BOLD);
+    let tx = x + w - pad - text_w;
+    let mut cy = y + pad + ((side - text_h).max(0.0) / 2.0).round();
+    ctx.text(L_TOP, tx, cy, i18n::t(S::RemoteTitle), theme.fg, BOLD);
     let close_mid = cy + ui_h / 2.0;
     let close_w = ctx.keys_width_in("esc", SMALL);
     let key_fg = if card.hover == Some(Button::Close) { theme.fg } else { theme.muted };
     ctx.keys_in(L_TOP, "esc", x + w - pad, close_mid, card_bg, key_fg, SMALL);
-    card.hits.push((Button::Close, Rect::new(x + w - pad - close_w - 6.0 * s, cy - 6.0 * s, close_w + 12.0 * s, ui_h + 12.0 * s)));
-    cy += (ui_h * 1.4 + 12.0 * s).round();
+    card.hits.push((
+        Button::Close,
+        Rect::new(x + w - pad - close_w - 6.0 * s, cy - 6.0 * s, close_w + 12.0 * s, ui_h + 12.0 * s),
+    ));
+    cy += header;
     for l in &body_lines {
-        ctx.text(L_TOP, x + pad, cy, l, theme.muted, UI);
+        ctx.text(L_TOP, tx, cy, l, theme.muted, body_style);
         cy += line_gap;
     }
-    cy += (18.0 * s).round();
+    cy += section_gap;
 
     // El QR: oscuro sobre claro aunque el tema sea oscuro, que es como mejor lo leen las cámaras.
-    let qx = (x + (w - qr_box) / 2.0).round();
-    ctx.rounded(L_TOP, Rect::new(qx, cy, qr_box, qr_box), (10.0 * s).round(), Color([1.0, 1.0, 1.0, 1.0]));
-    if card.qr_side > 0 {
-        let quiet = 2;
-        let n = card.qr_side + 2 * quiet;
+    if let Some(qr) = &card.qr {
+        let qr_box = if beside { side } else { qr_space - section_gap };
+        let qx = if beside { x + pad } else { (x + (w - qr_box) / 2.0).round() };
+        let qy = if beside { y + pad } else { cy };
+        ctx.rounded(L_TOP, Rect::new(qx, qy, qr_box, qr_box), (10.0 * s).round(), Color([1.0; 4]));
+        let quiet = 4;
+        let n = qr.width() + 2 * quiet;
         let m = (qr_box / n as f32).floor().max(1.0);
         let used = m * n as f32;
         let ox = (qx + (qr_box - used) / 2.0).round() + quiet as f32 * m;
-        let oy = (cy + (qr_box - used) / 2.0).round() + quiet as f32 * m;
+        let oy = (qy + (qr_box - used) / 2.0).round() + quiet as f32 * m;
         let dark = Color([0.04, 0.04, 0.05, 1.0]);
-        for r in 0..card.qr_side {
-            let row = &card.qr[r * card.qr_side..(r + 1) * card.qr_side];
+        for r in 0..qr.width() {
             let mut c = 0;
-            while c < card.qr_side {
-                if !row[c] {
+            while c < qr.width() {
+                if qr[(c, r)] != qrcode::Color::Dark {
                     c += 1;
                     continue;
                 }
                 let start = c;
-                while c < card.qr_side && row[c] {
+                while c < qr.width() && qr[(c, r)] == qrcode::Color::Dark {
                     c += 1;
                 }
                 ctx.frame.rect(L_TOP, ox + start as f32 * m, oy + r as f32 * m, (c - start) as f32 * m, m, dark);
             }
         }
     }
-    cy += qr_box + (18.0 * s).round();
+    cy += qr_space;
 
     // Cómo está: el punto de color y su texto.
     let (dot, status) = match link.map(|r| (&r.link, &r.phones)) {
         Some((_, phones)) if !phones.is_empty() => {
-            let names: Vec<&str> = phones.iter().map(|p| p.name.as_str()).filter(|n| !n.is_empty()).collect();
-            let who = if names.is_empty() { phones.len().to_string() } else { names.join(", ") };
-            (theme.success, i18n::tf(S::RemoteConnected, &[&who]))
+            let names = phones.iter().map(|p| phone_name(&p.name)).collect::<Vec<_>>().join(", ");
+            (theme.success, format!("{} · {names}", connection_count(phones.len())))
         },
         Some((LinkState::Online, _)) => (theme.accent, i18n::t(S::RemoteReady).to_string()),
         Some((LinkState::Failed(e), _)) => (theme.error, i18n::tf(S::RemoteFailed, &[&e])),
         _ => (theme.muted, i18n::t(S::RemoteConnecting).to_string()),
     };
     let d = (8.0 * s).round();
-    ctx.rounded(L_TOP, Rect::new(x + pad, (cy + (ui_h - d) / 2.0).round(), d, d), d / 2.0, dot);
-    let status = ctx.fit(&status, inner - d - 8.0 * s, UI);
-    ctx.text(L_TOP, x + pad + d + (8.0 * s).round(), cy, &status, theme.fg, UI);
+    let dot_y = (cy + (ctx.fonts.cell(body_style).h - d) / 2.0).round();
+    ctx.rounded(L_TOP, Rect::new(tx, dot_y, d, d), d / 2.0, dot);
+    let status = ctx.fit(&status, text_w - d - 8.0 * s, body_style);
+    ctx.text(L_TOP, tx + d + (8.0 * s).round(), cy, &status, theme.fg, body_style);
     cy += line_gap;
     for l in &note_lines {
         ctx.text(L_TOP, x + pad, cy, l, theme.muted, SMALL);
         cy += (small_h * 1.35).round();
     }
-    cy += (18.0 * s).round();
-
     // Botones.
+    let cy = y + h - pad - btn_h;
     let gap = (8.0 * s).round();
-    let bw = ((inner - 2.0 * gap) / 3.0).floor();
     let buttons = [
-        (Button::Copy, i18n::t(S::RemoteCopy), true),
+        if pairing {
+            (Button::Copy, i18n::t(S::RemoteCopy), true)
+        } else {
+            (Button::ShowCode, i18n::t(S::RemoteShow), false)
+        },
         (Button::NewCode, i18n::t(S::RemoteNewCode), false),
         (Button::Off, i18n::t(S::RemoteOff), false),
     ];
-    for (i, (b, label, primary)) in buttons.into_iter().enumerate() {
+    let buttons = &buttons[usize::from(ctx.redact)..];
+    let bw = ((inner + gap) / buttons.len() as f32 - gap).floor();
+    let style = if bw < 100.0 * s { SMALL } else { UI };
+    let text_y = (cy + (btn_h - ctx.fonts.cell(style).h) / 2.0).round();
+    for (i, &(b, label, primary)) in buttons.iter().enumerate() {
         let r = Rect::new(x + pad + i as f32 * (bw + gap), cy, bw, btn_h);
         let hover = card.hover == Some(b);
-        let (bg, fg) = if primary {
-            (if hover { theme.accent.mix(theme.fg, 0.12) } else { theme.accent }, if theme.dark { theme.bg } else { Color([1.0; 4]) })
+        let (bg, fg) = if b == Button::Off {
+            (theme.error.alpha(if hover { 0.22 } else { 0.12 }), revoke_color(theme))
+        } else if primary {
+            (
+                if hover { theme.accent.mix(theme.fg, 0.12) } else { theme.accent },
+                if theme.dark { theme.bg } else { Color([1.0; 4]) },
+            )
         } else {
-            (theme.fg.alpha(if hover { 0.13 } else { 0.07 }), if b == Button::Off { theme.error } else { theme.fg })
+            (theme.fg.alpha(if hover { 0.13 } else { 0.07 }), theme.fg)
         };
         ctx.rounded(L_TOP, r, (8.0 * s).round(), bg);
-        let label = ctx.fit(label, bw - 12.0 * s, UI);
-        let tw = ctx.text_width_in(&label, UI);
-        ctx.text(L_TOP, (r.x + (bw - tw) / 2.0).round(), (r.y + (btn_h - ui_h) / 2.0).round(), &label, fg, UI);
+        let label = if b == Button::Off { revoke_label(ctx, bw, style) } else { label };
+        let label = ctx.fit(label, bw - 12.0 * s, style);
+        let tw = ctx.text_width_in(&label, style);
+        ctx.text(L_TOP, (r.x + (bw - tw) / 2.0).round(), text_y, &label, fg, style);
         card.hits.push((b, r));
     }
     if k < 1.0 {
@@ -704,35 +810,85 @@ pub(super) fn draw_card(ctx: &mut Ctx, card: &mut Card, link: Option<&Remote>, w
     }
 }
 
-/// El botón de arriba a la derecha que abre la tarjeta. `open`: la tarjeta se ve; `on`: el
-/// control remoto está activo (el icono no va apagado); `over`: el fundido bajo el ratón.
-pub(super) fn draw_bar_button(ctx: &mut Ctx, r: Rect, open: bool, on: bool, over: f32) {
+fn revoke_label(ctx: &Ctx, width: f32, style: u8) -> &'static str {
+    let full = i18n::t(S::RemoteOff);
+    if ctx.text_width_in(full, style) + 12.0 * ctx.scale <= width {
+        full
+    } else {
+        i18n::t(S::RemoteOffShort)
+    }
+}
+
+fn revoke_color(theme: &crate::config::Theme) -> Color {
+    theme.error.mix(theme.fg, if theme.dark { 0.12 } else { 0.25 })
+}
+
+/// Por encima de la tarjeta y la paleta. Un clic invalida también el enlace guardado.
+pub(super) fn draw_revoke(ctx: &mut Ctx, r: Rect, over: f32) {
+    let style = font::UI | font::SMALL | font::BOLD;
+    let label = revoke_label(ctx, r.w, style);
+    let x = r.x + (r.w - ctx.text_width_in(label, style)) / 2.0;
+    let y = r.y + (r.h - ctx.fonts.cell(style).h) / 2.0;
+    let color = ctx.theme.error;
+    ctx.rounded(L_TOP, r, (6.0 * ctx.scale).round(), color.alpha(0.12 + 0.1 * over));
+    ctx.text(L_TOP, x.round(), y.round(), label, revoke_color(ctx.theme), style);
+}
+
+/// El icono abre la tarjeta. El contador incluye móviles en segundo plano.
+pub(super) fn draw_bar_button(ctx: &mut Ctx, r: Rect, remote: &RemoteState, over: f32) {
     if r.w <= 0.0 {
         return;
     }
     let theme = ctx.theme;
     let radius = (6.0 * ctx.scale).round();
-    if open {
+    let open = remote.card.is_some();
+    let count = remote.link.as_ref().map_or(0, |l| l.phones.len());
+    if count > 0 {
+        ctx.rounded(L_UI, r, radius, theme.success.alpha(0.12 + 0.08 * over));
+    } else if open {
         ctx.rounded(L_UI, r, radius, theme.accent.alpha(0.18));
     } else if over > 0.0 {
         ctx.rounded(L_UI, r, radius, theme.chrome.mix(theme.fg, 0.08).alpha(over));
     }
     let px = (r.h * 0.52).round();
-    let color = if open {
+    let color = if count > 0 {
+        theme.success
+    } else if open {
         theme.accent
-    } else if on {
+    } else if remote.link.is_some() {
         theme.fg
     } else {
         theme.muted.mix(theme.fg, over)
     };
     if let Some(g) = ctx.renderer.icon(crate::icons::Icon::Smartphone, px as u32) {
-        ctx.frame.glyph(L_UI, &g, (r.x + (r.w - px) / 2.0).round(), (r.y + (r.h - px) / 2.0).round(), color);
+        ctx.frame.glyph(L_UI, &g, (r.x + (r.h - px) / 2.0).round(), (r.y + (r.h - px) / 2.0).round(), color);
+    }
+    if r.w > r.h {
+        let style = font::UI | font::SMALL | font::BOLD;
+        let y = r.y + (r.h - ctx.fonts.cell(style).h) / 2.0;
+        let text = connection_count(count);
+        ctx.text(L_UI, r.x + r.h, y.round(), &text, if count == 0 { theme.muted } else { color }, style);
+    } else if count > 0 {
+        let d = (6.0 * ctx.scale).round();
+        ctx.rounded(L_UI, Rect::new(r.x + r.w - d, r.y, d, d), d / 2.0, color);
     }
 }
 
 /// El nombre de un agente para la web (`claude`, `codex`…).
 fn agent_id(a: crate::agents::Agent) -> String {
     format!("{a:?}").to_lowercase()
+}
+
+/// Solo la lista permite responder sin abrir el panel. Las teclas y el texto siempre
+/// pertenecen al panel que este móvil tiene a la vista.
+fn allowed(msg: &Value, visible: bool, pane: Option<usize>, current: Option<usize>) -> bool {
+    match msg["t"].as_str() {
+        Some("hi") => true,
+        Some("view") => visible && (pane.is_some() || msg.get("pane") == Some(&Value::Null)),
+        Some("answer") => visible && pane.is_some() && msg["yes"].is_boolean() && msg["seen"].is_string(),
+        Some("key" | "wheel" | "text" | "send") => visible && pane.is_some() && pane == current,
+        _ => false,
+    }
 }
 
 /// Las teclas con nombre de la fila del móvil.
@@ -810,6 +966,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hiding_the_qr_drops_the_code_and_old_copy_target() {
+        let mut card = Card::new(Some("https://relay.example/#test"));
+        let copy = Rect::new(12.0, 24.0, 80.0, 30.0);
+        card.hits.push((Button::Copy, copy));
+        card.hover = Some(Button::Copy);
+        assert!(card.qr.is_some());
+        assert_eq!(card.hit(16.0, 30.0), Some(Button::Copy));
+        card.hide_qr();
+        assert!(card.qr.is_none() && card.hover.is_none());
+        assert_eq!(card.hit(16.0, 30.0), None);
+        assert!(Card::new(None).qr.is_none());
+    }
+
+    #[test]
     fn arrows_follow_the_cursor_mode() {
         assert_eq!(key_bytes("up", false).unwrap(), b"\x1b[A");
         assert_eq!(key_bytes("up", true).unwrap(), b"\x1bOA");
@@ -829,5 +999,27 @@ mod tests {
         assert_eq!(wheel_bytes(alt, -2, (0, 0)).unwrap(), b"\x1bOB\x1bOB");
         assert_eq!(wheel_bytes(TermMode::empty(), 3, (0, 0)), None);
         assert_eq!(wheel_bytes(sgr, 0, (0, 0)), None);
+    }
+
+    #[test]
+    fn remote_writes_require_the_visible_current_view() {
+        for kind in ["key", "text", "wheel", "send"] {
+            let msg = json!({"t":kind});
+            assert!(allowed(&msg, true, Some(12), Some(12)));
+            assert!(!allowed(&msg, true, Some(12), Some(13)));
+            assert!(!allowed(&msg, true, Some(12), None));
+            assert!(!allowed(&msg, false, Some(12), Some(12)));
+            assert!(!allowed(&msg, true, None, None));
+        }
+    }
+
+    #[test]
+    fn permission_requires_an_explicit_answer_and_the_question_shown() {
+        let msg = json!({"t":"answer","yes":false,"seen":"question\ncommand"});
+        assert!(allowed(&msg, true, Some(1), None));
+        assert!(!allowed(&msg, false, Some(1), None));
+        assert!(!allowed(&json!({"t":"answer","yes":true}), true, Some(1), None));
+        assert!(!allowed(&json!({"t":"answer","seen":"question"}), true, Some(1), None));
+        assert!(!allowed(&json!({"t":"answer","yes":"true","seen":"question"}), true, Some(1), None));
     }
 }

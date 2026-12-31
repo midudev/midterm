@@ -760,21 +760,38 @@ strings! {
     AboutIssues => "Report an Issue", "Informar de un problema";
     MenuRemote => "Remote Control…", "Control remoto…";
     ActRemote => "Remote control: use midterm from your phone", "Control remoto: usa midterm desde el móvil";
+    ActRevokeRemote => "Revoke mobile access and invalidate the QR code", "Revocar acceso móvil e invalidar el QR";
     RemoteTitle => "Remote control", "Control remoto";
-    RemoteBody => "Scan the code with your phone's camera. Everything is end-to-end encrypted: the relay can't read or type in your terminals.",
-        "Escanea el código con la cámara del móvil. Todo va cifrado de punta a punta: el relé no puede leer ni escribir en tus terminales.";
+    RemotePrivate => "Stream mode hides the QR code and blocks copying the link.",
+        "El modo directo oculta el QR y bloquea la copia del enlace.";
+    RemoteBody => "Scan with your phone. Keep the code and link private. Anyone with either can control your terminals.",
+        "Escanea el código con el móvil. Guarda el código y el enlace en privado. Quien tenga uno de los dos podrá controlar tus terminales.";
+    RemoteBodyShort => "Anyone with the QR code or link can control your terminals.",
+        "Quien tenga el QR o el enlace podrá controlar tus terminales.";
+    RemoteManage => "Revoking access disconnects all phones and invalidates the QR code and link.",
+        "Al revocar el acceso se desconectan todos los móviles y dejan de funcionar el QR y el enlace.";
+    RemoteFileError => "Check remote.json and its permissions (0600). Previous access may persist after restart.",
+        "Revisa remote.json y sus permisos (0600). El acceso anterior podría volver al reiniciar.";
+    RemoteStartError => "Could not start remote control. Check the HTTPS relay URL.",
+        "No se pudo iniciar el control remoto. Revisa la URL HTTPS del relé.";
     RemoteConnecting => "Connecting to the relay…", "Conectando con el relé…";
     RemoteReady => "Ready · waiting for your phone", "Listo · esperando a tu móvil";
-    RemoteConnected => "Connected: {}", "Conectado: {}";
+    RemoteIdle => "No connections", "Sin conexiones";
+    RemoteOne => "1 connected", "1 conectado";
+    RemoteMany => "{} connected", "{} conectados";
+    RemoteDevice => "A device", "Un dispositivo";
     RemoteFailed => "Can't reach the relay: {}", "No se llega al relé: {}";
+    RemoteShow => "Show QR", "Mostrar QR";
     RemoteCopy => "Copy link", "Copiar enlace";
     RemoteCopied => "Link copied: paste it on your phone", "Enlace copiado: pégalo en el móvil";
     RemoteNewCode => "New code", "Código nuevo";
-    RemoteOff => "Turn off", "Desactivar";
-    RemoteTurnedOff => "Remote control is off", "Control remoto desactivado";
+    RemoteOff => "Revoke access", "Revocar acceso";
+    RemoteOffShort => "Revoke", "Revocar";
+    RemoteOffTip => "Disconnect all phones and invalidate the QR code", "Desconectar todos los móviles y anular el QR";
+    RemoteTurnedOff => "Access revoked. The QR code and link are no longer valid.", "Acceso revocado. El QR y el enlace ya no sirven.";
     RemoteRekeyed => "New code: linked phones have to scan it again", "Código nuevo: los móviles vinculados tienen que volver a escanearlo";
     RemoteAwake => "While it's on, your Mac won't go to sleep on its own.", "Mientras esté activo, el Mac no se dormirá solo.";
-    RemoteJoined => "{} is connected", "{} se ha conectado";
+    RemoteJoined => "Remote control · {} connected", "Control remoto · {} se ha conectado";
     RemoteQueued => "Queued: it goes out when the agent finishes ({} waiting)", "En cola: sale cuando el agente acabe ({} esperando)";
     RemoteQueueFull => "The queue is full", "La cola está llena";
     RemoteClosed => "That session is no longer open", "Esa sesión ya no está abierta";

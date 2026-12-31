@@ -48,6 +48,7 @@ pub enum Action {
     Procs,
     Stats,
     Remote,
+    RevokeRemote,
     JumpAgent,
     QueuePrompt,
     Quit,
@@ -68,6 +69,7 @@ pub const ACTIONS: &[(Action, S, &str)] = &[
     (Action::Procs, S::ActProcs, "⇧⌘M"),
     (Action::Stats, S::ActStats, "⇧⌘U"),
     (Action::Remote, S::ActRemote, ""),
+    (Action::RevokeRemote, S::ActRevokeRemote, ""),
     (Action::JumpAgent, S::ActJumpAgent, "⌘J"),
     (Action::QueuePrompt, S::ActQueuePrompt, "⇧⌘Q"),
     (Action::CopyLastOutput, S::ActCopyLastOutput, "⇧⌘O"),
@@ -147,7 +149,7 @@ impl Item {
 pub struct Palette {
     pub query: String,
     items: Vec<Item>,
-    task_count: usize,
+    default_count: usize,
     pub results: Vec<usize>,
     pub selected: usize,
     /// Cuándo se abrió (entra con `anim::opening`).
@@ -155,16 +157,19 @@ pub struct Palette {
 }
 
 impl Palette {
-    pub fn new(cwd: Option<&Path>) -> Palette {
+    pub fn new(cwd: Option<&Path>, remote_on: bool) -> Palette {
         let tasks = cwd.map(load_project_tasks).unwrap_or_default();
-        let task_count = tasks.len();
         let mut items: Vec<Item> = tasks.into_iter().map(Item::Task).collect();
         items.extend(
-            ACTIONS.iter().map(|(action, label, hint)| Item::Action { action: *action, label: t(*label), hint }),
+            ACTIONS
+                .iter()
+                .filter(|(action, _, _)| remote_on || *action != Action::RevokeRemote)
+                .map(|(action, label, hint)| Item::Action { action: *action, label: t(*label), hint }),
         );
+        let default_count = items.len();
         items.extend(load_history(3000).into_iter().map(Item::History));
         let opened = std::time::Instant::now();
-        let mut p = Palette { query: String::new(), items, task_count, results: Vec::new(), selected: 0, opened };
+        let mut p = Palette { query: String::new(), items, default_count, results: Vec::new(), selected: 0, opened };
         p.refilter();
         p
     }
@@ -181,7 +186,7 @@ impl Palette {
         self.selected = 0;
         if self.query.trim().is_empty() {
             self.results.clear();
-            self.results.extend(0..self.task_count + ACTIONS.len());
+            self.results.extend(0..self.default_count);
             return;
         }
         let q = Fuzzy::new(&self.query);
@@ -587,6 +592,19 @@ mod tests {
     }
 
     #[test]
+    fn revoke_is_searchable_only_while_remote_control_is_on() {
+        for on in [false, true] {
+            let mut palette = Palette::new(None, on);
+            assert!(palette.results.iter().all(|&i| matches!(palette.items[i], Item::Action { .. })));
+            palette.query = t(S::ActRevokeRemote).to_string();
+            palette.refilter();
+            let revoke = |item: &Item| matches!(item, Item::Action { action: Action::RevokeRemote, .. });
+            assert_eq!(palette.selected_item().is_some_and(revoke), on);
+            assert_eq!(palette.items.iter().any(revoke), on);
+        }
+    }
+
+    #[test]
     fn loads_project_tasks_from_all_sources() {
         let dir = std::env::temp_dir().join(format!("midterm-tasks-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -609,7 +627,7 @@ mod tests {
         assert!(!tasks.iter().any(|t| t.name == "_priv"));
         assert!(tasks.iter().any(|t| t.name == "fast" && t.runner == "cargo" && t.command == "cargo fast"));
 
-        let mut pal = Palette::new(Some(&dir));
+        let mut pal = Palette::new(Some(&dir), false);
         // Sin filtro, las tareas aparecen primero.
         assert!(pal.item(0).unwrap().is_task());
         // Al filtrar, las tareas que coinciden siguen agrupadas arriba.

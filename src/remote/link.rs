@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
-use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD as B64};
 use base64::Engine;
 use sha2::{Digest, Sha256};
 
@@ -24,6 +24,8 @@ pub const TO_HOST: &[u8] = b"p";
 const CONNECT_WAIT: Duration = Duration::from_secs(8);
 /// Lo más que se acepta de un mensaje (las órdenes del móvil son pequeñas).
 const MAX_MESSAGE: usize = 1 << 20;
+const MAX_PENDING: usize = 8 << 20;
+const MAX_HEADERS: usize = 16 << 10;
 
 // ───────────────────────── Cifrado ─────────────────────────
 
@@ -136,6 +138,8 @@ pub struct Ws {
     stream: Stream,
     rbuf: Vec<u8>,
     wbuf: Vec<u8>,
+    // Tras el saludo o al agotar el turno de lectura puede haber bytes ya fuera del socket.
+    buffered: bool,
     /// Mensaje troceado a medio recibir: su tipo (1 texto, 2 binario) y lo que va llegando.
     partial: Option<(u8, Vec<u8>)>,
 }
@@ -150,6 +154,9 @@ pub struct Url {
 }
 
 pub fn parse_url(url: &str) -> Option<Url> {
+    if !url.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'\\' | b'#')) {
+        return None;
+    }
     let (tls, rest) = if let Some(r) = url.strip_prefix("https://").or_else(|| url.strip_prefix("wss://")) {
         (true, r)
     } else {
@@ -160,13 +167,53 @@ pub fn parse_url(url: &str) -> Option<Url> {
         None => (rest, "/"),
     };
     let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) if !h.is_empty() => (h, p.parse().ok()?),
+        Some((h, p)) if p.bytes().all(|b| b.is_ascii_digit()) => (h, p.parse().ok()?),
         _ => (authority, if tls { 443 } else { 80 }),
     };
-    if host.is_empty() {
+    if port == 0
+        || host.len() > 253
+        || host.split('.').any(|label| {
+            label.is_empty()
+                || label.len() > 63
+                || label.starts_with('-')
+                || label.ends_with('-')
+                || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        || (!tls && !matches!(host, "127.0.0.1" | "localhost"))
+    {
         return None;
     }
     Some(Url { tls, host: host.to_string(), port, path: path.to_string() })
+}
+
+/// El QR solo apunta al origen que sirve la PWA. HTTP se reserva para desarrollo local.
+pub fn valid_relay(relay: &str) -> bool {
+    (relay.starts_with("https://") || relay.starts_with("http://")) && parse_url(relay).is_some_and(|u| u.path == "/")
+}
+
+/// RFC 6455 §4.1. No se piden extensiones ni subprotocolos.
+fn valid_upgrade(head: &str, key: &str) -> bool {
+    let mut lines = head.lines();
+    let mut status = lines.next().unwrap_or_default().split_ascii_whitespace();
+    if status.next() != Some("HTTP/1.1") || status.next() != Some("101") {
+        return false;
+    }
+    let mut accept = None;
+    let (mut upgrade, mut connection) = (false, false);
+    for line in lines.take_while(|line| !line.is_empty()) {
+        let Some((name, value)) = line.split_once(':') else { return false };
+        let value = value.trim();
+        let has = |s: &str| value.split(',').any(|v| v.trim().eq_ignore_ascii_case(s));
+        match name.to_ascii_lowercase().as_str() {
+            "connection" => connection |= has("upgrade"),
+            "upgrade" => upgrade |= has("websocket"),
+            "sec-websocket-accept" if accept.is_none() => accept = Some(value),
+            "sec-websocket-accept" | "sec-websocket-protocol" | "sec-websocket-extensions" => return false,
+            _ => {},
+        }
+    }
+    let digest = sha1::Sha1::digest(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
+    upgrade && connection && accept == Some(STANDARD.encode(digest).as_str())
 }
 
 impl Ws {
@@ -182,13 +229,17 @@ impl Ws {
         tcp.set_read_timeout(Some(CONNECT_WAIT))?;
         tcp.set_write_timeout(Some(CONNECT_WAIT))?;
         let mut stream = if u.tls {
-            let tls = native_tls::TlsConnector::new().map_err(io::Error::other)?;
+            let tls = native_tls::TlsConnector::builder()
+                .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
+                .build()
+                .map_err(io::Error::other)?;
             Stream::Tls(Box::new(tls.connect(&u.host, tcp).map_err(io::Error::other)?))
         } else {
             Stream::Plain(tcp)
         };
         let mut key = [0u8; 16];
-        let _ = getrandom::fill(&mut key);
+        getrandom::fill(&mut key).map_err(|_| io::Error::other("RNG"))?;
+        let key = STANDARD.encode(key);
         let host = if (u.tls && u.port == 443) || (!u.tls && u.port == 80) {
             u.host.clone()
         } else {
@@ -197,7 +248,7 @@ impl Ws {
         let req = format!(
             "GET {} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {}\r\nSec-WebSocket-Version: 13\r\nUser-Agent: midterm\r\n\r\n",
             u.path,
-            base64::engine::general_purpose::STANDARD.encode(key),
+            key,
         );
         stream.write_all(req.as_bytes())?;
         // La respuesta, hasta la línea en blanco; lo que venga detrás ya es del WebSocket.
@@ -212,17 +263,15 @@ impl Ws {
             if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
                 break i + 4;
             }
-            if buf.len() > 16 * 1024 {
+            if buf.len() > MAX_HEADERS {
                 return Err(io::Error::other("cabecera enorme"));
             }
         };
-        let head = String::from_utf8_lossy(&buf[..end]);
-        let status = head.lines().next().unwrap_or_default();
-        if !status.split_whitespace().nth(1).is_some_and(|c| c == "101") {
-            return Err(io::Error::other(format!("el relé contesta {status:?}")));
+        if end > MAX_HEADERS || !std::str::from_utf8(&buf[..end]).is_ok_and(|head| valid_upgrade(head, &key)) {
+            return Err(io::Error::other("WebSocket"));
         }
         stream.tcp().set_nonblocking(true)?;
-        Ok(Ws { stream, rbuf: buf[end..].to_vec(), wbuf: Vec::new(), partial: None })
+        Ok(Ws { stream, rbuf: buf[end..].to_vec(), wbuf: Vec::new(), buffered: true, partial: None })
     }
 
     pub fn fd(&self) -> BorrowedFd<'_> {
@@ -233,13 +282,25 @@ impl Ws {
         !self.wbuf.is_empty()
     }
 
+    pub fn buffered(&self) -> bool {
+        self.buffered
+    }
+
     pub fn send_text(&mut self, s: &str) -> io::Result<()> {
-        self.wbuf.extend_from_slice(&frame(1, s.as_bytes()));
-        self.flush()
+        self.send_frame(1, s.as_bytes())
     }
 
     pub fn send_binary(&mut self, data: &[u8]) -> io::Result<()> {
-        self.wbuf.extend_from_slice(&frame(2, data));
+        self.send_frame(2, data)
+    }
+
+    fn send_frame(&mut self, op: u8, data: &[u8]) -> io::Result<()> {
+        if data.len() > MAX_PENDING.saturating_sub(self.wbuf.len() + 14) {
+            // Una pantalla incompleta deja las siguientes diferencias fuera de sincronía.
+            let _ = self.stream.tcp().shutdown(std::net::Shutdown::Both);
+            return Err(io::Error::other("cola de salida llena"));
+        }
+        self.wbuf.extend_from_slice(&frame(op, data)?);
         self.flush()
     }
 
@@ -263,60 +324,65 @@ impl Ws {
     /// Lee todo lo que haya llegado y devuelve los mensajes completos. `Err` si se ha cerrado.
     pub fn read(&mut self) -> io::Result<Vec<Msg>> {
         let mut chunk = [0u8; 16 * 1024];
-        loop {
+        let mut used = 0;
+        while used < 64 * 1024 {
             match self.stream.read(&mut chunk) {
                 Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
-                Ok(n) => self.rbuf.extend_from_slice(&chunk[..n]),
+                Ok(n) => {
+                    used += n;
+                    self.rbuf.extend_from_slice(&chunk[..n]);
+                },
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {},
                 Err(e) => return Err(e),
             }
         }
+        self.buffered = used >= 64 * 1024;
         let mut out = Vec::new();
-        while let Some((fin, op, payload, used)) = parse_frame(&self.rbuf)? {
-            self.rbuf.drain(..used);
+        let mut offset = 0;
+        while let Some((fin, op, payload, used)) = parse_frame(&self.rbuf[offset..])? {
+            offset += used;
             match op {
                 0x8 => return Err(io::ErrorKind::ConnectionAborted.into()),
-                0x9 => {
-                    self.wbuf.extend_from_slice(&frame(0xA, &payload));
-                },
+                0x9 => self.send_frame(0xA, &payload)?,
                 0xA => {},
                 0x0 => {
-                    let Some((_, buf)) = self.partial.as_mut() else { continue };
+                    let Some((_, buf)) = self.partial.as_mut() else { return Err(io::ErrorKind::InvalidData.into()) };
                     buf.extend_from_slice(&payload);
                     if buf.len() > MAX_MESSAGE {
                         return Err(io::Error::other("mensaje enorme"));
                     }
                     if fin {
                         let (kind, data) = self.partial.take().expect("hay mensaje a medias");
-                        out.push(message(kind, data));
+                        out.push(message(kind, data)?);
                     }
                 },
+                1 | 2 if self.partial.is_some() => return Err(io::ErrorKind::InvalidData.into()),
                 1 | 2 if !fin => self.partial = Some((op, payload)),
-                1 | 2 => out.push(message(op, payload)),
-                _ => {},
+                1 | 2 => out.push(message(op, payload)?),
+                _ => return Err(io::ErrorKind::InvalidData.into()),
             }
         }
+        self.rbuf.drain(..offset);
         self.flush()?;
         Ok(out)
     }
 
     pub fn close(&mut self) {
-        self.wbuf.extend_from_slice(&frame(0x8, &1000u16.to_be_bytes()));
-        let _ = self.flush();
+        let _ = self.send_frame(0x8, &1000u16.to_be_bytes());
     }
 }
 
-fn message(kind: u8, data: Vec<u8>) -> Msg {
+fn message(kind: u8, data: Vec<u8>) -> io::Result<Msg> {
     if kind == 1 {
-        Msg::Text(String::from_utf8_lossy(&data).into_owned())
+        String::from_utf8(data).map(Msg::Text).map_err(|_| io::ErrorKind::InvalidData.into())
     } else {
-        Msg::Binary(data)
+        Ok(Msg::Binary(data))
     }
 }
 
 /// Una trama del cliente: siempre enmascarada (lo pide el protocolo).
-fn frame(op: u8, payload: &[u8]) -> Vec<u8> {
+fn frame(op: u8, payload: &[u8]) -> io::Result<Vec<u8>> {
     let mut out = Vec::with_capacity(payload.len() + 14);
     out.push(0x80 | op);
     let n = payload.len();
@@ -330,10 +396,10 @@ fn frame(op: u8, payload: &[u8]) -> Vec<u8> {
         out.extend_from_slice(&(n as u64).to_be_bytes());
     }
     let mut mask = [0u8; 4];
-    let _ = getrandom::fill(&mut mask);
+    getrandom::fill(&mut mask).map_err(|_| io::Error::other("RNG"))?;
     out.extend_from_slice(&mask);
     out.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
-    out
+    Ok(out)
 }
 
 /// Una trama del servidor (sin máscara): `(fin, opcode, datos, bytes usados)`, o `None` si aún
@@ -348,35 +414,30 @@ fn parse_frame(buf: &[u8]) -> io::Result<Option<Frame>> {
     let fin = buf[0] & 0x80 != 0;
     let op = buf[0] & 0x0f;
     let masked = buf[1] & 0x80 != 0;
-    let (len, mut at) = match buf[1] & 0x7f {
+    if masked || buf[0] & 0x70 != 0 || !matches!(op, 0..=2 | 8..=10) || op >= 8 && (!fin || buf[1] > 125) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let (len, at) = match buf[1] & 0x7f {
         126 if buf.len() >= 4 => (u16::from_be_bytes([buf[2], buf[3]]) as usize, 4),
-        127 if buf.len() >= 10 => (u64::from_be_bytes(buf[2..10].try_into().expect("8 bytes")) as usize, 10),
+        127 if buf.len() >= 10 => (
+            u64::from_be_bytes(buf[2..10].try_into().expect("8 bytes"))
+                .try_into()
+                .map_err(|_| io::ErrorKind::InvalidData)?,
+            10,
+        ),
         126 | 127 => return Ok(None),
         n => (n as usize, 2),
     };
     if len > MAX_MESSAGE {
         return Err(io::Error::other("trama enorme"));
     }
-    let mask = if masked {
-        if buf.len() < at + 4 {
-            return Ok(None);
-        }
-        let m = [buf[at], buf[at + 1], buf[at + 2], buf[at + 3]];
-        at += 4;
-        Some(m)
-    } else {
-        None
-    };
+    if at == 4 && len < 126 || at == 10 && len <= u16::MAX as usize {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     if buf.len() < at + len {
         return Ok(None);
     }
-    let mut payload = buf[at..at + len].to_vec();
-    if let Some(m) = mask {
-        for (i, b) in payload.iter_mut().enumerate() {
-            *b ^= m[i % 4];
-        }
-    }
-    Ok(Some((fin, op, payload, at + len)))
+    Ok(Some((fin, op, buf[at..at + len].to_vec(), at + len)))
 }
 
 #[cfg(test)]
@@ -387,22 +448,77 @@ mod tests {
     fn urls() {
         assert_eq!(
             parse_url("https://midterm-remote.x.workers.dev/ws/abc?role=host"),
-            Some(Url { tls: true, host: "midterm-remote.x.workers.dev".into(), port: 443, path: "/ws/abc?role=host".into() })
+            Some(Url {
+                tls: true,
+                host: "midterm-remote.x.workers.dev".into(),
+                port: 443,
+                path: "/ws/abc?role=host".into()
+            })
         );
-        assert_eq!(
-            parse_url("http://192.168.1.5:8787/ws/a"),
-            Some(Url { tls: false, host: "192.168.1.5".into(), port: 8787, path: "/ws/a".into() })
-        );
+        assert!(valid_relay("http://127.0.0.1:8787"));
+        assert!(valid_relay("http://localhost:8787"));
+        assert!(valid_relay("https://my-relay.example:4443"));
+        for url in [
+            "http://192.168.1.5:8787",
+            "http://example.org",
+            "https://a.example/path",
+            "https://user@example.org",
+            "https://example.org?x",
+            "https://example.org#k",
+            "https://example.org:0",
+            "https://x\r\n",
+            "https://example.org\\other",
+            "wss://example.org",
+        ] {
+            assert!(!valid_relay(url), "{url}");
+        }
         assert_eq!(parse_url("wss://h").map(|u| (u.port, u.path)), Some((443, "/".into())));
         assert_eq!(parse_url("ftp://h"), None);
         assert_eq!(parse_url("https://"), None);
     }
 
     #[test]
+    fn upgrade_must_match_the_request() {
+        let key = "dGhlIHNhbXBsZSBub25jZQ==";
+        let head = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: WebSocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n";
+        assert!(valid_upgrade(head, key));
+        assert!(!valid_upgrade(head, "other"));
+        assert!(!valid_upgrade("HTTP/1.1 101 Switching Protocols", key));
+        for change in ["Connection", "Upgrade", "101", "Sec-WebSocket-Accept"] {
+            assert!(!valid_upgrade(&head.replace(change, "other"), key));
+        }
+        for extra in ["Sec-WebSocket-Accept", "Sec-WebSocket-Protocol", "Sec-WebSocket-Extensions"] {
+            assert!(!valid_upgrade(&format!("{head}{extra}: extra\r\n"), key));
+        }
+    }
+
+    #[test]
+    fn server_frame_rules() {
+        for buf in [
+            &[0x41, 0][..],
+            &[0x83, 0],
+            &[0x09, 0],
+            &[0x89, 126],
+            &[0x81, 126, 0, 1],
+            &[0x82, 127, 0, 0, 0, 0, 0, 16, 0, 1],
+        ] {
+            assert!(parse_frame(buf).is_err());
+        }
+        assert!(message(1, vec![0xff]).is_err());
+    }
+
+    #[test]
     fn frames_round_trip() {
         for n in [0usize, 5, 125, 126, 300, 70_000] {
             let data: Vec<u8> = (0..n).map(|i| i as u8).collect();
-            let f = frame(2, &data);
+            let mut f = frame(2, &data).unwrap();
+            assert!(parse_frame(&f).is_err()); // El servidor nunca usa máscara.
+            let offset = f.len() - n - 4;
+            let mask: Vec<_> = f.drain(offset..offset + 4).collect();
+            f[1] &= 0x7f;
+            for (i, byte) in f[offset..].iter_mut().enumerate() {
+                *byte ^= mask[i % 4];
+            }
             let (fin, op, payload, used) = parse_frame(&f).unwrap().unwrap();
             assert!(fin);
             assert_eq!(op, 2);

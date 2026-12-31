@@ -11,14 +11,15 @@
 //! decide la App en el hilo principal (`app/remoteglue.rs`).
 
 pub mod link;
+mod peers;
 pub mod screen;
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
-use std::sync::mpsc;
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, Weak};
 use std::time::{Duration, Instant};
 
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
@@ -27,6 +28,7 @@ use winit::event_loop::EventLoopProxy;
 
 use crate::pane::UserEvent;
 use link::{Key, Msg, Ws, TO_HOST, TO_PHONE};
+use peers::Peers;
 use screen::Mirror;
 
 /// El relé por defecto (se cambia con `MIDTERM_REMOTE_RELAY` o `relay` en `remote.json`).
@@ -44,7 +46,7 @@ const PING: Duration = Duration::from_secs(30);
 const DEAD: Duration = Duration::from_secs(75);
 /// Un mensaje del móvil más viejo (o del futuro) que esto se descarta: así nadie puede
 /// repetir una orden que grabó.
-const FRESH_MS: i64 = 120_000;
+const FRESH_MS: u64 = 120_000;
 
 // ───────────────────────── Lo que se guarda ─────────────────────────
 
@@ -60,28 +62,42 @@ fn saved_path() -> PathBuf {
     crate::config::data_dir().join("remote.json")
 }
 
-pub fn load() -> Saved {
-    std::fs::read_to_string(saved_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+pub fn load() -> io::Result<Saved> {
+    load_from(&saved_path())
 }
 
-pub fn save(s: &Saved) {
-    use std::os::unix::fs::OpenOptionsExt;
-    let path = saved_path();
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+fn load_from(path: &Path) -> io::Result<Saved> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)
+    {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Saved::default()),
+        other => other?,
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file()
+        || meta.uid() != rustix::process::geteuid().as_raw()
+        || meta.mode() & 0o077 != 0
+        || meta.len() > 16 * 1024
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
     }
-    // La clave da acceso a tus terminales: solo la lee tu usuario.
-    let tmp = path.with_extension("json.tmp");
-    let ok = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)
-        .and_then(|mut f| f.write_all(serde_json::to_string_pretty(s).unwrap_or_default().as_bytes()));
-    if ok.is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
-    }
+    Ok(serde_json::from_reader(io::BufReader::new(file.take(16 * 1024)))?)
+}
+
+pub fn save(s: &Saved) -> io::Result<()> {
+    save_to(&saved_path(), s)
+}
+
+fn save_to(path: &Path, s: &Saved) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    // Fichero exclusivo 0600 en el mismo volumen. Nunca se trunca ni se sigue un temporal previo.
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer_pretty(&mut tmp, s)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path)?;
+    Ok(())
 }
 
 pub fn relay_url(saved: &Saved) -> String {
@@ -118,14 +134,29 @@ pub struct Phone {
 /// Lo que el hilo le cuenta a la App.
 #[derive(Debug)]
 pub enum Event {
+    /// Otra instancia desactivó el acceso o cambió la clave.
+    Revoked,
     Link(LinkState),
     Phones(Vec<Phone>),
     /// Una orden de un móvil, ya descifrada y comprobada.
-    Msg { phone: String, msg: Value },
-    /// Un móvil se ha ido: lo que miraba ya no hace falta.
-    Gone(String),
+    Msg {
+        phone: String,
+        msg: Value,
+    },
     /// Mientras hay móviles: buen momento para mandarles el estado de las sesiones.
     Tick,
+}
+
+/// Una orden en la cola del bucle de ventanas no puede sobrevivir a su enlace.
+pub struct Pending {
+    link: Weak<()>,
+    event: Event,
+}
+
+impl Pending {
+    pub fn current(self) -> Option<Event> {
+        self.link.upgrade().map(|_| self.event)
+    }
 }
 
 enum Cmd {
@@ -139,6 +170,7 @@ enum Cmd {
 
 /// El control remoto en marcha.
 pub struct Remote {
+    _lifetime: Arc<()>,
     tx: mpsc::Sender<Cmd>,
     wake: UnixStream,
     pub key: Key,
@@ -153,12 +185,17 @@ pub struct Remote {
 
 impl Remote {
     pub fn start(proxy: EventLoopProxy<UserEvent>, key: Key, relay: String) -> Option<Remote> {
+        if !link::valid_relay(&relay) {
+            return None;
+        }
         let (tx, rx) = mpsc::channel();
         let (wake, wake_rx) = UnixStream::pair().ok()?;
         wake.set_nonblocking(true).ok()?;
         wake_rx.set_nonblocking(true).ok()?;
         let (k, url) = (key.clone(), relay.clone());
-        std::thread::Builder::new().name("remote".into()).spawn(move || run(proxy, k, url, rx, wake_rx)).ok()?;
+        let lifetime = Arc::new(());
+        let link = Arc::downgrade(&lifetime);
+        std::thread::Builder::new().name("remote".into()).spawn(move || run(proxy, k, url, rx, wake_rx, link)).ok()?;
         let awake = std::process::Command::new("/usr/bin/caffeinate")
             .args(["-i", "-w", &std::process::id().to_string()])
             .stdin(std::process::Stdio::null())
@@ -167,6 +204,7 @@ impl Remote {
             .spawn()
             .ok();
         Some(Remote {
+            _lifetime: lifetime,
             tx,
             wake,
             key,
@@ -235,23 +273,32 @@ pub fn computer_name() -> String {
 }
 
 struct Net {
+    link: Weak<()>,
     proxy: EventLoopProxy<UserEvent>,
     key: Key,
     rx: mpsc::Receiver<Cmd>,
     wake: UnixStream,
     views: HashMap<String, (Mirror, Instant)>,
-    phones: Vec<Phone>,
-    seen: HashMap<String, i64>,
+    peers: Peers,
     stop: bool,
 }
 
-fn run(proxy: EventLoopProxy<UserEvent>, key: Key, relay: String, rx: mpsc::Receiver<Cmd>, wake: UnixStream) {
-    let mut net =
-        Net { proxy, key, rx, wake, views: HashMap::new(), phones: Vec::new(), seen: HashMap::new(), stop: false };
+fn run(
+    proxy: EventLoopProxy<UserEvent>,
+    key: Key,
+    relay: String,
+    rx: mpsc::Receiver<Cmd>,
+    wake: UnixStream,
+    link: Weak<()>,
+) {
+    let mut net = Net { link, proxy, key, rx, wake, views: HashMap::new(), peers: Peers::default(), stop: false };
     let room = net.key.room();
     let url = format!("{relay}/ws/{room}?role=host");
     let mut failures = 0u32;
     while !net.stop {
+        if !net.authorized() {
+            break;
+        }
         net.event(Event::Link(LinkState::Connecting));
         match Ws::connect(&url) {
             Ok(mut ws) => {
@@ -260,10 +307,8 @@ fn run(proxy: EventLoopProxy<UserEvent>, key: Key, relay: String, rx: mpsc::Rece
                 net.session(&mut ws);
                 ws.close();
                 net.views.clear();
-                if !net.phones.is_empty() {
-                    net.phones.clear();
-                    net.event(Event::Phones(Vec::new()));
-                }
+                net.peers.clear();
+                net.event(Event::Phones(Vec::new()));
             },
             Err(e) => {
                 failures += 1;
@@ -284,8 +329,18 @@ fn run(proxy: EventLoopProxy<UserEvent>, key: Key, relay: String, rx: mpsc::Rece
 }
 
 impl Net {
+    /// Si otra ventana renueva el código, ninguna instancia debe reconectar con la clave anterior.
+    fn authorized(&mut self) -> bool {
+        if load().is_ok_and(|s| s.on && s.key.as_deref() == Some(&self.key.b64())) {
+            return true;
+        }
+        self.stop = true;
+        self.event(Event::Revoked);
+        false
+    }
+
     fn event(&self, e: Event) {
-        let _ = self.proxy.send_event(UserEvent::Remote(Box::new(e)));
+        let _ = self.proxy.send_event(UserEvent::Remote(Box::new(Pending { link: self.link.clone(), event: e })));
     }
 
     /// Espera a que llegue algo del relé o de la App, como mucho `timeout`. Devuelve si el
@@ -319,11 +374,14 @@ impl Net {
     /// Lo que pide la App. Sin conexión, lo que iba al relé se pierde (el móvil lo pedirá).
     fn commands(&mut self, mut ws: Option<&mut Ws>) {
         while let Ok(c) = self.rx.try_recv() {
+            if self.link.strong_count() == 0 && !matches!(c, Cmd::Forget | Cmd::Stop) {
+                continue;
+            }
             match c {
                 Cmd::Stop => self.stop = true,
                 Cmd::Send { to, msg } => {
                     if let Some(ws) = ws.as_deref_mut() {
-                        self.send(ws, to.as_deref(), &msg);
+                        self.send(ws, to.as_deref(), msg);
                     }
                 },
                 Cmd::Push { msg, topic } => {
@@ -335,12 +393,12 @@ impl Net {
                     }
                 },
                 Cmd::View { phone, mut mirror } => {
-                    if let Some(ws) = ws.as_deref_mut() {
+                    if let Some(ws) = ws.as_deref_mut().filter(|_| self.peers.visible(&phone)) {
                         if let Some(f) = mirror.frame() {
-                            self.send(ws, Some(&phone), &f);
+                            self.send(ws, Some(&phone), f);
                         }
+                        self.views.insert(phone, (*mirror, Instant::now()));
                     }
-                    self.views.insert(phone, (*mirror, Instant::now()));
                 },
                 Cmd::Unview { phone } => {
                     self.views.remove(&phone);
@@ -354,36 +412,44 @@ impl Net {
         }
     }
 
-    fn send(&self, ws: &mut Ws, to: Option<&str>, msg: &Value) {
-        let Some(sealed) = self.key.seal(TO_PHONE, msg.to_string().as_bytes()) else { return };
-        let mut out = Vec::with_capacity(8 + sealed.len());
-        let to = to.unwrap_or("********");
-        let mut id = [b'*'; 8];
-        for (d, s) in id.iter_mut().zip(to.bytes()) {
-            *d = s;
-        }
-        out.extend_from_slice(&id);
-        out.extend_from_slice(&sealed);
-        let _ = ws.send_binary(&out);
+    fn send(&mut self, ws: &mut Ws, to: Option<&str>, mut msg: Value) {
+        self.peers.replies(to, &mut msg, |id, reply| {
+            let Some(sealed) = self.key.seal(TO_PHONE, reply.to_string().as_bytes()) else { return };
+            let mut out = Vec::with_capacity(8 + sealed.len());
+            out.extend_from_slice(id.as_bytes());
+            out.extend_from_slice(&sealed);
+            let _ = ws.send_binary(&out);
+        });
     }
 
     fn session(&mut self, ws: &mut Ws) {
         let mut last_rx = Instant::now();
         let mut last_ping = Instant::now();
         let mut last_tick = Instant::now();
+        let mut last_check = Instant::now();
         loop {
             let now = Instant::now();
             // Cuánto dormir: deprisa si un móvil mira un panel que se mueve; si no, lo justo
             // para el latido y las sesiones.
             let mut timeout = PING.saturating_sub(now - last_ping);
-            if !self.phones.is_empty() {
+            if !self.peers.is_empty() {
                 timeout = timeout.min(TICK.saturating_sub(now - last_tick));
             }
             for (_, active) in self.views.values() {
                 let busy = now - *active < CALM_AFTER;
                 timeout = timeout.min(if busy { FRAME_FAST } else { FRAME_CALM });
             }
-            let (readable, writable) = self.wait(Some(ws), timeout.max(Duration::from_millis(5)));
+            let (readable, writable) = if ws.buffered() {
+                (true, ws.wants_write())
+            } else {
+                self.wait(Some(ws), timeout.max(Duration::from_millis(5)))
+            };
+            if readable || last_check.elapsed() >= TICK {
+                if !self.authorized() {
+                    return;
+                }
+                last_check = Instant::now();
+            }
             self.commands(Some(ws));
             if self.stop {
                 return;
@@ -412,7 +478,7 @@ impl Net {
                 }
             }
             for (phone, f) in out {
-                self.send(ws, Some(&phone), &f);
+                self.send(ws, Some(&phone), f);
             }
             if now - last_ping >= PING {
                 last_ping = now;
@@ -423,7 +489,7 @@ impl Net {
             if now - last_rx >= DEAD {
                 return;
             }
-            if !self.phones.is_empty() && now - last_tick >= TICK {
+            if !self.peers.is_empty() && now - last_tick >= TICK {
                 last_tick = now;
                 self.event(Event::Tick);
             }
@@ -433,31 +499,18 @@ impl Net {
     fn incoming(&mut self, ws: &mut Ws, m: Msg) {
         match m {
             Msg::Text(t) => {
-                if t == "pong" {
+                if t == "pong" || t.len() > 8192 {
                     return;
                 }
                 let Ok(v) = serde_json::from_str::<Value>(&t) else { return };
                 if v["t"] == "phones" {
-                    let list: Vec<Phone> = v["list"]
-                        .as_array()
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|p| {
-                                    Some(Phone {
-                                        id: p["id"].as_str()?.to_string(),
-                                        name: p["name"].as_str().unwrap_or_default().to_string(),
-                                        visible: p["visible"].as_bool().unwrap_or(true),
-                                    })
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    for gone in self.phones.iter().filter(|p| !list.iter().any(|q| q.id == p.id)) {
-                        self.views.remove(&gone.id);
-                        self.event(Event::Gone(gone.id.clone()));
+                    let before = self.peers.phones();
+                    self.peers.update(&v["list"]);
+                    self.views.retain(|id, _| self.peers.visible(id));
+                    let list = self.peers.phones();
+                    if before != list {
+                        self.event(Event::Phones(list));
                     }
-                    self.phones = list.clone();
-                    self.event(Event::Phones(list));
                 }
             },
             Msg::Binary(data) => {
@@ -467,33 +520,24 @@ impl Net {
                 let phone = String::from_utf8_lossy(&data[..8]).into_owned();
                 let Some(plain) = self.key.open(TO_HOST, &data[8..]) else { return };
                 let Ok(msg) = serde_json::from_slice::<Value>(&plain) else { return };
-                if !self.fresh(&msg) {
+                if !self.peers.accept(&phone, &msg, chrono::Utc::now().timestamp_millis()) {
                     return;
+                }
+                if msg["t"] == "hi" {
+                    self.event(Event::Phones(self.peers.phones()));
                 }
                 if msg["t"] == "more" {
                     // El historial lo da el propio hilo: no hace falta molestar a la App.
                     let have = msg["have"].as_u64().unwrap_or(0) as usize;
                     let reply = self.views.get(&phone).filter(|(m, _)| msg["pane"].as_u64() == Some(m.pane as u64));
                     if let Some(r) = reply.map(|(m, _)| m.older(have)) {
-                        self.send(ws, Some(&phone), &r);
+                        self.send(ws, Some(&phone), r);
                     }
                     return;
                 }
                 self.event(Event::Msg { phone, msg });
             },
         }
-    }
-
-    /// Cada orden del móvil lleva su hora y un identificador: si es vieja o repetida, fuera.
-    fn fresh(&mut self, msg: &Value) -> bool {
-        let now = chrono::Utc::now().timestamp_millis();
-        let (Some(ts), Some(n)) = (msg["ts"].as_i64(), msg["n"].as_str()) else { return false };
-        if (now - ts).abs() > FRESH_MS || self.seen.contains_key(n) {
-            return false;
-        }
-        self.seen.retain(|_, t| now - *t <= 2 * FRESH_MS);
-        self.seen.insert(n.to_string(), ts);
-        true
     }
 }
 
@@ -508,5 +552,34 @@ mod tests {
             pair_url("https://r.example.dev", &k),
             "https://r.example.dev/#AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
         );
+    }
+
+    #[test]
+    fn revoked_links_invalidate_already_queued_events() {
+        let link = Arc::new(());
+        let pending = Pending { link: Arc::downgrade(&link), event: Event::Tick };
+        drop(link);
+        assert!(pending.current().is_none());
+    }
+
+    #[test]
+    fn private_atomic_settings_only() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("remote.json");
+        let saved = Saved { on: true, key: Some("example".into()), relay: None };
+        assert!(!load_from(&file).unwrap().on);
+        save_to(&file, &saved).unwrap();
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(load_from(&file).unwrap().key, saved.key);
+        let other = dir.path().join("alias");
+        symlink(&file, &other).unwrap();
+        assert!(load_from(&other).is_err());
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(load_from(&file).is_err());
+        save_to(&file, &Saved::default()).unwrap();
+        let disabled = load_from(&file).unwrap();
+        assert!(!disabled.on && disabled.key.is_none());
+        assert!(save_to(&file.join("bad"), &saved).is_err());
     }
 }
