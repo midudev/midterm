@@ -1,7 +1,7 @@
 //! Estado de los agentes de programación de cada panel, para el panel de agentes y sus avisos.
 //!
-//! Claude Code cuenta lo que hace (`OSC 7501`: trabajando, esperando un permiso, turno
-//! terminado…), así que de él se sabe todo. Los demás (Codex, Gemini CLI, opencode…) se reconocen
+//! Claude Code y Codex cuentan lo que hacen (`OSC 7501`: trabajando, esperando un permiso, turno
+//! terminado…). Los demás (Gemini CLI, opencode…) se reconocen
 //! por su proceso (`agents::detect`) y su estado se deduce de la salida: si su interfaz se mueve
 //! (el indicador de que piensa), trabaja; si lleva un rato quieta, te espera.
 
@@ -83,7 +83,11 @@ pub fn status(s: &Shared, agent: Option<Agent>, now: Instant) -> Option<Status> 
         let since = if state == State::Working { s.program_since.or(s.program_changed) } else { s.program_changed };
         return Some(Status {
             name,
-            agent: agent.or_else(|| (s.program_app.as_deref() == Some("claude-code")).then_some(Agent::Claude)),
+            agent: agent.or(match s.program_app.as_deref() {
+                Some("claude-code") => Some(Agent::Claude),
+                Some("codex") => Some(Agent::Codex),
+                _ => None,
+            }),
             state,
             since,
             turn: s.program_turn.filter(|_| matches!(state, State::Done(_))),

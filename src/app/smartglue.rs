@@ -1104,10 +1104,10 @@ fn same_snippet(a: &str, b: &str) -> bool {
 
 fn parse_osc_waiting<'a>(kind: Option<&'a str>, msg: Option<&'a str>) -> OscWaiting<'a> {
     let Some(m) = msg.map(str::trim).filter(|m| !m.is_empty()) else {
-        return if kind == Some("permission") {
-            OscWaiting::Permission { tool: None, target: None }
-        } else {
-            OscWaiting::None
+        return match kind {
+            Some("permission") => OscWaiting::Permission { tool: None, target: None },
+            Some("question") => OscWaiting::Question { question: None, options: None },
+            _ => OscWaiting::None,
         };
     };
     let low = m.to_ascii_lowercase();
@@ -1124,6 +1124,9 @@ fn parse_osc_waiting<'a>(kind: Option<&'a str>, msg: Option<&'a str>) -> OscWait
     if let Some(rest) = m.strip_prefix("MCP input:").or_else(|| m.strip_prefix("mcp input:")) {
         let rest = rest.trim();
         return OscWaiting::Question { question: (!rest.is_empty()).then_some(rest), options: None };
+    }
+    if kind == Some("question") {
+        return OscWaiting::Question { question: Some(m), options: None };
     }
     match low.as_str() {
         "permission prompt" | "worker request" => {

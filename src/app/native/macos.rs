@@ -6,6 +6,17 @@ use winit::window::{Window, WindowAttributes};
 
 use crate::config::Config;
 
+/// El icono del Dock cuenta los paneles que esperan una respuesta en todas las ventanas.
+pub fn dock_waiting(count: usize) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+    use objc2_foundation::NSString;
+
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let label = (count > 0).then(|| NSString::from_str(&count.to_string()));
+    NSApplication::sharedApplication(mtm).dockTile().setBadgeLabel(label.as_deref());
+}
+
 fn option_as_alt(cfg: &Config) -> OptionAsAlt {
     match cfg.option_as_alt.as_str() {
         "both" => OptionAsAlt::Both,

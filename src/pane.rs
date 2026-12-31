@@ -21,6 +21,8 @@ use crate::agents::{self, Agent};
 use crate::config;
 use crate::scanner::{ProgramState, ScanEvent, Scanner, STATUS_REPLY, VERSION_REPLY};
 
+mod codex;
+
 const ZSHENV: &str = include_str!("../assets/shell/zsh/.zshenv");
 const ZSH_INTEGRATION: &str = include_str!("../assets/shell/midterm.zsh");
 const BASH_INTEGRATION: &str = include_str!("../assets/shell/midterm.bash");
@@ -174,7 +176,7 @@ pub enum Activity {
     #[default]
     Idle,
     Busy,
-    /// Claude Code espera al usuario (un permiso, una pregunta…).
+    /// Un agente espera al usuario (un permiso, una pregunta…).
     Waiting,
 }
 
@@ -1084,6 +1086,7 @@ fn reader_loop(
     scanner.start_at(first_block);
     let mut focus_mode = false;
     let mut marks = crate::blocks::MarkWatch::default();
+    let mut codex_turn = codex::Turn::default();
     let notify = |dirty: &AtomicBool| {
         if !dirty.swap(true, Ordering::AcqRel) {
             let _ = proxy.send_event(UserEvent::Wakeup(id));
@@ -1092,8 +1095,11 @@ fn reader_loop(
 
     loop {
         // Actualizaciones sincronizadas (DECSET 2026): no esperar más allá del plazo.
-        match inbox.take(&mut buf, parser.sync_timeout().sync_timeout()) {
+        let sync = parser.sync_timeout().sync_timeout();
+        match inbox.take(&mut buf, sync.or_else(|| codex_turn.deadline())) {
             Taken::Data => {},
+            // Han llegado todos los bytes del turno. Resolverlo aunque el PTY quede en silencio.
+            Taken::Timeout if sync.is_none() => buf.clear(),
             Taken::Timeout => {
                 let mut s = shared.lock();
                 parser.stop_sync(&mut s.term);
@@ -1127,7 +1133,9 @@ fn reader_loop(
         let buffered;
         {
             let mut s = shared.lock();
-            s.last_output = Some(Instant::now());
+            if !buf.is_empty() {
+                s.last_output = Some(Instant::now());
+            }
             // Con 133;B se procesa hasta ahí, se mira dónde está el cursor y luego el resto.
             let input = events.iter().rev().find_map(|e| match e {
                 ScanEvent::InputStart { id, at } => Some((*id, *at)),
@@ -1158,6 +1166,9 @@ fn reader_loop(
             buffered = parser.sync_timeout().sync_timeout().is_some();
             marks.output(&s.term, &s.above_hint, scanner.take_marked(), buffered);
             report_blur(&s, &mut focus_mode, &reply);
+            if !events.is_empty() || codex_turn.deadline().is_some() {
+                codex_turn.update(&mut events, s.program_since.is_some(), &s.term, buffered, Instant::now());
+            }
             // Todo lo que entra en la etiqueta de la pestaña cambia aquí, con algún evento.
             if !events.is_empty() {
                 meta_stamp.fetch_add(1, Ordering::Release);
@@ -1243,6 +1254,11 @@ fn reader_loop(
                         }
                     },
                     ScanEvent::Progress(on) => s.progress = on,
+                }
+            }
+            if !buffered && s.program_app.as_deref() == Some("codex") && s.program_kind.as_deref() == Some("question") {
+                if let Some(question) = codex::dialog(&s.term) {
+                    s.program_msg = Some(question);
                 }
             }
             reports.store(!s.program.is_empty(), Ordering::Release);
@@ -1447,6 +1463,11 @@ pub fn process_cwd(pid: u32) -> Option<PathBuf> {
 /// Título de la pestaña sin los símbolos con que empiezan los de los agentes, que además se
 /// animan mientras trabajan: «✳ Arreglar tests», «⠐ Arreglar tests», «◇  Ready».
 pub fn clean_title(t: &str) -> String {
+    // Codex alterna estos dos prefijos mientras pregunta. El punto de espera ya lo indica.
+    let t = t
+        .strip_prefix("[ ! ] Action Required | ")
+        .or_else(|| t.strip_prefix("[ . ] Action Required | "))
+        .unwrap_or(t);
     t.trim_start_matches(|c: char| c.is_whitespace() || c.is_control() || (!c.is_ascii() && !c.is_alphanumeric()))
         .trim_end()
         .to_string()
@@ -1515,6 +1536,8 @@ mod tests {
     fn titles_lose_the_agent_spinner() {
         assert_eq!(clean_title("✳ Fix tab titles"), "Fix tab titles");
         assert_eq!(clean_title("⠐ Fix tab titles"), "Fix tab titles");
+        assert_eq!(clean_title("[ ! ] Action Required | Fix tabs | midterm"), "Fix tabs | midterm");
+        assert_eq!(clean_title("[ . ] Action Required | Fix tabs | midterm"), "Fix tabs | midterm");
         assert_eq!(clean_title("◇  Ready (midterm) "), "Ready (midterm)");
         assert_eq!(clean_title("~/Dev/midterm"), "~/Dev/midterm");
         assert_eq!(clean_title("Año nuevo"), "Año nuevo");

@@ -364,6 +364,8 @@ impl App {
             self.webs.remove(&id);
             self.web_pip_close_owner(id);
         }
+        #[cfg(target_os = "macos")]
+        self.sync_dock_badge();
         self.search = None;
         self.history = None;
         self.peek.clear();

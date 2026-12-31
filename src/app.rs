@@ -212,6 +212,8 @@ pub struct App {
     proxy: EventLoopProxy<UserEvent>,
     gfx: Option<Gfx>,
     panes: HashMap<usize, Pane>,
+    #[cfg(target_os = "macos")]
+    dock_waiting: usize,
     tabs: Vec<Tab>,
     active: usize,
     next_id: usize,
@@ -488,6 +490,8 @@ impl App {
             proxy,
             gfx: None,
             panes: HashMap::new(),
+            #[cfg(target_os = "macos")]
+            dock_waiting: 0,
             tabs: Vec::new(),
             active: 0,
             next_id: 1,
@@ -1049,7 +1053,18 @@ impl App {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    fn sync_dock_badge(&mut self) {
+        let waiting = self.panes.values().filter(|p| p.activity() == Activity::Waiting).count();
+        if self.dock_waiting != waiting {
+            self.dock_waiting = waiting;
+            native::dock_waiting(waiting);
+        }
+    }
+
     fn structure_changed(&mut self) {
+        #[cfg(target_os = "macos")]
+        self.sync_dock_badge();
         self.animate_layout();
         if self.file_panel.as_ref().and_then(|v| v.file.as_ref()).is_some_and(|f| !self.pane_visible(f.pane)) {
             self.file_panel = None;
@@ -4541,7 +4556,12 @@ impl ApplicationHandler<UserEvent> for App {
                     self.redraw();
                 }
             },
-            UserEvent::Activity => self.redraw_all(),
+            UserEvent::Activity => {
+                // También con todas las ventanas ocultas, cuando no se dibuja la barra.
+                #[cfg(target_os = "macos")]
+                self.sync_dock_badge();
+                self.redraw_all();
+            },
             UserEvent::AgentAccounts(update) => {
                 self.account_usage.loaded(update);
                 self.redraw_all();
