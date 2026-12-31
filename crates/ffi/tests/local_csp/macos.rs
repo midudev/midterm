@@ -80,6 +80,14 @@ pub fn main() {
                         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'self' 'unsafe-inline'; upgrade-insecure-requests\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     )
+                } else if first.contains("GET /ua ") {
+                    // El título es el User-Agent que ha llegado al servidor.
+                    let ua = req.lines().find_map(|l| l.strip_prefix("User-Agent: ")).unwrap_or("");
+                    let body = format!("<!doctype html><html><head><title>{ua}</title></head><body></body></html>");
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
                 } else if first.contains("GET /plain ") {
                     plain_hits.fetch_add(1, Ordering::SeqCst);
                     let body = "<!doctype html><html><head><title>PLAIN</title></head><body><script src=\"/app.js\"></script></body></html>";
@@ -159,4 +167,20 @@ pub fn main() {
         view.title()
     );
     assert_eq!(plain_hits.load(Ordering::SeqCst), 1, "plain local page must only be fetched once");
+
+    // 6. El User-Agent es el del Safari instalado.
+    let info = "/Applications/Safari.app/Contents/Info";
+    let out = std::process::Command::new("/usr/bin/defaults").args(["read", info, "CFBundleShortVersionString"]).output();
+    let safari = String::from_utf8(out.expect("defaults").stdout).unwrap();
+    let ua = format!(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{} Safari/605.1.15",
+        safari.trim()
+    );
+    view.load(&format!("http://localhost:{port}/ua"));
+    assert!(
+        pump_until(Duration::from_secs(5), || view.title().as_deref() == Some(ua.as_str())),
+        "expected {ua}, got {:?}",
+        view.title()
+    );
+    println!("{ua}");
 }

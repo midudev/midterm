@@ -21,7 +21,7 @@ use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, AnyProtocol, Bool, ClassBuilder, Sel};
 use objc2::{class, msg_send, sel, MainThreadMarker};
 use objc2_app_kit::NSView;
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSPoint, NSProcessInfo, NSRect, NSSize, NSString};
 
 /// Lo que pasa en una vista.
 #[derive(Debug)]
@@ -1662,6 +1662,28 @@ pub struct View {
     console: String,
 }
 
+/// La versión de Safari instalada (`27.2`), para que el User-Agent sea el suyo y no se quede atrás.
+/// Se lee una vez. Sin Safari, la de macOS: desde la 26 llevan el mismo número.
+fn safari_version() -> &'static str {
+    static VERSION: OnceLock<String> = OnceLock::new();
+    VERSION.get_or_init(|| {
+        // SAFETY: API pública de Foundation con sus firmas; el valor se comprueba que es un
+        // `NSString` antes de leerlo.
+        let safari = unsafe {
+            let path = NSString::from_str("/Applications/Safari.app");
+            let key = NSString::from_str("CFBundleShortVersionString");
+            let bundle: Option<Retained<AnyObject>> = msg_send![class!(NSBundle), bundleWithPath: &*path];
+            let value: Option<Retained<AnyObject>> =
+                bundle.and_then(|b| msg_send![&*b, objectForInfoDictionaryKey: &*key]);
+            value.and_then(|v| v.downcast::<NSString>().ok()).map(|v| v.to_string())
+        };
+        safari.filter(|v| v.starts_with(|c: char| c.is_ascii_digit())).unwrap_or_else(|| {
+            let os = NSProcessInfo::processInfo().operatingSystemVersion();
+            format!("{}.{}", os.majorVersion, os.minorVersion)
+        })
+    })
+}
+
 impl View {
     /// Una vista nueva, sin poner aún en ninguna ventana. `bg`: color (sRGB) de lo que asoma más
     /// allá de la página. `script` se inyecta al empezar cada documento del marco principal, y lo
@@ -1680,7 +1702,7 @@ impl View {
             // Añadir `Version/… Safari/…` al User-Agent evita que CDNs y proxies rechacen
             // imágenes o fallen al negociar formatos (WebP/AVIF) con un WKWebView sin Safari.
             if responds(&config, sel!(setApplicationNameForUserAgent:)) {
-                let ua = NSString::from_str("Version/18.4 Safari/605.1.15");
+                let ua = NSString::from_str(&format!("Version/{} Safari/605.1.15", safari_version()));
                 let _: () = msg_send![&*config, setApplicationNameForUserAgent: &*ua];
             }
             // No forzar HTTPS en servidores locales o recursos HTTP de desarrollo.

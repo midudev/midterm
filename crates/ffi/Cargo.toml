@@ -29,7 +29,7 @@ yeslogic-fontconfig-sys = "6"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
-    "std", "NSArray", "NSAttributedString", "NSData", "NSDictionary", "NSEnumerator", "NSError", "NSGeometry", "NSRange", "NSString", "NSURL", "NSValue", "objc2-core-foundation",
+    "std", "NSArray", "NSAttributedString", "NSData", "NSDictionary", "NSEnumerator", "NSError", "NSGeometry", "NSProcessInfo", "NSRange", "NSString", "NSURL", "NSValue", "objc2-core-foundation",
 ] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std", "bitflags", "NSApplication", "NSAttributedString", "NSColor", "NSColorSpace", "NSEvent", "NSFont", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSParagraphStyle", "NSResponder", "NSSavePanel", "NSText", "NSView", "NSWindow", "objc2-core-foundation",
