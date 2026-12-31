@@ -11,23 +11,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use objc2::runtime::AnyObject;
-use objc2::{class, msg_send};
+use core_foundation::runloop::{kCFRunLoopDefaultMode, CFRunLoop};
 
 fn pump_until(timeout: Duration, cond: impl Fn() -> bool) -> bool {
-    let start = Instant::now();
-    while start.elapsed() < timeout {
-        if cond() {
-            return true;
+    let deadline = Instant::now() + timeout;
+    // SAFETY: constante de CoreFoundation. Con harness = false estamos en el hilo principal.
+    let mode = unsafe { kCFRunLoopDefaultMode };
+    while !cond() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
         }
-        // SAFETY: NSRunLoop en el hilo principal (harness = false corre main en el hilo principal).
-        unsafe {
-            let rl: *mut AnyObject = msg_send![class!(NSRunLoop), mainRunLoop];
-            let until: *mut AnyObject = msg_send![class!(NSDate), dateWithTimeIntervalSinceNow: 0.02f64];
-            let _: () = msg_send![rl, runUntilDate: until];
-        }
+        // Volver en cuanto haya un evento de WebKit, sin agotar el intervalo en cada navegación.
+        CFRunLoop::run_in_mode(mode, remaining.min(Duration::from_millis(20)), true);
     }
-    cond()
+    true
 }
 
 pub fn main() {
@@ -110,8 +108,13 @@ pub fn main() {
     let view = ffi::web::View::new([0.0, 0.0, 0.0], "", "midtermConsole").expect("main thread View");
     assert!(!view.painted(), "fresh view must not draw white background before a real page paints");
     view.load("about:blank");
-    pump_until(Duration::from_millis(200), || view.painted());
-    assert!(!view.painted(), "about:blank must stay on the default black backdrop");
+    assert!(
+        pump_until(Duration::from_secs(5), || {
+            assert!(!view.painted(), "about:blank must stay on the default black backdrop");
+            !view.loading() && view.url().as_deref() == Some("about:blank")
+        }),
+        "about:blank did not finish loading"
+    );
 
     // 1. Primera carga en http://localhost (+ fija cookie HttpOnly y memoriza el origen).
     view.load(&format!("http://localhost:{port}/header"));
@@ -170,7 +173,8 @@ pub fn main() {
 
     // 6. El User-Agent es el del Safari instalado.
     let info = "/Applications/Safari.app/Contents/Info";
-    let out = std::process::Command::new("/usr/bin/defaults").args(["read", info, "CFBundleShortVersionString"]).output();
+    let out =
+        std::process::Command::new("/usr/bin/defaults").args(["read", info, "CFBundleShortVersionString"]).output();
     let safari = String::from_utf8(out.expect("defaults").stdout).unwrap();
     let ua = format!(
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{} Safari/605.1.15",

@@ -36,6 +36,8 @@ const FIRST: Duration = Duration::from_secs(60);
 const TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// Plazo de `--version`.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(20);
+/// El agente de prueba termina en milisegundos. Para los reales se evitan despertares frecuentes.
+const POLL: Duration = Duration::from_millis(if cfg!(test) { 2 } else { 250 });
 
 /// Cómo se actualiza un agente y dónde publica lo que trae cada versión.
 struct Updater {
@@ -270,13 +272,14 @@ fn exec(exe: &Path, args: &[&str], path: &std::ffi::OsStr, out: &File, timeout: 
     while Instant::now() < deadline {
         match child.try_wait() {
             Ok(Some(status)) => return status.to_string(),
-            Ok(None) => std::thread::sleep(Duration::from_millis(250)),
+            Ok(None) => std::thread::sleep(POLL),
             Err(_) => break,
         }
     }
     // El hijo tiene su propio grupo y aún no se ha recogido, así que su ID no se ha podido
     // reutilizar.
-    let _ = rustix::process::kill_process_group(rustix::process::Pid::from_child(&child), rustix::process::Signal::KILL);
+    let _ =
+        rustix::process::kill_process_group(rustix::process::Pid::from_child(&child), rustix::process::Signal::KILL);
     let _ = child.wait();
     "cortada por tardar demasiado".into()
 }
@@ -293,7 +296,8 @@ fn release_notes(repo: &str, prefix: &str, from: &str, to: &str) -> (Vec<String>
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output();
-    let Some(list) = reply.ok().filter(|o| o.status.success()).and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+    let Some(list) =
+        reply.ok().filter(|o| o.status.success()).and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
     else {
         return (Vec::new(), Some(fallback));
     };
@@ -523,8 +527,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("midterm-round-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("claude");
-        let script = "#!/bin/sh\nd=$(dirname \"$0\")\ncase \"$1\" in\n--version) echo \"$(cat \"$d/v\") (Claude Code)\";;\n\
-            update) [ -f \"$d/next\" ] && mv \"$d/next\" \"$d/v\"; echo done;;\nesac\n";
+        let script = r#"#!/bin/sh
+d=${0%/*}
+case "$1" in
+    --version) read -r v < "$d/v"; echo "$v (Claude Code)";;
+    update) [ -f "$d/next" ] && mv "$d/next" "$d/v"; echo done;;
+esac
+"#;
         std::fs::write(&exe, script).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let claude = UPDATERS.iter().find(|u| u.bin == "claude").unwrap();
@@ -535,15 +544,15 @@ mod tests {
             news.into_iter().map(|(_, a, b)| (a, b)).collect()
         };
 
-        std::fs::write(dir.join("v"), "2.1.329").unwrap();
-        std::fs::write(dir.join("next"), "2.1.330").unwrap();
+        std::fs::write(dir.join("v"), "2.1.329\n").unwrap();
+        std::fs::write(dir.join("next"), "2.1.330\n").unwrap();
         let news = round(&log, &versions, &installed, &path);
         assert_eq!(bumps(news), [("2.1.329".to_string(), "2.1.330".to_string())]);
         assert!(std::fs::read_to_string(&log).unwrap().contains("versión: 2.1.329 → 2.1.330"));
 
         assert!(round(&log, &versions, &installed, &path).is_empty(), "sin cambios no hay aviso");
 
-        std::fs::write(dir.join("v"), "2.1.331").unwrap();
+        std::fs::write(dir.join("v"), "2.1.331\n").unwrap();
         let news = round(&log, &versions, &installed, &path);
         assert_eq!(bumps(news), [("2.1.330".to_string(), "2.1.331".to_string())]);
         assert_eq!(load_versions(&versions)["claude"], "2.1.331");

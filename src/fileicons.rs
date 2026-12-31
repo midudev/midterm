@@ -157,6 +157,7 @@ mod tests {
     fn catalog_has_visible_art_and_distinct_cache_keys() {
         assert!(INDEX.extensions.keys().all(|ext| ext.matches('.').count() < 3));
         let mut keys = HashSet::new();
+        let mut logos = Vec::new();
         for (i, entry) in CATALOG.iter().enumerate() {
             for dark in [true, false] {
                 if !dark && entry.light.is_none() {
@@ -164,12 +165,22 @@ mod tests {
                 }
                 let (key, logo) = artwork(i as u16, dark, 16);
                 assert!(keys.insert(key));
-                let art = crate::logos::rasterize(logo, 16);
-                assert!(
-                    art.ink.iter().flatten().chain(art.color.iter().flatten().skip(3).step_by(4)).any(|a| *a > 64),
-                    "icono {i}"
-                );
+                logos.push((i, dark, logo));
             }
         }
+
+        // Las claves se comprueban juntas, pero cada variante se puede rasterizar por separado.
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+        std::thread::scope(|scope| {
+            for batch in logos.chunks(logos.len().div_ceil(threads)) {
+                scope.spawn(move || {
+                    for &(i, dark, logo) in batch {
+                        let art = crate::logos::rasterize(logo, 16);
+                        let alpha = art.color.iter().flatten().skip(3).step_by(4);
+                        assert!(art.ink.iter().flatten().chain(alpha).any(|a| *a > 64), "icono {i}, dark={dark}");
+                    }
+                });
+            }
+        });
     }
 }
