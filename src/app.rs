@@ -1170,10 +1170,18 @@ impl App {
                 return;
             }
         }
-        let cwd = cwd.or_else(|| self.term_pane().and_then(|p| p.cwd()));
+        self.open_terminal(cwd, None);
+    }
+
+    fn open_terminal(&mut self, cwd: Option<PathBuf>, beside: Option<usize>) {
+        let cwd = cwd.or_else(|| beside.and_then(|id| self.panes.get(&id)).or_else(|| self.term_pane())?.cwd());
         let dims = self.content_rect().map(|r| self.dims_for(r)).unwrap_or(Dims { cols: 80, rows: 24 });
         if let Some(id) = self.spawn_pane(cwd, dims) {
-            self.insert_auto_card(id);
+            if beside.is_some() {
+                self.sidebar.blur();
+                self.search = None;
+            }
+            self.insert_auto_card(id, beside);
         }
     }
 

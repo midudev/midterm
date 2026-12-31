@@ -5,8 +5,8 @@
 //! Se mueve arrastrando su cabecera (o con ⌘ desde cualquier punto) y se imanta a los bordes
 //! de la zona de los paneles; se redimensiona desde los bordes y las esquinas. Al soltarlo se
 //! queda pegado a la esquina más cercana, así sigue en su sitio al cambiar el tamaño de la
-//! ventana. La cabecera tiene cuatro botones: fijar (se va contigo al cambiar de pestaña),
-//! plegar en una píldora con su estado, volver al mosaico y cerrar.
+//! ventana. La cabecera permite abrir una terminal, plegar el panel en una píldora con su
+//! estado, volver al mosaico y cerrar.
 //!
 //! Las tarjetas del mosaico se recolocan arrastrando su cabecera (o con ⌘ desde cualquier
 //! punto) sin salir de él: según dónde esté el ratón sobre otra tarjeta, se pone a ese lado (el
@@ -102,22 +102,29 @@ impl FloatGeom {
 
     /// Los botones de la cabecera, de derecha a izquierda.
     fn buttons(&self, scale: f32) -> Vec<(FloatHit, Rect)> {
-        let size = (self.header.h - (12.0 * scale).round()).max(1.0);
-        let gap = (2.0 * scale).round();
-        let y = (self.header.y + (self.header.h - size) / 2.0).round();
-        let right = self.header.x + self.header.w - (6.0 * scale).round();
-        let at = |i: f32| Rect::new(right - (i + 1.0) * size - i * gap, y, size, size);
-        if self.bare {
-            Vec::new()
+        use FloatHit::*;
+        let actions: &[FloatHit] = if self.bare {
+            return Vec::new();
+        } else if self.tiled && self.solo {
+            &[Close, NewTerminal]
         } else if self.tiled {
-            if self.solo {
-                vec![(FloatHit::Close, at(0.0))]
-            } else {
-                vec![(FloatHit::Close, at(0.0)), (FloatHit::Undock, at(1.0)), (FloatHit::Maximize, at(2.0))]
-            }
+            &[Close, Undock, Maximize, NewTerminal]
+        } else if self.pill {
+            &[Close, Dock, Pill]
         } else {
-            vec![(FloatHit::Close, at(0.0)), (FloatHit::Dock, at(1.0)), (FloatHit::Pill, at(2.0))]
-        }
+            &[Close, Dock, Pill, NewTerminal]
+        };
+        let pad = (6.0 * scale).round();
+        let gap = (2.0 * scale).round();
+        let available = (self.header.w - 2.0 * pad + gap) / actions.len() as f32 - gap;
+        let size = (self.header.h - 2.0 * pad).min(available.floor()).max(1.0);
+        let y = (self.header.y + (self.header.h - size) / 2.0).round();
+        let right = self.header.x + self.header.w - pad;
+        actions
+            .iter()
+            .enumerate()
+            .map(|(i, &hit)| (hit, Rect::new(right - size - i as f32 * (size + gap), y, size, size)))
+            .collect()
     }
 
     /// Lo que hay en (x, y): los bordes de los libres se agarran un poco por fuera del marco.
@@ -169,6 +176,7 @@ impl Edge {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum FloatHit {
     Header,
+    NewTerminal,
     Pill,
     Dock,
     Maximize,
@@ -183,7 +191,7 @@ const NO_GLOW: [(FloatHit, f32); 2] = [(FloatHit::Body, 0.0); 2];
 impl FloatHit {
     /// Uno de los botones de la cabecera.
     pub(super) fn is_button(self) -> bool {
-        matches!(self, FloatHit::Pill | FloatHit::Dock | FloatHit::Maximize | FloatHit::Undock | FloatHit::Close)
+        self.on_header() && self != FloatHit::Header
     }
 
     /// En la cabecera: en ella o en uno de sus botones.
@@ -312,6 +320,7 @@ impl FloatChrome {
         let hit = self.hover?;
         let g = self.geom;
         let (label, keys) = match hit {
+            FloatHit::NewTerminal => (S::ActNewTab, "⌘D"),
             FloatHit::Close => (S::ActClosePane, "⌘W"),
             FloatHit::Maximize if g.maximized => (S::PaneTipRestore, "⇧⌘↩"),
             FloatHit::Maximize => (S::PaneTipMaximize, "⇧⌘↩"),
@@ -405,10 +414,21 @@ impl App {
     /// Inserta la tarjeta `id` en el lienzo flotante repartiéndose el hueco con las demás: en
     /// columnas mientras sean cómodas de leer y, si no, partiendo la tarjeta más amplia (o
     /// plegando la más estrecha si ya no cabe otra).
-    pub(super) fn insert_auto_card(&mut self, id: usize) {
+    pub(super) fn insert_auto_card(&mut self, id: usize, beside: Option<usize>) {
         if self.tabs.is_empty() {
             self.tabs.push(Tab::new(Node::leaf(id).into(), id, None));
             self.active = 0;
+            self.structure_changed();
+            return;
+        }
+        // Desde un flotante, que la terminal nueva no quede oculta debajo del que la abrió.
+        let tab = &mut self.tabs[self.active];
+        if let Some(origin) = beside.and_then(|p| tab.root.float(p)) {
+            let mut next = Float::new(id, origin.size, MARGIN_PT);
+            next.anchor = origin.anchor;
+            next.offset = (origin.offset.0 + HEADER_PT, origin.offset.1 + HEADER_PT);
+            tab.root.floats.push(next);
+            tab.focused = id;
             self.structure_changed();
             return;
         }
@@ -442,22 +462,27 @@ impl App {
             && open_cards.iter().all(|(_, r)| (r.h - content.h).abs() <= 4.0 * scale);
         let fits_another_col = content.w >= (open_cards.len() + 1) as f32 * comfort_w + open_cards.len() as f32 * gap;
 
-        if open_cards.len() <= 1 || (all_full_h && fits_another_col) {
-            let target = open_cards.last().map_or(last_id, |(p, _)| *p);
-            tab.root.insert(target, Node::leaf(id), true, false);
-        } else if let Some(&(biggest, r)) = open_cards.iter().max_by(|(_, a), (_, b)| {
-            (a.w * a.h).total_cmp(&(b.w * b.h)).then((a.x + a.y).total_cmp(&(b.x + b.y)))
-        }) {
+        // El + de una cabecera abre junto a esa tarjeta si hay sitio. Si es demasiado
+        // pequeña, se usa el reparto habitual del mosaico.
+        let origin = open_cards.iter().find(|(p, _)| Some(*p) == beside);
+        let split = |&(p, r): &(usize, Rect)| {
             if r.h >= 2.0 * comfort_h + gap && r.h * 1.35 >= r.w {
-                tab.root.insert(biggest, Node::leaf(id), false, false);
-            } else if r.w >= 2.0 * comfort_w + gap {
-                tab.root.insert(biggest, Node::leaf(id), true, false);
+                Some((p, false))
             } else {
-                tab.root.insert(last_id, Node::leaf(id), true, false);
+                (r.w >= 2.0 * comfort_w + gap).then_some((p, true))
             }
+        };
+        let (target, horizontal) = if open_cards.len() <= 1 || (all_full_h && fits_another_col) {
+            (origin.or_else(|| open_cards.last()).map_or(last_id, |(p, _)| *p), true)
+        } else if let Some(target) = origin.and_then(split) {
+            target
         } else {
-            tab.root.insert(last_id, Node::leaf(id), true, false);
-        }
+            let biggest = open_cards.iter().max_by(|(_, a), (_, b)| {
+                (a.w * a.h).total_cmp(&(b.w * b.h)).then((a.x + a.y).total_cmp(&(b.x + b.y)))
+            });
+            biggest.and_then(split).unwrap_or((last_id, true))
+        };
+        tab.root.split(target, id, horizontal);
         tab.focused = id;
         self.structure_changed();
     }
@@ -590,6 +615,7 @@ impl App {
             // Tarjeta del mosaico: su cabecera enfoca, amplía (doble clic) o la recoloca al arrastrar.
             if let Some((g, hit)) = self.card_at(x, y) {
                 match hit {
+                    FloatHit::NewTerminal => self.open_terminal(None, Some(g.id)),
                     FloatHit::Close => self.close_pane_by_hand(g.id),
                     FloatHit::Maximize => self.toggle_maximize_pane(g.id),
                     FloatHit::Undock => self.float_pane(g.id),
@@ -627,6 +653,7 @@ impl App {
             return false;
         };
         match hit {
+            FloatHit::NewTerminal => self.open_terminal(None, Some(g.id)),
             FloatHit::Pill => self.toggle_pill(g.id),
             FloatHit::Dock => self.dock_pane(g.id),
             FloatHit::Close => {
@@ -968,7 +995,7 @@ impl App {
     fn button_glow(&self, id: usize) -> [(FloatHit, f32); 2] {
         let now = Instant::now();
         let mut out = NO_GLOW;
-        let hits = [FloatHit::Pill, FloatHit::Dock, FloatHit::Maximize, FloatHit::Undock, FloatHit::Close];
+        let hits = [FloatHit::NewTerminal, FloatHit::Pill, FloatHit::Dock, FloatHit::Maximize, FloatHit::Undock, FloatHit::Close];
         let lit = hits.into_iter().map(|h| (h, self.hovers.amount(HoverKey::Card(id, h), now))).filter(|(_, k)| *k > 0.0);
         for (slot, g) in out.iter_mut().zip(lit) {
             *slot = g;
@@ -1072,9 +1099,14 @@ pub(super) fn draw_chrome(
         }
         ctx.text_slide(L_UI, tx, left, ty, &c.label, ink, draw::TAB_FONT, shift);
     }
+    // En tarjetas estrechas se desvanece el título, pero los botones siguen visibles.
+    if room < 1.0 {
+        ctx.frame.fade_since(head_mark, room * room);
+    }
     for (hit, r) in buttons {
         let over = c.glow.iter().find(|(h, _)| *h == hit).map_or(0.0, |(_, k)| *k);
         let icon = match hit {
+            FloatHit::NewTerminal => Icon::Plus,
             FloatHit::Pill => {
                 if g.pill {
                     Icon::Maximize
@@ -1106,9 +1138,8 @@ pub(super) fn draw_chrome(
     }
     // Y al fundirse la tarjeta entera, lo de la cabecera (iconos nítidos, lo que más se ve) se
     // va antes que el marco y vuelve después.
-    let head_k = room * room * c.alpha;
-    if head_k < 1.0 {
-        ctx.frame.fade_since(head_mark, head_k);
+    if c.alpha < 1.0 {
+        ctx.frame.fade_since(head_mark, c.alpha);
     }
     ctx.frame.fade_since(mark, c.alpha);
     ctx.frame.set_clip(clip_before);
@@ -1172,9 +1203,35 @@ mod tests {
         // Una tarjeta autoajustada no captura el redimensionado en sus bordes (va por los huecos).
         let c = FloatGeom::card(2, Rect::new(100.0, 100.0, 400.0, 300.0), false, false, 1.0);
         assert_eq!(c.hit(98.0, 250.0, 1.0), None);
-        assert_eq!(c.buttons(1.0).len(), 3);
+        assert_eq!(c.buttons(1.0).len(), 4);
         let solo = FloatGeom::card(3, Rect::new(100.0, 100.0, 400.0, 300.0), false, true, 1.0);
-        assert_eq!(solo.buttons(1.0).len(), 1);
+        assert_eq!(solo.buttons(1.0).len(), 2);
+    }
+
+    #[test]
+    fn new_terminal_button_is_local_to_each_open_header() {
+        for scale in [1.0, 2.0] {
+            let frame = Rect::new(0.0, 0.0, 400.0 * scale, 240.0 * scale);
+            let narrow = Rect { w: 96.0 * scale, ..frame };
+            for g in [
+                FloatGeom::card(1, frame, false, true, scale),
+                FloatGeom::card(2, narrow, false, false, scale),
+                FloatGeom::card(3, frame, true, false, scale),
+                FloatGeom::around(4, frame, false, scale),
+            ] {
+                let buttons = g.buttons(scale);
+                assert_eq!(buttons.last().unwrap().0, FloatHit::NewTerminal);
+                let mut right = g.header.x + g.header.w;
+                for (action, r) in buttons {
+                    assert!(action.is_button() && r.x >= g.header.x && r.x + r.w < right);
+                    assert_eq!(g.hit(r.center().0, r.center().1, scale), Some(action));
+                    right = r.x;
+                }
+            }
+            let pill = FloatGeom::around(5, frame, true, scale);
+            assert!(!pill.buttons(scale).iter().any(|(hit, _)| *hit == FloatHit::NewTerminal));
+            assert!(FloatGeom { bare: true, ..pill }.buttons(scale).is_empty());
+        }
     }
 
     #[test]

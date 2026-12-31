@@ -67,7 +67,7 @@ impl App {
         let dims = self.content_rect().map(|r| self.dims_for(r)).unwrap_or(Dims { cols: 80, rows: 24 });
         let Some(id) = self.spawn_pane(cwd, dims) else { return };
         self.attach_home(id);
-        self.insert_auto_card(id);
+        self.insert_auto_card(id, None);
     }
 
     /// La pantalla de inicio `home`, recién quitada del panel `id`, se funde sobre la terminal
