@@ -295,7 +295,7 @@ Si encuentra Node y una instalación global de TypeScript o la que incluye VS Co
 ### Control remoto
 
 1. Deja el Mac encendido. Puedes conectarte desde otra red sin abrir puertos.
-2. Pulsa el icono del móvil arriba a la derecha o elige **Control remoto** en la paleta.
+2. Pulsa el icono del móvil arriba a la derecha o elige **Control remoto** en la paleta. Si ya está activo, pulsa **Mostrar QR**.
 3. Escanea el código QR con la cámara del móvil. En iPhone, elige **Añadir a pantalla de inicio** para recibir avisos.
 
 #### Aprobar tareas desde el móvil
@@ -306,13 +306,21 @@ En el móvil ves tus agentes y terminales, primero los que te necesitan, con Apr
 
 Si un agente te necesita o termina y llevas 45 s sin tocar el Mac, llega un aviso al móvil (no si tienes la web delante).
 
+#### Revocar el acceso desde el Mac
+
+Cuando se conecta un móvil, Midterm oculta el QR y actualiza el contador junto al icono del móvil. Si no reconoces una conexión o has compartido el enlace, pulsa **Revocar acceso** arriba a la derecha (**Revocar** en ventanas estrechas). También puedes abrir la paleta con `⌘P` y buscar **Revocar acceso móvil**.
+
+Un clic desconecta a **todos los móviles**, invalida el QR y el enlace, y desactiva el control remoto. Puedes revocar aunque ya no haya nadie conectado. Para volver a vincular un móvil, pulsa el icono del móvil y escanea el QR nuevo.
+
+**Código nuevo** cambia el QR sin apagar el control remoto. Ambas opciones cancelan los mensajes del móvil que siguen en la cola del agente. **Desvincular este móvil** solo borra la vinculación del navegador actual.
+
 #### Cifrado y desvinculación
 
-Todo va cifrado de punta a punta (AES-256-GCM): la clave va en el `#` del enlace, que nunca llega al servidor, y el relé (un Worker de Cloudflare) solo reenvía bytes que no puede leer.
+**El QR y el enlace dan control completo de tus terminales.** Mantenlos en privado. El modo directo oculta el QR y bloquea la copia del enlace. La web elimina la clave de la barra de direcciones al abrirse. Los mensajes viajan cifrados de punta a punta con AES-256-GCM.
 
 Mientras esté activo, el Mac no se duerme solo (`caffeinate -i`).
 
-«Código nuevo» cambia la clave y desvincula los móviles; «Desactivar» lo apaga. Se recuerda en `remote.json` (`~/Library/Application Support/midterm`); `MIDTERM_REMOTE_RELAY` usa otro relé (el tuyo: `remote/README.md`).
+La configuración se guarda en `~/Library/Application Support/midterm/remote.json`. Usa `MIDTERM_REMOTE_RELAY` para elegir tu propio relé HTTPS de confianza (ver `remote/README.md`).
 
 ### Modo directo
 

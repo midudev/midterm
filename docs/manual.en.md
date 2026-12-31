@@ -212,15 +212,25 @@ The editor suggests language keywords and names from the file. For editable file
 
 ### Remote control
 
-Use the phone button, the Midterm menu or the palette to display a QR code. Scan it with your phone to open the web app. On iPhone, choose Add to Home Screen for notifications. Keep your computer running. You can connect over cellular data or another network.
+Use the phone button, the Midterm menu or the palette to display a QR code. If remote control is already on, click **Show QR**. Scan it with your phone to open the web app. On iPhone, choose Add to Home Screen for notifications. Keep your computer running. You can connect over cellular data or another network.
 
 #### Approve tasks from your phone
 
 Sessions waiting for you appear first. Tap to approve or decline requests, read live output and history, send keys or type directly. Messages sent while an agent is working go into a queue. Fit to phone temporarily resizes the pane to your screen and restores it when you leave. After 45 seconds of desktop inactivity, the phone can notify you of completed turns or requests while the web app is in the background.
 
+#### Revoke access from your Mac
+
+When a phone connects, Midterm hides the QR code and updates the count next to the phone icon. If you see an unfamiliar connection or have shared the link, click **Revoke access** at the top right (**Revoke** in narrow windows). You can also press `⌘P` and search for **Revoke mobile access**.
+
+One click disconnects **all phones**, invalidates the QR code and link, and turns off remote control. You can revoke access even when nobody is connected. To reconnect, click the phone icon and scan the new QR code.
+
+**New code** replaces the QR code while keeping remote control on. Both actions cancel pending messages from phones in the agent queue. **Unlink this phone** only clears the pairing for the current browser.
+
 #### Encryption and unpairing
 
-Messages use AES-256-GCM end-to-end encryption. The key stays in the URL fragment. The relay forwards encrypted data. While remote control is active, `caffeinate -i` prevents idle sleep on your Mac. Generate a new code to replace the key and unpair phones, or disable remote control. Settings live in `~/Library/Application Support/midterm/remote.json`. Set `MIDTERM_REMOTE_RELAY` to use your own relay as described in `remote/README.md`.
+**The QR code and link give full control of your terminals.** Keep them private. Stream mode hides the QR code and blocks copying the link. The web app removes the key from the address bar on startup. Messages use AES-256-GCM end-to-end encryption. While remote control is active, `caffeinate -i` prevents idle sleep on your Mac.
+
+Settings live in `~/Library/Application Support/midterm/remote.json`. Set `MIDTERM_REMOTE_RELAY` to use your own trusted HTTPS relay as described in `remote/README.md`.
 
 ### Stream mode
 
