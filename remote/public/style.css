@@ -354,7 +354,7 @@ button {
   color: var(--fg);
 }
 
-.badge svg.logo {
+.badge .logo {
   width: 21px;
   height: 21px;
 }
@@ -447,9 +447,9 @@ button {
     transform 0.25s;
 }
 
-.ask.leaving {
-  opacity: 0;
-  transform: scale(0.96);
+.ask[data-pending] .actions {
+  opacity: 0.6;
+  pointer-events: none;
 }
 
 @keyframes rise {
@@ -648,7 +648,7 @@ button {
   border-radius: 10px;
 }
 
-.sess-head .badge svg.logo {
+.sess-head .badge .logo {
   width: 19px;
   height: 19px;
 }

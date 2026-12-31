@@ -3,15 +3,29 @@
 // Sin framework ni compilación: carga al momento por 4G. Todo lo que habla con el Mac va cifrado
 // (ver crypto.js); el relé solo junta las dos puntas.
 
+import { Session } from './session.js';
+
 const { MTC } = self;
+// Limpiar el enlace antes de consultar el almacenamiento o inicializar la interfaz.
+let pairingHash = location.hash;
+const initialPane = new URLSearchParams(location.search).get('pane');
+if (pairingHash || location.search) history.replaceState(null, '', location.pathname);
+// La cámara puede reutilizar la pestaña abierta y cambiar solo el fragmento.
+// Pasa por el mismo arranque que un QR nuevo, incluida la confirmación de cambio de Mac.
+addEventListener('hashchange', () => {
+  if (location.hash) location.reload();
+});
 
 // ───────────────────────── Textos ─────────────────────────
 
 const ES = {
+  secureOnly: 'Abre midterm con HTTPS para vincular el móvil.',
+  temporary: 'No se pudo guardar la clave. Esta vinculación solo dura en esta pestaña.',
+  unlinkFailed: 'No se pudo borrar la clave. Genera un código nuevo en el Mac.',
   pairTitle: 'midterm, en tu bolsillo',
   pairBody: 'Sigue a tus agentes, aprueba lo que te piden y escribe en tus terminales desde aquí.',
   pairStep1: 'Abre midterm en tu Mac.',
-  pairStep2: 'Menú <kbd>midterm</kbd> › <kbd>Control remoto…</kbd>',
+  pairStep2: 'Abre <kbd>Control remoto…</kbd> y pulsa <kbd>Mostrar QR</kbd> si está oculto.',
   pairStep3: 'Escanea el código con la cámara.',
   pairPaste: 'O pega el enlace',
   pairGo: 'Vincular',
@@ -19,7 +33,8 @@ const ES = {
   connecting: 'Conectando…',
   online: 'En línea',
   macOff: 'Tu Mac no responde',
-  otherMac: 'Este enlace es de otro Mac. ¿Dejar el tuyo y conectar con ese? Hazlo solo si el enlace es tuyo: quien lo haya creado verá lo que escribas.',
+  otherMac:
+    'Este enlace es de otro Mac. ¿Dejar el tuyo y conectar con ese? Hazlo solo si el enlace es tuyo: quien lo haya creado verá lo que escribas.',
   macOffBody: 'Puede que esté dormido o que midterm esté cerrado. En cuanto vuelva, lo verás aquí.',
   offline: 'Sin conexión',
   needYou: 'Te necesitan',
@@ -58,6 +73,7 @@ const ES = {
   sent: 'Enviado',
   approved: 'Aprobado',
   rejected: 'Rechazado',
+  stale: 'La petición ha cambiado. No se envió la respuesta.',
   now: 'ahora',
   ago: (s) => fmtDur(s),
   bg: (n) => (n === 1 ? '1 subagente' : `${n} subagentes`),
@@ -66,10 +82,13 @@ const ES = {
 };
 
 const EN = {
+  secureOnly: 'Open midterm over HTTPS to link this phone.',
+  temporary: 'Could not save your key. This pairing will only last in this tab.',
+  unlinkFailed: 'Could not erase the key. Generate a new code on your Mac.',
   pairTitle: 'midterm, in your pocket',
   pairBody: 'Follow your agents, approve what they ask and type in your terminals from here.',
   pairStep1: 'Open midterm on your Mac.',
-  pairStep2: 'Menu <kbd>midterm</kbd> › <kbd>Remote control…</kbd>',
+  pairStep2: 'Open <kbd>Remote Control…</kbd> and choose <kbd>Show QR</kbd> if hidden.',
   pairStep3: 'Scan the code with your camera.',
   pairPaste: 'Or paste the link',
   pairGo: 'Link',
@@ -77,7 +96,8 @@ const EN = {
   connecting: 'Connecting…',
   online: 'Online',
   macOff: 'Your Mac is not answering',
-  otherMac: 'This link is for another Mac. Disconnect from yours and connect to that one? Only do it if the link is yours: whoever made it will see what you type.',
+  otherMac:
+    'This link is for another Mac. Disconnect from yours and connect to that one? Only do it if the link is yours: whoever made it will see what you type.',
   macOffBody: 'It may be asleep or midterm may be closed. It will show up here as soon as it is back.',
   offline: 'Offline',
   needYou: 'Need you',
@@ -116,6 +136,7 @@ const EN = {
   sent: 'Sent',
   approved: 'Approved',
   rejected: 'Rejected',
+  stale: 'The request changed. No response was sent.',
   now: 'now',
   ago: (s) => fmtDur(s),
   bg: (n) => (n === 1 ? '1 subagent' : `${n} subagents`),
@@ -144,14 +165,14 @@ const ICON = {
   down: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12l7 7 7-7"/></svg>',
   fit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M9.5 12h5M9.5 12l1.6-1.6M9.5 12l1.6 1.6M14.5 12l-1.6-1.6M14.5 12l-1.6 1.6"/></svg>',
   bell: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></svg>',
-  share: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M7 8l5-5 5 5M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>',
+  share:
+    '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M7 8l5-5 5 5M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>',
   kbd: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14.2h8"/></svg>',
   lock: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
   moon: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>',
 };
 
-const esc = (s) =>
-  String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 function el(html) {
   const t = document.createElement('template');
@@ -169,11 +190,12 @@ const S = {
   relay: false, // el relé ha saludado
   hostOn: null,
   myId: null,
+  session: null,
   vapid: null,
   mac: localStorage.getItem('mt.mac') || '',
   theme: null,
   sessions: [],
-  logos: JSON.parse(localStorage.getItem('mt.logos') || '{}'),
+  logos: new Map(),
   stateAt: 0,
   view: null, // panel abierto
   fit: localStorage.getItem('mt.fit') !== '0',
@@ -188,38 +210,64 @@ const app = document.getElementById('app');
 // ───────────────────────── Arranque ─────────────────────────
 
 async function boot() {
+  const hash = pairingHash;
+  pairingHash = '';
   trackViewport();
+  if (!isSecureContext || !crypto.subtle) return showPair(L.secureOnly);
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
     navigator.serviceWorker.addEventListener('message', (e) => {
       if (e.data?.open != null) openSession(e.data.open);
     });
   }
-  const stored = localStorage.getItem('mt.key') || (await MTC.idbGet('key').catch(() => null));
-  let fromLink = MTC.keyFromLink(location.hash);
-  // Un enlace con otra clave cambiaría de Mac sin decir nada: lo que escribieras (contraseñas
-  // incluidas) iría a quien lo haya hecho. Se pregunta.
-  if (fromLink && stored && fromLink !== stored && !confirm(L.otherMac)) fromLink = null;
-  const key = fromLink || stored;
-  if (fromLink) await remember(fromLink);
-  if (!key) return showPair();
-  await start(key);
-  const pane = new URLSearchParams(location.search).get('pane');
-  if (pane != null) {
-    history.replaceState(null, '', location.pathname + location.hash);
-    S.pendingOpen = Number(pane);
+  // Migración de la versión que guardaba dos copias del enlace en claro.
+  const previous = localStorage.getItem('mt.key');
+  localStorage.removeItem('mt.key');
+  localStorage.removeItem('mt.logos');
+  const stored = await MTC.idbGet('key').catch(() => null);
+  const old = previous || (typeof stored === 'string' ? stored : null);
+  let pair = old ? await MTC.pairing(old) : stored;
+  const fromLink = await MTC.pairing(hash);
+  if (fromLink && (!pair || pair.room === fromLink.room || confirm(L.otherMac))) {
+    pair = fromLink;
+  }
+  if (!pair?.key || !pair.room) return showPair(hash ? L.pairBad : '');
+  if (old || pair === fromLink) await remember(pair);
+  if (initialPane != null) S.pendingOpen = Number(initialPane);
+  start(pair);
+}
+
+async function remember(pair) {
+  try {
+    await MTC.idbSet('key', pair);
+    localStorage.setItem('mt.pairing', crypto.randomUUID());
+  } catch {
+    // Si IndexedDB no admite CryptoKey, la clave solo dura en esta pestaña.
+    await MTC.idbSet('key', undefined).catch(() => {});
+    toast(L.temporary);
   }
 }
 
-async function remember(key) {
-  localStorage.setItem('mt.key', key);
-  await MTC.idbSet('key', key).catch(() => {});
+function disconnect() {
+  S.key = S.session = S.room = null;
+  const ws = S.ws;
+  S.ws = null;
+  ws?.close();
+  clearInterval(beat);
+  clearTimeout(retryTimer);
 }
 
-async function start(key) {
-  const raw = MTC.unb64url(key);
-  S.key = await MTC.importKey(raw);
-  S.room = await MTC.room(raw);
+// Las pestañas abiertas tampoco deben conservar acceso al cambiar de Mac o desvincular.
+addEventListener('storage', (event) => {
+  if (event.key === 'mt.pairing' || event.key === null) {
+    disconnect();
+    location.replace(location.pathname);
+  }
+});
+
+function start({ key, room }) {
+  S.key = key;
+  S.room = room;
   showHome();
   connect();
   setInterval(tick, 1000);
@@ -248,6 +296,7 @@ function deviceName() {
 }
 
 function connect(now) {
+  if (!S.key) return;
   if (S.ws && (S.ws.readyState === WebSocket.OPEN || S.ws.readyState === WebSocket.CONNECTING)) return;
   clearTimeout(retryTimer);
   if (now) S.retry = 0;
@@ -257,17 +306,38 @@ function connect(now) {
   ws.binaryType = 'arraybuffer';
   S.ws = ws;
   S.relay = false;
+  S.myId = null;
+  S.session = null;
+  S.hostOn = null;
+  S.synced = false;
   ws.onopen = () => {
+    if (S.ws !== ws) return;
     S.retry = 0;
     clearInterval(beat);
     beat = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send('ping'), 25000);
     relaySend({ t: 'vis', v: document.visibilityState === 'visible' });
   };
-  ws.onmessage = (e) => (typeof e.data === 'string' ? onRelay(e.data) : onHost(e.data));
+  let incoming = Promise.resolve();
+  let pendingBytes = 0;
+  ws.onmessage = ({ data }) => {
+    if (S.ws !== ws) return;
+    if (typeof data === 'string') return onRelay(data);
+    const session = S.session;
+    if (!session || data.byteLength < 29) return;
+    pendingBytes += data.byteLength;
+    if (data.byteLength > 8 * 1024 * 1024 || pendingBytes > 16 * 1024 * 1024) return ws.close();
+    incoming = incoming
+      .then(async () => {
+        if (session === S.session) await onHost(data, session);
+        pendingBytes -= data.byteLength;
+      })
+      .catch(() => ws.close());
+  };
   ws.onclose = () => {
     if (S.ws !== ws) return;
     clearInterval(beat);
     S.ws = null;
+    S.session = null;
     S.relay = false;
     S.synced = false;
     setLink(navigator.onLine === false ? 'offline' : 'connecting');
@@ -280,29 +350,40 @@ function relaySend(m) {
   if (S.ws?.readyState === WebSocket.OPEN) S.ws.send(JSON.stringify(m));
 }
 
-async function send(m) {
-  if (S.ws?.readyState !== WebSocket.OPEN || !S.hostOn) return false;
-  m.ts = Date.now();
-  m.n = MTC.b64url(crypto.getRandomValues(new Uint8Array(9)));
-  S.ws.send(await MTC.seal(S.key, 'p', m));
-  return true;
+function send(m) {
+  const { ws, session, key } = S;
+  if (!session || !key || ws?.readyState !== WebSocket.OPEN || !S.hostOn) return false;
+  if (m.t !== 'hi' && (!S.synced || document.visibilityState !== 'visible')) return false;
+  // El cifrado es asíncrono. Una tecla nunca adelanta al cambio de panel ni pasa a otra conexión.
+  const msg = session.message(m);
+  session.outgoing = session.outgoing
+    .then(async () => {
+      const data = await MTC.seal(key, 'p', msg);
+      if (S.session !== session || ws.readyState !== WebSocket.OPEN || !S.key) return false;
+      if (m.t !== 'hi' && document.visibilityState !== 'visible') return false;
+      ws.send(data);
+      return true;
+    })
+    .catch(() => false);
+  return session.outgoing;
 }
 
 function onRelay(text) {
-  if (text === 'pong') return;
+  if (text === 'pong' || text.length > 8192) return;
   let m;
   try {
     m = JSON.parse(text);
   } catch {
     return;
   }
-  if (m.t === 'hello') {
+  if (!m) return;
+  if (m.t === 'hello' && !S.relay && /^[A-Za-z0-9_-]{8}$/.test(m.id)) {
     S.relay = true;
     S.myId = m.id;
     S.vapid = m.vapid;
     setHost(m.host);
     if (pushWanted()) subscribePush(true);
-  } else if (m.t === 'host') {
+  } else if (m.t === 'host' && S.relay) {
     setHost(m.on);
   } else if (m.t === 'subbed') {
     renderNotifCard();
@@ -310,30 +391,36 @@ function onRelay(text) {
 }
 
 function setHost(on) {
-  S.hostOn = !!on;
-  if (on) {
+  S.hostOn = on === true;
+  S.synced = false;
+  S.session = S.hostOn ? new Session(S.myId) : null;
+  if (S.hostOn) {
     send({ t: 'hi', name: deviceName() });
-    if (S.view != null) sendView();
   } else {
-    S.synced = false;
+    // Al apagar o renovar el código, retirar también el contenido y los controles anteriores.
+    S.sessions = [];
+    S.logos.clear();
+    closeSession(true);
   }
   setLink('open');
 }
 
-async function onHost(buf) {
+async function onHost(buf, session) {
   let m;
   try {
     m = await MTC.open(S.key, 'h', buf);
   } catch {
     return;
   }
+  if (S.session !== session || !session.accept(m)) return;
   switch (m.t) {
     case 'state':
       onState(m);
       break;
     case 'logos':
-      Object.assign(S.logos, m.svg);
-      localStorage.setItem('mt.logos', JSON.stringify(S.logos));
+      for (const [id, svg] of Object.entries(m.svg)) {
+        if (typeof svg === 'string') S.logos.set(id, svg);
+      }
       renderHome();
       renderSessHead();
       break;
@@ -348,6 +435,9 @@ async function onHost(buf) {
       break;
     case 'note':
       toast(m.text);
+      break;
+    case 'answered':
+      toast(m.sent ? (m.yes ? L.approved : L.rejected) : L.stale);
       break;
   }
 }
@@ -389,6 +479,7 @@ applyTheme(JSON.parse(localStorage.getItem('mt.theme') || 'null'));
 // ───────────────────────── Estado de las sesiones ─────────────────────────
 
 function onState(m) {
+  if (!Array.isArray(m.sessions) || !m.sessions.every((s) => Number.isSafeInteger(s?.id))) return;
   const first = !S.synced;
   S.synced = true;
   S.mac = m.mac || S.mac;
@@ -404,6 +495,7 @@ function onState(m) {
   renderHome();
   renderSessHead();
   renderDock();
+  if (first && S.view != null) sendView();
   if (first && S.pendingOpen != null) {
     const p = S.pendingOpen;
     S.pendingOpen = null;
@@ -437,8 +529,11 @@ function stateLine(s) {
 }
 
 function badge(s) {
-  const logo = s.agent && S.logos[s.agent];
-  const inner = logo ? logo.replace('<svg', '<svg class="logo"') : `<span class="glyph">${s.kind === 'agent' ? '✦' : '$'}</span>`;
+  // El SVG se pinta como imagen aislada. Nunca se inserta en el documento como HTML.
+  const logo = S.logos.get(s.agent);
+  const inner = logo
+    ? `<img class="logo" alt="" src="data:image/svg+xml,${encodeURIComponent(logo.replaceAll('currentColor', hex(S.theme?.fg ?? 0xffffff)))}">`
+    : `<span class="glyph">${s.kind === 'agent' ? '✦' : '$'}</span>`;
   return `<div class="badge ${esc(s.state)}">${inner}</div>`;
 }
 
@@ -476,7 +571,7 @@ function showPair(error) {
           <li><span>${L.pairStep3}</span></li>
         </ol>
         <form class="paste">
-          <input name="link" placeholder="${esc(L.pairPaste)}" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <input type="password" name="link" placeholder="${esc(L.pairPaste)}" autocomplete="off" autocapitalize="off" spellcheck="false">
           <button class="btn primary">${esc(L.pairGo)}</button>
         </form>
         <div class="err">${esc(error || '')}</div>
@@ -484,11 +579,12 @@ function showPair(error) {
     </div>`);
   s.querySelector('form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const key = MTC.keyFromLink(e.target.link.value);
-    if (!key) return (s.querySelector('.err').textContent = L.pairBad);
-    await remember(key);
-    location.replace(`${location.pathname}#${key}`);
-    location.reload();
+    if (!isSecureContext || !crypto.subtle) return;
+    const pair = await MTC.pairing(e.target.link.value);
+    e.target.reset();
+    if (!pair) return (s.querySelector('.err').textContent = L.pairBad);
+    await remember(pair);
+    start(pair);
   });
   app.append(s);
 }
@@ -552,7 +648,10 @@ function renderHome() {
   }
   if (!S.synced) {
     if (!box.querySelector('.skeleton')) {
-      const rows = '<div class="row"><div class="badge"></div><div class="body"><div class="title"></div><div class="sub"></div></div></div>'.repeat(3);
+      const rows =
+        '<div class="row"><div class="badge"></div><div class="body"><div class="title"></div><div class="sub"></div></div></div>'.repeat(
+          3,
+        );
       box.innerHTML = `<div class="section skeleton"><div class="list">${rows}</div></div>`;
       rowCache.clear();
     }
@@ -648,22 +747,14 @@ async function answer(id, yes, node) {
   // La pregunta que se está viendo: el Mac solo contesta si el agente sigue preguntando eso
   // (`ask_key` en src/app/smartglue.rs).
   const a = byId(id)?.ask;
-  const seen = a ? `${a.text ?? ''}\n${a.detail ?? ''}` : undefined;
-  if (!(await send({ t: 'answer', pane: id, yes, seen }))) return;
-  node?.classList.add('leaving');
-  toast(yes ? L.approved : L.rejected);
-  // Hasta que el Mac lo confirme, ya no se pregunta.
-  const s = byId(id);
-  if (s) {
-    s.state = 'working';
-    s.ask = null;
-    s.at = Date.now();
-  }
-  setTimeout(() => {
-    renderHome();
-    renderSessHead();
-    renderDock();
-  }, 220);
+  if (!a?.permission || !node?.isConnected) return;
+  const seen = `${a.text ?? ''}\n${a.detail ?? ''}`;
+  if (node.dataset.pending) return;
+  node.dataset.pending = '1';
+  // Solo el Mac sabe si seguía pendiente el mismo permiso. El estado llegará por separado.
+  const sent = await send({ t: 'answer', pane: id, yes, seen });
+  if (sent && !S.session?.id) toast(L.sent);
+  setTimeout(() => delete node.dataset.pending, sent ? 1500 : 0);
 }
 
 function tick() {
@@ -680,7 +771,7 @@ function tick() {
 
 const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent);
 const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-const pushWanted = () => localStorage.getItem('mt.push') === '1' && Notification?.permission === 'granted';
+const pushWanted = () => localStorage.getItem('mt.push') === '1' && self.Notification?.permission === 'granted';
 
 function renderNotifCard() {
   if (!home) return;
@@ -702,7 +793,7 @@ function renderNotifCard() {
 
 async function subscribePush(quiet) {
   try {
-    if (!S.vapid) return;
+    if (!S.vapid || !S.key) return;
     if (Notification.permission !== 'granted') {
       const p = await Notification.requestPermission();
       if (p !== 'granted') return renderNotifCard();
@@ -716,6 +807,8 @@ async function subscribePush(quiet) {
       sub = null;
     }
     if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: MTC.unb64url(S.vapid) });
+    if (!S.key) return;
+    S.pushEndpoint = sub.endpoint;
     relaySend({ t: 'sub', sub: sub.toJSON() });
     localStorage.setItem('mt.push', '1');
     if (!quiet) toast(L.notifReady);
@@ -727,14 +820,20 @@ async function subscribePush(quiet) {
 
 async function unsubscribePush() {
   localStorage.setItem('mt.push', '0');
+  if (S.pushEndpoint) relaySend({ t: 'unsub', endpoint: S.pushEndpoint });
+  const previous = S.pushEndpoint;
+  S.pushEndpoint = null;
   try {
-    const reg = await navigator.serviceWorker.ready;
+    const reg = await navigator.serviceWorker?.getRegistration();
+    if (!reg?.pushManager) return;
     const sub = await reg.pushManager.getSubscription();
     if (sub) {
-      relaySend({ t: 'unsub', endpoint: sub.endpoint });
+      if (previous !== sub.endpoint) relaySend({ t: 'unsub', endpoint: sub.endpoint });
       await sub.unsubscribe();
     }
-  } catch {}
+  } catch {
+    // El navegador ya no permite acceder a la suscripción.
+  }
 }
 
 // ───────────────────────── Sesión ─────────────────────────
@@ -767,7 +866,8 @@ function openSession(id) {
     </div>`);
   app.append(sess);
   home?.classList.add('behind');
-  requestAnimationFrame(() => requestAnimationFrame(() => sess.classList.remove('ahead')));
+  const screen = sess;
+  requestAnimationFrame(() => requestAnimationFrame(() => screen.classList.remove('ahead')));
   sess.querySelector('.back').onclick = () => closeSession();
   const fitb = sess.querySelector('.fitb');
   fitb.classList.toggle('on', S.fit);
@@ -1416,9 +1516,17 @@ function openSettings() {
   sheet.querySelector('.smaller').onclick = () => size(-1);
   sheet.querySelector('.bigger').onclick = () => size(1);
   sheet.querySelector('.unpair').onclick = async () => {
-    await unsubscribePush();
-    localStorage.clear();
-    await MTC.idbSet('key', undefined);
+    const unsubscribe = unsubscribePush();
+    disconnect();
+    try {
+      await MTC.idbSet('key', undefined);
+    } catch {
+      return toast(L.unlinkFailed);
+    }
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith('mt.')) localStorage.removeItem(key);
+    }
+    await Promise.race([unsubscribe, new Promise((resolve) => setTimeout(resolve, 1500))]);
     location.replace(location.pathname);
   };
   // Deslizar hacia abajo para cerrar.

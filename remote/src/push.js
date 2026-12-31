@@ -78,6 +78,7 @@ export async function encryptPayload(sub, payload, test) {
  * `topic` sustituye al aviso pendiente del mismo tema (uno por sesión).
  */
 export async function sendPush(sub, payload, { vapid, subject, topic, urgency = 'high', ttl = 3600 }) {
+  if (!validSub(sub)) throw new TypeError('Invalid push subscription');
   const body = await encryptPayload(sub, payload);
   const headers = {
     Authorization: await vapidHeader(sub.endpoint, vapid, subject),
@@ -87,6 +88,23 @@ export async function sendPush(sub, payload, { vapid, subject, topic, urgency = 
     Urgency: urgency,
   };
   if (topic) headers.Topic = topic.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32);
-  const res = await fetch(sub.endpoint, { method: 'POST', headers, body });
+  const res = await fetch(sub.endpoint, { method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.timeout(10000) });
   return res.status;
+}
+
+// Se valida también al enviar, por si la suscripción procede de una versión anterior.
+const PUSH_HOSTS = ['fcm.googleapis.com', 'android.googleapis.com', 'push.services.mozilla.com', 'push.apple.com', 'notify.windows.com'];
+
+export function validSub(sub) {
+  if (typeof sub?.endpoint !== 'string' || sub.endpoint.length > 1024) return false;
+  const { p256dh, auth } = sub.keys ?? {};
+  if (typeof p256dh !== 'string' || !/^[A-Za-z0-9_-]{87}$/.test(p256dh)) return false;
+  if (typeof auth !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(auth)) return false;
+  try {
+    const url = new URL(sub.endpoint);
+    if (url.protocol !== 'https:' || url.port || url.username || url.password || url.hash || url.pathname === '/') return false;
+    return PUSH_HOSTS.some((h) => url.hostname === h || url.hostname.endsWith('.' + h));
+  } catch {
+    return false;
+  }
 }

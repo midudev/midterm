@@ -1,30 +1,56 @@
 # Relé del control remoto
 
-Lo que une midterm con el móvil: un Worker de Cloudflare con un Durable Object por sala y la web
-del móvil (`public/`, una PWA sin compilar). El relé solo reenvía bytes cifrados: la clave va en el
-`#` del enlace que enseña el QR, y el `#` nunca sale del navegador.
+El Worker de Cloudflare sirve la web del móvil (`public/`, una PWA sin compilar) y conecta
+los WebSockets mediante un Durable Object por sala. La clave viaja tras el `#` del enlace del QR.
+El navegador omite el fragmento al pedir la página. La PWA lo quita de la barra de direcciones
+y guarda una clave de Web Crypto no exportable en IndexedDB si el navegador lo permite.
+
+**El QR y el enlace dan control completo de las terminales.** Usa un origen HTTPS de confianza,
+dedicado a la PWA. El cifrado protege los mensajes en tránsito, pero el código que sirve ese
+origen se ejecuta en el móvil y tiene acceso a los datos descifrados. El relé conoce la sala,
+las conexiones, su visibilidad y las suscripciones push. Evita registrar las rutas de las salas.
 
 ```
 Mac (midterm) ──wss──▶ Worker /ws/<sala> ──▶ Durable Object «Room» ◀──wss── móvil (PWA)
 ```
 
-- **Sala**: `b64url(SHA-256("midterm-remote/room" ‖ clave))[..16]`. Sin la clave no se puede ni
-  adivinar ni leer.
-- **Mensajes**: AES-256-GCM, `[nonce 12][cifrado+tag]`, con la dirección (`h` Mac→móvil, `p`
-  móvil→Mac) como datos asociados. Cada mensaje del móvil lleva hora y un id: el Mac descarta los
-  de más de 2 min y los repetidos.
-- **Sobre**: del Mac al relé, `[id del móvil, 8 bytes, o "********" para todos][cifrado]`; del relé
-  al Mac, `[id del móvil][cifrado]`. Los frames de texto son del relé (`hello`, `phones`, `vis`,
-  `sub`, `push`…).
-- **Avisos push**: Web Push con VAPID (claves por sala, guardadas en el Durable Object) y cifrado
-  RFC 8291. El contenido va además cifrado con la clave de la sala: lo descifra el service worker
-  del móvil. Si algún móvil tiene la web delante, no se manda.
+## Protocolo
+
+- La sala son los primeros 16 bytes de `SHA-256("midterm-remote/room" ‖ clave)` en base64url.
+  El identificador de sala permite enrutar mensajes. Midterm exige un saludo cifrado antes
+  de considerar conectado el teléfono.
+- Los mensajes usan AES-256-GCM, `[nonce de 12 bytes][cifrado+etiqueta]`, con la dirección
+  (`h` hacia el móvil, `p` hacia el Mac) como dato asociado. El Mac filtra mensajes repetidos
+  y marcas de tiempo que difieran más de dos minutos de su reloj.
+- La web actual incluye el identificador de conexión en el saludo. El Mac devuelve el valor
+  aleatorio del saludo y un identificador de sesión nuevo. Cada extremo comprueba la sesión y
+  el número de secuencia creciente. Para que funcionen estas comprobaciones deben estar
+  actualizados los dos extremos. La versión anterior conserva el control por hora e identificador.
+- El relé antepone ocho bytes de identificador al enviar al Mac y los retira en el sentido
+  contrario. Los frames de texto comunican presencia y avisos. Se admiten hasta ocho móviles
+  por sala. Escribir requiere tener visible el panel elegido. Para aprobar o rechazar desde la
+  lista, la pregunta y el detalle deben coincidir con la petición que sigue activa.
+- Los avisos Web Push usan VAPID por sala y cifrado RFC 8291. El contenido viaja además
+  cifrado con la clave del QR y lo descifra el service worker. Si algún móvil está mirando,
+  se omite el aviso. El proveedor debe estar en la lista de destinos HTTPS permitidos.
+
+## Revocar el acceso
+
+Pulsa **Revocar acceso** junto al icono del móvil en la barra superior o busca **Revocar acceso
+móvil** en la paleta. El botón sigue disponible aunque no haya conexiones. Desconecta a todos los
+móviles, borra la clave del QR y apaga el control remoto. El contador incluye las conexiones
+autenticadas en segundo plano. La tarjeta oculta el QR al conectarse un móvil y permite volver
+a enseñarlo con **Mostrar QR**.
+
+**Código nuevo** invalida el enlace para todos los móviles y mantiene el control activo con una
+clave nueva. Ambas opciones descartan los mensajes del móvil pendientes de la cola del agente.
+La desvinculación en el móvil solo borra el acceso de ese navegador. Mantén `remote.json` privado (0600).
 
 ## Desplegar
 
 ```sh
 cd remote
-bun install
+bun install --frozen-lockfile
 cf auth login           # una vez
 cf deploy               # o bun run deploy
 ```
@@ -38,18 +64,21 @@ Queda en `https://midterm-remote.<tu-subdominio>.workers.dev`. Entra en el plan 
 
 ```sh
 bun remote/dev.js                                    # relé local en :8787 (sin push)
-MIDTERM_REMOTE_RELAY=http://<ip-del-mac>:8787 midterm
+MIDTERM_REMOTE_RELAY=http://127.0.0.1:8787 midterm
 ```
 
-Abre el enlace de la tarjeta en el móvil (misma wifi). Sin HTTPS el navegador no deja instalar la
-PWA ni recibir avisos; para eso, despliega o usa un túnel.
+Abre el enlace en un navegador del mismo equipo. El servidor de desarrollo solo escucha en
+la interfaz local. Para probar con otro dispositivo usa un relé HTTPS de confianza.
+
+Desde la raíz, ejecuta `cargo test --profile dev-fast remote`. En el directorio `remote/`, usa
+`bun test` y `cf build`. Para probar el Worker y el Durable Object sin publicar usa `cf dev`.
 
 ## Ficheros
 
-- `src/index.js`: Worker y Durable Object `Room`.
+- `src/index.js`: Worker y Durable Object `Room`. Las reglas comunes con Bun están en `src/policy.js`.
 - `src/push.js`: VAPID (ES256) y cifrado `aes128gcm` de Web Push.
 - `dev.js`: el mismo relé con Bun, para probar en local.
-- `public/`: la web del móvil (`app.js`, `style.css`, `crypto.js`, `sw.js`, manifiesto e iconos).
+- `public/`: la web del móvil (`app.js`, `session.js`, `style.css`, `crypto.js`, `sw.js`, manifiesto e iconos).
 - En midterm: `src/remote.rs` (hilo de red, cliente WebSocket y cifrado en `src/remote/link.rs`,
-  espejo de la pantalla en `src/remote/screen.rs`) y `src/app/remoteglue.rs` (tarjeta del QR,
+  sesiones en `src/remote/peers.rs`, espejo de la pantalla en `src/remote/screen.rs`) y `src/app/remoteglue.rs` (tarjeta del QR,
   mensajes del móvil, avisos).

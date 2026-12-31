@@ -1,7 +1,7 @@
 // Relé local para desarrollar sin desplegar: lo mismo que el Durable Object (src/index.js) salvo
-// los avisos push. `bun remote/dev.js` y en midterm `MIDTERM_REMOTE_RELAY=http://<ip>:8787`.
+// los avisos push. `bun remote/dev.js` y en midterm `MIDTERM_REMOTE_RELAY=http://127.0.0.1:8787`.
 
-const ROOM = /^\/ws\/([A-Za-z0-9_-]{22,64})$/;
+import { MAX_PHONES, ROOM, roleFor, withinBudget } from './src/policy.js';
 const ALL = '********';
 const dir = new URL('./public/', import.meta.url).pathname;
 const rooms = new Map();
@@ -16,20 +16,34 @@ const newId = () => Buffer.from(crypto.getRandomValues(new Uint8Array(6))).toStr
 
 const server = Bun.serve({
   port: Number(process.env.PORT) || 8787,
-  hostname: '0.0.0.0',
+  hostname: '127.0.0.1',
   fetch(req, srv) {
     const url = new URL(req.url);
+    if (!['localhost', '127.0.0.1'].includes(url.hostname)) return new Response(null, { status: 403 });
     const m = url.pathname.match(ROOM);
     if (m) {
-      const role = url.searchParams.get('role') === 'host' ? 'host' : 'phone';
-      const data = { room: m[1], role, id: role === 'host' ? 'host' : newId(), visible: true, name: url.searchParams.get('name') || '' };
+      const role = roleFor(req, url);
+      if (!role) return new Response(null, { status: 403 });
+      if (role === 'phone' && rooms.get(m[1])?.phones.size >= MAX_PHONES) return new Response(null, { status: 429 });
+      const data = {
+        room: m[1],
+        role,
+        id: role === 'host' ? 'host' : newId(),
+        visible: true,
+        name: url.searchParams.get('name')?.slice(0, 40) || '',
+        budget: {},
+      };
       return srv.upgrade(req, { data }) ? undefined : new Response('WebSocket only', { status: 426 });
     }
-    const path = url.pathname === '/' ? '/index.html' : url.pathname;
-    const file = Bun.file(dir + path.replace(/\.\.+/g, ''));
-    return file.exists().then((ok) => (ok ? new Response(file) : new Response(Bun.file(dir + 'index.html'))));
+    if (url.pathname.startsWith('/ws/')) return new Response(null, { status: 404 });
+    const path = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+    if (!/^[\w-]+\.(?:html|css|js|webmanifest|png)$/.test(path)) return new Response(null, { status: 404 });
+    const file = Bun.file(dir + path);
+    const headers = { 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "frame-ancestors 'none'", 'Referrer-Policy': 'no-referrer' };
+    return file.exists().then((ok) => (ok ? new Response(file, { headers }) : new Response(null, { status: 404 })));
   },
   websocket: {
+    maxPayloadLength: 8 * 1024 * 1024,
     open(ws) {
       const r = roomOf(ws.data.room);
       if (ws.data.role === 'host') {
@@ -45,6 +59,8 @@ const server = Bun.serve({
     },
     message(ws, msg) {
       const r = roomOf(ws.data.room);
+      if (!withinBudget(ws.data.budget, ws.data.role, msg)) return ws.close(1008, 'limit');
+      if (ws.data.role === 'host' && r.host !== ws) return;
       if (typeof msg === 'string') {
         if (msg === 'ping') return ws.send('pong');
         let m;
@@ -53,11 +69,10 @@ const server = Bun.serve({
         } catch {
           return;
         }
-        if (ws.data.role === 'phone' && m.t === 'vis') {
+        if (ws.data.role === 'phone' && m?.t === 'vis' && typeof m.v === 'boolean') {
           ws.data.visible = !!m.v;
           r.host?.send(JSON.stringify({ t: 'phones', list: phones(r) }));
         }
-        if (ws.data.role === 'host' && m.t === 'push') console.log('[push]', m.topic, m.data.length, 'bytes');
         return;
       }
       const data = new Uint8Array(msg);
@@ -82,8 +97,9 @@ const server = Bun.serve({
         r.phones.delete(ws.data.id);
         r.host?.send(JSON.stringify({ t: 'phones', list: phones(r) }));
       }
+      if (!r.host && !r.phones.size) rooms.delete(ws.data.room);
     },
   },
 });
 
-console.log(`relé local en http://localhost:${server.port}`);
+console.log(`relé local en http://127.0.0.1:${server.port}`);

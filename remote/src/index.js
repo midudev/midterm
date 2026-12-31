@@ -10,15 +10,11 @@
 // La sala es un Durable Object con WebSockets que hibernan: mientras nadie habla, no gasta.
 
 import { DurableObject } from 'cloudflare:workers';
-import { b64url, sendPush, vapidKeys } from './push.js';
+import { b64url, sendPush, vapidKeys, validSub } from './push.js';
+import { MAX_PHONES, ROOM, roleFor, withinBudget } from './policy.js';
 
-const ROOM = /^\/ws\/([A-Za-z0-9_-]{22,64})$/;
 const ALL = '********';
 const MAX_SUBS = 8;
-// El relé hace un POST a cada `endpoint`, y una sala la crea (y la manda como Mac) cualquiera que
-// invente su nombre: solo los servicios de avisos de los navegadores, para que no sirva de proxy
-// hacia cualquier sitio a costa de esta cuenta. Y, como mucho, unos cuantos avisos por minuto.
-const PUSH_HOSTS = ['fcm.googleapis.com', 'android.googleapis.com', 'push.services.mozilla.com', 'push.apple.com', 'notify.windows.com'];
 const PUSH_PER_MINUTE = 30;
 const MAX_PUSH_DATA = 8192;
 const enc = new TextEncoder();
@@ -27,8 +23,9 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     const m = url.pathname.match(ROOM);
-    if (!m) return env.ASSETS.fetch(req);
-    if (req.headers.get('Upgrade') !== 'websocket') return new Response('WebSocket only', { status: 426 });
+    if (!m) return url.pathname.startsWith('/ws/') ? new Response(null, { status: 404 }) : env.ASSETS.fetch(req);
+    if (url.protocol !== 'https:' && !['127.0.0.1', 'localhost'].includes(url.hostname)) return new Response(null, { status: 403 });
+    if (!roleFor(req, url)) return new Response(null, { status: 403 });
     return env.ROOMS.get(env.ROOMS.idFromName(m[1])).fetch(req);
   },
 };
@@ -36,20 +33,23 @@ export default {
 export class Room extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
+    this.budgets = new WeakMap();
     // Los latidos se contestan sin despertar la sala.
-    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+    ctx.setWebSocketAutoResponse(new globalThis.WebSocketRequestResponsePair('ping', 'pong'));
   }
 
   async fetch(req) {
     const url = new URL(req.url);
-    const role = url.searchParams.get('role') === 'host' ? 'host' : 'phone';
-    const { 0: client, 1: server } = new WebSocketPair();
+    const role = roleFor(req, url);
+    if (!role) return new Response(null, { status: 403 });
+    if (role === 'phone' && this.phones().length >= MAX_PHONES) return new Response(null, { status: 429 });
+    const { 0: client, 1: server } = new globalThis.WebSocketPair();
     const id = role === 'host' ? 'host' : newId();
     if (role === 'host') {
       // Un solo Mac por sala: el nuevo (otra ventana de midterm, una reconexión) manda.
       for (const old of this.ctx.getWebSockets('host')) old.close(4001, 'replaced');
     }
-    this.ctx.acceptWebSocket(server, [role, id]);
+    this.ctx.acceptWebSocket(server, role === 'host' ? [role] : [role, id]);
     server.serializeAttachment({ role, id, visible: true, name: url.searchParams.get('name')?.slice(0, 40) || '' });
     if (role === 'host') {
       server.send(JSON.stringify({ t: 'phones', list: this.phones() }));
@@ -64,6 +64,10 @@ export class Room extends DurableObject {
 
   async webSocketMessage(ws, msg) {
     const me = ws.deserializeAttachment();
+    if (!me || ws.readyState !== WebSocket.OPEN || (me.role === 'host' && this.host() !== ws)) return;
+    let budget = this.budgets.get(ws);
+    if (!budget) this.budgets.set(ws, (budget = {}));
+    if (!withinBudget(budget, me.role, msg)) return ws.close(1008, 'limit');
     if (typeof msg !== 'string') {
       const data = new Uint8Array(msg);
       if (me.role === 'host') {
@@ -89,9 +93,10 @@ export class Room extends DurableObject {
     } catch {
       return;
     }
+    if (!m || typeof m.t !== 'string') return;
     if (me.role === 'phone') {
-      if (m.t === 'vis') {
-        me.visible = !!m.v;
+      if (m.t === 'vis' && typeof m.v === 'boolean' && me.visible !== m.v) {
+        me.visible = m.v;
         ws.serializeAttachment(me);
         this.toHost({ t: 'phones', list: this.phones() });
       } else if (m.t === 'sub' && validSub(m.sub)) {
@@ -100,9 +105,12 @@ export class Room extends DurableObject {
         rest.unshift({ endpoint: m.sub.endpoint, keys: { p256dh: m.sub.keys.p256dh, auth: m.sub.keys.auth } });
         await this.ctx.storage.put('subs', rest.slice(0, MAX_SUBS));
         ws.send(JSON.stringify({ t: 'subbed' }));
-      } else if (m.t === 'unsub' && m.endpoint) {
+      } else if (m.t === 'unsub' && typeof m.endpoint === 'string') {
         const subs = (await this.ctx.storage.get('subs')) ?? [];
-        await this.ctx.storage.put('subs', subs.filter((s) => s.endpoint !== m.endpoint));
+        await this.ctx.storage.put(
+          'subs',
+          subs.filter((s) => s.endpoint !== m.endpoint),
+        );
       }
     } else if (me.role === 'host') {
       if (m.t === 'push' && typeof m.data === 'string' && m.data.length <= MAX_PUSH_DATA && this.pushAllowed()) await this.push(m);
@@ -179,30 +187,25 @@ export class Room extends DurableObject {
           const status = await sendPush(sub, payload, {
             vapid,
             subject: 'https://github.com/midudev/midterm',
-            topic: m.topic,
+            topic: typeof m.topic === 'string' ? m.topic : undefined,
             urgency: m.urgency === 'normal' ? 'normal' : 'high',
           });
           if (status === 404 || status === 410) dead.push(sub.endpoint);
-        } catch {}
+        } catch {
+          // Un fallo transitorio del proveedor no invalida la suscripción.
+        }
       }),
     );
-    if (dead.length) await this.ctx.storage.put('subs', subs.filter((s) => !dead.includes(s.endpoint)));
+    if (dead.length) {
+      // Puede haber cambiado la lista (incluso un "forget") mientras se enviaban los avisos.
+      const current = await this.ctx.storage.get('subs');
+      if (current)
+        await this.ctx.storage.put(
+          'subs',
+          current.filter((s) => !dead.includes(s.endpoint)),
+        );
+    }
   }
-}
-
-/** Una suscripción de un servicio de avisos conocido, con claves de tamaño razonable. */
-function validSub(sub) {
-  if (typeof sub?.endpoint !== 'string' || sub.endpoint.length > 1024) return false;
-  const { p256dh, auth } = sub.keys ?? {};
-  if (typeof p256dh !== 'string' || typeof auth !== 'string' || p256dh.length > 128 || auth.length > 64) return false;
-  let url;
-  try {
-    url = new URL(sub.endpoint);
-  } catch {
-    return false;
-  }
-  const host = url.hostname.toLowerCase();
-  return url.protocol === 'https:' && PUSH_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
 }
 
 function newId() {
@@ -212,6 +215,7 @@ function newId() {
 function safeSend(ws, data) {
   try {
     ws.send(data);
-  } catch {}
+  } catch {
+    // El WebSocket ya se cerró.
+  }
 }
-

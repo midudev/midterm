@@ -24,11 +24,12 @@
 
   /** La clave de un enlace (`…#<clave>`), o null si no lo es. */
   const keyFromLink = (text) => {
-    const m = String(text || '').trim().match(/#?([A-Za-z0-9_-]{43})(?:$|[^A-Za-z0-9_-])/);
-    if (!m) return null;
+    const input = String(text || '').trim();
+    const prefix = self.location.origin + '/#';
+    const value = input.startsWith(prefix) ? input.slice(prefix.length) : input.replace(/^#/, '');
+    if (!/^[A-Za-z0-9_-]{43}$/.test(value)) return null;
     try {
-      const raw = unb64url(m[1]);
-      return raw.length === 32 ? m[1] : null;
+      return b64url(unb64url(value)) === value ? value : null;
     } catch {
       return null;
     }
@@ -58,7 +59,13 @@
     return JSON.parse(td.decode(pt));
   };
 
-  // La clave también en IndexedDB: el service worker no ve localStorage.
+  // Solo persiste el CryptoKey no exportable, compartido con el service worker.
+  const pairing = async (value) => {
+    const encoded = keyFromLink(value);
+    if (!encoded) return null;
+    const raw = unb64url(encoded);
+    return { key: await importKey(raw), room: await room(raw) };
+  };
   const db = () =>
     new Promise((res, rej) => {
       const r = indexedDB.open('midterm', 1);
@@ -69,23 +76,25 @@
 
   const idbGet = async (k) => {
     const d = await db();
-    return new Promise((res) => {
+    return new Promise((res, rej) => {
       const r = d.transaction('kv').objectStore('kv').get(k);
       r.onsuccess = () => res(r.result);
-      r.onerror = () => res(undefined);
+      r.onerror = () => rej(r.error);
+      d.close();
     });
   };
 
   const idbSet = async (k, v) => {
     const d = await db();
-    return new Promise((res) => {
+    return new Promise((res, rej) => {
       const tx = d.transaction('kv', 'readwrite');
       if (v === undefined) tx.objectStore('kv').delete(k);
       else tx.objectStore('kv').put(v, k);
       tx.oncomplete = () => res();
-      tx.onerror = () => res();
+      tx.onabort = () => rej(tx.error);
+      d.close();
     });
   };
 
-  self.MTC = { b64url, unb64url, keyFromLink, room, importKey, seal, open, idbGet, idbSet };
+  self.MTC = { b64url, unb64url, keyFromLink, pairing, room, importKey, seal, open, idbGet, idbSet };
 })();
