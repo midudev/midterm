@@ -8,6 +8,7 @@
 //! - El resaltado de la activa se desliza de la que lo tenía a la nueva, y el texto y los iconos
 //!   pasan de apagados a encendidos con él.
 //! - Bajo el ratón, el fondo y el botón de cerrar se encienden con un fundido.
+//! - Al arrastrar, las vecinas abren hueco sin cambiar el orden real hasta soltar.
 //!
 //! Lo que se pulsa se calcula con la distribución final (`TabBar`): durante una transición no
 //! cambia lo que hay bajo el ratón al soltarlo.
@@ -43,11 +44,53 @@ pub struct Shown {
     pub highlight: Option<Rect>,
     /// El `+` de espacio nuevo, tras la última.
     pub new_space: Rect,
+    /// La activa pasa por encima de sus vecinas hasta que aterriza en su sitio.
+    pub lifted: bool,
+    pub placeholder: Option<Rect>,
+}
+
+struct Drag {
+    key: u64,
+    start: f32,
+    grab: f32,
+    left: Option<f32>,
+}
+
+struct Preview {
+    from: usize,
+    to: usize,
+    left: f32,
+    hole: Rect,
+}
+
+impl Drag {
+    /// Usa la geometría sin animar para que apartar una vecina no cambie el destino.
+    /// El borde que avanza tiene que cruzar el centro de la vecina, sea cual sea su ancho.
+    fn preview(&self, bar: &TabBar, from: usize, key: u64) -> Option<Preview> {
+        if self.key != key || bar.tabs.len() < 2 {
+            return None;
+        }
+        let mut hole = bar.tabs.get(from)?.pill;
+        let last = bar.tabs.last()?.pill;
+        let left = self.left?.clamp(bar.tabs[0].pill.x, last.x + last.w - hole.w);
+        let to = if left < hole.x {
+            let i = bar.tabs[..from].partition_point(|h| h.pill.center().0 <= left);
+            hole.x = bar.tabs[i].pill.x;
+            i
+        } else {
+            let i = from + bar.tabs[from + 1..].partition_point(|h| h.pill.center().0 < left + hole.w);
+            let next = bar.tabs[i].pill;
+            hole.x = next.x + next.w - hole.w;
+            i
+        };
+        Some(Preview { from, to, left, hole })
+    }
 }
 
 struct Slot {
     key: u64,
     info: TabInfo,
+    x: Tween,
     width: Tween,
     presence: Tween,
     hover: Tween,
@@ -65,6 +108,8 @@ struct Glide {
 #[derive(Default)]
 pub struct TabMotion {
     slots: Vec<Slot>,
+    drag: Option<Drag>,
+    lifted: Option<u64>,
     glide: Option<Glide>,
     /// Dónde se dibujó el resaltado en el último frame: de ahí sale si cambia la activa.
     last_highlight: Option<Rect>,
@@ -79,6 +124,35 @@ fn lerp(a: Rect, b: Rect, t: f32) -> Rect {
 }
 
 impl TabMotion {
+    pub fn press(&mut self, key: u64, x: f32, pill: Rect) {
+        self.drag = Some(Drag { key, start: x, grab: x - pill.x, left: None });
+    }
+
+    pub fn drag_to(&mut self, x: f32, scale: f32) -> bool {
+        let Some(d) = &mut self.drag else { return false };
+        if d.left.is_none() && (x - d.start).abs() < 4.0 * scale {
+            return false;
+        }
+        d.left = Some(x - d.grab);
+        true
+    }
+
+    pub fn pressed(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.drag.as_ref().is_some_and(|d| d.left.is_some())
+    }
+
+    pub fn cancel(&mut self) -> bool {
+        self.drag.take().is_some()
+    }
+
+    pub fn release(&mut self, bar: &TabBar, from: usize, key: u64) -> Option<usize> {
+        self.drag.take()?.preview(bar, from, key).map(|p| p.to)
+    }
+
     /// Pone al día las pestañas con las de `tabs` (y su distribución final, `bar`) y dice dónde
     /// se dibuja cada una en este frame. `hovered`: el índice de la que está bajo el ratón.
     /// `still`: sin animaciones (reducir movimiento, o la ventana no se ve).
@@ -86,6 +160,14 @@ impl TabMotion {
         let frame = bar.strip;
         let (inset, margin, pill_h) = (frame.x, frame.y, frame.h);
         let snap = still || self.frame != Some(frame);
+        let active = tabs.iter().position(|t| t.active);
+        let preview = active.and_then(|i| self.drag.as_ref()?.preview(bar, i, tabs[i].key));
+        let active = active.map(|i| tabs[i].key);
+        if preview.is_some() {
+            self.lifted = active;
+        } else if snap || self.lifted != active {
+            self.lifted = None;
+        }
         self.frame = Some(frame);
         let gap = bar.gap;
 
@@ -124,6 +206,7 @@ impl TabMotion {
             let mut s = Slot {
                 key: t.key,
                 info: t.clone(),
+                x: Tween::at(inset, now),
                 width: Tween::at(0.0, now),
                 presence: Tween::at(0.0, now),
                 hover: Tween::at(0.0, now),
@@ -136,7 +219,7 @@ impl TabMotion {
         crate::sort::by(&mut order, |a, b| a.0.total_cmp(&b.0));
         self.slots = order.into_iter().map(|(_, s)| s).collect();
         self.slots.retain(|s| !s.leaving || s.width.moving(now) || s.presence.moving(now));
-        if snap {
+        if snap || preview.is_some() {
             for s in &mut self.slots {
                 for t in [&mut s.width, &mut s.presence, &mut s.hover, &mut s.active] {
                     t.snap(t.target(), now);
@@ -149,11 +232,26 @@ impl TabMotion {
         // Cada una, donde acaba la anterior.
         let mut x = inset;
         let mut shown = Vec::with_capacity(self.slots.len());
-        for s in &self.slots {
+        for s in &mut self.slots {
             let w = s.width.value(now).max(0.0);
             let alpha = s.presence.value(now).clamp(0.0, 1.0);
             let index = tabs.iter().position(|t| t.key == s.key);
-            let pill = Rect::new(x, margin, w, pill_h);
+            let mut dest = x;
+            if let (Some(p), Some(i)) = (&preview, index) {
+                if i == p.from {
+                    dest = p.left;
+                } else if p.from < i && i <= p.to {
+                    dest -= p.hole.w + gap;
+                } else if p.to <= i && i < p.from {
+                    dest += p.hole.w + gap;
+                }
+            }
+            if snap || self.lifted.is_none() || (preview.is_some() && s.info.active) {
+                s.x.snap(dest, now);
+            } else {
+                s.x.set(dest, now, anim::OPEN);
+            }
+            let pill = Rect::new(s.x.value(now), margin, w, pill_h);
             x += w + gap * alpha;
             if w < 0.5 || alpha <= 0.0 {
                 continue;
@@ -165,9 +263,14 @@ impl TabMotion {
         let new_space = if bar.new_space.w > 0.0 { Rect::new(x, bar.new_space.y, bar.new_space.w, bar.new_space.h) } else { bar.new_space };
 
         // El resaltado va con la activa; si la activa cambia, se desliza desde donde estaba.
-        let active = tabs.iter().find(|t| t.active).map(|t| t.key);
+        if self.lifted.is_some() && preview.is_none() && !self.slots.iter().any(|s| s.x.moving(now)) {
+            self.lifted = None;
+            self.last_highlight = None;
+        }
         let at = active.and_then(|k| shown.iter().find(|t| t.info.key == k)).map(|t| t.pill);
-        if self.glide.as_ref().map(|g| g.key) != active {
+        if self.lifted.is_some() {
+            self.glide = None;
+        } else if self.glide.as_ref().map(|g| g.key) != active {
             self.glide = match (active, self.last_highlight, snap) {
                 (Some(key), Some(from), false) => Some(Glide { key, from, start: now }),
                 _ => None,
@@ -187,7 +290,7 @@ impl TabMotion {
         if highlight.is_some() || active.is_none() {
             self.last_highlight = highlight;
         }
-        Shown { tabs: shown, highlight, new_space }
+        Shown { tabs: shown, highlight, new_space, lifted: self.lifted.is_some(), placeholder: preview.map(|p| p.hole) }
     }
 
     fn aim(&self, s: &mut Slot, width: f32, hovered: bool, now: Instant) {
@@ -202,7 +305,13 @@ impl TabMotion {
     pub fn moving(&self, now: Instant) -> bool {
         let glide = self.glide.as_ref().is_some_and(|g| now.saturating_duration_since(g.start) < anim::MOVE.mul_f32(anim::slow()));
         glide
-            || self.slots.iter().any(|s| s.width.moving(now) || s.presence.moving(now) || s.hover.moving(now) || s.active.moving(now))
+            || self.slots.iter().any(|s| {
+                s.x.moving(now)
+                    || s.width.moving(now)
+                    || s.presence.moving(now)
+                    || s.hover.moving(now)
+                    || s.active.moving(now)
+            })
     }
 }
 
@@ -238,6 +347,75 @@ mod tests {
             remote: Rect::default(),
             revoke: Rect::default(),
         }
+    }
+
+    #[test]
+    fn clicks_and_cancel_never_reorder() {
+        let b = bar(3);
+        let mut m = TabMotion::default();
+        m.press(2, 160.0, b.tabs[1].pill);
+        assert!(!m.drag_to(167.0, 2.0));
+        assert_eq!(m.release(&b, 1, 2), None);
+        m.press(2, 160.0, b.tabs[1].pill);
+        assert!(m.drag_to(168.0, 2.0));
+        assert!(m.drag_to(-80.0, 2.0));
+        assert!(m.cancel());
+        assert!(!m.dragging());
+        assert_eq!(m.release(&b, 1, 2), None);
+
+        // Si cambia la activa antes de soltar, no se mueve la que ocupa su lugar.
+        m.press(2, 160.0, b.tabs[1].pill);
+        m.drag_to(400.0, 1.0);
+        assert_eq!(m.release(&b, 1, 99), None);
+    }
+
+    #[test]
+    fn wide_tab_uses_neighbour_centres_and_keeps_the_grab_offset() {
+        let mut b = bar(3);
+        b.tabs[1].pill.w += 90.0;
+        b.tabs[2].pill.x += 90.0;
+        b.new_space.x += 90.0;
+        let tabs = [info(1, false), info(2, true), info(3, false)];
+        let mut m = TabMotion::default();
+        let now = Instant::now();
+        m.press(2, 124.0, b.tabs[1].pill);
+        // La primera acaba en 110 y tiene el centro en 60.
+        for (x, left, slot) in [(71.0, 61.0, 114.0), (69.0, 59.0, 10.0), (-50.0, 10.0, 10.0), (600.0, 218.0, 218.0)] {
+            m.drag_to(x, 1.0);
+            let shown = m.update(&b, &tabs, None, true, now);
+            assert_eq!(shown.placeholder.unwrap().x, slot);
+            assert_eq!(shown.highlight.unwrap().x, left);
+            assert_eq!(shown.tabs[1].pill.x, left);
+            assert_eq!(shown.new_space, b.new_space);
+        }
+        assert_eq!(m.release(&b, 1, 2), Some(2));
+    }
+
+    #[test]
+    fn neighbours_slide_and_the_dragged_tab_settles_after_drop() {
+        let b = bar(3);
+        let mut tabs = [info(1, false), info(2, false), info(3, true)];
+        let mut m = TabMotion::default();
+        let t = Instant::now();
+        m.update(&b, &tabs, None, false, t);
+        m.press(3, 268.0, b.tabs[2].pill);
+        m.drag_to(80.0, 1.0);
+        let start = m.update(&b, &tabs, None, false, t);
+        assert_eq!(start.tabs[0].pill.x, 10.0);
+        assert_eq!(start.highlight.unwrap().x, 30.0);
+        let t = t + Duration::from_secs(1);
+        let held = m.update(&b, &tabs, None, false, t);
+        assert_eq!(held.tabs[0].pill.x, 114.0);
+        assert_eq!(held.tabs[1].pill.x, 218.0);
+        assert_eq!(m.release(&b, 2, 3), Some(0));
+        tabs.rotate_right(1);
+        let drop = m.update(&b, &tabs, None, false, t);
+        assert!(drop.lifted && drop.placeholder.is_none());
+        assert_eq!(drop.tabs[0].pill.x, 30.0);
+        let end = m.update(&b, &tabs, None, false, t + Duration::from_secs(1));
+        assert!(!end.lifted);
+        assert_eq!(end.highlight, Some(b.tabs[0].pill));
+        assert_eq!(end.tabs[0].info.key, 3);
     }
 
     #[test]

@@ -30,6 +30,8 @@ Click anywhere in the command to move the cursor. Use `⌥←` and `⌥→` to m
 
 ### Spaces and panes
 
+To **reorder spaces**, drag a tab left or right along the top bar. The other tabs move aside to show where it will land. Release to place it or press `Esc` to cancel.
+
 The start screen fills the window until you open a terminal or agent. Each pane has a header. Drag it, or hold `⌘` and drag anywhere in the pane. Drop near a side to split, in the center to swap or at the outside edge to take a whole row or column. The highlighted area previews the drop. Close the last pane with `⌘W` or its close button to return to the start screen.
 
 #### Resize or maximize a pane

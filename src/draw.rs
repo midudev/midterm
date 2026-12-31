@@ -1849,16 +1849,23 @@ pub fn draw_tab_bar(
     let tab_radius = |p: &Rect| (7.0 * s).round().min(p.w / 2.0).min(p.h / 2.0);
     let tint = |k: f32| theme.chrome.mix(theme.fg, k);
     let rest = |hover: f32| tint(0.025).mix(tint(if theme.dark { 0.06 } else { 0.055 }), hover);
+    if let Some(hole) = shown.placeholder {
+        ctx.rounded(L_UI, hole, tab_radius(&hole), theme.accent.alpha(0.13));
+    }
     for st in &shown.tabs {
-        ctx.rounded(L_UI, st.pill, tab_radius(&st.pill), rest(st.hover).alpha(st.alpha));
+        if !(shown.lifted && st.info.active) {
+            ctx.rounded(L_UI, st.pill, tab_radius(&st.pill), rest(st.hover).alpha(st.alpha));
+        }
     }
     let line = s.round().max(1.0);
     let active_fill = tint(if theme.dark { 0.085 } else { 0.075 });
+    let front = if shown.lifted { L_TOP } else { L_UI };
     if let Some(p) = shown.highlight.filter(|p| p.w >= 1.0) {
         let r = tab_radius(&p);
-        ctx.rounded(L_UI, p, r, theme.fg.mix(theme.border, 0.65));
+        let edge = if shown.placeholder.is_some() { theme.accent } else { theme.fg.mix(theme.border, 0.65) };
+        ctx.rounded(front, p, r, edge);
         let inner = Rect::new(p.x + line, p.y + line, (p.w - 2.0 * line).max(0.0), (p.h - 2.0 * line).max(0.0));
-        ctx.rounded(L_UI, inner, (r - line).max(0.0), active_fill);
+        ctx.rounded(front, inner, (r - line).max(0.0), active_fill);
     }
     let mut wake: Option<f32> = None;
     for st in &shown.tabs {
@@ -1869,7 +1876,9 @@ pub fn draw_tab_bar(
             Rect::new(st.pill.x + st.pill.w - h.close.w - (5.0 * s).round(), h.close.y, h.close.w, h.close.h)
         });
         let bg = rest(st.hover).mix(active_fill, st.active);
-        if let Some(n) = draw_space_tab(ctx, st, close, bg, hover, spin, marquee, now) {
+        let cover = shown.highlight.filter(|_| shown.lifted && !st.info.active);
+        let layer = if st.info.active { front } else { L_UI };
+        if let Some(n) = draw_space_tab(ctx, st, layer, cover, close, bg, hover, spin, marquee, now) {
             wake = Some(wake.map_or(n, |w| w.min(n)));
         }
     }
@@ -1900,6 +1909,8 @@ pub fn draw_tab_bar(
 fn draw_space_tab(
     ctx: &mut Ctx,
     st: &crate::tabmotion::ShownTab,
+    layer: usize,
+    cover: Option<Rect>,
     close: Rect,
     bg: Color,
     hover: Option<(f32, f32)>,
@@ -1974,16 +1985,16 @@ fn draw_space_tab(
             shift = sh;
             wake = next;
         }
-        ctx.text_slide(L_UI, tx, right_limit, ty, &t.label, color, TAB_FONT, shift);
+        ctx.text_slide(layer, tx, right_limit, ty, &t.label, color, TAB_FONT, shift);
     }
 
     let alpha = 0.8 + 0.2 * lit;
     let iy = (p.y + (p.h - logo_px) / 2.0).round();
     let draw_one = |ctx: &mut Ctx, icon: SpaceIcon, x: f32| match icon {
-        SpaceIcon::Agent(agent) => draw_logo(ctx, L_UI, agent, x, iy, logo_px, color, alpha),
+        SpaceIcon::Agent(agent) => draw_logo(ctx, layer, agent, x, iy, logo_px, color, alpha),
         SpaceIcon::Icon(ic) => {
             if let Some(g) = ctx.renderer.icon(ic, logo_px as u32) {
-                ctx.frame.glyph(L_UI, &g, x, iy, color);
+                ctx.frame.glyph(layer, &g, x, iy, color);
             }
         },
     };
@@ -1993,7 +2004,7 @@ fn draw_space_tab(
             if i + 1 < shown {
                 let cut_pad = (1.5 * s).round().max(1.0);
                 let cut = Rect::new(x - cut_pad, iy - cut_pad, logo_px + 2.0 * cut_pad, logo_px + 2.0 * cut_pad);
-                ctx.rounded(L_UI, cut, cut.w / 2.0, bg);
+                ctx.rounded(layer, cut, cut.w / 2.0, bg);
             }
             draw_one(ctx, ic, x);
         }
@@ -2010,20 +2021,24 @@ fn draw_space_tab(
         } else {
             (logo_x + size / 2.0, p.y + p.h / 2.0)
         };
-        draw_badge(ctx, L_TOP, mx.round(), my.round(), size, c, (shown > 0).then_some(bg), lit > 0.5, spin);
+        // El indicador animado tiene su propia capa. Evita que asome a través de la pestaña en vuelo.
+        if !cover.is_some_and(|p| mx + size > p.x && mx - size < p.x + p.w) {
+            let badge = if layer == L_TOP { crate::renderer::L_TOP_BADGE } else { L_TOP };
+            draw_badge(ctx, badge, mx.round(), my.round(), size, c, (shown > 0).then_some(bg), lit > 0.5, spin);
+        }
     }
 
     if close_k > 0.0 {
         let close_mark = ctx.frame.mark();
         let over = inside(&close);
         if over {
-            ctx.rounded(L_UI, close, (4.0 * s).round(), theme.fg.alpha(0.12));
+            ctx.rounded(layer, close, (4.0 * s).round(), theme.fg.alpha(0.12));
         }
         let ipx = (close.h * 0.58).round();
         if let Some(g) = ctx.renderer.icon(Icon::Close, ipx as u32) {
             let cx = (close.x + (close.w - ipx) / 2.0).round();
             let cy = (close.y + (close.h - ipx) / 2.0).round();
-            ctx.frame.glyph(L_UI, &g, cx, cy, if over { theme.fg } else { theme.muted });
+            ctx.frame.glyph(layer, &g, cx, cy, if over { theme.fg } else { theme.muted });
         }
         if close_k < 1.0 {
             ctx.frame.fade_since(close_mark, close_k);

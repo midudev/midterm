@@ -136,6 +136,35 @@ impl App {
             self.structure_changed();
         }
     }
+
+    /// La pestaña ya quedó activa al pulsarla. Moverla entera conserva sus paneles y el foco.
+    pub(super) fn finish_tab_drag(&mut self, commit: bool) -> bool {
+        if !self.space_motion.pressed() {
+            return false;
+        }
+        let target = match (&self.layout.bar, self.tabs.get(self.active)) {
+            (Some(bar), Some(tab)) if commit => self.space_motion.release(bar, self.active, tab.uid),
+            _ => {
+                self.space_motion.cancel();
+                None
+            },
+        };
+        if let Some(to) = target.filter(|&i| i != self.active && i < self.tabs.len()) {
+            let tab = self.tabs.remove(self.active);
+            self.tabs.insert(to, tab);
+            self.active = to;
+            self.space_marquees.clear();
+            self.relayout();
+        }
+        if self.mouse.outside {
+            self.set_cursor_icon(CursorIcon::Default);
+        } else {
+            let (x, y) = self.mouse.pos;
+            self.on_mouse_move(x, y);
+        }
+        self.redraw();
+        true
+    }
 }
 
 #[cfg(test)]

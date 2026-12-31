@@ -1065,6 +1065,9 @@ impl App {
     fn structure_changed(&mut self) {
         #[cfg(target_os = "macos")]
         self.sync_dock_badge();
+        if self.space_motion.cancel() {
+            self.set_cursor_icon(CursorIcon::Default);
+        }
         self.animate_layout();
         if self.file_panel.as_ref().and_then(|v| v.file.as_ref()).is_some_and(|f| !self.pane_visible(f.pane)) {
             self.file_panel = None;
@@ -2542,6 +2545,9 @@ impl App {
         if ev.state != ElementState::Pressed || self.preedit.is_some() {
             return;
         }
+        if ev.logical_key == Key::Named(NamedKey::Escape) && self.finish_tab_drag(false) {
+            return;
+        }
         // Las teclas modificadoras solas no hacen nada (llega antes que ModifiersChanged).
         if let Key::Named(
             NamedKey::Shift
@@ -2847,6 +2853,9 @@ impl App {
         let (x, y) = self.mouse.pos;
         let pressed = state == ElementState::Pressed;
 
+        if !pressed && button == MouseButton::Left && self.finish_tab_drag(true) {
+            return;
+        }
         if button == MouseButton::Left && !pressed && self.mouse.divider.take().is_some() {
             self.mouse.left_down = false;
             self.on_mouse_move(x, y);
@@ -3304,13 +3313,18 @@ impl App {
             }
             return;
         }
-        let hit = bar.tabs.iter().find(|h| h.rect.contains(x, y)).map(|h| (h.index, h.close));
-        if let Some((i, close)) = hit {
-            let close_hit = close.w > 0.0 && close.contains(x, y);
+        if let Some(hit) = bar.tabs.iter().find(|h| h.rect.contains(x, y)) {
+            let i = hit.index;
+            let close_hit = hit.close.contains(x, y);
             if (button == MouseButton::Middle && self.tabs.len() > 1) || (button == MouseButton::Left && close_hit) {
                 self.close_tab_by_hand(i);
             } else if button == MouseButton::Left {
+                let pill = hit.pill;
+                let draggable = bar.tabs.len() > 1;
                 self.select_tab(i);
+                if let Some(t) = self.tabs.get(i).filter(|_| draggable) {
+                    self.space_motion.press(t.uid, x, pill);
+                }
             }
             return;
         }
@@ -3436,6 +3450,11 @@ impl App {
         let prev_tools = self.show_top_tools();
         self.mouse.pos = (x, y);
         self.mouse.outside = false;
+        if self.space_motion.drag_to(x, self.gfx.as_ref().map_or(1.0, |g| g.scale)) {
+            self.set_cursor_icon(CursorIcon::Grabbing);
+            self.redraw();
+            return;
+        }
         if self.show_top_tools() != prev_tools {
             self.relayout();
             self.redraw();
@@ -3583,13 +3602,24 @@ impl App {
         }
 
         if y < bar_h {
-            let tool = self.layout.bar.as_ref().is_some_and(|b| {
-                b.tabs.iter().any(|h| h.rect.contains(x, y))
-                    || [b.new_space, b.agents, b.ports, b.procs, b.stats, b.remote, b.revoke]
-                        .iter()
-                        .any(|r| r.w > 0.0 && r.contains(x, y))
+            let icon = self.layout.bar.as_ref().map_or(CursorIcon::Default, |b| {
+                if let Some(h) = b.tabs.iter().find(|h| h.rect.contains(x, y)) {
+                    return if b.tabs.len() > 1 && !h.close.contains(x, y) {
+                        CursorIcon::Grab
+                    } else {
+                        CursorIcon::Pointer
+                    };
+                }
+                if [b.new_space, b.agents, b.ports, b.procs, b.stats, b.remote, b.revoke]
+                    .iter()
+                    .any(|r| r.contains(x, y))
+                {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                }
             });
-            self.set_cursor_icon(if tool { CursorIcon::Pointer } else { CursorIcon::Default });
+            self.set_cursor_icon(icon);
             self.hovered_block = None;
             self.redraw();
             return;
@@ -3823,7 +3853,7 @@ impl App {
         let stats_rect = self.stats_follow();
         // Con la barra lateral enfocada, los paneles se dibujan como sin foco.
         let diff_focus = self.diff_focused() || self.sidebar.focused;
-        let hover = (!self.mouse.outside).then_some(self.mouse.pos);
+        let hover = (!self.mouse.outside && !self.space_motion.dragging()).then_some(self.mouse.pos);
         let now = Instant::now();
         self.keycast_drawn = self.keycast.state(now).map(|c| c.1);
         let mut marquee_wake: Option<f32> = None;
@@ -4784,6 +4814,9 @@ impl ApplicationHandler<UserEvent> for App {
                     self.stamp = self.next_stamp();
                 }
                 if !f {
+                    if self.space_motion.cancel() {
+                        self.set_cursor_icon(CursorIcon::Default);
+                    }
                     self.mods = ModifiersState::empty();
                     self.hovered_link = None;
                     self.peek.clear();
@@ -5358,6 +5391,20 @@ impl App {
                         self.mouse.outside = false;
                         self.on_mouse_move(x * s, y * s);
                         self.on_mouse_button(ElementState::Pressed, MouseButton::Left);
+                    },
+                    Some("tabdrag") => {
+                        let Some(i) = it.next().and_then(|n| n.parse::<usize>().ok()) else { continue };
+                        let Some(h) = self.layout.bar.as_ref().and_then(|b| b.tabs.get(i)) else { continue };
+                        let mut n = || it.next().and_then(|n| n.parse::<f32>().ok());
+                        let (Some(x), Some(y)) = (n(), n()) else { continue };
+                        let s = self.gfx.as_ref().map_or(1.0, |g| g.scale);
+                        let (cx, cy) = h.pill.center();
+                        self.on_mouse_move(cx, cy);
+                        self.on_mouse_button(ElementState::Pressed, MouseButton::Left);
+                        self.on_mouse_move(x * s, y * s);
+                    },
+                    Some("tabcancel") => {
+                        self.finish_tab_drag(false);
                     },
                     Some("release") => self.on_mouse_button(ElementState::Released, MouseButton::Left),
                     // Teclas modificadoras pulsadas para lo que venga (`mods cmd`, `mods` las suelta).

@@ -46,6 +46,8 @@ Tras `cd`/`pushd`, la primera carpeta existente que encaje (`cd sr` → `c/`, o 
 
 ### Espacios y paneles
 
+Para **reordenar los espacios**, arrastra una pestaña de la barra superior hacia la izquierda o la derecha. Las demás se apartan para mostrar dónde quedará. Suéltala para colocarla o pulsa `Esc` para cancelar.
+
 **Tarjetas flotantes autoajustables**: al entrar, la pantalla inicial ocupa toda la ventana, sin barra de pestañas. Cada terminal que abres (un agente, `⌘D`, `⇧⌘T` o `+`) es una tarjeta (esquinas redondeadas y cabecera) que se reparte el espacio sola; si no caben, las más estrechas se pliegan en píldoras verticales.
 
 #### Reorganizar los paneles
