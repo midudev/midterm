@@ -77,7 +77,9 @@ Press `⌘J` to jump to the agent waiting for you. Use `⇧⌘A` to see all sess
 
 #### Read tab activity
 
-A spinning tab icon indicates a running command in at least one pane. Full-screen apps such as Vim, htop and less are excluded. Claude Code reports its own state over OSC 7501. An accent dot means it needs permission or an answer. A green or red dot shows how a turn ended in another tab. Midterm also understands OSC 9;4 progress indicators.
+A spinning tab icon indicates a running command in at least one pane. Full-screen apps such as Vim, htop and less are excluded. Claude Code and Codex report their status over OSC 7501. A yellow dot means the agent needs permission or an answer. On macOS, the Dock badge counts panes waiting for you. A green or red dot shows how a turn ended in another tab. Midterm also understands OSC 9;4 progress indicators.
+
+When Codex opens a form or its last visible reply ends in a question, the sidebar shows **Waiting for your answer** alongside the question. The queue pauses so you can reply. Press `⌘J` to jump to the pane.
 
 Tab titles combine the directory, command and program title, dropping repeated text. Hover over a truncated title to read it in full. Midterm detects agents by their process, including aliases, scripts and `npx` invocations, even without shell integration.
 
@@ -93,7 +95,7 @@ Use the toolbar to open Agents, Ports and Processes. Resize these panes, move be
 
 #### View sessions and accounts
 
-- **Agents** (`⇧⌘A`) lists agents across all tabs and windows, prioritizing those waiting for you. Claude Code reports its current task, elapsed time, subagents, permission requests and result. Other agents show activity based on their processes. Click or press `↩` to jump to an agent. Press `s` to send Escape. In the sidebar, middle-click or press `e` to archive a session.
+- **Agents** (`⇧⌘A`) lists agents across all tabs and windows, prioritizing those waiting for you. Claude Code reports its current task, elapsed time, subagents, permission requests and result. Codex also shows whether it is working, waiting or finished. Other agents show activity based on their processes. Click or press `↩` to jump to an agent. Press `s` to send Escape. In the sidebar, middle-click or press `e` to archive a session.
 - **Accounts** appear above Archived for agents you’ve signed in to. The ring indicates the percentage of your weekly allowance remaining. A dash indicates missing data. Select an account for usage details and the next reset in local time. In the sidebar, `Tab` cycles through accounts and `Esc` closes the details.
 
 #### Set up notifications

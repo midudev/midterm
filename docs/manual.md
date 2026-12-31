@@ -127,7 +127,9 @@ Pulsa `⌘J` para saltar al agente que te necesita. Con `⇧⌘A` ves todas las 
 
 **Actividad en las pestañas**: mientras un comando trabaja, su pestaña lleva un indicador que gira (también la activa; con paneles divididos basta uno). Los programas a pantalla completa (vim, htop, less…) no cuentan.
 
-Con **Claude Code** sigue su estado real (midterm contesta su consulta `OSC 7501`): gira solo mientras trabaja y pasa a un punto del color de acento si espera que apruebes un permiso o contestes.
+**Claude Code y Codex** comunican su estado mediante `OSC 7501`. Cuando necesitan un permiso o una respuesta, aparece un punto amarillo sobre el icono. En macOS, el Dock indica cuántos paneles te esperan.
+
+Si Codex abre un formulario o su última respuesta visible acaba en pregunta, la barra lateral muestra **Espera tu respuesta** junto a la pregunta. La cola se pausa para que puedas contestar. Pulsa `⌘J` para ir al panel.
 
 Si termina un turno en otra pestaña, sale el punto verde (o rojo) y, si tardó y la ventana está en segundo plano, el aviso en el Dock. También entiende la barra de progreso `OSC 9;4` (ConEmu, Windows Terminal).
 
@@ -148,7 +150,7 @@ Se detecta por el proceso del terminal (vale con alias, `npx`, scripts o sin int
 #### Ver sesiones y cuentas
 
 - **Agentes** (`⇧⌘A`): los de todas las pestañas y ventanas, primero los que te necesitan.
-- De Claude Code (`OSC 7501`) se ve si trabaja y desde cuándo, qué hace («Revisando src/app.rs»), sus subagentes, si espera un permiso o una respuesta, o si terminó (bien o con error). Codex, Gemini CLI, opencode, Amp… se reconocen por su proceso: activos o en reposo.
+- De Claude Code (`OSC 7501`) se ve si trabaja y desde cuándo, qué hace («Revisando src/app.rs»), sus subagentes, si espera un permiso o una respuesta, o si terminó (bien o con error). Con Codex también se ve si trabaja, espera o ha terminado. Gemini CLI, opencode y Amp se reconocen por su proceso y se muestran activos o en reposo.
 - Clic (o `↩`) lleva a su panel; `s` (o ■) le manda `Esc`. En la barra lateral, clic central (o `e`) lo archiva, como al cerrar una pestaña.
 - Sobre **Archivadas**, los iconos de los agentes con sesión iniciada; el círculo es el porcentaje semanal disponible (un guion: no disponible). Al pulsarlo, el consumo y la próxima renovación en hora local. Con el foco en la barra, `Tab` recorre las cuentas y `Esc` cierra el detalle.
 

@@ -180,7 +180,8 @@
 <p>Press <code>⌘J</code> to jump to the agent waiting for you. Use <code>⇧⌘A</code> to see all sessions or <code>⇧⌘U</code> to check usage.</p>
 <section id="read-tab-activity" class="level4">
 <h4>Read tab activity</h4>
-<p>A spinning tab icon indicates a running command in at least one pane. Full-screen apps such as Vim, htop and less are excluded. Claude Code reports its own state over OSC 7501. An accent dot means it needs permission or an answer. A green or red dot shows how a turn ended in another tab. Midterm also understands OSC 9;4 progress indicators.</p>
+<p>A spinning tab icon indicates a running command in at least one pane. Full-screen apps such as Vim, htop and less are excluded. Claude Code and Codex report their status over OSC 7501. A yellow dot means the agent needs permission or an answer. On macOS, the Dock badge counts panes waiting for you. A green or red dot shows how a turn ended in another tab. Midterm also understands OSC 9;4 progress indicators.</p>
+<p>When Codex opens a form or its last visible reply ends in a question, the sidebar shows <strong>Waiting for your answer</strong> alongside the question. The queue pauses so you can reply. Press <code>⌘J</code> to jump to the pane.</p>
 <p>Tab titles combine the directory, command and program title, dropping repeated text. Hover over a truncated title to read it in full. Midterm detects agents by their process, including aliases, scripts and <code>npx</code> invocations, even without shell integration.</p>
 </section>
 <section id="identify-supported-agents" class="level4">
@@ -213,7 +214,7 @@
 <section id="view-sessions-and-accounts" class="level4">
 <h4>View sessions and accounts</h4>
 <ul>
-<li><strong>Agents</strong> (<code>⇧⌘A</code>) lists agents across all tabs and windows, prioritizing those waiting for you. Claude Code reports its current task, elapsed time, subagents, permission requests and result. Other agents show activity based on their processes. Click or press <code>↩︎</code> to jump to an agent. Press <code>s</code> to send Escape. In the sidebar, middle-click or press <code>e</code> to archive a session.</li>
+<li><strong>Agents</strong> (<code>⇧⌘A</code>) lists agents across all tabs and windows, prioritizing those waiting for you. Claude Code reports its current task, elapsed time, subagents, permission requests and result. Codex also shows whether it is working, waiting or finished. Other agents show activity based on their processes. Click or press <code>↩︎</code> to jump to an agent. Press <code>s</code> to send Escape. In the sidebar, middle-click or press <code>e</code> to archive a session.</li>
 <li><strong>Accounts</strong> appear above Archived for agents you’ve signed in to. The ring indicates the percentage of your weekly allowance remaining. A dash indicates missing data. Select an account for usage details and the next reset in local time. In the sidebar, <code>Tab</code> cycles through accounts and <code>Esc</code> closes the details.</li>
 </ul>
 </section>

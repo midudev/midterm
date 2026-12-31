@@ -198,7 +198,8 @@
 <section id="interpretar-la-actividad-de-las-pestañas" class="level4">
 <h4>Interpretar la actividad de las pestañas</h4>
 <p><strong>Actividad en las pestañas</strong>: mientras un comando trabaja, su pestaña lleva un indicador que gira (también la activa; con paneles divididos basta uno). Los programas a pantalla completa (vim, htop, less…) no cuentan.</p>
-<p>Con <strong>Claude Code</strong> sigue su estado real (midterm contesta su consulta <code>OSC 7501</code>): gira solo mientras trabaja y pasa a un punto del color de acento si espera que apruebes un permiso o contestes.</p>
+<p><strong>Claude Code y Codex</strong> comunican su estado mediante <code>OSC 7501</code>. Cuando necesitan un permiso o una respuesta, aparece un punto amarillo sobre el icono. En macOS, el Dock indica cuántos paneles te esperan.</p>
+<p>Si Codex abre un formulario o su última respuesta visible acaba en pregunta, la barra lateral muestra <strong>Espera tu respuesta</strong> junto a la pregunta. La cola se pausa para que puedas contestar. Pulsa <code>⌘J</code> para ir al panel.</p>
 <p>Si termina un turno en otra pestaña, sale el punto verde (o rojo) y, si tardó y la ventana está en segundo plano, el aviso en el Dock. También entiende la barra de progreso <code>OSC 9;4</code> (ConEmu, Windows Terminal).</p>
 <p><strong>Título de la pestaña</strong>: la carpeta con la home abreviada, el comando en marcha y el título del programa sin su indicador animado (Claude Code pone el tema de tu petición): <code>~/Dev/midterm · claude · Arreglar los tests de login</code>. Se omite lo que no aporta (el «Claude Code» inicial, carpeta o comando repetidos). Si no cabe, el final se desvanece y al pasar el ratón se desliza para leerlo entero.</p>
 </section>
@@ -234,7 +235,7 @@
 <h4>Ver sesiones y cuentas</h4>
 <ul>
 <li><strong>Agentes</strong> (<code>⇧⌘A</code>): los de todas las pestañas y ventanas, primero los que te necesitan.</li>
-<li>De Claude Code (<code>OSC 7501</code>) se ve si trabaja y desde cuándo, qué hace («Revisando src/app.rs»), sus subagentes, si espera un permiso o una respuesta, o si terminó (bien o con error). Codex, Gemini CLI, opencode, Amp… se reconocen por su proceso: activos o en reposo.</li>
+<li>De Claude Code (<code>OSC 7501</code>) se ve si trabaja y desde cuándo, qué hace («Revisando src/app.rs»), sus subagentes, si espera un permiso o una respuesta, o si terminó (bien o con error). Con Codex también se ve si trabaja, espera o ha terminado. Gemini CLI, opencode y Amp se reconocen por su proceso y se muestran activos o en reposo.</li>
 <li>Clic (o <code>↩︎</code>) lleva a su panel; <code>s</code> (o ■) le manda <code>Esc</code>. En la barra lateral, clic central (o <code>e</code>) lo archiva, como al cerrar una pestaña.</li>
 <li>Sobre <strong>Archivadas</strong>, los iconos de los agentes con sesión iniciada; el círculo es el porcentaje semanal disponible (un guion: no disponible). Al pulsarlo, el consumo y la próxima renovación en hora local. Con el foco en la barra, <code>Tab</code> recorre las cuentas y <code>Esc</code> cierra el detalle.</li>
 </ul>
