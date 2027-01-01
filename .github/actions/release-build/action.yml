@@ -44,9 +44,12 @@ runs:
         github-token: ${{ github.token }}
         path: target/release-build
 
-    - if: steps.download.outcome == 'success'
-      shell: bash
+    - shell: bash
+      env:
+        DOWNLOAD: ${{ steps.download.outcome }}
       run: |
-        tar --zstd -xf target/release-build/target.tar.zst
-        rm -r target/release-build
+        if [ "$DOWNLOAD" = success ]; then
+          tar --zstd -xf target/release-build/target.tar.zst
+          rm -r target/release-build
+        fi
         scripts/ci-dates.sh

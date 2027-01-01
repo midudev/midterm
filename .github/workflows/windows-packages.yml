@@ -83,13 +83,6 @@ jobs:
             with:
               name: windows-tests-${{ matrix.arch }}
               path: target/debug
-          # Leer el compilador y el enlazador del disco cuesta unos 10 s: mejor mientras baja la caché.
-          - &warm
-            name: Load the compiler ahead of time
-            shell: bash
-            run: echo 'fn main() {}' | rustc - -o "$RUNNER_TEMP/warm.exe"
-          - name: Load PowerShell ahead of time
-            run: powershell.exe -NoProfile -Command exit
           - name: Create the WSL distributions
             if: matrix.arch == 'x64'
             timeout-minutes: 3
@@ -122,7 +115,6 @@ jobs:
               path: |
                 target/debug
                 target/${{ matrix.target }}/debug
-          - *warm
 
       - name: Build and verify the portable executable
         run: ./scripts/package-windows.ps1 -Arch ${{ matrix.arch }} -Step Build -CargoProfile dev
@@ -175,7 +167,6 @@ jobs:
             with:
               workflow: windows-packages.yml
               name: release-build-windows-${{ matrix.arch }}
-          - *warm
 
       - name: Build and verify the portable executable
         run: ./scripts/package-windows.ps1 -Arch ${{ matrix.arch }} -Step Build

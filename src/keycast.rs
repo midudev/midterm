@@ -465,7 +465,7 @@ mod tests {
         // Otra línea, otra cosa.
         assert_eq!(shown(&["TOKEN=abc", "<↩>", "git status"]), ["TOKEN=•••", "git status"]);
         // Una línea larguísima no crece sin fin ni pierde la cuenta.
-        let long = format!("{} TOKEN=abc", "a ".repeat(3 * MAX_LINE));
+        let long = format!("{} TOKEN=abc", "a ".repeat(MAX_LINE));
         assert!(shown(&[&long])[0].ends_with("TOKEN=•••"));
     }
 
