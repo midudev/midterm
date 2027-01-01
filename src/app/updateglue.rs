@@ -48,6 +48,8 @@ pub(super) struct UpdateState {
     pub(super) appeared: Option<Instant>,
     pub(super) next_check: Option<Instant>,
     pub(super) whats_new: Option<WhatsNewCard>,
+    /// Pid del ayudante que instala la actualización cuando se cierra la app.
+    pub(super) helper: Option<u32>,
 }
 
 impl Default for UpdateState {
@@ -61,6 +63,7 @@ impl Default for UpdateState {
             appeared: None,
             next_check: None,
             whats_new: None,
+            helper: None,
         }
     }
 }
@@ -341,9 +344,12 @@ impl App {
             self.fail_app_update(message);
             return;
         }
-        if let Err(err) = appupdate::install_when_closed(staged, &target) {
-            self.fail_app_update(err);
-            return;
+        match appupdate::install_when_closed(staged, &target) {
+            Ok(pid) => self.update.helper = Some(pid),
+            Err(err) => {
+                self.fail_app_update(err);
+                return;
+            },
         }
         self.update.phase = Phase::Installing;
         self.relayout();

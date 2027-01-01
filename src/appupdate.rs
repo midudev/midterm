@@ -793,8 +793,9 @@ fn prepare_linux_tarball(_bytes: &[u8], _version: &Version, _stage: &Path) -> Re
 // ───────────────────────── Instalación al cerrar ─────────────────────────
 
 /// Programa la instalación de `staged`: en cuanto se cierre este proceso, el ayudante
-/// ([`finish`]) sustituye la versión instalada y vuelve a abrir Midterm.
-pub fn install_when_closed(staged: Staged, target: &Target) -> Result<(), String> {
+/// ([`finish`]) sustituye la versión instalada y vuelve a abrir Midterm. Devuelve su pid: lo que
+/// se cierra al salir no puede llevárselo por delante (`os::close_leftovers`).
+pub fn install_when_closed(staged: Staged, target: &Target) -> Result<u32, String> {
     if staged.kind != target.kind {
         return Err(t(S::UpdateScheduleFailed).into());
     }
@@ -819,10 +820,10 @@ pub fn install_when_closed(staged: Staged, target: &Target) -> Result<(), String
         // DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
         cmd.creation_flags(0x0000_0008 | 0x0800_0000 | 0x0000_0200);
     }
-    cmd.spawn().map_err(|e| format!("{}: {e}", t(S::UpdateScheduleFailed)))?;
+    let child = cmd.spawn().map_err(|e| format!("{}: {e}", t(S::UpdateScheduleFailed)))?;
     // Desde ahora limpia el ayudante, incluso si hay dos instancias de Midterm.
     let _ = staged.dir.keep();
-    Ok(())
+    Ok(child.id())
 }
 
 /// Qué ejecutable corre `--finish-update` para que nunca mantenga bloqueada la instalación vieja.

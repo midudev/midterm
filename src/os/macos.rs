@@ -19,8 +19,9 @@ pub fn event_loop(builder: &mut EventLoopBuilder<UserEvent>, background: bool) {
 
 /// Al salir: lo que siga corriendo de los paneles (`nohup`, demonios de los agentes) dejaría la
 /// app en el Dock «en segundo plano» aunque este proceso ya haya acabado (ver `coalition`).
-pub fn close_leftovers(grace: Duration) {
-    coalition::close(grace);
+/// `spare`, el ayudante de una actualización pendiente, sigue: le toca instalarla.
+pub fn close_leftovers(grace: Duration, spare: Option<u32>) {
+    coalition::close(grace, spare);
 }
 
 /// «Reducir movimiento» en Ajustes del Sistema › Accesibilidad › Pantalla.

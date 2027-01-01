@@ -10,7 +10,8 @@ pub fn event_loop(_builder: &mut EventLoopBuilder<UserEvent>, _background: bool)
     ffi::win32::app_id();
 }
 
-pub fn close_leftovers(grace: Duration) {
+/// Solo cierra los paneles, cada uno con su `Job`: el ayudante de la actualización no está en ninguno.
+pub fn close_leftovers(grace: Duration, _spare: Option<u32>) {
     ffi::win32::pty::wait_for_shutdown(grace);
 }
 

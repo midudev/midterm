@@ -15,7 +15,7 @@ pub fn event_loop(_builder: &mut EventLoopBuilder<UserEvent>, _background: bool)
 
 /// Al salir no queda nada que cerrar: cerrar cada terminal manda SIGHUP a sus procesos, y lo
 /// que se separa de ella (`nohup`, `setsid`) es del sistema, no de midterm.
-pub fn close_leftovers(_grace: Duration) {}
+pub fn close_leftovers(_grace: Duration, _spare: Option<u32>) {}
 
 /// GNOME con las animaciones apagadas (Accesibilidad › Reducir animación). Se pregunta una vez:
 /// lanza `gsettings`, que puede no estar (WSL, otros escritorios), y entonces no.

@@ -27,22 +27,33 @@ fn xpc_service(pid: i32) -> bool {
 
 /// Los demás procesos vivos de nuestra coalición, o `None` si no es nuestra: con el binario
 /// lanzado desde una terminal (el banco, `cargo run`) va en la de la app de esa terminal, que
-/// arrancó antes. En la coalición de una app todos nacen después de ella.
-fn leftovers() -> Option<Vec<i32>> {
+/// arrancó antes. `spare` es el que tiene que sobrevivirnos (ver [`close`]).
+fn leftovers(spare: Option<u32>) -> Option<Vec<i32>> {
     let me = std::process::id() as i32;
     let id = ffi::proc::coalition(me)?;
     let since = born(me)?;
+    let others = ffi::proc::all_pids()
+        .into_iter()
+        .map(|pid| pid as i32)
+        .filter(|&pid| pid != me && ffi::proc::coalition(pid) == Some(id))
+        .filter_map(|pid| Some((pid, born(pid)?)));
+    to_close(since, others, spare, xpc_service)
+}
+
+/// De los demás de la coalición (con cuándo arrancó cada uno), a cuáles toca cerrar. En la de una
+/// app todos nacen después de ella (`since`): si alguno es anterior, no es la nuestra.
+fn to_close(
+    since: u64,
+    others: impl Iterator<Item = (i32, u64)>,
+    spare: Option<u32>,
+    service: impl Fn(i32) -> bool,
+) -> Option<Vec<i32>> {
     let mut left = Vec::new();
-    for pid in ffi::proc::all_pids() {
-        let pid = pid as i32;
-        if pid == me || ffi::proc::coalition(pid) != Some(id) {
-            continue;
-        }
-        let Some(b) = born(pid) else { continue };
-        if b < since {
+    for (pid, born) in others {
+        if born < since {
             return None;
         }
-        if !xpc_service(pid) {
+        if spare != Some(pid as u32) && !service(pid) {
             left.push(pid);
         }
     }
@@ -59,8 +70,12 @@ fn send(pids: &[i32], sig: Signal) {
 /// pasado `grace`, SIGKILL a lo que siga. Las shells interactivas no hacen caso de SIGTERM: con
 /// el SIGHUP de antes tienen hasta entonces para guardar el historial. Vuelve en cuanto no queda
 /// nadie.
-pub fn close(grace: Duration) {
-    let Some(mut left) = leftovers().filter(|l| !l.is_empty()) else { return };
+///
+/// `spare` se queda: el ayudante que instala una actualización espera a que acabemos, y cerrarlo
+/// aquí la dejaba sin instalar y a midterm sin volver a abrirse. Es hijo nuestro y nadie lo
+/// recoge: su pid no puede ser de otro.
+pub fn close(grace: Duration, spare: Option<u32>) {
+    let Some(mut left) = leftovers(spare).filter(|l| !l.is_empty()) else { return };
     send(&left, Signal::TERM);
     let until = Instant::now() + grace;
     loop {
@@ -71,7 +86,7 @@ pub fn close(grace: Duration) {
         }
         if Instant::now() >= until {
             // Un último barrido completo por si nació algún nieto antes de `SIGKILL`.
-            if let Some(final_left) = leftovers().filter(|l| !l.is_empty()) {
+            if let Some(final_left) = leftovers(spare).filter(|l| !l.is_empty()) {
                 send(&final_left, Signal::KILL);
             }
             return;
@@ -86,9 +101,20 @@ mod tests {
     /// Los tests van en la coalición de la terminal que los lanza: no es nuestra y no se toca.
     #[test]
     fn leaves_alone_a_coalition_that_is_not_ours() {
-        assert_eq!(leftovers(), None);
+        assert_eq!(leftovers(None), None);
         let start = Instant::now();
-        close(Duration::from_secs(5));
+        close(Duration::from_secs(5), None);
         assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn the_update_helper_outlives_us_and_the_rest_does_not() {
+        // (pid, nacimiento): un demonio, el ayudante de la actualización y un servicio XPC.
+        let others = [(20, 105), (21, 110), (22, 101)];
+        let service = |pid| pid == 22;
+        assert_eq!(to_close(100, others.into_iter(), Some(21), service), Some(vec![20]));
+        assert_eq!(to_close(100, others.into_iter(), None, service), Some(vec![20, 21]));
+        // Alguien anterior a nosotros: la coalición es de otra app y no se toca a nadie.
+        assert_eq!(to_close(104, others.into_iter(), Some(21), service), None);
     }
 }

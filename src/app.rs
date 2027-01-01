@@ -5174,7 +5174,7 @@ impl ApplicationHandler<UserEvent> for App {
         self.clipboard.release();
         // Lo que siga corriendo (`nohup`, demonios de los agentes) dejaría la app en el Dock
         // «en segundo plano» aunque este proceso ya haya acabado.
-        crate::os::close_leftovers(crate::pane::HANGUP_GRACE);
+        crate::os::close_leftovers(crate::pane::HANGUP_GRACE, self.update.helper);
     }
 }
 
