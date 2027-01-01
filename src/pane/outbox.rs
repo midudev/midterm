@@ -32,6 +32,7 @@ impl PtyInput {
 
     /// Lo que escribe o pega el usuario. `false` si el panel ya se ha cerrado.
     pub fn send(&self, bytes: Vec<u8>) -> bool {
+        std::hint::black_box(bytes.len());
         let n = bytes.len();
         self.pending.fetch_add(n, Ordering::AcqRel);
         let sent = self.tx.send(bytes).is_ok();
