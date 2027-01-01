@@ -153,8 +153,11 @@ fn run(log: &Path, versions: &Path, enabled: impl Fn() -> bool) -> Vec<Updated> 
     // La app abierta desde el Dock no tiene el PATH de la shell, y hay órdenes que tiran de npm,
     // brew o curl.
     let path = crate::home::agent_path(&dirs);
+    let home = config::home_dir();
     let installed: Vec<(&Updater, PathBuf)> = UPDATERS
         .iter()
+        // Solo los que has usado: un `goose` o un `pi` del PATH puede ser otro programa.
+        .filter(|u| crate::usage::has_profile(u.agent, &home, |name| std::env::var_os(name)))
         .filter_map(|u| {
             let exe = crate::home::find_bin(&dirs, u.bin)?;
             Some((u, exe))

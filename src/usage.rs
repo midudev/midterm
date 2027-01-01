@@ -806,7 +806,7 @@ fn kimi_api_key(config: &str) -> bool {
 
 // Merely running the status command can install hundreds of MB or start a language server.
 // Check for a profile first. Other providers already check local files before starting any command.
-fn has_profile(agent: Agent, home: &Path, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+pub(crate) fn has_profile(agent: Agent, home: &Path, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
     let setting = |name: &str| env(name).filter(|v| !v.is_empty());
     let configured =
         |key: &str, default: &str| setting(key).map(PathBuf::from).unwrap_or_else(|| home.join(default)).is_dir();
@@ -834,6 +834,17 @@ fn has_profile(agent: Agent, home: &Path, env: impl Fn(&str) -> Option<std::ffi:
             configured("COPILOT_HOME", ".copilot")
                 || gh.join("hosts.yml").is_file()
                 || ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"].into_iter().any(present)
+        },
+        // Names that other programs use too (pressly/goose is a database migration tool).
+        Agent::Pi => home.join(".pi").is_dir(),
+        Agent::Hermes => home.join(".hermes").is_dir(),
+        Agent::OpenClaw => home.join(".openclaw").is_dir(),
+        Agent::Amp => [".config/amp", ".local/share/amp", ".amp"].iter().any(|d| home.join(d).is_dir()),
+        Agent::Goose => {
+            [".config/goose", ".local/share/goose", "Library/Application Support/Block/goose"]
+                .iter()
+                .any(|d| home.join(d).is_dir())
+                || setting("APPDATA").is_some_and(|d| PathBuf::from(d).join("Block/goose").is_dir())
         },
         _ => true,
     }
@@ -1093,6 +1104,12 @@ mod tests {
             (Agent::Claude, ".claude"),
             (Agent::Antigravity, ".gemini/antigravity-cli"),
             (Agent::Junie, ".junie"),
+            // Also used by the background updates: other programs share these names.
+            (Agent::Pi, ".pi"),
+            (Agent::Hermes, ".hermes"),
+            (Agent::OpenClaw, ".openclaw"),
+            (Agent::Amp, ".config/amp"),
+            (Agent::Goose, ".config/goose"),
         ] {
             assert!(!has_profile(agent, home, |_| None), "{agent:?}");
             std::fs::create_dir_all(home.join(dir)).unwrap();
