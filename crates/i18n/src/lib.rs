@@ -187,7 +187,7 @@ strings! {
     NoticeAskTool => "Allow {}?", "¿Permitir {}?";
     NoticeAskClipboard => "Read clipboard?", "¿Leer el portapapeles?";
     NoticeClipboardDetail => "A program in this terminal wants to read your clipboard.", "Un programa en este terminal quiere leer tu portapapeles.";
-    NoticeAlwaysAllow => "Allow and don't ask again", "Permitir y no volver a preguntar";
+    NoticeAlwaysAllow => "Always allow in all panes", "Permitir siempre en todos los paneles";
     NoticeClipboardAllowed => "Clipboard shared", "Portapapeles compartido";
     NoticeClipboardAlwaysAllowed => "Clipboard access allowed (won't ask again)", "Lectura del portapapeles permitida siempre";
     NoticeClipboardDenied => "Clipboard access denied", "Lectura del portapapeles rechazada";
@@ -284,7 +284,7 @@ strings! {
     HelpScrollback => "Uses memory as it fills: ~24 bytes per cell.", "Ocupa memoria al llenarse: ~24 bytes por celda.";
     HelpOptionAsAlt => "“No” keeps Option for symbols: @ # | \\ [ ]", "«No» con teclado español: Option escribe @ # | \\ [ ]";
     HelpCopyOnSelect => "Copies to the clipboard as soon as you release the mouse.", "Copia al portapapeles en cuanto sueltas el ratón.";
-    HelpClipboardRead => "Whether programs in a terminal can read your clipboard via OSC 52.", "Si los programas en una terminal pueden leer tu portapapeles con OSC 52.";
+    HelpClipboardRead => "Controls clipboard reads via OSC 52 in all panes. Choose Ask to approve each read.", "Controla la lectura por OSC 52 en todos los paneles. Elige Preguntar para autorizar cada lectura.";
     HelpDimInactive => "Darkens unfocused panes when there are several.", "Oscurece los paneles sin foco cuando hay varios.";
     HelpHistoryMenu => "↑ at the prompt opens your history, filtered by what you typed.", "↑ en el prompt abre tu historial, filtrado por lo escrito.";
     HelpAutosuggest => "Faded hint from your history; ⇥ or → accepts it (new panes).", "Sugerencia tenue de tu historial; ⇥ o → la aceptan (paneles nuevos).";

@@ -1407,8 +1407,8 @@ pub struct Notice {
     /// Si es el aviso de que el agente se ha actualizado: lo que trae la versión nueva. No es de
     /// ningún panel (`pane` es `news_key`) y pulsarlo abre las notas.
     pub news: Option<crate::updates::Updated>,
-    /// Si es una petición interactiva de lectura del portapapeles (`OSC 52`): el ID real del panel.
-    pub clipboard: Option<usize>,
+    /// La respuesta OSC 52 pertenece al aviso. Caduca con él, incluso si otra tarjeta lo desplaza.
+    pub clipboard: Option<(usize, crate::clipboard::Reply)>,
 }
 
 /// Clave de los avisos de versión nueva de cada agente en el sitio del panel: no choca con los
@@ -1434,6 +1434,7 @@ pub struct NoticeHit {
     pub reject: Option<Rect>,
     pub always: Option<Rect>,
     pub pane: usize,
+    pub born: Instant,
 }
 
 impl NoticeHit {
@@ -1496,6 +1497,10 @@ fn ease_out(t: f32) -> f32 {
 }
 
 impl Notice {
+    pub fn clipboard_pane(&self) -> Option<usize> {
+        self.clipboard.as_ref().map(|(pane, _)| *pane)
+    }
+
     /// ¿Se está moviendo? Entra, se va (salvo con el ratón encima: `held`) o cambia de hueco.
     pub fn animating(&self, now: Instant, held: bool) -> bool {
         if crate::anim::off() {
@@ -1902,7 +1907,15 @@ pub fn draw_notices(
                 ctx.frame.glyph(L_TOP, &g, c.x + o, c.y + o, ink);
             }
         }
-        out.push(NoticeHit { card: r, close: cr, approve: approve_rect, reject: reject_rect, always: always_rect, pane: n.pane });
+        out.push(NoticeHit {
+            card: r,
+            close: cr,
+            approve: approve_rect,
+            reject: reject_rect,
+            always: always_rect,
+            pane: n.pane,
+            born: n.born,
+        });
     }
     out
 }

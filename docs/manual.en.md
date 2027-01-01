@@ -260,7 +260,9 @@ Open Preferences with `⌘,`. Choose English or Spanish, preview a theme or inst
 
 #### Terminal support
 
-A program requesting a clipboard read with OSC 52 must get your approval. Reject or dismiss the prompt to keep the clipboard private.
+By default, Midterm asks before a program reads the clipboard via OSC 52. **Approve** shares the contents once with the pane shown in the prompt. Reject or dismiss the prompt to keep the clipboard private.
+
+**Always allow in all panes** saves `clipboard_read = "allow"`. It answers this request and allows programs in any pane to read the clipboard in the future without prompting. Other pending requests are discarded. In **Preferences → Clipboard read (OSC 52)**, choose **Ask** (`"ask"`) to review each read again or **Deny** (`"deny"`) to block all reads.
 
 Midterm supports 24-bit color, bold, italics, colored and wavy underlines, CJK, emoji, IME, dead keys, mouse input, bracketed paste, OSC 8 links, OSC 52 clipboard access, synchronized updates, scroll regions, XTVERSION, per-pane focus events, OSC 7501 and OSC 9;4. It draws box and block characters directly to avoid gaps. Drag files into a terminal to insert their paths. Long commands can signal completion in the Dock while the window is in the background.
 

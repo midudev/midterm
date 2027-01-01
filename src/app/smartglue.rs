@@ -22,6 +22,56 @@ const FLASH_OUT: Duration = Duration::from_millis(650);
 /// Paso entre frames del destello.
 const FLASH_FRAME: Duration = Duration::from_millis(16);
 
+fn clipboard_notice(
+    pane: usize,
+    format: clipboard::Reply,
+    agent: Option<crate::agents::Agent>,
+    name: String,
+    place: String,
+) -> Notice {
+    let now = Instant::now();
+    Notice {
+        pane: smart::clipboard_key(pane),
+        agent,
+        name: format!("{name} · #{pane}"),
+        place,
+        text: i18n::t(S::NoticeAskClipboard).into(),
+        permission: true,
+        detail: Some(i18n::t(S::NoticeClipboardDetail).into()),
+        detail_mono: false,
+        state: State::Waiting,
+        until: now + smart::NOTICE_PERM_FOR,
+        born: now,
+        synced: None,
+        slot: None,
+        news: None,
+        clipboard: Some((pane, format)),
+    }
+}
+
+/// El permiso permanente rige las próximas consultas. Nunca entrega el contenido a solicitudes
+/// anteriores de otros paneles. Si falla el guardado aún se puede elegir «Aprobar» una sola vez.
+fn clipboard_decision(
+    notices: &mut Vec<Notice>,
+    pane: usize,
+    part: smart::NoticePart,
+    save: impl FnOnce() -> Result<(), String>,
+) -> Result<Option<clipboard::Reply>, String> {
+    let Some(index) = notices.iter().position(|n| n.clipboard_pane() == Some(pane)) else { return Ok(None) };
+    if part == smart::NoticePart::Always {
+        save()?;
+    }
+    let reply = notices.remove(index).clipboard.map(|(_, reply)| reply);
+    match part {
+        smart::NoticePart::Always => {
+            notices.retain(|n| n.clipboard.is_none());
+            Ok(reply)
+        },
+        smart::NoticePart::Approve => Ok(reply),
+        _ => Ok(None),
+    }
+}
+
 /// Los puertos en escucha: el hilo que los lee y la última lectura.
 #[derive(Default)]
 pub(super) struct PortsState {
@@ -358,19 +408,7 @@ impl App {
         let held = if self.mouse.outside { None } else { self.notice_at(self.mouse.pos.0, self.mouse.pos.1) };
         let held = held.map(|(p, _)| p);
         let before = self.notices.len();
-        let mut expired_clip = Vec::new();
-        self.notices.retain(|n| {
-            let keep = n.until > now || Some(n.pane) == held;
-            if !keep {
-                if let Some(target) = n.clipboard {
-                    expired_clip.push(target);
-                }
-            }
-            keep
-        });
-        for target in expired_clip {
-            self.clipboard_requests.remove(&target);
-        }
+        self.notices.retain(|n| n.until > now || Some(n.pane) == held);
         // Mientras alguno entra, se va o cambia de hueco, un frame por paso.
         let moving = self.notices.iter().any(|n| n.animating(now, Some(n.pane) == held));
         if self.notices.len() != before {
@@ -500,6 +538,8 @@ impl App {
             return None;
         }
         let hit = self.notices_drawn.iter().find(|h| h.contains(x, y))?;
+        // El panel puede haber sustituido la petición entre el último frame y el clic.
+        self.notices.iter().find(|n| n.pane == hit.pane && n.born == hit.born)?;
         Some((hit.pane, hit.part(x, y)?))
     }
 
@@ -511,12 +551,11 @@ impl App {
             return false;
         };
         if button == MouseButton::Left {
-            if let Some(target) = self.notices.iter().find(|n| n.pane == pane).and_then(|n| n.clipboard) {
-                match part {
-                    smart::NoticePart::Approve => self.respond_clipboard(target, true),
-                    smart::NoticePart::Always => self.respond_clipboard_always(target),
-                    smart::NoticePart::Reject | smart::NoticePart::Close => self.respond_clipboard(target, false),
-                    smart::NoticePart::Card => self.go_to_pane(target),
+            if let Some(target) = self.notices.iter().find(|n| n.pane == pane).and_then(Notice::clipboard_pane) {
+                if part == smart::NoticePart::Card {
+                    self.go_to_pane(target);
+                } else {
+                    self.respond_clipboard(target, part);
                 }
                 return true;
             }
@@ -584,15 +623,39 @@ impl App {
         sent
     }
 
+    /// En los escritorios sin barra de menús estos dos atajos solo se reservan mientras
+    /// se ofrecen. No interpretar AltGr ni la repetición de tecla como una autorización.
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(super) fn desktop_permission_key(&mut self, ev: &KeyEvent) -> bool {
+        if self.mods != (ModifiersState::CONTROL | ModifiersState::ALT) || self.ralt {
+            return false;
+        }
+        let approve = match ev.logical_key.as_ref() {
+            Key::Character("y" | "Y") => true,
+            Key::Character("n" | "N") => false,
+            _ => return false,
+        };
+        if !self.notices_drawn.iter().any(|hit| hit.approve.is_some()) {
+            return false;
+        }
+        if !ev.repeat {
+            self.respond_top_permission(approve);
+        }
+        true
+    }
+
     /// Atajo rápido (`⌥⌘Y` / `⌥⌘N`): responde al primer aviso de permiso pendiente sin mover el foco.
     pub(super) fn respond_top_permission(&mut self, approve: bool) -> bool {
-        let Some((pane, clipboard)) =
-            self.notices.iter().find(|n| n.permission).map(|n| (n.pane, n.clipboard))
-        else {
+        let Some(notice) = self.notices.iter().find(|n| n.permission) else { return false };
+        let pane = notice.pane;
+        // El atajo responde al primer permiso que ya tiene sus botones en pantalla.
+        let first = self.notices_drawn.iter().find(|h| h.approve.is_some());
+        if !first.is_some_and(|hit| hit.pane == pane && hit.born == notice.born) {
             return false;
-        };
-        if let Some(target) = clipboard {
-            self.respond_clipboard(target, approve);
+        }
+        if let Some(target) = notice.clipboard_pane() {
+            let part = if approve { smart::NoticePart::Approve } else { smart::NoticePart::Reject };
+            self.respond_clipboard(target, part);
         } else {
             self.respond_permission(pane, approve, self.notice_seen(pane));
         }
@@ -601,11 +664,7 @@ impl App {
 
     /// Pide confirmación interactiva antes de entregar el portapapeles a una consulta `OSC 52`,
     /// salvo que el usuario haya configurado `clipboard_read = "allow"` o `"deny"`.
-    pub(super) fn request_clipboard_load(
-        &mut self,
-        pane: usize,
-        format: clipboard::Reply,
-    ) {
+    pub(super) fn request_clipboard_load(&mut self, pane: usize, format: clipboard::Reply) {
         match self.cfg.clipboard_read.as_str() {
             "allow" => {
                 if let Some(p) = self.panes.get(&pane) {
@@ -618,76 +677,37 @@ impl App {
             _ => {},
         }
         let Some(p) = self.panes.get(&pane) else { return };
-        let name = p
-            .agent
-            .map(agentstatus::agent_name)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| p.shell_name.clone());
-        let place = p.cwd_label.clone();
-        let agent = p.agent;
-        self.clipboard_requests.insert(pane, format);
-        let key = smart::clipboard_key(pane);
-        let now = Instant::now();
-        let until = now + smart::NOTICE_PERM_FOR;
-        self.notices.retain(|n| n.pane != key);
-        self.notices.insert(
-            0,
-            Notice {
-                pane: key,
-                agent,
-                name,
-                place,
-                text: i18n::t(S::NoticeAskClipboard).into(),
-                permission: true,
-                detail: Some(i18n::t(S::NoticeClipboardDetail).into()),
-                detail_mono: false,
-                state: State::Waiting,
-                until,
-                born: now,
-                synced: None,
-                slot: None,
-                news: None,
-                clipboard: Some(pane),
-            },
-        );
+        let name =
+            p.agent.map(agentstatus::agent_name).filter(|s| !s.is_empty()).unwrap_or_else(|| p.shell_name.clone());
+        let notice = clipboard_notice(pane, format, p.agent, name, p.cwd_label.clone());
+        self.notices.retain(|n| n.pane != notice.pane);
+        self.notices.insert(0, notice);
         self.notices.truncate(3);
         self.redraw_all();
     }
 
-    /// Aprueba o rechaza una lectura `OSC 52` del portapapeles solicitada por `pane`.
-    pub(super) fn respond_clipboard(&mut self, pane: usize, approve: bool) {
-        let key = smart::clipboard_key(pane);
-        self.notices.retain(|n| n.pane != key);
-        let req = self.clipboard_requests.remove(&pane);
-        if approve {
-            if let (Some(format), Some(p)) = (req, self.panes.get(&pane)) {
-                let text = self.clipboard.get();
-                p.write(format(&text).into_bytes());
-                self.toast(i18n::t(S::NoticeClipboardAllowed));
-            }
-        } else if req.is_some() {
-            self.toast(i18n::t(S::NoticeClipboardDenied));
+    fn respond_clipboard(&mut self, pane: usize, part: smart::NoticePart) {
+        let Some(p) = self.panes.get(&pane) else { return };
+        if self.cfg.clipboard_read == "deny" {
+            return;
         }
-        self.redraw_all();
-    }
-
-    /// Aprueba la lectura `OSC 52` y guarda `clipboard_read = "allow"` en `config.toml` para no volver a preguntar.
-    pub(super) fn respond_clipboard_always(&mut self, _pane: usize) {
-        self.cfg.clipboard_read = "allow".into();
-        if crate::prefs::save(&[("clipboard_read", "\"allow\"".into())]).is_ok() {
-            self.cfg_mtime = crate::config::config_mtime();
-        }
-        self.notices.retain(|n| n.clipboard.is_none());
-        let pending: Vec<_> = self.clipboard_requests.drain().collect();
-        if !pending.is_empty() {
-            let text = self.clipboard.get();
-            for (target, format) in pending {
-                if let Some(p) = self.panes.get(&target) {
-                    p.write(format(&text).into_bytes());
+        let reply = clipboard_decision(&mut self.notices, pane, part, || {
+            crate::prefs::save(&[("clipboard_read", "\"allow\"".into())])
+        });
+        match reply {
+            Ok(Some(format)) => {
+                p.write(format(&self.clipboard.get()).into_bytes());
+                if part == smart::NoticePart::Always {
+                    self.cfg.clipboard_read = "allow".into();
+                    self.cfg_mtime = crate::config::config_mtime();
+                    self.toast(i18n::t(S::NoticeClipboardAlwaysAllowed));
+                } else {
+                    self.toast(i18n::t(S::NoticeClipboardAllowed));
                 }
-            }
+            },
+            Ok(None) => self.toast(i18n::t(S::NoticeClipboardDenied)),
+            Err(error) => self.toast(error),
         }
-        self.toast(i18n::t(S::NoticeClipboardAlwaysAllowed));
         self.redraw_all();
     }
 
@@ -1657,6 +1677,58 @@ fn collect_question_options(choices: &[&str]) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod clipboard_tests {
+    use super::{clipboard_decision, clipboard_notice, smart::NoticePart, Notice};
+
+    fn request(pane: usize) -> Notice {
+        let reply = std::sync::Arc::new(move |text: &str| format!("{pane} {text}"));
+        clipboard_notice(pane, reply, None, "shell".into(), String::new())
+    }
+
+    #[test]
+    fn always_only_answers_the_selected_pane() {
+        let mut other = request(3);
+        other.clipboard = None;
+        let mut notices = vec![request(1), other, request(2)];
+        let mut saved = false;
+        let reply = clipboard_decision(&mut notices, 2, NoticePart::Always, || {
+            saved = true;
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+        assert!(saved);
+        assert_eq!(reply("test"), "2 test");
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].clipboard.is_none());
+        assert!(clipboard_decision(&mut notices, 1, NoticePart::Always, || panic!()).unwrap().is_none());
+    }
+
+    #[test]
+    fn failed_save_keeps_the_request_for_a_one_time_choice() {
+        let mut notices = vec![request(1), request(2)];
+        assert!(clipboard_decision(&mut notices, 1, NoticePart::Always, || Err("read only".into())).is_err());
+        assert_eq!(notices.len(), 2);
+        let reply = clipboard_decision(&mut notices, 1, NoticePart::Approve, || panic!()).unwrap().unwrap();
+        assert_eq!(reply("test"), "1 test");
+        assert_eq!(notices[0].clipboard_pane(), Some(2));
+        assert!(clipboard_decision(&mut notices, 1, NoticePart::Approve, || panic!()).unwrap().is_none());
+    }
+
+    #[test]
+    fn dismissed_and_displaced_requests_cannot_be_approved() {
+        let mut notices = vec![request(1), request(2), request(3), request(4)];
+        notices.truncate(3);
+        for (pane, part) in [(1, NoticePart::Reject), (2, NoticePart::Close), (4, NoticePart::Always)] {
+            assert!(clipboard_decision(&mut notices, pane, part, || panic!()).unwrap().is_none());
+            assert!(clipboard_decision(&mut notices, pane, NoticePart::Always, || panic!()).unwrap().is_none());
+        }
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].clipboard_pane(), Some(3));
+    }
 }
 
 #[cfg(test)]

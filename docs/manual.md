@@ -354,7 +354,9 @@ En Tema y Fuente, `↩` abre una lista con buscador: `↑↓` prueba cada opció
 
 #### Compatibilidad del terminal
 
-Cuando un programa pide leer el portapapeles mediante OSC 52, Midterm solicita tu permiso. Puedes rechazar la petición o cerrar el aviso para mantener el contenido privado.
+Por defecto, Midterm te pide permiso cuando un programa intenta leer el portapapeles mediante OSC 52. **Aprobar** comparte el contenido una sola vez con el panel del aviso. Si lo rechazas o cierras, el programa no recibe el contenido.
+
+**Permitir siempre en todos los paneles** guarda `clipboard_read = "allow"`. Responde a esa petición y permite que cualquier programa de cualquier panel lea el portapapeles en el futuro sin avisar. Las demás peticiones pendientes se descartan. En **Preferencias → Lectura del portapapeles (OSC 52)** puedes volver a **Preguntar** (`"ask"`) o **Rechazar** (`"deny"`) todas las lecturas.
 
 **Y además**: enlaces OSC 8, arrastrar ficheros pega su ruta, aviso en el Dock al terminar un comando largo con la ventana en segundo plano y recarga de `config.toml` al volver a la ventana.
 

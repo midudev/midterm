@@ -8,7 +8,7 @@ use alacritty_terminal::event::{Event as TermEvent, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Boundary, Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
-use alacritty_terminal::term::TermMode;
+use alacritty_terminal::term::{ClipboardType, TermMode};
 use alacritty_terminal::vte::ansi::{ClearMode, CursorShape, Handler};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
@@ -326,8 +326,6 @@ pub struct App {
     procs: procglue::ProcsState,
     /// Avisos de agentes dentro de la ventana enfocada, dónde se dibujaron y el que está bajo el ratón.
     notices: Vec<crate::smart::Notice>,
-    /// Peticiones pendientes de lectura del portapapeles (OSC 52) esperando confirmación del usuario.
-    clipboard_requests: HashMap<usize, clipboard::Reply>,
     /// Último permiso respondido por panel (clave, `last_output`, instante) para evitar dobles Enter.
     answered_permissions: HashMap<usize, (String, Option<Instant>, Instant)>,
     /// Versiones nuevas de los agentes que aún no se han enseñado (llegaron con midterm detrás).
@@ -576,7 +574,6 @@ impl App {
             ports: Default::default(),
             procs: Default::default(),
             notices: Vec::new(),
-            clipboard_requests: HashMap::new(),
             answered_permissions: HashMap::new(),
             news: Vec::new(),
             notices_drawn: Vec::new(),
@@ -1318,8 +1315,7 @@ impl App {
         self.closed.adopt(id, pane, home);
         self.smart.remove(&id);
         self.web_closed(id);
-        self.notices.retain(|n| n.pane != id && n.clipboard != Some(id));
-        self.clipboard_requests.remove(&id);
+        self.notices.retain(|n| n.pane != id && n.clipboard_pane() != Some(id));
         self.queue.clear_pane(id);
         self.close_orphan_tab();
         // Cerrar la última tarjeta devuelve a la pantalla inicial limpia (cerrar desde ella sí
@@ -1867,6 +1863,9 @@ impl App {
         if self.cfg.agent_quotas != old.agent_quotas {
             self.account_usage = crate::usage::Monitor::load(self.cfg.agent_quotas);
         }
+        if self.cfg.clipboard_read != old.clipboard_read {
+            self.notices.retain(|n| n.clipboard.is_none());
+        }
         crate::updates::set_enabled(self.cfg.update_agents);
         self.theme = self.build_theme();
         let tc = pane::term_config(self.cfg.scrollback, cursor_shape(&self.cfg), self.cfg.cursor_blink);
@@ -1990,6 +1989,7 @@ impl App {
                             if cfg.agent_tools && !self.cfg.agent_tools
                                 || cfg.update_agents && !self.cfg.update_agents
                                 || cfg.agent_quotas && !self.cfg.agent_quotas
+                                || cfg.clipboard_read == "allow" && self.cfg.clipboard_read != "allow"
                             {
                                 return;
                             }
@@ -2693,6 +2693,10 @@ impl App {
             self.palette_key(&ev);
             return;
         }
+        #[cfg(any(windows, target_os = "linux"))]
+        if self.desktop_permission_key(&ev) {
+            return;
+        }
         if self.stats_key(&ev) {
             return;
         }
@@ -2816,10 +2820,10 @@ impl App {
         match key.as_str() {
             "t" if shift => self.do_action(Action::NewSession),
             "t" => self.do_action(Action::NewSpace),
-            "n" if alt => {
+            "n" if alt && !ev.repeat => {
                 self.respond_top_permission(false);
             },
-            "n" => self.do_action(Action::NewWindow),
+            "n" if !alt => self.do_action(Action::NewWindow),
             "w" => self.do_action(if shift { Action::CloseTab } else { Action::ClosePane }),
             "z" if !shift => self.handle_menu(crate::menu::MenuAction::Undo),
             "d" if shift => self.do_action(Action::SplitDown),
@@ -2845,7 +2849,7 @@ impl App {
             "m" if shift => self.do_action(Action::Procs),
             "u" if shift => self.do_action(Action::Stats),
             "j" => self.do_action(Action::JumpAgent),
-            "y" if alt => {
+            "y" if alt && !ev.repeat => {
                 self.respond_top_permission(true);
             },
             "a" => self.do_action(Action::SelectAll),
@@ -4868,7 +4872,8 @@ impl ApplicationHandler<UserEvent> for App {
                         self.redraw();
                     },
                     TermEvent::ClipboardStore(_, text) => self.clipboard.set(&text),
-                    TermEvent::ClipboardLoad(_, f) => self.request_clipboard_load(pid, f),
+                    // La selección primaria es independiente del portapapeles del sistema.
+                    TermEvent::ClipboardLoad(ClipboardType::Clipboard, f) => self.request_clipboard_load(pid, f),
                     TermEvent::ColorRequest(i, f) => {
                         let c = {
                             let s = p.shared.lock();

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::sync::FairMutex;
-use alacritty_terminal::term::{Config as TermConfig, TermMode};
+use alacritty_terminal::term::{Config as TermConfig, Osc52, TermMode};
 #[cfg(unix)]
 use alacritty_terminal::tty::{self, Pty};
 #[cfg(windows)]
@@ -499,8 +499,23 @@ pub fn term_config(scrollback: usize, cursor: CursorShape, blink: bool) -> TermC
     TermConfig {
         scrolling_history: scrollback,
         default_cursor_style: CursorStyle { shape: cursor, blinking: blink },
+        // Alacritty solo emite la petición. La App comprueba el permiso antes de leer o responder.
+        osc52: Osc52::CopyPaste,
         ..Default::default()
     }
+}
+
+fn pane_term<T: EventListener>(config: TermConfig, dims: &Dims, listener: T, screen: &[u8]) -> Term<T> {
+    if screen.is_empty() {
+        return Term::new(config, dims, listener);
+    }
+    // Restaurar la pantalla nunca debe copiar ni pedir datos del portapapeles.
+    let replay = TermConfig { osc52: Osc52::Disabled, ..config.clone() };
+    let mut term = Term::new(replay, dims, listener);
+    let mut parser: Processor<StdSyncHandler> = Processor::new();
+    parser.advance(&mut term, screen);
+    term.set_options(config);
+    term
 }
 
 impl Pane {
@@ -513,15 +528,14 @@ impl Pane {
     ) -> std::io::Result<Pane> {
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
         let listener = EventProxy { pane: id, proxy: proxy.clone(), tx: tx.clone() };
-        let mut term = Term::new(term_config(opts.scrollback, opts.cursor, opts.cursor_blink), &dims, listener);
         // Lo de la sesión anterior se pinta antes de que arranque la shell: su prompt sale debajo.
         // Los bloques nuevos siguen la numeración de los que vuelven (sus marcas están en el texto).
+        let screen = opts.restore.as_ref().map(|r| r.screen.as_slice()).unwrap_or_default();
+        let term = pane_term(term_config(opts.scrollback, opts.cursor, opts.cursor_blink), &dims, listener, screen);
         let mut blocks = VecDeque::new();
         let mut first_block = 1;
-        let restored = opts.restore.as_ref().is_some_and(|r| !r.screen.is_empty());
+        let restored = !screen.is_empty();
         if let Some(r) = &opts.restore {
-            let mut parser: Processor<StdSyncHandler> = Processor::new();
-            parser.advance(&mut term, &r.screen);
             let now = Instant::now();
             blocks = r.blocks.iter().map(|b| crate::restore::block_info(b, now)).collect();
             first_block = blocks.iter().map(|b: &BlockInfo| b.id + 1).max().unwrap_or(1);
@@ -1596,6 +1610,30 @@ mod tests {
         }
         #[cfg(unix)]
         assert!(!bash_is_modern("/no/existe/bash"));
+    }
+
+    #[test]
+    fn clipboard_queries_reach_the_permission_prompt_only_for_live_output() {
+        struct Capture(mpsc::Sender<Event>);
+        impl EventListener for Capture {
+            fn send_event(&self, event: Event) {
+                if matches!(event, Event::ClipboardLoad(..) | Event::ClipboardStore(..) | Event::PtyWrite(..)) {
+                    self.0.send(event).unwrap();
+                }
+            }
+        }
+
+        for screen in [b"".as_slice(), b"old\x1b]52;c;b2xk\x07\x1b]52;c;?\x07"] {
+            let (tx, rx) = mpsc::channel();
+            let config = term_config(100, CursorShape::Block, false);
+            let dims = Dims { cols: 40, rows: 4 };
+            let mut term = pane_term(config, &dims, Capture(tx), screen);
+            assert!(rx.try_recv().is_err());
+            let mut parser: Processor<StdSyncHandler> = Processor::new();
+            parser.advance(&mut term, b"\x1b]52;c;?\x07");
+            assert!(matches!(rx.try_recv(), Ok(Event::ClipboardLoad(..))));
+            assert!(rx.try_recv().is_err());
+        }
     }
 
     fn term(cols: usize, rows: usize) -> Term<VoidListener> {
