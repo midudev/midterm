@@ -29,11 +29,23 @@ y Perl. La prueba abre pantallas virtuales de X11 y Wayland con un HOME temporal
 píxeles enviados al compositor con un repintado completo en cada frame y comprueba la imagen
 al ocultar y restaurar la ventana en X11.
 
+Añade `--gpu` a `scripts/bench/linux.sh BIN` para comparar una escena de texto y gráficos
+entre CPU y Vulkan en ambas pantallas y repetir las interacciones con wgpu. La prueba falla
+si se vuelve a la CPU o si el error absoluto medio supera el 1 %. Sin GPU física se puede
+usar Lavapipe de Mesa con `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json`
+(la ruta depende de la distribución).
+
+En Ubuntu 24.04, Weston 13 con Pixman a veces se cierra al redimensionar la ventana
+durante la prueba por CPU. Para aislarlo, `WESTON_RENDERER=gl` cambia solo el renderizador
+del compositor de prueba. Midterm sigue usando el modo indicado por el banco.
+
 Desde macOS, con la máquina de [desarrollo de Linux](../../docs/linux.md), los comandos son
 
 ```sh
 scripts/linux.sh build --profile production --features bench --locked
 scripts/linux.sh run sh -c 'scripts/bench/linux.sh "$HOME/target/production/midterm"'
+# OrbStack excluye Lavapipe por defecto. Habilitarlo solo para la prueba.
+scripts/linux.sh run sh -c 'unset VK_LOADER_DRIVERS_DISABLE; VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json scripts/bench/linux.sh "$HOME/target/production/midterm" --gpu'
 ```
 
 Para comparar dos binarios de Linux compilados con esos mismos parámetros, ejecuta
