@@ -376,11 +376,11 @@ For **fish**, add the following to `~/.config/fish/config.fish`.
 ```fish
 set -g __mt_k $MIDTERM_KEY; set -e MIDTERM_KEY
 function __mt_prompt --on-event fish_prompt; printf '\e]133;A\a'; end
-function __mt_pre --on-event fish_preexec; printf '\e]133;C;k=%s;cmd=%s\a' "$__mt_k" (string replace -ra '[[:cntrl:]]' ' ' -- "$argv"); end
+function __mt_pre --on-event fish_preexec; printf '\e]133;C;k=%s;cmdline_url=%s\a' "$__mt_k" (string escape --style=url -- "$argv"); end
 function __mt_post --on-event fish_postexec; printf '\e]133;D;%s\a' $status; end
 ```
 
-Midterm signs each block’s command with the pane’s `MIDTERM_KEY`. Unsigned commands stay out of history and the repeat action so terminal output cannot insert commands there.
+Midterm signs each block’s command with the pane’s `MIDTERM_KEY`. Unsigned commands stay out of history and the repeat action so terminal output cannot insert commands there. The command travels encoded (`cmdline_url=`) to keep its line breaks. If your fish configuration has the snippet from an earlier version (with `cmd=`), replace it with this one. With the old snippet, **Rerun Last Command** only types the command without running it, because Midterm cannot tell whether it had several lines.
 
 On macOS and Linux, **bash 4.4 or later** also marks the start and end of each command. The bash 3.2 bundled with macOS opens without command blocks. The Midterm prompt, inline suggestions and syntax highlighting require zsh.
 

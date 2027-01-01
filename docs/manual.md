@@ -477,11 +477,11 @@ En **fish**, añade a `~/.config/fish/config.fish`:
 ```fish
 set -g __mt_k $MIDTERM_KEY; set -e MIDTERM_KEY
 function __mt_prompt --on-event fish_prompt; printf '\e]133;A\a'; end
-function __mt_pre --on-event fish_preexec; printf '\e]133;C;k=%s;cmd=%s\a' "$__mt_k" (string replace -ra '[[:cntrl:]]' ' ' -- "$argv"); end
+function __mt_pre --on-event fish_preexec; printf '\e]133;C;k=%s;cmdline_url=%s\a' "$__mt_k" (string escape --style=url -- "$argv"); end
 function __mt_post --on-event fish_postexec; printf '\e]133;D;%s\a' $status; end
 ```
 
-La orden de cada bloque va firmada con la clave que midterm da a cada panel en `MIDTERM_KEY` (`k=`): sin ella no entra en el historial de ↑ ni en «Repetir la última», para que lo que se muestra en el terminal (un `cat`, otra máquina por ssh) no pueda colar órdenes.
+La orden de cada bloque va firmada con la clave que midterm da a cada panel en `MIDTERM_KEY` (`k=`): sin ella no entra en el historial de ↑ ni en «Repetir la última», para que lo que se muestra en el terminal (un `cat`, otra máquina por ssh) no pueda colar órdenes. Va codificada (`cmdline_url=`) para conservar los saltos de línea. Si tienes en fish el fragmento de una versión anterior (con `cmd=`), cámbialo por este: con aquel, «Repetir último comando» solo deja la orden escrita, sin ejecutarla, porque no sabe si tenía varias líneas.
 
 En macOS y Linux, **bash 4.4 o posterior** también marca el inicio y el fin de cada comando. El bash 3.2 incluido en macOS abre la terminal sin bloques. El prompt de Midterm, las sugerencias y el resaltado en la línea de comandos requieren zsh.
 

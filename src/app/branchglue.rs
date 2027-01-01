@@ -2,7 +2,6 @@
 //! teclado, el ratón y la rueda, dibujarlo y escribir el `git switch` en la shell del panel.
 
 use alacritty_terminal::term::cell::Hyperlink;
-use alacritty_terminal::term::TermMode;
 use winit::event::{KeyEvent, MouseScrollDelta};
 use winit::window::CursorIcon;
 
@@ -64,10 +63,7 @@ impl App {
     fn switch_branch(&mut self, pid: usize, branch: &branches::Branch) {
         let Some(p) = self.panes.get(&pid) else { return };
         let Some(cmd) = branches::switch_command(branch, &p.shell_name) else { return };
-        let ready = {
-            let s = p.shared.lock();
-            s.integration && s.at_prompt && !s.term.mode().contains(TermMode::ALT_SCREEN)
-        };
+        let ready = p.shared.lock().ready();
         if ready {
             let mut bytes = crate::input::clear_command(&p.shell_name).to_vec();
             bytes.extend_from_slice(cmd.as_bytes());

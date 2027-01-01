@@ -138,13 +138,14 @@ fn parse(bytes: &[u8]) -> Vec<Entry> {
 }
 
 /// Comandos ejecutados en esta sesión (en cualquier panel), que zsh quizá aún no ha guardado.
-/// Los que empiezan por espacio se omiten: con HIST_IGNORE_SPACE tampoco van al historial.
+/// Los que empiezan por espacio se omiten: con HIST_IGNORE_SPACE tampoco van al historial. Tampoco
+/// los que no se sabe si son exactos: el menú los ejecuta con ↩.
 pub fn session<'a>(panes: impl Iterator<Item = &'a Pane>) -> Vec<Entry> {
     let now = SystemTime::now();
     let mut out = Vec::new();
     for p in panes {
         let s = p.shared.lock();
-        for b in s.blocks.iter().filter(|b| !b.private) {
+        for b in s.blocks.iter().filter(|b| b.exact && !b.private && !b.restored) {
             let (Some(cmd), Some(started)) = (&b.command, b.started) else { continue };
             if cmd.is_empty() {
                 continue;
@@ -176,7 +177,9 @@ pub fn merge(file: Vec<Entry>, session: Vec<Entry>, limit: usize) -> Vec<Entry> 
         if out.len() >= limit {
             break;
         }
-        if e.cmd.contains('\n') || e.cmd.len() > 1000 {
+        // Los de varias líneas no caben en una fila y los que llevan otros caracteres de control no
+        // se pueden teclear: el menú no los ofrece (ver `input::command_bytes`).
+        if e.cmd.len() > 1000 || e.cmd.contains(|c: char| c == '\u{fffd}' || (c.is_control() && c != '\t')) {
             continue;
         }
         if seen.insert(e.cmd.clone()) {
@@ -637,6 +640,9 @@ mod tests {
         assert_eq!(cmds, ["viejo", "ls", "cd ..", "claude"]);
         let few = merge(vec![e("a", Some(1)), e("b", Some(2)), e("c", Some(3))], vec![], 2);
         assert_eq!(few, vec![e("b", Some(2)), e("c", Some(3))]);
+        // Nada de varias líneas ni con teclas escondidas (un ^M las ejecutaría al escribirlas).
+        let odd = ["a\nb", "a\rb", "a\x1b[200~b", "rm \u{fffd}", "a\tb"].map(|c| e(c, None)).to_vec();
+        assert_eq!(merge(vec![], odd, 10), vec![e("a\tb", None)]);
     }
 
     #[test]

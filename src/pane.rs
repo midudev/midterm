@@ -161,11 +161,16 @@ impl Dimensions for Dims {
 pub struct BlockInfo {
     pub id: u64,
     pub command: Option<String>,
+    /// `command` es la orden que se ejecutó, tal cual (ver `ScanEvent::CommandStart`). Si no, sirve para
+    /// enseñarla pero no para repetirla.
+    pub exact: bool,
     pub started: Option<Instant>,
     pub finished: Option<Instant>,
     pub exit: Option<i32>,
-    /// Empezaba por espacio: no se ofrece en el menú de historial.
+    /// Empezaba por espacio: no se ofrece en el menú de historial ni se guarda con la sesión.
     pub private: bool,
+    /// Viene de la sesión anterior (ver `restore::block_info`).
+    pub restored: bool,
     /// Lo lanzó la pantalla de inicio: su prompt y su orden se borraron al empezar, así que
     /// no tiene marca y lo que hay en el terminal es todo suyo.
     pub bare: bool,
@@ -287,16 +292,24 @@ impl Shared {
                 let b = BlockInfo {
                     id,
                     command: None,
+                    exact: false,
                     started: None,
                     finished: None,
                     exit: None,
                     private: false,
+                    restored: false,
                     bare: false,
                 };
                 self.blocks.insert(i, b);
                 &mut self.blocks[i]
             },
         }
+    }
+
+    /// La shell espera una orden: lo que se escriba (y su Enter) lo lee ella. Con algo en marcha
+    /// (un `ssh`, un editor, un REPL) lo leería ese programa.
+    pub fn ready(&self) -> bool {
+        self.integration && self.at_prompt && !self.term.mode().contains(TermMode::ALT_SCREEN)
     }
 
     /// Último bloque terminado (el "último comando").
@@ -593,8 +606,8 @@ impl Pane {
         if std::env::var_os("LANG").is_none() && std::env::var_os("LC_ALL").is_none() {
             env.insert("LANG".into(), default_lang().to_string());
         }
-        // La clave con la que la integración firma la orden de cada bloque (`133;C;k=…;cmd=…`): sin
-        // ella, cualquier salida (`cat`, `git log`, una máquina por ssh) podría colar una orden en
+        // La clave con la que la integración firma la orden de cada bloque
+        // (`133;C;k=…;cmdline_url=…`): sin ella, cualquier salida (`cat`, `git log`, una máquina por ssh) podría colar una orden en
         // el historial de ↑ y en «Repetir la última». Va siempre, también para quien carga la
         // integración a mano; el script la guarda en una variable sin exportar y la quita.
         let mark_key = mark_key();
@@ -1282,7 +1295,7 @@ fn reader_loop(
                             s.input_at = input_at;
                         }
                     },
-                    ScanEvent::CommandStart { id: bid, command, .. } => {
+                    ScanEvent::CommandStart { id: bid, command, exact, .. } => {
                         s.at_prompt = false;
                         s.input_at = None;
                         s.forget_program();
@@ -1292,6 +1305,7 @@ fn reader_loop(
                         }
                         let b = s.block_mut(bid);
                         b.command = command;
+                        b.exact = exact;
                         b.started = Some(Instant::now());
                         b.bare = bare;
                     },
@@ -1612,6 +1626,54 @@ mod tests {
         }
         #[cfg(unix)]
         assert!(!bash_is_modern("/no/existe/bash"));
+    }
+
+    /// Las integraciones de zsh y de bash, con la shell de verdad (si está instalada), y el escáner
+    /// se entienden: la orden llega como se escribió, con sus saltos de línea.
+    #[cfg(unix)]
+    #[test]
+    fn shells_send_the_command_exactly_as_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        let cases = [
+            "rm -rf build\ncp -r src out",
+            "printf '100%% %s\\n' \"ñ 🦀\" \\\n\t| cat; echo %0A",
+            "echo \x01\x1b[31m\x7f",
+        ];
+        let mut tested = 0;
+        for (shell, file, source) in
+            [("zsh", "midterm.zsh", ZSH_INTEGRATION), ("bash", "midterm.bash", BASH_INTEGRATION)]
+        {
+            let installed = std::process::Command::new(shell).arg("--version").output().is_ok();
+            if !installed || (shell == "bash" && !bash_is_modern(shell)) {
+                continue;
+            }
+            tested += 1;
+            let script = dir.path().join(file);
+            std::fs::write(&script, source).unwrap();
+            for cmd in cases {
+                // bash saca la orden del historial; zsh la recibe.
+                let run = "source \"$1\"; [[ -n $BASH_VERSION ]] && { builtin history -s -- \"$2\"; _midterm_hc=$HISTCMD; }; \
+                           _midterm_preexec \"$2\"";
+                let out = std::process::Command::new(shell)
+                    .args([if shell == "zsh" { "-f" } else { "--norc" }, "-i", "-c", run, shell])
+                    .arg(&script)
+                    .arg(cmd)
+                    .env("MIDTERM_KEY", "c0ffee")
+                    .env_remove("MIDTERM_PROMPT")
+                    .stdin(std::process::Stdio::null())
+                    .output()
+                    .unwrap();
+                let (mut events, mut rest) = (Vec::new(), Vec::new());
+                Scanner::with_key(b"c0ffee".to_vec()).feed(&out.stdout, &mut rest, &mut events);
+                let got = events.into_iter().find_map(|e| match e {
+                    ScanEvent::CommandStart { command, exact, .. } => Some((command, exact)),
+                    _ => None,
+                });
+                let err = String::from_utf8_lossy(&out.stderr);
+                assert_eq!(got, Some((Some(cmd.to_string()), true)), "{shell}: {:?}\n{err}", out.stdout);
+            }
+        }
+        assert!(tested > 0 || cfg!(not(target_os = "macos")), "macOS trae zsh");
     }
 
     #[test]

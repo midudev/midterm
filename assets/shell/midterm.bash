@@ -86,16 +86,31 @@ _midterm_precmd_first() {
   return "$ret"
 }
 
+# La orden tal cual, para la marca: los caracteres de control (un salto de línea, un tabulador) y
+# el propio % van como %XX. Cambiarlos por espacios haría otra orden, y midterm la ofrece para
+# repetirla. Lo deja en REPLY.
+_midterm_encode() {
+  local LC_ALL=C i c hex
+  REPLY=${1//\%/%25}
+  [[ $REPLY == *[$'\x01'-$'\x1f'$'\x7f']* ]] || return 0
+  for i in {1..31} 127; do
+    builtin printf -v hex '%02X' "$i"
+    builtin printf -v c "\\x$hex"
+    REPLY=${REPLY//"$c"/%$hex}
+  done
+}
+
 # Al empezar una orden (lo pinta PS0, en una subshell): la orden, si está en el historial.
 _midterm_preexec() {
-  local line cmd= sp=
+  local line cmd= sp= REPLY
   line=$(HISTTIMEFORMAT= builtin history 1)
   if [[ $line =~ ^[[:space:]]*([0-9]+)[*[:space:]][[:space:]](.*)$ ]] && (( BASH_REMATCH[1] == _midterm_hc )); then
     cmd=${BASH_REMATCH[2]}
   fi
   # Con un espacio delante, midterm tampoco la ofrece en el menú de ↑.
   (( _midterm_nohist )) && sp=' '
-  builtin printf '\e]133;C;k=%s;cmd=%s\a' "$_midterm_k" "$sp${cmd//[[:cntrl:]]/ }"
+  _midterm_encode "$cmd"
+  builtin printf '\e]133;C;k=%s;cmdline_url=%s\a' "$_midterm_k" "$sp$REPLY"
 }
 
 # Al recuperar la sesión, midterm pide reanudar lo que corría en el panel (una conversación de
@@ -104,19 +119,20 @@ _midterm_run=${MIDTERM_RUN-}
 builtin unset MIDTERM_RUN
 
 _midterm_run_now() {
-  local cmd=$_midterm_run
+  local cmd=$_midterm_run REPLY
   _midterm_run=
+  _midterm_encode "$cmd"
   # Solo reanudamos las órdenes generadas por midterm, sin evaluar texto arbitrario.
   if [[ $cmd =~ ^[[:space:]]*claude[[:space:]]+--resume[[:space:]]+([A-Za-z0-9_-]{1,64})[[:space:]]*$ ]]; then
     local id=${BASH_REMATCH[1]}
     builtin history -s -- "$cmd"
-    builtin printf '\e]133;A\a\e]133;B\a\e]133;C;k=%s;cmd=%s\a' "$_midterm_k" "${cmd//[[:cntrl:]]/ }"
+    builtin printf '\e]133;A\a\e]133;B\a\e]133;C;k=%s;cmdline_url=%s\a' "$_midterm_k" "$REPLY"
     claude --resume "$id"
     builtin printf '\e]133;D;%s\a' "$?"
   elif [[ $cmd =~ ^[[:space:]]*codex[[:space:]]+resume[[:space:]]+([A-Za-z0-9_-]{1,64})[[:space:]]*$ ]]; then
     local id=${BASH_REMATCH[1]}
     builtin history -s -- "$cmd"
-    builtin printf '\e]133;A\a\e]133;B\a\e]133;C;k=%s;cmd=%s\a' "$_midterm_k" "${cmd//[[:cntrl:]]/ }"
+    builtin printf '\e]133;A\a\e]133;B\a\e]133;C;k=%s;cmdline_url=%s\a' "$_midterm_k" "$REPLY"
     codex resume "$id"
     builtin printf '\e]133;D;%s\a' "$?"
   fi

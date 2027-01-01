@@ -375,7 +375,7 @@ mod tests {
         drop(pty);
         assert!(output.contains("terminal-ready"), "{shell}: {output:?}");
         assert!(output.contains("133;A;k=test_marker;cwd="), "{shell}: {output:?}");
-        assert!(output.contains("133;C;k=test_marker;cmd="), "{shell}: {output:?}");
+        assert!(output.contains("133;C;k=test_marker;cmdline_url="), "{shell}: {output:?}");
     }
 
     #[test]

@@ -31,8 +31,9 @@ if (Get-Command PSConsoleHostReadLine -ErrorAction SilentlyContinue) {
     function global:PSConsoleHostReadLine {
         $line = & $global:__midtermReadLine
         if ($null -ne $line) {
-            $cmd = $line -replace '\p{Cc}', ' '
-            [Console]::Write(('{0}]133;C;k={1};cmd={2}{3}' -f $global:__midtermEsc, $global:__midtermKey, $cmd, $global:__midtermBell))
+            # La orden tal cual: los caracteres de control y el propio % van como %XX.
+            $cmd = [regex]::Replace($line, '[\x00-\x1f\x7f%]', { param($m) '%{0:X2}' -f [int][char]$m.Value })
+            [Console]::Write(('{0}]133;C;k={1};cmdline_url={2}{3}' -f $global:__midtermEsc, $global:__midtermKey, $cmd, $global:__midtermBell))
             $global:__midtermActive = $true
         }
         return $line

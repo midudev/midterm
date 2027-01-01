@@ -317,12 +317,23 @@ _midterm_layout_prompt() {
   REPLY=$' \n'"${ps:- }"$'\n \n'
 }
 
+# La orden tal cual, para la marca: los caracteres de control (un salto de línea, un tabulador) y
+# el propio % van como %XX. Cambiarlos por espacios haría otra orden, y midterm la ofrece para
+# repetirla. Lo deja en REPLY.
+_midterm_encode() {
+  emulate -L zsh
+  setopt extended_glob
+  REPLY=${1//\%/%25}
+  REPLY=${REPLY//(#m)[$'\0'-$'\x1f'$'\x7f']/%${(l:2::0:)$(( [##16] #MATCH ))}}
+}
+
 _midterm_preexec() {
   _midterm_running=1
   # Con un espacio delante, midterm tampoco la ofrece en el menú de ↑.
-  local sp=
+  local sp= REPLY
   (( _midterm_nohist )) && sp=' '
-  builtin printf '\e]133;C;k=%s;cmd=%s\a' "$_midterm_k" "$sp${1//[[:cntrl:]]/ }"
+  _midterm_encode "$1"
+  builtin printf '\e]133;C;k=%s;cmdline_url=%s\a' "$_midterm_k" "$sp$REPLY"
 }
 
 # Al recuperar la sesión, midterm pide reanudar lo que corría en el panel (una conversación de

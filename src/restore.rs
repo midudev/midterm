@@ -157,6 +157,10 @@ fn is_zero(v: &f32) -> bool {
 pub struct BlockState {
     pub id: u64,
     pub command: Option<String>,
+    /// Ver `BlockInfo::exact`. Las sesiones de antes no lo llevan: sus órdenes de varias líneas se
+    /// guardaron en una.
+    #[serde(skip_serializing_if = "is_false")]
+    pub exact: bool,
     pub exit: Option<i32>,
     pub secs: f32,
     pub started: bool,
@@ -414,6 +418,7 @@ pub fn snapshot(s: &Shared, resume: bool) -> Option<(Vec<u8>, Vec<BlockState>)> 
         .map(|b| BlockState {
             id: b.id,
             command: b.command.clone(),
+            exact: b.exact,
             exit: b.exit,
             secs: b.duration().or_else(|| b.started.map(|s| s.elapsed())).map_or(0.0, |d| d.as_secs_f32()),
             started: b.started.is_some(),
@@ -440,16 +445,18 @@ fn block_top<T>(term: &Term<T>, id: u64, from: i32) -> Option<i32> {
 }
 
 /// El bloque que vuelve, ya terminado: con la duración que tenía y sin hora (sale del historial
-/// de zsh, que la tiene; por eso no se ofrece en el menú de ↑, como los privados).
+/// de zsh, que la tiene; por eso no se ofrece en el menú de ↑).
 pub fn block_info(b: &BlockState, now: Instant) -> BlockInfo {
     let started = b.started.then(|| now.checked_sub(Duration::from_secs_f32(b.secs.max(0.0))).unwrap_or(now));
     BlockInfo {
         id: b.id,
         command: b.command.clone(),
+        exact: b.exact,
         started,
         finished: started.map(|_| now),
         exit: b.exit,
-        private: true,
+        private: false,
+        restored: true,
         bare: false,
     }
 }
@@ -744,10 +751,13 @@ mod tests {
 
     #[test]
     fn restored_blocks_keep_their_duration_and_stay_out_of_history() {
-        let b = BlockState { id: 7, command: Some("ls".into()), exit: Some(1), secs: 2.0, started: true };
+        let b = BlockState { id: 7, command: Some("ls".into()), exact: true, exit: Some(1), secs: 2.0, started: true };
         let info = block_info(&b, Instant::now());
         assert_eq!(info.duration().map(|d| d.as_secs()), Some(2));
-        assert!(info.private && !info.running());
+        assert!(info.restored && info.exact && !info.running());
+        // Una sesión guardada antes de que las órdenes llegaran tal cual.
+        let old: BlockState = toml::from_str("id = 7\ncommand = \"rm -rf a b\"\nsecs = 1.0\nstarted = true").unwrap();
+        assert!(!block_info(&old, Instant::now()).exact);
         assert_eq!(info.exit, Some(1));
     }
 

@@ -2171,17 +2171,21 @@ impl App {
         }
     }
 
+    /// Repite la última orden tal cual. Si no es seguro que lo sea, la deja escrita sin ejecutarla,
+    /// y si no se puede escribir (hay algo en marcha que la leería), la copia.
     fn rerun_last(&mut self) {
-        let cmd = self.focused_pane().and_then(|p| {
+        let last = self.focused_pane().and_then(|p| {
             let s = p.shared.lock();
-            s.last_finished().and_then(|b| b.command.clone())
+            let b = s.last_finished()?;
+            let cmd = b.command.clone().filter(|c| !c.is_empty())?;
+            let bytes = input::command_bytes(&p.shell_name, &cmd, b.exact, *s.term.mode());
+            Some((cmd, s.ready(), bytes))
         });
-        match cmd {
-            Some(c) => {
-                let mut bytes = input::clear_command(self.focused_shell()).to_vec();
-                bytes.extend_from_slice(c.as_bytes());
-                bytes.push(b'\r');
-                self.write_focused(bytes);
+        match last {
+            Some((_, true, Some(bytes))) => self.write_focused(bytes),
+            Some((cmd, ready, _)) => {
+                self.clipboard.set(&cmd);
+                self.toast(i18n::t(if ready { S::CommandCopied } else { S::CommandRunningCopied }));
             },
             None => self.toast(i18n::t(S::NoPreviousCommand)),
         }
@@ -2448,13 +2452,15 @@ impl App {
                     let s = p.shared.lock();
                     s.at_prompt || !s.integration
                 });
-                if ok {
-                    let mut bytes = input::clear_command(self.focused_shell()).to_vec();
-                    bytes.extend_from_slice(cmd.as_bytes());
+                let bytes = self.focused_pane().filter(|_| ok).and_then(|p| {
+                    let mode = *p.shared.lock().term.mode();
+                    input::command_bytes(&p.shell_name, &cmd, false, mode)
+                });
+                if let Some(bytes) = bytes {
                     self.write_focused(bytes);
                 } else {
                     self.clipboard.set(&cmd);
-                    self.toast(i18n::t(S::CommandRunningCopied));
+                    self.toast(i18n::t(if ok { S::CommandCopied } else { S::CommandRunningCopied }));
                 }
             },
         }
@@ -2634,12 +2640,14 @@ impl App {
     fn accept_history(&mut self, cmd: &str, run: bool) {
         let Some(h) = self.history.take() else { return };
         let Some(p) = self.panes.get(&h.pane) else { return };
-        let mut bytes = input::clear_command(&p.shell_name).to_vec();
-        bytes.extend_from_slice(cmd.as_bytes());
-        if run {
-            bytes.push(b'\r');
+        let mode = *p.shared.lock().term.mode();
+        match input::command_bytes(&p.shell_name, cmd, run, mode) {
+            Some(bytes) => p.write(bytes),
+            None => {
+                self.clipboard.set(cmd);
+                self.toast(i18n::t(S::CommandCopied));
+            },
         }
-        p.write(bytes);
         self.redraw();
     }
 
@@ -3333,10 +3341,7 @@ impl App {
     fn open_path(&mut self, pid: usize, path: &std::path::Path, line: Option<usize>) {
         let Some(p) = self.panes.get(&pid) else { return };
         if path.is_dir() {
-            let ready = {
-                let s = p.shared.lock();
-                s.integration && s.at_prompt && !s.term.mode().contains(TermMode::ALT_SCREEN)
-            };
+            let ready = p.shared.lock().ready();
             if ready {
                 #[cfg(unix)]
                 let Some(cmd) = crate::peek::cd_command(path, p.cwd().as_deref()) else { return };

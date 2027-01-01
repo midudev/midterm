@@ -112,6 +112,8 @@ def check_shell(major, minor, home):
             'echo "hist=$(history | cut -c8- | tr "\\n" "|")"',
             'echo "state=$HISTFILE $(export -p | grep -c HISTFILE) $(shopt -o posix | tr -s " \\t" " ") $(shopt login_shell | tr -s " \\t" " ")"',
             'echo "key=$(env | grep -c MIDTERM_KEY)"',
+            # ^V mete el salto de línea y el tabulador en la orden, como un pegado.
+            'echo "a\x16\nb\x16\t100%"',
         ],
         env,
     )
@@ -121,13 +123,13 @@ def check_shell(major, minor, home):
     text = re.sub(r"\x1b\][^\x07]*\x07|\x1b\[[0-9;?]*[A-Za-z]", "", out).replace("\r", "")
 
     expected = [
-        "A", "B", "C;k=c0ffee;cmd=claude --resume test-123", "D;0",
-        "A", "B", "C;k=c0ffee;cmd=echo profile=$FROM_PROFILE", "D;0",
-        "A", "B", "C;k=c0ffee;cmd=false", "D;1",
+        "A", "B", "C;k=c0ffee;cmdline_url=claude --resume test-123", "D;0",
+        "A", "B", "C;k=c0ffee;cmdline_url=echo profile=$FROM_PROFILE", "D;0",
+        "A", "B", "C;k=c0ffee;cmdline_url=false", "D;1",
         "A", "B",  # línea vacía: ni C ni D
-        "A", "B", "C;k=c0ffee;cmd=", "D;0",  # con espacio delante: fuera del historial, sin texto
-        "A", "B", "C;k=c0ffee;cmd=(exit 3)", "D;3",
-        "A", "B", "C;k=c0ffee;cmd= echo hidden", "D;0",  # la de midterm: con espacio, para que no salga en ↑
+        "A", "B", "C;k=c0ffee;cmdline_url=", "D;0",  # con espacio delante: fuera del historial, sin texto
+        "A", "B", "C;k=c0ffee;cmdline_url=(exit 3)", "D;3",
+        "A", "B", "C;k=c0ffee;cmdline_url= echo hidden", "D;0",  # la de midterm: con espacio, para que no salga en ↑
     ]
     failures = []
     if dedup[: len(expected)] != expected:
@@ -141,6 +143,7 @@ def check_shell(major, minor, home):
         "HISTFILE tuyo y sin exportar, sin modo POSIX, de login": "state=" + home + "/.hist 0 posix off login_shell on" in text,
         "/etc/bash.bashrc una sola vez": text.count("To run a command as administrator") <= 1,
         "la clave de las marcas no llega a lo que se ejecuta": "key=0" in text,
+        "la orden conserva los saltos de línea": r'C;k=c0ffee;cmdline_url=echo "a%0Ab%09100%25"' in dedup,
     }
     codex = run(["bash", "--posix", "-l"], [], {**env, "MIDTERM_RUN": " codex resume test_2"})
     checks["se reanuda Codex"] = "resumed codex resume test_2" in codex

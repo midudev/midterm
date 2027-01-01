@@ -198,6 +198,28 @@ pub fn clear_command(_shell: &str) -> &'static [u8] {
     b"\x15"
 }
 
+/// Bytes que dejan `cmd` escrita en el prompt, en lugar de lo que hubiera, y con `run` la ejecutan.
+/// Si lleva saltos de línea o tabuladores (que tecleados serían un Enter y un completado) va como
+/// pegado. `None` si no puede llegar tal cual: con otros caracteres de control, con letras que se
+/// perdieron al leerla o sin bracketed paste en la shell. Otra orden parecida no se ejecuta nunca.
+pub fn command_bytes(shell: &str, cmd: &str, run: bool, mode: TermMode) -> Option<Vec<u8>> {
+    if cmd.contains('\u{fffd}') || plain_text(cmd) != cmd {
+        return None;
+    }
+    let mut bytes = clear_command(shell).to_vec();
+    if !cmd.contains(['\n', '\t']) {
+        bytes.extend_from_slice(cmd.as_bytes());
+    } else if mode.contains(TermMode::BRACKETED_PASTE) {
+        bytes.extend(paste_bytes(cmd, mode));
+    } else {
+        return None;
+    }
+    if run {
+        bytes.push(b'\r');
+    }
+    Some(bytes)
+}
+
 /// Rutas escapadas y separadas por espacios (ficheros soltados o copiados en Finder).
 /// Omite rutas con caracteres de control para evitar inyección de órdenes en PTY sin bracketed paste.
 pub fn quote_paths(paths: &[std::path::PathBuf], _shell: &str) -> String {
@@ -264,6 +286,22 @@ mod tests {
         assert_eq!(key_bytes(&k, &k, Some("\r"), KeyMods::default(), TermMode::empty()).unwrap(), b"\r");
         let shift = KeyMods { shift: true, ..Default::default() };
         assert_eq!(key_bytes(&k, &k, Some("\r"), shift, TermMode::empty()).unwrap(), b"\x1b\r");
+    }
+
+    #[test]
+    fn a_command_goes_back_as_it_was_or_not_at_all() {
+        let (plain, bracketed) = (TermMode::empty(), TermMode::BRACKETED_PASTE);
+        let go = |cmd: &str, mode| command_bytes("zsh", cmd, true, mode);
+        assert_eq!(go("ls -la", plain).unwrap(), b"\x15ls -la\r");
+        assert_eq!(command_bytes("zsh", "ls", false, bracketed).unwrap(), b"\x15ls");
+        // Varias líneas: solo como pegado, que la shell no interpreta. Nunca unidas en una.
+        let two = "rm -rf build\ncp -r src out";
+        assert_eq!(go(two, bracketed).unwrap(), b"\x15\x1b[200~rm -rf build\ncp -r src out\x1b[201~\r");
+        assert_eq!(go(two, plain), None);
+        assert_eq!(go("a\tb", plain), None);
+        for altered in ["a\x1bb", "a\x03b", "a\rb", "rm \u{fffd}", "a\u{85}b"] {
+            assert_eq!(go(altered, bracketed), None, "{altered:?}");
+        }
     }
 
     #[test]
