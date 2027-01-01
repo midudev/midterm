@@ -165,8 +165,7 @@ fn run(exe: &Path, args: &[&str], path: &std::ffi::OsStr, mut out: &File) -> boo
         .stdout(stdout)
         .stderr(stderr);
     // Prioridad de segundo plano de macOS (CPU, disco y red al mínimo).
-    ffi::proc::background(&mut cmd, None);
-    let Ok((mut child, group)) = crate::os::ChildGroup::spawn(&mut cmd) else {
+    let Ok((mut child, group)) = crate::os::ChildGroup::spawn_background(&mut cmd, None) else {
         let _ = writeln!(out, "→ no se pudo lanzar\n");
         return false;
     };

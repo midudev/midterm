@@ -354,7 +354,11 @@ pub fn listening(pid: i32) -> Vec<Listener> {
 }
 
 pub fn background(cmd: &mut Command, nice: Option<i32>) {
-    cmd.creation_flags(CREATE_NO_WINDOW | if nice.is_some() { BELOW_NORMAL_PRIORITY_CLASS } else { 0 });
+    cmd.creation_flags(background_flags(nice));
+}
+
+fn background_flags(nice: Option<i32>) -> u32 {
+    CREATE_NO_WINDOW | if nice.is_some() { BELOW_NORMAL_PRIORITY_CLASS } else { 0 }
 }
 
 /// Si sigue en marcha el proceso `pid`.
@@ -375,20 +379,50 @@ pub fn is_alive(pid: u32) -> bool {
 /// procesos de la terminal ni se matan procesos buscándolos por nombre.
 pub struct Job(OwnedHandle);
 impl Job {
-    pub fn for_child(child: &std::process::Child) -> Option<Self> {
+    /// Lanza `cmd` en segundo plano (ver `background`) dentro de un trabajo propio. Arranca parado y
+    /// no sigue hasta estar dentro: lo que lanzase antes se quedaría fuera y `terminate` no lo cerraría.
+    pub fn spawn(cmd: &mut Command, nice: Option<i32>) -> std::io::Result<(std::process::Child, Option<Self>)> {
         use windows_sys::Win32::System::JobObjects::*;
+        let mut child = cmd.creation_flags(background_flags(nice) | CREATE_SUSPENDED).spawn()?;
         // SAFETY: el trabajo no tiene nombre y el handle del hijo se mantiene vivo.
-        unsafe {
-            let job = owned(CreateJobObjectW(std::ptr::null(), std::ptr::null()))?;
-            (AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) != 0).then_some(Self(job))
+        let job = unsafe {
+            owned(CreateJobObjectW(std::ptr::null(), std::ptr::null()))
+                .filter(|job| AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) != 0)
+        };
+        if !resume(child.id()) {
+            let e = std::io::Error::last_os_error();
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e);
         }
+        Ok((child, job.map(Self)))
     }
 
     pub fn terminate(&self) {
-        // SAFETY: solo afecta al árbol incluido por for_child.
+        // SAFETY: solo afecta al árbol incluido por spawn.
         unsafe {
             windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0.as_raw_handle(), 1);
         }
+    }
+}
+
+/// Pone en marcha un proceso creado con `CREATE_SUSPENDED`. `Child` no da el handle de su hilo, así
+/// que se busca; el id no se puede reutilizar mientras `Child` siga vivo.
+fn resume(pid: u32) -> bool {
+    // SAFETY: instantánea e hilos con handles propios, y una estructura con su tamaño puesto.
+    unsafe {
+        let Some(all) = owned(CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)) else { return false };
+        let mut entry = THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..std::mem::zeroed() };
+        let mut resumed = false;
+        let mut more = Thread32First(all.as_raw_handle(), &mut entry) != 0;
+        while more {
+            if entry.th32OwnerProcessID == pid {
+                let thread = owned(OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID));
+                resumed |= thread.is_some_and(|t| ResumeThread(t.as_raw_handle()) != u32::MAX);
+            }
+            more = Thread32Next(all.as_raw_handle(), &mut entry) != 0;
+        }
+        resumed
     }
 }
 

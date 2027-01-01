@@ -300,8 +300,10 @@ fn exec(exe: &Path, args: &[&str], path: &std::ffi::OsStr, out: &File, timeout: 
     // Prioridad de segundo plano de macOS (CPU, disco y red al mínimo) y, por si lo que lance
     // no la hereda, también la de siempre. En pruebas no se frena (ya se prueba en `ffi::proc`).
     #[cfg(not(test))]
-    ffi::proc::background(&mut cmd, Some(10));
-    let Ok((mut child, group)) = crate::os::ChildGroup::spawn(&mut cmd) else { return "no se pudo lanzar".into() };
+    let spawned = crate::os::ChildGroup::spawn_background(&mut cmd, Some(10));
+    #[cfg(test)]
+    let spawned = crate::os::ChildGroup::spawn(&mut cmd);
+    let Ok((mut child, group)) = spawned else { return "no se pudo lanzar".into() };
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         match child.try_wait() {

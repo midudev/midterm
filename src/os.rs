@@ -54,17 +54,28 @@ pub struct ChildGroup {
 
 impl ChildGroup {
     pub fn spawn(cmd: &mut std::process::Command) -> std::io::Result<(std::process::Child, Self)> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
-        let child = cmd.spawn()?;
-        let group = Self {
-            #[cfg(windows)]
-            job: ffi::proc::Job::for_child(&child),
-        };
-        Ok((child, group))
+        Self::start(cmd, None)
+    }
+
+    /// Con la prioridad de segundo plano (ver `ffi::proc::background`).
+    pub fn spawn_background(
+        cmd: &mut std::process::Command,
+        nice: Option<i32>,
+    ) -> std::io::Result<(std::process::Child, Self)> {
+        ffi::proc::background(cmd, nice);
+        Self::start(cmd, nice)
+    }
+
+    #[cfg(unix)]
+    fn start(cmd: &mut std::process::Command, _nice: Option<i32>) -> std::io::Result<(std::process::Child, Self)> {
+        use std::os::unix::process::CommandExt;
+        Ok((cmd.process_group(0).spawn()?, Self {}))
+    }
+
+    #[cfg(windows)]
+    fn start(cmd: &mut std::process::Command, nice: Option<i32>) -> std::io::Result<(std::process::Child, Self)> {
+        let (child, job) = ffi::proc::Job::spawn(cmd, nice)?;
+        Ok((child, Self { job }))
     }
 
     pub fn terminate(self, child: &mut std::process::Child) {
