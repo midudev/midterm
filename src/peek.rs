@@ -787,7 +787,7 @@ fn quote(s: &str) -> String {
     if !s.is_empty() && s.chars().all(safe) {
         s.to_string()
     } else {
-        format!("'{}'", s.replace('\'', "'\\''"))
+        crate::input::quoted(s)
     }
 }
 

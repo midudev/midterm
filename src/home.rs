@@ -120,22 +120,22 @@ const LAUNCHERS: &[Launcher] = &[
 
 impl Launcher {
     /// La orden para la shell: el agente, sus opciones y el mensaje (si hay).
-    fn command(&self, prompt: &str, full: bool, model: Option<&str>, _shell: &str) -> String {
+    fn command(&self, prompt: &str, full: bool, model: Option<&str>, shell: &str) -> String {
         #[cfg(windows)]
-        let through_ps = _shell == "cmd" && [prompt, model.unwrap_or("")].iter()
+        let through_ps = shell == "cmd" && [prompt, model.unwrap_or("")].iter()
             .any(|s| crate::pane::windows::argument("cmd", s).is_none());
         #[cfg(windows)]
         let quote_arg = |s: &str| {
             if through_ps {
                 crate::pane::windows::powershell_literal(s)
-            } else if matches!(_shell, "pwsh" | "powershell" | "cmd") {
-                crate::pane::windows::argument(_shell, s).expect("validated shell argument")
+            } else if matches!(shell, "pwsh" | "powershell" | "cmd") {
+                crate::pane::windows::argument(shell, s).expect("validated shell argument")
             } else {
-                quote(s)
+                quote(s, shell)
             }
         };
         #[cfg(unix)]
-        let quote_arg = quote;
+        let quote_arg = |s: &str| quote(s, shell);
         let mut cmd = self.bin.to_string();
         if full {
             cmd.push(' ');
@@ -178,9 +178,15 @@ impl Launcher {
 }
 
 /// El mensaje como un solo argumento de la shell. Con saltos de línea (o tabuladores) va como
-/// `$'…'`: así la orden entera es una sola línea y la shell no se queda esperando el resto.
-fn quote(s: &str) -> String {
-    if s.chars().any(|c| c.is_control()) {
+/// `$'…'`: así la orden entera es una sola línea y la shell no se queda esperando el resto. fish no
+/// lo tiene: ahí `\n` y `\t` van fuera de las comillas.
+fn quote(s: &str, shell: &str) -> String {
+    if !s.chars().any(|c| c.is_control()) {
+        crate::input::quoted(s)
+    } else if shell == "fish" {
+        let text: String = s.chars().filter(|c| matches!(c, '\n' | '\t') || !c.is_control()).collect();
+        crate::input::quoted(&text).replace('\n', r"'\n'").replace('\t', r"'\t'")
+    } else {
         let mut out = String::from("$'");
         for c in s.chars() {
             match c {
@@ -194,8 +200,6 @@ fn quote(s: &str) -> String {
         }
         out.push('\'');
         out
-    } else {
-        format!("'{}'", s.replace('\'', "'\\''"))
     }
 }
 
@@ -2147,8 +2151,27 @@ mod tests {
 
     #[test]
     fn multiline_prompt_stays_on_one_line() {
-        assert_eq!(quote("a\nb's\\"), "$'a\\nb\\'s\\\\'");
-        assert!(!quote("uno\ndos").contains('\n'));
+        assert_eq!(quote("a\nb's\\", "zsh"), "$'a\\nb\\'s\\\\'");
+        assert!(!quote("uno\ndos", "zsh").contains('\n'));
+        assert_eq!(quote("a\nb's\\\t", "fish"), r"'a'\n'b'\''s'\\''\t''");
+    }
+
+    /// Lo que recibe el agente es lo escrito, también con una barra al final o una orden dentro.
+    #[test]
+    #[cfg(unix)]
+    fn shells_read_the_prompt_back_exactly() {
+        let prompts = [r"C:\temp\", r"a\' ; echo no", "it's \\\\ ok", "uno\n\tdos\\\n'tres' $(id)", "$HOME `id` !! *", ""];
+        for shell in ["sh", "bash", "zsh", "fish"] {
+            for prompt in prompts {
+                // `dash` no tiene `$'…'`, y de `sh` no se sabe cuál es.
+                if shell == "sh" && prompt.contains('\n') {
+                    continue;
+                }
+                let cmd = format!("printf %s {}", quote(prompt, shell));
+                let Ok(out) = std::process::Command::new(shell).args(["-c", &cmd]).output() else { continue };
+                assert_eq!(String::from_utf8_lossy(&out.stdout), prompt, "{shell}: {cmd}");
+            }
+        }
     }
 
     #[test]

@@ -246,8 +246,16 @@ pub fn shell_quote(path: &str) -> String {
     if path.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+,:@%".contains(c)) {
         path.to_string()
     } else {
-        format!("'{}'", path.replace('\'', "'\\''"))
+        quoted(path)
     }
+}
+
+/// Un argumento entre comillas simples que sh, bash, zsh y fish leen igual. En fish la barra
+/// invertida escapa también dentro de las comillas (`'a\'` se queda sin cerrar y lo de detrás pasa a ser
+/// parte de la orden), así que va fuera de ellas, como el apóstrofo.
+pub fn quoted(s: &str) -> String {
+    let parts: Vec<String> = s.split('\'').map(|p| p.replace('\\', r"'\\'")).collect();
+    format!("'{}'", parts.join(r"'\''"))
 }
 
 #[cfg(test)]
@@ -318,5 +326,6 @@ mod tests {
         assert_eq!(quote_paths(&paths, "bash"), "/tmp/ok.png '/tmp/Captura ñ.png'");
         assert_eq!(shell_quote("/tmp/a b"), "'/tmp/a b'");
         assert_eq!(shell_quote("/tmp/ok.txt"), "/tmp/ok.txt");
+        assert_eq!(shell_quote(r"/tmp/a\"), r"'/tmp/a'\\''");
     }
 }
