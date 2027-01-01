@@ -90,7 +90,7 @@ Lo que corría no sigue, pero las conversaciones de Claude Code se reanudan (`cl
 
 Se guarda en `session/`, dentro de la carpeta de datos de cada sistema (ver Configuración). Solo la primera instancia de Midterm recupera y guarda la sesión. Puedes desactivar la restauración con `restore_session = false`.
 
-Si Midterm no puede leer la sesión o la guardó una versión incompatible, te avisa y conserva la carpeta sin sobrescribirla. Para empezar de cero, cierra Midterm y mueve `session/` a un lugar privado. La copia puede contener texto sensible del terminal.
+Si Midterm no puede leer la sesión o la guardó una versión incompatible, te avisa y conserva la carpeta sin sobrescribirla. Para empezar de cero, cierra Midterm y mueve `session/` a un lugar privado. La copia puede contener texto sensible del terminal. Si dos arranques seguidos se cierran de golpe nada más recuperarla, el siguiente la aparta como `session.failed-<fecha>` en la misma carpeta, te avisa y empieza de cero.
 
 ### Git y ficheros
 

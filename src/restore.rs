@@ -201,6 +201,46 @@ pub fn owned() -> bool {
     LOCK.get_or_init(|| crate::os::profile_lock("session.lock")).is_some()
 }
 
+/// Arranques seguidos que pueden acabar de golpe al recuperar la sesión antes de apartarla. Uno solo
+/// puede ser un apagón.
+const MAX_ATTEMPTS: u32 = 2;
+
+/// Arranques que han empezado a recuperar la sesión y aún no han llegado a `survived`.
+fn attempts(base: &Path) -> PathBuf {
+    base.join("session.attempts")
+}
+
+/// Antes de `load`. Si los últimos arranques se cerraron de golpe nada más recuperar la sesión, lo
+/// más probable es que sea por ella: se aparta, sin borrarla, para que este no acabe igual.
+/// Devuelve adónde.
+pub fn begin() -> std::io::Result<Option<PathBuf>> {
+    begin_in(&config::data_dir())
+}
+
+fn begin_in(base: &Path) -> std::io::Result<Option<PathBuf>> {
+    recover_previous(base)?;
+    let cur = base.join("session");
+    if !cur.try_exists()? {
+        return Ok(None);
+    }
+    let count = attempts(base);
+    let failed: u32 = std::fs::read_to_string(&count).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    if failed < MAX_ATTEMPTS {
+        // Si no se puede apuntar, se recupera igual.
+        let _ = crate::os::write_private_cache(&count, (failed + 1).to_string().as_bytes());
+        return Ok(None);
+    }
+    let aside = base.join(format!("session.failed-{}", local_time(now_secs(), "%Y%m%d-%H%M%S")));
+    std::fs::rename(cur, &aside)?;
+    let _ = std::fs::remove_file(count);
+    Ok(Some(aside))
+}
+
+/// El arranque ha ido bien (o se ha salido sin más): la sesión no lo tira.
+pub fn survived() {
+    let _ = std::fs::remove_file(attempts(&config::data_dir()));
+}
+
 /// Solo `Ok(None)` significa que se puede empezar una sesión nueva sin pisar otra.
 pub fn load() -> std::io::Result<Option<Session>> {
     load_from(&config::data_dir())
@@ -454,7 +494,9 @@ fn block_top<T>(term: &Term<T>, id: u64, from: i32) -> Option<i32> {
 /// El bloque que vuelve, ya terminado: con la duración que tenía y sin hora (sale del historial
 /// de zsh, que la tiene; por eso no se ofrece en el menú de ↑).
 pub fn block_info(b: &BlockState, now: Instant) -> BlockInfo {
-    let started = b.started.then(|| now.checked_sub(Duration::from_secs_f32(b.secs.max(0.0))).unwrap_or(now));
+    // Del fichero puede venir cualquier número, también infinito.
+    let ran = Duration::try_from_secs_f32(b.secs).unwrap_or_default();
+    let started = b.started.then(|| now.checked_sub(ran).unwrap_or(now));
     BlockInfo {
         id: b.id,
         command: b.command.clone(),
@@ -770,6 +812,40 @@ mod tests {
         let old: BlockState = toml::from_str("id = 7\ncommand = \"rm -rf a b\"\nsecs = 1.0\nstarted = true").unwrap();
         assert!(!block_info(&old, Instant::now()).exact);
         assert_eq!(info.exit, Some(1));
+    }
+
+    #[test]
+    fn a_damaged_duration_cannot_crash_the_restore() {
+        let now = Instant::now();
+        for secs in ["inf", "-inf", "nan", "-1.0", "1e38"] {
+            let b: BlockState = toml::from_str(&format!("id = 1\nstarted = true\nsecs = {secs}")).unwrap();
+            assert_eq!(block_info(&b, now).duration(), Some(Duration::ZERO), "{secs}");
+        }
+    }
+
+    #[test]
+    fn a_session_that_crashes_every_start_is_set_aside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        // Sin sesión no hay nada que contar.
+        assert!(begin_in(base).unwrap().is_none() && !attempts(base).exists());
+        std::fs::create_dir(base.join("session")).unwrap();
+        std::fs::write(base.join("session/session.toml"), "version = 1").unwrap();
+        // Un cierre de golpe suelto no la pierde, ni dos que no son seguidos.
+        for _ in 0..3 {
+            assert!(begin_in(base).unwrap().is_none());
+            assert!(begin_in(base).unwrap().is_none());
+            std::fs::remove_file(attempts(base)).unwrap();
+        }
+        for _ in 0..MAX_ATTEMPTS {
+            assert!(begin_in(base).unwrap().is_none());
+            assert!(load_from(base).unwrap().is_some());
+        }
+        let aside = begin_in(base).unwrap().unwrap();
+        assert_eq!(std::fs::read(aside.join("session.toml")).unwrap(), b"version = 1");
+        assert!(load_from(base).unwrap().is_none());
+        // La siguiente empieza de cero.
+        assert!(begin_in(base).unwrap().is_none() && !attempts(base).exists());
     }
 
     #[test]

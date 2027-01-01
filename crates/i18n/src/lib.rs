@@ -356,6 +356,7 @@ strings! {
     ShellFailed => "Couldn't start the shell: {}", "No se pudo abrir la shell: {}";
     SessionRestored => "Restored session · {}", "Sesión recuperada · {}";
     SessionIncompatible => "Incompatible session version. Session saving paused.", "Versión de sesión incompatible. Guardado de sesión en pausa.";
+    SessionSetAside => "The last starts crashed while restoring your session, so it wasn't restored. It is in {}.", "Los últimos arranques se cerraron al recuperar la sesión, así que no se ha recuperado. Está en {}.";
     SessionUnreadable => "Couldn't read session.toml. Session saving paused.", "No se pudo leer session.toml. Guardado de sesión en pausa.";
     SessionDate => "%Y-%m-%d %H:%M", "%d/%m/%Y %H:%M";
     ConfigReloaded => "Configuration reloaded", "Configuración recargada";

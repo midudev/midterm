@@ -54,6 +54,8 @@ pub(super) struct Autosave {
     seq: u64,
     /// El guardado que se está escribiendo en otro hilo y el `written` que dejará.
     writing: Option<(std::thread::JoinHandle<std::io::Result<()>>, String)>,
+    /// Este arranque está apuntado como fallido por si se cierra de golpe (ver `restore::begin`).
+    on_trial: bool,
 }
 
 struct Shot {
@@ -156,7 +158,16 @@ impl App {
         if self.preserve_saved_session || !enabled() {
             return (None, false);
         }
-        let saved = match restore::load() {
+        let mut aside = None;
+        let saved = restore::begin().and_then(|to| {
+            aside = to;
+            restore::load()
+        });
+        self.autosave.on_trial = true;
+        if let Some(to) = aside {
+            self.startup_error = Some(i18n::tf(S::SessionSetAside, &[&crate::diff::tilde(&to)]));
+        }
+        let saved = match saved {
             Ok(saved) => saved,
             Err(error) => {
                 self.preserve_saved_session = true;
@@ -202,6 +213,7 @@ impl App {
     /// Guarda la sesión (al salir). Las ventanas sin pestañas (la última que se ha cerrado) solo
     /// dejan su sitio, para que la próxima se abra ahí.
     pub(super) fn save_session(&mut self) {
+        self.session_survived();
         // Sin ninguna ventana no se llegó a arrancar: la sesión guardada se queda como estaba.
         if self.preserve_saved_session || self.gfx.is_none() && self.others.is_empty() || !enabled() {
             return;
@@ -219,6 +231,13 @@ impl App {
         }
     }
 
+    /// Lo que se ha recuperado no cierra midterm de golpe.
+    fn session_survived(&mut self) {
+        if std::mem::take(&mut self.autosave.on_trial) {
+            restore::survived();
+        }
+    }
+
     /// Autoguardado (ver `Autosave`), tras cada tanda de eventos: apunta que ha pasado algo y,
     /// si ya toca, guarda. Devuelve cuándo despertar para guardar.
     pub(super) fn autosave_tick(&mut self) -> Option<Instant> {
@@ -227,6 +246,7 @@ impl App {
             None => self.autosave.due = Some(now + AUTOSAVE_EVERY),
             Some(t) if now >= t => {
                 self.autosave.due = None;
+                self.session_survived();
                 if self.autosave.settle(false) {
                     self.autosave();
                 } else {

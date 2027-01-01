@@ -53,7 +53,7 @@ The start screen fills the window until you open a terminal or agent. Each pane 
 
 **Quitting on macOS closes everything** (closing the last window quits too), including processes you detached from the terminal: `tmux` and `screen` servers, anything started with `nohup` or `setsid`, and agent daemons. They receive SIGTERM, and whatever is still running after 3 seconds receives SIGKILL. This is deliberate: while one of them is alive, the Dock shows the app as running in the background. To keep something running after you quit, start it outside Midterm (with `launchd`, for example) or on another machine. Closing a tab, a pane or any window but the last leaves detached processes alone. On Linux, detached processes keep running after you quit.
 
-If Midterm cannot read your session or detects an incompatible version, it warns you and leaves the saved folder intact. To start fresh, quit Midterm and move `session/` to a private location. The backup may contain sensitive terminal output.
+If Midterm cannot read your session or detects an incompatible version, it warns you and leaves the saved folder intact. To start fresh, quit Midterm and move `session/` to a private location. The backup may contain sensitive terminal output. If two starts in a row crash right after restoring your session, the next one sets it aside as `session.failed-<date>` in the same directory, tells you and starts clean.
 
 ### Git changes and project files
 
