@@ -18,6 +18,8 @@ env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
+  # Con qué se compila lo que se distribuye (el mismo que en linux-packages.yml).
+  RUST_VERSION: "1.101.0"
 
 jobs:
   build:
@@ -47,10 +49,11 @@ jobs:
       - name: Native MSVC toolchain
         id: rust
         run: |
-          # En CI se aprovecha el Rust estable de la imagen. Para distribuir se actualiza.
-          $toolchain = 'stable-${{ matrix.target }}'
+          # En CI se aprovecha el Rust estable de la imagen. Para distribuir, siempre el mismo.
+          $toolchain = "$env:RUST_VERSION-${{ matrix.target }}"
           $options = @('--profile', 'minimal', '--no-self-update')
           if ($env:GITHUB_REF_TYPE -ne 'tag' -and $env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') {
+            $toolchain = 'stable-${{ matrix.target }}'
             $options += '--no-update'
           }
           rustup toolchain install $toolchain @options
@@ -61,7 +64,9 @@ jobs:
           $info
           "version=$($info[0].Split(' ')[1])" >> $env:GITHUB_OUTPUT
 
+      # Lo que se firma se compila desde cero: cualquier job de main puede escribir en la caché.
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: github.ref_type != 'tag'
         with:
           path: |
             ~/.cargo/registry/cache
