@@ -92,7 +92,9 @@ Para medir la memoria propia: `cargo run --profile production --features memstat
 
 ## Publicar una versión
 
-Desde un Mac con Apple Silicon, macOS 27 y Xcode, usa la rama `main` al día y sin cambios pendientes. El primer comando prepara la versión actual y el segundo ensaya la publicación con repositorios Git temporales. Solo el tercero publica.
+Antes de abrir el repositorio al público, revisa el historial y los archivos de las versiones anteriores. Comprueba los enlaces de descarga desde una sesión sin autenticar en cuanto se abra. Los instaladores de una etiqueta ya publicada siguen conteniendo el código de aquella etiqueta. Para distribuir cambios de `main` elige un número de versión nuevo.
+
+Desde un Mac con Apple Silicon, macOS 27 y Xcode, usa la rama `main` al día y sin cambios pendientes. El primer comando prepara la versión actual y **envía el paquete a Apple**. El segundo ensaya la publicación con repositorios Git temporales. Solo el tercero publica en GitHub.
 
 ```sh
 ./scripts/release.sh --dry-run
@@ -123,8 +125,12 @@ MIDTERM_TEST_PACKAGES=/ruta/a/la/descarga cargo test --locked stages_real_releas
 
 Inicia sesión con `gh auth login` con acceso de escritura a Midterm y al tap. `release.sh X.Y.Z` actualiza la versión en Cargo y el plist, crea el commit `chore(release): vX.Y.Z` y prepara el paquete firmado. Si falla antes de subirlo, revierte el commit. Sube el commit y la etiqueta juntos y adjunta el ZIP y su suma al borrador de GitHub.
 
-El script espera a [Linux packages](../.github/workflows/linux-packages.yml) y [Windows packages](../.github/workflows/windows-packages.yml). Comprueba los paquetes Linux, los EXE y MSI de Windows de ambas arquitecturas y las sumas firmadas. Vuelve a descargar el ZIP de macOS. Verifica SHA-256, firma, equipo, identificador, versión, arquitectura y notarización antes de publicar. La publicación activa [Linux repositories](../.github/workflows/linux-repo.yml). Para repositorios públicos actualiza `Casks/midterm.rb` en `midudev/homebrew-tap` con la suma del ZIP descargado. Si el repositorio sigue privado, el cask queda en local hasta que Homebrew pueda descargarlo.
+El script espera a [macOS y web](../.github/workflows/checks.yml), [Linux packages](../.github/workflows/linux-packages.yml) y [Windows packages](../.github/workflows/windows-packages.yml). Windows ejecuta las pruebas nativas en x64 y ARM64, incluida la instalación y desinstalación del MSI. En x64 también prueba WSL 1 y 2 con una distribución temporal. Si falla algún flujo, el borrador se conserva.
+
+Antes de publicar se comprueban los paquetes Linux, los EXE y MSI de Windows de ambas arquitecturas y las sumas firmadas. El script vuelve a descargar el ZIP de macOS y verifica SHA-256, firma, equipo, identificador, versión, arquitectura y notarización. La publicación de una versión estable activa [Linux repositories](../.github/workflows/linux-repo.yml). Para repositorios públicos actualiza `Casks/midterm.rb` en `midudev/homebrew-tap` con la suma del ZIP descargado. Si el repositorio sigue privado, el cask queda en local hasta que Homebrew pueda descargarlo. Una versión con sufijo o un borrador marcado como preliminar se publica sin cambiar la última versión estable ni el cask.
 
 - `./scripts/release.sh --draft X.Y.Z` deja el borrador para revisión y arranca las compilaciones de Linux y Windows.
 - `./scripts/release.sh --publish X.Y.Z` publica el borrador cuando estén listos Linux y Windows. Añade `--macos-only` para omitir las comprobaciones de ambos.
 - `./scripts/release.sh --tap X.Y.Z` actualiza únicamente Homebrew desde una versión pública, por ejemplo tras abrir el repositorio o si falló la actualización del tap.
+
+El cliente móvil y su servidor se [despliegan por separado](../remote/README.md). Si hay cambios en `remote/`, ejecuta `bun install --frozen-lockfile`, `bun test` y `cf build` en esa carpeta. Tras desplegar el Worker, comprueba la vinculación por QR, el envío de texto y la desvinculación desde el teléfono.

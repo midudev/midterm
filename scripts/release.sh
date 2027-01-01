@@ -28,6 +28,8 @@ esac
 tag="v$version"
 zip="Midterm-$version-macos-arm64.zip"
 dist=target/dist
+preview=false
+if [[ "$version" = *-* ]]; then preview=true; fi
 
 # Clonar en un directorio temporal permite crear el primer cask y reintentar sin cambios.
 update_tap() (
@@ -60,9 +62,9 @@ verify_download() (
   echo "${sum%% *}"
 )
 
-wait_for_packages() {
-  local workflow="$1-packages.yml" run
-  echo "Esperando a que GitHub Actions adjunte los paquetes de $1…"
+wait_for_workflow() {
+  local workflow="$1" run
+  echo "Esperando a GitHub Actions ($workflow, $tag)…"
   # La ejecución puede tardar unos segundos en aparecer después del push.
   for _ in {1..30}; do
     run=$(gh run list --workflow "$workflow" --event push --commit "$release_commit" \
@@ -161,7 +163,11 @@ create_draft() {
       gh release view "$tag" >/dev/null
   fi
   [ "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true ] || die "$tag ya está publicada"
-  gh release edit "$tag" --notes-file "$dist/release-notes.md"
+  if [ "$preview" = true ]; then
+    gh release edit "$tag" --notes-file "$dist/release-notes.md" --prerelease
+  else
+    gh release edit "$tag" --notes-file "$dist/release-notes.md"
+  fi
   [ "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true ] || die "$tag ya está publicada"
   gh release upload "$tag" "$dist/$zip" "$dist/$zip.sha256" --clobber
   echo "✓ Borrador $tag listo. Para continuar manualmente, ./scripts/release.sh --publish $version"
@@ -169,18 +175,27 @@ create_draft() {
 
 gh auth status >/dev/null 2>&1 || die "inicia sesión con gh auth login"
 private=$(gh repo view --json isPrivate --jq .isPrivate)
-if [ "$private" = false ]; then
-  [ "$(gh api "repos/$TAP_REPO" --jq .permissions.push)" = true ] || die "gh no puede escribir en $TAP_REPO"
-elif [ "$mode" = --tap ]; then
+if [ "$mode" = --tap ] && [ "$private" != false ]; then
   die "Homebrew necesita una URL de descarga pública. El repositorio es privado."
+fi
+if [ "$mode" != --draft ] && [ "$mode" != release ]; then
+  # También puede haber un borrador marcado como preliminar desde la interfaz web.
+  prerelease=$(gh release view "$tag" --json isPrerelease --jq .isPrerelease)
+  if [ "$prerelease" = true ]; then preview=true; fi
+fi
+if [ "$preview" = true ]; then
+  [ "$mode" != --tap ] || die "Homebrew solo se actualiza con versiones estables"
+elif [ "$private" = false ] && [ "$mode" != --draft ]; then
+  [ "$(gh api "repos/$TAP_REPO" --jq .permissions.push)" = true ] || die "gh no puede escribir en $TAP_REPO"
 fi
 
 if [ "$mode" = release ] || [ "$mode" = --draft ]; then
   command -v gpg >/dev/null && command -v gpgv >/dev/null || die "instala GnuPG para verificar los paquetes"
   create_draft
   [ "$mode" != --draft ] || exit 0
-  wait_for_packages linux
-  wait_for_packages windows
+  wait_for_workflow checks.yml
+  wait_for_workflow linux-packages.yml
+  wait_for_workflow windows-packages.yml
 fi
 
 draft=$(gh release view "$tag" --json isDraft --jq .isDraft)
@@ -189,6 +204,13 @@ if [ "$draft" = true ]; then
   [ "$mode" = --macos-only ] || check_packages
 fi
 sha=$(verify_download)
+if [ "$preview" = true ]; then
+  if [ "$draft" = true ]; then
+    gh release edit "$tag" --draft=false --prerelease --latest=false
+    echo "✓ Publicada la versión preliminar $tag"
+  fi
+  exit 0
+fi
 if [ "$draft" = true ]; then
   gh release edit "$tag" --draft=false
   echo "✓ Publicada $tag. Para reintentar solo Homebrew, ./scripts/release.sh --tap $version"

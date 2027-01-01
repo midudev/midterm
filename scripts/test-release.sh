@@ -29,18 +29,23 @@ case "$1 $2" in
   'auth status') ;;
   'repo view') echo "${PRIVATE:-false}" ;;
   'repo clone') git clone -q "$sandbox/tap.git" "$4" ;;
-  'api repos/midudev/homebrew-tap') echo true ;;
+  'api repos/midudev/homebrew-tap') [ "${NO_TAP:-0}" != 1 ] && echo true ;;
   'run list')
     case "$4" in
+      checks.yml) echo 41 ;;
       linux-packages.yml) echo 42 ;;
       windows-packages.yml) echo 43 ;;
       *) exit 1 ;;
     esac ;;
-  'run watch') touch "watched-$3" ;;
+  'run watch')
+    touch "watched-$3"
+    [ "$3" != "${FAIL_RUN:-}" ] ;;
   'release create') touch draft ;;
   'release upload') test -f draft && test -s "$4" && test -s "$5" ;;
   'release view')
-    if [ "${5:-}" = assets ]; then
+    if [ "${5:-}" = isPrerelease ]; then
+      echo "${PREVIEW:-false}"
+    elif [ "${5:-}" = assets ]; then
       cat packages
     elif [ -f draft ]; then echo true
     elif [ -f published ]; then echo false
@@ -60,7 +65,13 @@ case "$1 $2" in
   'release edit')
     [ -f draft ]
     case "$4" in
-      --draft=false) mv draft published ;;
+      --draft=false)
+        if [ "${PREVIEW:-false}" = true ]; then
+          [ "$5" = --prerelease ] && [ "$6" = --latest=false ] || exit 1
+        else
+          [ "$#" -eq 4 ] || exit 1
+        fi
+        mv draft published ;;
       --notes-file) test -f "$5" ;;
       *) exit 1 ;;
     esac ;;
@@ -139,7 +150,7 @@ echo SHA256SUMS >packages
 echo SHA256SUMS.asc >>packages
 # Una subida incompleta no debe publicar aunque ya existan las sumas.
 NO_BUILD=1 NO_NOTARIZE=1 expect_failure "$VERSION"
-[ -e watched-42 ] && [ -e watched-43 ] && [ -e draft ] && [ ! -e published ] || { cat log; exit 1; }
+[ -e watched-41 ] && [ -e watched-42 ] && [ -e watched-43 ] && [ -e draft ] && [ ! -e published ] || { cat log; exit 1; }
 expect_failure --tap "$VERSION"
 for arch in aarch64 x86_64; do
   deb=amd64
@@ -191,6 +202,14 @@ grep -q 'SHA-256 incorrecto' log
 mv saved "target/dist/$ZIP.sha256"
 MIDTERM_TEAM_ID=WRONG expect_failure --publish "$VERSION"
 [ -e draft ]
+# Un borrador preliminar, incluso con etiqueta numérica, nunca debe actualizar el cask estable.
+PREVIEW=true NO_TAP=1 ./scripts/release.sh --publish "$VERSION"
+[ -e published ] && [ -z "$(git -C tap.git branch --list)" ]
+PREVIEW=true expect_failure --tap "$VERSION"
+grep -q 'versiones estables' log
+expect_failure --tap "$VERSION-rc.1"
+grep -q 'versiones estables' log
+mv published draft
 PRIVATE=true ./scripts/release.sh --publish "$VERSION"
 [ -e published ]
 [ -z "$(git -C tap.git branch --list)" ]
@@ -198,6 +217,15 @@ PRIVATE=true ./scripts/release.sh --publish "$VERSION"
 git -C tap.git show main:Casks/midterm.rb >midterm.rb
 grep -Fq "$(cut -d' ' -f1 "target/dist/$ZIP.sha256")" midterm.rb
 grep -Fq "version \"$VERSION\"" midterm.rb
+# Aunque estén todos los binarios, un fallo de la web o macOS debe dejar el borrador sin publicar.
+git init -q --bare -b main checks.git
+git remote set-url origin "$sandbox/checks.git"
+git tag -d "v$VERSION" >/dev/null
+git push -qu origin main
+mv published before-checks
+FAIL_RUN=41 expect_failure "$VERSION"
+[ -e draft ] && [ ! -e published ] || { cat log; exit 1; }
+mv draft published
 # Ensayo completo de la orden única, incluida la actualización idempotente del tap.
 git init -q --bare -b main auto.git
 git remote set-url origin "$sandbox/auto.git"
