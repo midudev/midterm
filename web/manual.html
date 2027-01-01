@@ -720,7 +720,7 @@ Get-FileHash .\Midterm-*-windows-x64.msi -Algorithm SHA256</code></pre>
 <section id="install-on-linux-and-wsl2" class="level3">
 <h3>Install on Linux and WSL2</h3>
 <p>Midterm supports x86_64 and ARM64 with glibc 2.35 or later. It needs a Wayland or X11 desktop. On Windows, use WSL2 with WSLg to run the Linux build.</p>
-<p>The <a href="https://github.com/midudev/midterm#linux--wsl2">signed repositories</a> provide updates through apt, dnf, zypper and pacman. Verify that the signing key fingerprint is <code>D275 7C92 046F 49C9 C3C2 4C8A 718F 01D0 243D 776F</code> before trusting the key.</p>
+<p>The signed repositories at <code>pkg.midudev.com</code> provide updates through apt, dnf, zypper and pacman. Verify that the signing key fingerprint is <code>D275 7C92 046F 49C9 C3C2 4C8A 718F 01D0 243D 776F</code> before trusting the key.</p>
 <p>For Debian, Ubuntu and WSL, download the key and check its fingerprint first.</p>
 <pre class="sh"><code>curl -fsSLo midterm.gpg https://pkg.midudev.com/midterm/midterm.gpg
 gpg --show-keys --fingerprint midterm.gpg</code></pre>
@@ -729,6 +729,17 @@ gpg --show-keys --fingerprint midterm.gpg</code></pre>
 echo &quot;deb [signed-by=/etc/apt/keyrings/midterm.gpg] https://pkg.midudev.com/midterm/deb stable main&quot; |
   sudo tee /etc/apt/sources.list.d/midterm.list
 sudo apt update &amp;&amp; sudo apt install midterm</code></pre>
+<p>On Fedora and RHEL 10, compare the fingerprint when dnf asks you to accept the key.</p>
+<pre class="sh"><code>sudo curl -fsSL -o /etc/yum.repos.d/midterm.repo https://pkg.midudev.com/midterm/rpm/midterm.repo
+sudo dnf install midterm</code></pre>
+<p>On openSUSE, zypper asks the same.</p>
+<pre class="sh"><code>sudo zypper addrepo -f https://pkg.midudev.com/midterm/rpm/midterm.repo
+sudo zypper install midterm</code></pre>
+<p>On Arch Linux, the second command trusts only the key with that fingerprint.</p>
+<pre class="sh"><code>curl -fsSL https://pkg.midudev.com/midterm/midterm.asc | sudo pacman-key --add -
+sudo pacman-key --lsign-key D2757C92046F49C9C3C24C8A718F01D0243D776F
+printf &#39;\n[midterm]\nServer = https://pkg.midudev.com/midterm/arch/$arch\n&#39; | sudo tee -a /etc/pacman.conf
+sudo pacman -Syu midterm</code></pre>
 <p>For a portable copy, download the AppImage or <code>.tar.gz</code> matching your architecture from <a href="https://github.com/midudev/midterm/releases/latest">GitHub Releases</a>. Verify <code>SHA256SUMS.asc</code> against <code>SHA256SUMS</code> with the same key and compare the file's SHA-256 digest. Make the AppImage executable or unpack the archive and run <code>bin/midterm</code>. If FUSE is unavailable, launch the AppImage with <code>APPIMAGE_EXTRACT_AND_RUN=1</code>.</p>
 </section>
 <section id="building-from-source" class="level3">

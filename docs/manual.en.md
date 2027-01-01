@@ -445,7 +445,7 @@ The keyboard uses the [Linux shortcuts](#linux-shortcuts). Midterm uses Direct3D
 
 Midterm supports x86_64 and ARM64 with glibc 2.35 or later. It needs a Wayland or X11 desktop. On Windows, use WSL2 with WSLg to run the Linux build.
 
-The [signed repositories](https://github.com/midudev/midterm#linux--wsl2) provide updates through apt, dnf, zypper and pacman. Verify that the signing key fingerprint is `D275 7C92 046F 49C9 C3C2 4C8A 718F 01D0 243D 776F` before trusting the key.
+The signed repositories at `pkg.midudev.com` provide updates through apt, dnf, zypper and pacman. Verify that the signing key fingerprint is `D275 7C92 046F 49C9 C3C2 4C8A 718F 01D0 243D 776F` before trusting the key.
 
 For Debian, Ubuntu and WSL, download the key and check its fingerprint first.
 
@@ -461,6 +461,29 @@ sudo install -Dm644 midterm.gpg /etc/apt/keyrings/midterm.gpg
 echo "deb [signed-by=/etc/apt/keyrings/midterm.gpg] https://pkg.midudev.com/midterm/deb stable main" |
   sudo tee /etc/apt/sources.list.d/midterm.list
 sudo apt update && sudo apt install midterm
+```
+
+On Fedora and RHEL 10, compare the fingerprint when dnf asks you to accept the key.
+
+```sh
+sudo curl -fsSL -o /etc/yum.repos.d/midterm.repo https://pkg.midudev.com/midterm/rpm/midterm.repo
+sudo dnf install midterm
+```
+
+On openSUSE, zypper asks the same.
+
+```sh
+sudo zypper addrepo -f https://pkg.midudev.com/midterm/rpm/midterm.repo
+sudo zypper install midterm
+```
+
+On Arch Linux, the second command trusts only the key with that fingerprint.
+
+```sh
+curl -fsSL https://pkg.midudev.com/midterm/midterm.asc | sudo pacman-key --add -
+sudo pacman-key --lsign-key D2757C92046F49C9C3C24C8A718F01D0243D776F
+printf '\n[midterm]\nServer = https://pkg.midudev.com/midterm/arch/$arch\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Syu midterm
 ```
 
 For a portable copy, download the AppImage or `.tar.gz` matching your architecture from [GitHub Releases](https://github.com/midudev/midterm/releases/latest). Verify `SHA256SUMS.asc` against `SHA256SUMS` with the same key and compare the file's SHA-256 digest. Make the AppImage executable or unpack the archive and run `bin/midterm`. If FUSE is unavailable, launch the AppImage with `APPIMAGE_EXTRACT_AND_RUN=1`.
