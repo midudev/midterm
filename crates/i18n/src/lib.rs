@@ -452,6 +452,7 @@ strings! {
     DiffChangedOnDisk => "{} changed on disk. Use Save to overwrite it.", "{} ha cambiado en disco. Pulsa Guardar para sobrescribirlo.";
     DiffDeletedOnDisk => "{} was deleted. Use Save to recreate it.", "Se ha borrado {}. Pulsa Guardar para volver a crearlo.";
     DiffSaveFailed => "Couldn't save {}: {}", "No se ha podido guardar {}: {}";
+    DiffOriginalKept => "{}. The original is in {}", "{}. El original está en {}";
     DiffCantEdit => "Can't edit {}: {}", "No se puede editar {}: {}";
     DiffStale => "{} has changed: reloading", "{} ha cambiado: recargando";
     StatusNew => "new", "nuevo";

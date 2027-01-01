@@ -54,6 +54,7 @@ mod quicklook;
 mod redact;
 mod remote;
 mod renderer;
+mod rescue;
 mod restore;
 mod scanner;
 mod search;

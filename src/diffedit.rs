@@ -1045,8 +1045,6 @@ impl Edit {
     }
 
     fn write_existing(&mut self, path: &Path, text: &str, mode: SaveMode) -> Result<(), SaveError> {
-        // Leer y escribir sobre el mismo descriptor, sin truncar al abrir ni perder
-        // permisos, enlaces duros o atributos extendidos al guardar.
         let mut options = std::fs::File::options();
         options.read(true).write(true);
         #[cfg(unix)]
@@ -1070,18 +1068,76 @@ impl Edit {
                 return Err(SaveError::Changed);
             }
         }
-        let mut write = |bytes: &[u8]| -> io::Result<()> {
+        #[cfg(unix)]
+        if replace_file(path, &file, text.as_bytes())? {
+            return Ok(());
+        }
+        rewrite(path, &disk, text.as_bytes(), |bytes| {
             file.rewind()?;
             file.write_all(bytes)?;
-            file.set_len(bytes.len() as u64)
-        };
-        if let Err(error) = write(text.as_bytes()) {
-            // Si el volumen se llenó, intentar restaurar los bytes anteriores.
-            let _ = write(&disk);
-            return Err(error.into());
-        }
-        Ok(())
+            file.set_len(bytes.len() as u64)?;
+            file.sync_data()
+        })
     }
+}
+
+/// Cambia el fichero por otro ya escrito, de una vez: si el disco se llena o se corta a medias,
+/// sigue el de antes. `Ok(false)` si así se perdería algo suyo (enlaces duros, el dueño, atributos)
+/// o si la carpeta no deja crear otro: entonces hay que escribir sobre él (`rewrite`).
+#[cfg(unix)]
+fn replace_file(path: &Path, file: &std::fs::File, bytes: &[u8]) -> Result<bool, SaveError> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata()?;
+    let Some(dir) = path.parent().filter(|_| meta.nlink() == 1) else { return Ok(false) };
+    let Ok(mut tmp) = tempfile::Builder::new().prefix(".midterm-").tempfile_in(dir) else { return Ok(false) };
+    // En macOS, `copy` se lleva también los atributos extendidos y las listas de acceso.
+    #[cfg(target_os = "macos")]
+    if std::fs::copy(path, tmp.path()).is_err() {
+        return Ok(false);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let attributes = rustix::fs::flistxattr_query(file);
+        if !matches!(attributes, Ok(0) | Err(rustix::io::Errno::NOTSUP))
+            || tmp.as_file().set_permissions(meta.permissions()).is_err()
+        {
+            return Ok(false);
+        }
+    }
+    let owner = |m: &std::fs::Metadata| (m.uid(), m.gid(), m.mode());
+    if owner(&tmp.as_file().metadata()?) != owner(&meta) {
+        return Ok(false);
+    }
+    tmp.write_all(bytes)?;
+    tmp.as_file().set_len(bytes.len() as u64)?;
+    rustix::fs::fsync(tmp.as_file()).map_err(io::Error::from)?;
+    // Lo que se ha comparado antes tiene que ser lo que se sustituye.
+    let same = |m: &std::fs::Metadata| (m.dev(), m.ino(), m.size(), m.mtime(), m.mtime_nsec());
+    if path.symlink_metadata().map(|m| same(&m)).ok() != Some(same(&meta)) {
+        return Err(SaveError::Changed);
+    }
+    tmp.persist(path).map_err(|e| e.error)?;
+    Ok(true)
+}
+
+/// Escribe sobre el propio fichero, con una copia de lo que había (`disk`) hasta que esté entero.
+/// Si falla, lo deja como estaba; si tampoco puede, la copia se queda y el error dice dónde.
+fn rewrite(
+    path: &Path,
+    disk: &[u8],
+    text: &[u8],
+    mut write: impl FnMut(&[u8]) -> io::Result<()>,
+) -> Result<(), SaveError> {
+    let copy = crate::rescue::keep(path, disk)?;
+    if let Err(error) = write(text) {
+        if write(disk).is_err() {
+            return Err(SaveError::Io(crate::i18n::tf(crate::i18n::S::DiffOriginalKept, &[&error, &copy.display()])));
+        }
+        let _ = std::fs::remove_file(copy);
+        return Err(error.into());
+    }
+    let _ = std::fs::remove_file(copy);
+    Ok(())
 }
 
 /// Alineación de dos tramos de líneas: lo común al principio y al final, y en medio la
@@ -1523,6 +1579,74 @@ mod tests {
         edit.replace_selection("x");
         assert_eq!(edit.save(root.path(), SaveMode::Explicit), Ok(true));
         assert_eq!(std::fs::read(second).unwrap(), b"x");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_replaces_the_file_at_once_and_keeps_its_attributes() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("run.sh");
+        std::fs::write(&path, "original").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o750)).unwrap();
+        let before = path.metadata().unwrap();
+        // Quien lo tuviera abierto conserva el de antes entero: nunca hay uno a medias.
+        let mut open = std::fs::File::open(&path).unwrap();
+        let mut edit = Edit::plain("run.sh".into(), &Source::new("original".into(), &crate::syntax::PLAIN));
+        edit.insert("new ");
+        assert_eq!(edit.save(root.path(), SaveMode::Explicit), Ok(true));
+        let after = path.metadata().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new original");
+        let mut old = String::new();
+        open.read_to_string(&mut old).unwrap();
+        assert_eq!(old, "original");
+        assert_ne!(before.ino(), after.ino());
+        assert_eq!((before.mode(), before.uid(), before.gid()), (after.mode(), after.uid(), after.gid()));
+        // Con atributos extendidos, también (en Linux, escribiendo en su sitio).
+        let attribute = "user.midterm.test";
+        let set = rustix::fs::setxattr(&path, attribute, b"x", rustix::fs::XattrFlags::empty());
+        edit.insert("more ");
+        assert_eq!(edit.save(root.path(), SaveMode::Explicit), Ok(true));
+        assert_eq!(std::fs::read(&path).unwrap(), b"new more original");
+        if set.is_ok() {
+            let mut value = [0u8; 8];
+            assert_eq!(rustix::fs::getxattr(&path, attribute, &mut value[..]), Ok(1));
+        }
+        // Una carpeta en la que no se pueden crear ficheros no impide guardar.
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        edit.insert("and more ");
+        let saved = edit.save(root.path(), SaveMode::Explicit);
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(saved, Ok(true));
+        assert_eq!(std::fs::read(&path).unwrap(), b"new more and more original");
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_failed_rewrite_leaves_the_original_or_a_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("full.txt");
+        let full = || io::Error::from(io::ErrorKind::StorageFull);
+        let copies = || {
+            let all = std::fs::read_dir(crate::rescue::dir()).into_iter().flatten().flatten().map(|e| e.path());
+            all.filter(|p| p.to_string_lossy().ends_with("-full.txt")).collect::<Vec<_>>()
+        };
+        // Se llena a medias pero lo de antes vuelve a caber.
+        let mut disk = b"original".to_vec();
+        let result = rewrite(&path, b"original", b"much longer text", |bytes| {
+            disk = bytes[..bytes.len().min(8)].to_vec();
+            if bytes.len() > 8 { Err(full()) } else { Ok(()) }
+        });
+        assert_eq!(result, Err(full().into()));
+        assert_eq!(disk, b"original");
+        assert!(copies().is_empty());
+        // Ya no se puede escribir nada: queda la copia, y el aviso dice dónde.
+        let Err(SaveError::Io(message)) = rewrite(&path, b"original", b"new", |_| Err(full())) else { panic!() };
+        let kept = copies();
+        assert_eq!(kept.len(), 1);
+        assert!(message.contains(kept[0].to_str().unwrap()), "{message}");
+        assert_eq!(std::fs::read(&kept[0]).unwrap(), b"original");
+        std::fs::remove_file(&kept[0]).unwrap();
     }
 
     #[test]
