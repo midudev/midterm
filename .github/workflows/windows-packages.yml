@@ -47,6 +47,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     env: &incremental
+      # Cargo la desactiva en CI, pero aquí lo compilado se conserva entre ejecuciones.
       CARGO_INCREMENTAL: "1"
       # El disco local del runner: desempaqueta las dependencias en 7 s, no en 30.
       CARGO_HOME: D:\cargo

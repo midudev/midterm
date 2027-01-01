@@ -60,14 +60,17 @@ if ($Prepare) {
         throw 'Unexpected Alpine image digest'
     }
     foreach ($version in 1, 2) {
-        try { Import-Distribution $version } catch [TimedOut] { Write-Host "::warning::$_"; Reset-Wsl }
+        try { Import-Distribution $version } catch [TimedOut] { Write-Host "::warning::$_"; Reset-Wsl; Remove-Distribution $version }
     }
     # La máquina virtual de WSL 2 tarda 5 s en arrancar. Se queda encendida para la prueba.
     Start-Process wsl.exe -ArgumentList '-d MidtermCI-2 -e sleep 600' -WindowStyle Hidden
     exit
 }
 foreach ($version in 1, 2) {
-    try { Test-Terminal $version } catch {
+    try {
+        if (!(Test-Path "$root-$version")) { Import-Distribution $version }
+        Test-Terminal $version
+    } catch [TimedOut] {
         Write-Host "::warning::$_ Trying once more with a new distribution."
         Get-Process wsl*, vm* -ErrorAction SilentlyContinue | Format-Table Id, ProcessName, StartTime | Out-Host
         Reset-Wsl

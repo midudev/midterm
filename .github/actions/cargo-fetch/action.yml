@@ -17,7 +17,6 @@ runs:
           ${{ steps.paths.outputs.home }}/registry/cache
           ${{ steps.paths.outputs.home }}/registry/index
         key: crates-${{ runner.os }}-${{ inputs.target || runner.arch }}-${{ hashFiles('Cargo.lock') }}
-        restore-keys: crates-${{ runner.os }}-${{ inputs.target || runner.arch }}-
     - shell: bash
       env:
         TARGET: ${{ inputs.target }}
