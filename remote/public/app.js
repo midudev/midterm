@@ -29,6 +29,7 @@ const ES = {
   pairStep1: 'Abre midterm en tu equipo.',
   pairStep2: 'Abre <kbd>Control remoto…</kbd> y pulsa <kbd>Mostrar QR</kbd> si está oculto.',
   pairStep3: 'Escanea el código con la cámara.',
+  pairStep3Home: 'Pulsa <kbd>Copiar enlace</kbd>, pásalo a este iPhone y pégalo aquí abajo.',
   pairPaste: 'O pega el enlace',
   pairGo: 'Vincular',
   pairBad: 'Ese enlace no es de midterm.',
@@ -63,7 +64,10 @@ const ES = {
   notifTitle: 'Avisos',
   notifBody: 'Te avisamos cuando un agente te necesite o termine y no estés mirando.',
   notifOn: 'Activar avisos',
-  notifIos: 'Para recibir avisos, añade midterm a la pantalla de inicio: Compartir › Añadir a pantalla de inicio.',
+  notifIos: 'En iPhone, los avisos llegan con midterm en la pantalla de inicio. Prepara el enlace antes de añadirla.',
+  notifIosGo: 'Preparar',
+  notifIosAdd: 'Ahora pulsa Compartir › Añadir a pantalla de inicio y abre midterm desde allí. El icono guarda el acceso a tu equipo.',
+  notifIosScan: 'Para recibir avisos en iPhone, escanea otra vez el código y añade midterm a la pantalla de inicio desde aquí.',
   notifDenied: 'Los avisos están bloqueados en los ajustes del navegador.',
   notifReady: 'Avisos activados',
   newOutput: 'Nuevo',
@@ -99,6 +103,7 @@ const EN = {
   pairStep1: 'Open midterm on your computer.',
   pairStep2: 'Open <kbd>Remote Control…</kbd> and choose <kbd>Show QR</kbd> if hidden.',
   pairStep3: 'Scan the code with your camera.',
+  pairStep3Home: 'Choose <kbd>Copy link</kbd>, send it to this iPhone and paste it below.',
   pairPaste: 'Or paste the link',
   pairGo: 'Link',
   pairBad: 'That is not a midterm link.',
@@ -133,7 +138,10 @@ const EN = {
   notifTitle: 'Notifications',
   notifBody: 'Get notified when an agent needs you or finishes while you are not looking.',
   notifOn: 'Turn on',
-  notifIos: 'To get notifications, add midterm to your Home Screen: Share › Add to Home Screen.',
+  notifIos: 'On iPhone, notifications need midterm on the Home Screen. Prepare the link before adding it.',
+  notifIosGo: 'Prepare',
+  notifIosAdd: 'Now tap Share › Add to Home Screen and open midterm from there. The icon keeps the access to your computer.',
+  notifIosScan: 'To get notifications on iPhone, scan the code again and add midterm to the Home Screen from here.',
   notifDenied: 'Notifications are blocked in the browser settings.',
   notifReady: 'Notifications on',
   newOutput: 'New',
@@ -230,8 +238,19 @@ const app = document.getElementById('app');
 
 // ───────────────────────── Arranque ─────────────────────────
 
+const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent);
+const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+// El enlace del QR, solo en Safari de iPhone y solo en memoria (ver `prepareInstall`).
+let installLink = '';
+
+function keepForInstall(link) {
+  if (isIos && !standalone) installLink = '#' + MTC.keyFromLink(link);
+}
+
 async function boot() {
-  const hash = pairingHash;
+  // La app de la pantalla de inicio de un iPhone se abre siempre con el enlace con el que se
+  // añadió. Solo cuenta la primera vez: luego manda la clave guardada, o que se haya desvinculado.
+  const hash = isIos && standalone && prefs.get('mt.home') === '1' ? '' : pairingHash;
   pairingHash = '';
   trackViewport();
   if (!isSecureContext || !crypto.subtle) return showPair(L.secureOnly);
@@ -253,11 +272,12 @@ async function boot() {
   const old = previous || (typeof stored === 'string' ? stored : null);
   let pair = old ? await MTC.pairing(old) : stored;
   const fromLink = await MTC.pairing(hash);
-  if (fromLink && (!pair || pair.room === fromLink.room || confirm(L.otherMac))) {
-    pair = fromLink;
-  }
+  // El mismo código otra vez no cambia nada.
+  if (fromLink && pair?.room !== fromLink.room && (!pair || confirm(L.otherMac))) pair = fromLink;
   if (!pair?.key || !pair.room) return showPair(hash ? L.pairBad : '');
   if ((old || pair === fromLink) && !(await remember(pair))) return showPair(L.unlinkFailed);
+  if (pair.room === fromLink?.room) keepForInstall(hash);
+  if (isIos && standalone && S.saved) prefs.set('mt.home', '1');
   const parsedPane = initialPane != null ? Number(initialPane) : NaN;
   if (Number.isSafeInteger(parsedPane) && parsedPane >= 0) S.pendingOpen = parsedPane;
   start(pair);
@@ -648,7 +668,7 @@ function showPair(error) {
         <ol class="steps">
           <li><span>${L.pairStep1}</span></li>
           <li><span>${L.pairStep2}</span></li>
-          <li><span>${L.pairStep3}</span></li>
+          <li><span>${isIos && standalone ? L.pairStep3Home : L.pairStep3}</span></li>
         </ol>
         <form class="paste">
           <input type="password" name="link" placeholder="${esc(L.pairPaste)}" autocomplete="off" autocapitalize="off" spellcheck="false">
@@ -660,10 +680,12 @@ function showPair(error) {
   s.querySelector('form').addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!isSecureContext || !crypto.subtle) return;
-    const pair = await MTC.pairing(e.target.link.value);
+    const link = e.target.link.value;
+    const pair = await MTC.pairing(link);
     e.target.reset();
     if (!pair) return (s.querySelector('.err').textContent = L.pairBad);
     if (!(await remember(pair))) return (s.querySelector('.err').textContent = L.unlinkFailed);
+    keepForInstall(link);
     start(pair);
   });
   app.append(s);
@@ -858,8 +880,6 @@ function tick() {
 
 // ───────────────────────── Avisos push ─────────────────────────
 
-const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent);
-const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const pushWanted = () => S.saved && prefs.get('mt.push') === '1' && self.Notification?.permission === 'granted';
 
 function renderNotifCard() {
@@ -868,7 +888,11 @@ function renderNotifCard() {
   const dismissed = prefs.get('mt.notifHidden') === '1';
   if (!S.saved || dismissed || pushWanted()) return (box.innerHTML = '');
   if (isIos && !standalone) {
-    box.innerHTML = `<div class="card"><div style="color:var(--accent)">${ICON.share}</div><div class="body"><div class="t">${esc(L.notifTitle)}</div><div class="d">${esc(L.notifIos)}</div></div></div>`;
+    const ready = !!location.hash;
+    const text = ready ? L.notifIosAdd : installLink ? L.notifIos : L.notifIosScan;
+    const go = installLink && !ready ? `<button class="btn primary">${esc(L.notifIosGo)}</button>` : '';
+    box.innerHTML = `<div class="card"><div style="color:var(--accent)">${ICON.share}</div><div class="body"><div class="t">${esc(L.notifTitle)}</div><div class="d">${esc(text)}</div>${go}</div></div>`;
+    if (go) box.querySelector('button').onclick = prepareInstall;
     return;
   }
   if (!('PushManager' in self) || !('Notification' in self)) return (box.innerHTML = '');
@@ -878,6 +902,22 @@ function renderNotifCard() {
   }
   box.innerHTML = `<div class="card"><div style="color:var(--accent)">${ICON.bell}</div><div class="body"><div class="t">${esc(L.notifTitle)}</div><div class="d">${esc(L.notifBody)}</div><button class="btn primary">${esc(L.notifOn)}</button></div></div>`;
   box.querySelector('button').onclick = () => subscribePush();
+}
+
+// La app de la pantalla de inicio no ve lo que guarda Safari: se abriría sin vincular. Lo único que
+// hereda es la dirección, así que la clave vuelve a ella el rato justo para añadirla.
+function prepareInstall() {
+  history.replaceState(null, '', location.pathname + installLink);
+  const done = () => {
+    if (document.visibilityState !== 'visible') return;
+    document.removeEventListener('visibilitychange', done);
+    clearTimeout(timer);
+    history.replaceState(null, '', location.pathname);
+    renderNotifCard();
+  };
+  const timer = setTimeout(done, 300_000);
+  document.addEventListener('visibilitychange', done);
+  renderNotifCard();
 }
 
 async function subscribePush(quiet) {
@@ -1651,6 +1691,7 @@ function openSettings() {
       return toast(L.unlinkFailed);
     }
     if (!prefs.clear() && prefs.get('mt.key')) return toast(L.unlinkFailed);
+    if (isIos && standalone) prefs.set('mt.home', '1'); // que el icono no la vincule otra vez
     location.replace(location.pathname);
   };
   // Deslizar hacia abajo para cerrar.
