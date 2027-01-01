@@ -112,14 +112,18 @@ impl Stage {
         self.events.borrow_mut().clear();
     }
 
-    /// Ejecuta `body` en la página y devuelve su resultado.
+    /// Ejecuta `body` en la página, como un gesto del usuario, y devuelve su resultado.
     fn js(&self, body: &str) -> String {
+        self.run(body, true).unwrap_or_else(|e| panic!("{body}: {e}"))
+    }
+
+    fn run(&self, body: &str, gesture: bool) -> Result<String, String> {
         let out: Rc<RefCell<Option<Result<String, String>>>> = Rc::default();
         let put = out.clone();
-        self.view.eval(vec![body.into()], move |r| *put.borrow_mut() = Some(r));
+        self.view.eval(vec![body.into()], gesture, move |r| *put.borrow_mut() = Some(r));
         assert!(pump_until(SOON, || out.borrow().is_some()), "no answer to {body}");
         let r = out.borrow_mut().take().unwrap();
-        r.unwrap_or_else(|e| panic!("{body}: {e}"))
+        r
     }
 
     /// Pasa un evento por la cola de la app, como los de verdad (`currentEvent` es él mientras se
@@ -194,6 +198,7 @@ pub fn main() {
     focus_stays_in_the_terminal(&stage);
     agents_act_without_the_keyboard(&stage);
     windows_need_a_click(&stage);
+    looking_is_not_a_gesture(&stage);
     only_the_user_picks(&stage);
     a_crashing_page_is_left_alone(&stage);
     println!("web view: ok");
@@ -286,6 +291,34 @@ fn windows_need_a_click(s: &Stage) {
     s.js("document.querySelector('a').click()");
     assert!(pump_until(SOON, || opened().len() == 2), "an agent's click must open the link");
     s.focus_host();
+}
+
+/// Al mirar la página se ejecutan los métodos que ella haya cambiado: no pueden abrir ventanas ni
+/// nada que pida un gesto, tampoco un poco después. Y lo que devuelve tiene un tope.
+fn looking_is_not_a_gesture(s: &Stage) {
+    s.page(
+        "<p>hi</p><script>Element.prototype.checkVisibility = () => {
+            open('https://now.example/'); setTimeout(() => open('https://later.example/'), 50);
+            return navigator.userActivation.isActive;
+        }</script>",
+    );
+    // La activación de la carga, que sí es un gesto, tiene que haber pasado.
+    assert!(pump_until(SOON, || s.run("return navigator.userActivation.isActive", false).unwrap() == "0"));
+    let look = "return document.querySelector('p').checkVisibility()";
+    assert_eq!(s.run(look, false).unwrap(), "0");
+    pump(QUIET);
+    let opened = || s.events.borrow().iter().filter(|e| matches!(e, Event::Popup(_))).count();
+    assert_eq!(opened(), 0);
+    // Sin la protección se abriría.
+    assert_eq!(s.run(look, true).unwrap(), "1");
+    assert!(pump_until(SOON, || opened() > 0));
+    assert!(s.run("return 'a'.repeat(2000001)", false).is_err());
+    // Una lista ocupa poco y su descripción, mucho. Y una excepción lleva el texto que quiera.
+    assert!(s.run("return Array(1000).fill('a'.repeat(100000))", false).is_err());
+    assert!(s.run("return { a: 1 }", false).is_err());
+    assert!(s.run("throw new Error('a'.repeat(1e7))", false).unwrap_err().len() <= 10_000);
+    assert_eq!(s.run("return 1.5", false).unwrap(), "1.5");
+    assert_eq!(s.run("return 'a'.repeat(2000000)", false).unwrap().len(), 2_000_000);
 }
 
 /// «Apunta y pide»: lo que se señala y la nota los pone el usuario. La página, que ve aparecer el

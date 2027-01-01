@@ -1,6 +1,8 @@
 name: Reuse compiled code
 description: Restores a target folder and the file dates Cargo needs to trust it
-# Lo que se firma no usa esta caché: cualquier job de main puede escribir en ella (ver release-build).
+# En una etiqueta no restaura nada: cualquier job de main puede escribir en la caché, y lo que saliera
+# de ella podría cambiar los artefactos que firma la release, aunque solo lo usaran las pruebas (ver
+# release-build).
 inputs:
   name:
     description: Name of the cache
@@ -48,7 +50,7 @@ runs:
         key: ${{ steps.key.outputs.key }}
         restore-keys: ${{ steps.key.outputs.same }}
     - id: restore
-      if: github.ref != 'refs/heads/main'
+      if: github.ref != 'refs/heads/main' && github.ref_type != 'tag'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |

@@ -128,7 +128,16 @@ impl Ctx<'_> {
         if self.text_width_in(s, style) <= max {
             return s.to_string();
         }
-        let room = max - self.fonts.advance('…', style);
+        let start = self.tail_start(s, max - self.fonts.advance('…', style), style);
+        let mut out = String::with_capacity('…'.len_utf8() + s.len() - start);
+        out.push('…');
+        out.push_str(&s[start..]);
+        out
+    }
+
+    /// Dónde empieza el trozo final de `s` que cabe en `room`. Solo mira lo que cabe, no el texto
+    /// entero.
+    pub fn tail_start(&self, s: &str, room: f32, style: u8) -> usize {
         let (mut start, mut w) = (s.len(), 0.0);
         for (i, c) in s.char_indices().rev() {
             w += self.fonts.advance(c, style);
@@ -137,10 +146,7 @@ impl Ctx<'_> {
             }
             start = i;
         }
-        let mut out = String::with_capacity('…'.len_utf8() + s.len() - start);
-        out.push('…');
-        out.push_str(&s[start..]);
-        out
+        start
     }
 
     /// Una línea desde `l`: si no cabe hasta `r`, el final se desvanece contra `r`.

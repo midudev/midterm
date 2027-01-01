@@ -3,7 +3,8 @@
 //!
 //! `CSI Ps b` (REP) repite el último carácter hasta 65535 veces con ocho bytes, y detrás de una
 //! marca de ancho cero todas caen en la misma celda, que luego se recorre entera al pintar, al
-//! copiar y al guardar la sesión.
+//! copiar y al guardar la sesión. `CSI Ps Z` sin tabuladores recorre la fila entera otras tantas
+//! veces, y un enlace (OSC 8) de 16 KB pesa eso en cada celda que lo lleva.
 
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::term::cell::Flags;
@@ -24,6 +25,14 @@ pub const MAX_ZEROWIDTH: usize = 32;
 /// fila entera de guiones son ya diez bytes para cientos de columnas.
 const PER_BYTE: usize = 128;
 const FREE: usize = 65_536;
+
+/// Lo más largo que puede ser un enlace (OSC 8) y su identificador. Los mismos que en VTE (la
+/// terminal de GNOME): los que pasan se quedan en texto.
+const MAX_URI: usize = 2083;
+const MAX_LINK_ID: usize = 250;
+
+/// El título de la ventana. `CSI 22 t` guarda hasta 4096 copias.
+const MAX_TITLE: usize = 1024;
 
 /// `parser.advance` con los límites puestos.
 pub fn advance<T: EventListener>(parser: &mut Processor<StdSyncHandler>, term: &mut Term<T>, bytes: &[u8]) {
@@ -82,16 +91,43 @@ macro_rules! forward {
 impl<T: EventListener> Handler for Guard<'_, T> {
     #[inline]
     fn input(&mut self, c: char) {
-        // Por debajo de U+0300 no hay marcas: el texto normal no paga nada más.
-        if self.budget == 0 || (c >= '\u{300}' && self.refuses(c)) {
+        if self.budget == 0 {
             return;
         }
         self.budget -= 1;
+        // Por debajo de U+0300 no hay marcas: el texto normal no paga nada más.
+        if c >= '\u{300}' && self.refuses(c) {
+            return;
+        }
         self.term.input(c);
     }
 
+    /// Las que pida, de una en una, hasta que el cursor ya no se mueve.
+    fn move_backward_tabs(&mut self, n: u16) {
+        for _ in 0..n {
+            let before = self.term.grid().cursor.point.column;
+            self.term.move_backward_tabs(1);
+            if self.term.grid().cursor.point.column == before {
+                break;
+            }
+        }
+    }
+
+    fn set_hyperlink(&mut self, link: Option<Hyperlink>) {
+        self.term.set_hyperlink(
+            link.filter(|l| l.uri.len() <= MAX_URI && l.id.as_ref().is_none_or(|i| i.len() <= MAX_LINK_ID)),
+        );
+    }
+
+    fn set_title(&mut self, title: Option<String>) {
+        self.term.set_title(title.map(|mut t| {
+            let end = (0..=MAX_TITLE.min(t.len())).rev().find(|&i| t.is_char_boundary(i));
+            t.truncate(end.unwrap_or(0));
+            t
+        }));
+    }
+
     forward! {
-        set_title(title: Option<String>);
         set_cursor_style(style: Option<CursorStyle>);
         set_cursor_shape(shape: CursorShape);
         goto(line: i32, col: usize);
@@ -120,7 +156,6 @@ impl<T: EventListener> Handler for Guard<'_, T> {
         delete_lines(n: usize);
         erase_chars(n: usize);
         delete_chars(n: usize);
-        move_backward_tabs(n: u16);
         move_forward_tabs(n: u16);
         save_cursor_position();
         restore_cursor_position();
@@ -152,7 +187,6 @@ impl<T: EventListener> Handler for Guard<'_, T> {
         pop_title();
         text_area_size_pixels();
         text_area_size_chars();
-        set_hyperlink(link: Option<Hyperlink>);
         set_mouse_cursor_icon(icon: CursorIcon);
         report_keyboard_mode();
         push_keyboard_mode(mode: KeyboardModes);
@@ -368,6 +402,42 @@ mod tests {
         // Lleno un carácter, el siguiente sigue admitiendo las suyas.
         let next = run(&["a\u{301}\x1b[999bo\u{308}".as_bytes()]);
         assert_eq!(zerowidth(&next, 0, 1), ['\u{308}']);
+    }
+
+    /// Unos KB no pueden ocupar al lector, que tiene el panel bloqueado, más que un momento.
+    #[test]
+    fn few_bytes_cannot_keep_the_reader_busy() {
+        const WIDE: Dims = Dims { cols: 400, rows: 6 };
+        let feed = |bytes: String| {
+            let mut term = Term::new(config(), &WIDE, Log::default());
+            let mut parser: Processor<StdSyncHandler> = Processor::new();
+            let start = std::time::Instant::now();
+            advance(&mut parser, &mut term, bytes.as_bytes());
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+            term
+        };
+        // Sin tabuladores, cada uno recorre la fila. Sin el límite tarda casi un minuto en debug.
+        let term = feed(format!("\x1b[3g\x1b[999C{}", "\x1b[65535Z".repeat(200)));
+        assert_eq!(term.grid().cursor.point.column, 399);
+        let term = feed(format!("a{}{}", "\u{301}".repeat(MAX_ZEROWIDTH), "\x1b[65535b".repeat(100)));
+        assert_eq!(zerowidth(&term, 0, 0).len(), MAX_ZEROWIDTH);
+        // Con ellos, retrocede los que se piden.
+        assert_eq!(feed("\x1b[1;30H\x1b[2Z".into()).grid().cursor.point.column, 16);
+    }
+
+    #[test]
+    fn links_and_titles_have_a_size() {
+        let link = |id: usize, uri: usize| {
+            let text = format!("\x1b]8;id={};http://{}\x1b\\x", "i".repeat(id), "a".repeat(uri - 7));
+            run(&[text.as_bytes()]).grid()[Line(0)][Column(0)].hyperlink().is_some()
+        };
+        assert!(link(MAX_LINK_ID, MAX_URI));
+        assert!(!link(MAX_LINK_ID + 1, 20) && !link(1, MAX_URI + 1));
+        let log = Log::default();
+        let mut term = Term::new(config(), &DIMS, log.clone());
+        let mut parser: Processor<StdSyncHandler> = Processor::new();
+        advance(&mut parser, &mut term, format!("\x1b]2;{}\x07", "ñ".repeat(5000)).as_bytes());
+        assert!(log.0.borrow().iter().all(|e| e.len() < MAX_TITLE + 50), "{}", log.0.borrow().len());
     }
 
     #[test]

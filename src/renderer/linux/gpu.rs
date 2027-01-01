@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use wgpu::{BufferUsages, TextureFormat, TextureUsages};
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
 use crate::renderer::{Atlas, Frame, Glyphs, Sprites, GLYPH_STRIDE, L_CURSOR, RECT_STRIDE};
@@ -69,7 +70,7 @@ impl Shared {
         let error = failed.clone();
         device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
             if !error.swap(true, Ordering::Relaxed) {
-                eprintln!("midterm: wgpu: {e}");
+                elog!("midterm: wgpu: {e}");
             }
         }));
         let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
@@ -130,7 +131,7 @@ impl Shared {
             return None;
         }
         if force {
-            eprintln!("midterm: wgpu Vulkan ({})", info.name);
+            elog!("midterm: wgpu Vulkan ({})", info.name);
         }
         SHARED.with_borrow_mut(|s| *s = Rc::downgrade(&shared));
         Some((shared, surface))
@@ -202,6 +203,8 @@ fn layout(stride: u32) -> wgpu::TexelCopyBufferLayout {
 }
 
 pub(super) struct Gpu {
+    /// Solo en Wayland: ver `new`.
+    paced: Option<Arc<Window>>,
     surface: Surface,
     shared: Rc<Shared>,
     config: wgpu::SurfaceConfiguration,
@@ -215,6 +218,13 @@ pub(super) struct Gpu {
 }
 
 impl Gpu {
+    /// Tras un fallo se sigue por CPU: softbuffer vale en la misma ventana.
+    pub const KEEPS_WINDOW: bool = false;
+
+    pub fn recover(_window: &Arc<Window>, _failures: u32) -> Option<Self> {
+        None
+    }
+
     pub fn new(window: &Arc<Window>, force: bool) -> Option<Self> {
         let (shared, surface) = Shared::open(window, force)?;
         let caps = surface.get_capabilities(&shared.adapter);
@@ -224,6 +234,14 @@ impl Gpu {
         let mut config = surface.get_default_config(&shared.adapter, 0, 0)?;
         config.format = shared.format;
         config.present_mode = wgpu::PresentMode::Fifo;
+        // En Wayland, una ventana que no se ve (minimizada, en otro escritorio) no recibe avisos del
+        // compositor, y con `Fifo` el segundo frame los espera sin plazo: se pararía la app entera,
+        // con sus sesiones. Con `Mailbox` no se espera, y el ritmo lo pone winit con esos mismos
+        // avisos (`pre_present_notify`). Todos los Vulkan de Wayland lo tienen.
+        let wayland = window.window_handle().is_ok_and(|h| matches!(h.as_raw(), RawWindowHandle::Wayland(_)));
+        if wayland && caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
+            config.present_mode = wgpu::PresentMode::Mailbox;
+        }
         config.usage |= caps.usages & TextureUsages::COPY_SRC;
         let viewport = shared.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -237,6 +255,7 @@ impl Gpu {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: viewport.as_entire_binding() }],
         });
         Some(Self {
+            paced: wayland.then(|| window.clone()),
             surface,
             shared,
             config,
@@ -426,6 +445,9 @@ impl Gpu {
         gpu.queue.submit([encoder.finish()]);
         if gpu.failed() {
             return None;
+        }
+        if let Some(window) = &self.paced {
+            window.pre_present_notify();
         }
         gpu.queue.present(output);
         if let (Some(buf), Some(px)) = (readback, capture) {

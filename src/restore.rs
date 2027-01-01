@@ -601,6 +601,11 @@ fn visible(cell: &Cell) -> bool {
         || cell.extra.is_some()
 }
 
+/// Lo que pueden ocupar los enlaces de un volcado. La dirección se escribe cada vez que cambia el
+/// enlace: unos pocos bytes por celda la repetirían hasta llenar la memoria. Los demás se quedan
+/// en texto.
+const LINKS_MAX: usize = 4 * 1024 * 1024;
+
 fn write_link(out: &mut Vec<u8>, link: Option<&Hyperlink>) {
     use std::io::Write;
     match link {
@@ -623,6 +628,7 @@ pub fn dump<T: EventListener>(term: &Term<T>, end: i32) -> Vec<u8> {
     let mut out = Vec::new();
     let mut pen = Pen::PLAIN;
     let mut link: Option<Hyperlink> = None;
+    let mut link_bytes = 0usize;
     // Saltos de línea pendientes: solo se escriben si después viene algo.
     let mut newlines = 0usize;
     let mut started = false;
@@ -650,9 +656,11 @@ pub fn dump<T: EventListener>(term: &Term<T>, end: i32) -> Vec<u8> {
                 p.write(&mut out);
                 pen = p;
             }
-            let h = cell.hyperlink();
+            let h = cell.hyperlink().filter(|_| link_bytes < LINKS_MAX);
             if h != link {
+                let from = out.len();
                 write_link(&mut out, h.as_ref());
+                link_bytes += out.len() - from;
                 link = h;
             }
             // Un tabulador se queda en la celda donde empezó (para copiarlo), pero cada celda es
@@ -751,6 +759,21 @@ mod tests {
                 (0..g.columns()).map(ch).collect::<String>().trim_end().to_string()
             })
             .collect()
+    }
+
+    /// El enlace se pone una vez y el cursor salta una celda sí y otra no: cuatro bytes por cada
+    /// dirección que se escribe.
+    #[test]
+    fn links_cannot_blow_up_the_dump() {
+        let row = "x\x1b[C".repeat(50);
+        let input = format!("\x1b]8;;http://{}\x1b\\{}", "a".repeat(2000), format!("{row}\r\n").repeat(200));
+        let t = term(100, 6, input.as_bytes());
+        let out = dump(&t, 6);
+        assert!(out.len() < LINKS_MAX + 100_000, "{}", out.len());
+        // El texto está entero y el último enlace, cerrado.
+        let back = term(100, 6, &out);
+        assert_eq!(text(&t).concat().matches('x').count(), text(&back).concat().matches('x').count());
+        assert!(back.grid().cursor.template.hyperlink().is_none());
     }
 
     #[test]

@@ -25,7 +25,7 @@ use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, AnyProtocol, Bool, ClassBuilder, Sel};
 use objc2::{class, msg_send, sel, MainThreadMarker};
 use objc2_app_kit::NSView;
-use objc2_foundation::{NSPoint, NSProcessInfo, NSRect, NSSize, NSString};
+use objc2_foundation::{NSPoint, NSProcessInfo, NSRange, NSRect, NSSize, NSString};
 
 /// Lo que pasa en una vista.
 #[derive(Debug)]
@@ -627,7 +627,9 @@ extern "C-unwind" fn script_message(_this: &AnyObject, _: Sel, _ucc: *mut AnyObj
         let name: *mut NSString = msg_send![m, name];
         let is_picker = name.as_ref().is_some_and(|n| n.to_string() == PICKER_HANDLER);
         let body: *mut AnyObject = msg_send![m, body];
-        if let Some(body) = body.as_ref().and_then(|b| ns_string(b)) {
+        // El texto lo pone la página, que puede llamar por su cuenta a la consola.
+        if let Some(Ok(body)) = body.as_ref().filter(|b| b.downcast_ref::<NSString>().is_some()).map(|b| script_text(b))
+        {
             emit(view, if is_picker { Event::Picker(body) } else { Event::Console(body) });
         }
     }
@@ -2380,9 +2382,11 @@ impl View {
             let backing: f64 = window.as_ref().map_or(1.0, |w| msg_send![w, backingScaleFactor]);
             let bounds: NSRect = msg_send![&*self.view, bounds];
             let mut wide = bounds.size.width;
-            if let Some([x, y, w, h]) = rect {
-                // `rect` va en el sistema de la vista, que en WKWebView va de arriba abajo.
-                let r = NSRect::new(NSPoint::new(x, y), NSSize::new(w.max(1.0), h.max(1.0)));
+            if let Some(rect) = rect {
+                // `rect` va en el sistema de la vista, que en WKWebView va de arriba abajo. Lo dice
+                // la página: fuera de la vista no hay nada que capturar, solo memoria que gastar.
+                let [x, y, w, h] = within(rect, [bounds.size.width, bounds.size.height]);
+                let r = NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
                 let _: () = msg_send![&*config, setRect: r];
                 wide = r.size.width;
             }
@@ -2396,13 +2400,17 @@ impl View {
     /// Ejecuta en la página el cuerpo de una función asíncrona (`return`, `await`) y devuelve lo
     /// que devuelva, como texto. Si un cuerpo no es JavaScript válido (`SyntaxError`, que salta
     /// antes de ejecutar nada), prueba el siguiente. `done` se llama una vez, en el hilo principal.
-    pub fn eval(&self, bodies: Vec<String>, done: impl FnOnce(Result<String, String>) + 'static) {
-        run_js(self.view.clone(), bodies.into(), false, Box::new(done));
+    ///
+    /// `gesture`: cuenta como si lo hiciera el usuario (abrir ventanas, copiar…). Solo para lo que
+    /// actúa en la página: al mirarla se ejecuta también código suyo (los métodos que haya
+    /// cambiado), que se aprovecharía.
+    pub fn eval(&self, bodies: Vec<String>, gesture: bool, done: impl FnOnce(Result<String, String>) + 'static) {
+        run_js(self.view.clone(), bodies.into(), Run { isolated: false, gesture }, Box::new(done));
     }
 
     /// Igual que `eval`, pero en `WKContentWorld.defaultClientWorld` (aislado de los scripts de la página).
     pub fn eval_isolated(&self, bodies: Vec<String>, done: impl FnOnce(Result<String, String>) + 'static) {
-        run_js(self.view.clone(), bodies.into(), true, Box::new(done));
+        run_js(self.view.clone(), bodies.into(), Run { isolated: true, gesture: false }, Box::new(done));
     }
 }
 
@@ -2449,10 +2457,59 @@ impl Drop for View {
     }
 }
 
+/// La parte de `[x, y, ancho, alto]` que cae en una vista de `size`, de al menos un punto.
+fn within([x, y, w, h]: [f64; 4], [vw, vh]: [f64; 2]) -> [f64; 4] {
+    let side = |at: f64, len: f64, max: f64| {
+        let max = max.max(1.0);
+        let from = at.clamp(0.0, max - 1.0);
+        (from, (at + len).clamp(from + 1.0, max) - from)
+    };
+    let ((x, w), (y, h)) = (side(x, w, vw), side(y, h, vh));
+    [x, y, w, h]
+}
+
 type JsDone = Box<dyn FnOnce(Result<String, String>)>;
 
-fn run_js(view: Retained<AnyObject>, mut bodies: VecDeque<String>, isolated: bool, done: JsDone) {
-    let sel = sel!(callAsyncJavaScript:arguments:inFrame:inContentWorld:completionHandler:);
+/// Lo que puede devolver la página, en unidades UTF-16. Lo decide ella (también el JSON que arma
+/// midterm, si cambia `JSON.stringify`) y se convierte en el hilo de la ventana.
+const RESULT_MAX: usize = 2_000_000;
+
+/// Lo que se lee de una excepción de la página, que lleva el texto que ella quiera.
+const ERROR_MAX: usize = 10_000;
+
+/// Lo que devuelve un script, como texto. Una lista o un objeto no: su descripción puede ocupar
+/// mucho más que ellos (el mismo texto, repetido), y quien los quiere los pide en JSON.
+///
+/// # Safety
+/// `v` es un objeto vivo.
+unsafe fn script_text(v: &AnyObject) -> Result<String, String> {
+    if let Some(s) = v.downcast_ref::<NSString>() {
+        return if s.length() > RESULT_MAX {
+            Err("The page returned too much data.".into())
+        } else {
+            Ok(s.to_string())
+        };
+    }
+    // SAFETY: `isKindOfClass:` y `description` son de NSObject.
+    unsafe {
+        let simple = [class!(NSNumber), class!(NSNull), class!(NSDate)];
+        if !simple.iter().any(|&c| msg_send![v, isKindOfClass: c]) {
+            return Err("The script returned an object: use JSON.stringify.".into());
+        }
+        let d: *mut NSString = msg_send![v, description];
+        Ok(d.as_ref().map(|d| d.to_string()).unwrap_or_default())
+    }
+}
+
+/// Dónde se ejecuta un script (el mundo de la página o uno aislado) y si cuenta como un gesto.
+#[derive(Clone, Copy)]
+struct Run {
+    isolated: bool,
+    gesture: bool,
+}
+
+fn run_js(view: Retained<AnyObject>, mut bodies: VecDeque<String>, run: Run, done: JsDone) {
+    let sel = sel!(_callAsyncJavaScript:arguments:inFrame:inContentWorld:withUserGesture:completionHandler:);
     let world = AnyClass::get(c"WKContentWorld");
     // SAFETY: vista viva, hilo principal.
     let Some(world) = world.filter(|_| unsafe { responds(&view, sel) }) else {
@@ -2469,14 +2526,11 @@ fn run_js(view: Retained<AnyObject>, mut bodies: VecDeque<String>, isolated: boo
                 (Some(e), _) => {
                     let msg = error_text(e);
                     if msg.contains("SyntaxError") && !rest.is_empty() {
-                        return run_js(target.clone(), rest, isolated, done);
+                        return run_js(target.clone(), rest, run, done);
                     }
                     Err(msg)
                 },
-                (None, Some(v)) => Ok(ns_string(v).unwrap_or_else(|| {
-                    let d: *mut NSString = msg_send![v, description];
-                    d.as_ref().map(|d| d.to_string()).unwrap_or_default()
-                })),
+                (None, Some(v)) => script_text(v),
                 (None, None) => Ok("undefined".into()),
             }
         };
@@ -2486,15 +2540,16 @@ fn run_js(view: Retained<AnyObject>, mut bodies: VecDeque<String>, isolated: boo
     // argumentos. WebKit llama al bloque en el hilo principal.
     unsafe {
         let world: *mut AnyObject =
-            if isolated { msg_send![world, defaultClientWorld] } else { msg_send![world, pageWorld] };
+            if run.isolated { msg_send![world, defaultClientWorld] } else { msg_send![world, pageWorld] };
         let src = NSString::from_str(&body);
         let none: *mut AnyObject = std::ptr::null_mut();
         let _: () = msg_send![
             &*view,
-            callAsyncJavaScript: &*src,
+            _callAsyncJavaScript: &*src,
             arguments: none,
             inFrame: none,
             inContentWorld: world,
+            withUserGesture: run.gesture,
             completionHandler: &*block
         ];
     }
@@ -2613,18 +2668,25 @@ mod security_tests {
 /// # Safety
 /// `e` es un NSError vivo.
 unsafe fn error_text(e: &AnyObject) -> String {
+    let cut = |s: &NSString| {
+        let n = s.length().min(ERROR_MAX);
+        let mut units = vec![0u16; n];
+        // SAFETY: `n` unidades caben en `units` y están dentro del texto.
+        let _: () = unsafe { msg_send![s, getCharacters: units.as_mut_ptr(), range: NSRange::new(0, n)] };
+        String::from_utf16_lossy(&units)
+    };
     // SAFETY: métodos de NSError y NSDictionary.
     unsafe {
         let info: *mut AnyObject = msg_send![e, userInfo];
         if let Some(info) = info.as_ref() {
             let key = NSString::from_str("WKJavaScriptExceptionMessage");
             let m: *mut AnyObject = msg_send![info, objectForKey: &*key];
-            if let Some(m) = m.as_ref().and_then(|m| ns_string(m)) {
-                return m;
+            if let Some(m) = m.as_ref().and_then(|m| m.downcast_ref::<NSString>()) {
+                return cut(m);
             }
         }
         let d: *mut NSString = msg_send![e, localizedDescription];
-        d.as_ref().map(|d| d.to_string()).unwrap_or_else(|| "Unknown error.".into())
+        d.as_ref().map(cut).unwrap_or_else(|| "Unknown error.".into())
     }
 }
 
@@ -2655,6 +2717,16 @@ mod tests {
             .class()
             .instance_method(sel!(webView:didReceiveAuthenticationChallenge:completionHandler:))
             .is_some());
+    }
+
+    #[test]
+    fn captures_stay_inside_the_view() {
+        let size = [800.0, 600.0];
+        assert_eq!(within([10.0, 20.0, 30.0, 40.0], size), [10.0, 20.0, 30.0, 40.0]);
+        assert_eq!(within([-5.0, 590.0, 30.0, 40.0], size), [0.0, 590.0, 25.0, 10.0]);
+        assert_eq!(within([0.0, 0.0, 2e4, 2e4], size), [0.0, 0.0, 800.0, 600.0]);
+        assert_eq!(within([9e9, -9e9, 0.0, 0.0], size), [799.0, 0.0, 1.0, 1.0]);
+        assert_eq!(within([0.0, 0.0, 10.0, 10.0], [0.0, 0.0]), [0.0, 0.0, 1.0, 1.0]);
     }
 
     #[test]

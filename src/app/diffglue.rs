@@ -302,10 +302,10 @@ impl App {
             self.switch_to(id);
             for d in [&mut self.file_panel, &mut self.diff].into_iter().flatten() {
                 let Err(message) = d.stop_edit() else { continue };
-                eprintln!("midterm: {message}");
+                elog!("midterm: {message}");
                 match d.rescue() {
-                    Some(Ok(copy)) => eprintln!("midterm: {}", copy.display()),
-                    Some(Err(e)) => eprintln!("midterm: {e}"),
+                    Some(Ok(copy)) => elog!("midterm: {}", copy.display()),
+                    Some(Err(e)) => elog!("midterm: {e}"),
                     None => {},
                 }
             }

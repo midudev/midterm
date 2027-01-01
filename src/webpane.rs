@@ -20,6 +20,9 @@ use crate::layout::Rect;
 use crate::renderer::{L_PANE_UI, L_TERM, L_UI};
 use crate::web::WebView;
 
+/// La dirección más larga que se puede editar en la barra.
+const ADDRESS_MAX: usize = 16 * 1024;
+
 /// Lo que la App tiene que hacer tras un evento del panel.
 #[derive(Debug, PartialEq)]
 pub enum Intent {
@@ -148,7 +151,8 @@ impl WebPane {
 
     /// Empieza a escribir la dirección, con la actual seleccionada (⌘L o un clic en ella).
     pub fn edit_address(&mut self) {
-        let text = self.info().url.unwrap_or_default();
+        // La página le pone a su dirección el largo que quiera.
+        let text = self.info().url.filter(|u| u.len() <= ADDRESS_MAX).unwrap_or_default();
         let cursor = text.len();
         self.edit = Some(Edit { text, cursor, all: true });
     }
@@ -483,10 +487,7 @@ impl WebPane {
             }
             // Lo que cabe alrededor del cursor: se recorta por la izquierda hasta que se ve.
             let caret_room = 2.0 * s;
-            let mut start = 0;
-            while start < e.cursor && ctx.text_width_in(&e.text[start..e.cursor], style) > avail - caret_room {
-                start = next_char(&e.text, start);
-            }
+            let start = ctx.tail_start(&e.text[..e.cursor], avail - caret_room, style);
             let shown = ctx.fit(&e.text[start..], avail, style);
             if e.all {
                 let w = ctx.text_width_in(&shown, style).min(avail);

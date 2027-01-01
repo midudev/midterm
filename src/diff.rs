@@ -60,6 +60,12 @@ pub struct Line {
     end: u32,
     /// Estado del resaltado al empezar la línea.
     pub state: u8,
+    /// La última del fichero, sin salto al final.
+    no_eol: bool,
+    /// Acaba en `\r\n`: no se enseña, pero en el parche tiene que ir.
+    cr: bool,
+    /// No estaba en UTF-8: `text` lleva el carácter de sustitución.
+    lossy: bool,
     emph_start: u32,
     emph_len: u32,
 }
@@ -168,11 +174,24 @@ impl FileDiff {
     }
 
     fn push_line(&mut self, kind: Kind, old: u32, new: u32, text: &str) {
+        let cr = text.ends_with('\r');
         let text = text.strip_suffix('\r').unwrap_or(text);
         let start = self.text.len() as u32;
         self.text.push_str(text);
         let end = self.text.len() as u32;
-        self.lines.push(Line { kind, old, new, start, end, state: 0, emph_start: 0, emph_len: 0 });
+        self.lines.push(Line {
+            kind,
+            old,
+            new,
+            start,
+            end,
+            state: 0,
+            no_eol: false,
+            cr,
+            lossy: false,
+            emph_start: 0,
+            emph_len: 0,
+        });
         match kind {
             Kind::Add => self.added += 1,
             Kind::Del => self.removed += 1,
@@ -298,6 +317,7 @@ pub fn load(gen: u64, cwd: &Path) -> DiffSet {
             "--src-prefix=a/",
             "--dst-prefix=b/",
             "--ignore-submodules=dirty",
+            "--submodule=short",
             "--",
         ]
     };
@@ -341,7 +361,7 @@ pub fn load(gen: u64, cwd: &Path) -> DiffSet {
         other => other,
     };
     match diff {
-        Ok(out) => parse_unified(&String::from_utf8_lossy(&out), &mut set.files),
+        Ok(out) => parse_unified(&out, &mut set.files),
         Err(e) => set.error = Some(e),
     }
 
@@ -503,10 +523,15 @@ impl FileDiff {
         f.old_path = self.old_path.clone();
         f.lang = self.lang;
         f.heavy = self.heavy;
+        // El fichero que se edita está en UTF-8, pero lo que se le quitó puede que no.
+        let lossy: std::collections::HashSet<u32> = self.lines.iter().filter(|l| l.lossy).map(|l| l.old).collect();
         for h in hunks {
             let first = f.lines.len();
             for l in &h.lines {
                 f.push_line(l.kind, l.old, l.new, l.text);
+                if let Some(last) = f.lines.last_mut().filter(|l| l.old > 0 && lossy.contains(&l.old)) {
+                    last.lossy = true;
+                }
             }
             let old_start = h.lines.iter().find(|l| l.old > 0).map_or(0, |l| l.old);
             let old_len = h.lines.iter().filter(|l| !matches!(l.kind, Kind::Add)).count() as u32;
@@ -844,11 +869,15 @@ fn parse_range(s: &str) -> (u32, u32) {
     (start, len)
 }
 
-fn parse_unified(out: &str, files: &mut Vec<FileDiff>) {
+fn parse_unified(out: &[u8], files: &mut Vec<FileDiff>) {
     let mut cur: Option<FileDiff> = None;
     let (mut old_no, mut new_no) = (0u32, 0u32);
     let (mut old_left, mut new_left) = (0u32, 0u32);
-    for raw in out.split('\n') {
+    for raw in out.split(|&b| b == b'\n') {
+        let raw = String::from_utf8_lossy(raw);
+        // Solo copia la línea si ha tenido que cambiar algo.
+        let lossy = matches!(raw, std::borrow::Cow::Owned(_));
+        let raw = raw.as_ref();
         if old_left > 0 || new_left > 0 {
             let tag = raw.as_bytes().first().copied().unwrap_or(b' ');
             if let (Some(f), true) = (cur.as_mut(), matches!(tag, b' ' | b'-' | b'+' | b'\\')) {
@@ -871,7 +900,14 @@ fn parse_unified(out: &str, files: &mut Vec<FileDiff>) {
                         new_no += 1;
                         new_left = new_left.saturating_sub(1);
                     },
-                    _ => {},
+                    _ => {
+                        if let Some(l) = f.lines.last_mut() {
+                            l.no_eol = true;
+                        }
+                    },
+                }
+                if let Some(l) = f.lines.last_mut().filter(|_| lossy) {
+                    l.lossy = true;
                 }
                 if let Some(h) = f.hunks.last_mut() {
                     h.end = f.lines.len();
@@ -882,7 +918,11 @@ fn parse_unified(out: &str, files: &mut Vec<FileDiff>) {
             old_left = 0;
             new_left = 0;
         }
+        // «\ No newline at end of file», de la línea de antes.
         if raw.starts_with('\\') {
+            if let Some(l) = cur.as_mut().and_then(|f| f.lines.last_mut()) {
+                l.no_eol = true;
+            }
             continue;
         }
         if let Some(rest) = raw.strip_prefix("diff --git ") {
@@ -956,7 +996,7 @@ fn parse_unified(out: &str, files: &mut Vec<FileDiff>) {
 #[cfg(test)]
 pub fn from_unified(text: &str, sources: &[(&str, &str)]) -> DiffSet {
     let mut files = Vec::new();
-    parse_unified(text, &mut files);
+    parse_unified(text.as_bytes(), &mut files);
     for f in &mut files {
         if let Some((_, src)) = sources.iter().find(|(p, _)| *p == f.path) {
             f.source = Some(Source::new(src.to_string(), f.lang));
@@ -1011,7 +1051,10 @@ pub fn hunk_patch(file: &FileDiff, hi: usize) -> Option<String> {
         };
         out.push(prefix);
         out.push_str(file.text(line));
-        out.push('\n');
+        out.push_str(if line.cr { "\r\n" } else { "\n" });
+        if line.no_eol {
+            out.push_str("\\ No newline at end of file\n");
+        }
     }
     Some(out)
 }
@@ -1047,12 +1090,19 @@ pub fn apply_hunk(root: &Path, file: &FileDiff, hi: usize, stage: bool) -> Resul
     use std::io::Write;
     let bin = git_bin().ok_or_else(|| t(if cfg!(target_os = "macos") { S::GitMissingMac } else { S::GitMissing }))?;
     // Con un filtro del repo (anulado en `gitsafe`), lo que se ve aquí no es lo que git guarda.
-    if (stage || file.status != Status::Untracked) && crate::gitsafe::filtered(bin, root, &file.path)? {
+    if (stage || file.status != Status::Untracked) && crate::gitsafe::filtered(bin, root, &file.path, !stage)? {
         return Err(t(S::DiffRepoFilter).into());
+    }
+    // Se ha leído como UTF-8: lo que no lo era ya no está, y se escribiría el sustituto.
+    let lossy = |h: &Hunk| file.lines[h.first..h.end].iter().any(|l| l.lossy);
+    if file.status != Status::Untracked && file.hunks.get(hi).is_some_and(lossy) {
+        return Err(t(S::DiffNotUtf8).into());
     }
     if file.status == Status::Untracked {
         if stage {
             let mut add = crate::gitsafe::command(bin, root, &["add", "--", &file.path])?;
+            // Un fichero que se llame `*` es ese, no todos.
+            add.env("GIT_LITERAL_PATHSPECS", "1");
             return stdout(add.output().map_err(|e| format!("git: {e}"))?).map(|_| ());
         }
         return discard_untracked(root, file, crate::os::trash);
@@ -1152,10 +1202,72 @@ deleted file mode 100644
 \\ No newline at end of file
 ";
 
+    /// Aceptar o descartar un cambio deja los mismos bytes que había, o no deja nada.
+    #[test]
+    fn hunks_keep_every_byte() {
+        use crate::gitsafe::tests::run;
+        let Some(bin) = git_bin() else { return };
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        run(bin, dir, &["init", "-q"]);
+        run(bin, dir, &["config", "core.autocrlf", "false"]);
+        let commit = |files: &[(&str, &[u8])]| {
+            for (name, bytes) in files {
+                std::fs::write(dir.join(name), bytes).unwrap();
+            }
+            run(bin, dir, &["add", "."]);
+            run(bin, dir, &["-c", "user.name=a", "-c", "user.email=a@example.invalid", "commit", "-q", "-m", "i"]);
+        };
+        commit(&[
+            ("crlf", b"uno\r\ndos\r\n"),
+            ("end", b"uno\ndos"),
+            ("latin", b"uno\ndos\n"),
+            ("gone", b"uno\nni\xf1o\n"),
+            ("mark", "uno\n\u{fffd}\n".as_bytes()),
+        ]);
+        let new: [(&str, &[u8]); 5] = [
+            ("crlf", b"uno\r\ntres\r\n"),
+            ("end", b"uno\ntres"),
+            ("latin", b"uno\nni\xf1o\n"),
+            ("gone", b"uno\n"),
+            ("mark", "dos\n\u{fffd}\n".as_bytes()),
+        ];
+        for (name, bytes) in new {
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+        let set = load(1, dir);
+        let file = |name: &str| set.files.iter().find(|f| f.path == name).unwrap();
+        let index = |name: &str| git(dir, &["show", &format!(":{name}")]).unwrap();
+        // El carácter de sustitución escrito en el fichero es UTF-8 como otro cualquiera.
+        let mark = "uno\n\u{fffd}\n".as_bytes();
+        for (name, was, now) in
+            [("crlf", &b"uno\r\ndos\r\n"[..], new[0].1), ("end", b"uno\ndos", new[1].1), ("mark", mark, new[4].1)]
+        {
+            apply_hunk(dir, file(name), 0, true).unwrap();
+            assert_eq!(index(name), now, "{name}");
+            apply_hunk(dir, file(name), 0, false).unwrap();
+            assert_eq!(std::fs::read(dir.join(name)).unwrap(), was, "{name}");
+        }
+        for (name, was) in [("latin", &b"uno\ndos\n"[..]), ("gone", b"uno\nni\xf1o\n")] {
+            for stage in [true, false] {
+                assert_eq!(apply_hunk(dir, file(name), 0, stage), Err(t(S::DiffNotUtf8).into()));
+            }
+            assert_eq!(index(name), was);
+        }
+        // Un fichero nuevo entero, y uno que se llama como un patrón.
+        #[cfg(unix)]
+        {
+            std::fs::write(dir.join("*"), "x\n").unwrap();
+            let set = load(2, dir);
+            apply_hunk(dir, set.files.iter().find(|f| f.path == "*").unwrap(), 0, true).unwrap();
+            assert_eq!(index("latin"), b"uno\ndos\n");
+        }
+    }
+
     #[test]
     fn parses_unified_diff() {
         let mut files = Vec::new();
-        parse_unified(SAMPLE, &mut files);
+        parse_unified(SAMPLE.as_bytes(), &mut files);
         assert_eq!(files.len(), 5);
         let a = &files[0];
         assert_eq!(a.path, "src/a.ts");
@@ -1203,7 +1315,7 @@ deleted file mode 100644
     #[test]
     fn word_level_changes() {
         let mut files = Vec::new();
-        parse_unified(SAMPLE, &mut files);
+        parse_unified(SAMPLE.as_bytes(), &mut files);
         let f = &mut files[0];
         word_diff(f);
         let del = f.lines[1];
@@ -1233,7 +1345,7 @@ deleted file mode 100644
             let t = std::time::Instant::now();
             let set = load(1, Path::new(&repo));
             let lines: usize = set.files.iter().map(|f| f.lines.len()).sum();
-            eprintln!("load: {:?} — {} files, {} lines", t.elapsed(), set.files.len(), lines);
+            elog!("load: {:?} — {} files, {} lines", t.elapsed(), set.files.len(), lines);
         }
     }
 

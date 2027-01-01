@@ -119,6 +119,9 @@ pub fn find<T>(term: &Term<T>, top: i32, bottom: i32, need: usize) -> Vec<Url> {
     }
     let mut spots = Vec::new();
     let mut links: Vec<Hyperlink> = Vec::new();
+    // El de la celda anterior y su sitio en `links` (ninguno si no es web): casi siempre es el
+    // mismo, y mirar si una dirección vale es recorrerla entera.
+    let mut seen: Option<(Hyperlink, Option<usize>)>;
     while l <= bottom {
         let start = l;
         let mut end = l;
@@ -127,6 +130,7 @@ pub fn find<T>(term: &Term<T>, top: i32, bottom: i32, need: usize) -> Vec<Url> {
         }
         spots.clear();
         links.clear();
+        seen = None;
         for line in start..=end {
             let row = &grid[Line(line)];
             for col in 0..cols {
@@ -134,14 +138,19 @@ pub fn find<T>(term: &Term<T>, top: i32, bottom: i32, need: usize) -> Vec<Url> {
                 if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
                     continue;
                 }
-                let link =
-                    cell.hyperlink().filter(|h| web(h.uri())).map(|h| match links.iter().position(|x| *x == h) {
-                        Some(i) => i,
-                        None => {
-                            links.push(h);
+                let link = cell.hyperlink().and_then(|h| {
+                    if let Some((_, at)) = seen.as_ref().filter(|(s, _)| *s == h) {
+                        return *at;
+                    }
+                    let at = links.iter().position(|x| *x == h).or_else(|| {
+                        web(h.uri()).then(|| {
+                            links.push(h.clone());
                             links.len() - 1
-                        },
+                        })
                     });
+                    seen = Some((h, at));
+                    at
+                });
                 let wide = cell.flags.contains(Flags::WIDE_CHAR) && col + 1 < cols;
                 spots.push(Spot { c: cell.c, line, start: col, end: col + wide as usize, link });
             }

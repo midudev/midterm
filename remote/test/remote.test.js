@@ -167,7 +167,8 @@ test('push validates stored destinations again and never follows redirects', asy
   globalThis.fetch = async (target, init) => {
     calls++;
     expect(target).toBe('https://web.push.apple.com/test');
-    expect(init).toMatchObject({ redirect: 'error', method: 'POST' });
+    // `error` solo vale en Bun: en Workers, `fetch` lo rechaza y no sale ningún aviso.
+    expect(init).toMatchObject({ redirect: 'manual', method: 'POST' });
     expect(init.signal).toBeInstanceOf(AbortSignal);
     expect(init.body.length).toBeGreaterThan(payload.length);
     return new Response(null, { status: 201 });

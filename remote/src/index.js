@@ -23,9 +23,12 @@ const PUSH_PER_MINUTE = 30;
 const ROOM_IDLE_TTL_MS = 30 * 24 * 3600 * 1000;
 const MAX_PUSH_DATA = 3800;
 const PUSH_DATA = /^[A-Za-z0-9_-]{39,3800}$/;
-// Cada cuánto apunta una conexión lo que lleva gastado (en su `attachment`, que no se paga) y se
-// lo cuenta a su IP; y cada cuánto lo guarda la sala (que sí se paga: una fila).
+// Una conexión apunta lo que lleva gastado en cada mensaje (en su `attachment`, que no se paga): la
+// sala puede hibernar después de cualquiera. Cada cuánto se lo cuenta a su IP, y cada cuánto lo
+// guarda la sala (que sí se paga: una fila).
 const ACCOUNT_EVERY = 128;
+// Lo que cuenta a su IP un cambio de los avisos, que escribe varias filas.
+const CHANGE_UNITS = 128;
 const SAVE_EVERY = 50_000;
 // Al cerrarse una conexión se pierde su `attachment`: si llevaba esto sin guardar, se guarda.
 const SAVE_ON_CLOSE = 1000;
@@ -70,14 +73,14 @@ export class Room extends DurableObject {
     if (!me) {
       const saved = ws.deserializeAttachment();
       if (!saved) return null;
-      me = { day: 0, messages: 0, bytes: 0, ...saved, units: 0, budget: {} };
+      me = { day: 0, messages: 0, bytes: 0, units: 0, ...saved, budget: {} };
       this.sockets.set(ws, me);
     }
     return me;
   }
 
   save(ws, me) {
-    const { units: _, budget: __, ...saved } = me;
+    const { budget: _, ...saved } = me;
     ws.serializeAttachment(saved);
   }
 
@@ -91,26 +94,39 @@ export class Room extends DurableObject {
     me.bytes += size;
     me.units += 1 + Math.floor(size / UNIT_BYTES);
     const over = overToday(this.usage);
-    if (me.units >= ACCOUNT_EVERY || over) {
-      this.save(ws, me);
-      // Sin esperar la respuesta: el mensaje siguiente adelantaría a este.
-      const units = me.units;
-      me.units = 0;
-      this.ctx.waitUntil(allowed(this.env.TRAFFIC, me.ip, units).then((ok) => ok || ws.close(1008, 'limit')));
+    const units = me.units >= ACCOUNT_EVERY || over ? me.units : 0;
+    me.units -= units;
+    this.save(ws, me);
+    if (units) {
+      this.charge(ws, me, units);
       if (over || me.messages >= SAVE_EVERY) await this.saveUsage();
     }
     return !over;
   }
 
-  /** Guarda lo gastado hoy. Una vez cada `SAVE_EVERY` mensajes: nunca por mensaje. */
-  async saveUsage() {
-    await this.ctx.storage.put('usage', this.usage, { allowUnconfirmed: true });
+  /** Se lo cuenta a su IP, sin esperar la respuesta: el mensaje siguiente adelantaría a este. */
+  charge(ws, me, units) {
+    this.ctx.waitUntil(allowed(this.env.TRAFFIC, me.ip, units).then((ok) => ok || ws.close(1008, 'limit')));
+  }
+
+  /**
+   * Guarda lo gastado hoy, junto con `more`. Una vez cada `SAVE_EVERY` mensajes: nunca por mensaje.
+   * Lo que llevaba apuntado cada conexión ya va en la cuenta: al despertar se sumaría otra vez. Lo
+   * que falta por contar a su IP (`units`) sigue ahí.
+   */
+  async checkpoint(more) {
+    const saved = this.ctx.storage.put({ ...more, usage: this.usage }, { allowUnconfirmed: !more });
     for (const ws of this.ctx.getWebSockets()) {
       const me = this.me(ws);
       if (!me?.messages) continue;
       me.messages = me.bytes = 0;
       this.save(ws, me);
     }
+    await saved;
+  }
+
+  async saveUsage() {
+    await this.checkpoint();
     await this.keep();
   }
 
@@ -197,10 +213,13 @@ export class Room extends DurableObject {
         if (!subs.some((s) => s.endpoint === endpoint && s.keys.p256dh === keys.p256dh && s.keys.auth === keys.auth)) {
           if (this.usage.changes >= DAY_LIMITS.changes) return;
           this.usage.changes++;
+          // `forget` y abrir otra sala ponen la cuenta de la sala a cero; la de su IP, no. Sin
+          // esperar: otro móvil podría cambiar la lista mientras tanto.
+          this.charge(ws, me, CHANGE_UNITS);
           const rest = subs.filter((s) => s.endpoint !== endpoint);
           rest.unshift({ endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth } });
-          const next = { subs: rest.slice(0, MAX_SUBS), usage: this.usage };
-          await this.ctx.storage.put(stored ? next : { ...next, vapid });
+          const next = { subs: rest.slice(0, MAX_SUBS) };
+          await this.checkpoint(stored ? next : { ...next, vapid });
           await this.keep();
         }
         ws.send(JSON.stringify({ t: 'subbed' }));
@@ -209,6 +228,7 @@ export class Room extends DurableObject {
         if (!subs?.length) return;
         const next = subs.filter((s) => s.endpoint !== m.endpoint);
         if (next.length === subs.length) return;
+        this.charge(ws, me, CHANGE_UNITS);
         if (next.length) await this.ctx.storage.put('subs', next);
         else await this.ctx.storage.delete('subs');
       }
@@ -224,17 +244,24 @@ export class Room extends DurableObject {
     this.keys = null;
     me.vapid = undefined;
     this.save(ws, me);
-    if (!(await this.ctx.storage.list({ limit: 1 })).size) return;
+    // Sin avisos no hay nada que borrar: la cuenta del día no dice nada de nadie.
+    const stored = await this.ctx.storage.get(['vapid', 'subs']);
+    if (!stored.size) return;
+    // Se cuenta a su IP, pero nunca se niega.
+    this.charge(ws, me, CHANGE_UNITS);
     await this.ctx.storage.deleteAll();
     // Repetirlo no pone la cuenta a cero: si hoy ha gastado bastante, queda la cuenta (sin nada de
     // sus móviles) hasta que acabe el día.
     if (this.usage.changes < 5 && this.usage.messages < SAVE_EVERY) return;
-    await this.ctx.storage.put('usage', this.usage);
+    await this.checkpoint();
     await this.ctx.storage.setAlarm(Date.now() + DAY_MS);
   }
 
   async webSocketClose(ws) {
     const me = this.me(ws);
+    // Lo que le faltaba por contar a su IP se iría con la conexión.
+    if (me?.units) this.ctx.waitUntil(allowed(this.env.TRAFFIC, me.ip, me.units));
+    if (me) me.units = 0;
     if (me?.day === this.usage.day && me.messages >= SAVE_ON_CLOSE) await this.saveUsage();
     if (me?.role === 'host') {
       if (!this.host(ws)) this.toPhones({ t: 'host', on: false });

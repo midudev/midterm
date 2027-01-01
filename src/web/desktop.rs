@@ -196,6 +196,10 @@ impl WebView {
         done(Err(unavailable()));
     }
 
+    pub fn look(&self, bodies: Vec<String>, done: impl FnOnce(Result<String, String>) + 'static) {
+        self.eval(bodies, done);
+    }
+
     pub fn eval(&self, _bodies: Vec<String>, done: impl FnOnce(Result<String, String>) + 'static) {
         done(Err(unavailable()));
     }

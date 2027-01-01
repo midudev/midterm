@@ -268,7 +268,7 @@ impl Voice {
     pub fn event(&mut self, ev: Event) -> Update {
         #[cfg(feature = "bench")]
         if std::env::var_os("MIDTERM_VOICE_LOG").is_some() && !matches!(ev, Event::Tick) {
-            eprintln!("voice {:?} {ev:?}", self.phase);
+            elog!("voice {:?} {ev:?}", self.phase);
         }
         match ev {
             Event::Permission if self.phase == Phase::Asking => match self.proceed() {
@@ -431,7 +431,7 @@ impl Voice {
             c
         });
         if let Err(why) = listening {
-            eprintln!("voice: {why}");
+            elog!("voice: {why}");
             return Err(Problem::NoMic);
         }
         self.engine = Some(mic);

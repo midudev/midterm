@@ -961,8 +961,14 @@ impl WebView {
     /// Ejecuta en la página el cuerpo de una función asíncrona (`return`, `await`) y devuelve lo
     /// que devuelva, como texto. Si un cuerpo no es JavaScript válido (`SyntaxError`, que salta
     /// antes de ejecutar nada), prueba el siguiente. `done` se llama una vez, en el hilo principal.
+    /// Para la página es un gesto del usuario: solo para actuar en ella (ver `look`).
     pub fn eval(&self, bodies: Vec<String>, done: impl FnOnce(Result<String, String>) + 'static) {
-        self.view.eval(bodies, done);
+        self.view.eval(bodies, true, done);
+    }
+
+    /// Como `eval`, para mirar la página: nada de lo que haga ella mientras cuenta como un gesto.
+    pub fn look(&self, bodies: Vec<String>, done: impl FnOnce(Result<String, String>) + 'static) {
+        self.view.eval(bodies, false, done);
     }
 
     /// Activa el selector visual «Apunta y pide» sobre la página en un `WKContentWorld` aislado.

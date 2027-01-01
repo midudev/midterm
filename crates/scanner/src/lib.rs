@@ -566,8 +566,18 @@ fn parse_status(payload: &[u8]) -> Option<ScanEvent> {
         return Some(ScanEvent::StatusQuery);
     }
     let (mut state, mut task, mut info) = (None, String::new(), StatusInfo::default());
+    // Un salto de línea separa dos órdenes y un tabulador dos palabras: quitarlos sin más metería la
+    // segunda en el comentario de la primera (`ls # todo`) o las juntaría.
     let text = |v: &[u8]| {
-        let s: String = String::from_utf8_lossy(v).chars().filter(|c| !c.is_control()).take(500).collect();
+        let s = String::from_utf8_lossy(v);
+        let s = s.trim().chars().map(|c| match c {
+            '\n' => '⏎',
+            '\t' => '⇥',
+            _ => c,
+        });
+        // Ni los que cambian el sentido del texto: la orden se leería en otro orden.
+        let bidi = |c: char| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        let s: String = s.filter(|c| !c.is_control() && !bidi(*c)).take(500).collect();
         (!s.trim().is_empty()).then(|| s.trim().to_string())
     };
     for field in payload.split(|b| *b == b':') {
@@ -1081,6 +1091,15 @@ mod tests {
                 st("", ProgramState::Idle),
             ]
         );
+    }
+
+    /// Lo que se ve al pedir permiso es lo que se ejecuta: nada se junta ni cambia de orden.
+    #[test]
+    fn a_command_is_not_rearranged() {
+        // «ls⏎rm⇥-rf x», con U+061C y U+202E antes de la `x`.
+        let (_, ev) = run(&[b"\x1b]7501;state=blocked:msg=bHMKcm0JLXJmINic4oCueA==\x07"]);
+        let [ScanEvent::Status { info, .. }] = &ev[..] else { panic!("{ev:?}") };
+        assert_eq!(info.msg.as_deref(), Some("ls⏎rm⇥-rf x"));
     }
 
     #[test]

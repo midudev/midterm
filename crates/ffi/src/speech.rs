@@ -518,7 +518,10 @@ pub fn feed_file(path: &Path, feed: Arc<Feed>, alive: Arc<AtomicBool>, samples: 
             let file = match file {
                 Ok(f) => f,
                 Err(e) => {
-                    eprintln!("voice: no se puede leer {path}: {}", e.localizedDescription());
+                    let _ = std::io::Write::write_fmt(
+                        &mut std::io::stderr(),
+                        format_args!("voice: no se puede leer {path}: {}\n", e.localizedDescription()),
+                    );
                     return;
                 },
             };

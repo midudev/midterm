@@ -178,9 +178,9 @@ pub fn window_shot(window: &Window, path: &str) {
             let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
             out.extend_from_slice(&rgb);
             let _ = std::fs::write(path, out);
-            eprintln!("shot: {w}x{h}");
+            elog!("shot: {w}x{h}");
         },
-        Err(e) => eprintln!("shot: {e}"),
+        Err(e) => elog!("shot: {e}"),
     }
 }
 

@@ -749,10 +749,16 @@ impl Pane {
             #[cfg(windows)]
             let directory = pty.directory.clone();
             let feeder = inbox.clone();
-            std::thread::Builder::new()
-                .name(format!("pty-read-{id}"))
-                .stack_size(64 * 1024)
-                .spawn(move || pty_reader(reader, &feeder))?;
+            #[cfg(target_os = "linux")]
+            let shell = ShellExit::watch(rustix::process::Pid::from_child(pty.child()));
+            std::thread::Builder::new().name(format!("pty-read-{id}")).stack_size(64 * 1024).spawn(move || {
+                pty_reader(
+                    reader,
+                    #[cfg(target_os = "linux")]
+                    shell,
+                    &feeder,
+                )
+            })?;
             std::thread::Builder::new().name(format!("pty-parse-{id}")).stack_size(256 * 1024).spawn(move || {
                 reader_loop(
                     id,
@@ -1160,10 +1166,64 @@ impl Inbox {
     }
 }
 
+/// En macOS el PTY se cierra al acabar la shell. En Linux sigue abierto mientras lo tenga cualquier
+/// otro proceso: con un servidor en segundo plano, `exit` dejaría la pestaña puesta, y cerrarla,
+/// sus hilos y su historial en memoria hasta que acabase el servidor. Aquí se mira también la shell.
+#[cfg(target_os = "linux")]
+struct ShellExit {
+    /// Ninguno si el kernel no lo tiene (Linux < 5.3): entonces solo cuenta el PTY.
+    pidfd: Option<std::os::fd::OwnedFd>,
+    /// Ya ha acabado: hasta cuándo se lee lo que quede.
+    until: Option<Instant>,
+}
+
+#[cfg(target_os = "linux")]
+impl ShellExit {
+    /// Con la shell acabada, el último texto ya está en el PTY: se lee hasta que no haya más durante
+    /// `QUIET`, y como mucho `LAST` (lo que siga escribiendo otro proceso no tiene fin).
+    const QUIET: Duration = Duration::from_millis(100);
+    const LAST: Duration = Duration::from_secs(2);
+
+    fn watch(shell: rustix::process::Pid) -> Self {
+        let pidfd = rustix::process::pidfd_open(shell, rustix::process::PidfdFlags::empty()).ok();
+        ShellExit { pidfd, until: None }
+    }
+
+    /// Espera a que haya algo que leer en `pty`. False: la shell ha acabado y ya no queda nada suyo.
+    fn wait(&mut self, pty: &std::fs::File) -> bool {
+        use rustix::event::{poll, PollFd, PollFlags, Timespec};
+        let Some(pidfd) = &self.pidfd else { return true };
+        loop {
+            let mut fds = [PollFd::new(pty, PollFlags::IN), PollFd::new(pidfd, PollFlags::IN)];
+            let (watched, quiet) = match self.until {
+                Some(until) if Instant::now() >= until => return false,
+                Some(_) => (1, Some(Timespec { tv_sec: 0, tv_nsec: Self::QUIET.subsec_nanos().into() })),
+                None => (2, None),
+            };
+            match poll(&mut fds[..watched], quiet.as_ref()) {
+                Ok(0) => return false,
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(_) => return true,
+                Ok(_) => {},
+            }
+            if !fds[1].revents().is_empty() {
+                self.until = Some(Instant::now() + Self::LAST);
+            }
+            if !fds[0].revents().is_empty() {
+                return true;
+            }
+        }
+    }
+}
+
 /// Lee el PTY sin parar y lo deja en `inbox`; al cerrarse, lo marca.
-fn pty_reader(mut reader: std::fs::File, inbox: &Inbox) {
+fn pty_reader(mut reader: std::fs::File, #[cfg(target_os = "linux")] mut shell: ShellExit, inbox: &Inbox) {
     let mut buf = vec![0u8; 64 * 1024];
     loop {
+        #[cfg(target_os = "linux")]
+        if !shell.wait(&reader) {
+            break;
+        }
         let n = match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,
@@ -1669,6 +1729,35 @@ mod tests {
     use alacritty_terminal::event::VoidListener;
     use alacritty_terminal::index::{Column, Line, Point};
     use std::sync::mpsc;
+
+    /// Un servidor en segundo plano sigue teniendo abierto el terminal: el panel se cierra igual al
+    /// salir de la shell, con todo lo que escribió.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_left_behind_does_not_keep_the_pane_open() {
+        let script = "trap '' HUP; sleep 20 & seq 20000; echo fin; exit";
+        let options = tty::Options {
+            shell: Some(tty::Shell::new("/bin/sh".into(), vec!["-c".into(), script.into()])),
+            ..Default::default()
+        };
+        let pty = tty::new(&options, window_size(Dims { cols: 80, rows: 24 }, (8.0, 16.0)), 0).unwrap();
+        let flags = rustix::fs::fcntl_getfl(pty.file()).unwrap();
+        rustix::fs::fcntl_setfl(pty.file(), flags - rustix::fs::OFlags::NONBLOCK).unwrap();
+        let (inbox, mut all, mut part) = (Arc::new(Inbox::default()), Vec::new(), Vec::new());
+        let (reader, feeder) = (pty.file().try_clone().unwrap(), inbox.clone());
+        let shell = ShellExit::watch(rustix::process::Pid::from_child(pty.child()));
+        let start = Instant::now();
+        std::thread::spawn(move || pty_reader(reader, shell, &feeder));
+        while let Taken::Data = inbox.take(&mut part, None) {
+            all.append(&mut part);
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+        assert!(
+            all.ends_with(b"20000\r\nfin\r\n"),
+            "{}",
+            String::from_utf8_lossy(&all[all.len().saturating_sub(40)..])
+        );
+    }
 
     #[cfg(unix)]
     #[test]

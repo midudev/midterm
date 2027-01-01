@@ -82,6 +82,10 @@ verify() {
       exit 1
     fi
     while IFS= read -r -d '' f; do
+      # `grep -F` busca cada línea por separado: con un salto en el nombre bastaría con que una de
+      # ellas estuviera en las sumas.
+      [[ ${f##*/} != *[!A-Za-z0-9._+~-]* ]] ||
+        { printf 'Nombre no permitido: %q\n' "$f" >&2; rm -f "$known"; exit 1; }
       sum=$(sha256sum -- "$f" | cut -d' ' -f1)
       grep -qxF "$sum  ${f##*/}" "$known" ||
         { echo "$f no está en ninguna suma firmada" >&2; rm -f "$known"; exit 1; }

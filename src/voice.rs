@@ -23,7 +23,7 @@ macro_rules! vlog {
     ($($t:tt)*) => {
         #[cfg(feature = "bench")]
         if std::env::var_os("MIDTERM_VOICE_LOG").is_some() {
-            eprintln!("voice: {}", format!($($t)*));
+            elog!("voice: {}", format!($($t)*));
         }
     };
 }
