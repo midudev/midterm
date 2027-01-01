@@ -1,0 +1,61 @@
+# Abre una shell real de WSL 1 y 2 por ConPTY. Crea y borra las distribuciones, así que solo se
+# ejecuta en una máquina desechable de Actions.
+#
+# wsl.exe se queda a veces esperando a su servicio, y ni el límite del paso lo corta: sus procesos
+# heredan la salida del runner. Por eso cada orden lleva su propio plazo y escribe en un fichero, y
+# si se pasa se reinicia el servicio y se repite una vez.
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+Set-Location "$PSScriptRoot/.."
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+    throw 'WSL tests need a fresh GitHub-hosted runner'
+}
+$env:WSL_UTF8 = '1'
+$root = Join-Path $env:RUNNER_TEMP "MidtermCI-$env:GITHUB_RUN_ID"
+$image = 'https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/alpine-minirootfs-3.25.1-x86_64.tar.gz'
+
+class TimedOut : Exception { TimedOut([string]$m) : base($m) {} }
+
+# Con ShellExecute el proceso no hereda los canales del runner.
+function Invoke-Limited([string]$Name, [int]$Seconds, [string]$Command) {
+    $out = "$root-out.txt"
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $p = Start-Process $env:ComSpec -ArgumentList "/d /s /c ""$Command > ""$out"" 2>&1""" -WindowStyle Hidden -PassThru
+    $null = $p.Handle
+    $done = $p.WaitForExit($Seconds * 1000)
+    if (!$done) { taskkill.exe /T /F /PID $p.Id | Out-Null }
+    $text = if (Test-Path $out) { Get-Content -Raw -ErrorAction SilentlyContinue $out } else { '' }
+    Write-Host ("{0,-22} {1,5:n1} s" -f $Name, $timer.Elapsed.TotalSeconds)
+    if (!$done) { Write-Host $text; throw [TimedOut]::new("$Name timed out after $Seconds s") }
+    if ($p.ExitCode) { Write-Host $text; throw "$Name failed with $($p.ExitCode)" }
+}
+
+function Reset-Wsl {
+    Get-Process wsl, wslhost, wslrelay, wslservice, msrdc -ErrorAction SilentlyContinue |
+        Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep 1
+}
+
+function Test-Distribution([int]$Version, [int]$Attempt) {
+    $name = "MidtermCI-$env:GITHUB_RUN_ID-$Version-$Attempt"
+    try {
+        Invoke-Limited "WSL $Version import" 40 "wsl.exe --import $name ""$root-$Version-$Attempt"" ""$root.tar.gz"" --version $Version"
+        $env:MIDTERM_TEST_WSL_DISTRO = $name
+        Invoke-Limited "WSL $Version terminal" 60 'cargo test --locked --target x86_64-pc-windows-msvc --bin midterm pane::windows::tests::wsl_conpty -- --exact --ignored'
+    } finally {
+        try { Invoke-Limited "WSL $Version unregister" 20 "wsl.exe --unregister $name" } catch { Write-Host "::notice::$_" }
+    }
+}
+
+Invoke-WebRequest $image -OutFile "$root.tar.gz" -ConnectionTimeoutSeconds 15 -OperationTimeoutSeconds 30 -MaximumRetryCount 3
+if ((Get-FileHash "$root.tar.gz").Hash -ne 'b1382140c8e6c1b83d2aa7a1e2f1ea96d049110e9e75f79ea64af63ec0fa5a53') {
+    throw 'Unexpected Alpine image digest'
+}
+foreach ($version in 1, 2) {
+    try { Test-Distribution $version 1 } catch [TimedOut] {
+        Write-Host "::warning::$_ Restarting WSL."
+        Get-Process wsl*, vm* -ErrorAction SilentlyContinue | Format-Table Id, ProcessName, StartTime | Out-Host
+        Reset-Wsl
+        Test-Distribution $version 2
+    }
+}
