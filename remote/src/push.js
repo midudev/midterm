@@ -91,7 +91,9 @@ export async function sendPush(sub, payload, { vapid, subject, topic, urgency = 
     Urgency: urgency,
   };
   if (topic) headers.Topic = topic.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32);
-  const res = await fetch(sub.endpoint, { method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.timeout(10000) });
+  // «manual» y no «error», que Workers rechaza sin llegar a salir. Tampoco sigue la redirección: el
+  // 3xx es un envío fallido más.
+  const res = await fetch(sub.endpoint, { method: 'POST', headers, body, redirect: 'manual', signal: AbortSignal.timeout(10000) });
   return res.status;
 }
 

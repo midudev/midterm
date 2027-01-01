@@ -163,9 +163,8 @@ test('messages are counted without a write each, and hibernating does not reset 
   await relay.flood(host, 49_000);
   expect(relay.writes).toBe(2); // la cuenta y la alarma que la borrará
   expect(relay.stored.get('usage').messages).toBeGreaterThanOrEqual(50_000);
-  // Lo que aún no estaba apuntado (menos de 128 mensajes) es lo único que se pierde.
   await relay.wake();
-  expect(relay.room.usage.messages).toBeGreaterThan(50_280 - 128);
+  expect(relay.room.usage.messages).toBe(50_280);
   // Un mensaje grande pesa como varios para su IP.
   const before = relay.traffic.reduce((n, m) => n + m.delta, 0);
   setSystemTime(new Date(Date.now() + 1000));
@@ -175,6 +174,33 @@ test('messages are counted without a write each, and hibernating does not reset 
   await relay.flood(host, 200);
   await relay.pending;
   expect(host.code).toBe(1008);
+});
+
+test('going quiet before each count does not hide the traffic', async () => {
+  const relay = new Relay();
+  const host = await relay.join('host');
+  for (let i = 0; i < 10; i++) {
+    await relay.flood(host, 127);
+    await relay.wake();
+  }
+  expect(relay.room.usage.messages).toBe(1270);
+  expect(relay.traffic).toHaveLength(9);
+});
+
+test('starting a room over does not make its writes free', async () => {
+  const relay = new Relay();
+  const host = await relay.join('host');
+  const phone = await relay.join('phone');
+  for (let i = 0; i < 5; i++) {
+    for (let j = 0; j < 4; j++) await relay.room.webSocketMessage(phone, sub(j));
+    await relay.room.webSocketMessage(host, '{"t":"forget"}');
+    await relay.wake();
+  }
+  expect(relay.traffic.reduce((n, m) => n + m.delta, 0)).toBeGreaterThanOrEqual(20 * 128);
+  relay.overTraffic = true;
+  await relay.room.webSocketMessage(phone, sub());
+  await relay.pending;
+  expect(phone.code).toBe(1008);
 });
 
 test('a room that spends its day is closed until the next one', async () => {
