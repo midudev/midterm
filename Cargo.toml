@@ -149,8 +149,8 @@ codegen-units = 16
 panic = "abort"
 strip = true
 
-# Las descargas de macOS, Linux y Windows conservan LTO completa; las unidades de `release`
-# paralelizan la fase previa antes de fundir todo el programa en un solo módulo.
+# La descarga de macOS lleva LTO completa; las unidades de `release` paralelizan la fase previa
+# antes de fundir todo el programa en un solo módulo. Las de Linux y Windows, la fina (packages.yml).
 [profile.production]
 inherits = "release"
 lto = "fat"

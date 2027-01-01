@@ -13,9 +13,6 @@ Set-Location "$PSScriptRoot/.."
 $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
 if ($version -notmatch '^(\d+\.\d+\.\d+)(?:-[0-9A-Za-z.]+)?$') { throw "Invalid version $version" }
 $numeric = $Matches[1]
-if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
-    throw "Cargo.toml ($version) does not match $env:GITHUB_REF_NAME"
-}
 $dist = (New-Item -ItemType Directory -Force target/dist).FullName
 $temp = (New-Item -ItemType Directory -Force "target/win-$Arch").FullName
 $base = "$dist/Midterm-$version-windows-$Arch"
@@ -77,8 +74,9 @@ if ($Step -ne 'Build') {
     $compression = if ($CargoProfile -eq 'dev') { 'none' } else { 'high' }
     & $candle -nologo -arch $Arch "-dVersion=$numeric" "-dLicense=$temp/license.rtf" "-dExe=$base.exe" "-dCompression=$compression" -out "$temp/midterm.wixobj" assets/windows/midterm.wxs
     if ($LASTEXITCODE) { throw 'WiX compiler failed' }
-    # Las reglas de Windows Installer (ICE) se comprueban en x64: el .wxs es el mismo.
-    $checks = @(if ($Arch -eq 'arm64') { '-sval' })
+    # Las reglas de Windows Installer (ICE) se comprueban en cada cambio, en x64 y con dev: el .wxs
+    # es siempre el mismo.
+    $checks = @(if ($Arch -eq 'arm64' -or $CargoProfile -ne 'dev') { '-sval' })
     & $light @checks -nologo -ext WixUIExtension -cultures:en-us -spdb -out "$base.msi" "$temp/midterm.wixobj"
     if ($LASTEXITCODE) { throw 'WiX linker failed' }
     Get-FileHash "$base.exe", "$base.msi" -Algorithm SHA256

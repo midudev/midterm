@@ -1,0 +1,215 @@
+# Lo que se distribuye en Linux (.deb, .rpm, Arch, AppImage y .tar.gz) y Windows (.exe y .msi), para
+# x86_64 y arm64, sin firmar.
+#
+# - En una rama release/vX.Y.Z, que sube scripts/release.sh antes de crear la etiqueta: los recoge
+#   release.yml, que los firma y los adjunta a la release. Así se compila mientras el Mac prueba y
+#   notariza, y un fallo no gasta la versión.
+# - A mano (Actions → Packages → Run workflow): se quedan como artefactos del run.
+#
+# Nada de aquí restaura la caché de Actions: cualquier job de main puede escribir en ella, y lo que
+# saliera de ahí acabaría firmado (ver scripts/ci.test.js). Se reutiliza lo que compiló la última
+# release (ver release-build). Las pruebas van en otros flujos, con caché, porque un job puede
+# cambiar los artefactos de su propia ejecución.
+name: Packages
+
+on:
+  push:
+    branches: ["release/v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  # Con qué se compila lo que se distribuye.
+  RUST_VERSION: "1.101.0"
+  # La completa tarda el doble y usa un solo núcleo. Sin diferencia en caudal ni fps, y el ejecutable
+  # crece entre un 4 y un 9 %.
+  CARGO_PROFILE_PRODUCTION_LTO: thin
+
+jobs:
+  linux:
+    name: Linux package (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      # glibc 2.35, la más antigua que se admite: así los binarios valen en las distribuciones
+      # posteriores. Ver scripts/package-linux.sh y docs/linux.md.
+      IMAGE: ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
+      TOOLCHAIN: 1.101.0-${{ matrix.arch }}-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # El contenedor solo compila, empaqueta y prueba. Lo demás se baja fuera, a la vez.
+      - parallel:
+          - name: Start Ubuntu 22.04 with what the build needs
+            run: |
+              mkdir -p ~/.cargo/registry
+              docker run --detach --name build --volume "$PWD:/src" --workdir /src \
+                --volume "$HOME/.cargo/registry:/root/.cargo/registry" \
+                --volume "$HOME/.rustup/toolchains:/toolchains:ro" \
+                --env PATH="/toolchains/$TOOLCHAIN/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+                --env CARGO_TERM_COLOR --env CARGO_PROFILE_PRODUCTION_LTO --env DEBIAN_FRONTEND=noninteractive \
+                "$IMAGE" sleep infinity
+              docker exec build sh -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+                build-essential pkg-config curl ca-certificates libfontconfig-dev libfreetype-dev libssl-dev >/dev/null'
+          - name: Install the Rust version of the releases
+            run: rustup toolchain install "$TOOLCHAIN" --profile minimal --no-self-update
+          - uses: ./.github/actions/release-build
+            with:
+              name: release-build-linux-${{ matrix.arch }}
+              target: ${{ matrix.arch }}-unknown-linux-gnu
+
+      - parallel:
+          - name: Build
+            run: docker exec build cargo build --profile production --locked
+          - name: Install what packaging and its tests need
+            run: |
+              docker exec build sh -c 'apt-get install -y -qq --no-install-recommends file imagemagick \
+                libxkbcommon0 libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxrandr2 libxi6 \
+                fonts-dejavu-core xvfb xauth xdotool >/dev/null'
+
+      - name: Package
+        run: docker exec --env NO_BUILD=1 build scripts/package-linux.sh
+
+      - parallel:
+          - name: Replace and relaunch the tarball and AppImage in Xvfb
+            run: docker exec build scripts/test-update-linux.sh
+          - name: Approve just one clipboard request in Xvfb
+            run: docker exec build scripts/test-clipboard-linux.sh
+          - name: Check the minimum glibc on the built binary
+            run: |
+              required=$(readelf --version-info target/production/midterm | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+              echo "Highest required symbol version is $required"
+              test -n "$required"
+              test "$(printf '%s\n' "$required" GLIBC_2.35 | sort -Vu | tail -1)" = GLIBC_2.35
+          - name: Pack this build for the next release
+            run: scripts/pack-release-build.sh release-build-linux-${{ matrix.arch }} target/production
+          # Si algo de este trabajo falla, release.yml no coge nada de él.
+          - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: midterm-linux-${{ matrix.arch }}
+              retention-days: 7
+              path: target/dist/*
+              if-no-files-found: error
+
+      - parallel:
+          - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            continue-on-error: true
+            with:
+              retention-days: 90
+              archive: false
+              path: target/release-build-linux-${{ matrix.arch }}.target.tar.zst
+          - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            continue-on-error: true
+            with:
+              retention-days: 90
+              archive: false
+              path: target/release-build-linux-${{ matrix.arch }}.registry.tar.zst
+
+  windows:
+    name: Windows package (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      # El disco local del runner: desempaqueta las dependencias en 7 s, no en 30.
+      CARGO_HOME: D:\cargo
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      # actions/checkout tarda aquí 14 s, contando lo que limpia al acabar.
+      - name: Check out
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git init -q
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" fetch -q --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+
+      - parallel:
+          - name: Install the Rust version of the releases
+            run: |
+              $toolchain = "$env:RUST_VERSION-${{ matrix.target }}"
+              # La imagen suele traer la última estable. Si es la misma, se ahorran 12 s.
+              $stable = "stable-${{ matrix.target }}"
+              $manifest = "$(rustup show home)/toolchains/$stable/lib/rustlib/multirust-channel-manifest.toml"
+              if ((Test-Path $manifest) -and (Select-String -Quiet -SimpleMatch "version = `"$env:RUST_VERSION (" $manifest)) {
+                $toolchain = $stable
+              } else {
+                rustup toolchain install $toolchain --profile minimal --no-self-update
+                if ($LASTEXITCODE) { exit $LASTEXITCODE }
+              }
+              "RUSTUP_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+          - uses: ./.github/actions/release-build
+            with:
+              name: release-build-windows-${{ matrix.arch }}
+              target: ${{ matrix.target }}
+
+      - name: Build and verify the portable executable
+        run: ./scripts/package-windows.ps1 -Arch ${{ matrix.arch }} -Step Build
+
+      - parallel:
+          - name: Launch the app with Direct3D 12 and CPU rendering
+            run: ./scripts/test-windows.ps1 -Arch ${{ matrix.arch }}
+          - name: Make the per-user MSI installer
+            run: ./scripts/package-windows.ps1 -Arch ${{ matrix.arch }} -Step Installer
+          - name: Pack this build for the next release
+            shell: bash
+            run: >-
+              scripts/pack-release-build.sh release-build-windows-${{ matrix.arch }}
+              target/production target/${{ matrix.target }}/production
+
+      # Si algo de este trabajo falla, release.yml no coge nada de él.
+      - parallel:
+          - name: Install and remove the MSI
+            run: ./scripts/test-windows.ps1 -Arch ${{ matrix.arch }} -Installer
+          - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: midterm-windows-${{ matrix.arch }}
+              retention-days: 7
+              path: |
+                target/dist/*.exe
+                target/dist/*.msi
+              if-no-files-found: error
+          - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            continue-on-error: true
+            with:
+              retention-days: 90
+              archive: false
+              path: target/release-build-windows-${{ matrix.arch }}.target.tar.zst
+          - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            continue-on-error: true
+            with:
+              retention-days: 90
+              archive: false
+              path: target/release-build-windows-${{ matrix.arch }}.registry.tar.zst

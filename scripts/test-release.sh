@@ -12,7 +12,7 @@ sandbox=$(mktemp -d)
 trap 'rm -rf "$sandbox"' EXIT
 export sandbox
 export PATH="$sandbox/bin:$PATH"
-export MIDTERM_TAP_REPO=midudev/homebrew-tap
+export MIDTERM_TAP_REPO=midudev/homebrew-tap MIDTERM_POLL=0
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_TEMPLATE_DIR=
 export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.org
@@ -33,17 +33,36 @@ case "$1 $2" in
   'api repos/midudev/homebrew-tap') [ "${NO_TAP:-0}" != 1 ] && echo true ;;
   'run list')
     [ "$5 $6 $7" = '--event push --commit' ]
-    [ "$8" = "$(git --git-dir="$(git remote get-url origin)" rev-parse "refs/tags/v$VERSION^{commit}")" ]
+    # Solo release.yml corre en la etiqueta. Los demás, antes de que exista, en la rama.
+    ref=release/v$VERSION
+    [ "$4" != release.yml ] || ref=v$VERSION
+    case "${14}" in *"== \"$ref\""*) ;; *) exit 1 ;; esac
+    remote=$(git remote get-url origin)
+    [ "$8" = "$(git --git-dir="$remote" rev-parse -q --verify "refs/tags/v$VERSION^{commit}" ||
+      git --git-dir="$remote" rev-parse "refs/heads/$ref")" ]
     case "$4" in
       checks.yml) echo 41 ;;
-      linux-packages.yml) echo 42 ;;
-      windows-packages.yml) echo 43 ;;
+      linux-checks.yml) echo 42 ;;
+      windows-checks.yml) echo 43 ;;
+      packages.yml) echo 44 ;;
+      release.yml) echo 45 ;;
       *) exit 1 ;;
     esac ;;
-  'run watch')
+  'run view')
     touch "watched-$3"
-    echo "Viendo $3"
-    [ "$3" != "${FAIL_RUN:-}" ] ;;
+    echo "Viendo $3" >&2
+    [ "${4:-}" = --json ] || exit 0
+    job='"status":"completed"' state=completed end=success
+    if [ "$3" = "${FAIL_RUN:-}" ]; then
+      end=failure
+    elif [ "$3" = "${STUCK_RUN:-}" ] && [ ! -e "relaunched-$3" ]; then
+      job='"status":"in_progress","startedAt":"2027-01-01T00:00:00Z"' state=in_progress end=
+    fi
+    echo "{\"status\":\"$state\",\"conclusion\":\"$end\",\"jobs\":[{$job}]}" | jq -r "$7" ;;
+  'api --silent')
+    [ "$3 $4 $5" = "-X POST repos/{owner}/{repo}/actions/runs/${STUCK_RUN:-}/force-cancel" ]
+    touch "cancelled-$STUCK_RUN" ;;
+  'run rerun') [ "$4" = --failed ] && [ -e "cancelled-$3" ] && touch "relaunched-$3" ;;
   'release create') touch draft ;;
   'release upload') test -f draft && test -s "$4" && test -s "$5" ;;
   'release view')
@@ -151,17 +170,32 @@ base=$(git rev-parse HEAD)
 expect_failure() {
   if ./scripts/release.sh "$@" >log 2>&1; then echo "Éxito inesperado: $*" >&2; exit 1; fi
 }
+# Un fallo antes de la etiqueta no deja nada: ni commit, ni rama en GitHub, ni versión gastada.
+untouched() {
+  [ "$(git rev-parse HEAD)" = "$base" ]
+  git diff --exit-code HEAD
+  [ -z "$(git tag)" ]
+  [ "$(git ls-remote origin | cut -f2 | sort | xargs)" = 'HEAD refs/heads/main' ]
+  [ ! -e draft ]
+}
 FAIL_BUILD=1 expect_failure 9.9.9
 [ -f attempted ] && [ "$(cat attempted)" = 9.9.9 ] || { cat log; exit 1; }
-[ "$(git rev-parse HEAD)" = "$base" ]
-git diff --exit-code HEAD
-[ -z "$(git tag)" ]
+untouched
+for run in 41 42 43 44; do
+  FAIL_RUN=$run expect_failure "$VERSION"
+  grep -q "Viendo $run" log || { cat log; exit 1; }
+  untouched
+done
+rm watched-*
 
 echo SHA256SUMS >packages
 echo SHA256SUMS.asc >>packages
 # Una subida incompleta no debe publicar aunque ya existan las sumas.
 NO_BUILD=1 NO_NOTARIZE=1 expect_failure "$VERSION"
-[ -e watched-41 ] && [ -e watched-42 ] && [ -e watched-43 ] && [ -e draft ] && [ ! -e published ] || { cat log; exit 1; }
+[ "$(echo watched-*)" = 'watched-41 watched-42 watched-43 watched-44 watched-45' ] && [ -e draft ] && [ ! -e published ] ||
+  { cat log; exit 1; }
+# Al crear la etiqueta se borra la rama donde se ha compilado.
+[ "$(git ls-remote --heads origin | cut -f2)" = refs/heads/main ]
 expect_failure --tap "$VERSION"
 for arch in aarch64 x86_64; do
   deb=amd64
@@ -217,7 +251,7 @@ check_rejection() (
       mv changed "$sums"
       gpg --batch --yes --armor --detach-sign "$sums" ;;
     team) export MIDTERM_TEAM_ID=WRONG ;;
-    41|42|43) export FAIL_RUN=$1 ;;
+    45) export FAIL_RUN=$1 ;;
     mac) export FAIL_RUN=41 ;;
     *) exit 1 ;;
   esac
@@ -228,11 +262,11 @@ check_rejection() (
   fi
   case "$1" in
     msi|zip|missing|duplicate) grep -q 'SHA-256 incorrecto' log ;;
-    41|42|43|mac) grep -q "Viendo $FAIL_RUN" log ;;
+    45|mac) grep -q "Viendo $FAIL_RUN" log ;;
   esac
   [ -e draft ] && [ ! -e published ]
 )
-scenarios=(msi signature zip missing duplicate team 41 42 43 mac)
+scenarios=(msi signature zip missing duplicate team 45 mac)
 checks=()
 for scenario in "${scenarios[@]}"; do
   check_rejection "$scenario" &
@@ -249,7 +283,7 @@ done
 [ "$failed" = 0 ] || exit 1
 # El modo de emergencia debe poder terminar con Linux pendiente y sin los demás paquetes.
 mv packages pending
-PREVIEW=true FAIL_RUN=42 ./scripts/release.sh --publish "$VERSION" --macos-only
+PREVIEW=true FAIL_RUN=45 ./scripts/release.sh --publish "$VERSION" --macos-only
 [ -e published ] && [ ! -e draft ]
 mv pending packages
 mv published draft
@@ -269,23 +303,24 @@ grep -q 'distribución pública de Linux en pkg.midudev.com' private-log
 git -C tap.git show main:Casks/midterm.rb >midterm.rb
 grep -Fq "$(cut -d' ' -f1 "target/dist/$ZIP.sha256")" midterm.rb
 grep -Fq "version \"$VERSION\"" midterm.rb
-# Aunque estén todos los binarios, un fallo de la web o macOS debe dejar el borrador sin publicar.
-git init -q --bare -b main checks.git
-git remote set-url origin "$sandbox/checks.git"
+# Con Linux y Windows rotos, --macos-only deja el borrador con la app de macOS.
+git init -q --bare -b main mac.git
+git remote set-url origin "$sandbox/mac.git"
 git tag -d "v$VERSION" >/dev/null
 git push -qu origin main
-mv published before-checks
-FAIL_RUN=41 expect_failure "$VERSION"
-[ -e draft ] && [ ! -e published ] || { cat log; exit 1; }
+mv published before-mac
+FAIL_RUN=44 ./scripts/release.sh --draft "$VERSION" --macos-only
+[ -e draft ] && [ ! -e published ]
 mv draft published
-# Ensayo completo de la orden única, incluida la actualización idempotente del tap.
+# Ensayo completo de la orden única, incluida la actualización idempotente del tap. La máquina de
+# Windows se queda colgada, así que se repite.
 git init -q --bare -b main auto.git
 git remote set-url origin "$sandbox/auto.git"
 git tag -d "v$VERSION" >/dev/null
 git push -qu origin main
 mv published previous
-./scripts/release.sh "$VERSION"
-[ -e published ]
+STUCK_RUN=43 ./scripts/release.sh "$VERSION"
+[ -e published ] && [ -e relaunched-43 ]
 [ "$(git -C tap.git rev-list --count main)" = 1 ]
 # Nunca editar notas ni sobrescribir el ZIP si se publicó durante la compilación.
 git init -q --bare -b main raced.git

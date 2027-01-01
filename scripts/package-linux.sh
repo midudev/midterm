@@ -11,7 +11,7 @@
 #   scripts/package-linux.sh              compila en production y empaqueta
 #   NO_BUILD=1 scripts/package-linux.sh   reutiliza target/production/midterm
 #
-# Lo usa .github/workflows/linux-packages.yml en un Ubuntu 22.04: se compila en la glibc más
+# Lo usa .github/workflows/packages.yml en un Ubuntu 22.04: se compila en la glibc más
 # antigua que se admite, así vale en las posteriores. Necesita Rust, las cabeceras (ver
 # docs/linux.md), curl, file e ImageMagick; nFPM, linuxdeploy y appimagetool los baja con su
 # suma SHA-256 comprobada.

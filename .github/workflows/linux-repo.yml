@@ -31,7 +31,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    # La clave de firma y el token de R2, en los secretos de este entorno (ver linux-packages.yml).
+    # La clave de firma y el token de R2, en los secretos de este entorno (ver release.yml).
     environment: release
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
@@ -45,41 +45,44 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install the repository tools
-        run: |
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            apt-utils createrepo-c rpm pacman-package-manager makepkg libarchive-tools zstd >/dev/null
+      - parallel:
+          - name: Install the repository tools
+            run: |
+              # Sin rehacer el índice de los manuales, que tarda más que la instalación.
+              sudo rm -f /var/lib/man-db/auto-update
+              sudo apt-get update -qq
+              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+                apt-utils createrepo-c rpm pacman-package-manager makepkg libarchive-tools zstd >/dev/null
 
-      - name: Download the packages of the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          published=$(gh release view "$TAG" --json isDraft,isPrerelease,tagName \
-            --jq 'select(.isDraft == false and .isPrerelease == false) | .tagName')
-          test "$published" = "$TAG"
-          gh release download "$TAG" --dir dist \
-            --pattern '*.deb' --pattern '*.rpm' --pattern '*.pkg.tar.zst' --pattern '*.pkg.tar.zst.sig' \
-            --pattern SHA256SUMS --pattern SHA256SUMS.asc
-          version=${TAG#v}
-          for arch in x86_64 aarch64; do
-            deb=amd64
-            if [ "$arch" = aarch64 ]; then deb=arm64; fi
-            test -s "dist/midterm_${version}-1_$deb.deb"
-            test -s "dist/midterm-$version-1.$arch.rpm"
-            test -s "dist/midterm-$version-1-$arch.pkg.tar.zst"
-            test -s "dist/midterm-$version-1-$arch.pkg.tar.zst.sig"
-          done
-          ls -la dist
+          - name: Download the packages of the release
+            env:
+              GH_TOKEN: ${{ github.token }}
+              GH_REPO: ${{ github.repository }}
+            run: |
+              [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+              published=$(gh release view "$TAG" --json isDraft,isPrerelease,tagName \
+                --jq 'select(.isDraft == false and .isPrerelease == false) | .tagName')
+              test "$published" = "$TAG"
+              gh release download "$TAG" --dir dist \
+                --pattern '*.deb' --pattern '*.rpm' --pattern '*.pkg.tar.zst' --pattern '*.pkg.tar.zst.sig' \
+                --pattern SHA256SUMS --pattern SHA256SUMS.asc
+              version=${TAG#v}
+              for arch in x86_64 aarch64; do
+                deb=amd64
+                if [ "$arch" = aarch64 ]; then deb=arm64; fi
+                test -s "dist/midterm_${version}-1_$deb.deb"
+                test -s "dist/midterm-$version-1.$arch.rpm"
+                test -s "dist/midterm-$version-1-$arch.pkg.tar.zst"
+                test -s "dist/midterm-$version-1-$arch.pkg.tar.zst.sig"
+              done
+              ls -la dist
 
-      - name: Download the repositories
-        env: &storage
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_ENDPOINT_URL: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
-        run: aws s3 sync "$BUCKET" repo --no-progress --only-show-errors
+          - name: Download the repositories
+            env: &storage
+              AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+              AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+              AWS_ENDPOINT_URL: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+            run: aws s3 sync "$BUCKET" repo --no-progress --only-show-errors
 
       - name: Verify the existing packages before signing
         run: scripts/linux-repo.sh verify repo
