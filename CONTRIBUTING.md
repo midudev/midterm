@@ -1,6 +1,6 @@
 # Contributing to Midterm
 
-Thanks for helping. English and Spanish are both welcome in issues, pull requests and discussions. Code comments are in Spanish.
+Thanks for helping. English and Spanish are both welcome in issues and pull requests. Code comments are in Spanish.
 
 - **Bugs and ideas:** open an [issue](https://github.com/midudev/midterm/issues). For anything larger than a small fix, describe it there first so we can agree on the approach before you write code.
 - **Security problems:** follow [SECURITY.md](SECURITY.md) instead of opening a public issue.

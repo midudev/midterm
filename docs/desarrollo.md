@@ -56,6 +56,8 @@ Los títulos de nivel 3 agrupan las funciones por tema y los de nivel 4 crean de
 | Fichero | Qué hace |
 |---|---|
 | `pane.rs` | PTY y shell (hilos de lectura y escritura bloqueantes), estado del terminal. En Windows, `pane/windows.rs` elige el perfil y `crates/ffi/src/win32/pty.rs` gestiona ConPTY |
+| `guard.rs` | Límites entre el parser de ANSI y el emulador: repeticiones y marcas apiladas en una celda |
+| `pane/outbox.rs` | Colas con tope de lo que un programa provoca: respuestas del terminal y avisos al hilo principal |
 | `agents.rs` | Qué agente corre en un panel: el grupo de procesos en primer plano del PTY y el ejecutable y los argumentos de cada proceso (`KERN_PROCARGS2`) |
 | `logos.rs` / `crates/icons` | Iconos de la interfaz, trazados SVG de agentes y tecnologías, rasterizador con antialiasing/degradados/desenfoque y catálogo de ficheros (`midterm-icons`) |
 | `scanner.rs` / `crates/scanner` | Intercepta OSC 133 y marca el prompt dentro de la propia rejilla; recoge el estado de Claude Code (OSC 7501) y el progreso (OSC 9;4); reconoce XTVERSION para contestarla (`midterm-scanner`) |
@@ -63,6 +65,7 @@ Los títulos de nivel 3 agrupan las funciones por tema y los de nivel 4 crean de
 | `renderer.rs` | El frame (rectángulos y glifos instanciados, en capas) y la caché de glifos, con atlas que crecen bajo demanda. macOS usa Metal y Core Animation. Linux usa Vulkan mediante wgpu (`renderer/linux/gpu.rs`). Windows usa Direct3D 12 (`renderer/windows/gpu.rs` y `crates/ffi/src/win32/d3d12.rs`). Los tres comparten el renderizador por CPU (`renderer/soft.rs`) |
 | `font.rs` | Fuentes vía `crossfont` (CoreText en macOS, fontconfig y FreeType en Linux, DirectWrite en Windows) y reserva automática para emoji y CJK |
 | `boxdraw.rs` | Caracteres de caja y bloque dibujados a mano |
+| `gitsafe.rs` | Git sobre repositorios ajenos: sin hooks, filtros ni órdenes que defina el repo. Toda llamada a git pasa por aquí |
 | `diff.rs` | Pide los cambios a `git` en paralelo, parsea el diff y calcula las palabras que cambian |
 | `diffview.rs` | Panel de cambios: filas virtualizadas, cabecera fija, contexto desplegable, teclado y ratón |
 | `filetree.rs` | Ficheros del proyecto para la barra lateral: carpetas, `git status` y `check-ignore` en otro hilo, la lista para el buscador y el logo de cada fichero. La vista es `sidebar/tree.rs` |
@@ -86,9 +89,12 @@ Los títulos de nivel 3 agrupan las funciones por tema y los de nivel 4 crean de
 | `agentstatus.rs` | Estado de cada agente (OSC 7501 o, si no lo cuenta, por su salida) |
 | `ports.rs` | Puertos en escucha con `ffi::proc` (sin `lsof`), su proceso y carpeta, y si hablan HTTP (título y framework) |
 | `web.rs` | El navegador (`web/macos.rs`): `WKWebView` cargado con `dlopen` y creado al usarlo, con clases de Objective‑C hechas en tiempo de ejecución (atajos, foco y avisos de navegación). En Linux y Windows se abre el navegador externo (`web/desktop.rs`) |
+| `web/picker.js` | El selector de elementos de la página, en un mundo aislado y solo con eventos del usuario |
 | `webpane.rs` | El panel del navegador: la barra (atrás, adelante, recargar, la dirección editable) y el aviso cuando no carga |
 | `app/webglue.rs` | El navegador dentro de la App: la página encima de cada panel tras cada frame, el foco, y los servidores de los terminales que se abren solos |
 | `procs.rs` | Tus procesos con `ffi::proc` (libproc en macOS, `/proc` en Linux, Win32 en Windows): CPU por diferencia entre lecturas, memoria, arranque, puertos, y la CPU y memoria de la máquina |
+| `aside.rs` | Preguntas al disco desde el hilo de la interfaz, con un plazo |
+| `rescue.rs` | Copias de lo editado que no se ha podido guardar (`recovered/`) |
 | `redact.rs` | Modo directo: encuentra los secretos de una línea, de un fichero o de la rejilla visible (juntando las filas partidas), sin expresiones regulares |
 | `keycast.rs` | Modo directo: el visor de las teclas pulsadas, con su fundido |
 | `app/procglue.rs` | El panel de procesos dentro de la App: lecturas mientras se ve, filas con la pestaña que los lanzó y pararlos |

@@ -1,6 +1,6 @@
 # Reporting a security issue
 
-Open a [private vulnerability report](https://github.com/midudev/midterm/security/advisories/new) on GitHub. If you cannot use it, email [the Midterm maintainer](mailto:miduga@gmail.com) with **Midterm security** in the subject. English and Spanish are both welcome. Only the latest release receives security fixes. Please keep security reports out of public issues and pull requests while the issue is being investigated.
+Open a [private vulnerability report](https://github.com/midudev/midterm/security/advisories/new) on GitHub. If you cannot use it, email [the Midterm maintainer](mailto:miduga@gmail.com) with **Midterm security** in the subject. English and Spanish are both welcome. Please keep security reports out of public issues and pull requests while the issue is being investigated.
 
 Include the Midterm version (`midterm --version`), operating system, CPU architecture, installation method, what you expected and a minimal way to reproduce the problem using disposable data.
 
@@ -26,7 +26,7 @@ The [package signing key](assets/linux/midterm.asc) has fingerprint `D275 7C92 0
 
 ## Informar de un problema de seguridad
 
-Abre un [aviso privado de vulnerabilidad](https://github.com/midudev/midterm/security/advisories/new) en GitHub. Si no puedes usarlo, escribe al [responsable de Midterm](mailto:miduga@gmail.com) con el asunto **Midterm seguridad**. Solo la última versión recibe arreglos de seguridad. Indica la versión, el sistema, la arquitectura, cómo lo instalaste y cómo reproducir el problema con datos de prueba. Evita publicar los detalles en una incidencia o un PR mientras se investiga.
+Abre un [aviso privado de vulnerabilidad](https://github.com/midudev/midterm/security/advisories/new) en GitHub. Si no puedes usarlo, escribe al [responsable de Midterm](mailto:miduga@gmail.com) con el asunto **Midterm seguridad**. Indica la versión, el sistema, la arquitectura, cómo lo instalaste y cómo reproducir el problema con datos de prueba. Evita publicar los detalles en una incidencia o un PR mientras se investiga.
 
 Excluye enlaces de vinculación, códigos QR, claves, tokens, historiales y registros de agentes. Revisa las capturas antes de enviarlas. Si se ha compartido un enlace de vinculación, revoca el acceso desde el ordenador.
 
