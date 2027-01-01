@@ -340,17 +340,25 @@ fn hard_wraps<T>(term: &Term<T>, mask: &mut Mask, first: i32, last: i32) {
     // Columnas en las que cambia el fondo: los bordes de un panel que no los dibuja.
     let mut shades: Vec<usize> = Vec::new();
     let mut shade_index = vec![0];
+    let mut pieces: Vec<Segment> = Vec::new();
+    let mut piece_index = vec![0];
     for l in top..=bottom {
         let row = &grid[Line(l)];
         segments(row, 0..cols, EDGE_SLACK, |s| all.push(s));
         index.push(all.len());
         shades.extend((1..cols).filter(|&c| back(&row[Column(c)]) != back(&row[Column(c - 1)])));
         shade_index.push(shades.len());
+        spaced(row, |s| pieces.push(s));
+        piece_index.push(pieces.len());
     }
     let row = |l: i32| &all[index[(l - top) as usize]..index[(l - top) as usize + 1]];
     let below = |l: i32, to: usize| row(l).iter().find(|s| s.to == to).copied();
     let shade = |l: i32| &shades[shade_index[(l - top) as usize]..shade_index[(l - top) as usize + 1]];
 
+    let columns = |l: i32| {
+        let i = usize::try_from(l - top).ok()?;
+        pieces.get(*piece_index.get(i)?..*piece_index.get(i + 1)?)
+    };
     let mut edges: Vec<usize> = Vec::new();
     let mut wraps = Wraps { term, mask, first, last, bottom, text: Vec::new(), cells: Vec::new() };
     for l in top..=last.min(bottom - 1) {
@@ -363,6 +371,20 @@ fn hard_wraps<T>(term: &Term<T>, mask: &mut Mask, first: i32, last: i32) {
             wraps.follow(*seg, l, |line| {
                 below(line, seg.to).filter(|n| seg.to < cols || seg.end == cols || n.start >= 2)
             });
+        }
+        // Columnas separadas solo por espacios: nada dice dónde acaba cada una, así que lo de debajo
+        // tiene que empezar donde la de arriba y parecer parte de una clave.
+        if let Some((here, next)) = columns(l).zip(columns(l + 1)) {
+            for seg in here.iter().filter(|s| here.len() > 1 || next.len() > 1 || s.start > 0) {
+                let below = |line: i32| {
+                    let n = columns(line)?.iter().find(|n| n.start == seg.start && n.end <= seg.end)?;
+                    let word = (n.start..n.end).map(|c| grid[Line(line)][Column(c)].c).take_while(|c| *c > ' ');
+                    key_piece(word, line == l + 1).then_some(*n)
+                };
+                if below(l + 1).is_some() {
+                    wraps.follow(*seg, l, below);
+                }
+            }
         }
         // Un panel sin bordes: el fondo cambia en las mismas columnas de las dos filas. Así, el de un
         // trozo resaltado dentro del panel no cuenta, salvo que acabe igual en las dos: por eso se
@@ -394,6 +416,42 @@ fn hard_wraps<T>(term: &Term<T>, mask: &mut Mask, first: i32, last: i32) {
             }
         }
     }
+}
+
+/// Trozos de texto de una fila separados por dos espacios o más, o por un borde.
+fn spaced(row: &Row<Cell>, mut found: impl FnMut(Segment)) {
+    let (mut start, mut end, mut gaps) = (0, 0, false);
+    for c in 0..=row.len() {
+        let ch = if c < row.len() { row[Column(c)].c } else { '│' };
+        let blank = ch <= ' ' && !row[Column(c)].flags.contains(Flags::WIDE_CHAR_SPACER);
+        if end > 0 && (border(ch) || (blank && c > end)) {
+            found(Segment { start, end, to: end, full: true, solid: !gaps });
+            (end, gaps) = (0, false);
+        } else if !blank && !border(ch) {
+            if end == 0 {
+                start = c;
+            } else if end < c {
+                gaps = true;
+            }
+            end = c + 1;
+        }
+    }
+}
+
+/// ¿Puede ser `word` un trozo de clave? El primero, con mayúsculas, minúsculas y números: un hash, una
+/// fecha o una ruta no lo son. Del resto basta con que lleve algún número.
+fn key_piece(word: impl Iterator<Item = char>, first: bool) -> bool {
+    let (mut upper, mut lower, mut digit, mut len) = (false, false, false, 0);
+    for c in word {
+        if !(c.is_ascii_alphanumeric() || "-_+/=.".contains(c)) {
+            return false;
+        }
+        upper |= c.is_ascii_uppercase();
+        lower |= c.is_ascii_lowercase();
+        digit |= c.is_ascii_digit();
+        len += 1;
+    }
+    digit && (!first || (upper && lower && len >= 8))
 }
 
 /// Trozos de texto de las columnas `span` de una fila, entre sus bordes verticales.
@@ -1255,14 +1313,39 @@ mod tests {
         assert_eq!(got[1], "    hola();      ••••••••••••••••••••••••••    limpio");
         assert_eq!(got[2], "}                •••• y sigue");
 
-        // El mismo texto sin panel: son columnas sueltas, y solo se tapa lo que se reconoce solo.
-        let got = screen(60, &["a      usa sk-proj-abcDEF12345678", "b      90abcdefGHIJklmnopQRSTuvwx"]);
-        assert_eq!(got[1], "b      90abcdefGHIJklmnopQRSTuvwx");
         // Dentro del panel, pero la clave acaba lejos de su borde.
         let key = "ghp_0123456789abcdefghijABCDEFGHIJ0123";
         let rows =
             [format!("x {panel} {key}            {off}"), format!("y {panel} {:<50} {off}", "942d864a3f8e2b1c0d9e")];
         assert_eq!(screen(60, &[&rows[0], &rows[1]])[1], "y  942d864a3f8e2b1c0d9e");
+    }
+
+    #[test]
+    fn keys_split_in_columns_separated_by_spaces_are_hidden() {
+        // Sin borde ni fondo: el resto empieza donde la columna y parece de una clave.
+        let got = screen(
+            60,
+            &[
+                "main.rs    usa sk-proj-abcDEF12345678    git status",
+                "lib.rs     90abcdefGHIJklmnopQRSTuvwx    limpio",
+                "           12ab y sigue",
+            ],
+        );
+        assert_eq!(got[0], "main.rs    usa ••••••••••••••••••••••    git status");
+        assert_eq!(got[1], "lib.rs     ••••••••••••••••••••••••••    limpio");
+        assert_eq!(got[2], "           •••• y sigue");
+        // El trozo de arriba no se reconoce solo.
+        let got = screen(60, &["a      la clave es ghp_0123", "b      456789abcdefghijABCDEFGHIJ0123"]);
+        assert_eq!(got[1], "b      456789abcdefghijABCDEFGHIJ0123", "no cabía en la columna de arriba");
+        let got =
+            screen(60, &["a      la clave es de ghp_0123", "b      456789abcdefghABCDEFGHI", "c      JKLMNOP0123"]);
+        assert_eq!(got, ["a      la clave es de ••••••••", "b      •••••••••••••••••••••••", "c      •••••••••••"]);
+        // Una tabla: debajo de la clave hay hashes, fechas, rutas y texto.
+        let key = "ghp_0123456789abcdefghijABCDEFGHIJ0123";
+        for next in ["942d864a3f8e2b1c0d9e8f7a6b5c4d3e", "2027-01-01T10:20:30", "src/redact.rs", "Ninguna", "HOST_2"] {
+            let rows = [format!("uno    {key}    ok"), format!("dos    {next:<38}    ok")];
+            assert_eq!(screen(60, &[&rows[0], &rows[1]])[1], rows[1]);
+        }
     }
 
     #[test]
