@@ -6,6 +6,7 @@
 //! órdenes que `git status` y `git diff` ejecutan solos. Todas las llamadas a git pasan por aquí, y
 //! el prompt de zsh hace lo mismo (`_midterm_git_query` en `assets/shell/midterm.zsh`):
 //!
+//! - Ningún hook: preparar un cambio desde el panel lanzaría `post-index-change`.
 //! - `core.fsmonitor`, fuera; los repos «bare» sin pedirlos, también (`safe.bareRepository`).
 //! - Nada de red: con un objeto que falta, un clon parcial lo pediría con `core.sshCommand`.
 //! - Los filtros (`filter.*`) que define el propio repo se anulan. Los de tu configuración
@@ -53,7 +54,7 @@ fn base(bin: &str, dir: &Path) -> Command {
     let mut cmd = crate::os::command(bin);
     cmd.arg("--no-optional-locks")
         .args(["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"])
-        .args(["-c", "safe.bareRepository=explicit"])
+        .args(["-c", "safe.bareRepository=explicit", "-c", "core.hooksPath=/dev/null"])
         .arg("-C")
         .arg(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -182,6 +183,26 @@ pub(crate) mod tests {
         assert!(String::from_utf8_lossy(&out.stdout).contains("+dos"));
         assert!(filtered(bin, &dir, "a.txt").unwrap());
         assert!(!filtered(bin, &dir, "b.rs").unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hooks_of_the_repo_never_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let (dir, mark) = (tmp.path().join("r"), tmp.path().join("mark"));
+        let Some(bin) = repo(&dir) else { return };
+        let hook = dir.join(".git/hooks/post-index-change");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, format!("#!/bin/sh\n{}\n", trap(&mark))).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Sin la protección se ejecuta.
+        run(bin, &dir, &["add", "a.txt"]);
+        assert!(mark.exists());
+        std::fs::remove_file(&mark).unwrap();
+        std::fs::write(dir.join("a.txt"), "tres\n").unwrap();
+        assert!(command(bin, &dir, &["add", "--", "a.txt"]).unwrap().output().unwrap().status.success());
+        assert!(!mark.exists());
     }
 
     /// Un repo «bare» metido como ficheros normales en otro: es lo que llega con un `git clone`.
