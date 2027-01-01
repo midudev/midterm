@@ -11,13 +11,45 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::Console::*;
 use windows_sys::Win32::System::Threading::*;
 
 use super::wide;
+
+// Drop de Pty solo señala al hilo de cierre. Si main termina antes de que este
+// ejecute ClosePseudoConsole, puede quedar una shell con su carpeta bloqueada.
+static SESSIONS: Mutex<usize> = Mutex::new(0);
+static CLOSED: Condvar = Condvar::new();
+
+struct Session;
+
+impl Session {
+    fn register() -> Self {
+        *SESSIONS.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        Self
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let mut count = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+        *count -= 1;
+        if *count == 0 {
+            CLOSED.notify_all();
+        }
+    }
+}
+
+/// Solo al salir, después de soltar todos los paneles. Un mismo plazo para todas
+/// las consolas, incluso en Windows anteriores a 11 24H2 donde el cierre bloquea.
+pub fn wait_for_shutdown(grace: Duration) {
+    let active = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+    drop(CLOSED.wait_timeout_while(active, grace, |count| *count != 0));
+}
 
 struct Console(HPCON);
 
@@ -230,6 +262,8 @@ pub fn spawn(
     let (child, pid) = start(&console, exe, args, cwd, env)?;
     let console = Arc::new(Mutex::new(Some(console)));
     let pty = Pty { pid, console: console.clone(), close: close.clone() };
+    // Registrar antes de lanzar el hilo, incluso si se cierra al aparecer la ventana.
+    let session = Session::register();
     std::thread::Builder::new().name("conpty-exit".into()).spawn(move || {
         let handles = [child.as_raw_handle(), close.as_raw_handle()];
         // SAFETY: se mantienen vivos el proceso y el evento mientras se espera.
@@ -238,6 +272,12 @@ pub fn spawn(
         }
         let to_close = console.lock().unwrap_or_else(|e| e.into_inner()).take();
         drop(to_close);
+        // Desde Windows 11 24H2 ClosePseudoConsole puede volver antes que la shell.
+        // SAFETY: el handle sigue siendo el del hijo que arrancamos, aunque su PID se recicle.
+        unsafe {
+            WaitForSingleObject(child.as_raw_handle(), 5000);
+        }
+        drop(session);
     })?;
     Ok((pty, reader, writer))
 }
@@ -246,7 +286,6 @@ pub fn spawn(
 mod tests {
     use super::*;
     use std::io::{Read, Write};
-    use std::time::Duration;
 
     #[test]
     fn escapes_spaces_quotes_and_final_backslashes() {
@@ -279,5 +318,34 @@ mod tests {
         writer.write_all(b"echo %MIDTERM_TEST%\rexit\r").unwrap();
         let output = rx.recv_timeout(Duration::from_secs(15)).expect("ConPTY did not close");
         assert!(output.contains("conpty-ok"), "{output:?}");
+    }
+
+    #[test]
+    fn closing_a_live_console_releases_the_shell_before_shutdown() {
+        let exe = std::env::var_os("ComSpec").unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let (pty, mut reader, _writer) = spawn(
+            Path::new(&exe),
+            &["/d".into(), "/q".into(), "/k".into(), "echo ready".into()],
+            &cwd,
+            &HashMap::new(),
+            80,
+            24,
+        )
+        .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut first = [0; 128];
+            if reader.read(&mut first).is_ok_and(|n| n != 0) {
+                let _ = tx.send(());
+            }
+            let _ = io::copy(&mut reader, &mut io::sink());
+        });
+        rx.recv_timeout(Duration::from_secs(10)).expect("ConPTY did not start");
+        let pid = pty.pid();
+        assert!(crate::proc::is_alive(pid));
+        drop(pty);
+        wait_for_shutdown(Duration::from_secs(3));
+        assert!(!crate::proc::is_alive(pid), "shell survived closing its terminal");
     }
 }

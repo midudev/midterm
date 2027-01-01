@@ -199,7 +199,14 @@ function Test-PortableUpdate {
         $null = $app.Handle
         if (!$app.CloseMainWindow()) { throw 'Updated app did not accept a window close request' }
         if (!$app.WaitForExit(10000) -or $app.ExitCode -ne 0) { throw 'Updated app did not close normally' }
-        Write-Host "Replaced and relaunched the $Arch portable app"
+        # La primera imagen puede llegar mientras PowerShell aun esta arrancando.
+        # Si queda viva tras cerrar la ventana, retiene el directorio del perfil.
+        if ($env:GITHUB_ACTIONS -eq 'true') {
+            $shells = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($app.Id)" |
+                Where-Object { $_.Name -in 'powershell.exe','pwsh.exe','cmd.exe' })
+            if ($shells.Count) { throw "Shell still running after close: $($shells.Name)" }
+        }
+        Write-Host "Replaced, relaunched and closed the $Arch portable app"
     } finally {
         if (!$app) { $app = Get-Process -Name $name -ErrorAction SilentlyContinue }
         foreach ($proc in @($helper, $app)) {
@@ -244,6 +251,8 @@ if ($Installer) {
     Test-Cli "$base.exe"
     Test-Window 'warp' 'powershell'
     Test-Window 'cpu' 'cmd'
+    # Cubrir tanto el primer arranque en frio como los siguientes.
     Test-PortableUpdate
+    if ($env:GITHUB_ACTIONS -eq 'true') { Test-PortableUpdate }
     if ($env:GITHUB_ACTIONS -eq 'true') { Test-Window 'auto' 'git-bash' }
 }

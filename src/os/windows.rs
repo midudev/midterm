@@ -10,8 +10,9 @@ pub fn event_loop(_builder: &mut EventLoopBuilder<UserEvent>, _background: bool)
     ffi::win32::app_id();
 }
 
-// Al cerrar el último handle de cada pseudoconsola, Windows cierra sus clientes.
-pub fn close_leftovers(_grace: Duration) {}
+pub fn close_leftovers(grace: Duration) {
+    ffi::win32::pty::wait_for_shutdown(grace);
+}
 
 pub use ffi::win32::{idle_seconds, locale, reduce_motion};
 pub fn touched() {}
