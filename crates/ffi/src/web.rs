@@ -7,6 +7,9 @@
 //! - `MidtermWebDelegate`, delegado de navegación y de interfaz de todas las vistas, que además
 //!   observa (KVO) el título, la dirección y la carga, y recibe los mensajes de la consola.
 //!
+//! Sus métodos son `extern "C-unwind"`: llaman a los de WebKit y AppKit, que pueden lanzar una
+//! excepción de Objective-C.
+//!
 //! Lo que pasa en una vista llega como `Event` a quien diga `set_handler`, con el `View::id`.
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -153,14 +156,14 @@ fn web_class() -> Option<&'static AnyClass> {
         let mut b = ClassBuilder::new(c"MidtermWebView", sup)?;
         // SAFETY: las firmas son las de NSResponder (`-(BOOL)performKeyEquivalent:(NSEvent *)`…).
         unsafe {
-            b.add_method(sel!(performKeyEquivalent:), perform_key_equivalent as extern "C" fn(_, _, _) -> _);
-            b.add_method(sel!(keyDown:), key_down as extern "C" fn(_, _, _));
-            b.add_method(sel!(doCommandBySelector:), do_command as extern "C" fn(_, _, _));
-            b.add_method(sel!(flagsChanged:), flags_changed as extern "C" fn(_, _, _));
-            b.add_method(sel!(mouseMoved:), mouse_moved as extern "C" fn(_, _, _));
-            b.add_method(sel!(hitTest:), hit_test as extern "C" fn(_, _, _) -> _);
-            b.add_method(sel!(becomeFirstResponder), become_first_responder as extern "C" fn(_, _) -> _);
-            b.add_method(sel!(midtermReturnFocus), return_focus as extern "C" fn(_, _));
+            b.add_method(sel!(performKeyEquivalent:), perform_key_equivalent as extern "C-unwind" fn(_, _, _) -> _);
+            b.add_method(sel!(keyDown:), key_down as extern "C-unwind" fn(_, _, _));
+            b.add_method(sel!(doCommandBySelector:), do_command as extern "C-unwind" fn(_, _, _));
+            b.add_method(sel!(flagsChanged:), flags_changed as extern "C-unwind" fn(_, _, _));
+            b.add_method(sel!(mouseMoved:), mouse_moved as extern "C-unwind" fn(_, _, _));
+            b.add_method(sel!(hitTest:), hit_test as extern "C-unwind" fn(_, _, _) -> _);
+            b.add_method(sel!(becomeFirstResponder), become_first_responder as extern "C-unwind" fn(_, _) -> _);
+            b.add_method(sel!(midtermReturnFocus), return_focus as extern "C-unwind" fn(_, _));
         }
         Some(b.register())
     })
@@ -179,49 +182,49 @@ fn delegate() -> Option<Retained<AnyObject>> {
                     unsafe {
                         b.add_method(
                             sel!(webView:decidePolicyForNavigationAction:decisionHandler:),
-                            decide_nav_action as extern "C" fn(_, _, _, _, _),
+                            decide_nav_action as extern "C-unwind" fn(_, _, _, _, _),
                         );
                         b.add_method(
                             sel!(webView:decidePolicyForNavigationResponse:decisionHandler:),
-                            decide_nav_response as extern "C" fn(_, _, _, _, _),
+                            decide_nav_response as extern "C-unwind" fn(_, _, _, _, _),
                         );
                         b.add_method(
                             sel!(webView:didReceiveAuthenticationChallenge:completionHandler:),
-                            auth_challenge as extern "C" fn(_, _, _, _, _),
+                            auth_challenge as extern "C-unwind" fn(_, _, _, _, _),
                         );
                         b.add_method(
                             sel!(webView:didStartProvisionalNavigation:),
-                            nav_started as extern "C" fn(_, _, _, _),
+                            nav_started as extern "C-unwind" fn(_, _, _, _),
                         );
-                        b.add_method(sel!(webView:didCommitNavigation:), nav_committed as extern "C" fn(_, _, _, _));
-                        b.add_method(sel!(webView:didFinishNavigation:), nav_finished as extern "C" fn(_, _, _, _));
+                        b.add_method(sel!(webView:didCommitNavigation:), nav_committed as extern "C-unwind" fn(_, _, _, _));
+                        b.add_method(sel!(webView:didFinishNavigation:), nav_finished as extern "C-unwind" fn(_, _, _, _));
                         b.add_method(
                             sel!(webView:didFailNavigation:withError:),
-                            nav_failed as extern "C" fn(_, _, _, _, _),
+                            nav_failed as extern "C-unwind" fn(_, _, _, _, _),
                         );
                         b.add_method(
                             sel!(webView:didFailProvisionalNavigation:withError:),
-                            nav_failed as extern "C" fn(_, _, _, _, _),
+                            nav_failed as extern "C-unwind" fn(_, _, _, _, _),
                         );
                         b.add_method(
                             sel!(webViewWebContentProcessDidTerminate:),
-                            content_terminated as extern "C" fn(_, _, _),
+                            content_terminated as extern "C-unwind" fn(_, _, _),
                         );
                         b.add_method(
                             sel!(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:),
-                            create_web_view as extern "C" fn(_, _, _, _, _, _) -> _,
+                            create_web_view as extern "C-unwind" fn(_, _, _, _, _, _) -> _,
                         );
                         b.add_method(
                             sel!(observeValueForKeyPath:ofObject:change:context:),
-                            observe as extern "C" fn(_, _, _, _, _, _),
+                            observe as extern "C-unwind" fn(_, _, _, _, _, _),
                         );
                         b.add_method(
                             sel!(userContentController:didReceiveScriptMessage:),
-                            script_message as extern "C" fn(_, _, _, _),
+                            script_message as extern "C-unwind" fn(_, _, _, _),
                         );
                         b.add_method(
                             sel!(URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler:),
-                            deny_redirect as extern "C" fn(_, _, _, _, _, _, _),
+                            deny_redirect as extern "C-unwind" fn(_, _, _, _, _, _, _),
                         );
                     }
                     if let Some(p) = AnyProtocol::get(c"WKScriptMessageHandler") {
@@ -285,7 +288,7 @@ unsafe fn event_for_midterm(event: &AnyObject) -> bool {
     filter(flags, code, &chars)
 }
 
-extern "C" fn perform_key_equivalent(this: &AnyObject, _: Sel, event: *mut AnyObject) -> Bool {
+extern "C-unwind" fn perform_key_equivalent(this: &AnyObject, _: Sel, event: *mut AnyObject) -> Bool {
     // SAFETY: AppKit llama en el hilo principal con un NSEvent de teclado; la superclase existe
     // (esta clase solo se crea si se ha cargado WebKit).
     unsafe {
@@ -302,7 +305,7 @@ extern "C" fn perform_key_equivalent(this: &AnyObject, _: Sel, event: *mut AnyOb
     }
 }
 
-extern "C" fn key_down(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+extern "C-unwind" fn key_down(this: &AnyObject, _: Sel, event: *mut AnyObject) {
     // SAFETY: como `perform_key_equivalent`.
     unsafe {
         if let Some(ev) = event.as_ref() {
@@ -323,7 +326,7 @@ extern "C" fn key_down(this: &AnyObject, _: Sel, event: *mut AnyObject) {
 /// nada asignado, como ⌘C, llegan como `noop:`: WebKit se lo pasa a la siguiente vista para saber
 /// si alguien lo atiende, y la de winit acepta cualquier comando sin hacer nada. WebKit daba la
 /// tecla por atendida y no la devolvía, así que el menú (Copiar, Pegar…) nunca la veía.
-extern "C" fn do_command(this: &AnyObject, _: Sel, command: Sel) {
+extern "C-unwind" fn do_command(this: &AnyObject, _: Sel, command: Sel) {
     if command == sel!(noop:) {
         return;
     }
@@ -337,7 +340,7 @@ extern "C" fn do_command(this: &AnyObject, _: Sel, command: Sel) {
 
 /// Los modificadores también para midterm: si no, creería que ⌘ sigue pulsada tras soltarla con
 /// la página enfocada (y un clic en el terminal abriría enlaces).
-extern "C" fn flags_changed(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+extern "C-unwind" fn flags_changed(this: &AnyObject, _: Sel, event: *mut AnyObject) {
     // SAFETY: como `perform_key_equivalent`.
     unsafe {
         if let Some(sup) = wk() {
@@ -351,7 +354,7 @@ extern "C" fn flags_changed(this: &AnyObject, _: Sel, event: *mut AnyObject) {
 
 /// Con la página enfocada, los movimientos del ratón le llegan solo a ella (al que tiene el foco):
 /// midterm también los necesita para lo que hay bajo el ratón en el resto de la ventana.
-extern "C" fn mouse_moved(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+extern "C-unwind" fn mouse_moved(this: &AnyObject, _: Sel, event: *mut AnyObject) {
     // SAFETY: como `perform_key_equivalent`.
     unsafe {
         // Con el ratón sobre lo que la tapa, la página no se entera (ni pone su cursor).
@@ -391,7 +394,7 @@ fn in_hole(this: &AnyObject, p: NSPoint) -> bool {
 }
 
 /// Lo que la tapa no es suyo: el clic (y la rueda) siguen a la vista de debajo, la de winit.
-extern "C" fn hit_test(this: &AnyObject, _: Sel, p: NSPoint) -> *mut AnyObject {
+extern "C-unwind" fn hit_test(this: &AnyObject, _: Sel, p: NSPoint) -> *mut AnyObject {
     if in_hole(this, p) {
         return std::ptr::null_mut();
     }
@@ -433,7 +436,7 @@ unsafe fn pressed_on(view: &AnyObject) -> bool {
 /// ella. WebKit también lo pide cuando un script llama a `focus()` o hay un `autofocus`, y lo que
 /// se estuviera escribiendo en el terminal acabaría en la página. `View::new` ya le dice que no lo
 /// haga; esto cubre las versiones de WebKit sin esa API y cualquier otro camino.
-extern "C" fn become_first_responder(this: &AnyObject, _: Sel) -> Bool {
+extern "C-unwind" fn become_first_responder(this: &AnyObject, _: Sel) -> Bool {
     let id = this as *const AnyObject as usize;
     // SAFETY: como `perform_key_equivalent`.
     let ok: Bool = unsafe {
@@ -455,7 +458,7 @@ extern "C" fn become_first_responder(this: &AnyObject, _: Sel) -> Bool {
 
 /// Tras rechazar el foco (`become_first_responder`): si se lo ha quedado la ventana, se lo da a la
 /// vista de winit.
-extern "C" fn return_focus(this: &AnyObject, _: Sel) {
+extern "C-unwind" fn return_focus(this: &AnyObject, _: Sel) {
     // SAFETY: como `perform_key_equivalent`.
     unsafe {
         let window: *mut AnyObject = msg_send![this, window];
@@ -471,11 +474,11 @@ extern "C" fn return_focus(this: &AnyObject, _: Sel) {
 
 // ───────────────────────── MidtermWebDelegate ─────────────────────────
 
-extern "C" fn nav_started(_this: &AnyObject, _: Sel, view: *mut AnyObject, _nav: *mut AnyObject) {
+extern "C-unwind" fn nav_started(_this: &AnyObject, _: Sel, view: *mut AnyObject, _nav: *mut AnyObject) {
     emit(view, Event::Started);
 }
 
-extern "C" fn nav_committed(_this: &AnyObject, _: Sel, view: *mut AnyObject, _nav: *mut AnyObject) {
+extern "C-unwind" fn nav_committed(_this: &AnyObject, _: Sel, view: *mut AnyObject, _nav: *mut AnyObject) {
     // SAFETY: WebKit pasa la vista viva, en el hilo principal.
     let url = unsafe {
         view.as_ref().and_then(|v| {
@@ -494,7 +497,7 @@ extern "C" fn nav_committed(_this: &AnyObject, _: Sel, view: *mut AnyObject, _na
     emit(view, Event::Committed(url));
 }
 
-extern "C" fn nav_finished(_this: &AnyObject, _: Sel, view: *mut AnyObject, _nav: *mut AnyObject) {
+extern "C-unwind" fn nav_finished(_this: &AnyObject, _: Sel, view: *mut AnyObject, _nav: *mut AnyObject) {
     // SAFETY: WebKit pasa la vista viva, en el hilo principal.
     unsafe {
         if let Some(v) = view.as_ref() {
@@ -504,7 +507,7 @@ extern "C" fn nav_finished(_this: &AnyObject, _: Sel, view: *mut AnyObject, _nav
     emit(view, Event::Changed);
 }
 
-extern "C" fn nav_failed(_this: &AnyObject, _: Sel, view: *mut AnyObject, _nav: *mut AnyObject, error: *mut AnyObject) {
+extern "C-unwind" fn nav_failed(_this: &AnyObject, _: Sel, view: *mut AnyObject, _nav: *mut AnyObject, error: *mut AnyObject) {
     // SAFETY: WebKit pasa un NSError vivo.
     let failed = unsafe {
         error.as_ref().map(|e| {
@@ -533,7 +536,7 @@ fn may_reload(crashes: &mut VecDeque<Instant>, now: Instant) -> bool {
 
 /// El proceso de la página ha muerto (memoria, un fallo): se recarga, como hace Safari. Si le pasa
 /// una y otra vez, se deja de intentar: recargarla sin parar ocuparía la CPU y volvería a fallar.
-extern "C" fn content_terminated(_this: &AnyObject, _: Sel, view: *mut AnyObject) {
+extern "C-unwind" fn content_terminated(_this: &AnyObject, _: Sel, view: *mut AnyObject) {
     let again = NAV.with(|nav| {
         let mut nav = nav.borrow_mut();
         may_reload(&mut nav.entry(view as usize).or_default().crashes, Instant::now())
@@ -560,7 +563,7 @@ fn forget_crashes(id: usize) {
 }
 
 /// `target="_blank"` y `window.open`: no se abre otra vista, se avisa con la dirección.
-extern "C" fn create_web_view(
+extern "C-unwind" fn create_web_view(
     _this: &AnyObject,
     _: Sel,
     view: *mut AnyObject,
@@ -582,7 +585,7 @@ extern "C" fn create_web_view(
     std::ptr::null_mut()
 }
 
-extern "C" fn observe(
+extern "C-unwind" fn observe(
     _this: &AnyObject,
     _: Sel,
     _key: *mut AnyObject,
@@ -596,7 +599,7 @@ extern "C" fn observe(
 /// Un mensaje de la página para el manejador de la consola o del selector aislado.
 /// Solo se aceptan mensajes del marco principal (los iframes cross-origin no pueden envenenar
 /// la consola ni falsificar eventos).
-extern "C" fn script_message(_this: &AnyObject, _: Sel, _ucc: *mut AnyObject, message: *mut AnyObject) {
+extern "C-unwind" fn script_message(_this: &AnyObject, _: Sel, _ucc: *mut AnyObject, message: *mut AnyObject) {
     // SAFETY: WebKit pasa un WKScriptMessage vivo, en el hilo principal.
     unsafe {
         let Some(m) = message.as_ref() else { return };
@@ -621,7 +624,7 @@ extern "C" fn script_message(_this: &AnyObject, _: Sel, _ucc: *mut AnyObject, me
 /// Impide que `local_session` siga redirecciones 3xx hacia orígenes externos o filtre cabeceras
 /// (`Cookie`, `Authorization`): devuelve `nil` para que la respuesta 3xx vuelva a `fetch_and_load_clean`
 /// y se delegue de vuelta a `WKWebView` de forma nativa.
-extern "C" fn deny_redirect(
+extern "C-unwind" fn deny_redirect(
     _this: &AnyObject,
     _: Sel,
     _session: *mut AnyObject,
@@ -643,7 +646,7 @@ fn allowed_nav_scheme(scheme: &str) -> bool {
 /// Política de navegación: rechaza esquemas no web, guarda la petición principal y, si el origen
 /// local ya está en `UIR_ORIGINS`, intercepta la petición aquí mismo para hacer una sola
 /// descarga al servidor local en vez de dos.
-extern "C" fn decide_nav_action(
+extern "C-unwind" fn decide_nav_action(
     _this: &AnyObject,
     _: Sel,
     view: *mut AnyObject,
@@ -818,7 +821,7 @@ unsafe fn handle_nav_action(view: &AnyObject, action: &AnyObject) -> Option<Reta
 /// esa directiva, cancelamos la respuesta, apuntamos su origen en `UIR_ORIGINS` (para que las
 /// siguientes cargas solo hagan una petición), descargamos limpio y cargamos con
 /// `loadSimulatedRequest`.
-extern "C" fn decide_nav_response(
+extern "C-unwind" fn decide_nav_response(
     _this: &AnyObject,
     _: Sel,
     view: *mut AnyObject,
@@ -910,7 +913,7 @@ fn path_without(size: NSSize, holes: &[(NSRect, f64)]) -> Option<*const CGPath> 
 
 /// En desarrollo local (`https://localhost`, `127.0.0.1`, `[::1]`) acepta certificados
 /// autofirmados; para el resto de dominios deja la verificación estándar de WebKit.
-extern "C" fn auth_challenge(
+extern "C-unwind" fn auth_challenge(
     _this: &AnyObject,
     _: Sel,
     _view: *mut AnyObject,
