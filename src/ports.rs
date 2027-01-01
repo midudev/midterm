@@ -420,13 +420,19 @@ fn decode_chunked(mut s: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-/// Para un proceso con SIGTERM (como `kill`).
-/// Pide al proceso que termine (`SIGTERM`) o, con `force`, lo mata (`SIGKILL`).
+/// Para el servidor `pid` si sigue escuchando: desde la última lectura puede haber terminado, y su
+/// pid ser ya de otro proceso.
+pub fn stop(pid: u32, force: bool) -> bool {
+    listens(pid) && signal(pid, force)
+}
+
+/// Pide al proceso que termine (`SIGTERM`) o, con `force`, lo mata (`SIGKILL`). Quien llama
+/// comprueba antes que el pid sigue siendo el suyo.
 #[cfg(windows)]
-pub use ffi::proc::stop;
+pub use ffi::proc::stop as signal;
 
 #[cfg(unix)]
-pub fn stop(pid: u32, force: bool) -> bool {
+pub fn signal(pid: u32, force: bool) -> bool {
     use rustix::process::{kill_process, Pid, Signal};
     let sig = if force { Signal::KILL } else { Signal::TERM };
     let pid = Pid::from_raw(pid as i32).filter(|_| pid > 1);
@@ -825,6 +831,11 @@ mod tests {
         }
         let _ = child.wait();
         assert!(!stop(1, true));
+        // Ya no escucha nada en ese pid: no es un servidor, así que no se toca.
+        let mut other = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        assert!(!stop(other.id(), true) && other.try_wait().unwrap().is_none());
+        let _ = other.kill();
+        let _ = other.wait();
     }
 
     #[test]

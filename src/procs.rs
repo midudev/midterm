@@ -91,13 +91,18 @@ impl Watcher {
 }
 
 /// Pide al proceso que termine (`SIGTERM`) o, con `force`, lo mata (`SIGKILL`).
-pub fn stop(pid: u32, force: bool) -> bool {
-    crate::ports::stop(pid, force)
+pub fn stop(pid: u32, started: SystemTime, force: bool) -> bool {
+    alive(pid, started) && crate::ports::signal(pid, force)
 }
 
-/// Sigue vivo. Un zombi (ha terminado y su padre aún no lo ha recogido) ya no cuenta.
-pub fn alive(pid: u32) -> bool {
-    ffi::proc::info(pid as i32).is_some_and(|i| !i.zombie)
+/// Sigue vivo el que arrancó en `started`: el sistema reutiliza los pids, y otro con el mismo no es
+/// el que se quería parar. Un zombi (ha terminado y su padre aún no lo ha recogido) ya no cuenta.
+pub fn alive(pid: u32, started: SystemTime) -> bool {
+    ffi::proc::info(pid as i32).is_some_and(|i| !i.zombie && start_time(i.start_us) == started)
+}
+
+fn start_time(start_us: u64) -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_micros(start_us)
 }
 
 /// Procesos que no se ofrece parar: midterm mismo y `loginwindow` (cerraría la sesión).
@@ -210,7 +215,7 @@ impl Sampler {
                 mem: ffi::proc::footprint(pid as i32).unwrap_or(task.resident),
                 #[cfg(windows)]
                 mem: task.resident,
-                started: SystemTime::UNIX_EPOCH + Duration::from_micros(start_us),
+                started: start_time(start_us),
                 suspended: info.stopped,
                 system: fixed.system,
                 ports: crate::ports::listening_ports(pid),
@@ -286,7 +291,7 @@ mod tests {
         assert!(!me.name.is_empty());
         assert!(me.started <= SystemTime::now());
         assert_eq!(me.ancestors[0], std::process::id());
-        assert!(protected(me));
+        assert!(protected(me) && alive(me.pid, me.started));
         assert_eq!(me.cpu, 0.0);
         // La CPU se contabiliza por ticks. En una VM pueden haber transcurrido
         // varios milisegundos de reloj sin que el proceso haya consumido siquiera un tick.
@@ -322,18 +327,25 @@ mod tests {
         #[cfg(unix)]
         let Ok(mut child) = std::process::Command::new("sleep").arg("30").spawn() else { return };
         let pid = child.id();
-        assert!(alive(pid));
-        assert!(stop(pid, false));
+        let started = start_time(ffi::proc::info(pid as i32).unwrap().start_us);
+        assert!(alive(pid, started));
+        // Se quería parar uno anterior con ese pid: este ni se toca.
+        let before = started - Duration::from_secs(1);
+        assert!(!alive(pid, before));
+        assert!(!stop(pid, before, false) && !stop(pid, before, true));
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(alive(pid, started));
+        assert!(stop(pid, started, false));
         // Los procesos de consola no tienen ventana que atienda WM_CLOSE. Pasado el
         // plazo de cortesía, el panel fuerza su cierre.
         #[cfg(windows)]
-        if alive(pid) { assert!(stop(pid, true)); }
+        if alive(pid, started) { assert!(stop(pid, started, true)); }
         // Hasta que el padre lo recoge es un zombi: ya no cuenta como vivo.
         let until = Instant::now() + Duration::from_secs(2);
-        while alive(pid) && Instant::now() < until {
+        while alive(pid, started) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(!alive(pid));
+        assert!(!alive(pid, started));
         let _ = child.wait();
     }
 

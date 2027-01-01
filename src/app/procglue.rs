@@ -1,6 +1,8 @@
 //! El panel de procesos dentro de la App: el hilo que los lee mientras se ve, sus filas (con la
 //! pestaña de midterm que lanzó cada uno) y pararlos.
 
+use std::time::SystemTime;
+
 use super::*;
 use crate::procs::{self, Proc, Snapshot, System, Watcher};
 use crate::smart::{Kind, ProcRow};
@@ -32,6 +34,7 @@ pub(super) struct ProcsState {
 
 struct Stopping {
     pid: u32,
+    started: SystemTime,
     name: String,
     since: Instant,
     /// Ya se le ha mandado `SIGKILL`.
@@ -122,21 +125,21 @@ impl App {
     pub(super) fn stop_proc(&mut self, pid: u32, force: bool) {
         if let Some(s) = self.procs.stopping.iter_mut().find(|s| s.pid == pid) {
             if !s.forced {
-                s.forced = procs::stop(pid, true);
+                s.forced = procs::stop(pid, s.started, true);
             }
             return;
         }
         let Some(p) = self.procs.list.iter().find(|p| p.pid == pid) else { return };
-        let name = p.name.clone();
+        let (name, started) = (p.name.clone(), p.started);
         if procs::protected(p) {
             self.toast(i18n::tf(S::SmartProcProtected, &[&name]));
             return;
         }
-        if !procs::stop(pid, force) {
+        if !procs::stop(pid, started, force) {
             self.toast(i18n::tf(S::SmartProcStopFailed, &[&name]));
             return;
         }
-        self.procs.stopping.push(Stopping { pid, name, since: Instant::now(), forced: force });
+        self.procs.stopping.push(Stopping { pid, started, name, since: Instant::now(), forced: force });
         self.redraw_all();
     }
 
@@ -164,7 +167,7 @@ impl App {
         let mut done = Vec::new();
         let mut failed = Vec::new();
         self.procs.stopping.retain_mut(|s| {
-            if !procs::alive(s.pid) {
+            if !procs::alive(s.pid, s.started) {
                 done.push((s.pid, std::mem::take(&mut s.name)));
                 return false;
             }
@@ -174,7 +177,7 @@ impl App {
                 return false;
             }
             if waited >= STOP_FORCE_AFTER && !s.forced {
-                s.forced = procs::stop(s.pid, true);
+                s.forced = procs::stop(s.pid, s.started, true);
             }
             true
         });
