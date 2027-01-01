@@ -166,6 +166,7 @@ function Test-PortableUpdate {
     $shot = "$root\updated.ppm"
     $helper = $null
     $app = $null
+    $failure = $null
     try {
         $null = New-Item -ItemType Directory -Force $stage
         @('agent_tools = false', 'update_agents = false', 'check_updates = false', 'restore_session = false') |
@@ -212,6 +213,9 @@ function Test-PortableUpdate {
             if ($shells.Count) { throw "Shell still running after close: $($shells.Name)" }
         }
         Write-Host "Replaced, relaunched and closed the $Arch portable app"
+    } catch {
+        $failure = $_
+        throw
     } finally {
         if (!$app) { $app = Get-Process -Name $name -ErrorAction SilentlyContinue }
         foreach ($proc in @($helper, $app)) {
@@ -219,7 +223,11 @@ function Test-PortableUpdate {
             if (!$proc.HasExited) { $proc.Kill(); $proc.WaitForExit() }
             $proc.Dispose()
         }
-        Remove-TestProfile $root
+        try { Remove-TestProfile $root } catch {
+            # Un bloqueo del directorio no debe ocultar el fallo de la aplicacion.
+            if (!$failure) { throw }
+            Write-Warning $_.Exception.Message
+        }
     }
 }
 

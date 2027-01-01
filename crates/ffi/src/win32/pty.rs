@@ -267,15 +267,21 @@ pub fn spawn(
     std::thread::Builder::new().name("conpty-exit".into()).spawn(move || {
         let handles = [child.as_raw_handle(), close.as_raw_handle()];
         // SAFETY: se mantienen vivos el proceso y el evento mientras se espera.
-        unsafe {
-            WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE);
-        }
+        let closed_by_pane = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) == WAIT_OBJECT_0 + 1 };
         let to_close = console.lock().unwrap_or_else(|e| e.into_inner()).take();
         drop(to_close);
-        // Desde Windows 11 24H2 ClosePseudoConsole puede volver antes que la shell.
-        // SAFETY: el handle sigue siendo el del hijo que arrancamos, aunque su PID se recicle.
-        unsafe {
-            WaitForSingleObject(child.as_raw_handle(), 5000);
+        if closed_by_pane {
+            // Si el panel se cierra durante el arranque, la shell puede no recibir
+            // CTRL_CLOSE_EVENT. Dejarle tiempo de salir y reservar el último segundo
+            // del plazo de la app para que Windows termine de liberar sus recursos.
+            // SAFETY: solo el handle devuelto por CreateProcessW para nuestra shell.
+            // No se busca por PID ni se termina el árbol de programas independientes.
+            unsafe {
+                if WaitForSingleObject(child.as_raw_handle(), 2000) == WAIT_TIMEOUT {
+                    TerminateProcess(child.as_raw_handle(), 1);
+                    WaitForSingleObject(child.as_raw_handle(), 750);
+                }
+            }
         }
         drop(session);
     })?;
