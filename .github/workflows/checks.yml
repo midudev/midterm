@@ -37,6 +37,8 @@ jobs:
             target/debug
           key: macos-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', '.cargo/config.toml') }}
           restore-keys: macos-${{ runner.arch }}-${{ steps.rust.outputs.version }}-
+      - name: Check the formatting
+        run: cargo fmt --all --check
       - name: Check the workspace and test FSEvents on Apple Silicon
         run: |
           test "$(uname -m)" = arm64

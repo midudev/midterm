@@ -18,7 +18,7 @@ bun scripts/tests.js                               # Rust and Bun tests
 
 ## Before you open a pull request
 
-- Run `bun scripts/tests.js` and `cargo clippy --workspace --all-targets`.
+- Run `cargo fmt --all`, `bun scripts/tests.js` and `cargo clippy --workspace --all-targets`.
 - Add a test that fails without your change when it fixes a bug.
 - The `midterm` crate forbids `unsafe`. Calls to system APIs go in `crates/ffi`, behind safe functions.
 - Interface text goes in `crates/i18n`, in every supported language.
