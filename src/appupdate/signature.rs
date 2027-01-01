@@ -43,19 +43,18 @@ pub(super) fn verify(dir: &Path, manifest: &[u8], signature: &[u8]) -> io::Resul
         .take_while(|line| !line.starts_with(['=', '-']))
         .collect::<String>();
     let key = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(io::Error::other)?;
-    let ring = dir.join("midterm.gpg");
-    std::fs::write(&ring, key)?;
+    std::fs::write(dir.join("midterm.gpg"), key)?;
     std::fs::write(dir.join("sums"), manifest)?;
     std::fs::write(dir.join("sums.asc"), signature)?;
+    // gpgv de Git para Windows usa rutas MSYS. Con el directorio de trabajo ya
+    // aislado, el mismo nombre relativo funciona en MSYS, GnuPG nativo y Unix.
     let status = crate::os::command(verifier)
         .current_dir(dir)
-        .env("GNUPGHOME", dir)
-        .arg("--keyring")
-        .arg(&ring)
-        .args(["sums.asc", "sums"])
+        .env("GNUPGHOME", ".")
+        .args(["--keyring", "./midterm.gpg", "sums.asc", "sums"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(if cfg!(test) { Stdio::inherit() } else { Stdio::null() })
         .status()?;
     if status.success() {
         Ok(())
@@ -73,7 +72,7 @@ mod tests {
         if verifier().is_none() {
             return;
         }
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::Builder::new().prefix("Midterm update ").tempdir().unwrap();
         let sums = include_bytes!("fixtures/SHA256SUMS-windows");
         let signature = include_bytes!("fixtures/SHA256SUMS-windows.asc");
         verify(dir.path(), sums, signature).unwrap();
