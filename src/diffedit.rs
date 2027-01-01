@@ -82,6 +82,9 @@ struct Step {
     at: usize,
     removed: Vec<String>,
     inserted: Vec<String>,
+    /// Los saltos de `removed` y de `inserted` (ver `Edit::crlf`).
+    removed_crlf: Vec<bool>,
+    inserted_crlf: Vec<bool>,
     before: (Pos, Option<Pos>),
     after: (Pos, Option<Pos>),
     group: Group,
@@ -131,8 +134,14 @@ pub struct Edit {
     ops: Vec<Op>,
     /// Lo que git pone tras `@@ … @@`, por primera línea vieja de cada fragmento.
     contexts: HashMap<u32, String>,
-    crlf: bool,
+    /// Cómo acaba cada línea de `lines`: con CRLF o solo con LF. Un fichero puede mezclarlos, y
+    /// guardar no tiene que cambiar las líneas que no se han tocado. La última, si no acaba en
+    /// salto, tiene aquí el que llevaría.
+    crlf: Vec<bool>,
+    /// La última línea acaba en salto.
     eol: bool,
+    /// La última línea acaba en un CR suelto, sin LF.
+    cr: bool,
     /// Lo que hay en disco (al empezar o al guardar por última vez).
     base: String,
     pub cur: Pos,
@@ -226,6 +235,9 @@ impl Edit {
         contexts: HashMap<u32, String>,
         base: String,
     ) -> Edit {
+        let bytes = base.as_bytes();
+        let mut crlf: Vec<bool> = memchr::memchr_iter(b'\n', bytes).map(|i| i > 0 && bytes[i - 1] == b'\r').collect();
+        crlf.resize(lines.len(), crlf.last().copied().unwrap_or(false));
         Edit {
             path,
             indent: guess_indent(&lines),
@@ -233,8 +245,9 @@ impl Edit {
             lines,
             ops,
             contexts,
-            crlf: base.contains("\r\n"),
+            crlf,
             eol: base.ends_with('\n') || base.is_empty(),
+            cr: base.ends_with('\r'),
             base,
             cur: Pos::default(),
             anchor: None,
@@ -382,10 +395,11 @@ impl Edit {
     // ───────────────────────── Cambios ─────────────────────────
 
     /// Cambia las líneas `a..b` por `with` y vuelve a alinear el bloque de cambios que tocan.
-    fn splice(&mut self, a: usize, b: usize, with: Vec<String>) -> Vec<String> {
+    fn splice(&mut self, a: usize, b: usize, with: Vec<String>, crlf: Vec<bool>) -> (Vec<String>, Vec<bool>) {
+        let old_crlf = self.crlf.splice(a..b, crlf).collect();
         if self.ops.is_empty() {
             self.splices.push((a, b - a, with.len()));
-            return self.lines.splice(a..b, with).collect();
+            return (self.lines.splice(a..b, with).collect(), old_crlf);
         }
         let total = self.ops.len();
         let (mut l, mut r) = (total, total);
@@ -417,7 +431,7 @@ impl Edit {
         let region = diff_lines(&self.old[o0..o1], &self.lines[n0..n1]);
         self.ops.splice(l..r, region);
         self.splices.push((a, b - a, k));
-        removed
+        (removed, old_crlf)
     }
 
     /// Líneas viejas y nuevas antes de `ops[upto]`.
@@ -429,16 +443,28 @@ impl Edit {
         })
     }
 
-    /// Cambia las líneas `a..b` por `new` como un paso que se puede deshacer.
-    fn apply(&mut self, a: usize, b: usize, new: Vec<String>, cur: Pos, anchor: Option<Pos>, group: Group) {
+    /// Cambia las líneas `a..b` por `new` como un paso que se puede deshacer. `crlf`: el salto de
+    /// cada una de las nuevas.
+    fn apply(
+        &mut self,
+        (a, b): (usize, usize),
+        new: Vec<String>,
+        crlf: Vec<bool>,
+        cur: Pos,
+        anchor: Option<Pos>,
+        group: Group,
+    ) {
+        debug_assert_eq!(new.len(), crlf.len());
         if self.lines[a..b] != new[..] {
             let before = (self.cur, self.anchor);
-            let inserted = new.clone();
-            let removed = self.splice(a, b, new);
+            let (inserted, inserted_crlf) = (new.clone(), crlf.clone());
+            let (removed, removed_crlf) = self.splice(a, b, new, crlf);
             self.push_step(Step {
                 at: a,
                 removed,
                 inserted,
+                removed_crlf,
+                inserted_crlf,
                 before,
                 after: (cur, anchor),
                 group,
@@ -461,7 +487,10 @@ impl Edit {
         let cur = Pos::new(from.line + n - 1, if n == 1 { from.col + last } else { last });
         new[0].insert_str(0, &self.lines[from.line][..from.col]);
         new[n - 1].push_str(&self.lines[to.line][to.col..]);
-        self.apply(from.line, to.line + 1, new, cur, None, group);
+        // Los saltos nuevos, como el de la línea en la que se escribe; el último ya estaba.
+        let mut crlf = vec![self.crlf[from.line]; n];
+        crlf[n - 1] = self.crlf[to.line];
+        self.apply((from.line, to.line + 1), new, crlf, cur, None, group);
     }
 
     fn push_step(&mut self, s: Step) {
@@ -478,6 +507,7 @@ impl Edit {
                 && s.before.1.is_none()
             {
                 last.inserted = s.inserted;
+                last.inserted_crlf = s.inserted_crlf;
                 last.after = s.after;
                 last.time = s.time;
                 return;
@@ -519,7 +549,8 @@ impl Edit {
         lines[0].insert_str(0, &self.lines[a.line][..a.col]);
         lines.last_mut().unwrap().push_str(&self.lines[b.line][b.col..]);
         let shift = |p: Pos| Pos::new(p.line, p.col + usize::from(p.line == a.line));
-        self.apply(a.line, b.line + 1, lines, shift(self.cur), self.anchor.map(shift), Group::Other);
+        let crlf = self.crlf[a.line..=b.line].to_vec();
+        self.apply((a.line, b.line + 1), lines, crlf, shift(self.cur), self.anchor.map(shift), Group::Other);
     }
 
     pub fn erase_pair(&mut self) {
@@ -536,16 +567,19 @@ impl Edit {
     pub fn move_lines(&mut self, down: bool, duplicate: bool) {
         let range = self.selected_lines();
         let (a, b) = (range.start, range.end);
-        let mut lines = self.lines[range].to_vec();
+        let mut lines = self.lines[range.clone()].to_vec();
+        let mut crlf = self.crlf[range].to_vec();
         let (from, to, offset) = match (duplicate, down) {
             (true, true) => (b, b, (b - a) as isize),
             (true, false) => (a, a, 0),
             (false, true) if b < self.lines.len() => {
                 lines.insert(0, self.lines[b].clone());
+                crlf.insert(0, self.crlf[b]);
                 (a, b + 1, 1)
             },
             (false, false) if a > 0 => {
                 lines.push(self.lines[a - 1].clone());
+                crlf.push(self.crlf[a - 1]);
                 (a - 1, b, -1)
             },
             _ => return,
@@ -559,7 +593,7 @@ impl Edit {
                 Pos::new(n, p.col)
             }
         };
-        self.apply(from, to, lines, moved(self.cur), self.anchor.map(moved), Group::Other);
+        self.apply((from, to), lines, crlf, moved(self.cur), self.anchor.map(moved), Group::Other);
     }
 
     pub fn toggle_comment(&mut self, marker: &str) {
@@ -587,7 +621,8 @@ impl Edit {
                 }
             }
         }
-        self.apply(range.start, range.end, lines, cur, anchor, Group::Other);
+        let crlf = self.crlf[range.clone()].to_vec();
+        self.apply((range.start, range.end), lines, crlf, cur, anchor, Group::Other);
     }
 
     pub fn open_line(&mut self, above: bool) {
@@ -599,7 +634,7 @@ impl Edit {
         }
         let at = i + usize::from(!above);
         let pos = Pos::new(at, indent.len());
-        self.apply(at, at, vec![indent], pos, None, Group::Other);
+        self.apply((at, at), vec![indent], vec![self.crlf[i]], pos, None, Group::Other);
     }
 
     pub fn indent_width(&self) -> usize {
@@ -742,7 +777,8 @@ impl Edit {
             }
         };
         let (cur, anchor) = (moved(self.cur), self.anchor.map(moved));
-        self.apply(a.line, last + 1, new, cur, anchor, Group::Other);
+        let crlf = self.crlf[a.line..=last].to_vec();
+        self.apply((a.line, last + 1), new, crlf, cur, anchor, Group::Other);
         self.cur = self.clamp(self.cur);
         self.anchor = self.anchor.map(|p| self.clamp(p));
     }
@@ -762,10 +798,10 @@ impl Edit {
             None => {
                 let l = self.cur.line;
                 if self.lines.len() == 1 {
-                    self.apply(0, 1, vec![String::new()], Pos::default(), None, Group::Other);
+                    self.apply((0, 1), vec![String::new()], self.crlf.clone(), Pos::default(), None, Group::Other);
                 } else {
                     let next = Pos::new(l.min(self.lines.len() - 2), 0);
-                    self.apply(l, l + 1, Vec::new(), next, None, Group::Other);
+                    self.apply((l, l + 1), Vec::new(), Vec::new(), next, None, Group::Other);
                 }
             },
         }
@@ -795,7 +831,7 @@ impl Edit {
 
     pub fn undo(&mut self) -> bool {
         let Some(s) = self.undo.pop() else { return false };
-        self.splice(s.at, s.at + s.inserted.len(), s.removed.clone());
+        self.splice(s.at, s.at + s.inserted.len(), s.removed.clone(), s.removed_crlf.clone());
         self.cur = self.clamp(s.before.0);
         self.anchor = s.before.1.map(|p| self.clamp(p));
         self.goal = None;
@@ -806,7 +842,7 @@ impl Edit {
 
     pub fn redo(&mut self) -> bool {
         let Some(s) = self.redo.pop() else { return false };
-        self.splice(s.at, s.at + s.removed.len(), s.inserted.clone());
+        self.splice(s.at, s.at + s.removed.len(), s.inserted.clone(), s.inserted_crlf.clone());
         self.cur = self.clamp(s.after.0);
         self.anchor = s.after.1.map(|p| self.clamp(p));
         self.goal = None;
@@ -922,29 +958,35 @@ impl Edit {
 
     // ───────────────────────── Disco ─────────────────────────
 
+    /// Lo que va en disco detrás de la línea `i`.
+    fn ending(&self, i: usize) -> &'static str {
+        match (self.eol || i + 1 < self.lines.len(), self.crlf[i]) {
+            (true, true) => "\r\n",
+            (true, false) => "\n",
+            (false, _) if self.cr => "\r",
+            (false, _) => "",
+        }
+    }
+
     fn at_base(&self) -> bool {
         if self.base.is_empty() {
             return self.lines.len() == 1 && self.lines[0].is_empty();
         }
         // Al deshacer o rehacer, compara con el formato de disco sin juntar todo el fichero.
-        let nl = if self.crlf { "\r\n" } else { "\n" };
         let mut rest = self.base.as_str();
         for (i, line) in self.lines.iter().enumerate() {
-            let Some(tail) = rest.strip_prefix(line.as_str()) else { return false };
+            let tail = rest.strip_prefix(line.as_str()).and_then(|r| r.strip_prefix(self.ending(i)));
+            let Some(tail) = tail else { return false };
             rest = tail;
-            if self.eol || i + 1 < self.lines.len() {
-                let Some(tail) = rest.strip_prefix(nl) else { return false };
-                rest = tail;
-            }
         }
         rest.is_empty()
     }
 
     fn disk_text(&self) -> String {
-        let nl = if self.crlf { "\r\n" } else { "\n" };
-        let mut s = self.lines.join(nl);
-        if self.eol {
-            s.push_str(nl);
+        let mut s = String::with_capacity(self.lines.iter().map(|l| l.len() + 2).sum());
+        for (i, line) in self.lines.iter().enumerate() {
+            s.push_str(line);
+            s.push_str(self.ending(i));
         }
         s
     }
@@ -1432,12 +1474,14 @@ mod tests {
 
     #[test]
     fn undo_compares_the_exact_disk_format() {
-        for text in ["", "uno", "uno\n", "uno\n\n", "uno\r\ndos", "uno\r\ndos\r\n", "uno\r\ndos\n"] {
+        let texts = ["", "uno", "uno\n", "uno\n\n", "uno\r\ndos", "uno\r\ndos\r\n", "uno\r\ndos\n", "uno\ndos\r"];
+        for text in texts {
             let src = Source::new(text.into(), &crate::syntax::PLAIN);
             let mut edit = Edit::plain("a.txt".into(), &src);
             edit.replace_selection("café\r\n🙂\r");
             assert!(edit.undo());
-            assert_eq!(edit.dirty(), !text.is_empty() && edit.disk_text() != text);
+            assert!(!edit.dirty());
+            assert!(text.is_empty() || edit.disk_text() == text);
             assert!(edit.redo());
             assert!(edit.dirty());
             assert_eq!(edit.line(1), "🙂");
@@ -1544,6 +1588,40 @@ mod tests {
         assert_eq!(e.save_file(&path, SaveMode::Explicit), Ok(true));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "uno\r\ndos!\r\n");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mixed_line_endings_only_change_where_edited() {
+        let text = "a\nb\nc\r\nd\ne\n";
+        let src = Source::new(text.into(), &crate::syntax::PLAIN);
+        let mut e = Edit::plain("m.txt".into(), &src);
+        e.insert("X");
+        assert_eq!(e.disk_text(), "Xa\nb\nc\r\nd\ne\n");
+        // Un salto nuevo es como el de su línea.
+        e.place(Pos::new(2, 1), false);
+        e.newline();
+        assert_eq!(e.disk_text(), "Xa\nb\nc\r\n\r\nd\ne\n");
+        e.place(Pos::new(0, 2), false);
+        e.newline();
+        assert_eq!(e.disk_text(), "Xa\n\nb\nc\r\n\r\nd\ne\n");
+        assert!(e.undo() && e.undo());
+        // Al juntar dos, queda el de la segunda; al moverse, cada una se lleva el suyo.
+        e.place(Pos::new(2, 0), false);
+        e.backspace(false);
+        assert_eq!(e.disk_text(), "Xa\nbc\r\nd\ne\n");
+        e.move_lines(false, false);
+        assert_eq!(e.disk_text(), "bc\r\nXa\nd\ne\n");
+        e.move_lines(true, true);
+        assert_eq!(e.disk_text(), "bc\r\nbc\r\nXa\nd\ne\n");
+        e.cut();
+        e.toggle_comment("#");
+        e.indent(false);
+        e.open_line(false);
+        while e.undo() {}
+        assert!(!e.dirty());
+        assert_eq!(e.disk_text(), text);
+        while e.redo() {}
+        assert_eq!(e.crlf.len(), e.lines.len());
     }
 
     #[test]
