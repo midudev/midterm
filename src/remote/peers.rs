@@ -40,6 +40,8 @@ pub(super) enum Check {
     Ignore,
     /// Falta un mensaje anterior: nada de lo que venga detrás en esta sesión vale.
     Gap,
+    /// Saluda con otra hora: el reloj del móvil (o el nuestro) va mal.
+    Clock,
 }
 
 fn token(s: &str, len: usize) -> bool {
@@ -95,10 +97,13 @@ impl Peers {
         let (Some(ts), Some(n)) = (msg["ts"].as_i64(), msg["n"].as_str()) else { return Check::Ignore };
         if !self.connected.contains_key(phone)
             || !token(n, 12)
-            || now.abs_diff(ts) > FRESH_MS
             || self.seen.contains_key(n)
         {
             return Check::Ignore;
+        }
+        if now.abs_diff(ts) > FRESH_MS {
+            let greeting = msg["t"] == "hi" && msg["phone"].as_str() == Some(phone) && !self.active.contains_key(phone);
+            return if greeting { Check::Clock } else { Check::Ignore };
         }
         if now.abs_diff(self.last_cleanup) >= 1_000 {
             self.last_cleanup = now;
@@ -278,6 +283,24 @@ mod tests {
         p.end(ID);
         assert!(p.is_empty());
         assert_eq!(p.check(ID, &cmd(6), NOW), Check::Ignore);
+    }
+
+    #[test]
+    fn a_phone_with_the_wrong_time_is_told_but_not_let_in() {
+        let mut p = Peers::default();
+        let mut hi = hello("000000000001");
+        hi["ts"] = (NOW - 3_600_000).into();
+        assert_eq!(p.check(ID, &hi, NOW), Check::Ignore);
+        present(&mut p, true);
+        assert_eq!(p.check(ID, &hi, NOW), Check::Clock);
+        assert!(p.is_empty());
+        // Un saludo grabado de otra conexión no recibe ni la hora.
+        hi["phone"] = "phone_02".into();
+        assert_eq!(p.check(ID, &hi, NOW), Check::Ignore);
+        // Con la hora corregida entra, y desde ahí una hora vieja se descarta sin más.
+        assert_eq!(p.check(ID, &hello("000000000002"), NOW), Check::Accept);
+        hi["phone"] = ID.into();
+        assert_eq!(p.check(ID, &hi, NOW), Check::Ignore);
     }
 
     #[test]

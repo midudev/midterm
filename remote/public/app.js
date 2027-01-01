@@ -38,6 +38,9 @@ const ES = {
   otherMac:
     'Este enlace pertenece a otro equipo. ¿Quieres desconectarte del actual y cambiar de equipo? Quien haya creado el enlace verá lo que escribas.',
   macOffBody: 'Puede que esté dormido o que midterm esté cerrado. En cuanto vuelva, lo verás aquí.',
+  noAnswer: 'Tu equipo no reconoce este móvil',
+  noAnswerBody:
+    'Pon la fecha y la hora del móvil y del equipo en automático. Si sigue igual, escanea otra vez el código.',
   offline: 'Sin conexión',
   needYou: 'Te necesitan',
   agents: 'Agentes',
@@ -105,6 +108,9 @@ const EN = {
   otherMac:
     'This link belongs to another computer. Disconnect from yours and switch computers? Whoever created the link will see what you type.',
   macOffBody: 'It may be asleep or midterm may be closed. It will show up here as soon as it is back.',
+  noAnswer: 'Your computer does not recognize this phone',
+  noAnswerBody:
+    'Set the date and time of both the phone and the computer to automatic. If nothing changes, scan the code again.',
   offline: 'Offline',
   needYou: 'Need you',
   agents: 'Agents',
@@ -179,6 +185,7 @@ const ICON = {
     '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M7 8l5-5 5 5M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>',
   kbd: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14.2h8"/></svg>',
   lock: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
+  clock: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>',
   moon: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>',
 };
 
@@ -214,6 +221,9 @@ const S = {
   direct: false,
   retry: 0,
   synced: false,
+  skew: 0, // ver Session
+  greetedAt: 0,
+  stuck: false, // el equipo está, pero no contesta al saludo
 };
 
 const app = document.getElementById('app');
@@ -429,12 +439,18 @@ function onRelay(text) {
   }
 }
 
+function greet() {
+  S.session = new Session(S.myId, S.skew);
+  send({ t: 'hi', name: deviceName(), strict: true });
+}
+
 function setHost(on) {
   S.hostOn = on === true;
-  S.synced = false;
-  S.session = S.hostOn ? new Session(S.myId) : null;
+  S.synced = S.stuck = false;
+  S.session = null;
+  S.greetedAt = Date.now();
   if (S.hostOn) {
-    send({ t: 'hi', name: deviceName(), strict: true });
+    greet();
   } else {
     // Al apagar o renovar el código, retirar también el contenido y los controles anteriores.
     S.sessions = [];
@@ -455,6 +471,11 @@ async function onHost(buf, session) {
   if (!session.accept(m)) {
     // Falta un mensaje del equipo: lo que se ve ya no es de fiar. Se empieza de nuevo.
     if (session.broken) S.ws?.close();
+    // El reloj de uno de los dos va mal. Se saluda otra vez con la hora del equipo.
+    else if (session.late != null && Math.abs(session.late - session.skew) > 30_000) {
+      S.skew = session.late;
+      greet();
+    }
     return;
   }
   switch (m.t) {
@@ -537,6 +558,9 @@ function onState(m) {
   if (!Array.isArray(m.sessions) || !m.sessions.every((s) => Number.isSafeInteger(s?.id))) return;
   const first = !S.synced;
   S.synced = true;
+  S.stuck = false;
+  // El service worker mira la hora de los avisos.
+  if (first && S.saved) MTC.idbSet('skew', S.skew || undefined).catch(() => {});
   S.mac = m.mac || S.mac;
   prefs.set('mt.mac', S.mac);
   S.stateAt = Date.now();
@@ -701,6 +725,11 @@ function renderHome() {
     rowCache.clear();
     return;
   }
+  if (S.stuck) {
+    box.innerHTML = `<div class="card"><div style="color:var(--muted)">${ICON.clock}</div><div class="body"><div class="t">${esc(L.noAnswer)}</div><div class="d">${esc(L.noAnswerBody)}</div></div></div>`;
+    rowCache.clear();
+    return;
+  }
   if (!S.synced) {
     if (!box.querySelector('.skeleton')) {
       const rows =
@@ -812,6 +841,11 @@ async function answer(id, yes, node) {
 }
 
 function tick() {
+  // Las versiones de Midterm que no dicen su hora callan si el reloj del móvil va mal.
+  if (S.link === 'open' && S.hostOn && !S.synced && !S.stuck && Date.now() - S.greetedAt > 10_000) {
+    S.stuck = true;
+    renderHome();
+  }
   for (const m of document.querySelectorAll('.meta[data-at]')) {
     const at = Number(m.dataset.at);
     if (!at) continue;

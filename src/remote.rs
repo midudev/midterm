@@ -638,15 +638,7 @@ impl Net {
 
     fn send(&mut self, ws: &mut Ws, to: Option<&str>, mut msg: Value) -> bool {
         let mut ok = true;
-        self.peers.replies(to, &mut msg, |id, reply| {
-            let Some(sealed) = self.key.seal(TO_PHONE, reply.to_string().as_bytes()) else { return };
-            let mut out = Vec::with_capacity(8 + sealed.len());
-            out.extend_from_slice(id.as_bytes());
-            out.extend_from_slice(&sealed);
-            if ws.send_binary(&out).is_err() {
-                ok = false;
-            }
-        });
+        self.peers.replies(to, &mut msg, |id, reply| ok &= deliver(&self.key, ws, id, reply));
         ok
     }
 
@@ -763,9 +755,15 @@ impl Net {
                 let phone = phone.to_owned();
                 let Some(plain) = self.key.open(TO_HOST, &data[8..]) else { return true };
                 let Ok(msg) = serde_json::from_slice::<Value>(&plain) else { return true };
-                match self.peers.check(&phone, &msg, jiff::Timestamp::now().as_millisecond()) {
+                let now = jiff::Timestamp::now().as_millisecond();
+                match self.peers.check(&phone, &msg, now) {
                     Check::Accept => {},
                     Check::Ignore => return true,
+                    // Sin sesión todavía: la respuesta va atada a su saludo, que es de un solo uso.
+                    Check::Clock => {
+                        let reply = json!({ "t": "clock", "hello": msg["n"], "now": now });
+                        return deliver(&self.key, ws, &phone, &reply);
+                    },
                     Check::Gap => {
                         // Obedecer a medias es peor: una orden sin la de antes puede ir a otro panel.
                         let ok = self.send(ws, Some(&phone), json!({ "t": "resync" }));
@@ -792,6 +790,15 @@ impl Net {
         }
         true
     }
+}
+
+/// Cifra un mensaje y se lo manda al móvil `id`. `false` si la conexión ya no vale.
+fn deliver(key: &Key, ws: &mut Ws, id: &str, msg: &Value) -> bool {
+    let Some(sealed) = key.seal(TO_PHONE, msg.to_string().as_bytes()) else { return true };
+    let mut out = Vec::with_capacity(8 + sealed.len());
+    out.extend_from_slice(id.as_bytes());
+    out.extend_from_slice(&sealed);
+    ws.send_binary(&out).is_ok()
 }
 
 #[cfg(test)]

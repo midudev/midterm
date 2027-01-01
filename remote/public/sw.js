@@ -5,7 +5,7 @@
 importScripts('crypto.js');
 const { MTC } = self;
 
-const CACHE = 'midterm-v4';
+const CACHE = 'midterm-v5';
 const PUSH_FRESH_MS = 3_900_000; // TTL de 1 h + margen de reloj de 5 min.
 const seenPushes = new Map();
 const SHELL = [
@@ -88,6 +88,9 @@ self.addEventListener('push', (e) => {
         if (!pair?.key) return;
         const d = await MTC.open(pair.key, 'n', MTC.unb64url(msg.d));
         const now = Date.now();
+        // La hora del aviso es la del equipo. La página apunta cuánto se aparta el reloj del móvil.
+        const skew = Number(await MTC.idbGet('skew')) || 0;
+        const fresh = (at) => Math.abs(at - d.ts) <= PUSH_FRESH_MS;
         if (
           !d ||
           d.t !== 'push' ||
@@ -97,15 +100,15 @@ self.addEventListener('push', (e) => {
           !Number.isSafeInteger(d.pane) ||
           d.pane < 0 ||
           typeof d.ts !== 'number' ||
-          Math.abs(now - d.ts) > PUSH_FRESH_MS ||
+          !(fresh(now) || fresh(now + skew)) ||
           typeof d.n !== 'string' ||
           !/^[A-Za-z0-9_-]{12}$/.test(d.n)
         ) {
           return;
         }
-        for (const [k, ts] of seenPushes) if (now - ts > PUSH_FRESH_MS) seenPushes.delete(k);
+        for (const [k, until] of seenPushes) if (now > until) seenPushes.delete(k);
         if (seenPushes.has(d.n) || seenPushes.size >= 512) return;
-        seenPushes.set(d.n, d.ts);
+        seenPushes.set(d.n, now + 2 * PUSH_FRESH_MS);
         n = d;
       } catch {
         return;

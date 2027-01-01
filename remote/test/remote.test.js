@@ -76,6 +76,23 @@ test('a message missing in the middle breaks the session', () => {
   expect(other.broken).toBe(true);
 });
 
+test('a phone with the wrong time greets again with the time of the computer', () => {
+  const s = new Session('phone_01');
+  const hi = s.message({ t: 'hi' });
+  const now = Date.now() + 3_600_000;
+  expect(s.accept({ t: 'clock', hello: 'different', now })).toBe(false);
+  expect(s.late).toBeNull();
+  expect(s.accept({ t: 'clock', hello: hi.n, now })).toBe(false);
+  expect(Math.abs(s.late - 3_600_000)).toBeLessThan(1000);
+  const next = new Session('phone_01', s.late);
+  expect(Math.abs(next.message({ t: 'hi' }).ts - now)).toBeLessThan(1000);
+  // Con la sesión en marcha ya no se cambia de hora.
+  expect(s.accept({ t: 'state', hello: hi.n, session: 'a'.repeat(22), seq: 1 })).toBe(true);
+  s.late = null;
+  expect(s.accept({ t: 'clock', hello: hi.n, now: 0 })).toBe(false);
+  expect(s.late).toBeNull();
+});
+
 test('the relay only upgrades the expected role, origin, method and room format', () => {
   const role = (query, source, method = 'GET') => {
     const url = new URL('/ws/' + room + '?' + query, origin);

@@ -29,6 +29,9 @@ Equipo (midterm) ──wss──▶ Worker /ws/<sala> ──▶ Durable Object �
   algo y esa sesión se acaba. La web lo anuncia con `strict` en el saludo; al faltarle uno, el equipo
   contesta `resync` y deja de obedecer hasta que el móvil se conecta otra vez. Con una web de antes,
   que podía saltarse números, el equipo solo exige que crezcan.
+- Si el saludo llega con más de dos minutos de diferencia, el equipo contesta `clock` con su hora,
+  cifrada y atada a ese saludo, y no abre sesión. La web corrige la suya, sin tocar el reloj del
+  móvil, y saluda otra vez. Con un Midterm de antes, que calla, la web avisa a los diez segundos.
 - El relé antepone ocho bytes de identificador al enviar al equipo y los retira en el sentido
   contrario. Los frames de texto comunican presencia y avisos. Se admiten hasta ocho móviles
   por sala. Escribir requiere tener visible el panel elegido. Para aprobar o rechazar desde la

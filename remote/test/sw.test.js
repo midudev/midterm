@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
 import { runInNewContext } from "node:vm";
+import "../public/crypto.js";
 
 const source = await Bun.file(
   new URL("../public/sw.js", import.meta.url),
 ).text();
+const { MTC } = self;
 const origin = "https://relay.example";
 
 function worker(cache, fetch, open = () => Promise.resolve(cache)) {
@@ -107,6 +109,64 @@ test("cached shell survives a failed or slow network and a late response updates
   pending.resolve(resource("fresh"));
   await sw.done();
   expect(await saved.get("./").text()).toBe("fresh");
+});
+
+/** El service worker con la clave guardada: recibe avisos y apunta los que enseña. */
+async function pushWorker(stored) {
+  const key = await MTC.importKey(crypto.getRandomValues(new Uint8Array(32)));
+  const handlers = {};
+  const shown = [];
+  runInNewContext(source, {
+    self: {
+      addEventListener(name, fn) {
+        handlers[name] = fn;
+      },
+      MTC: {
+        ...MTC,
+        idbGet: async (name) => ({ key: { key }, ...stored })[name],
+      },
+      clients: { matchAll: async () => [] },
+      registration: { showNotification: async (title) => shown.push(title) },
+    },
+    importScripts() {},
+  });
+  return async (domain, payload) => {
+    const d = MTC.b64url(await MTC.seal(key, domain, payload));
+    let done;
+    handlers.push({
+      data: { json: () => ({ d }) },
+      waitUntil(promise) {
+        done = promise;
+      },
+    });
+    await done;
+    return shown.splice(0);
+  };
+}
+
+const alert = (at = Date.now()) => ({
+  t: "push",
+  title: "Claude",
+  body: "Needs you",
+  tag: "midterm-3",
+  pane: 3,
+  ts: at,
+  n: MTC.b64url(crypto.getRandomValues(new Uint8Array(9))),
+});
+
+test("alerts are shown once, while fresh by the clock of the computer", async () => {
+  const push = await pushWorker();
+  const first = alert();
+  expect(await push("n", first)).toEqual(["Claude"]);
+  expect(await push("n", first)).toEqual([]);
+  const hours = 3 * 3_600_000;
+  expect(await push("n", alert(Date.now() - hours))).toEqual([]);
+  // El reloj del móvil va tres horas adelantado y la página ya lo sabe.
+  const late = await pushWorker({ skew: -hours });
+  const shifted = alert(Date.now() - hours);
+  expect(await late("n", shifted)).toEqual(["Claude"]);
+  expect(await late("n", shifted)).toEqual([]);
+  expect(await late("n", alert())).toEqual(["Claude"]);
 });
 
 test("only static same-origin assets can populate the cache", async () => {
