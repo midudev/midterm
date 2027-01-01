@@ -31,6 +31,10 @@ const JOIN: Duration = Duration::from_millis(1200);
 const MAX_ITEMS: usize = 6;
 /// Del texto escrito se ve el final.
 const MAX_TEXT: usize = 28;
+/// De la línea que se está escribiendo se recuerda esto, para saber qué es secreto.
+const MAX_LINE: usize = 2048;
+/// Y los últimos sitios donde pudo empezar.
+const MAX_STARTS: usize = 8;
 
 /// Lo que se apunta de una tecla.
 #[derive(Debug, PartialEq, Eq)]
@@ -43,13 +47,31 @@ pub enum Cast {
 
 enum Item {
     Keys { mods: String, key: String, times: u32 },
-    Text(String),
+    Text(Vec<Typed>),
+}
+
+/// Una letra escrita y su sitio en `Keycast::line`. Una vez tapada, sigue tapada.
+struct Typed {
+    c: char,
+    at: usize,
+    hidden: bool,
+}
+
+/// Lo que se ve de un texto escrito.
+fn label(t: &[Typed]) -> String {
+    t.iter().map(|k| if k.hidden { '•' } else { k.c }).collect()
 }
 
 #[derive(Default)]
 pub struct Keycast {
     items: VecDeque<Item>,
     last: Option<Instant>,
+    /// La línea que se está escribiendo, entera: en el visor solo sale el final, y de
+    /// `export TOKEN=abc123` no puede quedar `abc123` sin nada que diga que es un secreto.
+    line: Vec<char>,
+    /// Dónde pudo empezar lo que se escribe ahora: tras ir a otro sitio con una flecha o esc, lo de
+    /// antes puede ser parte de la misma orden o de otra cosa. Se mira desde todos.
+    starts: Vec<usize>,
 }
 
 impl Keycast {
@@ -61,28 +83,73 @@ impl Keycast {
             self.items.clear();
         }
         self.last = Some(now);
+        match &cast {
+            Cast::Keys(mods, key) => self.key(mods, key),
+            Cast::Text(t) => self.line.extend(t.chars()),
+        }
+        let end = self.line.len();
         match (cast, self.items.back_mut()) {
             (Cast::Keys(m, k), Some(Item::Keys { mods, key, times })) if recent && *mods == m && *key == k => {
                 *times += 1;
             },
-            (Cast::Text(t), Some(Item::Text(s))) if recent => {
-                s.push_str(&t);
-                let n = s.chars().count();
-                if n > MAX_TEXT {
-                    *s = s.chars().skip(n - MAX_TEXT).collect();
-                }
-            },
+            (Cast::Text(t), Some(Item::Text(s))) if recent => s.extend(typed(&t, end)),
             (Cast::Keys(mods, key), _) => self.items.push_back(Item::Keys { mods, key, times: 1 }),
-            (Cast::Text(t), _) => self.items.push_back(Item::Text(t)),
+            (Cast::Text(t), _) => self.items.push_back(Item::Text(typed(&t, end))),
         }
         while self.items.len() > MAX_ITEMS {
             self.items.pop_front();
         }
+        self.hide();
+    }
+
+    /// Una tecla que no escribe: borra, acaba la línea o puede llevar a otro sitio.
+    fn key(&mut self, mods: &str, key: &str) {
+        match (mods, key) {
+            ("", "⌫") => {
+                self.line.pop();
+            },
+            ("", "↩") | ("⌃", "C" | "D" | "U") => {
+                self.line.clear();
+                self.starts.clear();
+                // Lo ya enseñado no es de la línea nueva.
+                for t in self.items.iter_mut().filter_map(|i| if let Item::Text(t) = i { Some(t) } else { None }) {
+                    t.iter_mut().for_each(|k| k.at = usize::MAX);
+                }
+            },
+            _ => {
+                if self.starts.last() != Some(&self.line.len()) {
+                    self.starts.push(self.line.len());
+                }
+                let excess = self.starts.len().saturating_sub(MAX_STARTS);
+                self.starts.drain(..excess);
+            },
+        }
+    }
+
+    /// Tapa los secretos de la línea en lo que se ve, y deja de cada texto solo el final.
+    fn hide(&mut self) {
+        let excess = self.line.len().saturating_sub(MAX_LINE);
+        let mut hidden = vec![false; self.line.len()];
+        for &s in std::iter::once(&0).chain(&self.starts).filter(|s| **s < self.line.len()) {
+            for r in crate::redact::secrets(&self.line[s..]) {
+                hidden[s + r.start..s + r.end].fill(true);
+            }
+        }
+        for item in &mut self.items {
+            let Item::Text(t) = item else { continue };
+            let cut = t.len().saturating_sub(MAX_TEXT);
+            t.drain(..cut);
+            for k in t {
+                k.hidden |= hidden.get(k.at).copied().unwrap_or(false);
+                k.at = if k.at == usize::MAX { k.at } else { k.at.saturating_sub(excess) };
+            }
+        }
+        self.line.drain(..excess);
+        self.starts.iter_mut().for_each(|s| *s = s.saturating_sub(excess));
     }
 
     pub fn clear(&mut self) {
-        self.items.clear();
-        self.last = None;
+        *self = Self::default();
     }
 
     /// Opacidad (0–1), un número que cambia con cada paso del fundido y cuándo toca el
@@ -103,6 +170,12 @@ impl Keycast {
         let next = (hold_end + STEP * step as u32).min(gone);
         Some(((1.0 - x).powi(2), step, next))
     }
+}
+
+/// Las letras de `t`, que acaban en la posición `end` de la línea.
+fn typed(t: &str, end: usize) -> Vec<Typed> {
+    let start = end - t.chars().count();
+    t.chars().enumerate().map(|(i, c)| Typed { c, at: start + i, hidden: false }).collect()
 }
 
 /// Qué apuntar de una tecla pulsada (sin contar los modificadores solos).
@@ -208,7 +281,7 @@ fn keys_width(ctx: &Ctx, m: &Metrics, mods: &str, key: &str, times: u32) -> f32 
 fn item_width(ctx: &Ctx, m: &Metrics, item: &Item) -> f32 {
     match item {
         Item::Keys { mods, key, times } => keys_width(ctx, m, mods, key, *times),
-        Item::Text(t) => ctx.text_width(t),
+        Item::Text(t) => ctx.text_width(&label(t)),
     }
 }
 
@@ -314,7 +387,7 @@ pub fn draw(ctx: &mut Ctx, kc: &Keycast, win: (f32, f32), now: Instant) -> f32 {
             },
             Item::Text(t) => {
                 let ty = (y + (m.side - ctx.fonts.cell_h) / 2.0).round();
-                x = ctx.text(L_TOP, x, ty, t, ink.fg, font::REGULAR);
+                x = ctx.text(L_TOP, x, ty, &label(t), ink.fg, font::REGULAR);
             },
         }
         x += space;
@@ -338,7 +411,7 @@ mod tests {
             .items
             .iter()
             .map(|i| match i {
-                Item::Text(t) => t.clone(),
+                Item::Text(t) => label(t),
                 Item::Keys { mods, key, times } => format!("{mods}{key}×{times}"),
             })
             .collect();
@@ -351,13 +424,49 @@ mod tests {
         k.push(Cast::Text("a".repeat(40)));
         k.push(Cast::Text("bc".into()));
         match k.items.back() {
-            Some(Item::Text(t)) => assert!(t.ends_with("abc") && t.chars().count() == MAX_TEXT),
+            Some(Item::Text(t)) => assert!(label(t).ends_with("abc") && t.len() == MAX_TEXT),
             _ => panic!(),
         }
         for i in 0..10 {
             k.push(Cast::Keys("⌃".into(), i.to_string()));
         }
         assert_eq!(k.items.len(), MAX_ITEMS);
+    }
+
+    /// Lo que enseña el visor tras escribir `parts`: `<⌫>` es una tecla y lo demás, letra a letra.
+    fn shown(parts: &[&str]) -> Vec<String> {
+        let mut k = Keycast::default();
+        for p in parts {
+            match p.strip_prefix('<').and_then(|p| p.strip_suffix('>')) {
+                Some(key) => k.push(Cast::Keys(String::new(), key.into())),
+                None => p.chars().for_each(|c| k.push(Cast::Text(c.to_string()))),
+            }
+        }
+        k.items.iter().filter_map(|i| if let Item::Text(t) = i { Some(label(t)) } else { None }).collect()
+    }
+
+    #[test]
+    fn a_typed_secret_stays_hidden_when_its_name_is_cut_off() {
+        let got = shown(&["export OPENAI_API_KEY=hunter2hunter2hunter2hunter2hunter2 x"]);
+        assert_eq!(got, [format!("{} x", "•".repeat(MAX_TEXT - 2))]);
+        // También al seguir tras borrar, moverse o una pausa: es otra pieza de la misma línea.
+        assert_eq!(shown(&["TOKEN=abc", "<⌫>", "d123"]), ["TOKEN=•••", "••••"]);
+        assert_eq!(shown(&["TOKEN=ab", "<←>", "cd"]), ["TOKEN=••", "••"]);
+        assert_eq!(shown(&["T", "<⌫>", "TOKEN=abc"]), ["T", "TOKEN=•••"]);
+        let mut k = Keycast::default();
+        k.push(Cast::Text("TOKEN=abc".into()));
+        k.last = k.last.map(|t| t - JOIN - Duration::from_millis(1));
+        k.push(Cast::Text("def".into()));
+        k.last = k.last.map(|t| t - HOLD - FADE);
+        k.push(Cast::Text("ghi".into()));
+        assert!(matches!(k.items.back(), Some(Item::Text(t)) if label(t) == "•••"));
+        // Lo de antes de irse a otro sitio no estropea el nombre de lo de ahora.
+        assert_eq!(shown(&["x", "<esc>", "token=abc"])[1], "token=•••");
+        // Otra línea, otra cosa.
+        assert_eq!(shown(&["TOKEN=abc", "<↩>", "git status"]), ["TOKEN=•••", "git status"]);
+        // Una línea larguísima no crece sin fin ni pierde la cuenta.
+        let long = format!("{} TOKEN=abc", "a ".repeat(3 * MAX_LINE));
+        assert!(shown(&[&long])[0].ends_with("TOKEN=•••"));
     }
 
     #[test]
