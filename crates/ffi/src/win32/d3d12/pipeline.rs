@@ -173,6 +173,8 @@ pub(super) struct Shared {
     pub rects: ID3D12PipelineState,
     pub glyphs: ID3D12PipelineState,
     pub name: String,
+    /// Las superficies que lo usan.
+    pub surfaces: super::Slots,
 }
 
 thread_local! {
@@ -181,14 +183,20 @@ thread_local! {
 }
 
 impl Shared {
+    /// Se ha retirado el dispositivo (controlador actualizado, GPU reiniciada): no vuelve.
+    pub fn lost(&self) -> bool {
+        // SAFETY: dispositivo vivo; solo consulta su estado.
+        unsafe { self.device.GetDeviceRemovedReason() }.is_err()
+    }
+
     pub fn get(software: bool) -> Result<Rc<Self>> {
         let slot = if software { &WARP } else { &HARDWARE };
         if let Some(shared) = slot.with_borrow(Weak::upgrade) {
-            // Otra ventana puede sujetar todavía uno retirado (ver `Renderer::draw`).
-            // SAFETY: dispositivo vivo; solo consulta su estado.
-            if unsafe { shared.device.GetDeviceRemovedReason() }.is_ok() {
+            if !shared.lost() {
                 return Ok(shared);
             }
+            // Nadie ha dibujado desde que se perdió.
+            super::lose(&shared);
         }
         // SAFETY: interfaces devueltas por DXGI. En modo normal no se elige un
         // adaptador emulado; WARP sirve para las pruebas sin una GPU física.
@@ -223,7 +231,8 @@ impl Shared {
                 Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
                 ..Default::default()
             })?;
-            let shared = Rc::new(Self { device, factory, queue, root, rects, glyphs, name });
+            let surfaces = Default::default();
+            let shared = Rc::new(Self { device, factory, queue, root, rects, glyphs, name, surfaces });
             slot.with_borrow_mut(|s| *s = Rc::downgrade(&shared));
             Ok(shared)
         }

@@ -218,7 +218,9 @@ pub(super) struct Gpu {
 }
 
 impl Gpu {
-    /// Tras un fallo, aquí pinta la CPU: softbuffer vale en la misma ventana.
+    /// Tras un fallo se sigue por CPU: softbuffer vale en la misma ventana.
+    pub const KEEPS_WINDOW: bool = false;
+
     pub fn recover(_window: &Arc<Window>, _failures: u32) -> Option<Self> {
         None
     }

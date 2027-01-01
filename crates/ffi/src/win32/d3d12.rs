@@ -3,7 +3,8 @@
 mod memory;
 mod pipeline;
 
-use std::rc::Rc;
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -12,6 +13,7 @@ use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, HANDLE, HWND, RECT};
 use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::{Common::*, *};
+use windows::Win32::Graphics::Gdi::InvalidateRect;
 
 pub use memory::Image;
 use memory::{check_size, transition, Buffer, Layout, Texture};
@@ -60,8 +62,76 @@ impl Slot {
     }
 }
 
+/// Lo que se dibuja en una ventana. Al perderse el dispositivo lo sueltan todas a la vez (`lose`):
+/// mientras quede una que lo sujete, Direct3D no da otro para el mismo adaptador.
 pub struct Surface {
+    live: Rc<RefCell<Option<Live>>>,
+    name: String,
+}
+
+type Slots = RefCell<Vec<Weak<RefCell<Option<Live>>>>>;
+
+/// Suelta todas las superficies de un dispositivo perdido y pide que se repinten sus ventanas.
+fn lose(shared: &Shared) {
+    for live in shared.surfaces.take().iter().filter_map(Weak::upgrade) {
+        let Some(live) = live.take() else { continue };
+        // SAFETY: la ventana sigue viva (`_window`); solo se marca para repintar.
+        let _ = unsafe { InvalidateRect(Some(live.hwnd), None, false) };
+    }
+}
+
+impl Surface {
+    pub fn new(window: Arc<dyn HasWindowHandle>, software: bool) -> Result<Self> {
+        let live = Live::new(window, software)?;
+        let shared = live.shared.clone();
+        let live = Rc::new(RefCell::new(Some(live)));
+        let mut surfaces = shared.surfaces.borrow_mut();
+        surfaces.retain(|s| s.strong_count() > 0);
+        surfaces.push(Rc::downgrade(&live));
+        Ok(Self { live, name: shared.name.clone() })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Falla si la superficie ya no vale: hay que soltarla y abrir otra.
+    pub fn draw(
+        &mut self,
+        size: (u32, u32),
+        clear: [f32; 4],
+        images: [Image<'_>; 3],
+        batches: &[Batch<'_>],
+        capture: Option<&mut Vec<u8>>,
+    ) -> Result<()> {
+        let mut slot = self.live.borrow_mut();
+        let live = slot.as_mut().ok_or(DXGI_ERROR_DEVICE_REMOVED)?;
+        let result = live.draw(size, clear, images, batches, capture);
+        if result.is_err() && live.shared.lost() {
+            let shared = live.shared.clone();
+            drop(slot);
+            lose(&shared);
+        }
+        result
+    }
+
+    /// Retira el dispositivo, como al actualizar el controlador. Para las pruebas: antes espera a que
+    /// acabe lo que haya en vuelo, porque el emulado (WARP) lo sigue haciendo después de retirarlo y se
+    /// cae al soltar sus recursos.
+    #[doc(hidden)]
+    pub fn remove_device(&self) -> Result<()> {
+        let mut slot = self.live.borrow_mut();
+        let live = slot.as_mut().ok_or(DXGI_ERROR_DEVICE_REMOVED)?;
+        live.finish()?;
+        // SAFETY: dispositivo vivo y sin trabajo; sus señales pasan a UINT64_MAX.
+        unsafe { live.shared.device.cast::<ID3D12Device5>()?.RemoveDevice() };
+        Ok(())
+    }
+}
+
+struct Live {
     shared: Rc<Shared>,
+    hwnd: HWND,
     swap: IDXGISwapChain3,
     size: (u32, u32),
     slots: [Slot; COUNT as usize],
@@ -74,8 +144,8 @@ pub struct Surface {
     _window: Arc<dyn HasWindowHandle>,
 }
 
-impl Surface {
-    pub fn new(window: Arc<dyn HasWindowHandle>, software: bool) -> Result<Self> {
+impl Live {
+    fn new(window: Arc<dyn HasWindowHandle>, software: bool) -> Result<Self> {
         let RawWindowHandle::Win32(raw) = window.window_handle().map_err(|_| E_INVALIDARG)?.as_raw() else {
             return Err(E_INVALIDARG.into());
         };
@@ -116,6 +186,7 @@ impl Surface {
             let desc = swap.GetDesc1()?;
             Ok(Self {
                 shared,
+                hwnd,
                 swap,
                 size: (desc.Width, desc.Height),
                 slots,
@@ -129,16 +200,13 @@ impl Surface {
         }
     }
 
-    /// Retira el dispositivo, como al actualizar el controlador. Para las pruebas.
-    #[doc(hidden)]
-    pub fn remove_device(&self) -> Result<()> {
-        // SAFETY: dispositivo vivo; lo que haya en vuelo se descarta y su señal pasa a UINT64_MAX.
-        unsafe { self.shared.device.cast::<ID3D12Device5>()?.RemoveDevice() };
-        Ok(())
-    }
-
-    pub fn name(&self) -> &str {
-        &self.shared.name
+    /// Espera a que acabe todo, también de presentarse: la señal de cada frame va antes de
+    /// `Present`, que sigue usando la cola y los buffers de la ventana.
+    fn finish(&mut self) -> Result<()> {
+        // SAFETY: cola y señal de este dispositivo.
+        unsafe { self.shared.queue.Signal(&self.fence, self.last + 1)? };
+        self.last += 1;
+        self.wait(self.last)
     }
 
     fn wait(&self, value: u64) -> Result<()> {
@@ -159,7 +227,7 @@ impl Surface {
         Ok(())
     }
 
-    pub fn draw(
+    fn draw(
         &mut self,
         size: (u32, u32),
         clear: [f32; 4],
@@ -173,7 +241,7 @@ impl Surface {
         // de redimensionar ya no queda ninguna referencia de frames anteriores.
         let (index, back) = unsafe {
             if self.size != size {
-                self.wait(self.last)?;
+                self.finish()?;
                 self.swap.ResizeBuffers(COUNT, width, height, FORMAT, DXGI_SWAP_CHAIN_FLAG(0))?;
                 self.size = size;
             }
@@ -292,8 +360,8 @@ impl Surface {
     }
 }
 
-impl Drop for Surface {
+impl Drop for Live {
     fn drop(&mut self) {
-        let _ = self.wait(self.last);
+        let _ = self.finish();
     }
 }

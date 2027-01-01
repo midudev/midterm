@@ -55,16 +55,17 @@ fn batches(frame: &Frame, cursor: bool) -> Vec<Batch<'_>> {
 }
 
 impl Gpu {
+    /// En una ventana que ya ha enseñado un frame de Direct3D, lo que pinta GDI (softbuffer) no se
+    /// ve: no se puede seguir por CPU.
+    pub const KEEPS_WINDOW: bool = true;
+
+    /// Los fallos seguidos tras los que se deja de esperar a la GPU (unos 4 s, ver `gpu_delay`).
+    const TRIES: u32 = 5;
+
     /// Otra superficie tras `failures` fallos seguidos (un controlador que se actualiza, una GPU que
-    /// se reinicia). La CPU no sirve: en una ventana que ya ha enseñado un frame de Direct3D, lo que
-    /// pinta GDI (softbuffer) no se ve. Primero la GPU, de nuevo, y si no la emulada (WARP): mientras
-    /// otra ventana no suelte el dispositivo perdido, Direct3D no da otro.
+    /// se reinicia). La GPU puede tardar un poco en volver; si no, se sigue con la emulada (WARP).
     pub fn recover(window: &Arc<Window>, failures: u32) -> Option<Self> {
-        let surface = match failures {
-            1 => Surface::new(window.clone(), false).or_else(|_| Surface::new(window.clone(), true)),
-            2..=4 => Surface::new(window.clone(), true),
-            _ => return None,
-        };
+        let surface = Surface::new(window.clone(), failures > Self::TRIES);
         let surface = surface.map_err(|e| elog!("midterm: Direct3D 12: {e}")).ok()?;
         elog!("midterm: Direct3D 12 ({})", surface.name());
         Some(Self { surface, image_key: None, initialized: false })
@@ -130,12 +131,14 @@ mod tests {
         let events = EventLoop::builder().with_any_thread(true).build().unwrap();
         let window = || Arc::new(events.create_window(Window::default_attributes().with_visible(false)).unwrap());
         draws_and_reads_back_after_resize_and_incremental_uploads(window());
-        a_lost_device_is_replaced(window());
+        a_lost_device_is_replaced(window(), window());
     }
 
-    /// Sin dispositivo no se dibuja, y otra superficie en la misma ventana sí.
-    fn a_lost_device_is_replaced(window: Arc<Window>) {
-        let mut gpu = Gpu { surface: Surface::new(window.clone(), true).unwrap(), image_key: None, initialized: false };
+    /// Sin dispositivo no se dibuja, y otra superficie en la misma ventana sí, aunque haya más
+    /// ventanas con el perdido.
+    fn a_lost_device_is_replaced(window: Arc<Window>, other: Arc<Window>) {
+        let open = |w: &Arc<Window>| Gpu::recover(w, Gpu::TRIES + 1).unwrap();
+        let (mut gpu, mut idle) = (open(&window), open(&other));
         let mut glyphs = Glyphs::new();
         let mut frame = Frame::new();
         frame.rect(L_UI, 0., 0., 10., 10., Color::rgb(255, 0, 0));
@@ -145,15 +148,23 @@ mod tests {
             let shown = gpu.draw(&frame, glyphs, None, target, Some(&mut rgba));
             shown.map(|_| rgba[..4].to_vec())
         };
-        assert_eq!(draw(&mut gpu, &mut glyphs), Some(vec![255, 0, 0, 255]));
+        let red = Some(vec![255, 0, 0, 255]);
+        assert_eq!(draw(&mut idle, &mut glyphs), red);
+        glyphs.mask.dirty = None;
+        glyphs.color.dirty = None;
+        assert_eq!(draw(&mut gpu, &mut glyphs), red);
         gpu.surface.remove_device().unwrap();
         assert_eq!(draw(&mut gpu, &mut glyphs), None);
         drop(gpu);
         glyphs.mask.dirty = None;
         glyphs.color.dirty = None;
-        let mut gpu = Gpu::recover(&window, 2).unwrap();
-        assert_eq!(draw(&mut gpu, &mut glyphs), Some(vec![255, 0, 0, 255]));
-        assert!(Gpu::recover(&window, 9).is_none());
+        assert_eq!(draw(&mut open(&window), &mut glyphs), red);
+        // La otra ventana se entera al dibujar.
+        assert_eq!(draw(&mut idle, &mut glyphs), None);
+        drop(idle);
+        glyphs.mask.dirty = None;
+        glyphs.color.dirty = None;
+        assert_eq!(draw(&mut open(&other), &mut glyphs), red);
     }
     use crate::{
         config::Color,

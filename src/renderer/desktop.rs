@@ -33,8 +33,12 @@ pub struct Renderer {
     glyphs: Glyphs,
     window: Arc<Window>,
     gpu: Option<Box<gpu::Gpu>>,
-    /// Fallos seguidos de la GPU, sin ningún frame en medio.
-    gpu_failures: u32,
+    /// La GPU ya ha enseñado algún frame en esta ventana.
+    gpu_shown: bool,
+    /// El último fallo de la GPU y cuántos van seguidos.
+    gpu_failed: Option<(Instant, u32)>,
+    /// Cuándo se vuelve a abrir la GPU perdida.
+    gpu_retry: Option<Instant>,
     surface: Option<Shown>,
     expose_full: bool,
     exposed: bool,
@@ -111,6 +115,17 @@ fn next_blink(epoch: Instant, now: Instant) -> Option<Instant> {
     (at < CYCLES * PERIOD_MS).then(|| epoch + Duration::from_millis(at))
 }
 
+/// Cuánto se espera para abrir la GPU tras el fallo seguido número `n`.
+fn gpu_delay(n: u32) -> Duration {
+    Duration::from_millis(match n {
+        0 | 1 => 0,
+        n => (250 << (n - 2).min(5)).min(5000),
+    })
+}
+
+/// Con este tiempo sin fallar, el siguiente fallo de la GPU es otro problema.
+const GPU_STABLE: Duration = Duration::from_secs(60);
+
 impl Renderer {
     pub fn new(window: &Arc<Window>) -> Result<Renderer, String> {
         let mode = std::env::var("MIDTERM_RENDER").unwrap_or_default();
@@ -134,7 +149,9 @@ impl Renderer {
             glyphs: Glyphs::new(),
             window: window.clone(),
             gpu,
-            gpu_failures: 0,
+            gpu_shown: false,
+            gpu_failed: None,
+            gpu_retry: None,
             surface,
             previous: Vec::new(),
             capture: continuous_capture.then(Vec::new),
@@ -196,12 +213,26 @@ impl Renderer {
 
         let a = clear.0[3];
         let clear = [clear.0[0] * a, clear.0[1] * a, clear.0[2] * a, a];
+        if let Some(at) = self.gpu_retry {
+            if now >= at {
+                self.gpu = gpu::Gpu::recover(&self.window, self.gpu_failed.map_or(0, |(_, n)| n)).map(Box::new);
+                self.gpu_retry = None;
+                if self.gpu.is_none() {
+                    self.gpu_lost(now);
+                }
+            }
+            // Mientras tanto se queda lo que se veía, y `settle` pide otro frame.
+            if let Some(at) = self.gpu_retry {
+                self.anim.next = Some(self.anim.next.map_or(at, |next| next.min(at)));
+                return true;
+            }
+        }
         if let Some(gpu) = &mut self.gpu {
             let target = gpu::Target { width, height, clear, cursor };
             if let Some(shown) = gpu.draw(frame, &mut self.glyphs, self.image.as_ref(), target, self.capture.as_mut()) {
                 if shown {
                     self.size = (w, h);
-                    self.gpu_failures = 0;
+                    self.gpu_shown = true;
                 }
                 return shown;
             }
@@ -211,10 +242,9 @@ impl Renderer {
             self.glyphs.mask.dirty = None;
             self.glyphs.color.dirty = None;
             self.size = (0, 0);
-            self.gpu_failures += 1;
-            self.gpu = gpu::Gpu::recover(&self.window, self.gpu_failures).map(Box::new);
-            if self.gpu.is_some() {
+            if self.gpu_shown && gpu::Gpu::KEEPS_WINDOW {
                 elog!("midterm: fallo de la GPU, se vuelve a abrir");
+                self.gpu_lost(now);
                 return false;
             }
             elog!("midterm: fallo de la GPU, usando CPU");
@@ -310,6 +340,14 @@ impl Renderer {
         std::mem::swap(&mut self.previous, &mut self.tiles);
         std::mem::swap(&mut self.tiles, hashes);
         true
+    }
+
+    /// Apunta un fallo de la GPU y cuándo volver a abrirla.
+    fn gpu_lost(&mut self, now: Instant) {
+        let before = self.gpu_failed.filter(|(at, _)| now.saturating_duration_since(*at) < GPU_STABLE);
+        let n = before.map_or(0, |(_, n)| n).saturating_add(1);
+        self.gpu_failed = Some((now, n));
+        self.gpu_retry = Some(now + gpu_delay(n));
     }
 
     /// En Linux se elige el renderizador al crear la ventana.
