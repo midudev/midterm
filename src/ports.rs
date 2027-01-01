@@ -829,23 +829,32 @@ mod tests {
         // Un hijo que escucha: se encuentra desde este proceso, con él como antecesor.
         use std::process::{Command, Stdio};
         #[cfg(windows)]
-        let mut child = Command::new(platform::system32().join(r"WindowsPowerShell\v1.0\powershell.exe"))
-            .args(["-NoProfile", "-NonInteractive", "-Command",
-                "$s = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $s.Start(); [Console]::WriteLine($s.LocalEndpoint.Port); [Console]::In.ReadToEnd() | Out-Null"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let (mut child, port) = {
+            let mut child = Command::new(platform::system32().join(r"WindowsPowerShell\v1.0\powershell.exe"))
+                .args(["-NoProfile", "-NonInteractive", "-Command",
+                    "$s = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $s.Start(); [Console]::WriteLine($s.LocalEndpoint.Port); [Console]::In.ReadToEnd() | Out-Null"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut line).unwrap();
+            (child, line.trim().parse::<u16>().unwrap())
+        };
         #[cfg(unix)]
-        let mut child = Command::new("/usr/bin/python3")
-            .args(["-c", "import socket,sys;s=socket.socket();s.bind(('127.0.0.1',0));s.listen();print(s.getsockname()[1],flush=True);sys.stdin.read()"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut line = String::new();
-        std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.as_mut().unwrap()), &mut line).unwrap();
-        let port: u16 = line.trim().parse().unwrap();
+        let (mut child, port) = {
+            // Solo el hijo conserva el socket tras spawn. No hace falta arrancar Python.
+            let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = socket.local_addr().unwrap().port();
+            let child = Command::new("/bin/sh")
+                .env_clear()
+                .args(["-c", "read -r line"])
+                .stdin(Stdio::piped())
+                .stderr(std::os::fd::OwnedFd::from(socket))
+                .spawn()
+                .unwrap();
+            (child, port)
+        };
         let me = std::process::id();
         let found = listeners_under(&[me]);
         let p = found.iter().find(|p| p.port == port).expect("child listener");

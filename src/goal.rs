@@ -400,7 +400,7 @@ mod tests {
         std::fs::create_dir_all(&presence).unwrap();
         let db = dir.join("conversation_summaries.db");
         let id = "conv-1234-abcd";
-        let status = std::process::Command::new("/usr/bin/sqlite3")
+        let output = std::process::Command::new("/usr/bin/sqlite3")
             .args([
                 "-init",
                 "/dev/null",
@@ -409,9 +409,10 @@ mod tests {
                  create table conversation_summaries (conversation_id text primary key, title text); \
                  insert into conversation_summaries values ('conv-1234-abcd', 'Resumen de prueba');",
             ])
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success());
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "wal");
 
         let lock = presence.join(format!("{id}.lock"));
         let _held = std::fs::File::create(&lock).unwrap();

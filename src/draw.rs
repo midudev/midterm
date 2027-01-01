@@ -2684,21 +2684,15 @@ mod tests {
     use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 
     fn with_fonts<R>(scale: f32, f: impl FnOnce(&Fonts) -> R) -> R {
-        use std::cell::RefCell;
-        thread_local! {
-            static CACHE: RefCell<Vec<(u32, Fonts)>> = const { RefCell::new(Vec::new()) };
+        // libtest crea un hilo por prueba. Las tres usan 2x, pero solo una necesita 1x.
+        // En Windows los objetos de DirectWrite se quedan en el hilo que los creó.
+        #[cfg(unix)]
+        if scale == 2.0 {
+            static RETINA: std::sync::Mutex<Option<Fonts>> = std::sync::Mutex::new(None);
+            let mut fonts = RETINA.lock().unwrap_or_else(|e| e.into_inner());
+            return f(fonts.get_or_insert_with(|| Fonts::new(None, 13.0, scale, 1.2).unwrap()));
         }
-        let key = scale.to_bits();
-        CACHE.with(|cache| {
-            let mut cache = cache.borrow_mut();
-            let pos = if let Some(i) = cache.iter().position(|(k, _)| *k == key) {
-                i
-            } else {
-                cache.push((key, Fonts::new(None, 13.0, scale, 1.2).unwrap()));
-                cache.len() - 1
-            };
-            f(&cache[pos].1)
-        })
+        f(&Fonts::new(None, 13.0, scale, 1.2).unwrap())
     }
 
     #[test]

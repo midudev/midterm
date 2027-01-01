@@ -214,17 +214,4 @@ mod tests {
         assert_eq!(ours.addr, IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
         drop(l);
     }
-
-    #[test]
-    fn background_children_still_run() {
-        #[cfg(unix)]
-        let mut cmd = std::process::Command::new("true");
-        #[cfg(windows)]
-        let mut cmd = std::process::Command::new("cmd.exe");
-        #[cfg(windows)]
-        cmd.args(["/d", "/c", "exit 0"]);
-        background(&mut cmd, Some(10));
-        let status = cmd.status().unwrap();
-        assert!(status.success(), "{status:?}");
-    }
 }

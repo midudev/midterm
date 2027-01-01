@@ -116,12 +116,16 @@ pub fn main() {
     let view = ffi::web::View::new([0.0, 0.0, 0.0], "", "midtermConsole").expect("main thread View");
     assert!(!view.painted(), "fresh view must not draw white background before a real page paints");
     view.load("about:blank");
+    // Solo la primera carga espera también el arranque de los procesos de WebKit.
+    // Con el sistema ocupado puede superar los 5 s incluso para una página vacía.
     assert!(
-        pump_until(Duration::from_secs(5), || {
+        pump_until(Duration::from_secs(15), || {
             assert!(!view.painted(), "about:blank must stay on the default black backdrop");
             !view.loading() && view.url().as_deref() == Some("about:blank")
         }),
-        "about:blank did not finish loading"
+        "about:blank did not finish loading (url={:?}, loading={})",
+        view.url(),
+        view.loading()
     );
 
     // 1. Primera carga en http://localhost (+ fija cookie HttpOnly y memoriza el origen).

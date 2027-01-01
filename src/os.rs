@@ -181,7 +181,13 @@ fn profile_jobs_are_exclusive_and_release_their_locks() {
     let guard = lock_file(&path).unwrap();
     assert!(lock_file(&path).is_none());
     drop(guard);
-    assert!(lock_file(&path).is_some());
+    // Un fork simultáneo de otra prueba puede conservar el descriptor hasta exec.
+    // Comprueba la exclusión de inmediato y espera solo si la liberación coincide con él.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while lock_file(&path).is_none() {
+        assert!(std::time::Instant::now() < until, "el bloqueo del perfil sigue activo");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 pub fn sqlite() -> std::process::Command {

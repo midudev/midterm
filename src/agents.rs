@@ -265,7 +265,9 @@ mod tests {
             return;
         }
         let opts = tty::Options {
-            shell: Some(Shell::new("/bin/zsh".into(), vec!["-f".into(), "-i".into()])),
+            // Conserva el control de trabajos de zsh. Su editor de línea (ZLE) cambia
+            // el modo del terminal al volver al prompt y puede bloquear el cierre del PTY.
+            shell: Some(Shell::new("/bin/zsh".into(), vec!["-fi".into(), "+o".into(), "zle".into()])),
             ..Default::default()
         };
         let size = WindowSize { num_lines: 24, num_cols: 80, cell_width: 8, cell_height: 16 };

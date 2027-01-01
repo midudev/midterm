@@ -569,7 +569,7 @@ mod tests {
         let script = r#"#!/bin/sh
 d=${0%/*}
 case "$1" in
-    --version) touch "$d/checked"; read -r v < "$d/v"; echo "$v (Claude Code)";;
+    --version) : > "$d/checked"; read -r v < "$d/v"; echo "$v (Claude Code)";;
     update) [ -f "$d/next" ] && mv "$d/next" "$d/v"; echo done;;
 esac
 "#;
