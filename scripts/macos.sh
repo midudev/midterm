@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 # Configuración de Midterm. El script de firma también funciona por separado.
 source scripts/macos-sign.sh
 TEAM_ID=${MIDTERM_TEAM_ID:-$TEAM_ID}

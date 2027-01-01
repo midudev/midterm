@@ -1,0 +1,18 @@
+# Los avisos de seguridad llegan en cuanto se publican; lo demás, agrupado una vez al mes.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule: { interval: monthly }
+    groups:
+      cargo: { patterns: ["*"] }
+  - package-ecosystem: bun
+    directories: [/remote, /scripts/mcp]
+    schedule: { interval: monthly }
+    groups:
+      bun: { patterns: ["*"] }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+    groups:
+      actions: { patterns: ["*"] }

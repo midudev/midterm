@@ -1,0 +1,48 @@
+name: Bug report
+description: Something does not work as expected · Algo no funciona como debería
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English or Spanish, as you prefer. Remove tokens, pairing links and personal data from logs and screenshots.
+        For security problems, [report privately](https://github.com/midudev/midterm/security/policy).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Midterm version
+      description: Output of `midterm --version`
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options: [macOS, Linux (Wayland), Linux (X11), WSL2, Windows x64, Windows ARM64]
+    validations:
+      required: true
+  - type: input
+    id: details
+    attributes:
+      label: System version, shell and agent
+      placeholder: macOS 27.2, zsh, Claude Code
+  - type: textarea
+    id: extra
+    attributes:
+      label: Logs, screenshots or settings from config.toml

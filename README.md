@@ -220,6 +220,10 @@ See the [manual](docs/manual.en.md#configuration) for all settings. Midterm chec
 - [Remote Control Relay](remote/README.md) — end-to-end encryption protocol and self-hosting the Cloudflare Worker *(in Spanish)*
 - [Benchmarks](scripts/bench/README.md) — memory footprint, throughput, and CPU benchmark suite *(in Spanish)*
 
+## Contributing
+
+Bug reports, ideas and pull requests are welcome, in English or Spanish. Start with the [contributing guide](CONTRIBUTING.md).
+
 ## License
 
 Run `midterm --licenses` to read the application, bundled asset and [dependency notices](assets/THIRD-PARTY-NOTICES.txt) offline. This also works with the standalone Windows executable. The fallback Wayland title font is [Cantarell](assets/fonts/LICENSE-Cantarell.txt).

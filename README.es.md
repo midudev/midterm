@@ -220,6 +220,10 @@ Consulta el [manual](docs/manual.md#configuración) para ver todas las opciones.
 - [Relé de control remoto](remote/README.md) — protocolo de cifrado de punta a punta y cómo desplegar tu propio Worker
 - [Banco de pruebas](scripts/bench/README.md) — mediciones de memoria, caudal y CPU
 
+## Contribuir
+
+Se agradecen los avisos de errores, las ideas y los PR, en español o en inglés. Empieza por la [guía para contribuir](CONTRIBUTING.md#en-español).
+
 ## Licencia
 
 Ejecuta `midterm --licenses` para consultar sin conexión las licencias de la aplicación, sus recursos y [sus dependencias](assets/THIRD-PARTY-NOTICES.txt). También funciona con el ejecutable portátil de Windows. En Wayland, la fuente de reserva del título de la ventana es [Cantarell](assets/fonts/LICENSE-Cantarell.txt).
