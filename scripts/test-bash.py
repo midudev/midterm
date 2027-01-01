@@ -8,6 +8,7 @@ historial (CSI 7717 ~).
 Necesita bash 4.4 o posterior: en Linux, `scripts/linux.sh run python3 scripts/test-bash.py`.
 """
 
+import errno
 import os
 import pty
 import re
@@ -21,30 +22,49 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "assets", "shell", "midterm.bash")
 
 
-def run(argv, lines, env, wait=0.4):
+def run(argv, lines, env):
     pid, fd = pty.fork()
     if pid == 0:
         os.execvpe(argv[0], argv, env)
-    out = b""
+    out = bytearray()
+    cursor = 0
 
-    def drain(t):
-        nonlocal out
-        end = time.time() + t
-        while time.time() < end:
-            r, _, _ = select.select([fd], [], [], 0.05)
-            if r:
-                try:
-                    out += os.read(fd, 65536)
-                except OSError:
+    def read_until(mark=None):
+        nonlocal cursor
+        end = time.monotonic() + 5
+        while True:
+            if mark:
+                pos = out.find(mark, cursor)
+                if pos >= 0:
+                    cursor = pos + len(mark)
                     return
+            remaining = end - time.monotonic()
+            if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+                raise TimeoutError(f"bash no envió {mark or 'EOF'}: {out[-500:]!r}")
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError as exc:
+                if exc.errno != errno.EIO:  # Linux indica el cierre del PTY con EIO.
+                    raise
+                chunk = b""
+            if not chunk:
+                if mark:
+                    raise EOFError(f"bash terminó antes de enviar {mark!r}: {out[-500:]!r}")
+                return
+            out.extend(chunk)
 
-    drain(wait)
-    for line in lines:
-        os.write(fd, line.encode() + b"\r")
-        drain(wait)
-    os.write(fd, b"exit\r")
-    drain(wait)
-    os.waitpid(pid, 0)
+    try:
+        # MIDTERM_RUN dibuja su propio prompt. Para cada orden esperamos el
+        # siguiente A y B, sin contar como prompt un redibujado de readline (B).
+        read_until(b"\x1b]133;D;")
+        for line in [*lines, "exit"]:
+            read_until(b"\x1b]133;A\x07")
+            read_until(b"\x1b]133;B\x07")
+            os.write(fd, line.encode() + b"\r")
+        read_until()
+    finally:
+        os.close(fd)
+        os.waitpid(pid, 0)
     return out.decode(errors="replace")
 
 
@@ -55,7 +75,11 @@ def main():
         print(f"bash {major}.{minor}: hace falta 4.4 o posterior")
         return 1
 
-    home = tempfile.mkdtemp()
+    with tempfile.TemporaryDirectory() as home:
+        return check_shell(major, minor, home)
+
+
+def check_shell(major, minor, home):
     with open(f"{home}/.bash_profile", "w") as f:
         f.write("export FROM_PROFILE=1\n. ~/.bashrc\n")
     with open(f"{home}/.bashrc", "w") as f:
