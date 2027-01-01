@@ -15,6 +15,7 @@ use std::ffi::c_void;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::rc::Rc;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use block2::{DynBlock, RcBlock};
 use objc2::rc::{Allocated, Retained};
@@ -34,6 +35,8 @@ pub enum Event {
     Changed,
     /// No se ha podido cargar: el código y el mensaje del error.
     Failed { code: isize, text: String },
+    /// El proceso de la página se ha cerrado varias veces seguidas: ya no se recarga sola.
+    Crashed,
     /// La página quiere abrir otra ventana (`target="_blank"`, `window.open`) con esa dirección.
     Popup(String),
     /// Un mensaje de la página para el manejador de la consola (texto).
@@ -75,6 +78,8 @@ struct NavState {
     /// La vista ya ha pintado un documento real: hasta entonces `drawsBackground` está apagado
     /// para que WebKit no dé un destello blanco al abrir el navegador.
     painted: bool,
+    /// Cuándo se ha cerrado de golpe el proceso de la página, lo reciente (`may_reload`).
+    crashes: VecDeque<Instant>,
     /// True si la última navegación principal procede de otro origen (para respetar `SameSite=Strict`).
     last_cross_site: bool,
 }
@@ -510,16 +515,45 @@ extern "C" fn nav_failed(_this: &AnyObject, _: Sel, view: *mut AnyObject, _nav: 
     }
 }
 
-/// El proceso de la página ha muerto (memoria, un fallo): se recarga, como hace Safari.
+/// Con `CRASH_MAX` cierres en `CRASH_SPAN`, la página no se vuelve a cargar sola.
+const CRASH_SPAN: Duration = Duration::from_secs(60);
+const CRASH_MAX: usize = 3;
+
+/// Apunta un cierre del proceso de la página y dice si se recarga.
+fn may_reload(crashes: &mut VecDeque<Instant>, now: Instant) -> bool {
+    while crashes.front().is_some_and(|t| now.saturating_duration_since(*t) >= CRASH_SPAN) {
+        crashes.pop_front();
+    }
+    crashes.push_back(now);
+    crashes.len() < CRASH_MAX
+}
+
+/// El proceso de la página ha muerto (memoria, un fallo): se recarga, como hace Safari. Si le pasa
+/// una y otra vez, se deja de intentar: recargarla sin parar ocuparía la CPU y volvería a fallar.
 extern "C" fn content_terminated(_this: &AnyObject, _: Sel, view: *mut AnyObject) {
+    let again = NAV.with(|nav| {
+        let mut nav = nav.borrow_mut();
+        may_reload(&mut nav.entry(view as usize).or_default().crashes, Instant::now())
+    });
     // SAFETY: WebKit pasa la vista viva, en el hilo principal.
     unsafe {
         if let Some(v) = view.as_ref() {
             hide_background(v);
-            let _: *mut AnyObject = msg_send![v, reload];
+            if again {
+                let _: *mut AnyObject = msg_send![v, reload];
+            }
         }
     }
-    emit(view, Event::Changed);
+    emit(view, if again { Event::Changed } else { Event::Crashed });
+}
+
+/// Una carga pedida desde midterm empieza la cuenta de cierres de nuevo.
+fn forget_crashes(id: usize) {
+    NAV.with(|nav| {
+        if let Some(st) = nav.borrow_mut().get_mut(&id) {
+            st.crashes.clear();
+        }
+    });
 }
 
 /// `target="_blank"` y `window.open`: no se abre otra vista, se avisa con la dirección.
@@ -2061,6 +2095,7 @@ impl View {
 
     pub fn load(&self, url: &str) {
         cancel_rewrite(self.id());
+        forget_crashes(self.id());
         // SAFETY: objetos de Foundation y WebKit vivos, hilo principal.
         unsafe {
             let s = NSString::from_str(url);
@@ -2087,6 +2122,7 @@ impl View {
 
     pub fn reload(&self) {
         cancel_rewrite(self.id());
+        forget_crashes(self.id());
         // SAFETY: vista viva, hilo principal.
         unsafe {
             let _: *mut AnyObject = msg_send![&*self.view, reload];
@@ -2470,6 +2506,16 @@ mod security_tests {
         assert!(is_loopback_host("é.localhost"));
         assert!(is_local_dev_host("é.local"));
         assert!(is_local_dev_host("é.test"));
+    }
+
+    #[test]
+    fn a_page_that_keeps_crashing_stops_reloading() {
+        let (mut crashes, start) = (VecDeque::new(), Instant::now());
+        let mut at = |s: u64| may_reload(&mut crashes, start + Duration::from_secs(s));
+        assert!(at(0) && at(1));
+        assert!(!at(2) && !at(3));
+        // Fallos sueltos, separados: se recarga siempre.
+        assert!((2..50).all(|i| at(i * 40)));
     }
 
     #[test]

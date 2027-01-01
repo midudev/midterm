@@ -608,6 +608,7 @@ strings! {
     WebTab => "Browser", "Navegador";
     WebAddress => "Enter an address or a port", "Escribe una dirección o un puerto";
     WebCantOpen => "Can't open {}", "No se puede abrir {}";
+    WebCrashed => "The page keeps crashing", "La página se cierra una y otra vez";
     WebRetry => "Try again", "Reintentar";
     WebNoWebKit => "Couldn't load WebKit", "No se ha podido cargar WebKit";
     McpConnected => "Connected to {}: new sessions can read your panes and use the browser",

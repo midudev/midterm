@@ -195,6 +195,7 @@ pub fn main() {
     agents_act_without_the_keyboard(&stage);
     windows_need_a_click(&stage);
     only_the_user_picks(&stage);
+    a_crashing_page_is_left_alone(&stage);
     println!("web view: ok");
 }
 
@@ -354,4 +355,38 @@ fn only_the_user_picks(s: &Stage) {
         assert_eq!(s.js("return String(document.getElementById('__midterm_picker_root'))"), "null");
     }
     s.focus_host();
+}
+
+/// El proceso de la página que se cierra de golpe se recarga, pero no sin fin; a mano, sí.
+fn a_crashing_page_is_left_alone(s: &Stage) {
+    // SAFETY: `View::id` es la vista, viva; el selector se comprueba antes.
+    let pid = || unsafe {
+        let view = (s.view.id() as *mut AnyObject).as_ref().unwrap();
+        let known: bool = msg_send![view, respondsToSelector: sel!(_webProcessIdentifier)];
+        if known { msg_send![view, _webProcessIdentifier] } else { 0i32 }
+    };
+    let ready = || !s.view.loading() && s.view.title().as_deref() == Some("crash");
+    s.view.load("data:text/html,<title>crash</title>");
+    assert!(pump_until(SOON, ready));
+    if pid() == 0 {
+        return;
+    }
+    let crashed = || s.events.borrow().iter().any(|e| matches!(e, Event::Crashed));
+    for round in 1..=3 {
+        let old = pid();
+        s.events.borrow_mut().clear();
+        assert!(old > 0);
+        // SAFETY: es el proceso de la página de esta prueba.
+        assert_eq!(unsafe { libc::kill(old, libc::SIGKILL) }, 0);
+        if round < 3 {
+            assert!(pump_until(SOON, || pid() != old && pid() != 0 && ready()), "crash {round}: not reloaded");
+            assert!(!crashed());
+        } else {
+            assert!(pump_until(SOON, crashed), "it keeps reloading");
+            pump(QUIET);
+            assert!(!s.events.borrow().iter().any(|e| matches!(e, Event::Started)));
+        }
+    }
+    s.view.reload();
+    assert!(pump_until(SOON, || pid() != 0 && ready()), "the user could not retry");
 }

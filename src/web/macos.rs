@@ -11,6 +11,8 @@ use objc2::rc::Retained;
 use objc2_app_kit::NSView;
 use serde::Deserialize;
 
+use crate::i18n::{t, S};
+
 use super::{ConsoleLine, Event, Hole, NetLine, NetPending, PickPayload};
 
 /// Hay navegador integrado.
@@ -356,6 +358,12 @@ fn on_event(id: usize, ev: ffi::web::Event) {
             }
             if let Some(s) = s {
                 *s.error.borrow_mut() = Some(text);
+            }
+            send(id, Event::Changed);
+        },
+        E::Crashed => {
+            if let Some(s) = s {
+                *s.error.borrow_mut() = Some(t(S::WebCrashed).into());
             }
             send(id, Event::Changed);
         },
