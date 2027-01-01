@@ -851,6 +851,10 @@ fn prev_word(line: &str, i: usize) -> &str {
     &line[s..e]
 }
 
+/// Lo que se busca el final de unos genéricos. Se mira desde cada nombre: sin tope, una línea de
+/// `a<a<a<…` costaría su largo al cuadrado.
+const MAX_GENERICS: usize = 256;
+
 /// `foo<T>(` o `foo::<T>(`: una llamada con genéricos.
 fn generic_call(b: &[u8], mut i: usize) -> bool {
     if b[i..].starts_with(b"::<") {
@@ -860,7 +864,8 @@ fn generic_call(b: &[u8], mut i: usize) -> bool {
         return false;
     }
     let mut depth = 0;
-    while i < b.len() {
+    let end = b.len().min(i + MAX_GENERICS);
+    while i < end {
         match b[i] {
             b'<' => depth += 1,
             b'>' => {
@@ -1418,6 +1423,28 @@ mod tests {
         }
         assert_eq!(start, line.len(), "los segmentos cubren la línea");
         (v, st)
+    }
+
+    /// Una línea enorme (un fichero minificado, o hecho a propósito) tarda según su largo.
+    #[test]
+    fn unfinished_generics_stay_linear() {
+        let (ts, mut out) = (detect("a.ts"), Vec::new());
+        let start = std::time::Instant::now();
+        highlight(ts, &"a<".repeat(40_000), NORMAL, &mut out);
+        assert!(start.elapsed().as_secs_f32() < 2.0, "{:?}", start.elapsed());
+        let start = std::time::Instant::now();
+        for s in ["a<", "[a](", "*b*a<", "_a ", "**a *"] {
+            highlight(detect("a.md"), &s.repeat(20_000), NORMAL, &mut out);
+        }
+        assert!(start.elapsed().as_secs_f32() < 3.0, "{:?}", start.elapsed());
+        let (v, _) = toks(detect("a.md"), "a <b>x</b> 1 < 2 *<i>* <kbd>", NORMAL);
+        assert_eq!(v.iter().filter(|(_, t)| *t == Tok::Tag).count(), 4, "{v:?}");
+        let (v, _) = toks(detect("a.md"), "_a *f* **d** y __e__ con *c", NORMAL);
+        let styled: Vec<&str> =
+            v.iter().filter(|(_, t)| matches!(t, Tok::Strong | Tok::Emphasis)).map(|(s, _)| s.as_str()).collect();
+        assert_eq!(styled, ["f", "d", "e"]);
+        let (v, _) = toks(ts, "const m = crear<Map<string, Array<number>>>(x)", NORMAL);
+        assert_eq!(tok_of(&v, "crear"), Some(Tok::Func));
     }
 
     fn tok_of(v: &[(String, Tok)], s: &str) -> Option<Tok> {

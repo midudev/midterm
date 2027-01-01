@@ -168,6 +168,10 @@ fn closing(b: &[u8], start: usize, width: usize) -> Option<usize> {
     None
 }
 
+/// Lo que se busca el final de la dirección de un enlace: una línea de `[a]([a](…` no puede costar su
+/// largo al cuadrado.
+const MAX_URL: usize = 8192;
+
 fn link(b: &[u8], start: usize) -> Option<(usize, usize)> {
     let mut i = start + 1;
     while i < b.len() && b[i] != b']' {
@@ -183,7 +187,8 @@ fn link(b: &[u8], start: usize) -> Option<(usize, usize)> {
     let label = i;
     i += 2;
     let mut depth = 1;
-    while i < b.len() {
+    let max = b.len().min(i + MAX_URL);
+    while i < max {
         match b[i] {
             b'(' => depth += 1,
             b')' if depth == 1 => return Some((label, i)),
@@ -201,6 +206,10 @@ fn inline(text: &str, mut i: usize, base: Tok, out: &mut Spans) {
     let mut style = base;
     let mut until = b.len();
     let mut skip = 0;
+    // Marcas de énfasis (`*`, `**`, `_` y `__`) que ya no tienen cierre en lo que queda.
+    let mut alone = [false; 4];
+    // Hasta dónde se sabe que no hay más `>`: se busca una vez, no desde cada `<`.
+    let mut no_tag = 0;
     while i < b.len() {
         if i == until {
             i += skip;
@@ -219,7 +228,9 @@ fn inline(text: &str, mut i: usize, base: Tok, out: &mut Spans) {
             if c == b'`'
                 || (!inside_word && width <= 2 && bytes.get(i + width).is_some_and(|d| !d.is_ascii_whitespace()))
             {
-                if let Some(end) = closing(bytes, i, width) {
+                let kind = (c != b'`').then(|| usize::from(c == b'_') * 2 + width - 1);
+                let end = if kind.is_some_and(|k| alone[k]) { None } else { closing(bytes, i, width) };
+                if let Some(end) = end {
                     i += width;
                     push(out, i, Tok::Marker);
                     if c == b'`' {
@@ -232,6 +243,9 @@ fn inline(text: &str, mut i: usize, base: Tok, out: &mut Spans) {
                         style = if width == 2 { Tok::Strong } else { Tok::Emphasis };
                     }
                     continue;
+                }
+                if let Some(k) = kind {
+                    alone[k] = true;
                 }
             }
             i += width;
@@ -251,11 +265,12 @@ fn inline(text: &str, mut i: usize, base: Tok, out: &mut Spans) {
             push(out, i, Tok::Marker);
             continue;
         } else if c == b'<' && bytes.get(i + 1).is_some_and(|d| d.is_ascii_alphabetic() || *d == b'/') {
-            if let Some(end) = find(bytes, i + 1, ">") {
+            if let Some(end) = (until > no_tag).then(|| find(bytes, i + 1, ">")).flatten() {
                 i = end + 1;
                 push(out, i, Tok::Tag);
                 continue;
             }
+            no_tag = no_tag.max(until);
             i += 1;
         } else {
             i += utf8_len(c);
