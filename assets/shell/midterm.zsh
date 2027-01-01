@@ -78,7 +78,7 @@ _midterm_git_query() {
   # `git diff` ejecutan solos. Lo mismo que hace `src/gitsafe.rs` en la app: ni repos «bare» sin
   # pedirlos, ni red, ni los filtros que defina el propio repo.
   local -a git_safe=(--no-optional-locks -c core.fsmonitor=false -c core.untrackedCache=false -c safe.bareRepository=explicit)
-  local -a whole=(--no-ext-diff --no-textconv --ignore-submodules=dirty)
+  local -a whole=(--no-ext-diff --no-textconv --ignore-submodules=dirty --submodule=short)
   local -aU own all
   local -x GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none
   out=$(command git $git_safe config --show-scope --name-only --get-regexp '^(filter|lfs\.extension)\.' 2>/dev/null)
