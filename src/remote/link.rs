@@ -79,7 +79,7 @@ impl Key {
     pub fn seal(&self, dir: &[u8], plain: &[u8]) -> Option<Vec<u8>> {
         let mut nonce = [0u8; 12];
         getrandom::fill(&mut nonce).ok()?;
-        let ct = self.cipher().encrypt(Nonce::from_slice(&nonce), Payload { msg: plain, aad: dir }).ok()?;
+        let ct = self.cipher().encrypt(&Nonce::from(nonce), Payload { msg: plain, aad: dir }).ok()?;
         let mut out = Vec::with_capacity(12 + ct.len());
         out.extend_from_slice(&nonce);
         out.extend_from_slice(&ct);
@@ -90,7 +90,8 @@ impl Key {
         if data.len() < 12 + 16 {
             return None;
         }
-        self.cipher().decrypt(Nonce::from_slice(&data[..12]), Payload { msg: &data[12..], aad: dir }).ok()
+        let nonce = Nonce::try_from(&data[..12]).ok()?;
+        self.cipher().decrypt(&nonce, Payload { msg: &data[12..], aad: dir }).ok()
     }
 }
 
