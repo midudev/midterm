@@ -1,3 +1,4 @@
+// Medición temporal.
 //! Lo que sale de un panel por encargo de su programa: las respuestas del terminal (al PTY) y los
 //! avisos para el hilo principal. Las dos colas tienen tope, porque quien las llena es la salida
 //! del programa: un fichero con millones de preguntas no puede acabar con la memoria ni dejar la
