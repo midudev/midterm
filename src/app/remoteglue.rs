@@ -466,7 +466,7 @@ impl App {
             let ask = (st.state == State::Waiting)
                 .then(|| self.panes.get(&row.pane))
                 .flatten()
-                .map(|p| smartglue::waiting_notice_content(st, &p.shared.lock().term, p.agent.is_some()))
+                .map(|p| smartglue::waiting_notice_content(st, &p.shared.lock().term, p.agent))
                 .map(|w| json!({ "text": w.text, "detail": w.detail, "mono": w.detail_mono, "permission": w.permission }));
             sessions.push(json!({
                 "id": row.pane,
@@ -559,7 +559,7 @@ impl App {
             let ask = st
                 .as_ref()
                 .filter(|_| done.is_none())
-                .map(|st| smartglue::waiting_notice_content(st, &sh.term, p.agent.is_some()));
+                .map(|st| smartglue::waiting_notice_content(st, &sh.term, p.agent));
             (st, ask)
         };
         let Some(st) = st else { return };

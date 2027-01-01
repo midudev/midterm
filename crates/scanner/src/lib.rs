@@ -566,8 +566,14 @@ fn parse_status(payload: &[u8]) -> Option<ScanEvent> {
         return Some(ScanEvent::StatusQuery);
     }
     let (mut state, mut task, mut info) = (None, String::new(), StatusInfo::default());
+    // Un salto de línea separa dos órdenes: quitarlo sin más metería la segunda en el comentario
+    // de la primera (`ls # todo`).
     let text = |v: &[u8]| {
-        let s: String = String::from_utf8_lossy(v).chars().filter(|c| !c.is_control()).take(500).collect();
+        let s = String::from_utf8_lossy(v);
+        let s = s.trim().chars().map(|c| if c == '\n' { '⏎' } else { c });
+        // Ni los que cambian el sentido del texto: la orden se leería en otro orden.
+        let bidi = |c: char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        let s: String = s.filter(|c| !c.is_control() && !bidi(*c)).take(500).collect();
         (!s.trim().is_empty()).then(|| s.trim().to_string())
     };
     for field in payload.split(|b| *b == b':') {
