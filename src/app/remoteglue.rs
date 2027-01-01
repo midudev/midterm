@@ -185,7 +185,11 @@ impl App {
 
     pub(super) fn remote_event(&mut self, ev: Event) {
         match ev {
-            Event::Revoked => self.remote_disconnect(),
+            Event::Revoked | Event::BadFile => {
+                self.remote_disconnect();
+                let bad = matches!(ev, Event::BadFile);
+                self.toast(i18n::t(if bad { S::RemoteFileError } else { S::RemoteRevokedToast }));
+            },
             Event::Link(state) => {
                 let replaced = state == LinkState::Replaced;
                 if let Some(r) = self.remote.link.as_mut() {

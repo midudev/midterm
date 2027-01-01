@@ -826,6 +826,8 @@ strings! {
     RemoteMany => "{} connected", "{} conectados";
     RemoteDevice => "A device", "Un dispositivo";
     RemoteFailed => "Can't reach the relay: {}", "No se llega al relé: {}";
+    RemoteRevokedToast => "Remote access was revoked from another copy of Midterm.",
+        "El acceso remoto se ha revocado desde otra copia de Midterm.";
     RemoteBusy => "On in another copy of Midterm", "Activo en otra copia de Midterm";
     RemoteReplaced => "In use on another computer", "En uso en otro equipo";
     RemoteReplacedToast => "Another computer is using this remote control. Open it here to take it back.",

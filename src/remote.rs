@@ -57,6 +57,8 @@ const STABLE: Duration = Duration::from_secs(60);
 /// Cada cuánto mira si otra instancia ha soltado el control remoto. Al principio, más a menudo: con
 /// un código nuevo, el hilo anterior tarda un momento en irse.
 const LOCK_EVERY: Duration = Duration::from_secs(10);
+/// Lo que puede fallar la lectura de `remote.json` sin cortar a los móviles.
+const UNREADABLE: Duration = Duration::from_secs(10);
 /// Código con que el relé cierra la conexión de un equipo cuando otro entra en su sala.
 const REPLACED: u16 = 4001;
 /// Un mensaje del móvil más viejo (o del futuro) que esto se descarta: así nadie puede
@@ -197,6 +199,8 @@ pub struct Phone {
 pub enum Event {
     /// Otra instancia desactivó el acceso o cambió la clave.
     Revoked,
+    /// `remote.json` no es de fiar: permisos abiertos, un enlace, o contenido que no se entiende.
+    BadFile,
     Link(LinkState),
     Phones(Vec<Phone>),
     /// Una orden de un móvil, ya descifrada y comprobada.
@@ -264,7 +268,8 @@ impl Remote {
             notify: Box::new(move |event| {
                 let _ = proxy.send_event(UserEvent::Remote(Box::new(Pending { link: link.clone(), event })));
             }),
-            authorized: Box::new(|key| load().is_ok_and(|s| s.on && s.key.as_deref() == Some(&key.b64()))),
+            access: Box::new(|key| access(load(), key)),
+            unreadable: UNREADABLE,
             lock: Box::new(|| crate::os::profile_lock("remote.lock")),
             retry: RETRY,
         };
@@ -366,11 +371,37 @@ pub fn computer_name() -> String {
 /// Lo que el hilo necesita de fuera (en las pruebas, otra cosa).
 struct Host {
     notify: Box<dyn Fn(Event) + Send>,
-    /// ¿Sigue valiendo la clave? (`remote.json`)
-    authorized: Box<dyn Fn(&Key) -> bool + Send>,
+    access: Box<dyn Fn(&Key) -> Access + Send>,
+    unreadable: Duration,
     /// Un solo control remoto por perfil: el relé admite un equipo por sala.
     lock: Box<dyn Fn() -> Option<std::fs::File> + Send>,
     retry: Duration,
+}
+
+/// ¿Sigue valiendo la clave, según `remote.json`?
+#[derive(Clone, Debug, PartialEq)]
+enum Access {
+    Granted,
+    Revoked,
+    BadFile,
+    /// El sistema no ha podido leerlo esta vez (sin descriptores libres, un fallo del disco…).
+    Unreadable(String),
+}
+
+fn access(saved: io::Result<Saved>, key: &Key) -> Access {
+    match saved {
+        Ok(s) if s.on && s.key.as_deref() == Some(&key.b64()) => Access::Granted,
+        Ok(_) => Access::Revoked,
+        Err(e) => {
+            // Un enlace simbólico, que `O_NOFOLLOW` no abre.
+            #[cfg(unix)]
+            let link = e.raw_os_error() == Some(libc::ELOOP);
+            #[cfg(windows)]
+            let link = false;
+            let passing = e.raw_os_error().is_some() && e.kind() != io::ErrorKind::PermissionDenied && !link;
+            if passing { Access::Unreadable(e.to_string()) } else { Access::BadFile }
+        },
+    }
 }
 
 /// Lo que se espera tras `failures` fallos seguidos.
@@ -386,11 +417,14 @@ struct Net {
     wake: Wake,
     views: HashMap<String, (Mirror, Instant)>,
     peers: Peers,
+    /// Desde cuándo no se puede leer `remote.json`.
+    unreadable: Option<Instant>,
     stop: bool,
 }
 
 fn run(host: Host, key: Key, relay: String, rx: mpsc::Receiver<Cmd>, wake: Wake, link: Weak<()>) {
-    let mut net = Net { link, host, key, rx, wake, views: HashMap::new(), peers: Peers::default(), stop: false };
+    let (views, peers) = (HashMap::new(), Peers::default());
+    let mut net = Net { link, host, key, rx, wake, views, peers, unreadable: None, stop: false };
     let room = net.key.room();
     let url = format!("{relay}/ws/{room}?role=host");
     // Hasta que termine el hilo.
@@ -398,7 +432,10 @@ fn run(host: Host, key: Key, relay: String, rx: mpsc::Receiver<Cmd>, wake: Wake,
     let mut failures = 0u32;
     while !net.stop {
         if !net.authorized() {
-            break;
+            // Revocado, o sin poder comprobarlo: entonces se vuelve a mirar dentro de un rato.
+            failures += 1;
+            net.pause(retry_after(net.host.retry, failures));
+            continue;
         }
         net.event(Event::Link(LinkState::Connecting));
         match Ws::connect(&url) {
@@ -415,10 +452,12 @@ fn run(host: Host, key: Key, relay: String, rx: mpsc::Receiver<Cmd>, wake: Wake,
                     break;
                 }
                 failures = if since.elapsed() >= STABLE { 0 } else { failures + 1 };
-                net.event(Event::Link(match ws.closed_with() {
-                    Some(code) => LinkState::Failed(code.to_string()),
-                    None => LinkState::Connecting,
-                }));
+                if net.unreadable.is_none() {
+                    net.event(Event::Link(match ws.closed_with() {
+                        Some(code) => LinkState::Failed(code.to_string()),
+                        None => LinkState::Connecting,
+                    }));
+                }
             },
             Err(e) => {
                 failures += 1;
@@ -445,9 +484,12 @@ impl Net {
     /// El turno de esta instancia, o `None` si se acaba antes de que llegue.
     fn lock(&mut self) -> Option<std::fs::File> {
         let mut tries = 0u32;
-        while !self.stop && self.authorized() {
-            if let Some(lock) = (self.host.lock)() {
+        while !self.stop {
+            if let Some(lock) = self.authorized().then(|| (self.host.lock)()).flatten() {
                 return Some(lock);
+            }
+            if self.stop {
+                break;
             }
             tries += 1;
             let settling = tries <= 20;
@@ -459,13 +501,28 @@ impl Net {
         None
     }
 
-    /// Si otra ventana renueva el código, ninguna instancia debe reconectar con la clave anterior.
+    /// Si otra ventana renueva el código, ninguna instancia debe reconectar con la clave anterior. Un
+    /// fallo pasajero al leer el fichero no es una revocación: se perdona un momento y, si sigue, se
+    /// corta a los móviles hasta poder comprobarlo.
     fn authorized(&mut self) -> bool {
-        if (self.host.authorized)(&self.key) {
-            return true;
-        }
+        let why = match (self.host.access)(&self.key) {
+            Access::Granted => {
+                self.unreadable = None;
+                return true;
+            },
+            Access::Unreadable(e) => {
+                let since = *self.unreadable.get_or_insert_with(Instant::now);
+                let forgiven = since.elapsed() < self.host.unreadable;
+                if !forgiven {
+                    self.event(Event::Link(LinkState::Failed(e)));
+                }
+                return forgiven;
+            },
+            Access::Revoked => Event::Revoked,
+            Access::BadFile => Event::BadFile,
+        };
         self.stop = true;
-        self.event(Event::Revoked);
+        self.event(why);
         false
     }
 
@@ -622,6 +679,10 @@ impl Net {
             }
             if readable || last_check.elapsed() >= TICK {
                 if !self.authorized() {
+                    // Quien ha revocado puede no tener conexión con el relé: que esta lo cuente.
+                    if self.stop {
+                        let _ = ws.send_text(r#"{"t":"forget"}"#);
+                    }
                     return;
                 }
                 last_check = Instant::now();
@@ -787,7 +848,8 @@ mod tests {
                     log.lock().unwrap().push(state);
                 }
             }),
-            authorized: Box::new(|_| true),
+            access: Box::new(|_| Access::Granted),
+            unreadable: Duration::ZERO,
             lock: Box::new(move || crate::os::lock_file(&lock)),
             retry: Duration::from_millis(20),
         };
@@ -843,6 +905,57 @@ mod tests {
         assert!((2..=6).contains(&n), "{n} conexiones");
         assert_eq!(retry_after(RETRY, 1), Duration::from_secs(1));
         assert_eq!(retry_after(RETRY, 50), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn a_failed_read_is_not_a_revocation() {
+        let key = Key::from_b64("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8").unwrap();
+        let saved = |on: bool, key: &str| Ok(Saved { on, key: Some(key.into()), relay: None });
+        assert_eq!(access(saved(true, &key.b64()), &key), Access::Granted);
+        assert_eq!(access(saved(false, &key.b64()), &key), Access::Revoked);
+        assert_eq!(access(saved(true, "otra"), &key), Access::Revoked);
+        assert_eq!(access(Ok(Saved::default()), &key), Access::Revoked);
+        assert_eq!(access(Err(io::ErrorKind::PermissionDenied.into()), &key), Access::BadFile);
+        assert_eq!(access(Err(serde_json::from_str::<Saved>("{").err().unwrap().into()), &key), Access::BadFile);
+        // EIO y EMFILE (los dos números valen en macOS y Linux).
+        #[cfg(unix)]
+        for errno in [5, 24] {
+            assert!(matches!(access(Err(io::Error::from_raw_os_error(errno)), &key), Access::Unreadable(_)));
+        }
+
+        // El hilo: aguanta el fallo un momento, corta si sigue y vuelve cuando se puede leer.
+        let reads = Arc::new(Mutex::new(vec![Access::Granted]));
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let (tx, rx) = mpsc::channel();
+        #[cfg(unix)]
+        let (_wake, wake_rx) = Wake::pair().unwrap();
+        #[cfg(windows)]
+        let (_wake, wake_rx) = wake_pair().unwrap();
+        let (now, log) = (reads.clone(), events.clone());
+        let host = Host {
+            notify: Box::new(move |e| log.lock().unwrap().push(format!("{e:?}"))),
+            access: Box::new(move |_| now.lock().unwrap()[0].clone()),
+            unreadable: Duration::from_millis(40),
+            lock: Box::new(|| None),
+            retry: Duration::from_millis(1),
+        };
+        let (views, peers) = (HashMap::new(), Peers::default());
+        let mut net = Net { link: Weak::new(), host, key, rx, wake: wake_rx, views, peers, unreadable: None, stop: false };
+        let fail = || reads.lock().unwrap()[0] = Access::Unreadable("os error 24".into());
+        fail();
+        assert!(net.authorized() && events.lock().unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!net.authorized() && !net.stop);
+        assert!(events.lock().unwrap()[0].contains("os error 24"));
+        // Leerlo otra vez empieza la cuenta de cero.
+        reads.lock().unwrap()[0] = Access::Granted;
+        assert!(net.authorized());
+        fail();
+        assert!(net.authorized());
+        reads.lock().unwrap()[0] = Access::Revoked;
+        assert!(!net.authorized() && net.stop);
+        assert_eq!(events.lock().unwrap().last().map(String::as_str), Some("Revoked"));
+        drop(tx);
     }
 
     #[test]
