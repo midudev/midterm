@@ -70,6 +70,8 @@ jobs:
             with:
               name: linux-tests-${{ matrix.arch }}
               path: target/debug
+          - name: Load the compiler ahead of time
+            run: echo 'fn main() {}' | rustc - -o "$RUNNER_TEMP/warm"
       - name: Test workspace and shell integration
         env:
           CARGO_BUILD_RUSTFLAGS: "-C llvm-args=-inline-threshold=100 -C link-arg=-fuse-ld=lld"

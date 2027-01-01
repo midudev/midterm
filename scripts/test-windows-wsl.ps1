@@ -62,6 +62,8 @@ if ($Prepare) {
     foreach ($version in 1, 2) {
         try { Import-Distribution $version } catch [TimedOut] { Write-Host "::warning::$_"; Reset-Wsl }
     }
+    # La máquina virtual de WSL 2 tarda 5 s en arrancar. Se queda encendida para la prueba.
+    Start-Process wsl.exe -ArgumentList '-d MidtermCI-2 -e sleep 600' -WindowStyle Hidden
     exit
 }
 foreach ($version in 1, 2) {
