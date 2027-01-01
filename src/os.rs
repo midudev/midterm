@@ -155,7 +155,37 @@ pub fn profile_lock(name: &str) -> Option<std::fs::File> {
     lock_file(&base.join(name))
 }
 
+/// Para un cambio corto de un fichero del perfil: si lo está haciendo otra instancia, la espera un
+/// poco. Es solo un cuidado más: `None` (un disco sin bloqueos, otra instancia parada) no impide
+/// hacer el cambio.
+pub fn wait_lock(path: &std::path::Path) -> Option<std::fs::File> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    private_dir().create(path.parent()?).ok()?;
+    loop {
+        match try_lock(path) {
+            Ok(lock) => return Some(lock),
+            Err(e) if taken(&e) && std::time::Instant::now() < until => {},
+            Err(_) => return None,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Lo tiene otro.
+fn taken(e: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    const SHARING_VIOLATION: i32 = 32;
+    #[cfg(windows)]
+    return e.raw_os_error() == Some(SHARING_VIOLATION);
+    #[cfg(unix)]
+    return e.kind() == std::io::ErrorKind::WouldBlock;
+}
+
 fn lock_file(path: &std::path::Path) -> Option<std::fs::File> {
+    try_lock(path).ok()
+}
+
+fn try_lock(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     let mut options = private_file();
     options.create(true).truncate(false);
     #[cfg(windows)]
@@ -168,10 +198,10 @@ fn lock_file(path: &std::path::Path) -> Option<std::fs::File> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW);
     }
-    let f = options.open(path).ok()?;
+    let f = options.open(path)?;
     #[cfg(unix)]
-    rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive).ok()?;
-    Some(f)
+    rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+    Ok(f)
 }
 
 #[test]
@@ -188,6 +218,18 @@ fn profile_jobs_are_exclusive_and_release_their_locks() {
         assert!(std::time::Instant::now() < until, "el bloqueo del perfil sigue activo");
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
+    // Quien puede esperar entra cuando el otro acaba. Sin bloqueos posibles no espera.
+    let guard = wait_lock(&path).unwrap();
+    std::thread::scope(|s| {
+        let waiting = s.spawn(|| wait_lock(&path).is_some());
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        assert!(!waiting.is_finished());
+        drop(guard);
+        assert!(waiting.join().unwrap());
+    });
+    let start = std::time::Instant::now();
+    assert!(wait_lock(dir.path()).is_none());
+    assert!(start.elapsed() < std::time::Duration::from_millis(500));
 }
 
 pub fn sqlite() -> std::process::Command {

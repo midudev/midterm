@@ -7,7 +7,7 @@
 //!
 //! Va a `~/Library/Application Support/midterm/archive/` (`archive.toml` y un fichero por
 //! terminal), solo legible por el usuario. Cada cambio se hace sobre lo que hay en el disco en
-//! ese momento, así que dos midterm abiertas no se pisan lo que archiva cada una.
+//! ese momento y con un cerrojo, así que dos midterm abiertas no se pisan lo que archiva cada una.
 //!
 //! Borrar es borrarlo de aquí: las conversaciones siguen en la carpeta de cada agente
 //! (`~/.claude/projects`, `~/.codex/sessions`).
@@ -111,15 +111,20 @@ impl Archive {
         self.entries = read(&self.dir);
     }
 
+    /// Nadie más cambia el archivo mientras se tenga. Va al lado de la carpeta, que se puede borrar.
+    fn lock(&self) -> Option<std::fs::File> {
+        crate::os::wait_lock(&self.dir.with_extension("lock"))
+    }
+
     /// Archiva `e` con lo que se veía en su terminal. Devuelve su id.
     pub fn add(&mut self, mut e: Entry, screen: &[u8]) -> std::io::Result<u64> {
+        let _lock = self.lock();
         crate::os::private_dir().create(&self.dir)?;
         let mut list = match read_checked(&self.dir) {
             Some(list) => list,
             // De otra versión (o roto): se aparta en vez de pisarlo con solo esta entrada.
             None => {
-                let file = self.dir.join("archive.toml");
-                std::fs::rename(&file, file.with_extension("toml.bak"))?;
+                std::fs::rename(self.dir.join("archive.toml"), free_backup(&self.dir))?;
                 Vec::new()
             },
         };
@@ -149,19 +154,23 @@ impl Archive {
 
     /// Lo borra del archivo, sin recuperarlo.
     pub fn forget(&mut self, id: u64) {
+        let _lock = self.lock();
         // Si no se entiende el fichero, mejor no tocarlo (se reescribiría vacío).
         let Some(stored) = read_checked(&self.dir) else { return };
         let (gone, list): (Vec<Entry>, Vec<Entry>) = stored.into_iter().partition(|e| e.id == id);
-        if write(&self.dir, &list).is_ok() {
-            for e in &gone {
-                self.remove_screen(e);
-            }
+        if let Err(e) = write(&self.dir, &list) {
+            eprintln!("midterm: archive: {e}");
+            return;
+        }
+        for e in &gone {
+            self.remove_screen(e);
         }
         self.entries = list;
     }
 
     /// Borra todo el archivo.
     pub fn clear(&mut self) {
+        let _lock = self.lock();
         let _ = std::fs::remove_dir_all(&self.dir);
         self.entries.clear();
     }
@@ -200,16 +209,17 @@ fn read_checked(dir: &Path) -> Option<Vec<Entry>> {
     toml::from_str::<Stored>(&text).ok().filter(|s| s.version == VERSION).map(|s| s.entries)
 }
 
+/// Dónde apartar un `archive.toml` que no se entiende, sin pisar los que ya se apartaron.
+fn free_backup(dir: &Path) -> PathBuf {
+    let name = |n: u32| dir.join(if n == 0 { "archive.toml.bak".into() } else { format!("archive.toml.bak{n}") });
+    (0..).map(name).find(|p| p.symlink_metadata().is_err()).expect("hay infinitos nombres")
+}
+
 /// Se escribe aparte y se cambia de una vez por el anterior.
 fn write(dir: &Path, entries: &[Entry]) -> std::io::Result<()> {
-    crate::os::private_dir().create(dir)?;
     let text =
         toml::to_string(&Stored { version: VERSION, entries: entries.to_vec() }).map_err(std::io::Error::other)?;
-    let tmp = dir.join("archive.toml.new");
-    let mut f = crate::os::private_file().create(true).truncate(true).open(&tmp)?;
-    f.write_all(text.as_bytes())?;
-    drop(f);
-    std::fs::rename(tmp, dir.join("archive.toml"))
+    crate::os::write_private_cache(&dir.join("archive.toml"), text.as_bytes())
 }
 
 // ───────────────────────── Conversación de Codex ─────────────────────────
@@ -327,6 +337,7 @@ mod tests {
         a.add(entry("tres"), b"x").unwrap();
         a.clear();
         assert!(!dir.exists() && a.entries.is_empty());
+        let _ = std::fs::remove_file(dir.with_extension("lock"));
     }
 
     #[test]
@@ -342,7 +353,39 @@ mod tests {
         a.add(entry("uno"), b"").unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("archive.toml.bak")).unwrap(), newer);
         assert_eq!(Archive::at(dir.clone()).entries.len(), 1);
+        // Otro que tampoco se entiende no se lleva por delante el que ya se apartó.
+        std::fs::write(dir.join("archive.toml"), "roto =").unwrap();
+        a.add(entry("dos"), b"").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("archive.toml.bak")).unwrap(), newer);
+        assert_eq!(std::fs::read_to_string(dir.join("archive.toml.bak1")).unwrap(), "roto =");
         let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(dir.with_extension("lock"));
+    }
+
+    #[test]
+    fn several_midterms_archive_at_once_without_losing_any() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("archive");
+        let gone = Archive::at(dir.clone()).add(entry("fuera"), b"x").unwrap();
+        std::thread::scope(|s| {
+            for n in 0..4 {
+                let dir = dir.clone();
+                s.spawn(move || {
+                    let mut a = Archive::at(dir);
+                    for i in 0..8 {
+                        a.add(entry(&format!("{n}-{i}")), format!("{n}-{i}").as_bytes()).unwrap();
+                        a.forget(gone);
+                    }
+                });
+            }
+        });
+        let a = Archive::at(dir.clone());
+        let ids: std::collections::HashSet<u64> = a.entries.iter().map(|e| e.id).collect();
+        assert_eq!((a.entries.len(), ids.len()), (32, 32));
+        for e in &a.entries {
+            let (_, screen) = a.open(e.id).unwrap();
+            assert_eq!(e.label().as_bytes(), screen);
+        }
     }
 
     #[test]
