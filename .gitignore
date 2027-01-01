@@ -11,6 +11,9 @@ target/
 *.p12
 *.pfx
 *.key
+*.pem
+*.keychain
+*.keychain-db
 *.mobileprovision
 .claude/settings.local.json
 .git-orphan-bundles/
