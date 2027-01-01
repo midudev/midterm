@@ -30,13 +30,15 @@ impl PtyInput {
         (PtyInput { tx, pending: pending.clone() }, Writer { rx, pending })
     }
 
-    /// Lo que escribe o pega el usuario.
-    pub fn send(&self, bytes: Vec<u8>) {
+    /// Lo que escribe o pega el usuario. `false` si el panel ya se ha cerrado.
+    pub fn send(&self, bytes: Vec<u8>) -> bool {
         let n = bytes.len();
         self.pending.fetch_add(n, Ordering::AcqRel);
-        if self.tx.send(bytes).is_err() {
+        let sent = self.tx.send(bytes).is_ok();
+        if !sent {
             self.pending.fetch_sub(n, Ordering::AcqRel);
         }
+        sent
     }
 
     /// Una respuesta del terminal a una secuencia del programa.

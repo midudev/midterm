@@ -224,6 +224,14 @@ impl App {
         }
     }
 
+    /// Un mensaje que no se ha enviado: el motivo y el propio texto, que el móvil devuelve a su
+    /// campo (ya lo había vaciado).
+    fn remote_unsent(&self, phone: &str, pane: usize, why: &str, text: &str) {
+        if let Some(r) = &self.remote.link {
+            r.send(Some(phone), json!({ "t": "note", "text": why, "pane": pane, "unsent": text }));
+        }
+    }
+
     fn remote_msg(&mut self, phone: &str, msg: &Value) {
         let Some(r) = &self.remote.link else { return };
         let Some(client) = r.phones.iter().find(|p| p.id == phone) else { return };
@@ -298,15 +306,17 @@ impl App {
                 });
                 if working {
                     // Como en el Mac: lo que se escribe mientras el agente trabaja, a la cola.
-                    if self.queue.push_remote(id, text) {
+                    if self.queue.len(id) >= crate::queue::MAX_QUEUED {
+                        self.remote_unsent(phone, id, i18n::t(S::RemoteQueueFull), &text);
+                    } else if self.queue.push_remote(id, text) {
                         let n = self.queue.len(id);
                         self.remote_note(phone, &i18n::tf(S::RemoteQueued, &[&n]));
                         self.redraw_all();
-                    } else {
-                        self.remote_note(phone, i18n::t(S::RemoteQueueFull));
                     }
-                } else {
-                    self.send_prompt_to_pane(id, &text);
+                } else if !self.send_prompt_to_pane(id, &text) && self.pane_waiting(id) {
+                    // Espera un permiso o una respuesta. A la cola no: solo avanza cuando acaba un
+                    // turno, y al rechazar la petición el agente pasa a `idle` sin acabarlo.
+                    self.remote_unsent(phone, id, i18n::t(S::AgentAnswerFirst), &text);
                 }
             },
             "answer" => {

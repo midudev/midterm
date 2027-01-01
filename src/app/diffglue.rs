@@ -375,6 +375,9 @@ impl App {
                         self.redraw();
                         return;
                     }
+                    if self.pane_waiting(pane) {
+                        return self.toast(crate::i18n::t(crate::i18n::S::AgentAnswerFirst));
+                    }
                 }
                 self.toast(crate::i18n::t(crate::i18n::S::DiffNoAgent));
             },

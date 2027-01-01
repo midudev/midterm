@@ -1857,11 +1857,15 @@ impl App {
         true
     }
 
-    /// Envía un prompt a un panel concreto (ver `Pane::send_prompt`).
+    /// Envía un prompt a un panel concreto (ver `Pane::send_prompt`). `false` si ya no existe o si
+    /// su agente espera un permiso o una respuesta (`pane_waiting`): el Enter la contestaría.
     pub(super) fn send_prompt_to_pane(&self, pane: usize, text: &str) -> bool {
-        let Some(p) = self.panes.get(&pane) else { return false };
-        p.send_prompt(text);
-        true
+        self.panes.get(&pane).is_some_and(|p| p.send_prompt(text))
+    }
+
+    /// El agente del panel espera al usuario. Para explicar por qué no se ha enviado un prompt.
+    pub(super) fn pane_waiting(&self, pane: usize) -> bool {
+        self.panes.get(&pane).is_some_and(Pane::waiting)
     }
 
     fn set_zoom(&mut self, z: f32) {
@@ -4901,13 +4905,15 @@ impl ApplicationHandler<UserEvent> for App {
                     let st = crate::agentstatus::status(&p.shared.lock(), p.agent, Instant::now());
                     (p.agent, st.is_some_and(|st| st.state == crate::agentstatus::State::Waiting))
                 });
-                if let Some(next) = self.queue.after_turn(pane, ok, agent, waiting) {
-                    if self.send_prompt_to_pane(pane, &next) {
-                        let left = self.queue.len(pane);
-                        self.toast(i18n::tf(S::QueueSent, &[&left]));
-                        self.redraw_all();
-                        return;
-                    }
+                // Sale de la cola solo si se ha enviado: con un permiso pendiente, `send_prompt_to_pane`
+                // se niega y el mensaje espera al siguiente turno.
+                let next = self.queue.after_turn(pane, ok, agent, waiting);
+                if next.is_some_and(|next| self.send_prompt_to_pane(pane, next)) {
+                    self.queue.pop_next(pane);
+                    let left = self.queue.len(pane);
+                    self.toast(i18n::tf(S::QueueSent, &[&left]));
+                    self.redraw_all();
+                    return;
                 }
                 self.remote_agent_event(pane, Some((ok, secs)));
                 self.agent_event(pane, Some((ok, secs)));

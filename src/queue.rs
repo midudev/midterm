@@ -117,19 +117,24 @@ impl PromptQueue {
         true
     }
 
-    /// El prompt que sale al terminar un turno. Solo con un agente reconocido por su proceso: el
-    /// aviso de fin de turno es texto que puede escribir cualquiera (un `cat`, una web con `curl`),
-    /// y en una shell, un `ssh` o un REPL el mensaje y su Enter serían una orden. Si no lo hay, la
-    /// cola espera, a la vista en el pie del panel.
-    pub fn after_turn(&mut self, pane: usize, ok: bool, agent: Option<Agent>, waiting: bool) -> Option<String> {
+    /// El prompt que toca enviar al terminar un turno, sin sacarlo de la cola. Solo con un agente
+    /// reconocido por su proceso: el aviso de fin de turno es texto que puede escribir cualquiera (un
+    /// `cat`, una web con `curl`), y en una shell, un `ssh` o un REPL el mensaje y su Enter serían una
+    /// orden. Si no lo hay, la cola espera, a la vista en el pie del panel.
+    pub fn after_turn(&self, pane: usize, ok: bool, agent: Option<Agent>, waiting: bool) -> Option<&str> {
         if !ok || waiting || agent.is_none() {
             return None;
         }
-        self.pop_next(pane)
+        self.peek(pane)
+    }
+
+    /// El siguiente prompt de la cola del panel, sin sacarlo.
+    fn peek(&self, pane: usize) -> Option<&str> {
+        self.items.get(&pane)?.front().map(|msg| msg.text.as_str())
     }
 
     /// Saca el siguiente prompt de la cola del panel (orden FIFO).
-    fn pop_next(&mut self, pane: usize) -> Option<String> {
+    pub fn pop_next(&mut self, pane: usize) -> Option<String> {
         let q = self.items.get_mut(&pane)?;
         let next = q.pop_front();
         if q.is_empty() {
@@ -372,6 +377,8 @@ mod tests {
         assert!(!q.push(1, "   ".into()));
         assert_eq!(q.len(1), 3);
 
+        assert_eq!(q.peek(1), Some("primero"));
+        assert_eq!(q.len(1), 3);
         assert_eq!(q.pop_next(1).as_deref(), Some("primero"));
         q.remove(1, 0); // quita "segundo"
         assert_eq!(q.pop_next(1).as_deref(), Some("tercero"));
@@ -389,7 +396,8 @@ mod tests {
         assert_eq!(q.after_turn(1, true, Some(Agent::Claude), true), None);
         assert_eq!(q.len(1), 1);
         assert!(q.after_turn(1, true, Some(Agent::Claude), false).is_some());
-        assert_eq!(q.len(1), 0);
+        // Sigue en la cola hasta que se ha podido enviar.
+        assert_eq!(q.len(1), 1);
     }
 
     #[test]

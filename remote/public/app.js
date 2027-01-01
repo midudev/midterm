@@ -472,6 +472,7 @@ async function onHost(buf, session) {
       break;
     case 'note':
       toast(m.text);
+      if (typeof m.unsent === 'string' && m.pane === S.view) giveBack(m.unsent);
       break;
     case 'answered':
       toast(m.sent ? (m.yes ? L.approved : L.rejected) : L.stale);
@@ -1252,6 +1253,16 @@ async function submit() {
     syncSend();
     term?.stick();
   }
+}
+
+// El equipo no ha enviado el mensaje (el agente espera un permiso, la cola está llena…): vuelve
+// al campo, salvo que ya se esté escribiendo otro.
+function giveBack(text) {
+  const ta = sess?.querySelector('textarea');
+  if (!ta || S.direct || ta.value) return;
+  ta.value = text;
+  autosize(ta);
+  syncSend();
 }
 
 // ───────────────────────── El terminal ─────────────────────────

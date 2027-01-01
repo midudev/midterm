@@ -461,6 +461,39 @@ pub struct Pane {
     scrolled_at: Option<Instant>,
 }
 
+/// Lo que tarda el Enter de `deliver_prompt` tras el texto pegado.
+const PASTE_SETTLE: Duration = Duration::from_millis(35);
+
+/// Escribe un mensaje y su Enter (ver `Pane::send_prompt`). Mientras el agente espera un permiso
+/// no se escribe: Codex no mira el texto pegado y toma ese Enter como «sí», así que un «no lo
+/// hagas» aprobaría la orden. `blocked` se consulta justo antes de cada escritura, también antes
+/// del Enter: si la petición sale entre medias, el texto se queda en el campo del agente, sin enviar.
+fn deliver_prompt(
+    text: &str,
+    bracketed: bool,
+    send: impl Fn(Vec<u8>) -> bool + Send + 'static,
+    blocked: impl Fn() -> bool + Send + 'static,
+) -> bool {
+    let text = crate::input::plain_text(text);
+    if text.is_empty() {
+        return true;
+    }
+    if blocked() {
+        return false;
+    }
+    if !bracketed {
+        return send(format!("{text}\r").into_bytes());
+    }
+    let sent = send(format!("\x1b[200~{text}\x1b[201~").into_bytes());
+    std::thread::spawn(move || {
+        std::thread::sleep(PASTE_SETTLE);
+        if !blocked() {
+            send(vec![b'\r']);
+        }
+    });
+    sent
+}
+
 /// Tareas de un programa (`OSC 7501` con `id=`) que se siguen a la vez; las más antiguas se olvidan.
 const MAX_TASKS: usize = 64;
 
@@ -834,31 +867,18 @@ impl Pane {
 
     /// Envía un prompt completo (posiblemente multilínea) al agente o shell del panel y pulsa Enter.
     /// Si la app usa bracketed paste (Claude Code, Codex…), envía el bloque pegado y, tras una
-    /// breve pausa, `\r` para que lo despache como mensaje.
-    pub fn send_prompt(&self, text: &str) {
-        let text = crate::input::plain_text(text);
-        if text.is_empty() {
-            return;
-        }
-        let text = text.as_str();
+    /// breve pausa, `\r` para que lo despache como mensaje. Con el agente esperando un permiso o
+    /// una respuesta no manda nada y devuelve `false` (ver `deliver_prompt`).
+    pub fn send_prompt(&self, text: &str) -> bool {
         let bracketed = self.shared.lock().term.mode().contains(TermMode::BRACKETED_PASTE);
-        if bracketed {
-            let mut buf = Vec::with_capacity(text.len() + 12);
-            buf.extend_from_slice(b"\x1b[200~");
-            buf.extend_from_slice(text.as_bytes());
-            buf.extend_from_slice(b"\x1b[201~");
-            self.tx.send(buf);
-            let tx = self.tx.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(35));
-                tx.send(vec![b'\r']);
-            });
-        } else {
-            let mut buf = Vec::with_capacity(text.len() + 1);
-            buf.extend_from_slice(text.as_bytes());
-            buf.push(b'\r');
-            self.tx.send(buf);
-        }
+        let shared = self.shared.clone();
+        let tx = self.tx.clone();
+        deliver_prompt(text, bracketed, move |bytes| tx.send(bytes), move || shared.lock().blocked())
+    }
+
+    /// El programa del panel dice que espera al usuario: un permiso, una pregunta…
+    pub fn waiting(&self) -> bool {
+        self.shared.lock().blocked()
     }
 
     /// El panel gana o pierde el foco. Si el programa lo ha pedido (modo 1004) se le cuenta,
@@ -1757,6 +1777,39 @@ mod tests {
             let out = zsh.wait_with_output().unwrap();
             assert_eq!(String::from_utf8_lossy(&out.stdout), tech, "{}", folder.display());
         }
+    }
+
+    #[test]
+    fn prompts_never_reach_an_agent_that_is_asking_for_permission() {
+        let asking = Arc::new(AtomicBool::new(true));
+        let blocked = {
+            let asking = asking.clone();
+            move || asking.load(Ordering::SeqCst)
+        };
+        let (tx, rx) = mpsc::channel();
+        let to = |tx: &mpsc::Sender<Vec<u8>>| {
+            let tx = tx.clone();
+            move |bytes| tx.send(bytes).is_ok()
+        };
+        let later = PASTE_SETTLE * 4;
+        // Con el permiso en pantalla no se escribe nada, ni pegado ni como teclas.
+        for bracketed in [true, false] {
+            assert!(!deliver_prompt("No, don't run that", bracketed, to(&tx), blocked.clone()));
+        }
+        assert!(rx.recv_timeout(later).is_err());
+        // La petición sale entre el texto y el Enter: el Enter no la contesta.
+        asking.store(false, Ordering::SeqCst);
+        assert!(deliver_prompt("hola", true, to(&tx), blocked.clone()));
+        asking.store(true, Ordering::SeqCst);
+        assert_eq!(rx.recv().unwrap(), b"\x1b[200~hola\x1b[201~");
+        assert!(rx.recv_timeout(later).is_err());
+        // Sin nada que contestar, el mensaje y su Enter, sin caracteres de control.
+        asking.store(false, Ordering::SeqCst);
+        assert!(deliver_prompt("a\x1b[201~\x03b\n", true, to(&tx), blocked.clone()));
+        assert_eq!(rx.recv().unwrap(), b"\x1b[200~a[201~b\n\x1b[201~");
+        assert_eq!(rx.recv_timeout(later * 10).unwrap(), b"\r");
+        assert!(deliver_prompt("ls", false, to(&tx), blocked));
+        assert_eq!(rx.recv().unwrap(), b"ls\r");
     }
 
     #[test]
