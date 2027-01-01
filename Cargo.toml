@@ -52,6 +52,9 @@ tempfile = "3"
 # Cada sistema compila solo lo suyo (ver `docs/linux.md`): lo de Apple no se compila en Linux, ni
 # lo de Linux en macOS.
 [target.'cfg(target_os = "linux")'.dependencies]
+# Vulkan únicamente. Sin Metal, DX12, navegador ni compiladores de otros lenguajes.
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "vulkan", "wgsl"] }
+pollster = "0.4"
 # Enseñar en la ventana (Wayland o X11, también WSLg) lo que pinta la CPU (`renderer/linux.rs`).
 # Las bibliotecas del sistema se cargan al arrancar (`dlopen`): el binario no depende de ellas.
 # Vista segura de los píxeles de softbuffer como bytes BGRA. Ya viene con winit.

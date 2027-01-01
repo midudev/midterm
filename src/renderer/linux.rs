@@ -1,10 +1,10 @@
-//! Linux (y WSLg): todo se pinta por CPU (`soft`) y softbuffer lo enseña en la ventana, por
-//! Wayland o por X11. Sin GPU no hay memoria de vídeo que reservar ni drivers que cargar, y una
-//! terminal cambia poco de un frame a otro: solo se repintan las baldosas que han cambiado y
-//! solo esas se mandan al compositor.
+//! Linux y WSLg: Vulkan con wgpu si hay aceleración, softbuffer por CPU en los demás casos.
+//! La ruta por CPU repinta solo las baldosas que cambian.
 //!
 //! Lo que en macOS anima Core Animation sin frames (el parpadeo del cursor, los indicadores de
-//! actividad) aquí pide un frame en cada cambio (`settle` y `trim`), que repinta solo su zona.
+//! actividad) aquí pide un frame en cada cambio (`settle` y `trim`).
+
+mod gpu;
 
 use std::num::NonZeroU32;
 use std::ops::{Deref, DerefMut};
@@ -20,10 +20,18 @@ use super::{Frame, Glyphs, Sprites};
 use crate::config::Color;
 
 type Shown = Surface<Arc<Window>, Arc<Window>>;
+type Image = (u64, usize, usize, Vec<u8>);
+
+fn cpu_surface(window: &Arc<Window>) -> Result<Shown, String> {
+    let context = Context::new(window.clone()).map_err(|e| format!("softbuffer: {e}"))?;
+    Surface::new(&context, window.clone()).map_err(|e| format!("softbuffer: {e}"))
+}
 
 pub struct Renderer {
     glyphs: Glyphs,
-    surface: Shown,
+    window: Arc<Window>,
+    gpu: Option<Box<gpu::Gpu>>,
+    surface: Option<Shown>,
     x11: bool,
     exposed: bool,
     requested: std::cell::Cell<bool>,
@@ -40,7 +48,7 @@ pub struct Renderer {
     /// Zonas cambiadas desde el último frame enseñado.
     damage: Vec<Rect>,
     /// La imagen de `Frame::image`: clave, ancho, alto y RGBA premultiplicado.
-    image: Option<(u64, usize, usize, Vec<u8>)>,
+    image: Option<Image>,
     /// Lo que se anima solo, según el último frame (ver `settle`).
     anim: Anim,
 }
@@ -101,8 +109,15 @@ fn next_blink(epoch: Instant, now: Instant) -> Option<Instant> {
 
 impl Renderer {
     pub fn new(window: &Arc<Window>) -> Result<Renderer, String> {
-        let context = Context::new(window.clone()).map_err(|e| format!("softbuffer: {e}"))?;
-        let surface = Surface::new(&context, window.clone()).map_err(|e| format!("softbuffer: {e}"))?;
+        let mode = std::env::var("MIDTERM_RENDER").unwrap_or_default();
+        let gpu = match mode.as_str() {
+            "cpu" | "verify" => None,
+            _ => gpu::Gpu::new(window, mode == "gpu").map(Box::new),
+        };
+        if mode == "gpu" && gpu.is_none() {
+            eprintln!("midterm: Vulkan no disponible, usando CPU");
+        }
+        let surface = gpu.is_none().then(|| cpu_surface(window)).transpose()?;
         let x11 = window
             .window_handle()
             .is_ok_and(|h| matches!(h.as_raw(), RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)));
@@ -113,10 +128,12 @@ impl Renderer {
             requested: std::cell::Cell::new(false),
             continuous_capture,
             glyphs: Glyphs::new(),
+            window: window.clone(),
+            gpu,
             surface,
             previous: Vec::new(),
             capture: continuous_capture.then(Vec::new),
-            verify: std::env::var("MIDTERM_RENDER").as_deref() == Ok("verify"),
+            verify: mode == "verify",
             size: (0, 0),
             tiles: Vec::new(),
             tiles_scratch: Vec::new(),
@@ -161,19 +178,11 @@ impl Renderer {
         self.exposed = self.x11;
     }
 
-    /// Pinta el frame (solo las baldosas que han cambiado) y lo enseña. False si no se pudo.
+    /// Pinta el frame y lo enseña. False si no se pudo.
     pub fn draw(&mut self, frame: &Frame, width: u32, height: u32, clear: Color, _sync: bool) -> bool {
         let now = Instant::now();
         let (Some(nw), Some(nh)) = (NonZeroU32::new(width), NonZeroU32::new(height)) else { return false };
         let (w, h) = (width as usize, height as usize);
-        if self.size != (w, h) {
-            if self.surface.resize(nw, nh).is_err() {
-                return false;
-            }
-            self.size = (w, h);
-            self.previous.clear();
-            self.tiles.clear();
-        }
         self.anim.blink = frame.blink;
         self.anim.sprites = (!frame.sprites.is_empty())
             .then(|| (frame.sprite_epoch.unwrap_or(now), frame.sprites.iter().map(|s| s.step_ms).min().unwrap_or(1)));
@@ -182,6 +191,34 @@ impl Renderer {
 
         let a = clear.0[3];
         let clear = [clear.0[0] * a, clear.0[1] * a, clear.0[2] * a, a];
+        if let Some(gpu) = &mut self.gpu {
+            let target = gpu::Target { width, height, clear, cursor };
+            if let Some(shown) = gpu.draw(frame, &mut self.glyphs, self.image.as_ref(), target, self.capture.as_mut()) {
+                if shown {
+                    self.size = (w, h);
+                }
+                return shown;
+            }
+            // Soltar Vulkan antes de conectar softbuffer a la ventana. Repetir el mismo
+            // frame por CPU y dejar de acumular las regiones pendientes de subir a la GPU.
+            eprintln!("midterm: fallo de Vulkan, usando CPU");
+            self.gpu = None;
+            self.glyphs.mask.dirty = None;
+            self.glyphs.color.dirty = None;
+            self.size = (0, 0);
+        }
+        if self.surface.is_none() {
+            self.surface = cpu_surface(&self.window).ok();
+        }
+        let Some(surface) = &mut self.surface else { return false };
+        if self.size != (w, h) {
+            if surface.resize(nw, nh).is_err() {
+                return false;
+            }
+            self.size = (w, h);
+            self.previous.clear();
+            self.tiles.clear();
+        }
         let image_key = self.image.as_ref().map(|(k, ..)| *k);
         let seed = clear.iter().fold(self.glyphs.epoch ^ image_key.unwrap_or(0), |s, f| {
             (s.rotate_left(7) ^ f.to_bits() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
@@ -207,7 +244,7 @@ impl Renderer {
             });
         });
 
-        let Ok(mut buf) = self.surface.buffer_mut() else { return false };
+        let Ok(mut buf) = surface.buffer_mut() else { return false };
         let age = buf.age();
         let repaint = if age == 1 {
             visible
@@ -263,7 +300,7 @@ impl Renderer {
         true
     }
 
-    /// Todo va por CPU: no hay GPU a la que pasar las transiciones.
+    /// En Linux se elige el renderizador al crear la ventana.
     pub fn prefer_gpu(&mut self) {}
 
     /// Cuándo hay que volver a mirar (`settle`): el próximo cambio del cursor o de un indicador.
