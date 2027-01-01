@@ -16,8 +16,7 @@ PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG="$HOME/Library/Logs/midterm-watch.log"
 DOMAIN="gui/$(id -u)"
 APP_BIN="/Applications/Midterm.app/Contents/MacOS/midterm"
-STAMP="target/.watch-stamp"
-WATCHED=(src crates assets Cargo.toml Cargo.lock .cargo/config.toml scripts/bundle.sh scripts/install.sh)
+WATCHED=(src crates assets LICENSE Cargo.toml Cargo.lock .cargo/config.toml scripts/bundle.sh scripts/macos.sh scripts/macos-sign.sh scripts/install.sh)
 
 log() { echo "[$(date '+%H:%M:%S')] $*"; }
 
@@ -25,8 +24,6 @@ notify() {
   osascript -e "display notification \"$1\" with title \"Midterm\"" >/dev/null 2>&1 || true
 }
 
-# ¿Algún fichero vigilado es más reciente que $1? Si $1 no existe (`cargo clean` borra target/
-# y con él $STAMP), sí: con `find -newer` de un fichero que falta no se vería nunca un cambio.
 newer_than() {
   [ ! -e "$1" ] || [ -n "$(find "${WATCHED[@]}" -newer "$1" ! -name .DS_Store -print -quit 2>/dev/null)" ]
 }
@@ -52,21 +49,18 @@ build() {
 
 watch() {
   mkdir -p target
-  touch "$STAMP"
   log "Vigilando ${WATCHED[*]}"
-  # Al arrancar, ponerse al día si la app instalada falta o es más antigua que el código
-  if [ ! -e "$APP_BIN" ] || newer_than "$APP_BIN"; then build; fi
-  while true; do
-    sleep 1
-    newer_than "$STAMP" || continue
-    # Esperar a que pase 1 s sin cambios (guardados en ráfaga, varios ficheros…)
-    while mkdir -p target; touch "$STAMP"; sleep 1; newer_than "$STAMP"; do :; done
-    # Lo que cambie durante la compilación queda más nuevo que $STAMP y dispara otra
-    build
-  done
+  local watcher=target/midterm-watch
+  if [ ! -x "$watcher" ] || [ scripts/watch.swift -nt "$watcher" ]; then
+    swiftc scripts/watch.swift -o "$watcher"
+  fi
+  exec "$watcher" "${WATCHED[@]}"
 }
 
 case "${1:-}" in
+  --initial)
+    if newer_than "$APP_BIN"; then build; fi ;;
+  --build) build ;;
   "") watch ;;
   start)
     mkdir -p "$(dirname "$PLIST")" "$(dirname "$LOG")"

@@ -26,9 +26,9 @@ Las compilaciones locales en `release` usan ThinLTO para paralelizar la optimiza
 
 Usa `cargo test` para las pruebas del paquete principal y `cargo test --workspace` para incluir también los demás crates y, en macOS, la prueba con WebKit real. Para medir cuánto tardan los tests, repite el comando sin cambios y separa el tiempo de compilación (`Finished`) del de ejecución (`test result`). Usa `--profile production` para medir el rendimiento o el tamaño de lo que se publica.
 
-**Mientras desarrollas**, `./scripts/watch.sh start` deja un LaunchAgent que reinstala la app con `dev-fast` cada vez que cambia el código, los recursos o la configuración de compilación (también tras reiniciar el Mac). Avisa con una notificación cuando termina o si falla la compilación. Si Midterm está abierta no se cierra: la versión nueva se usa al reabrirla. `./scripts/watch.sh stop` lo desactiva, `status` dice si está activo y `log` muestra la salida. Sin argumentos vigila en primer plano.
+**Mientras desarrollas**, `./scripts/watch.sh start` deja un LaunchAgent que reinstala la app con `dev-fast` cada vez que cambia el código, los recursos o la configuración de compilación (también tras reiniciar el Mac). El vigilante usa FSEvents y agrupa los guardados próximos. Si vuelves a editar durante la compilación, compila otra vez al terminar. Avisa cuando acaba o si falla. Si Midterm está abierta no se cierra: la versión nueva se usa al reabrirla. `./scripts/watch.sh stop` lo desactiva, `status` dice si está activo y `log` muestra la salida. Sin argumentos vigila en primer plano.
 
-Para medir rendimiento y memoria, el banco de pruebas: [`scripts/bench/README.md`](../scripts/bench/README.md).
+Con `./scripts/test-watch.sh` puedes probar los guardados en ráfaga y durante una compilación sin tocar la app instalada. Las pruebas de rendimiento y memoria se describen en [`scripts/bench/README.md`](../scripts/bench/README.md).
 
 **Otros sistemas.** midterm funciona también en Linux y WSL2. Lo que cambia de un sistema a otro tiene una fachada con la interfaz común (`notify.rs`) y un fichero por sistema (`notify/macos.rs`, `notify/linux.rs`) del que solo se compila el suyo; lo que necesita `unsafe` va en `crates/ffi`. Qué cambia en Linux, los atajos, cómo instalarlo y probarlo, y lo que falta: [`docs/linux.md`](linux.md).
 
