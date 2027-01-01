@@ -225,7 +225,8 @@
 <h4>View sessions and accounts</h4>
 <ul>
 <li><strong>Agents</strong> (<code>⇧⌘A</code>) lists agents across all tabs and windows, prioritizing those waiting for you. Claude Code reports its current task, elapsed time, subagents, permission requests and result. Codex also shows whether it is working, waiting or finished. Other agents show activity based on their processes. Click or press <code>↩︎</code> to jump to an agent. Press <code>s</code> to send Escape. In the sidebar, middle-click or press <code>e</code> to archive a session.</li>
-<li><strong>Accounts</strong> appear above Archived for agents you’ve signed in to. The ring indicates the percentage of your weekly allowance remaining. A dash indicates missing data. Select an account for usage details and the next reset in local time. In the sidebar, <code>Tab</code> cycles through accounts and <code>Esc</code> closes the details.</li>
+<li><strong>Accounts</strong> appear above Archived for agents you’ve signed in to. The ring indicates the percentage of your weekly or monthly allowance remaining. A dash indicates missing data. Select an account for usage details and the next reset in local time. In the sidebar, <code>Tab</code> cycles through accounts and <code>Esc</code> closes the details.</li>
+<li>The <strong>Agent quotas</strong> setting is on by default. While the sidebar is visible, Midterm periodically checks configured accounts. It may run agent commands and contact providers using your existing sessions. Turn this off in Preferences or set <code>agent_quotas = false</code> to hide accounts and stop new checks. Local statistics, MCP access and agent updates work independently.</li>
 </ul>
 </section>
 <section id="set-up-notifications" class="level4">
@@ -644,6 +645,7 @@ animations = true          # Transitions, fades and hover effects
 notify_after_secs = 10.0   # Set to inf to disable
 agent_notifications = true # System notifications in the background
 update_agents = true       # Run each agent’s update command
+agent_quotas = true        # Check account quotas for the sidebar
 agent_tools = true         # Allow MCP access to other panes
 check_updates = true       # Check for new Midterm releases
 restore_session = true     # Save sessions and terminal output

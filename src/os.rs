@@ -102,6 +102,40 @@ pub fn private_file() -> std::fs::OpenOptions {
     options
 }
 
+/// Cada ventana o instancia escribe en un temporal propio del mismo volumen.
+/// Si falla la escritura se sigue viendo la última copia completa.
+pub fn write_private_cache(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    private_dir().create(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(data)?;
+    tmp.persist(path)?;
+    Ok(())
+}
+
+#[test]
+fn profile_caches_replace_whole_files_and_leave_unrelated_files_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("midterm/stats.json");
+    write_private_cache(&path, b"old").unwrap();
+    let other = path.with_extension("json.tmp");
+    std::fs::write(&other, b"other").unwrap();
+    std::thread::scope(|s| {
+        for value in [b"first".as_slice(), b"second"] {
+            let path = &path;
+            s.spawn(move || write_private_cache(path, value).unwrap());
+        }
+    });
+    assert!(matches!(std::fs::read(&path).unwrap().as_slice(), b"first" | b"second"));
+    assert_eq!(std::fs::read(&other).unwrap(), b"other");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
+}
+
 /// El bloqueo vive mientras el proceso conserva el fichero. Las distintas
 /// instancias comparten el perfil, pero no deben ejecutar la misma tarea a la vez.
 pub fn profile_lock(name: &str) -> Option<std::fs::File> {

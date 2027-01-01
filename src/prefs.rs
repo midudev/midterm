@@ -36,6 +36,7 @@ pub enum Field {
     FilePreview,
     Notify,
     AgentNotify,
+    AgentQuotas,
     AgentTools,
     UpdateAgents,
     CheckUpdates,
@@ -88,6 +89,7 @@ const ENTRIES: &[Entry] = &[
     Entry::Field(Field::FilePreview),
     Entry::Field(Field::Notify),
     Entry::Field(Field::AgentNotify),
+    Entry::Field(Field::AgentQuotas),
     Entry::Field(Field::AgentTools),
     Entry::Field(Field::UpdateAgents),
     Entry::Field(Field::RestoreSession),
@@ -143,6 +145,7 @@ impl Field {
             | Field::Autosuggest
             | Field::FilePreview
             | Field::AgentNotify
+            | Field::AgentQuotas
             | Field::AgentTools
             | Field::UpdateAgents
             | Field::CheckUpdates
@@ -177,6 +180,7 @@ impl Field {
             Field::FilePreview => S::FieldFilePreview,
             Field::Notify => S::FieldNotify,
             Field::AgentNotify => S::FieldAgentNotify,
+            Field::AgentQuotas => S::FieldAgentQuotas,
             Field::AgentTools => S::FieldAgentTools,
             Field::UpdateAgents => S::FieldUpdateAgents,
             Field::CheckUpdates => S::FieldCheckUpdates,
@@ -212,6 +216,7 @@ impl Field {
             Field::FilePreview => S::HelpFilePreview,
             Field::Notify => S::HelpNotify,
             Field::AgentNotify => S::HelpAgentNotify,
+            Field::AgentQuotas => S::HelpAgentQuotas,
             Field::AgentTools => S::HelpAgentTools,
             Field::UpdateAgents => S::HelpUpdateAgents,
             Field::CheckUpdates => S::HelpCheckUpdates,
@@ -271,6 +276,7 @@ fn toggle(cfg: &mut Config, f: Field) -> &mut bool {
         Field::Autosuggest => &mut cfg.autosuggest,
         Field::FilePreview => &mut cfg.file_preview,
         Field::AgentNotify => &mut cfg.agent_notifications,
+        Field::AgentQuotas => &mut cfg.agent_quotas,
         Field::AgentTools => &mut cfg.agent_tools,
         Field::UpdateAgents => &mut cfg.update_agents,
         Field::CheckUpdates => &mut cfg.check_updates,
@@ -291,6 +297,7 @@ fn toggle_get(cfg: &Config, f: Field) -> bool {
         Field::Autosuggest => cfg.autosuggest,
         Field::FilePreview => cfg.file_preview,
         Field::AgentNotify => cfg.agent_notifications,
+        Field::AgentQuotas => cfg.agent_quotas,
         Field::AgentTools => cfg.agent_tools,
         Field::UpdateAgents => cfg.update_agents,
         Field::CheckUpdates => cfg.check_updates,
@@ -399,6 +406,7 @@ fn value_label(cfg: &Config, f: Field) -> String {
         | Field::Autosuggest
         | Field::FilePreview
         | Field::AgentNotify
+        | Field::AgentQuotas
         | Field::AgentTools
         | Field::UpdateAgents
         | Field::CheckUpdates
@@ -562,6 +570,7 @@ pub fn changed_keys(old: &Config, new: &Config) -> Vec<(&'static str, String)> {
         ("autosuggest", old.autosuggest, new.autosuggest),
         ("file_preview", old.file_preview, new.file_preview),
         ("agent_notifications", old.agent_notifications, new.agent_notifications),
+        ("agent_quotas", old.agent_quotas, new.agent_quotas),
         ("agent_tools", old.agent_tools, new.agent_tools),
         ("update_agents", old.update_agents, new.update_agents),
         ("check_updates", old.check_updates, new.check_updates),
@@ -580,8 +589,9 @@ pub fn changed_keys(old: &Config, new: &Config) -> Vec<(&'static str, String)> {
 /// Nombre de la clave si la línea es `clave = valor` (sin comentar).
 fn key_of(line: &str) -> Option<&str> {
     let t = line.trim_start();
-    let (key, rest) = if let Some(q) = t.strip_prefix('"') {
-        let end = q.find('"')?;
+    let (key, rest) = if let Some(quote @ ('"' | '\'')) = t.chars().next() {
+        let q = &t[1..];
+        let end = q.find(quote)?;
         (&q[..end], &q[end + 1..])
     } else {
         let end = t.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).unwrap_or(t.len());
@@ -633,6 +643,20 @@ fn replace_value(line: &str, value: &str) -> String {
 /// Fija `clave = valor` en la raíz del TOML: cambia la línea existente, descomenta el
 /// ejemplo (`# clave = …`) o la añade tras la última clave de la raíz.
 pub fn set_root_key(text: &str, key: &str, value: &str) -> String {
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    // Una línea dentro de una cadena multilínea puede parecer una preferencia.
+    // En ese caso usa los límites reales del valor, aunque esté en varias líneas.
+    if text.contains("\"\"\"") || text.contains("'''") {
+        type Root = std::collections::BTreeMap<String, toml::Spanned<serde::de::IgnoredAny>>;
+        if let Ok(root) = toml::from_str::<Root>(text) {
+            if let Some(current) = root.get(key) {
+                let mut out = text.to_owned();
+                out.replace_range(current.span(), value);
+                return out;
+            }
+            return format!("{key} = {value}{nl}{text}");
+        }
+    }
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let root_end = lines.iter().position(|l| l.trim_start().starts_with('[')).unwrap_or(lines.len());
     if let Some(i) = (0..root_end).find(|&i| key_of(&lines[i]) == Some(key)) {
@@ -645,37 +669,64 @@ pub fn set_root_key(text: &str, key: &str, value: &str) -> String {
         let at = (0..root_end).rev().find(|&i| key_of(&lines[i]).is_some()).map(|i| i + 1).unwrap_or(0);
         lines.insert(at, format!("{key} = {value}"));
     }
-    let mut out = lines.join("\n");
-    out.push('\n');
+    let mut out = lines.join(nl);
+    out.push_str(nl);
     out
 }
 
 /// Escribe los cambios en config.toml (lo crea con los valores por defecto si no existe).
 pub fn save(changes: &[(&str, String)]) -> Result<(), String> {
+    save_to(&config::config_path(), changes)
+}
+
+fn save_to(path: &std::path::Path, changes: &[(&str, String)]) -> Result<(), String> {
     if changes.is_empty() {
         return Ok(());
     }
-    let path = config::config_path();
     // Los valores por defecto solo si no existe: si no se puede leer (un byte que no es UTF-8,
     // permisos), guardar encima borraría toda tu configuración.
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => config::DEFAULT_CONFIG.to_string(),
+    let previous = match config::read_text(path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(tf(S::SaveWriteFailed, &[&e])),
     };
+    let text = previous.as_deref().unwrap_or(config::DEFAULT_CONFIG);
     // `IgnoredAny`: comprueba la sintaxis igual que leerlo a un `toml::Table`, sin construir el árbol
     // (y sin meter en el binario el código que lo construye).
-    if toml::from_str::<serde::de::IgnoredAny>(&text).is_err() {
+    if toml::from_str::<serde::de::IgnoredAny>(text).is_err() {
         return Err(t(S::SaveConfigBroken).into());
     }
-    let mut new = text;
+    let mut new = text.to_owned();
     for (k, v) in changes {
         new = set_root_key(&new, k, v);
     }
     toml::from_str::<Config>(&new).map_err(|e| tf(S::SaveFailed, &[&e.message()]))?;
-    let _ = std::fs::create_dir_all(config::config_dir());
-    // Escritura directa (no renombrar) para respetar enlaces simbólicos de dotfiles.
-    std::fs::write(&path, new).map_err(|e| tf(S::SaveWriteFailed, &[&e]))
+    replace_config(path, previous.as_deref(), &new).map_err(|e| tf(S::SaveWriteFailed, &[&e]))
+}
+
+/// Nunca exponer un TOML vacío mientras lo leen los agentes en segundo plano.
+/// Si el usuario enlaza sus dotfiles se sustituye el destino, no el enlace.
+fn replace_config(path: &std::path::Path, previous: Option<&str>, new: &str) -> std::io::Result<()> {
+    use std::io::{ErrorKind, Write};
+    let target = if previous.is_some() { path.canonicalize()? } else { path.to_owned() };
+    let dir = target.parent().ok_or(ErrorKind::InvalidInput)?;
+    crate::os::private_dir().create(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(new.as_bytes())?;
+    if let Some(original) = previous {
+        let permissions = target.metadata()?.permissions();
+        if permissions.readonly() {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        tmp.as_file().set_permissions(permissions)?;
+        if path.canonicalize()? != target || config::read_text(&target)? != original {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        tmp.persist(target)?;
+    } else {
+        tmp.persist_noclobber(target)?;
+    }
+    Ok(())
 }
 
 // ───────────────────────── Estado e interacción ─────────────────────────
@@ -1209,6 +1260,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn multi_line_strings_and_windows_newlines_survive_a_toggle() {
+        let notes = "notes = '''\r\nagent_tools = true\r\n[colors]\r\n'''\r\n";
+        let src = format!("{notes}agent_quotas = true   # ok\r\n");
+        assert_eq!(set_root_key(&src, "agent_tools", "false"), format!("agent_tools = false\r\n{src}"));
+        assert_eq!(set_root_key(&src, "agent_quotas", "false"), format!("{notes}agent_quotas = false   # ok\r\n"));
+        assert_eq!(set_root_key("agent_tools = true\r\n", "agent_tools", "false"), "agent_tools = false\r\n");
+    }
+
+    #[test]
+    fn saving_one_permission_preserves_the_rest_and_refuses_concurrent_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings/config.toml");
+        let off = [("agent_quotas", "false".to_string())];
+        save_to(&path, &off).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!toml::from_str::<Config>(&text).unwrap().agent_quotas);
+        let edited = "'agent_quotas' = true\nupdate_agents = false\nagent_tools = false\n";
+        std::fs::write(&path, edited).unwrap();
+        assert!(replace_config(&path, Some(&text), "").is_err());
+        assert!(replace_config(&path, None, "").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
+        save_to(&path, &off).unwrap();
+        let cfg: Config = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(!cfg.agent_quotas && !cfg.agent_tools && !cfg.update_agents);
+        std::fs::write(&path, "broken = [").unwrap();
+        assert!(save_to(&path, &off).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "broken = [");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_preferences_keeps_dotfile_symlinks_and_permissions() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        let target = tmp.path().join("dotfiles");
+        std::fs::write(&target, "agent_tools = false\n").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+        symlink("dotfiles", &path).unwrap();
+        save_to(&path, &[("agent_quotas", "false".into())]).unwrap();
+        assert!(path.is_symlink());
+        assert_eq!(target.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+        assert_eq!(std::fs::read_to_string(target).unwrap(), "agent_tools = false\nagent_quotas = false\n");
+    }
+
+    #[test]
     fn edits_existing_line_keeping_comment() {
         let src = "font_size = 13.0        # puntos\ntheme = \"dark\"\n";
         let out = set_root_key(src, "font_size", "14.0");
@@ -1263,6 +1360,7 @@ mod tests {
         new.animations = false;
         new.file_preview = false;
         new.agent_notifications = false;
+        new.agent_quotas = false;
         new.agent_tools = !base.agent_tools;
         new.update_agents = !base.update_agents;
         new.check_updates = false;
@@ -1271,7 +1369,7 @@ mod tests {
         new.stream_keys = false;
         new.stream_font_size = 20.0;
         let keys = changed_keys(&base, &new);
-        assert_eq!(keys.len(), 27);
+        assert_eq!(keys.len(), 28);
         let mut text = config::DEFAULT_CONFIG.to_string();
         for (k, v) in &keys {
             text = set_root_key(&text, k, v);

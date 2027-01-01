@@ -60,6 +60,8 @@ pub struct Config {
     /// Aviso de macOS cuando un agente (Claude Code…) te necesita o termina con la app en
     /// segundo plano. Con la app delante, el aviso sale dentro de la ventana.
     pub agent_notifications: bool,
+    /// Consultar las cuentas y cuotas de los agentes para la barra lateral, por separado de MCP y las actualizaciones.
+    pub agent_quotas: bool,
     /// Cada pocas horas, en segundo plano, cada agente instalado se actualiza con su propia
     /// orden (`claude update`, `codex update`…). Ver `updates`.
     pub update_agents: bool,
@@ -123,6 +125,7 @@ impl Default for Config {
             animations: true,
             notify_after_secs: 10.0,
             agent_notifications: true,
+            agent_quotas: true,
             update_agents: true,
             check_updates: true,
             agent_tools: true,
@@ -163,6 +166,7 @@ cursor_blink = true       # smooth fade; stops after 30 s idle, programs can ask
 animations = true         # false: no transitions, fades, hover glow or sliding titles (spinners still spin); the cursor blinks without fading
 notify_after_secs = 10.0
 agent_notifications = true # macOS notification when an agent needs you or finishes (in-window while midterm is in front)
+agent_quotas = true       # show account quotas in the sidebar (agents may contact their providers)
 update_agents = true      # let installed agents run their own update commands in the background
 check_updates = true      # check GitHub on launch and every few hours for a new version of midterm
 agent_tools = true        # register Midterm with local agents via MCP and allow access to other panes and the built-in browser
@@ -212,6 +216,30 @@ pub fn config_mtime() -> Option<SystemTime> {
     std::fs::metadata(config_path()).and_then(|m| m.modified()).ok()
 }
 
+/// El arranque y Preferencias leen el fichero en el hilo de la interfaz.
+pub fn read_text(path: &std::path::Path) -> std::io::Result<String> {
+    use std::io::{ErrorKind, Read};
+    const LIMIT: u64 = 4 * 1024 * 1024;
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let f = options.open(path)?;
+    let meta = f.metadata()?;
+    if !meta.is_file() || meta.len() > LIMIT {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    let mut text = String::new();
+    f.take(LIMIT + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > LIMIT {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    Ok(text)
+}
+
 /// Con 9 pt la primera columna queda bajo el icono de la cabecera.
 pub const MIN_PADDING: f32 = 9.0;
 
@@ -225,7 +253,7 @@ impl Config {
     /// Si no existe se usan los valores por defecto. Un error no debe volver
     /// a activar integraciones que el usuario pudo haber deshabilitado.
     pub fn load() -> (Config, Option<String>) {
-        Self::from_file(std::fs::read_to_string(config_path()))
+        Self::from_file(read_text(&config_path()))
     }
 
     fn from_file(file: std::io::Result<String>) -> (Config, Option<String>) {
@@ -236,6 +264,7 @@ impl Config {
                 check_updates: false,
                 restore_session: false,
                 agent_notifications: false,
+                agent_quotas: false,
                 ..Config::default()
             };
             (cfg, Some(format!("config.toml: {error}")))
@@ -520,7 +549,7 @@ mod tests {
         let cfg: Config = toml::from_str(DEFAULT_CONFIG).unwrap();
         assert_eq!(cfg.font_size, 13.0);
         assert!(cfg.shell_integration);
-        assert!(cfg.update_agents && cfg.agent_tools && cfg.check_updates);
+        assert!(cfg.update_agents && cfg.agent_tools && cfg.agent_quotas && cfg.check_updates);
     }
 
     #[test]
@@ -534,9 +563,22 @@ mod tests {
             let (cfg, err) = Config::from_file(Ok(text.into()));
             assert!(err.is_none());
             assert_eq!((cfg.agent_tools, cfg.update_agents), (tools, updates));
+            assert!(cfg.agent_quotas);
         }
+        let (cfg, err) = Config::from_file(Ok("agent_quotas = false".into()));
+        assert!(err.is_none() && !cfg.agent_quotas && cfg.agent_tools && cfg.update_agents);
         let (cfg, err) = Config::from_file(Err(std::io::ErrorKind::NotFound.into()));
         assert!(err.is_none() && cfg.agent_tools && cfg.update_agents && cfg.check_updates);
+    }
+
+    #[test]
+    fn oversized_config_does_not_restore_default_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::File::create(&path).unwrap().set_len(4 * 1024 * 1024 + 1).unwrap();
+        let (cfg, err) = Config::from_file(read_text(&path));
+        assert!(err.is_some());
+        assert!(!cfg.agent_tools && !cfg.agent_quotas && !cfg.update_agents);
     }
 
     #[test]
@@ -545,6 +587,7 @@ mod tests {
             let (cfg, err) = Config::from_file(file);
             assert!(err.is_some());
             assert!(!cfg.agent_tools && !cfg.update_agents && !cfg.check_updates && !cfg.restore_session);
+            assert!(!cfg.agent_quotas);
         }
     }
 

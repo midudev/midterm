@@ -670,8 +670,7 @@ impl Home {
         for (bin, id) in entries {
             body.push_str(&format!("model.{bin}={id}\n"));
         }
-        let _ = std::fs::create_dir_all(config::data_dir());
-        let _ = std::fs::write(prefs_path(), body);
+        let _ = crate::os::write_private_cache(&prefs_path(), body.as_bytes());
     }
 
     pub fn current_agent(&self) -> Agent {

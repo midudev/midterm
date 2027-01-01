@@ -491,6 +491,7 @@ impl App {
         i18n::set_from(&cfg.language);
         crate::anim::set_enabled(cfg.animations);
         let theme = Theme::from_config(&cfg);
+        let account_usage = crate::usage::Monitor::load(cfg.agent_quotas);
         App {
             cfg,
             theme,
@@ -603,7 +604,7 @@ impl App {
             web_auto: Default::default(),
             web_hover: None,
             sidebar: crate::sidebar::Sidebar::new(),
-            account_usage: crate::usage::Monitor::load(),
+            account_usage,
             archive: crate::archive::Archive::load(),
             closed: Default::default(),
             queue: crate::queue::PromptQueue::new(),
@@ -1863,6 +1864,9 @@ impl App {
         if self.cfg.agent_tools != old.agent_tools {
             self.configure_agent_tools();
         }
+        if self.cfg.agent_quotas != old.agent_quotas {
+            self.account_usage = crate::usage::Monitor::load(self.cfg.agent_quotas);
+        }
         crate::updates::set_enabled(self.cfg.update_agents);
         self.theme = self.build_theme();
         let tc = pane::term_config(self.cfg.scrollback, cursor_shape(&self.cfg), self.cfg.cursor_blink);
@@ -1983,7 +1987,10 @@ impl App {
                         Err(e) => {
                             self.toast(e);
                             // No activar permisos que no hemos podido guardar.
-                            if cfg.agent_tools && !self.cfg.agent_tools || cfg.update_agents && !self.cfg.update_agents {
+                            if cfg.agent_tools && !self.cfg.agent_tools
+                                || cfg.update_agents && !self.cfg.update_agents
+                                || cfg.agent_quotas && !self.cfg.agent_quotas
+                            {
                                 return;
                             }
                         },

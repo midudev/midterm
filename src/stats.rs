@@ -445,7 +445,7 @@ fn load_inner(home: &Path, progress: &Progress, full: bool) -> Data {
         cache.version = CACHE_VERSION;
         cache.files.retain(|p, _| files.contains_key(p));
         if let Ok(json) = serde_json::to_vec(&cache) {
-            write_file(&path, &json);
+            let _ = crate::os::write_private_cache(&path, &json);
         }
     }
     let mut tasks: Vec<Task> = cache.files.into_values().flat_map(|e| e.tasks).collect();
@@ -531,21 +531,6 @@ fn join(tasks: Vec<Task>) -> Vec<Task> {
         }
     }
     by.into_values().collect()
-}
-
-/// Sustituye `path` entero (a través de un temporal), para que nadie lo lea a medias.
-fn write_file(path: &Path, data: &[u8]) {
-    use std::io::Write;
-    let tmp = path.with_extension("json.tmp");
-    let saved = (|| {
-        crate::os::private_dir().create(path.parent()?).ok()?;
-        let mut f = crate::os::private_file().create(true).truncate(true).open(&tmp).ok()?;
-        f.write_all(data).ok()?;
-        std::fs::rename(&tmp, path).ok()
-    })();
-    if saved.is_none() {
-        let _ = std::fs::remove_file(&tmp);
-    }
 }
 
 /// Carga en segundo plano: el resultado llega como `UserEvent::Stats`.

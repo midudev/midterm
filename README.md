@@ -33,7 +33,8 @@
 - **Every agent in one sidebar.** Track running agents across all windows and spaces grouped by project folder, with instant search (`⇧⌘F`), filters (*All*, *Waiting*, *Working*), signed-in account quota rings, and archived conversations. Recognizes **20 agents** out of the box with official SVG logos and process detection: Claude Code, Codex, Antigravity, Gemini CLI, GitHub Copilot CLI, opencode, Amp, Grok Build, Qwen Code, Kiro, Mistral Vibe, Goose, Cline, Kimi, Junie, Kilo Code, MiniMax CLI, Pi, Hermes Agent, and OpenClaw.
 - **Know the second an agent needs you.** Real-time status indicators (including full Claude Code `OSC 7501` support: working, subagents, permission prompts, and turn duration), in-window notices, native OS notifications, and Dock bounce. Press `⌘J` from anywhere to jump straight to the agent waiting on you.
 - **Agents see what you see (built-in MCP).** Agents running inside midterm can read other panes (`list_panes`, `read_pane`) and drive the built-in browser (`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_fill`, `browser_screenshot`, `browser_console`, `browser_network`, `browser_eval`, and more) to inspect their own changes. By default, Midterm registers its MCP server with Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, opencode, and Pi. Turn off **Agent tools (MCP)** in Preferences to block access. Browser tools require macOS.
-- **Local usage analytics & background updates.** Inspect token usage, activity heatmaps, models, projects, and API-equivalent cost (`⇧⌘U`) parsed purely from local logs — nothing is ever uploaded. Installed agents run their own update commands in the background by default. You can turn off **Keep agents updated** in Preferences.
+- **Local usage analytics.** Midterm reads local logs to show token usage, activity heatmaps, models, projects, and API-equivalent cost (`⇧⌘U`). Those logs stay on your computer.
+- **Account quotas and updates.** To show remaining usage in the sidebar, Midterm can query configured agents and their providers. Installed agents also run their own update commands in the background. Both features are on by default. You can turn off **Agent quotas** and **Keep agents updated** independently in Preferences.
 
 ### Workspace, browser & code tools
 
@@ -200,6 +201,7 @@ font_size = 13.0
 prompt = "midterm"           # "midterm" (chips) | "shell" (keep your own prompt)
 check_updates = true         # check GitHub for new Midterm releases
 update_agents = true         # let installed agents run their own update commands
+agent_quotas = true          # check remaining usage with agent providers
 agent_tools = true           # register MCP and allow access to other panes
 restore_session = true       # save sessions and terminal output on this computer
 stream_mode = false          # mask recognized secrets, enlarge text, show keystrokes

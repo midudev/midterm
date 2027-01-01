@@ -100,7 +100,8 @@ Use the toolbar to open Agents, Ports and Processes. Resize these panes, move be
 #### View sessions and accounts
 
 - **Agents** (`⇧⌘A`) lists agents across all tabs and windows, prioritizing those waiting for you. Claude Code reports its current task, elapsed time, subagents, permission requests and result. Codex also shows whether it is working, waiting or finished. Other agents show activity based on their processes. Click or press `↩` to jump to an agent. Press `s` to send Escape. In the sidebar, middle-click or press `e` to archive a session.
-- **Accounts** appear above Archived for agents you’ve signed in to. The ring indicates the percentage of your weekly allowance remaining. A dash indicates missing data. Select an account for usage details and the next reset in local time. In the sidebar, `Tab` cycles through accounts and `Esc` closes the details.
+- **Accounts** appear above Archived for agents you’ve signed in to. The ring indicates the percentage of your weekly or monthly allowance remaining. A dash indicates missing data. Select an account for usage details and the next reset in local time. In the sidebar, `Tab` cycles through accounts and `Esc` closes the details.
+- The **Agent quotas** setting is on by default. While the sidebar is visible, Midterm periodically checks configured accounts. It may run agent commands and contact providers using your existing sessions. Turn this off in Preferences or set `agent_quotas = false` to hide accounts and stop new checks. Local statistics, MCP access and agent updates work independently.
 
 #### Set up notifications
 
@@ -340,6 +341,7 @@ animations = true          # Transitions, fades and hover effects
 notify_after_secs = 10.0   # Set to inf to disable
 agent_notifications = true # System notifications in the background
 update_agents = true       # Run each agent’s update command
+agent_quotas = true        # Check account quotas for the sidebar
 agent_tools = true         # Allow MCP access to other panes
 check_updates = true       # Check for new Midterm releases
 restore_session = true     # Save sessions and terminal output

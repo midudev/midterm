@@ -33,7 +33,8 @@
 - **Todos tus agentes en una barra lateral.** Sigue todos los agentes abiertos en tus ventanas y espacios agrupados por proyecto, con búsqueda al instante (`⇧⌘F`), filtros (*Todos*, *Esperando*, *Trabajando*), cuota de las cuentas con sesión iniciada y conversaciones archivadas. Reconoce **20 agentes** de serie con sus logos SVG oficiales y detección por proceso: Claude Code, Codex, Antigravity, Gemini CLI, GitHub Copilot CLI, opencode, Amp, Grok Build, Qwen Code, Kiro, Mistral Vibe, Goose, Cline, Kimi, Junie, Kilo Code, MiniMax CLI, Pi, Hermes Agent y OpenClaw.
 - **Entérate al segundo cuando uno te necesita.** Indicadores de estado en vivo (soporte completo de `OSC 7501` en Claude Code: trabajando, subagentes, permisos pendientes y duración del turno), tarjetas en la ventana, avisos nativos del sistema y rebote en el Dock. Pulsa `⌘J` desde cualquier sitio para saltar al agente que te espera.
 - **Tus agentes ven lo mismo que tú (MCP integrado).** Los agentes que corren dentro de midterm pueden leer otros paneles (`list_panes`, `read_pane`) y usar el navegador integrado (`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_fill`, `browser_screenshot`, `browser_console`, `browser_network`, `browser_eval` y más) para comprobar sus propios cambios. Por defecto, Midterm registra su servidor MCP en Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, opencode y Pi. Desactiva **Herramientas MCP** en Preferencias para bloquear el acceso. Las herramientas del navegador requieren macOS.
-- **Uso local y actualizaciones en segundo plano.** Consulta tu consumo de tokens, mapas de actividad, modelos, proyectos y coste equivalente a precio de API (`⇧⌘U`) leído únicamente de tus registros locales — nada sale de tu equipo. Los agentes instalados ejecutan su propia orden de actualización en segundo plano por defecto. Puedes desactivar **Agentes al día** en Preferencias.
+- **Estadísticas locales.** Midterm lee tus registros locales para mostrarte el consumo de tokens, mapas de actividad, modelos, proyectos y coste equivalente a precio de API (`⇧⌘U`). Esos registros se quedan en tu equipo.
+- **Cuotas y actualizaciones.** Para mostrar la cuota disponible en la barra lateral, Midterm puede consultar a los agentes configurados y a sus proveedores. Los agentes instalados también ejecutan su propia orden de actualización en segundo plano. Ambas funciones están activadas por defecto. Puedes desactivar **Cuotas de los agentes** y **Agentes al día** por separado en Preferencias.
 
 ### Espacio de trabajo, navegador y herramientas de código
 
@@ -200,6 +201,7 @@ font_size = 13.0
 prompt = "midterm"           # "midterm" (chips) | "shell" (mantener tu prompt)
 check_updates = true         # buscar nuevas versiones de Midterm en GitHub
 update_agents = true         # permitir que cada agente ejecute su propia actualización
+agent_quotas = true          # consultar a los proveedores la cuota disponible
 agent_tools = true           # registrar MCP y permitir el acceso a otros paneles
 restore_session = true       # guardar sesiones e historial de pantalla en este equipo
 stream_mode = false          # tapa secretos reconocidos, agranda el texto y enseña las teclas

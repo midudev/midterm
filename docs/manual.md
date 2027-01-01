@@ -156,7 +156,8 @@ Se detecta por el proceso del terminal (vale con alias, `npx`, scripts o sin int
 - **Agentes** (`⇧⌘A`): los de todas las pestañas y ventanas, primero los que te necesitan.
 - De Claude Code (`OSC 7501`) se ve si trabaja y desde cuándo, qué hace («Revisando src/app.rs»), sus subagentes, si espera un permiso o una respuesta, o si terminó (bien o con error). Con Codex también se ve si trabaja, espera o ha terminado. Gemini CLI, opencode y Amp se reconocen por su proceso y se muestran activos o en reposo.
 - Clic (o `↩`) lleva a su panel; `s` (o ■) le manda `Esc`. En la barra lateral, clic central (o `e`) lo archiva, como al cerrar una pestaña.
-- Sobre **Archivadas**, los iconos de los agentes con sesión iniciada; el círculo es el porcentaje semanal disponible (un guion: no disponible). Al pulsarlo, el consumo y la próxima renovación en hora local. Con el foco en la barra, `Tab` recorre las cuentas y `Esc` cierra el detalle.
+- Sobre **Archivadas** aparecen los iconos de los agentes con sesión iniciada. El círculo muestra el porcentaje semanal o mensual disponible. Un guion indica que falta el dato. Pulsa el icono para ver el consumo y la próxima renovación en hora local. Con el foco en la barra, `Tab` recorre las cuentas y `Esc` cierra el detalle.
+- La opción **Cuotas de los agentes** está activada por defecto. Mientras la barra lateral está visible, Midterm consulta periódicamente las cuentas configuradas. Puede ejecutar órdenes de los agentes y consultar a sus proveedores con tus sesiones existentes. Para ocultar las cuentas y detener las nuevas consultas, desactiva la opción en Preferencias o usa `agent_quotas = false`. Las estadísticas locales, MCP y las actualizaciones de agentes funcionan por separado.
 
 #### Ver los puertos abiertos
 
@@ -441,6 +442,7 @@ animations = true          # false: sin transiciones, fundidos ni hover (los ind
 notify_after_secs = 10.0   # inf = no avisar nunca
 agent_notifications = true # aviso de macOS cuando un agente te necesita o termina (con midterm delante, en la ventana)
 update_agents = true       # ejecutar la actualización de cada agente
+agent_quotas = true        # consultar las cuotas de la barra lateral
 agent_tools = true         # permitir el acceso MCP a otros paneles
 check_updates = true       # buscar nuevas versiones de Midterm
 restore_session = true     # guardar sesiones y salida del terminal

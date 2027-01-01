@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Weak};
 use std::time::{Duration, Instant};
 
 use jiff::{tz::TimeZone, Timestamp, ToSpan};
@@ -150,6 +150,7 @@ pub type Sample = (u64, u8);
 /// and the final snapshot (`done: true`) finishes the refresh cycle.
 #[derive(Debug)]
 pub struct Update {
+    session: Weak<()>,
     pub accounts: Vec<Account>,
     pub done: bool,
 }
@@ -188,6 +189,8 @@ enum Reading {
 
 #[derive(Default)]
 pub struct Monitor {
+    // The only owner. Disabling quotas invalidates even updates already queued on the UI thread.
+    session: Option<Arc<()>>,
     pub accounts: Vec<Account>,
     due: Option<Instant>,
     fetching: bool,
@@ -197,12 +200,20 @@ impl Monitor {
     /// Starts with the accounts of the last reading (`accounts.json`): asking the CLIs takes
     /// seconds, so the cached row is shown immediately while `tick` refreshes each agent in the
     /// background as it answers.
-    pub fn load() -> Self {
+    pub fn load(enabled: bool) -> Self {
+        if !enabled || cfg!(feature = "bench") {
+            return Self::default();
+        }
         let cached: Vec<Cached> = serde_json::from_value(file(cache_path())).unwrap_or_default();
-        Self { accounts: from_cache(cached, &read_history(), crate::restore::now_secs()), ..Default::default() }
+        Self {
+            session: Some(Arc::new(())),
+            accounts: from_cache(cached, &read_history(), crate::restore::now_secs()),
+            ..Default::default()
+        }
     }
 
     pub fn tick(&mut self, proxy: &EventLoopProxy<UserEvent>, now: Instant) -> Option<Instant> {
+        let session = self.session.as_ref()?;
         if self.fetching {
             return None;
         }
@@ -212,11 +223,15 @@ impl Monitor {
         self.fetching = true;
         let proxy = proxy.clone();
         let previous = self.accounts.clone();
-        std::thread::spawn(move || refresh_accounts(previous, &proxy));
+        let session = Arc::downgrade(session);
+        std::thread::spawn(move || refresh_accounts(previous, &proxy, session));
         None
     }
 
     pub fn loaded(&mut self, update: Update) {
+        if update.session.strong_count() == 0 {
+            return;
+        }
         let mut accounts = update.accounts;
         let now = crate::restore::now_secs();
         let mut refresh = 300;
@@ -582,7 +597,19 @@ fn antigravity_quota(reply: &Value) -> Option<Quota> {
 }
 
 fn file(path: PathBuf) -> Value {
-    std::fs::File::open(path).ok().and_then(|f| serde_json::from_reader(f.take(1024 * 1024)).ok()).unwrap_or_default()
+    // The account cache is read on the UI thread. A broken profile must not stall startup.
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let Ok(f) = options.open(path) else { return Value::Null };
+    if !f.metadata().is_ok_and(|m| m.is_file() && m.len() <= 1024 * 1024) {
+        return Value::Null;
+    }
+    serde_json::from_reader(BufReader::new(f.take(1024 * 1024))).unwrap_or_default()
 }
 
 fn populated(v: &Value) -> bool {
@@ -777,23 +804,69 @@ fn kimi_api_key(config: &str) -> bool {
     })
 }
 
-/// Queries every installed provider in parallel and updates `accounts.json`, `usage.json`, and the
+// Merely running the status command can install hundreds of MB or start a language server.
+// Check for a profile first. Other providers already check local files before starting any command.
+fn has_profile(agent: Agent, home: &Path, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    let setting = |name: &str| env(name).filter(|v| !v.is_empty());
+    let configured =
+        |key: &str, default: &str| setting(key).map(PathBuf::from).unwrap_or_else(|| home.join(default)).is_dir();
+    let present = |name: &str| setting(name).is_some();
+    match agent {
+        Agent::Claude => {
+            configured("CLAUDE_CONFIG_DIR", ".claude")
+                || home.join(".claude.json").is_file()
+                || ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].into_iter().any(present)
+        },
+        Agent::Codex => configured("CODEX_HOME", ".codex") || present("CODEX_API_KEY"),
+        Agent::Antigravity => {
+            home.join(".gemini/antigravity-cli").is_dir() || home.join(".gemini/antigravity").is_dir()
+        },
+        Agent::Junie => configured("JUNIE_HOME", ".junie"),
+        Agent::Copilot => {
+            // Copilot can also sign in through GitHub CLI.
+            let gh = setting("GH_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| {
+                setting("XDG_CONFIG_HOME")
+                    .or_else(|| if cfg!(windows) { setting("APPDATA") } else { None })
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| home.join(".config"))
+                    .join("gh")
+            });
+            configured("COPILOT_HOME", ".copilot")
+                || gh.join("hosts.yml").is_file()
+                || ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"].into_iter().any(present)
+        },
+        _ => true,
+    }
+}
+
+/// Queries configured providers in parallel and updates `accounts.json`, `usage.json`, and the
 /// UI incrementally as each CLI finishes, preserving cached readings across transient failures.
-fn refresh_accounts(mut accounts: Vec<Account>, proxy: &EventLoopProxy<UserEvent>) {
+fn refresh_accounts(mut accounts: Vec<Account>, proxy: &EventLoopProxy<UserEvent>, session: Weak<()>) {
+    let send = |accounts, done| {
+        let _ = proxy.send_event(UserEvent::AgentAccounts(Update { session: session.clone(), accounts, done }));
+    };
+    // Another instance may have changed the preference before this window regains focus.
+    if !crate::config::Config::load().0.agent_quotas {
+        send(Vec::new(), true);
+        return;
+    }
     let home = crate::config::home_dir();
     let dirs = crate::home::bin_dirs();
     let installed: Vec<(Agent, PathBuf)> = PROVIDERS
         .into_iter()
         .filter_map(|(agent, bin)| {
             let path = crate::home::find_bin(&dirs, bin)?;
-            Some((agent, path))
+            has_profile(agent, &home, |name| std::env::var_os(name)).then_some((agent, path))
         })
         .collect();
+    if session.strong_count() == 0 {
+        return;
+    }
     let before = accounts.len();
     accounts.retain(|a| installed.iter().any(|(agent, _)| *agent == a.agent));
     if accounts.len() != before {
         save_cache(&accounts);
-        let _ = proxy.send_event(UserEvent::AgentAccounts(Update { accounts: accounts.clone(), done: false }));
+        send(accounts.clone(), false);
     }
     let mut history = read_history();
     let (tx, rx) = mpsc::channel();
@@ -801,12 +874,18 @@ fn refresh_accounts(mut accounts: Vec<Account>, proxy: &EventLoopProxy<UserEvent
         for (agent, path) in installed {
             let tx = tx.clone();
             let home = &home;
+            let session = &session;
             scope.spawn(move || {
-                let _ = tx.send((agent, probe(agent, &path, home)));
+                if session.strong_count() != 0 {
+                    let _ = tx.send((agent, probe(agent, &path, home)));
+                }
             });
         }
         drop(tx);
         for (agent, reading) in rx {
+            if session.strong_count() == 0 {
+                return;
+            }
             let now = crate::restore::now_secs();
             let (acc_changed, hist_changed) = apply_reading(&mut accounts, &mut history, agent, reading, now);
             if hist_changed {
@@ -814,19 +893,22 @@ fn refresh_accounts(mut accounts: Vec<Account>, proxy: &EventLoopProxy<UserEvent
             }
             if acc_changed || hist_changed {
                 save_cache(&accounts);
-                let _ = proxy.send_event(UserEvent::AgentAccounts(Update { accounts: accounts.clone(), done: false }));
+                send(accounts.clone(), false);
             }
         }
     });
+    if session.strong_count() == 0 {
+        return;
+    }
     // Agents signed out for a month leave nothing behind.
     let now = crate::restore::now_secs();
     let before = history.len();
-    history.retain(|_, samples| samples.last().is_some_and(|&(t, _)| t + 31 * DAY > now));
+    history.retain(|_, samples| samples.last().is_some_and(|&(t, _)| now.saturating_sub(t) < 31 * DAY));
     if history.len() != before {
         save_history(&history);
     }
     save_cache(&accounts);
-    let _ = proxy.send_event(UserEvent::AgentAccounts(Update { accounts, done: true }));
+    send(accounts, true);
 }
 
 /// Applies one provider's `reading` to `accounts` and `history`, preserving canonical provider
@@ -929,29 +1011,13 @@ fn read_history() -> BTreeMap<String, Vec<Sample>> {
 
 fn save_history(history: &BTreeMap<String, Vec<Sample>>) {
     if let Ok(json) = serde_json::to_vec(history) {
-        write_file(&history_path(), &json);
+        let _ = crate::os::write_private_cache(&history_path(), &json);
     }
 }
 
 fn save_cache(accounts: &[Account]) {
     if let Ok(json) = serde_json::to_vec(&to_cache(accounts)) {
-        write_file(&cache_path(), &json);
-    }
-}
-
-/// Replaces `path` whole (through a temporary file), so a reader never sees half of it.
-fn write_file(path: &Path, data: &[u8]) {
-    use std::io::Write;
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("cache.json");
-    let tmp = path.with_file_name(format!("{name}.{}.tmp", std::process::id()));
-    let saved = (|| {
-        crate::os::private_dir().create(path.parent()?).ok()?;
-        let mut f = crate::os::private_file().create(true).truncate(true).open(&tmp).ok()?;
-        f.write_all(data).ok()?;
-        std::fs::rename(&tmp, path).ok()
-    })();
-    if saved.is_none() {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = crate::os::write_private_cache(&cache_path(), &json);
     }
 }
 
@@ -1018,6 +1084,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_fresh_home_does_not_bootstrap_agents_to_read_quotas() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        for (agent, dir) in [
+            (Agent::Copilot, ".copilot"),
+            (Agent::Codex, ".codex"),
+            (Agent::Claude, ".claude"),
+            (Agent::Antigravity, ".gemini/antigravity-cli"),
+            (Agent::Junie, ".junie"),
+        ] {
+            assert!(!has_profile(agent, home, |_| None), "{agent:?}");
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+            assert!(has_profile(agent, home, |_| None), "{agent:?}");
+        }
+    }
+
+    #[test]
+    fn custom_profiles_and_copilot_sign_in_without_a_default_profile() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let profile = home.join("custom profile");
+        std::fs::create_dir(&profile).unwrap();
+        for (agent, key) in [
+            (Agent::Copilot, "COPILOT_HOME"),
+            (Agent::Codex, "CODEX_HOME"),
+            (Agent::Claude, "CLAUDE_CONFIG_DIR"),
+            (Agent::Junie, "JUNIE_HOME"),
+        ] {
+            assert!(has_profile(agent, home, |k| (k == key).then(|| profile.clone().into_os_string())));
+        }
+        assert!(has_profile(Agent::Copilot, home, |k| (k == "GH_TOKEN").then(|| "example".into())));
+        assert!(!has_profile(Agent::Copilot, home, |_| Some(Default::default())));
+        std::fs::write(profile.join("hosts.yml"), "").unwrap();
+        assert!(has_profile(Agent::Copilot, home, |k| (k == "GH_CONFIG_DIR").then(|| profile.clone().into_os_string())));
+    }
+
+    #[test]
+    fn disabling_quotas_hides_accounts_and_discards_late_replies() {
+        let mut monitor = Monitor { session: Some(Arc::new(())), ..Default::default() };
+        let reply = Update {
+            session: Arc::downgrade(monitor.session.as_ref().unwrap()),
+            accounts: vec![Account::new(Agent::Copilot, None)],
+            done: true,
+        };
+        monitor = Monitor::load(false);
+        assert!(monitor.session.is_none());
+        monitor.loaded(reply);
+        assert!(monitor.accounts.is_empty() && monitor.due.is_none());
+    }
+
+    #[test]
     fn cached_accounts_come_back_with_their_history_until_the_allowance_renews() {
         let now = 1_800_000_000;
         let accounts = vec![
@@ -1049,9 +1166,11 @@ mod tests {
 
     #[test]
     fn expired_week_keeps_the_account_and_discards_its_previous_allowance() {
-        let mut monitor = Monitor { fetching: true, ..Default::default() };
+        let mut monitor = Monitor { session: Some(Arc::new(())), fetching: true, ..Default::default() };
+        let session = Arc::downgrade(monitor.session.as_ref().unwrap());
         // Partial updates apply accounts immediately without ending the refresh cycle.
         monitor.loaded(Update {
+            session: session.clone(),
             accounts: vec![Account::new(Agent::Claude, Quota::weekly(100.0, Some(1)))],
             done: false,
         });
@@ -1060,7 +1179,7 @@ mod tests {
         assert!(monitor.fetching);
         assert!(monitor.due.is_none());
         // Final update clears `fetching` and schedules the next refresh.
-        monitor.loaded(Update { accounts: Vec::new(), done: true });
+        monitor.loaded(Update { session, accounts: Vec::new(), done: true });
         assert!(monitor.accounts.is_empty());
         assert!(!monitor.fetching);
         assert!(monitor.due.is_some());

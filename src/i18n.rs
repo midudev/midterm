@@ -248,10 +248,13 @@ strings! {
     FieldFilePreview => "File preview on hover", "Vista previa de ficheros";
     FieldNotify => "Notify when done", "Avisar al terminar";
     FieldAgentNotify => "Agent notifications", "Avisos de los agentes";
+    FieldAgentQuotas => "Agent quotas", "Cuotas de los agentes";
+    HelpAgentQuotas => "Checks your remaining quota with each provider.",
+        "Consulta con cada proveedor cuánta cuota te queda.";
     FieldUpdateAgents => "Keep agents updated", "Agentes al día";
     FieldAgentTools => "Agent tools (MCP)", "Herramientas MCP";
-    HelpAgentTools => "Register Midterm with agents so they can read other panes and control the built-in browser.",
-        "Registra Midterm en los agentes para que puedan leer otros paneles y controlar el navegador integrado.";
+    HelpAgentTools => "Lets agents read other panes and control the built-in browser.",
+        "Permite a los agentes leer otros paneles y usar el navegador integrado.";
     FieldRestoreSession => "Restore session", "Recuperar la sesión";
     FieldStreamMode => "Stream mode", "Modo directo";
     FieldStreamFontSize => "Font size when streaming", "Tamaño en directo";
@@ -279,7 +282,8 @@ strings! {
     HelpFilePreview => "Hover a path to peek at it; click to enter or open it.", "Pasa el ratón por una ruta para verla; clic para entrar o abrirla.";
     HelpNotify => "Bounces the Dock if a long command ends while unfocused.", "Rebota el Dock si un comando largo acaba sin foco.";
     HelpAgentNotify => "macOS notification when an agent needs you or finishes.", "Aviso de macOS cuando un agente te necesita o termina.";
-    HelpUpdateAgents => "Every few hours, installed agents update themselves in the background, and you see what's new.", "Cada pocas horas, los agentes instalados se actualizan en segundo plano y te cuenta qué traen.";
+    HelpUpdateAgents => "Installed agents update themselves in the background every six hours.",
+        "Cada agente instalado se actualiza en segundo plano cada seis horas.";
     HelpRestoreSession => "Reopens windows, tabs and their output; Claude Code resumes.", "Reabre ventanas, pestañas y su salida; Claude Code se reanuda.";
     HelpStreamMode => "Hides secrets and .env values, enlarges text, shows keystrokes.", "Tapa claves y valores de .env, agranda el texto y enseña tus teclas.";
     HelpStreamFontSize => "Replaces Font size while stream mode is on.", "Sustituye al tamaño de fuente con el modo directo.";
