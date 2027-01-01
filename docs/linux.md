@@ -209,9 +209,11 @@ Con `--platform linux/amd64` salen los de x86_64 (con Rosetta, unas dos veces m�
 
 ### Publicar una versión
 
-1. Subir `version` en `Cargo.toml` (y `cargo check` para que cambie `Cargo.lock`), y hacer commit.
-2. `git tag v<versión> && git push origin v<versión>`. `.github/workflows/linux-packages.yml` compila en x86_64 y arm64 (runners `ubuntu-24.04` y `ubuntu-24.04-arm`, dentro de `ubuntu:22.04`), firma los `.rpm` y los de Arch, y los deja con un `SHA256SUMS` común y firmado (`SHA256SUMS.asc`) en la release de la etiqueta, que crea como borrador con las notas sacadas de los commits. Si la etiqueta no coincide con `Cargo.toml`, falla antes de compilar.
-3. Revisar la release y publicarla desde GitHub. Entonces `.github/workflows/linux-repo.yml` sube los paquetes a los repositorios y desde ese momento les llegan a todos con su gestor. Antes comprueba la firma de `SHA256SUMS` y que cada paquete del bucket esté en unas sumas firmadas (`sums/` en el bucket): uno colado con el token de R2, sin la clave, no llega a los índices. Las marcadas como prerelease no se suben.
+Para publicar macOS y Linux juntos usa [el script de release](desarrollo.md#publicar-una-versión). Con `./scripts/release.sh X.Y.Z` se ejecutan estos pasos.
+
+1. El script sube la etiqueta `vX.Y.Z` junto con el commit que actualiza la versión.
+2. `.github/workflows/linux-packages.yml` compila en x86_64 y arm64 (runners `ubuntu-24.04` y `ubuntu-24.04-arm`, dentro de `ubuntu:22.04`), firma los `.rpm` y los de Arch, y los deja con un `SHA256SUMS` común y firmado (`SHA256SUMS.asc`) en la release de la etiqueta, que crea como borrador con las notas sacadas de los commits. Si la etiqueta no coincide con `Cargo.toml`, falla antes de compilar.
+3. El script espera los paquetes y publica la release. Entonces `.github/workflows/linux-repo.yml` sube los paquetes a los repositorios y desde ese momento les llegan a todos con su gestor. Antes comprueba la firma de `SHA256SUMS` y que cada paquete del bucket esté en unas sumas firmadas (`sums/` en el bucket): uno colado con el token de R2, sin la clave, no llega a los índices. Las marcadas como prerelease no se suben.
 
 Si la release ya existe (por ejemplo, con la app de macOS), le añade los ficheros sin tocar lo demás. `linux-packages.yml` lanzado a mano (Actions → Run workflow) solo deja los paquetes como artefactos, sin firmar ni release; `linux-repo.yml` a mano, con una etiqueta, vuelve a subir los paquetes de esa release y rehace los índices (lanzado desde esa etiqueta en *Use workflow from*: el entorno `release` no deja entrar a las ramas).
 

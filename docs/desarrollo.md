@@ -86,10 +86,32 @@ El truco de los bloques: al recibir `133;A`, midterm abre un hipervínculo OSC 8
 
 Para medir la memoria propia: `cargo run --profile production --features memstats`.
 
-## Publicar una versión (macOS y Homebrew)
+## Publicar una versión
 
-La firma con *Developer ID Application* y la notarización de Apple se hacen en el Mac: ni el certificado ni las credenciales de `notarytool` salen del llavero.
+Desde un Mac con Apple Silicon, macOS 27 y Xcode, usa la rama `main` al día y sin cambios pendientes. El primer comando prepara la versión actual y el segundo ensaya la publicación con repositorios Git temporales. Solo el tercero publica.
 
-- `./scripts/release.sh --dry-run` (o `./scripts/package-macos.sh`): compila `Midterm.app` en release, la firma con hardened runtime y [`assets/entitlements.plist`](../assets/entitlements.plist), la notariza con el perfil de llavero `MIDTERM_NOTARY_PROFILE` (por defecto `midulive`), la grapa y deja `target/dist/Midterm-X.Y.Z-macos-arm64.zip` y su `.sha256`.
-- `./scripts/release.sh X.Y.Z`: actualiza la versión en `Cargo.toml`, `Cargo.lock` y `assets/Info.plist`, empaqueta y notariza la app, sube el commit con la etiqueta `vX.Y.Z` (lo que dispara `.github/workflows/linux-packages.yml` para los paquetes de Linux) y sube el `.zip` de macOS al borrador de la release en GitHub.
-- `./scripts/release.sh --publish X.Y.Z`: cuando terminen los paquetes de Linux (o con `--macos-only`), publica la release en GitHub (disparando `.github/workflows/linux-repo.yml` para `pkg.midudev.com`) y actualiza `Casks/midterm.rb` en `midudev/homebrew-tap` a partir de [`assets/homebrew/midterm.rb`](../assets/homebrew/midterm.rb). Si la release ya estaba publicada, `./scripts/release.sh --tap X.Y.Z` actualiza solo el tap.
+```sh
+./scripts/release.sh --dry-run
+./scripts/test-release.sh
+./scripts/release.sh X.Y.Z
+```
+
+### Firma y notarización
+
+La distribución requiere un certificado **Developer ID Application** con su clave privada en el llavero y un perfil de `notarytool` del mismo equipo. Por defecto se usan el equipo de MIDUDEV S.L. y el perfil `midulive`. Para otro equipo o perfil, define `MIDTERM_TEAM_ID` y `MIDTERM_NOTARY_PROFILE`. Puedes guardar las credenciales de App Store Connect una vez con `xcrun notarytool store-credentials NOMBRE --key AuthKey_ID.p8 --key-id ID --issuer ISSUER`. El certificado y las claves se quedan en el Mac.
+
+`--dry-run` compila con el perfil `production` y `Cargo.lock` bloqueado, firma con *hardened runtime*, sello de tiempo y [los permisos de Midterm](../assets/entitlements.plist), y **envía la app a Apple**. Tras la aceptación, adjunta el comprobante y verifica la firma y Gatekeeper. Deja en `target/dist/` la app, `Midterm-X.Y.Z-macos-arm64.zip`, su `.sha256`, las notas y el cask `midterm.rb`. Para probar el empaquetado sin notarización, usa `NO_NOTARIZE=1 ./scripts/package-macos.sh`. La publicación siempre recompila y exige la notarización.
+
+Las compilaciones locales de `bundle.sh`, `install.sh` y el vigilante prefieren el mismo Developer ID para conservar los permisos. Admiten `MIDTERM_SIGN_IDENTITY` y, si falta el certificado, usan otra identidad disponible o firma ad hoc. Solo `--dev` omite el sello de tiempo para evitar la petición a Apple en cada guardado. El vigilante trabaja en `target/Midterm.app` y espera a que cierres Midterm para instalar el cambio.
+
+El [script de firma](../scripts/macos-sign.sh) es independiente de Cargo y del resto del repositorio. Para reutilizarlo en otro proyecto, copia ese archivo y ejecuta `./scripts/macos-sign.sh --help`. La orden `doctor` comprueba el llavero, `sign` firma una copia, `package` además la envía a Apple y genera el ZIP, y `verify` comprueba la app notarizada. Usa el plist de permisos propio de la app. Para una app con componentes internos ya firmada por su exportador, usa `notarize` para conservar las firmas.
+
+### GitHub, Linux y Homebrew
+
+Inicia sesión con `gh auth login` con acceso de escritura a Midterm y al tap. `release.sh X.Y.Z` actualiza la versión en Cargo y el plist, crea el commit `chore(release): vX.Y.Z` y prepara el paquete firmado. Si falla antes de subirlo, revierte el commit. Sube el commit y la etiqueta juntos y adjunta el ZIP y su suma al borrador de GitHub.
+
+El script espera a [Linux packages](../.github/workflows/linux-packages.yml), comprueba los paquetes de ambas arquitecturas y vuelve a descargar el ZIP de macOS. Verifica SHA-256, firma, equipo, identificador, versión, arquitectura y notarización antes de publicar. La publicación activa [Linux repositories](../.github/workflows/linux-repo.yml). Para repositorios públicos actualiza `Casks/midterm.rb` en `midudev/homebrew-tap` con la suma del ZIP descargado. Si el repositorio sigue privado, el cask queda en local hasta que Homebrew pueda descargarlo.
+
+- `./scripts/release.sh --draft X.Y.Z` deja el borrador para revisión y arranca la compilación de Linux.
+- `./scripts/release.sh --publish X.Y.Z` publica el borrador cuando Linux esté listo. Añade `--macos-only` para omitir la comprobación de Linux.
+- `./scripts/release.sh --tap X.Y.Z` actualiza únicamente Homebrew desde una versión pública, por ejemplo tras abrir el repositorio o si falló la actualización del tap.

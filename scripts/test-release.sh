@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# Ensayo desde un --dry-run notarizado. Usa Git local y el ZIP real. Ni push a GitHub
+# ni envíos a Apple. El doble de gh rechaza cualquier llamada que no esté prevista.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+export VERSION
+export ZIP="Midterm-$VERSION-macos-arm64.zip"
+[ -f "target/dist/$ZIP.sha256" ] || { echo "Ejecuta antes scripts/release.sh --dry-run" >&2; exit 1; }
+
+sandbox=$(mktemp -d)
+trap 'rm -rf "$sandbox"' EXIT
+export sandbox
+export PATH="$sandbox/bin:$PATH"
+export MIDTERM_TAP_REPO=midudev/homebrew-tap
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.org
+export GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.org
+mkdir -p "$sandbox"/{bin,assets/homebrew,scripts,target/dist}
+cp scripts/{release,macos,macos-sign}.sh "$sandbox/scripts/"
+cp assets/homebrew/midterm.rb "$sandbox/assets/homebrew/"
+cp assets/Info.plist "$sandbox/assets/"
+cp "target/dist/$ZIP" "target/dist/$ZIP.sha256" "$sandbox/target/dist/"
+cd "$sandbox"
+cat >bin/gh <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+case "$1 $2" in
+  'auth status') ;;
+  'repo view') echo "${PRIVATE:-false}" ;;
+  'repo clone') git clone -q "$sandbox/tap.git" "$4" ;;
+  'api repos/midudev/homebrew-tap') echo true ;;
+  'run list') echo 42 ;;
+  'run watch') [ "$3" = 42 ]; touch watched ;;
+  'release create') touch draft ;;
+  'release upload') test -s "$4" && test -s "$5" ;;
+  'release view')
+    if [ "${5:-}" = assets ]; then
+      cat linux
+    elif [ -f draft ]; then echo true
+    elif [ -f published ]; then echo false
+    else exit 1
+    fi ;;
+  'release download') cp "target/dist/$ZIP" "target/dist/$ZIP.sha256" "$5/" ;;
+  'release edit') [ "$4" = --draft=false ]; mv draft published ;;
+  *) echo "gh inesperado: $*" >&2; exit 1 ;;
+esac
+MOCK
+cat >bin/security <<'MOCK'
+#!/bin/sh
+echo '  1) AAA "Apple Development: Test"'
+echo '  2) BBB "Developer ID Application: Test (P4DNBM9D8V)"'
+MOCK
+cat >bin/xcrun <<'MOCK'
+#!/bin/sh
+# El ZIP ya incluye un ticket real. Simular solo el envío, la espera y el grapado.
+case "$1 $2" in
+  'notarytool history'|'stapler staple') exit 0 ;;
+  'notarytool submit') test -s "$3" || exit 1; echo '{"id":"test"}' ;;
+  'notarytool wait') test "$3" = test || exit 1; echo '{"status":"Accepted"}' ;;
+  'stapler validate') exec /usr/bin/xcrun "$@" ;;
+  *) exit 1 ;;
+esac
+MOCK
+cat >scripts/package-macos.sh <<'MOCK'
+#!/bin/sh
+set -eu
+[ "$NO_BUILD:$NO_NOTARIZE" = 0:0 ]
+if [ "${FAIL_BUILD:-0}" = 1 ]; then
+  plutil -extract CFBundleShortVersionString raw assets/Info.plist >attempted
+  exit 1
+fi
+ditto -x -k "target/dist/$ZIP" target/dist
+MOCK
+chmod +x scripts/*.sh bin/*
+source scripts/macos.sh
+[ "$(signing_identity local)" = BBB ]
+[ "$(signing_identity)" = BBB ]
+
+# La CLI conserva el nombre con espacios y empaqueta una copia que pasa Gatekeeper.
+mkdir -p "prueba de firma"
+(
+  cd "prueba de firma"
+  ditto -x -k "../target/dist/$ZIP" .
+  mv Midterm.app "Midterm Prueba.app"
+  ../scripts/macos-sign.sh notarize "Midterm Prueba.app"
+  cd macos-signed.*
+  shasum -a 256 -c ./*.sha256
+  ditto -x -k ./*.zip extraida
+  ../../scripts/macos-sign.sh verify "extraida/Midterm Prueba.app" dev.midu.midterm
+)
+
+# Ambos remotos son repositorios bare dentro del directorio temporal.
+git init -q --bare -b main tap.git
+git init -q --bare -b main origin.git
+mkdir src
+touch src/main.rs
+printf '[package]\nname = "midterm"\nversion = "%s"\n' "$VERSION" >Cargo.toml
+cargo generate-lockfile --offline
+git init -q -b main
+git remote add origin "$sandbox/origin.git"
+printf '%s\n' '/*' '!/assets/' '!/scripts/' '!/src/' '!/Cargo.*' >.gitignore
+git add -f scripts assets src Cargo.toml Cargo.lock
+git commit -qm base
+git push -qu origin main
+base=$(git rev-parse HEAD)
+expect_failure() {
+  if ./scripts/release.sh "$@" >log 2>&1; then echo "Éxito inesperado: $*" >&2; exit 1; fi
+}
+FAIL_BUILD=1 expect_failure 9.9.9
+[ -f attempted ] && [ "$(cat attempted)" = 9.9.9 ] || { cat log; exit 1; }
+[ "$(git rev-parse HEAD)" = "$base" ]
+git diff --exit-code HEAD
+[ -z "$(git tag)" ]
+
+echo SHA256SUMS >linux
+echo SHA256SUMS.asc >>linux
+# Una subida incompleta no debe publicar aunque ya existan las sumas.
+NO_BUILD=1 NO_NOTARIZE=1 expect_failure "$VERSION"
+[ -e watched ] && [ -e draft ] && [ ! -e published ] || { cat log; exit 1; }
+expect_failure --tap "$VERSION"
+for arch in aarch64 x86_64; do
+  deb=amd64
+  [ "$arch" != aarch64 ] || deb=arm64
+  printf '%s\n' "midterm_${VERSION}-1_$deb.deb" "midterm-$VERSION-1.$arch.rpm" \
+    "midterm-$VERSION-1-$arch.pkg.tar.zst"{,.sig} "Midterm-$VERSION-$arch.AppImage" \
+    "midterm-$VERSION-linux-$arch.tar.gz" >>linux
+done
+cp "target/dist/$ZIP.sha256" saved
+echo bad >"target/dist/$ZIP.sha256"
+expect_failure --publish "$VERSION"
+grep -q 'SHA-256 incorrecto' log
+mv saved "target/dist/$ZIP.sha256"
+MIDTERM_TEAM_ID=WRONG expect_failure --publish "$VERSION"
+[ -e draft ]
+PRIVATE=true ./scripts/release.sh --publish "$VERSION"
+[ -e published ]
+[ -z "$(git -C tap.git branch --list)" ]
+./scripts/release.sh --tap "$VERSION"
+git -C tap.git show main:Casks/midterm.rb >midterm.rb
+grep -Fq "$(cut -d' ' -f1 "target/dist/$ZIP.sha256")" midterm.rb
+grep -Fq "version \"$VERSION\"" midterm.rb
+# Ensayo completo de la orden única, incluida la actualización idempotente del tap.
+git init -q --bare -b main auto.git
+git remote set-url origin "$sandbox/auto.git"
+git tag -d "v$VERSION" >/dev/null
+git push -qu origin main
+mv published previous
+./scripts/release.sh "$VERSION"
+[ -e published ]
+[ "$(git -C tap.git rev-list --count main)" = 1 ]
+echo "✓ Release, validación del ZIP, rollback y cask comprobados en repositorios temporales"
