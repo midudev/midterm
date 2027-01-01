@@ -123,9 +123,6 @@ fn load_cache(agent: Agent) -> Vec<ModelOption> {
 
 fn save_cache(agent: Agent, models: &[ModelOption]) {
     let Some(path) = cache_path(agent) else { return };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     let mut body = String::new();
     for m in models {
         if !m.id.contains(['\t', '\n', '\r']) && !m.label.contains(['\t', '\n', '\r']) {
@@ -135,7 +132,7 @@ fn save_cache(agent: Agent, models: &[ModelOption]) {
             body.push('\n');
         }
     }
-    let _ = std::fs::write(path, body);
+    let _ = crate::os::write_private_cache(&path, body.as_bytes());
 }
 
 fn parse_cache(s: &str) -> Vec<ModelOption> {

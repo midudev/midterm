@@ -389,8 +389,7 @@ pub fn remember_folder(dir: &Path) {
     let mut list = parse_recent(&std::fs::read_to_string(recent_path()).unwrap_or_default());
     push_recent(&mut list, dir);
     let body: String = list.iter().map(|p| format!("{}\n", p.display())).collect();
-    let _ = std::fs::create_dir_all(config::data_dir());
-    let _ = std::fs::write(recent_path(), body);
+    let _ = crate::os::write_private_cache(&recent_path(), body.as_bytes());
 }
 
 /// Si el texto lleva un salto de línea o no cabe en una línea, ¿por dónde se parte? Devuelve el
