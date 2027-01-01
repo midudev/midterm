@@ -44,6 +44,7 @@ jobs:
     timeout-minutes: 30
     env:
       CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "1"
       # Casi todas las pruebas esperan a otros procesos: caben más que núcleos.
       RUST_TEST_THREADS: "6"
     steps:
@@ -67,7 +68,7 @@ jobs:
               target: ${{ matrix.arch }}-unknown-linux-gnu
           - uses: ./.github/actions/cargo-target
             with:
-              name: linux-test-${{ matrix.arch }}
+              name: linux-tests-${{ matrix.arch }}
               path: target/debug
       - name: Test workspace and shell integration
         env:
@@ -83,15 +84,6 @@ jobs:
           wait "$bash" || status=$?
           wait "$install" || status=$?
           exit "$status"
-
-      - name: TEMP repeat
-        shell: bash
-        env:
-          CARGO_BUILD_RUSTFLAGS: "-C llvm-args=-inline-threshold=100 -C link-arg=-fuse-ld=lld"
-        run: |
-          bad=0
-          for i in 1 2 3 4 5 6 7 8; do cargo test --workspace --locked --no-fail-fast >out.txt 2>&1 || { bad=1; grep -E 'FAILED|panicked' -A3 out.txt; }; grep 'test result' out.txt | head -1; done
-          exit $bad
 
   # A la vez que las pruebas: lo que no se adjunta hasta que pasan las dos cosas es la release.
   build:

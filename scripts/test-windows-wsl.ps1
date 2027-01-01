@@ -4,6 +4,9 @@
 # wsl.exe se queda a veces esperando a su servicio, y ni el límite del paso lo corta: sus procesos
 # heredan la salida del runner. Por eso cada orden lleva su propio plazo y escribe en un fichero, y
 # si se pasa se reinicia el servicio y se repite una vez.
+#
+# Con -Prepare solo crea las distribuciones, a la vez que se compilan las pruebas.
+param([switch]$Prepare)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Set-Location "$PSScriptRoot/.."
@@ -36,26 +39,38 @@ function Reset-Wsl {
     Start-Sleep 1
 }
 
-function Test-Distribution([int]$Version, [int]$Attempt) {
-    $name = "MidtermCI-$env:GITHUB_RUN_ID-$Version-$Attempt"
-    try {
-        Invoke-Limited "WSL $Version import" 40 "wsl.exe --import $name ""$root-$Version-$Attempt"" ""$root.tar.gz"" --version $Version"
-        $env:MIDTERM_TEST_WSL_DISTRO = $name
-        Invoke-Limited "WSL $Version terminal" 60 'cargo test --locked --bin midterm pane::windows::tests::wsl_conpty -- --exact --ignored'
-    } finally {
-        try { Invoke-Limited "WSL $Version unregister" 20 "wsl.exe --unregister $name" } catch { Write-Host "::notice::$_" }
-    }
+function Import-Distribution([int]$Version) {
+    $name = "MidtermCI-$Version"
+    Invoke-Limited "WSL $Version import" 40 "wsl.exe --import $name ""$root-$Version"" ""$root.tar.gz"" --version $Version"
 }
 
-Invoke-WebRequest $image -OutFile "$root.tar.gz" -ConnectionTimeoutSeconds 15 -OperationTimeoutSeconds 30 -MaximumRetryCount 3
-if ((Get-FileHash "$root.tar.gz").Hash -ne 'b1382140c8e6c1b83d2aa7a1e2f1ea96d049110e9e75f79ea64af63ec0fa5a53') {
-    throw 'Unexpected Alpine image digest'
+function Remove-Distribution([int]$Version) {
+    try { Invoke-Limited "WSL $Version unregister" 20 "wsl.exe --unregister MidtermCI-$Version" } catch { Write-Host "::notice::$_" }
+    Remove-Item "$root-$Version" -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+function Test-Terminal([int]$Version) {
+    $env:MIDTERM_TEST_WSL_DISTRO = "MidtermCI-$Version"
+    Invoke-Limited "WSL $Version terminal" 60 'cargo test --locked --bin midterm pane::windows::tests::wsl_conpty -- --exact --ignored'
+}
+
+if ($Prepare) {
+    Invoke-WebRequest $image -OutFile "$root.tar.gz" -ConnectionTimeoutSeconds 15 -OperationTimeoutSeconds 30 -MaximumRetryCount 3
+    if ((Get-FileHash "$root.tar.gz").Hash -ne 'b1382140c8e6c1b83d2aa7a1e2f1ea96d049110e9e75f79ea64af63ec0fa5a53') {
+        throw 'Unexpected Alpine image digest'
+    }
+    foreach ($version in 1, 2) {
+        try { Import-Distribution $version } catch [TimedOut] { Write-Host "::warning::$_"; Reset-Wsl }
+    }
+    exit
 }
 foreach ($version in 1, 2) {
-    try { Test-Distribution $version 1 } catch [TimedOut] {
-        Write-Host "::warning::$_ Restarting WSL."
+    try { Test-Terminal $version } catch {
+        Write-Host "::warning::$_ Trying once more with a new distribution."
         Get-Process wsl*, vm* -ErrorAction SilentlyContinue | Format-Table Id, ProcessName, StartTime | Out-Host
         Reset-Wsl
-        Test-Distribution $version 2
-    }
+        Remove-Distribution $version
+        Import-Distribution $version
+        Test-Terminal $version
+    } finally { Remove-Distribution $version }
 }

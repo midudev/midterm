@@ -20,8 +20,6 @@ env:
   CARGO_TERM_COLOR: never
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
-  # Casi todas las pruebas esperan a otros procesos: caben más que núcleos.
-  RUST_TEST_THREADS: "6"
   # Con qué se compila lo que se distribuye (el mismo que en linux-packages.yml).
   RUST_VERSION: "1.101.0"
 
@@ -45,7 +43,8 @@ jobs:
             target: aarch64-pc-windows-msvc
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
-    env: &rust
+    env: &incremental
+      CARGO_INCREMENTAL: "1"
       # El disco local del runner: desempaqueta las dependencias en 7 s, no en 30.
       CARGO_HOME: D:\cargo
     defaults: &pwsh
@@ -79,26 +78,20 @@ jobs:
               target: ${{ matrix.target }}
           - uses: ./.github/actions/cargo-target
             with:
-              name: windows-test-${{ matrix.arch }}
+              name: windows-tests-${{ matrix.arch }}
               path: target/debug
-
-      - name: Compile the tests
-        run: cargo test --workspace --locked --no-run
-
-      - parallel:
-          - name: Test native shells, IPC and renderer
-            run: cargo test --workspace --locked --no-fail-fast
-          - name: Open a real Linux shell through WSL and ConPTY
+          - name: Create the WSL distributions
             if: matrix.arch == 'x64'
-            timeout-minutes: 6
-            run: ./scripts/test-windows-wsl.ps1
+            timeout-minutes: 3
+            run: ./scripts/test-windows-wsl.ps1 -Prepare
 
-      - name: TEMP repeat
-        shell: bash
-        run: |
-          bad=0
-          for i in 1 2 3 4 5 6 7 8; do cargo test --workspace --locked --no-fail-fast >out.txt 2>&1 || { bad=1; grep -E 'FAILED|panicked' -A3 out.txt; }; grep 'test result' out.txt | head -1; done
-          exit $bad
+      - name: Test native shells, IPC and renderer
+        run: cargo test --workspace --locked --no-fail-fast
+
+      - name: Open a real Linux shell through WSL and ConPTY
+        if: matrix.arch == 'x64'
+        timeout-minutes: 6
+        run: ./scripts/test-windows-wsl.ps1
 
   app:
     name: Windows ${{ matrix.arch }}
@@ -106,7 +99,7 @@ jobs:
     strategy: *machines
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
-    env: *rust
+    env: *incremental
     defaults: *pwsh
     steps:
       - *checkout
@@ -115,7 +108,7 @@ jobs:
           - *fetch
           - uses: ./.github/actions/cargo-target
             with:
-              name: windows-app-${{ matrix.arch }}
+              name: windows-dev-${{ matrix.arch }}
               path: |
                 target/debug
                 target/${{ matrix.target }}/debug
@@ -141,7 +134,8 @@ jobs:
     permissions:
       contents: read
       actions: read
-    env: *rust
+    env:
+      CARGO_HOME: D:\cargo
     defaults: *pwsh
     steps:
       - *checkout
