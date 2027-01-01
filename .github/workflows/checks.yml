@@ -32,22 +32,21 @@ jobs:
           path: unused
           key: unused
       - parallel:
+          - name: Test FSEvents on Apple Silicon
+            run: |
+              test "$(uname -m)" = arm64
+              scripts/test-watch.sh
           - uses: ./.github/actions/cargo-fetch
+            with:
+              target: aarch64-apple-darwin
           - uses: ./.github/actions/cargo-target
             with:
               name: macos-check
               path: target/debug
           - name: Check the formatting
             run: cargo fmt --all --check
-      - name: Check the workspace and test FSEvents on Apple Silicon
-        run: |
-          test "$(uname -m)" = arm64
-          scripts/test-watch.sh &
-          watcher=$!
-          status=0
-          cargo check --workspace --locked --all-targets || status=$?
-          wait "$watcher"
-          exit "$status"
+      - name: Check the workspace
+        run: cargo check --workspace --locked --all-targets
       - name: Check the benchmark and memory instrumentation
         run: cargo check --workspace --locked --all-targets --all-features
       - name: Run native tests on supported hosts
@@ -65,23 +64,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: "1.5.0"
-      - name: Prepare Bun tests and check notices for every desktop target
+      - parallel:
+          - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+            with:
+              bun-version: "1.5.0"
+          # Los avisos se comprueban con las dependencias de todos los sistemas.
+          - uses: ./.github/actions/cargo-fetch
+      - name: Install the packages
         run: |
-          bun scripts/licenses.js --check &
-          notices=$!
           (cd scripts/mcp && bun install --frozen-lockfile) &
           mcp=$!
           (cd remote && bun install --frozen-lockfile)
           wait "$mcp"
-          wait "$notices"
-      - name: Test the remote client, relay, browser tools, downloads and manual
-        run: bun test --parallel=2
-      - name: Build the remote client and relay
-        working-directory: remote
-        run: bun run cf build
+      - parallel:
+          - name: Check notices for every desktop target
+            run: bun scripts/licenses.js --check
+          - name: Test the remote client, relay, browser tools, downloads and manual
+            run: bun test --parallel=2
+          - name: Build the remote client and relay
+            working-directory: remote
+            run: bun run cf build
       - name: Check types and lint
         run: |
           bun check scripts/tests.js remote/cloudflare.config.ts remote/wrangler.config.ts

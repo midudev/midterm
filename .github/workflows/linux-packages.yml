@@ -61,6 +61,8 @@ jobs:
                 lld libfontconfig-dev libfreetype-dev libssl-dev libxkbcommon-dev libxkbcommon-x11-0
                 fonts-dejavu-core gpgv sqlite3 zsh
           - uses: ./.github/actions/cargo-fetch
+            with:
+              target: ${{ matrix.arch }}-unknown-linux-gnu
           - uses: ./.github/actions/cargo-target
             with:
               name: linux-test-${{ matrix.arch }}

@@ -41,7 +41,7 @@ function Test-Distribution([int]$Version, [int]$Attempt) {
     try {
         Invoke-Limited "WSL $Version import" 40 "wsl.exe --import $name ""$root-$Version-$Attempt"" ""$root.tar.gz"" --version $Version"
         $env:MIDTERM_TEST_WSL_DISTRO = $name
-        Invoke-Limited "WSL $Version terminal" 60 'cargo test --locked --target x86_64-pc-windows-msvc --bin midterm pane::windows::tests::wsl_conpty -- --exact --ignored'
+        Invoke-Limited "WSL $Version terminal" 60 'cargo test --locked --bin midterm pane::windows::tests::wsl_conpty -- --exact --ignored'
     } finally {
         try { Invoke-Limited "WSL $Version unregister" 20 "wsl.exe --unregister $name" } catch { Write-Host "::notice::$_" }
     }
