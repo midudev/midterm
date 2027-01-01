@@ -398,7 +398,7 @@ The keyboard uses the [Linux shortcuts](#linux-shortcuts). Midterm uses Direct3D
 On Debian, Ubuntu and WSL2 with WSLg, install the build dependencies and run the installer in the repository.
 
 ```sh
-sudo apt install build-essential pkg-config libfontconfig-dev libfreetype-dev libssl-dev libxkbcommon-dev
+sudo apt install build-essential pkg-config libfontconfig-dev libfreetype-dev libssl-dev
 ./scripts/install-linux.sh
 ```
 

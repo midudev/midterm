@@ -200,8 +200,9 @@
         </div>
         <p>To download or build Midterm, you need access to the <a href="https://github.com/midudev/midterm">private repository</a>.</p>
         <div id="mac">
-          <h3>macOS 27 or later</h3>
-          <p>You’ll need <a href="https://rustup.rs/">Rust 1.88+</a> and the Xcode Command Line Tools. The installer places Midterm in Applications.</p>
+          <h3>macOS 27 or later (Apple Silicon)</h3>
+          <p>Download the signed and notarized ZIP from <a href="https://github.com/midudev/midterm/releases/latest">GitHub Releases</a>, unzip it and move Midterm.app to Applications.</p>
+          <p>Or build from source with <a href="https://rustup.rs/">Rust 1.88+</a> and the Xcode Command Line Tools:</p>
           <pre><code>git clone https://github.com/midudev/midterm &amp;&amp;
 cd midterm &amp;&amp;
 ./scripts/install.sh</code></pre>
@@ -214,8 +215,9 @@ cd midterm &amp;&amp;
         </div>
         <div id="linux">
           <h3>Linux and WSL2 with WSLg</h3>
-          <p>For X11 or Wayland on x86_64 and arm64. Build on Debian or Ubuntu with <a href="https://rustup.rs/">Rust 1.88+</a> and Git.</p>
-          <pre><code>sudo apt install build-essential pkg-config libfontconfig-dev libfreetype-dev libssl-dev libxkbcommon-dev &amp;&amp;
+          <p>For X11 or Wayland on x86_64 and arm64 (glibc 2.35+). Install from the signed apt, dnf, zypper and pacman repositories at pkg.midudev.com, or download .deb, .rpm, Arch, AppImage and .tar.gz packages from <a href="https://github.com/midudev/midterm/releases/latest">GitHub Releases</a>.</p>
+          <p>Or build from source on Debian or Ubuntu with <a href="https://rustup.rs/">Rust 1.88+</a> and Git:</p>
+          <pre><code>sudo apt install build-essential pkg-config libfontconfig-dev libfreetype-dev libssl-dev &amp;&amp;
 git clone https://github.com/midudev/midterm &amp;&amp;
 cd midterm &amp;&amp;
 ./scripts/install-linux.sh</code></pre>

@@ -98,7 +98,11 @@ check_packages() {
 # con --publish y ya no se reescribe el historial local.
 undo() {
   if [ -z "$release_commit" ]; then
-    git restore --staged --worktree -- Cargo.toml Cargo.lock assets/Info.plist
+    local files=(Cargo.toml Cargo.lock assets/Info.plist) toml
+    for toml in crates/*/Cargo.toml; do
+      [ -f "$toml" ] && files+=("$toml")
+    done
+    git restore --staged --worktree -- "${files[@]}"
   elif [ "$(git rev-parse HEAD)" = "$release_commit" ]; then
     if [ "$(git rev-parse -q --verify "refs/tags/$tag" || true)" = "$release_commit" ]; then
       git tag -d "$tag" >/dev/null
@@ -120,10 +124,17 @@ create_draft() {
   trap undo EXIT
   trap 'exit 130' INT TERM
   if [ "$version" != "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" ]; then
-    sed -i '' "1,/^version = /s/^version = \".*\"/version = \"$version\"/" Cargo.toml
+    local toml
+    for toml in Cargo.toml crates/*/Cargo.toml; do
+      [ -f "$toml" ] || continue
+      sed -i '' "1,/^version = /s/^version = \".*\"/version = \"$version\"/" "$toml"
+    done
     sed -i '' '/<key>CFBundleShortVersionString<\/key>/{n;s|<string>.*</string>|<string>'"$version"'</string>|;}' assets/Info.plist
     cargo update --workspace --quiet
     git add Cargo.toml Cargo.lock assets/Info.plist
+    for toml in crates/*/Cargo.toml; do
+      [ -f "$toml" ] && git add "$toml"
+    done
   fi
   git commit --quiet --allow-empty -m "chore(release): $tag"
   release_commit=$(git rev-parse HEAD)

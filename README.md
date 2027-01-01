@@ -77,7 +77,12 @@ The custom prompt and history suggestions require zsh. See the [Linux and WSL](d
 
 ### macOS
 
-Requires **macOS 27+**, [Rust](https://rustup.rs) (1.88+), and the Xcode Command Line Tools (`xcode-select --install`).
+Requires **macOS 27+** on **Apple Silicon (`arm64`)**. Download `Midterm-<version>-macos-arm64.zip` from [GitHub Releases](https://github.com/midudev/midterm/releases/latest) (signed with Developer ID and notarized by Apple), unzip it, and move **Midterm.app** to `/Applications`. You can verify the download with its `.sha256` file (`shasum -a 256 -c Midterm-*-macos-arm64.zip.sha256`).
+
+<details>
+<summary><strong>Build from source (macOS)</strong></summary>
+
+Requires [Rust](https://rustup.rs) (1.88+) and the Xcode Command Line Tools (`xcode-select --install`):
 
 ```sh
 git clone https://github.com/midudev/midterm && cd midterm
@@ -85,6 +90,8 @@ git clone https://github.com/midudev/midterm && cd midterm
 ```
 
 Installs to `/Applications/Midterm.app`. To update later, run `git pull && ./scripts/install.sh`.
+
+</details>
 
 ### Windows
 

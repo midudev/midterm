@@ -77,7 +77,12 @@ El prompt propio de Midterm y las sugerencias del historial requieren zsh. Consu
 
 ### macOS
 
-Necesitas **macOS 27 o posterior**, [Rust](https://rustup.rs) (1.88+) y las herramientas de línea de comandos de Xcode (`xcode-select --install`).
+Necesitas **macOS 27 o posterior** en **Apple Silicon (`arm64`)**. Descarga `Midterm-<versión>-macos-arm64.zip` de [GitHub Releases](https://github.com/midudev/midterm/releases/latest) (firmado con Developer ID y notarizado por Apple), descomprímelo y mueve **Midterm.app** a `/Applications`. Puedes verificar la descarga con su archivo `.sha256` (`shasum -a 256 -c Midterm-*-macos-arm64.zip.sha256`).
+
+<details>
+<summary><strong>Compilar desde el código (macOS)</strong></summary>
+
+Necesitas [Rust](https://rustup.rs) (1.88+) y las herramientas de línea de comandos de Xcode (`xcode-select --install`):
 
 ```sh
 git clone https://github.com/midudev/midterm && cd midterm
@@ -85,6 +90,8 @@ git clone https://github.com/midudev/midterm && cd midterm
 ```
 
 Se instala en `/Applications/Midterm.app`. Para actualizarla más adelante, ejecuta `git pull && ./scripts/install.sh`.
+
+</details>
 
 ### Windows
 

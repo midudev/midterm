@@ -1187,7 +1187,7 @@ dependencies = [
 
 [[package]]
 name = "midterm-ffi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "block2 0.6.2",
  "copypasta",
@@ -1210,7 +1210,7 @@ dependencies = [
 
 [[package]]
 name = "midterm-platform"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "miow"

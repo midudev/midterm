@@ -662,7 +662,7 @@ Get-FileHash .\Midterm-*-windows-x64.msi -Algorithm SHA256</code></pre>
 <section id="building-from-source" class="level3">
 <h3>Building from source</h3>
 <p>On Debian, Ubuntu and WSL2 with WSLg, install the build dependencies and run the installer in the repository.</p>
-<pre class="sh"><code>sudo apt install build-essential pkg-config libfontconfig-dev libfreetype-dev libssl-dev libxkbcommon-dev
+<pre class="sh"><code>sudo apt install build-essential pkg-config libfontconfig-dev libfreetype-dev libssl-dev
 ./scripts/install-linux.sh</code></pre>
 <p>The installer puts the binary in <code>~/.local/bin/midterm</code>, Hack in <code>~/.local/share/midterm/fonts</code> and adds a desktop entry and icon. Use <code>PREFIX</code> for a different location. To remove the installation, run <code>./scripts/install-linux.sh --uninstall</code>.</p>
 <p>WSLg reads Start menu entries from system directories, so the installer also copies a desktop entry with an absolute icon path to <code>/usr/local/share/applications</code>. This step may ask for your sudo password.</p>
