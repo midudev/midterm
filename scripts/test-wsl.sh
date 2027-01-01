@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Prueba midterm en un WSL2 de imitación, dentro de la máquina Linux de OrbStack (no hay WSL de
-# verdad sin Windows). Lo que imita, en un espacio de montajes propio (el resto de la máquina no
-# lo ve):
+# verdad sin Windows). Usa espacios de red y montajes propios para simular los siguientes elementos.
 #
 #   - El núcleo: /proc/sys/kernel/osrelease y /proc/version dicen «…-microsoft-standard-WSL2».
 #   - WSLg: weston (el mismo compositor que usa WSLg) con XWayland, WAYLAND_DISPLAY=wayland-0,
@@ -35,8 +34,9 @@ if [ "${1:-}" != --inside ]; then
   done
   OUT=${OUT:-/tmp/midterm-wsl}
   rm -rf "$OUT"; mkdir -p "$OUT"
-  # El espacio de montajes necesita root; lo demás corre como tú.
-  exec sudo unshare --mount --propagation private \
+  # El socket abstracto X0 también debe ser privado para que XWayland y
+  # las teclas de prueba no acaben en el escritorio de la máquina anfitriona.
+  exec sudo unshare --net --mount --propagation private \
     env BIN="$BIN" OUT="$OUT" ME="$(id -u)" MYGROUP="$(id -g)" "$0" --inside
 fi
 
@@ -81,6 +81,12 @@ fi
 
 # --- Como tú ----------------------------------------------------------------------------------
 export XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir WSL_CALLS="$OUT/calls.log"
+# Xvfb y XWayland no necesitan un dispositivo físico. El driver Asahi de
+# Mesa puede fallar al consultar las capacidades del dispositivo de OrbStack.
+export LIBGL_ALWAYS_SOFTWARE=1
+if [ -f /usr/share/vulkan/icd.d/lvp_icd.json ]; then
+  export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
+fi
 : >"$WSL_CALLS"
 # WSLg recibe el teclado y el ratón de Windows por RDP. Aquí weston va dentro de un Xvfb (:99) y
 # xdotool teclea en su ventana: llega a midterm como en WSLg, por Wayland o por XWayland (:0).
@@ -106,8 +112,14 @@ shot() {
     cp "$RUN/now.ppm" "$RUN/$1.ppm" 2>/dev/null || true
     python3 - "$RUN/$1.ppm" <<'PY' && return 0
 import sys
-d = open(sys.argv[1], 'rb').read(); p = d.split(b'\n', 3); w, h = map(int, p[1].split())
-px = p[3]; sys.exit(len(px) != w * h * 3 or len(set(px[i:i+3] for i in range(0, len(px), 3 * 997))) < 4)
+try:
+    with open(sys.argv[1], 'rb') as frame:
+        magic, size, maximum, px = frame.read().split(b'\n', 3)
+    w, h = map(int, size.split())
+except (OSError, ValueError):
+    sys.exit(1)
+sys.exit(magic != b'P6' or maximum != b'255' or len(px) != w * h * 3 or
+         len(set(px[i:i+3] for i in range(0, len(px), 3 * 997))) < 4)
 PY
     sleep 0.2
   done

@@ -29,7 +29,9 @@ function Test-Version([string]$Exe) {
 function Test-Window([string]$Mode, [string]$Shell) {
     $root = Join-Path ([IO.Path]::GetTempPath()) "Midterm test $([guid]::NewGuid())"
     $conf = New-Item -ItemType Directory -Force "$root\midterm"
-    @('agent_tools = false', 'update_agents = false', 'restore_session = false', 'animations = false') |
+    $mcp = $Shell -eq 'git-bash'
+    $tools = if ($mcp) { 'true' } else { 'false' }
+    @("agent_tools = $tools", 'update_agents = false', 'restore_session = false', 'animations = false') |
         Set-Content -Encoding ascii "$conf\config.toml"
     $shot = "$root\screen.ppm"
     $psi = [Diagnostics.ProcessStartInfo]::new("$base.exe", "--shell $Shell --cwd ""$root""")
@@ -37,6 +39,25 @@ function Test-Window([string]$Mode, [string]$Shell) {
     $psi.RedirectStandardError = $true
     foreach ($name in @('APPDATA','LOCALAPPDATA','XDG_CONFIG_HOME','USERPROFILE','HOME')) {
         $psi.EnvironmentVariables[$name] = $root
+    }
+    if ($mcp) {
+        # Un cliente real de la app desde la shell de ConPTY, en un HOME desechable.
+        $psi.EnvironmentVariables['MIDTERM_TEST_EXE'] = "$base.exe"
+        $profileText = @'
+bridge="$(cygpath -u "$MIDTERM_TEST_EXE")"
+printf 'midterm-bridge-42\n'
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_panes","arguments":{}}}' |
+  "$bridge" mcp > panes.tmp
+mv panes.tmp panes.json
+for i in {1..300}; do
+  test -s request.json && break
+  sleep 0.1
+done
+"$bridge" mcp < request.json > content.tmp
+mv content.tmp content.json
+unset bridge
+'@
+        [IO.File]::WriteAllText("$root\.bash_profile", $profileText.Replace([string][char]13, ''))
     }
     $psi.EnvironmentVariables['MIDTERM_HOME'] = '0'
     $psi.EnvironmentVariables['MIDTERM_RENDER'] = $Mode
@@ -48,6 +69,27 @@ function Test-Window([string]$Mode, [string]$Shell) {
         while (!$p.HasExited -and [DateTime]::UtcNow -lt $until) {
             if ((Test-Path $shot) -and (Get-Item $shot).Length -gt 30000) { break }
             Start-Sleep -Milliseconds 100
+        }
+        if ($mcp) {
+            $until = [DateTime]::UtcNow.AddSeconds(25)
+            while (!(Test-Path "$root\panes.json") -and !$p.HasExited -and [DateTime]::UtcNow -lt $until) {
+                Start-Sleep -Milliseconds 100
+            }
+            $reply = Get-Content -Raw "$root\panes.json" | ConvertFrom-Json
+            $listing = $reply.result.content[0].text | ConvertFrom-Json
+            $pane = $listing.panes[0]
+            if ($pane.kind -ne 'terminal' -or !$pane.you -or $listing.you -ne $pane.pane) {
+                throw "MCP did not resolve its own terminal: $reply"
+            }
+            $request = @{jsonrpc='2.0'; id=2; method='tools/call'; params=@{name='read_pane'; arguments=@{pane=$listing.you; lines=30}}}
+            $request | ConvertTo-Json -Depth 4 -Compress | Set-Content -Encoding ascii "$root\request.tmp"
+            Move-Item "$root\request.tmp" "$root\request.json"
+            while (!(Test-Path "$root\content.json") -and !$p.HasExited -and [DateTime]::UtcNow -lt $until) {
+                Start-Sleep -Milliseconds 100
+            }
+            $reply = Get-Content -Raw "$root\content.json" | ConvertFrom-Json
+            if ($reply.result.content[0].text -notmatch 'midterm-bridge-42') { throw "MCP read failed: $reply" }
+            Write-Host "MCP listed and read terminal $($listing.you) through named pipes"
         }
         Start-Sleep -Seconds 2
         if ($p.HasExited -or !(Test-Path $shot)) { throw "No frame ($Mode, $Shell)" }
@@ -112,4 +154,5 @@ if ($Installer) {
     Test-Version "$base.exe"
     Test-Window 'warp' 'powershell'
     Test-Window 'cpu' 'cmd'
+    if ($env:GITHUB_ACTIONS -eq 'true') { Test-Window 'auto' 'git-bash' }
 }
