@@ -206,6 +206,11 @@ fn antigravity_lock(path: &Path) -> Option<(PathBuf, String)> {
 
 fn file_stamp(path: &Path) -> (u64, u128) {
     let Ok(m) = std::fs::metadata(path) else { return (0, 0) };
+    // SQLite en Linux puede crear un WAL vacío al consultar en solo lectura.
+    // El primer byte escrito sí debe provocar una nueva consulta.
+    if m.len() == 0 {
+        return (0, 0);
+    }
     let t = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
     (m.len(), t)
 }
@@ -366,6 +371,22 @@ mod tests {
         assert_eq!(id, "bb0bf267-f112-4214-b1fd-ab7709f594ea");
         assert!(antigravity_lock(Path::new("/tmp/other/abc.lock")).is_none());
         assert!(antigravity_lock(Path::new("/tmp/presence/bad'id.lock")).is_none());
+    }
+
+    #[test]
+    fn empty_wal_is_not_a_new_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("summary.db");
+        let wal = dir.path().join("summary.db-wal");
+        std::fs::write(&db, "base").unwrap();
+        let before = db_stamp(&db);
+        std::fs::write(&wal, "").unwrap();
+        assert_eq!(db_stamp(&db), before);
+        std::fs::write(&wal, "first change").unwrap();
+        let after = db_stamp(&db);
+        assert_ne!(after, before);
+        std::fs::write(&wal, "").unwrap();
+        assert_ne!(db_stamp(&db), after);
     }
 
     #[test]

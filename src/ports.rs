@@ -789,13 +789,15 @@ mod tests {
         // read la mantiene viva si la señal interrumpe el primero; ambos acaban al cerrar stdin.
         use std::os::fd::OwnedFd;
         use std::process::{Command, Stdio};
-        // Viene con macOS; en Linux, si está instalada.
-        if !std::path::Path::new("/bin/zsh").exists() {
+        if !std::path::Path::new("/bin/bash").exists() {
             return;
         }
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut child = Command::new("/bin/zsh")
-            .args(["-fc", "trap 'print term' TERM; print ok; read -t 5 || read -t 5"])
+        // El marcador y la respuesta a la señal deben escribirse una sola vez,
+        // sin los búferes de `print` de zsh ni la configuración de la shell del usuario.
+        let mut child = Command::new("/bin/bash")
+            .env_clear()
+            .args(["--noprofile", "--norc", "-c", "trap 'echo term' TERM; echo ok; read -r -t 5 || read -r -t 5"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(OwnedFd::from(listener))
