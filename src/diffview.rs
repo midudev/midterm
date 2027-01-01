@@ -173,6 +173,14 @@ struct CommentDraft {
     cursor: usize,
 }
 
+/// La línea señalada (por el ratón o por la vista) y el fragmento en el que cae, si cae en alguno.
+struct Target {
+    file: usize,
+    hunk: Option<usize>,
+    line: u32,
+    snippet: String,
+}
+
 /// El visor de fuente comparte con el diff la navegación, el acoplamiento y el dibujo del código.
 pub struct FilePage {
     pub pane: usize,
@@ -250,6 +258,12 @@ pub struct DiffView {
     side_scroll: f32,
     hits: Vec<(Rect, Hit)>,
     hover: Option<Hit>,
+    /// Dónde está el ratón, si está encima: al desplazarse, bajo él pasa a haber otra fila.
+    pointer: Option<(f32, f32)>,
+    /// Lo último ha sido moverse con el teclado: manda la fila de arriba y no la del ratón.
+    keyed: bool,
+    /// Fichero y fragmento que se descartará si se vuelve a pulsar `X`.
+    armed: Option<(usize, usize)>,
     drag: Option<Drag>,
     body: Rect,
     side: Option<Rect>,
@@ -295,6 +309,9 @@ impl DiffView {
             side_scroll: 0.0,
             hits: Vec::new(),
             hover: None,
+            pointer: None,
+            keyed: true,
+            armed: None,
             drag: None,
             body: Rect::default(),
             side: None,
@@ -445,6 +462,7 @@ impl DiffView {
 
     /// ⌘↑ / ⌘↓ con el panel enfocado.
     pub fn edge(&mut self, end: bool) -> Intent {
+        self.keyed = true;
         self.scroll_to(if end { f32::MAX } else { 0.0 })
     }
 
@@ -514,6 +532,7 @@ impl DiffView {
         // Las zonas de clic eran del dibujo anterior: hasta el próximo no valen.
         self.hits.clear();
         self.hover = None;
+        self.armed = None;
         self.rebuild();
         if let Some((path, off)) = anchor {
             if let Some(fi) = self.file_index(&path) {
@@ -785,12 +804,33 @@ impl DiffView {
         if self.edit.is_some() {
             return self.edit_key(ev, mods);
         }
+        // Una mayúscula llega tras su ⇧: por sí solo no es una tecla.
+        if matches!(
+            ev.logical_key,
+            Key::Named(NamedKey::Shift | NamedKey::Control | NamedKey::Alt | NamedKey::Super | NamedKey::CapsLock)
+        ) {
+            return Intent::None;
+        }
+        if ev.text.as_deref() == Some("X") && !mods.control_key() {
+            // Dejarla apretada no cuenta como confirmarlo.
+            return if ev.repeat { Intent::None } else { self.hunk_action(false) };
+        }
+        let armed = self.armed.take().is_some();
+        if armed && ev.logical_key == Key::Named(NamedKey::Escape) {
+            return Intent::Redraw;
+        }
+        let scroll = self.scroll;
+        let i = self.browse_key(ev, mods);
+        self.keyed |= self.scroll != scroll;
+        if armed && i == Intent::None { Intent::Redraw } else { i }
+    }
+
+    fn browse_key(&mut self, ev: &KeyEvent, mods: ModifiersState) -> Intent {
         let page = (self.view_rows() - 3.0).max(1.0);
         let ctrl = mods.control_key();
         let shift = mods.shift_key();
         match &ev.logical_key {
             Key::Named(NamedKey::Escape) => return Intent::Close,
-            Key::Named(NamedKey::Backspace) => return self.hunk_action(false),
             Key::Named(NamedKey::ArrowDown) => return self.scroll_by(1.0),
             Key::Named(NamedKey::ArrowUp) => return self.scroll_by(-1.0),
             Key::Named(NamedKey::ArrowLeft) => return self.hscroll_by(-(TAB as f32)),
@@ -842,7 +882,6 @@ impl DiffView {
             "i" => self.edit_here(),
             "c" => self.start_comment(),
             "s" => self.hunk_action(true),
-            "X" => self.hunk_action(false),
             "r" => Intent::Reload,
             "y" => self.current_path().map(Intent::Copy).unwrap_or(Intent::None),
             "f" | "m" => {
@@ -891,60 +930,126 @@ impl DiffView {
         Intent::Redraw
     }
 
-    /// Localiza el fichero, la línea y el índice de hunk bajo el ratón o la vista actual.
-    fn target_hunk(&self) -> Option<(usize, usize, u32, String)> {
-        let set = self.set.as_ref()?;
-        // 1. Si el ratón está sobre una línea de código, usamos esa línea exacta.
-        if let Some(Hit::Code(fi, line_no)) = self.hover {
-            let fi = fi as usize;
-            let f = set.files.get(fi)?;
-            let hi = f.hunks.iter().position(|h| line_no >= h.new_first() && line_no <= h.new_end()).unwrap_or(0);
-            let snippet =
-                f.lines.iter().find(|l| l.new == line_no).map(|l| f.text(l).trim().to_owned()).unwrap_or_default();
-            return Some((fi, hi.min(f.hunks.len().saturating_sub(1)), line_no, snippet));
+    /// La fila que se ve en ese punto. La cabecera fija tapa las que le pasan por debajo.
+    fn row_under(&self, x: f32, y: f32) -> Option<Row> {
+        let (card_x, card_w) = self.card();
+        if self.is_page() || !self.body.contains(x, y) || x < card_x || x >= card_x + card_w {
+            return None;
         }
-        // 2. Si no, tomamos la fila visible cerca de la parte superior (HEADER + LEAD).
-        let idx = self.row_at(self.scroll + HEADER + 1.5);
-        for &row in self.rows[idx..].iter().chain(self.rows[..idx].iter().rev()) {
-            match row {
-                Row::Line(fi, li) => {
-                    let fi = fi as usize;
-                    let li = li as usize;
-                    let f = set.files.get(fi)?;
-                    let hi = f.hunks.iter().position(|h| li >= h.first && li < h.end).unwrap_or(0);
-                    let line = f.lines.get(li)?;
-                    let line_no = if line.new > 0 { line.new } else { line.old };
-                    return Some((fi, hi, line_no, f.text(line).trim().to_owned()));
-                },
-                Row::Header(fi) => {
-                    let fi = fi as usize;
-                    let f = set.files.get(fi)?;
-                    if let Some(h) = f.hunks.first() {
-                        let snippet = f.lines.get(h.first).map(|l| f.text(l).trim().to_owned()).unwrap_or_default();
-                        return Some((fi, 0, h.new_first(), snippet));
-                    }
-                },
-                _ => {},
+        let at = self.scroll + (y - self.body.y) / self.cell.1;
+        if let Some(fi) = self.rows.get(self.row_at(self.scroll)).and_then(|r| r.file()) {
+            let (h, e) = self.files[fi as usize];
+            let end = self.ys[e - 1] + self.rows[e - 1].height();
+            if self.ys[h] < self.scroll && at < (self.scroll + HEADER).min(end) {
+                return Some(Row::Header(fi));
             }
         }
-        None
+        let i = self.row_at(at);
+        let row = *self.rows.get(i)?;
+        (at >= self.ys[i] && at < self.ys[i] + row.height()).then_some(row)
     }
 
-    fn hunk_action(&self, stage: bool) -> Intent {
-        if self.file.is_some() {
-            return Intent::None;
+    /// Lo que registraría el dibujo en ese punto del contenido (sin esperar a que se dibuje).
+    fn row_hit(&self, x: f32, y: f32) -> Option<Hit> {
+        if self.is_page() {
+            let n = (self.scroll + (y - self.body.y) / self.cell.1).floor().max(0.0) + 1.0;
+            let code = self.edit.is_some() && self.body.contains(x, y) && n <= self.total;
+            return code.then_some(Hit::Code(0, n as u32));
         }
-        let Some((file, hunk, _, _)) = self.target_hunk() else { return Intent::None };
+        let files = &self.set.as_ref()?.files;
+        match self.row_under(x, y)? {
+            Row::Header(fi) => Some(Hit::Header(fi)),
+            Row::Gap { file, from, .. } => Some(Hit::Gap(file, from)),
+            Row::Line(fi, li) => {
+                let f = &files[fi as usize];
+                let l = f.lines[li as usize];
+                (l.kind != Kind::Del && diffedit::editable(f)).then_some(Hit::Code(fi, l.new))
+            },
+            Row::Src(fi, n) => diffedit::editable(&files[fi as usize]).then_some(Hit::Code(fi, n)),
+            Row::Note(_) | Row::Foot(_) | Row::Space => None,
+        }
+    }
+
+    /// La línea bajo el ratón; si no hay ninguna, o si lo último ha sido moverse con el teclado, la
+    /// primera de un fragmento que se ve. Nunca una que no esté a la vista.
+    fn target(&self) -> Option<Target> {
+        let set = self.set.as_ref()?;
+        let at = |row: Row| match row {
+            Row::Line(fi, li) => {
+                let (file, li) = (fi as usize, li as usize);
+                let f = set.files.get(file)?;
+                let l = f.lines.get(li)?;
+                let hunk = f.hunks.iter().position(|h| (h.first..h.end).contains(&li));
+                let line = if l.new > 0 { l.new } else { l.old };
+                Some(Target { file, hunk, line, snippet: f.text(l).trim().to_owned() })
+            },
+            // Contexto que no ha cambiado: se puede comentar, pero no es de ningún fragmento.
+            Row::Src(fi, line) | Row::Gap { file: fi, from: line, .. } => {
+                let file = fi as usize;
+                let src = set.files.get(file)?.source.as_ref();
+                let snippet = src.map(|s| s.line(line).trim().to_owned()).unwrap_or_default();
+                Some(Target { file, hunk: None, line, snippet })
+            },
+            Row::Header(_) | Row::Note(_) | Row::Foot(_) | Row::Space => None,
+        };
+        let pointed = self.pointer.filter(|_| !self.keyed).and_then(|(x, y)| self.row_under(x, y));
+        if let Some(t) = pointed.and_then(at) {
+            return Some(t);
+        }
+        let idx = self.row_at(self.scroll + HEADER + 1.5).min(self.rows.len());
+        let end = self.scroll + self.view_rows();
+        let is_line = |&i: &usize| matches!(self.rows[i], Row::Line(..));
+        let below = (idx..self.rows.len()).take_while(|&i| self.ys[i] < end).find(is_line);
+        let above = || (0..idx).rev().take_while(|&i| self.ys[i] >= self.scroll).find(is_line);
+        at(self.rows[below.or_else(above)?])
+    }
+
+    /// El fragmento que aceptaría `s` o descartaría `X` ahora mismo: es el que se marca al dibujar.
+    fn target_hunk(&self) -> Option<(usize, usize)> {
+        if self.is_page() || self.edit.is_some() {
+            return None;
+        }
+        let t = self.target()?;
+        Some((t.file, t.hunk?))
+    }
+
+    /// Descartar no se puede deshacer: la primera `X` solo lo marca y la segunda lo confirma.
+    fn hunk_action(&mut self, stage: bool) -> Intent {
+        let target = self.target_hunk();
+        let armed = self.armed.take();
+        let Some((file, hunk)) = target else {
+            return if armed.is_some() { Intent::Redraw } else { Intent::None };
+        };
+        if !stage && armed != target {
+            self.armed = target;
+            return Intent::Redraw;
+        }
         Intent::ApplyHunk { file, hunk, stage }
+    }
+
+    /// El ratón ya no está encima.
+    pub fn leave(&mut self) -> bool {
+        let target = self.target_hunk();
+        self.pointer = None;
+        self.hover.take().is_some() | self.retarget(target)
+    }
+
+    /// Ha cambiado lo señalado: si no es lo que se iba a descartar, hay que volver a pedirlo.
+    fn retarget(&mut self, before: Option<(usize, usize)>) -> bool {
+        let now = self.target_hunk();
+        if self.armed != now {
+            self.armed = None;
+        }
+        now != before
     }
 
     fn start_comment(&mut self) -> Intent {
         if self.file.is_some() {
             return Intent::None;
         }
-        let Some((fi, hi, line, snippet)) = self.target_hunk() else { return Intent::None };
-        let Some(f) = self.set.as_ref().and_then(|s| s.files.get(fi)) else { return Intent::None };
-        let hunk_ctx = f.hunks.get(hi).map(|h| h.context.clone()).unwrap_or_default();
+        let Some(Target { file, hunk, line, snippet }) = self.target() else { return Intent::None };
+        let Some(f) = self.set.as_ref().and_then(|s| s.files.get(file)) else { return Intent::None };
+        let hunk_ctx = hunk.and_then(|hi| f.hunks.get(hi)).map(|h| h.context.clone()).unwrap_or_default();
         self.comment_draft =
             Some(CommentDraft { path: f.path.clone(), line, hunk_ctx, snippet, text: String::new(), cursor: 0 });
         Intent::Redraw
@@ -1675,9 +1780,14 @@ impl DiffView {
             None => {},
         }
         if !self.contains(x, y) {
-            let had = self.hover.take().is_some();
-            return if had { Some((Intent::Redraw, CursorIcon::Default)) } else { None };
+            return if self.leave() { Some((Intent::Redraw, CursorIcon::Default)) } else { None };
         }
+        let target = self.target_hunk();
+        if self.pointer != Some((x, y)) {
+            self.pointer = Some((x, y));
+            self.keyed = false;
+        }
+        let moved = self.retarget(target);
         let hit = self.hit_at(x, y);
         let icon = match hit {
             Some(Hit::Divider) => CursorIcon::ColResize,
@@ -1712,7 +1822,7 @@ impl DiffView {
         let hit = hit.filter(
             |h| !matches!(h,Hit::Code(_,n) if self.is_page() && y >= self.body.y + (*n as f32-self.scroll)*self.cell.1),
         );
-        let intent = if hit != self.hover {
+        let intent = if hit != self.hover || moved {
             self.hover = hit;
             Intent::Redraw
         } else {
@@ -1737,8 +1847,9 @@ impl DiffView {
             });
         }
         let was_focused = std::mem::replace(&mut self.focused, true);
+        let was_armed = self.armed.take().is_some();
         let hit = self.hit_at(x, y);
-        let focus = if was_focused && !self.code.visible() && self.code.detail.is_none() {
+        let focus = if was_focused && !was_armed && !self.code.visible() && self.code.detail.is_none() {
             Intent::None
         } else {
             Intent::Redraw
@@ -1845,7 +1956,11 @@ impl DiffView {
             }
             return Intent::Redraw;
         }
+        let target = self.target_hunk();
+        self.pointer = Some((x, y));
+        self.keyed = false;
         let a = self.scroll_by(-dy / ch);
+        self.retarget(target);
         let b = if dx != 0.0 { self.hscroll_by(-dx / cw) } else { Intent::None };
         if a == Intent::Redraw || b == Intent::Redraw {
             Intent::Redraw
@@ -1912,6 +2027,14 @@ impl DiffView {
         }
         self.body = body;
         self.clamp();
+        // Al desplazarse, plegar o recargar, el ratón se queda quieto pero lo que tiene debajo no.
+        let on_rows = matches!(self.hover, None | Some(Hit::Code(..) | Hit::Gap(..) | Hit::Header(_)));
+        if let Some((x, y)) = self.pointer.filter(|_| on_rows && self.drag.is_none()) {
+            self.hover = self.row_hit(x, y);
+        }
+        if !self.focused {
+            self.armed = None;
+        }
 
         self.draw_bar(ctx, &pal, Rect::new(r.x, r.y, r.w, bar_h));
         if !self.covers {
@@ -2021,6 +2144,14 @@ impl DiffView {
         let focused = self.focused;
         let preedit = preedit.filter(|_| focused);
         let mut caret = None;
+        // El fragmento que recibirá `s` o `X`: una barra en el margen, y en rojo entero si la
+        // próxima `X` lo descarta.
+        let armed = self.armed.is_some();
+        let marked = if focused && self.comment_draft.is_none() { self.target_hunk() } else { None };
+        let target = marked.and_then(|(fi, hi)| {
+            let h = set.files[fi].hunks.get(hi)?;
+            Some((fi as u32, h.first as u32..h.end as u32))
+        });
         let scratch = &mut self.scratch;
         let hits = &mut self.hits;
         let hover = self.hover;
@@ -2048,10 +2179,18 @@ impl DiffView {
                         Kind::Del => (Some(pal.del_bg), pal.del_em, pal.del),
                         Kind::Ctx => (None, pal.bg, pal.muted),
                     };
+                    let targeted = target.as_ref().is_some_and(|(tf, r)| *tf == fi && r.contains(&li));
+                    let bg = if targeted && armed { Some(bg.unwrap_or(pal.bg).mix(pal.del, 0.2)) } else { bg };
                     let row_bg = bg.unwrap_or(pal.bg);
                     if let Some(bg) = bg {
                         ctx.frame.rect(L_TERM, g.inner_x, y, g.inner_w, ch, bg);
+                    }
+                    if l.kind != Kind::Ctx {
                         ctx.frame.rect(L_TERM, g.inner_x, y, (2.0 * s).round(), ch, mark);
+                    }
+                    if targeted {
+                        let (w, color) = ((2.0 * s).round(), if armed { pal.del } else { pal.accent });
+                        ctx.frame.rect(L_TERM, card_x - 2.0 * w, y, w, ch, color);
                     }
                     let (num, ncolor) = match l.kind {
                         // Como en GitHub Desktop o Zed: las quitadas no tienen número en el lado nuevo.
@@ -2503,6 +2642,13 @@ impl DiffView {
             ("r", i18n::t(S::DiffReload)),
             ("esc", i18n::t(S::DiffClose)),
         ];
+        let untracked = self.armed.is_some_and(|(fi, _)| {
+            self.set.as_ref().and_then(|s| s.files.get(fi)).is_some_and(|f| f.status == Status::Untracked)
+        });
+        let discarding = [
+            ("X", i18n::t(if untracked { S::DiffTrashAgain } else { S::DiffDiscardAgain })),
+            ("esc", i18n::t(S::DiffKeep)),
+        ];
         // El visor de ficheros se edita directamente: sus atajos llevan ⌘.
         let expand = i18n::t(if self.covers { S::DiffDock } else { S::DiffExpand });
         if self.is_page() && self.editing() && !self.finding() {
@@ -2521,6 +2667,7 @@ impl DiffView {
             (true, _) if self.finding() => &finding,
             (true, _) => &read_only,
             (false, true) => &editing,
+            (false, false) if self.armed.is_some() => &discarding,
             (false, false) => &browsing,
         };
         let mut x = r.x + (cw * 1.5).round();
@@ -3198,6 +3345,103 @@ new file mode 100644
         assert_eq!(v.files[0].1 - v.files[0].0, 1);
         v.toggle_file(0);
         assert!(v.files[0].1 - v.files[0].0 > 1);
+    }
+
+    /// Y del centro de la fila que cumple `f`, con el desplazamiento actual.
+    fn y_of(v: &DiffView, f: impl Fn(Row) -> bool) -> f32 {
+        let i = v.rows.iter().position(|&r| f(r)).unwrap();
+        v.body.y + (v.ys[i] + 0.5 - v.scroll) * v.cell.1
+    }
+
+    #[test]
+    fn hunk_actions_follow_what_is_under_the_pointer() {
+        let mut v = view();
+        (v.rect.h, v.body.h) = (640.0, 640.0);
+        v.expand_gap(0, 14);
+        let hunks = v.set.as_ref().unwrap().files[0].hunks.iter().map(|h| (h.first as u32, h.end as u32));
+        let hunks: Vec<(u32, u32)> = hunks.collect();
+        // Cada fila del diff, también las quitadas, es de su fragmento.
+        for (hi, &(first, end)) in hunks.iter().enumerate() {
+            for li in first..end {
+                let y = y_of(&v, |r| r == Row::Line(0, li));
+                v.mouse_move(100.0, y);
+                assert_eq!(v.target_hunk(), Some((0, hi)), "línea {li}");
+            }
+        }
+        // El contexto de entre medias no es de ninguno, tampoco la línea pegada al primero.
+        for n in 14..22 {
+            let y = y_of(&v, |r| r == Row::Src(0, n));
+            v.mouse_move(100.0, y);
+            assert_eq!(v.target_hunk(), None);
+            assert_eq!((v.hunk_action(true), v.hunk_action(false)), (Intent::None, Intent::None));
+            assert_eq!(v.target().unwrap().line, n);
+        }
+    }
+
+    #[test]
+    fn scrolling_under_a_still_pointer_changes_the_hunk() {
+        let mut v = view();
+        let y = y_of(&v, |r| matches!(r, Row::Line(0, _)));
+        v.mouse_move(100.0, y);
+        assert_eq!(v.target_hunk(), Some((0, 0)));
+        // El primer fragmento sale por arriba y el ratón no se ha movido.
+        v.wheel(0.0, -9.0 * 16.0, 100.0, y);
+        assert_eq!(v.target_hunk(), Some((0, 1)));
+        assert_eq!(v.hunk_action(true), Intent::ApplyHunk { file: 0, hunk: 1, stage: true });
+        // Con el teclado manda lo que queda arriba, no donde se quedó el ratón.
+        v.edge(false);
+        v.mouse_move(100.0, y);
+        assert_eq!(v.target_hunk(), Some((0, 0)));
+        // Nunca un fragmento que no está a la vista.
+        v.toggle_file(0);
+        v.toggle_file(1);
+        v.keyed = true;
+        assert_eq!(v.target_hunk(), None);
+    }
+
+    #[test]
+    fn hover_matches_the_row_after_scrolling() {
+        let mut v = view();
+        for scroll in 0..20 {
+            v.scroll_to(scroll as f32);
+            let y = 8.0 * 16.0 + 4.0;
+            let Some(row) = v.row_under(100.0, y) else { continue };
+            let i = v.rows.iter().position(|&r| r == row).unwrap();
+            assert!((v.ys[i]..v.ys[i] + row.height()).contains(&(v.scroll + 8.25)));
+            match v.row_hit(100.0, y) {
+                Some(Hit::Code(0, n)) => assert!(matches!(row, Row::Line(0, li)
+                    if v.set.as_ref().unwrap().files[0].lines[li as usize].new == n)),
+                Some(Hit::Gap(0, from)) => assert!(matches!(row, Row::Gap { from: f, .. } if f == from)),
+                _ => {},
+            }
+        }
+        // Bajo la cabecera fija no se señala la línea que tapa.
+        v.scroll_to(6.0);
+        assert_eq!(v.row_under(100.0, 4.0), Some(Row::Header(0)));
+    }
+
+    #[test]
+    fn discarding_takes_a_second_press_on_the_same_hunk() {
+        let mut v = view();
+        (v.rect.h, v.body.h) = (640.0, 640.0);
+        let first = y_of(&v, |r| r == Row::Line(0, 3));
+        let second = y_of(&v, |r| r == Row::Line(0, 11));
+        v.mouse_move(100.0, first);
+        assert_eq!(v.hunk_action(false), Intent::Redraw);
+        assert_eq!(v.armed, Some((0, 0)));
+        // Señalar otro lo cancela: la siguiente vuelve a ser la primera.
+        v.mouse_move(100.0, second);
+        assert_eq!(v.armed, None);
+        assert_eq!(v.hunk_action(false), Intent::Redraw);
+        assert_eq!(v.hunk_action(false), Intent::ApplyHunk { file: 0, hunk: 1, stage: false });
+        assert_eq!(v.armed, None);
+        // También al llegar un diff nuevo: los índices ya no son los mismos.
+        v.hunk_action(false);
+        let again = view().set.take().unwrap();
+        v.set_data(again);
+        assert_eq!(v.armed, None);
+        // Aceptar no pregunta.
+        assert_eq!(v.hunk_action(true), Intent::ApplyHunk { file: 0, hunk: 1, stage: true });
     }
 
     #[test]

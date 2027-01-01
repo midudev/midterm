@@ -5086,6 +5086,9 @@ impl ApplicationHandler<UserEvent> for App {
                 let chip = self.hovered_chip.take().is_some() | self.url_hover.take().is_some();
                 let pip = self.web_pip_leave();
                 let float = self.float_hover.take().is_some();
+                if self.active_reader_mut().is_some_and(|d| d.leave()) {
+                    self.redraw();
+                }
                 if self.hovered_block.take().is_some() || divider || peek || fold || palette || search || over_bar || chip || pip || float {
                     self.redraw();
                 }
