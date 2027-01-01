@@ -3,7 +3,9 @@
 [CmdletBinding()]
 param(
     [ValidateSet('x64', 'arm64')][string]$Arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant(),
-    [ValidateSet('Build', 'Installer', 'All')][string]$Step = 'All'
+    [ValidateSet('Build', 'Installer', 'All')][string]$Step = 'All',
+    # Lo que se distribuye va en production. Con dev, el mismo ejecutable sin optimizar.
+    [ValidateSet('production', 'dev')][string]$CargoProfile = 'production'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -51,15 +53,24 @@ if ($Step -ne 'Installer') {
     try {
         $env:RUSTFLAGS = '-C llvm-args=-inline-threshold=100 -C target-feature=+crt-static'
         $target = if ($Arch -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
-        cargo rustc --target $target --profile production --locked --bin midterm -- -C "link-arg=$temp/midterm.res" -C 'link-arg=/MANIFEST:NO' -C 'link-arg=/DEPENDENTLOADFLAG:0x800'
+        cargo rustc --target $target --profile $CargoProfile --locked --bin midterm -- -C "link-arg=$temp/midterm.res" -C 'link-arg=/MANIFEST:NO' -C 'link-arg=/DEPENDENTLOADFLAG:0x800'
         if ($LASTEXITCODE) { throw 'MSVC build failed' }
     } finally { $env:RUSTFLAGS = $oldFlags }
-    Copy-Item "target/$target/production/midterm.exe" "$base.exe" -Force
+    $folder = if ($CargoProfile -eq 'dev') { 'debug' } else { $CargoProfile }
+    Copy-Item "target/$target/$folder/midterm.exe" "$base.exe" -Force
 }
 Confirm-Architecture "$base.exe"
 
 if ($Step -ne 'Build') {
-    $candle = if ($env:WIX) { "$env:WIX/bin/candle.exe" } else { (Get-Command candle.exe).Source }
+    # Las imágenes ARM64 de Actions no traen WiX. Son los mismos ficheros que en la de x64.
+    $wix = if ($env:WIX) { "$env:WIX/bin" } else { 'target/package-tools/wix-3.14.1' }
+    if (!(Test-Path "$wix/candle.exe")) {
+        $zip = "$temp/wix.zip"
+        Invoke-WebRequest 'https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip' -OutFile $zip -TimeoutSec 60
+        if ((Get-FileHash $zip).Hash -ne '6ac824e1642d6f7277d0ed7ea09411a508f6116ba6fae0aa5f2c7daa2ff43d31') { throw 'Unexpected WiX digest' }
+        Expand-Archive $zip $wix -Force
+    }
+    $candle = (Get-Item "$wix/candle.exe").FullName
     $light = Join-Path (Split-Path $candle) 'light.exe'
     $license = (Get-Content LICENSE -Raw).Replace('\','\\').Replace('{','\{').Replace('}','\}') -replace '\r?\n', '\par '
     "{\rtf1\ansi\deff0{\fonttbl{\f0 Segoe UI;}}\f0\fs18 $license}" | Set-Content -Encoding ascii "$temp/license.rtf"

@@ -14,6 +14,8 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+    # Nada de esto entra en el ejecutable. Las etiquetas se compilan siempre.
+    paths-ignore: ["*.md", "docs/**", "web/**", "remote/**", ".github/ISSUE_TEMPLATE/**"]
   pull_request:
   workflow_dispatch:
 
@@ -75,8 +77,8 @@ jobs:
           python3 scripts/test-bash.py
           scripts/test-install-linux.sh
 
+  # A la vez que las pruebas: lo que no se adjunta hasta que pasan las dos cosas es la release.
   build:
-    needs: test
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     name: Build (${{ matrix.arch }})
     strategy:
@@ -164,7 +166,7 @@ jobs:
 
   release:
     name: Sign and attach to the release
-    needs: build
+    needs: [test, build]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
