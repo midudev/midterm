@@ -16,7 +16,7 @@
 
 #[cfg(windows)]
 use ffi::win32::ipc::{self, Pipe as Connection};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 #[cfg(unix)]
@@ -677,26 +677,88 @@ fn parse_error() -> Value {
 // ───────────────────────── El socket (dentro de midterm) ─────────────────────────
 
 const MAX_MCP_LINE: usize = 2 * 1024 * 1024;
-const MAX_MCP_CONNS: usize = 32;
 const MAX_MCP_INFLIGHT: usize = 16;
+/// Conexiones abiertas a la vez desde un mismo panel (un agente, sus subagentes…), y desde fuera de
+/// todos ellos, que no pueden usar nada. Van aparte para que nadie deje sin herramientas a los demás.
+/// No se cierran por llevar un rato calladas: un agente puede pasar horas sin pedir nada.
+const MAX_PANE_CONNS: usize = 16;
+const MAX_OUTSIDE_CONNS: usize = 4;
+/// Conexiones recién llegadas, de las que aún no se sabe el panel. Las demás esperan su turno.
+const MAX_NEW_CONNS: usize = 16;
 
-static ACTIVE_CONNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Cuántas conexiones hay de cada tipo.
+static CONNS: Conns = Conns(Mutex::new(BTreeMap::new()));
 
-fn try_acquire_conn() -> bool {
-    let mut cur = ACTIVE_CONNS.load(Ordering::Acquire);
-    while cur < MAX_MCP_CONNS {
-        match ACTIVE_CONNS.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => return true,
-            Err(next) => cur = next,
-        }
-    }
-    false
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Origin {
+    New,
+    Outside,
+    Pane(u64),
 }
 
-struct ConnGuard;
-impl Drop for ConnGuard {
+struct Conns(Mutex<BTreeMap<Origin, usize>>);
+
+impl Conns {
+    /// Un sitio para una conexión de `from`, hasta que se suelta; `None` si no quedan.
+    fn take(&'static self, from: Origin) -> Option<Slot> {
+        let max = match from {
+            Origin::New => MAX_NEW_CONNS,
+            Origin::Outside => MAX_OUTSIDE_CONNS,
+            Origin::Pane(_) => MAX_PANE_CONNS,
+        };
+        let mut open = self.0.lock().ok()?;
+        let n = open.entry(from).or_default();
+        (*n < max).then(|| {
+            *n += 1;
+            Slot(self, from)
+        })
+    }
+}
+
+struct Slot(&'static Conns, Origin);
+
+impl Drop for Slot {
     fn drop(&mut self) {
-        ACTIVE_CONNS.fetch_sub(1, Ordering::AcqRel);
+        if let Ok(mut open) = self.0 .0.lock() {
+            if let Some(n) = open.get_mut(&self.1) {
+                *n -= 1;
+                if *n == 0 {
+                    open.remove(&self.1);
+                }
+            }
+        }
+    }
+}
+
+/// Atiende una conexión nueva en su hilo. Con muchas a medias, espera: las siguientes se quedan en
+/// la cola del sistema.
+fn admit(stream: Connection, proxy: &EventLoopProxy<UserEvent>) {
+    let new = loop {
+        match CONNS.take(Origin::New) {
+            Some(slot) => break slot,
+            None => std::thread::sleep(Duration::from_millis(5)),
+        }
+    };
+    let proxy = proxy.clone();
+    let _ = std::thread::Builder::new().name("mcp-conn".into()).spawn(move || serve(stream, new, proxy));
+}
+
+/// Pasa a `each` cada conexión que llega. Si fallan seguidas (sin descriptores libres, por ejemplo)
+/// espera cada vez más, hasta un segundo: el fallo vuelve al momento y el hilo no pararía.
+#[cfg(any(unix, test))]
+fn accept_all<S>(incoming: impl Iterator<Item = std::io::Result<S>>, mut each: impl FnMut(S)) {
+    let mut failures = 0u32;
+    for stream in incoming {
+        match stream {
+            Ok(stream) => {
+                failures = 0;
+                each(stream);
+            },
+            Err(_) => {
+                std::thread::sleep(Duration::from_millis(25 << failures.min(5)).min(Duration::from_secs(1)));
+                failures = failures.saturating_add(1);
+            },
+        }
     }
 }
 
@@ -757,17 +819,7 @@ fn start(proxy: EventLoopProxy<UserEvent>) {
                 match listener.accept() {
                     Ok(stream) => {
                         failures = 0;
-                        if !try_acquire_conn() {
-                            continue;
-                        }
-                        let proxy = proxy.clone();
-                        let spawned = std::thread::Builder::new().name("mcp-conn".into()).spawn(move || {
-                            let _guard = ConnGuard;
-                            serve(stream, proxy);
-                        });
-                        if spawned.is_err() {
-                            ACTIVE_CONNS.fetch_sub(1, Ordering::AcqRel);
-                        }
+                        admit(stream, &proxy);
                     },
                     Err(_) => {
                         failures = failures.saturating_add(1);
@@ -804,21 +856,9 @@ fn start(proxy: EventLoopProxy<UserEvent>) {
     // La carpeta ya es solo tuya; por si acaso. Quien se cuele antes lo para `peer`.
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     let _ = SOCKET.set(path);
-    let spawned = std::thread::Builder::new().name("mcp".into()).spawn(move || {
-        for stream in listener.incoming().flatten() {
-            if !try_acquire_conn() {
-                continue;
-            }
-            let proxy = proxy.clone();
-            let spawned = std::thread::Builder::new().name("mcp-conn".into()).spawn(move || {
-                let _guard = ConnGuard;
-                serve(stream, proxy);
-            });
-            if spawned.is_err() {
-                ACTIVE_CONNS.fetch_sub(1, Ordering::AcqRel);
-            }
-        }
-    });
+    let spawned = std::thread::Builder::new()
+        .name("mcp".into())
+        .spawn(move || accept_all(listener.incoming(), |stream| admit(stream, &proxy)));
     if spawned.is_err() {
         cleanup();
     }
@@ -901,11 +941,19 @@ fn write_message(out: &Mutex<BufWriter<impl Write>>, msg: &Value) {
 
 /// Atiende una conexión (un agente) hasta que la cierra. Cada herramienta va en su hilo: los
 /// agentes piden varias a la vez y una captura no tiene por qué esperar a otra.
-fn serve(stream: Connection, proxy: EventLoopProxy<UserEvent>) {
+fn serve(stream: Connection, new: Slot, proxy: EventLoopProxy<UserEvent>) {
     let Some(pid) = peer(&stream) else { return };
     static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
     let client = Arc::new(Client::new(NEXT_CLIENT.fetch_add(1, Ordering::Relaxed), ancestors(pid)));
-    serve_calls(stream, enabled, move |request, tool, args| dispatch(&proxy, &client, request, tool, args));
+    let from = match dispatch(&proxy, &client, &Arc::new(Request::new()), "_pane", json!({})) {
+        Ok(out) => out.first().and_then(|v| v["pane"].as_u64()).map_or(Origin::Outside, Origin::Pane),
+        // La App se cierra o no contesta.
+        Err(_) => return,
+    };
+    let Some(_slot) = CONNS.take(from) else { return };
+    drop(new);
+    let allowed = move || from != Origin::Outside && enabled();
+    serve_calls(stream, allowed, move |request, tool, args| dispatch(&proxy, &client, request, tool, args));
 }
 
 fn serve_calls(
@@ -1743,6 +1791,34 @@ mod tests {
         assert_eq!(query("tools/call")["isError"], true);
         client.shutdown(std::net::Shutdown::Write).unwrap();
         handler.join().unwrap();
+    }
+
+    #[test]
+    fn a_pane_cannot_use_up_the_connections_of_the_others() {
+        static CONNS: Conns = Conns(Mutex::new(BTreeMap::new()));
+        let take = |from, n: usize| (0..n).filter_map(|_| CONNS.take(from)).collect::<Vec<_>>();
+        let outside = take(Origin::Outside, 100);
+        assert_eq!(outside.len(), MAX_OUTSIDE_CONNS);
+        let mut first = take(Origin::Pane(1), 100);
+        assert_eq!(first.len(), MAX_PANE_CONNS);
+        // Con los demás llenos, cada panel sigue teniendo los suyos.
+        assert!((2..50).all(|pane| take(Origin::Pane(pane), MAX_PANE_CONNS).len() == MAX_PANE_CONNS));
+        // Al cerrarse una queda su sitio.
+        first.pop();
+        assert_eq!(take(Origin::Pane(1), 2).len(), 1);
+        drop((first, outside));
+        assert!(CONNS.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn repeated_accept_errors_do_not_spin() {
+        let error = || Err(std::io::Error::from(std::io::ErrorKind::Other));
+        let incoming = vec![error(), error(), Ok(1), error(), Ok(2)];
+        let (since, mut got) = (Instant::now(), Vec::new());
+        accept_all(incoming.into_iter(), |n: i32| got.push(n));
+        assert_eq!(got, [1, 2]);
+        // 25 + 50 ms y, tras una buena, otra vez 25.
+        assert!(since.elapsed() >= Duration::from_millis(100), "{:?}", since.elapsed());
     }
 
     #[test]

@@ -91,12 +91,16 @@ impl App {
             return;
         }
         let Call { client, tool, args, reply, .. } = call;
-        if !self.cfg.agent_tools {
-            return reply.send(Err("Agent tools are disabled in Midterm settings.".into()));
-        }
         // El panel del agente: el de la shell más cercana entre sus antecesores.
         let caller =
             client.chain.iter().find_map(|pid| self.panes.iter().find(|(_, p)| p.pid() == *pid).map(|(id, _)| *id));
+        // Al conectarse, aunque las herramientas estén desactivadas: se pueden activar después.
+        if tool == "_pane" {
+            return reply.send(Ok(vec![json!({ "pane": caller })]));
+        }
+        if !self.cfg.agent_tools {
+            return reply.send(Err("Agent tools are disabled in Midterm settings.".into()));
+        }
         let Some(caller) = caller else {
             return reply.send(Err("This agent is not running inside a midterm pane.".into()));
         };
