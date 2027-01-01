@@ -38,6 +38,7 @@ function Test-Window([string]$Mode, [string]$Shell) {
     foreach ($name in @('APPDATA','LOCALAPPDATA','XDG_CONFIG_HOME','USERPROFILE','HOME')) {
         $psi.EnvironmentVariables[$name] = $root
     }
+    $psi.EnvironmentVariables['MIDTERM_HOME'] = '0'
     $psi.EnvironmentVariables['MIDTERM_RENDER'] = $Mode
     $psi.EnvironmentVariables['MIDTERM_SCREENSHOT_NOW'] = $shot
     $p = [Diagnostics.Process]::Start($psi)

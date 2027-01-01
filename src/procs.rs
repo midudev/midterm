@@ -282,14 +282,21 @@ mod tests {
         assert_eq!(me.ancestors[0], std::process::id());
         assert!(protected(me));
         assert_eq!(me.cpu, 0.0);
-        // Algo de CPU entre una lectura y otra: Linux la cuenta en ticks de 10 ms.
-        let t = std::time::Instant::now();
-        while t.elapsed() < std::time::Duration::from_millis(30) {
-            std::hint::black_box(t.elapsed());
-        }
-        let snap = s.read();
-        let me = snap.procs.iter().find(|p| p.pid == std::process::id()).unwrap();
-        assert!(me.cpu > 0.0, "cpu {}", me.cpu);
+        // La CPU se contabiliza por ticks. En una VM pueden haber transcurrido
+        // 30 ms de reloj sin que el proceso haya consumido siquiera un tick.
+        let until = Instant::now() + Duration::from_secs(2);
+        let snap = loop {
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_millis(30) {
+                std::hint::black_box(t.elapsed());
+            }
+            let snap = s.read();
+            let me = snap.procs.iter().find(|p| p.pid == std::process::id()).unwrap();
+            if me.cpu > 0.0 {
+                break snap;
+            }
+            assert!(Instant::now() < until, "cpu {}", me.cpu);
+        };
         let sys = snap.system;
         assert!(sys.mem_total > 0 && sys.mem_used > 0 && sys.mem_used <= sys.mem_total);
         assert!((0.0..=100.0).contains(&sys.cpu));
