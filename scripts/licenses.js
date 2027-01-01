@@ -43,11 +43,7 @@ const upstream = new Map([
     "profiling v1.0.18",
     "Copyright (c) 2020 Philip Degarmo and other contributors",
   ],
-  ["tree-sitter-css v0.23.2", "Copyright (c) 2018 Max Brunsfeld"],
-  ["tree-sitter-go v0.23.4", "Copyright (c) 2014 Max Brunsfeld"],
   ["tree-sitter-html v0.23.2", "Copyright (c) 2014 Max Brunsfeld"],
-  ["tree-sitter-javascript v0.23.1", "Copyright (c) 2014 Max Brunsfeld"],
-  ["tree-sitter-python v0.23.6", "Copyright (c) 2016 Max Brunsfeld"],
   ["tree-sitter-typescript v0.23.2", "Copyright (c) 2017 Max Brunsfeld"],
   ["dispatch v0.2.0", "Author: Steven Sheldon"],
 ]);

@@ -41,13 +41,13 @@ unicode-width = "0.2"
 # en Linux) para hablar con el relé, AES-256-GCM de punta a punta y el QR para vincular. Sin tokio
 # ni rustls.
 native-tls = "0.2"
-aes-gcm = "0.10"
-sha2 = "0.10"
-getrandom = "0.3"
-base64 = "0.22"
-qrcode = { version = "0.14", default-features = false }
+aes-gcm = "0.11"
+sha2 = "0.11"
+getrandom = "0.4"
+base64 = "0.23"
+qrcode = { version = "0.15", default-features = false }
 # Solo para el saludo WebSocket de RFC 6455 (Sec-WebSocket-Accept).
-sha1 = "0.10"
+sha1 = "0.11"
 tempfile = "3"
 
 # Cada sistema compila solo lo suyo.
@@ -60,12 +60,12 @@ bytemuck = "1"
 
 [target.'cfg(windows)'.dependencies]
 softbuffer = { version = "0.4", default-features = false }
-windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Foundation"] }
+windows = { version = "0.101", features = ["Data_Xml_Dom", "UI_Notifications", "Foundation"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Vulkan únicamente. Sin Metal, DX12, navegador ni compiladores de otros lenguajes.
-wgpu = { version = "30.0.2", default-features = false, features = ["std", "vulkan", "wgsl"] }
-pollster = "0.4"
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "wgsl"] }
+pollster = "1.0"
 # Wayland y X11 se cargan al arrancar (dlopen).
 softbuffer = { version = "0.4", default-features = false, features = ["wayland", "wayland-dlopen", "x11", "x11-dlopen"] }
 
@@ -128,8 +128,8 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = [
 core-foundation = "0.10"
 # La fuente del sistema de la interfaz (pestañas, títulos), que crossfont no sabe cargar. También
 # vienen ya con crossfont, en estas versiones.
-core-text = "21"
-core-graphics = "0.24"
+core-text = "22"
+core-graphics = "0.25"
 
 # Las pruebas imprimen fichero y línea del fallo sin DWARF; omitirlo acelera compilar y enlazar.
 [profile.test]
