@@ -62,6 +62,13 @@ jobs:
           git init -q
           git -c "http.extraheader=AUTHORIZATION: basic $auth" fetch -q --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
           git checkout -q FETCH_HEAD
+      # Los pasos en paralelo la comparten: así se descarga una vez, al preparar el trabajo.
+      - &cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: false
+        with:
+          path: unused
+          key: unused
 
       - parallel:
           - &fetch
@@ -94,6 +101,7 @@ jobs:
     defaults: *pwsh
     steps:
       - *checkout
+      - *cache
       - parallel:
           - *fetch
           - uses: ./.github/actions/cargo-target
@@ -128,6 +136,7 @@ jobs:
     defaults: *pwsh
     steps:
       - *checkout
+      - *cache
       - name: Install the Rust version of the releases
         if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         run: |
