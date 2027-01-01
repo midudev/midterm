@@ -5525,7 +5525,8 @@ impl App {
                     Some("notices") => {
                         // Avisos de muestra, ya entrados y sin caducar, para capturarlos: uno
                         // terminado, uno que espera y uno que ha fallado. Se pintan como en la
-                        // ventana enfocada.
+                        // ventana enfocada. Con un texto, es la orden que pide permiso.
+                        let command = it.collect::<Vec<_>>().join(" ");
                         use crate::agents::Agent;
                         use crate::agentstatus::State;
                         self.focused = true;
@@ -5574,6 +5575,9 @@ impl App {
                                 clipboard: None,
                             })
                             .collect();
+                        if !command.is_empty() {
+                            self.notices[0].detail = Some(command);
+                        }
                     },
                     Some("mouse") => {
                         // Pone el ratón en (X, Y), en puntos.

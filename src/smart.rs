@@ -1532,6 +1532,9 @@ impl Notice {
     }
 }
 
+/// Líneas de una orden que se enseñan junto a Aprobar y Rechazar.
+const COMMAND_LINES: usize = 8;
+
 /// Dibuja los avisos apilados desde `top`, pegados a `right`. Devuelve dónde ha caído cada uno.
 ///
 /// Como un aviso de macOS: una tarjeta de cristal que flota (sombra suave que cae hacia abajo,
@@ -1621,14 +1624,29 @@ pub fn draw_notices(
         };
         let detail_style = if n.detail_mono { font::SMALL } else { SMALL };
         let detail_lh = if n.detail_mono { mono_h } else { small_h };
+        let mut cut = false;
         let detail_lines = n.detail.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(|d| {
-            if n.detail_mono {
-                // Una orden de varias líneas, con sus saltos a la vista.
-                wrap_code(ctx, &d.replace('\n', " ⏎ "), box_inner_w, detail_style, 2)
-            } else {
-                wrap_fit(ctx, d, box_inner_w, detail_style, 2)
+            if !n.detail_mono {
+                return wrap_fit(ctx, d, box_inner_w, detail_style, 2);
             }
+            // Una orden de varias líneas, con sus saltos a la vista.
+            let d = d.replace('\n', " ⏎ ");
+            let wrap = |max| wrap_code(ctx, &d, box_inner_w, detail_style, max);
+            if n.permission {
+                let (lines, over) = wrap(COMMAND_LINES);
+                if !over {
+                    return lines;
+                }
+                cut = true;
+            }
+            wrap(2).0
         });
+        if detail_lines.is_none() {
+            cut = body_lines.last().is_some_and(|l| l.ends_with('…')) && !n.text.trim_end().ends_with('…');
+        }
+        // Aprobar y Rechazar, solo con la orden entera a la vista: si no cabe, se contesta en el
+        // panel (al que lleva un clic en la tarjeta), como en el móvil.
+        n.permission &= !cut || n.clipboard.is_some();
         let detail_box_h = detail_lines.as_ref().map_or(0.0, |dl| {
             (2.0 * dpad_y + dl.len() as f32 * detail_lh + dl.len().saturating_sub(1) as f32 * dlead).round()
         });
@@ -1977,7 +1995,8 @@ pub(crate) fn wrap_fit(ctx: &Ctx, s: &str, width: f32, style: u8, max: usize) ->
 
 /// Como `wrap_fit`, pensado para comandos y rutas: prefiere partir por espacios o tras `/` y, si
 /// una ruta larga no tiene puntos de corte y aún queda otra línea, parte al llenar el ancho.
-fn wrap_code(ctx: &Ctx, s: &str, width: f32, style: u8, max: usize) -> Vec<String> {
+/// Devuelve también si no ha cabido entero.
+fn wrap_code(ctx: &Ctx, s: &str, width: f32, style: u8, max: usize) -> (Vec<String>, bool) {
     let s = ctx.shown_command(s);
     let mut lines = Vec::new();
     let mut rest = s.trim();
@@ -2010,9 +2029,9 @@ fn wrap_code(ctx: &Ctx, s: &str, width: f32, style: u8, max: usize) -> Vec<Strin
             }
         }
         lines.push(ctx.fit(rest, width, style));
-        break;
+        return (lines, true);
     }
-    lines
+    (lines, false)
 }
 
 /// Debajo de las novedades: cuántos cambios más hay y el enlace a las notas, del color de los
