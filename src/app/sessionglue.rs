@@ -52,6 +52,8 @@ pub(super) struct Autosave {
     /// Para dar nombres nuevos a los ficheros de los terminales: el arranque y un contador.
     run: u64,
     seq: u64,
+    /// El guardado que se está escribiendo en otro hilo y el `written` que dejará.
+    writing: Option<(std::thread::JoinHandle<std::io::Result<()>>, String)>,
 }
 
 struct Shot {
@@ -63,6 +65,23 @@ struct Shot {
 }
 
 impl Autosave {
+    /// Recoge el guardado que estuviera en marcha; con `wait`, lo espera. false si aún sigue.
+    fn settle(&mut self, wait: bool) -> bool {
+        let Some((job, text)) = self.writing.take_if(|(job, _)| wait || job.is_finished()) else {
+            return self.writing.is_none();
+        };
+        match job.join().unwrap_or_else(|_| Err(std::io::ErrorKind::Other.into())) {
+            Ok(()) => self.written = text,
+            Err(e) => {
+                eprintln!("midterm: session: {e}");
+                // Lo de esta vez puede no haberse escrito: la próxima se vuelca todo otra vez.
+                self.shots.clear();
+                self.written.clear();
+            },
+        }
+        true
+    }
+
     /// Lo que se ve en el terminal `id` y sus bloques: lo de la vez anterior si no ha escrito nada
     /// desde entonces (o si hay un programa a pantalla completa, que tapa lo de debajo); si no, se
     /// vuelca de nuevo, a un fichero nuevo que se apunta en `fresh`.
@@ -187,6 +206,8 @@ impl App {
         if self.preserve_saved_session || self.gfx.is_none() && self.others.is_empty() || !enabled() {
             return;
         }
+        // Los dos escriben en la misma carpeta.
+        self.autosave.settle(true);
         let mut screens = Vec::new();
         let session = if self.cfg.restore_session {
             self.collect_session(&mut Shots::Exit(&mut screens))
@@ -206,7 +227,12 @@ impl App {
             None => self.autosave.due = Some(now + AUTOSAVE_EVERY),
             Some(t) if now >= t => {
                 self.autosave.due = None;
-                self.autosave();
+                if self.autosave.settle(false) {
+                    self.autosave();
+                } else {
+                    // La anterior aún se está escribiendo (un disco muy lento): se deja para luego.
+                    self.autosave.due = Some(now + AUTOSAVE_EVERY);
+                }
             },
             Some(_) => {},
         }
@@ -227,13 +253,12 @@ impl App {
         let text = toml::to_string(&session).unwrap_or_default();
         if text != auto.written {
             session.saved = restore::now_secs();
-            match restore::save_live(&session, &fresh) {
-                Ok(()) => auto.written = text,
+            let write = std::thread::Builder::new().name("autosave".into());
+            match write.spawn(move || restore::save_live(&session, &fresh)) {
+                Ok(job) => auto.writing = Some((job, text)),
                 Err(e) => {
                     eprintln!("midterm: session: {e}");
-                    // Lo de esta vez puede no haberse escrito: la próxima se vuelca todo otra vez.
                     auto.shots.clear();
-                    auto.written.clear();
                 },
             }
         }

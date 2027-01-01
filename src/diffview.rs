@@ -223,6 +223,8 @@ pub struct DiffView {
     pub gen: u64,
     /// Ha llegado otra petición de recarga mientras se cargaba.
     pub pending: bool,
+    /// El fragmento que se está aceptando o descartando en otro hilo: no se empieza otro.
+    pub applying: Option<u64>,
     /// Directorio de la última carga (para seguir al panel del terminal activo).
     pub cwd: Option<PathBuf>,
     pub focused: bool,
@@ -286,6 +288,7 @@ impl DiffView {
             loading: false,
             gen: 0,
             pending: false,
+            applying: None,
             cwd: None,
             focused: true,
             maximized: false,

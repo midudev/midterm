@@ -108,6 +108,8 @@ pub enum Intent {
 
 pub struct BranchMenu {
     pub pane: usize,
+    /// Para saber si las ramas que llegan tarde son para este menú.
+    pub id: u64,
     /// El chip del que cuelga, en píxeles respecto al panel (si el panel se mueve, va con él).
     anchor: Rect,
     branches: Vec<Branch>,
@@ -130,17 +132,14 @@ pub struct BranchMenu {
 }
 
 impl BranchMenu {
-    pub fn new(pane: usize, anchor: Rect, branches: Result<Vec<Branch>, String>) -> BranchMenu {
+    pub fn new(pane: usize, id: u64, anchor: Rect, branches: Result<Vec<Branch>, String>) -> BranchMenu {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let (branches, error) = match branches {
-            Ok(b) => (b, None),
-            Err(e) => (Vec::new(), Some(e)),
-        };
         let mut m = BranchMenu {
             pane,
+            id,
             anchor,
-            branches,
-            error,
+            branches: Vec::new(),
+            error: None,
             query: String::new(),
             results: Vec::new(),
             selected: 0,
@@ -152,8 +151,17 @@ impl BranchMenu {
             wheel: 0.0,
             now,
         };
-        m.refilter();
+        m.fill(branches);
         m
+    }
+
+    /// Pone las ramas (o por qué no las hay), sin perder lo que ya se haya escrito en el filtro.
+    pub fn fill(&mut self, branches: Result<Vec<Branch>, String>) {
+        (self.branches, self.error) = match branches {
+            Ok(b) => (b, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        self.refilter();
     }
 
     fn refilter(&mut self) {
@@ -466,8 +474,14 @@ mod tests {
 
     #[test]
     fn filters_and_keeps_the_selection_visible() {
-        let branches = (0..30).map(|i| b(&format!("feature-{i}"), 0, i == 0, 0)).collect();
-        let mut m = BranchMenu::new(1, Rect::default(), Ok(branches));
+        let branches: Vec<Branch> = (0..30).map(|i| b(&format!("feature-{i}"), 0, i == 0, 0)).collect();
+        // Las ramas llegan con el menú ya abierto: se pierde el aviso, no lo escrito.
+        let mut m = BranchMenu::new(1, 1, Rect::default(), Err("…".into()));
+        assert!(m.results.is_empty());
+        m.query = "zzz".into();
+        m.fill(Ok(branches.clone()));
+        assert!(m.error.is_none() && m.query == "zzz" && m.results.is_empty());
+        let mut m = BranchMenu::new(1, 1, Rect::default(), Ok(branches));
         assert_eq!(m.results.len(), 30);
         m.query = "ture-2".into();
         m.refilter();

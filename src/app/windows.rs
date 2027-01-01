@@ -197,15 +197,16 @@ impl App {
         id.is_some_and(|id| self.switch_to(id))
     }
 
-    /// Hace actual la ventana cuyo panel de cambios espera la carga `gen`.
+    /// Hace actual la ventana cuyo panel de cambios espera la carga `gen` (o lo que aplica).
     pub(super) fn switch_to_diff(&mut self, gen: u64) -> bool {
-        if [&self.diff, &self.file_panel].into_iter().flatten().any(|d| d.gen == gen) {
+        let waits = |d: &crate::diffview::DiffView| d.gen == gen || d.applying == Some(gen);
+        if [&self.diff, &self.file_panel].into_iter().flatten().any(waits) {
             return true;
         }
         let id = self
             .others
             .iter()
-            .find(|w| [&w.diff, &w.file_panel].into_iter().flatten().any(|d| d.gen == gen))
+            .find(|w| [&w.diff, &w.file_panel].into_iter().flatten().any(waits))
             .and_then(|w| w.gfx.as_ref().map(|g| g.window.id()));
         id.is_some_and(|id| self.switch_to(id))
     }

@@ -67,6 +67,7 @@ fn writable(path: &Path) -> bool {
 }
 
 /// Índices de línea y estado léxico al inicio de cada una.
+#[derive(Clone)]
 pub struct Source {
     text: String,
     starts: Vec<u32>,

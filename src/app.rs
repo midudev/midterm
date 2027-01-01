@@ -3623,8 +3623,14 @@ impl App {
             let command = block.and_then(|id| s.block(id)).and_then(|b| b.command.clone());
             (extract, command)
         };
-        let bases = crate::peek::bases(p.cwd(), command.as_deref());
-        crate::peek::path_from_extract(extract, &bases).map(|hit| (pid, hit))
+        // ¿Existe? Una ruta en un disco de red caído no tiene que parar la ventana al pasar por ella.
+        static DISK: crate::aside::Aside = crate::aside::Aside::new("peek-stat");
+        let cwd = p.cwd();
+        let hit = DISK.ask(Duration::from_millis(50), move || {
+            let bases = crate::peek::bases(cwd, command.as_deref());
+            crate::peek::path_from_extract(extract, &bases)
+        });
+        hit.flatten().map(|hit| (pid, hit))
     }
 
     /// Lado máximo de la miniatura de Quick Look, en píxeles.
@@ -4804,6 +4810,8 @@ impl ApplicationHandler<UserEvent> for App {
                     self.diff_loaded(*set);
                 }
             },
+            UserEvent::HunkApplied(id, result) => self.hunk_applied(id, result),
+            UserEvent::Branches { pane, id, list } => self.branches_loaded(pane, id, list),
             UserEvent::Files(loaded) => self.files_loaded(*loaded),
             UserEvent::Peek(loaded) => {
                 self.switch_to_peek(&loaded);

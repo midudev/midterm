@@ -64,7 +64,7 @@ pub struct Line {
     emph_len: u32,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Hunk {
     pub old_start: u32,
     pub old_len: u32,
@@ -92,6 +92,7 @@ impl Hunk {
     }
 }
 
+#[derive(Clone)]
 pub struct FileDiff {
     pub path: String,
     pub old_path: Option<String>,

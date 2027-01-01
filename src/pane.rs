@@ -69,6 +69,10 @@ pub enum UserEvent {
     Activity,
     /// Cambios de git cargados para el panel de cambios.
     Diff(Box<crate::diff::DiffSet>),
+    /// Se ha aceptado o descartado un fragmento (qué decir) o no se ha podido (por qué).
+    HunkApplied(u64, Result<String, String>),
+    /// Las ramas que no llegaron a tiempo para abrir el menú `id` con ellas.
+    Branches { pane: usize, id: u64, list: Result<Vec<crate::branches::Branch>, String> },
     /// Ficheros del proyecto leídos para la barra lateral (ver `crate::filetree`).
     Files(Box<crate::filetree::Loaded>),
     Analysis(u64, u64, Box<crate::analysis::Report>),

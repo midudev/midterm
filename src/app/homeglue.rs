@@ -318,25 +318,20 @@ impl App {
         let mut recent: Vec<(PathBuf, u64)> = by_dir.into_iter().collect();
         crate::sort::by_key(&mut recent, |(p, ts)| (std::cmp::Reverse(*ts), p.clone()));
 
-        let project_count = |list: &[PathBuf]| list.iter().filter(|p| *p != &home).count();
-        for (dir, _) in recent {
-            if project_count(&out) >= MAX_PROJECTS {
-                break;
-            }
-            if !out.contains(&dir) && dir.is_dir() {
-                out.push(dir);
+        let room = MAX_PROJECTS.saturating_sub(out.iter().filter(|p| **p != home).count());
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for dir in recent.into_iter().map(|(dir, _)| dir).chain(crate::home::recent_folders()) {
+            if dir != home && !out.contains(&dir) && !dirs.contains(&dir) {
+                dirs.push(dir);
             }
         }
-        if project_count(&out) < MAX_PROJECTS {
-            for dir in crate::home::recent_folders() {
-                if project_count(&out) >= MAX_PROJECTS {
-                    break;
-                }
-                if dir != home && !out.contains(&dir) {
-                    out.push(dir);
-                }
-            }
-        }
+        // Las que siguen existiendo. Si un disco de red no responde, se ofrecen sin mirarlo.
+        static DISK: crate::aside::Aside = crate::aside::Aside::new("home-stat");
+        let all = dirs.clone();
+        let found = DISK.ask(Duration::from_millis(100), move || {
+            dirs.into_iter().filter(|d| d.is_dir()).take(room).collect::<Vec<_>>()
+        });
+        out.extend(found.unwrap_or_else(|| all.into_iter().take(room).collect()));
         if !out.contains(&home) {
             out.push(home);
         }

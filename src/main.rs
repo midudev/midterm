@@ -12,6 +12,7 @@ mod agentstatus;
 mod app;
 mod appupdate;
 mod archive;
+mod aside;
 mod blink;
 mod blocks;
 mod boxdraw;

@@ -365,7 +365,7 @@ fn recent_path() -> PathBuf {
 }
 
 fn parse_recent(s: &str) -> Vec<PathBuf> {
-    s.lines().filter(|l| l.starts_with('/')).map(PathBuf::from).collect()
+    s.lines().map(PathBuf::from).filter(|p| p.is_absolute()).collect()
 }
 
 /// `dir` pasa a ser la más reciente (sin repetirla y sin pasar de `RECENT_MAX`).
@@ -375,10 +375,9 @@ fn push_recent(list: &mut Vec<PathBuf>, dir: &Path) {
     list.truncate(RECENT_MAX);
 }
 
-/// Las carpetas recientes que aún existen, la última primero.
+/// Las carpetas recientes, la última primero. Puede que alguna ya no exista.
 pub fn recent_folders() -> Vec<PathBuf> {
-    let s = std::fs::read_to_string(recent_path()).unwrap_or_default();
-    parse_recent(&s).into_iter().filter(|p| p.is_dir()).collect()
+    parse_recent(&std::fs::read_to_string(recent_path()).unwrap_or_default())
 }
 
 /// Se ha trabajado en `dir`: sube al principio de las recientes. La home no se guarda: el menú
@@ -2098,15 +2097,18 @@ mod tests {
 
     #[test]
     fn recent_folders_are_most_recent_first() {
-        let mut list = parse_recent("/a\n/b\nrelativa\n\n/c\n");
-        assert_eq!(list, [PathBuf::from("/a"), "/b".into(), "/c".into()]);
-        push_recent(&mut list, Path::new("/c"));
-        assert_eq!(list, [PathBuf::from("/c"), "/a".into(), "/b".into()]);
+        // En Windows las absolutas llevan unidad.
+        let path = |s: &str| PathBuf::from(format!("{}{s}", if cfg!(windows) { "C:" } else { "" }));
+        let (a, b, c) = (path("/a"), path("/b"), path("/c"));
+        let mut list = parse_recent(&format!("{}\n{}\nrelativa\n\n{}\n", a.display(), b.display(), c.display()));
+        assert_eq!(list, [a.clone(), b.clone(), c.clone()]);
+        push_recent(&mut list, &c);
+        assert_eq!(list, [c, a, b]);
         for i in 0..20 {
-            push_recent(&mut list, &PathBuf::from(format!("/n{i}")));
+            push_recent(&mut list, &path(&format!("/n{i}")));
         }
         assert_eq!(list.len(), RECENT_MAX);
-        assert_eq!(list[0], PathBuf::from("/n19"));
+        assert_eq!(list[0], path("/n19"));
     }
 
     #[test]

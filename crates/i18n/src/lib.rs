@@ -416,6 +416,7 @@ strings! {
     NoContentChanges => "No content changes", "Sin cambios en el contenido";
     ModeChange => "Permissions", "Permisos";
     FileLoading => "Loading file…", "Cargando fichero…";
+    BranchesLoading => "Loading branches…", "Cargando ramas…";
     DiffLoading => "Loading changes…", "Cargando cambios…";
     DiffClean => "No changes", "Sin cambios";
     DiffCleanDetail => "The working tree is clean", "El árbol de trabajo está limpio";

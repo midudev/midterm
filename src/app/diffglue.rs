@@ -9,7 +9,7 @@ use crate::diffview::{DiffView, Intent};
 /// no se confunde con la del que se ha vuelto a abrir.
 static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-fn next_gen() -> u64 {
+pub(super) fn next_gen() -> u64 {
     GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -381,23 +381,7 @@ impl App {
                 }
                 self.toast(crate::i18n::t(crate::i18n::S::DiffNoAgent));
             },
-            Intent::ApplyHunk { file, hunk, stage } => {
-                let res = self.diff.as_ref().and_then(|d| {
-                    let set = d.set.as_ref()?;
-                    let f = set.files.get(file)?;
-                    let done = match (stage, f.status) {
-                        (true, _) => i18n::t(S::DiffHunkStaged).into(),
-                        (false, crate::diff::Status::Untracked) => i18n::tf(S::DiffTrashed, &[&f.path]),
-                        (false, _) => i18n::t(S::DiffHunkDiscarded).into(),
-                    };
-                    Some(crate::diff::apply_hunk(&set.root, f, hunk, stage).map(|()| done))
-                });
-                if let Some(res) = res {
-                    self.toast(res.unwrap_or_else(|e| e));
-                    // Si no se ha podido, lo normal es que en disco haya ya otra cosa.
-                    self.reload_diff();
-                }
-            },
+            Intent::ApplyHunk { file, hunk, stage } => self.apply_hunk(file, hunk, stage),
             Intent::Unfocus => {
                 if !self.diff_stop_edit() {
                     return;
@@ -407,6 +391,39 @@ impl App {
                 }
                 self.redraw();
             },
+        }
+    }
+
+    /// Acepta o descarta un fragmento en otro hilo: git puede esperar a otro git, a un disco lento…
+    fn apply_hunk(&mut self, file: usize, hunk: usize, stage: bool) {
+        let Some(d) = self.diff.as_mut().filter(|d| d.applying.is_none()) else { return };
+        let Some((root, f)) = d.set.as_ref().and_then(|s| Some((s.root.clone(), s.files.get(file)?.clone()))) else {
+            return;
+        };
+        let id = next_gen();
+        let proxy = self.proxy.clone();
+        let spawned = std::thread::Builder::new().name("diff-apply".into()).spawn(move || {
+            let done = match (stage, f.status) {
+                (true, _) => i18n::t(S::DiffHunkStaged).into(),
+                (false, crate::diff::Status::Untracked) => i18n::tf(S::DiffTrashed, &[&f.path]),
+                (false, _) => i18n::t(S::DiffHunkDiscarded).into(),
+            };
+            let result = crate::diff::apply_hunk(&root, &f, hunk, stage).map(|()| done);
+            let _ = proxy.send_event(UserEvent::HunkApplied(id, result));
+        });
+        match spawned {
+            Ok(_) => d.applying = Some(id),
+            Err(e) => self.toast(e.to_string()),
+        }
+    }
+
+    pub(super) fn hunk_applied(&mut self, id: u64, result: Result<String, String>) {
+        let open = self.switch_to_diff(id);
+        self.toast(result.unwrap_or_else(|e| e));
+        if let Some(d) = self.diff.as_mut().filter(|_| open) {
+            d.applying = None;
+            // También si no se ha podido: lo normal es que en disco haya ya otra cosa.
+            self.reload_diff();
         }
     }
 

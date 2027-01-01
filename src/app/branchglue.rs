@@ -1,6 +1,8 @@
 //! El menú de ramas en la App: abrirlo al pulsar el chip de la rama del prompt, llevarle el
 //! teclado, el ratón y la rueda, dibujarlo y escribir el `git switch` en la shell del panel.
 
+use std::time::Duration;
+
 use alacritty_terminal::term::cell::Hyperlink;
 use winit::event::{KeyEvent, MouseScrollDelta};
 use winit::window::CursorIcon;
@@ -10,6 +12,7 @@ use crate::branches::{self, BranchMenu, Intent};
 use crate::draw::Ctx;
 use crate::i18n::{self, S};
 use crate::layout::Rect;
+use crate::pane::UserEvent;
 
 /// Un chip de git del prompt bajo el ratón.
 pub(super) struct GitChip {
@@ -20,6 +23,9 @@ pub(super) struct GitChip {
     /// Lo que ocupa su fondo, respecto al panel.
     pub anchor: Rect,
 }
+
+/// Lo que se espera a git para abrir el menú ya con las ramas: casi siempre le sobra.
+const LIST_WAIT: Duration = Duration::from_millis(60);
 
 impl App {
     /// ¿Cae ese punto (en píxeles) sobre un chip de git del prompt (rama o cambios)? Lo mide
@@ -38,10 +44,34 @@ impl App {
     /// Pulsar el chip de la rama abre el menú de ramas colgado de él.
     pub(super) fn open_branches(&mut self, pid: usize, chip: GitChip) {
         let Some(cwd) = self.panes.get(&pid).and_then(|p| p.cwd()) else { return };
-        self.branches = Some(BranchMenu::new(pid, chip.anchor, branches::list(&cwd)));
+        let id = super::diffglue::next_gen();
+        let (tx, rx) = std::sync::mpsc::sync_channel(0);
+        let proxy = self.proxy.clone();
+        let spawned = std::thread::Builder::new().name("branches".into()).spawn(move || {
+            // Si ya no se esperan, el menú está abierto sin ellas: se le mandan.
+            if let Err(late) = tx.send(branches::list(&cwd)) {
+                let _ = proxy.send_event(UserEvent::Branches { pane: pid, id, list: late.0 });
+            }
+        });
+        let list = match spawned {
+            Ok(_) => rx.recv_timeout(LIST_WAIT).unwrap_or_else(|_| Err(i18n::t(S::BranchesLoading).into())),
+            Err(e) => Err(e.to_string()),
+        };
+        self.branches = Some(BranchMenu::new(pid, id, chip.anchor, list));
         self.branch_chip = Some(chip.link);
         self.history = None;
         self.redraw();
+    }
+
+    /// Las ramas que han tardado: al menú que las espera, si sigue abierto.
+    pub(super) fn branches_loaded(&mut self, pid: usize, id: u64, list: Result<Vec<branches::Branch>, String>) {
+        if !self.switch_to_pane(pid) {
+            return;
+        }
+        if let Some(m) = self.branches.as_mut().filter(|m| m.id == id) {
+            m.fill(list);
+            self.redraw();
+        }
     }
 
     fn branch_intent(&mut self, i: Intent) {
