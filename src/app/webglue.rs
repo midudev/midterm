@@ -1206,30 +1206,6 @@ fn save_cropped_pick(png: &[u8], p: &web::PickPayload) -> Option<PathBuf> {
     Some(path)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn urls() {
-        assert!(
-            is_local("http://localhost:3000/x")
-                && is_local("http://127.0.0.1:8000")
-                && is_local("http://app.localhost")
-                && is_local("http://[::1]/")
-                && is_local("http://[::1]:3000/")
-        );
-        assert!(
-            !is_local("https://midu.dev")
-                && !is_local("about:blank")
-                && !is_local("file://localhost/etc/passwd")
-                && !is_local("smb://localhost/share")
-                && !is_local("https://localhost:80@evil.example/")
-                && !is_local("javascript://localhost/%0aalert(1)")
-        );
-    }
-}
-
 #[cfg(feature = "bench")]
 impl App {
     /// Banco: una tecla (`t`, `c`, `l`, `escape`…, con `cmd`, `shift`, `alt` o `ctrl` separados
@@ -1288,5 +1264,29 @@ impl App {
                 p.url,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn urls() {
+        assert!(
+            is_local("http://localhost:3000/x")
+                && is_local("http://127.0.0.1:8000")
+                && is_local("http://app.localhost")
+                && is_local("http://[::1]/")
+                && is_local("http://[::1]:3000/")
+        );
+        assert!(
+            !is_local("https://midu.dev")
+                && !is_local("about:blank")
+                && !is_local("file://localhost/etc/passwd")
+                && !is_local("smb://localhost/share")
+                && !is_local("https://localhost:80@evil.example/")
+                && !is_local("javascript://localhost/%0aalert(1)")
+        );
     }
 }

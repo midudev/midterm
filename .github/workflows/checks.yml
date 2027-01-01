@@ -36,6 +36,8 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           cargo check --workspace --locked --all-targets
+      - name: Check the benchmark and memory instrumentation
+        run: cargo check --workspace --locked --all-targets --all-features
       - name: Test FSEvents in a temporary project
         run: scripts/test-watch.sh
       - name: Run native tests on supported hosts

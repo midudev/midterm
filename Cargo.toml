@@ -179,5 +179,5 @@ codegen-units = 128
 [features]
 # Cuenta la memoria que reserva la propia app (para medir); no se usa en la build normal.
 memstats = []
-# Ganchos del banco de pruebas (scripts/bench); no se usa en la build normal.
-bench = []
+# Los eventos de teclado y ratón del banco de pruebas usan NSGraphicsContext en macOS.
+bench = ["objc2-app-kit/NSGraphicsContext"]
