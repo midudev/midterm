@@ -58,15 +58,17 @@ pub(super) mod system {
             let font = new_ui_font_for_language(kind, px as f64, None);
             let (ascent, descent) = (font.ascent().round() as f32, font.descent().round() as f32);
             let h = ascent + descent + font.leading().round() as f32;
-            let mut face = Face { font, cell: Cell { w: 1.0, h: h.max(1.0), baseline: h - descent }, ascii: [-1.0; 128] };
-            for b in 32u8..127 {
-                if let Some(w) = face.advance(b as char) {
-                    face.ascii[b as usize] = w;
-                }
+            let ascii = ffi::text::ascii_advances(&font);
+            let zero = ascii[b'0' as usize];
+            Face {
+                font,
+                cell: Cell {
+                    w: (if zero >= 0.0 { zero } else { px * 0.6 }).round().max(1.0),
+                    h: h.max(1.0),
+                    baseline: h - descent,
+                },
+                ascii,
             }
-            let zero = face.ascii[b'0' as usize];
-            face.cell.w = (if zero >= 0.0 { zero } else { px * 0.6 }).round().max(1.0);
-            face
         }
 
         /// Glifo de `c`, si la fuente lo tiene (los de fuera del plano básico, no).

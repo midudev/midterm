@@ -14,20 +14,21 @@ esac
 if [ "$out" = target/dist ]; then
   cargo build --locked --profile "$profile" --bin midterm
 else
-  cargo build --profile "$profile"
+  cargo build --profile "$profile" --bin midterm
 fi
 
 APP="$out/Midterm.app"
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/fonts"
-cp "target/$profile/midterm" "$APP/Contents/MacOS/midterm"
+cp -c "target/$profile/midterm" "$APP/Contents/MacOS/midterm" 2>/dev/null || cp "target/$profile/midterm" "$APP/Contents/MacOS/midterm"
 cp assets/Info.plist "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
 # Textos traducidos del Info.plist (los de los permisos del dictado por voz)
-cp -R assets/*.lproj "$APP/Contents/Resources/"
+cp -cR assets/*.lproj "$APP/Contents/Resources/" 2>/dev/null || cp -R assets/*.lproj "$APP/Contents/Resources/"
 # Fuente Hack y licencias: viajan dentro del bundle para cualquier Mac.
-cp assets/fonts/*.ttf assets/fonts/LICENSE-Hack.md "$APP/Contents/Resources/fonts/"
+cp -c assets/fonts/*.ttf assets/fonts/LICENSE-Hack.md "$APP/Contents/Resources/fonts/" 2>/dev/null ||
+  cp assets/fonts/*.ttf assets/fonts/LICENSE-Hack.md "$APP/Contents/Resources/fonts/"
 cp LICENSE "$APP/Contents/Resources/LICENSE"
 cp assets/file-icons/LICENSE "$APP/Contents/Resources/LICENSE-File-Icons.txt"
 

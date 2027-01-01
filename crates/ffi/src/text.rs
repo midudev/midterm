@@ -31,62 +31,104 @@ pub fn advance(font: &CTFont, glyph: u16) -> f64 {
     unsafe { font.get_advances_for_glyphs(kCTFontDefaultOrientation, &glyph, std::ptr::null_mut(), 1) }
 }
 
+/// Avances horizontales de ASCII imprimible (`32..127`) en dos llamadas a CoreText, con `-1.0` si
+/// el glifo no existe en la fuente.
+pub fn ascii_advances(font: &CTFont) -> [f32; 128] {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGSize {
+        width: f64,
+        height: f64,
+    }
+    #[link(name = "CoreText", kind = "framework")]
+    extern "C" {
+        fn CTFontGetAdvancesForGlyphs(
+            font: CFTypeRef,
+            orientation: u32,
+            glyphs: *const u16,
+            advances: *mut CGSize,
+            count: isize,
+        ) -> f64;
+    }
+
+    const COUNT: usize = 127 - 32;
+    let mut chars = [0u16; COUNT];
+    for (i, c) in chars.iter_mut().enumerate() {
+        *c = (32 + i) as u16;
+    }
+    let mut glyphs = [0u16; COUNT];
+    let mut sizes = [CGSize { width: 0.0, height: 0.0 }; COUNT];
+    // SAFETY: los tres búferes tienen longitud exacta `COUNT`; CoreText escribe `0` en `glyphs[i]`
+    // si falta algún carácter aunque devuelva `false`, y rellena `sizes[i]` para cada glifo.
+    unsafe {
+        let _ = font.get_glyphs_for_characters(chars.as_ptr(), glyphs.as_mut_ptr(), COUNT as isize);
+        CTFontGetAdvancesForGlyphs(
+            font.as_concrete_TypeRef().cast(),
+            kCTFontDefaultOrientation,
+            glyphs.as_ptr(),
+            sizes.as_mut_ptr(),
+            COUNT as isize,
+        );
+    }
+    let mut out = [-1.0f32; 128];
+    for i in 0..COUNT {
+        if glyphs[i] != 0 {
+            out[32 + i] = sizes[i].width as f32;
+        }
+    }
+    out
+}
+
 /// Las familias monoespaciadas instaladas (con repetidas y las ocultas, que empiezan por `.`).
 pub fn monospace_families() -> Vec<String> {
+    use core_foundation::set::{CFSet, CFSetRef};
+
     // Las de CoreText que no tiene el crate `core-text`.
     #[allow(non_upper_case_globals)]
     #[link(name = "CoreText", kind = "framework")]
     extern "C" {
-        static kCTFontCollectionRemoveDuplicatesOption: CFStringRef;
         static kCTFontFamilyNameAttribute: CFStringRef;
         static kCTFontTraitsAttribute: CFStringRef;
         static kCTFontSymbolicTrait: CFStringRef;
-        fn CTFontCollectionCreateFromAvailableFonts(options: CFDictionaryRef) -> CFTypeRef;
-        fn CTFontCollectionCreateMatchingFontDescriptors(collection: CFTypeRef) -> CFArrayRef;
+        fn CTFontDescriptorCreateWithAttributes(attributes: CFDictionaryRef) -> CFTypeRef;
+        fn CTFontDescriptorCreateMatchingFontDescriptors(
+            descriptor: CFTypeRef,
+            mandatory_attributes: CFSetRef,
+        ) -> CFArrayRef;
         fn CTFontDescriptorCopyAttribute(descriptor: CFTypeRef, attribute: CFStringRef) -> CFTypeRef;
     }
     /// kCTFontMonoSpaceTrait
-    const MONOSPACE: u32 = 1 << 10;
+    const MONOSPACE: i64 = 1 << 10;
 
     let mut out = Vec::new();
-    // SAFETY: la colección llega con +1 (regla «Create») y se suelta al final; la lista de
-    // descriptores sigue la regla «Get» pese a su nombre, así que se retiene al envolverla.
+    // Pedir a CoreText solo descriptores con rasgo monoespaciado evita inspeccionar las ~900
+    // fuentes proporcionales del sistema (~10× más rápido).
+    // SAFETY: los objetos de funciones `*Create*` llegan con +1 y se sueltan al envolverlos con
+    // `wrap_under_create_rule`; las claves globales son constantes estáticas de CoreText.
     let descs = unsafe {
-        let key = CFString::wrap_under_get_rule(kCTFontCollectionRemoveDuplicatesOption);
-        let options = CFDictionary::from_CFType_pairs(&[(key.as_CFType(), CFNumber::from(1i64).as_CFType())]);
-        let collection = CTFontCollectionCreateFromAvailableFonts(options.as_concrete_TypeRef());
-        if collection.is_null() {
+        let sym_key = CFString::wrap_under_get_rule(kCTFontSymbolicTrait);
+        let traits = CFDictionary::from_CFType_pairs(&[(sym_key.as_CFType(), CFNumber::from(MONOSPACE).as_CFType())]);
+        let traits_key = CFString::wrap_under_get_rule(kCTFontTraitsAttribute);
+        let attrs = CFDictionary::from_CFType_pairs(&[(traits_key.as_CFType(), traits.as_CFType())]);
+        let desc = CTFontDescriptorCreateWithAttributes(attrs.as_concrete_TypeRef());
+        if desc.is_null() {
             return out;
         }
-        let collection = CFType::wrap_under_create_rule(collection);
-        let list = CTFontCollectionCreateMatchingFontDescriptors(collection.as_CFTypeRef());
+        let desc = CFType::wrap_under_create_rule(desc);
+        let mandatory = CFSet::from_slice(&[traits_key.as_CFType()]);
+        let list = CTFontDescriptorCreateMatchingFontDescriptors(desc.as_CFTypeRef(), mandatory.as_concrete_TypeRef());
         if list.is_null() {
             return out;
         }
         CFArray::<CFType>::wrap_under_create_rule(list)
     };
     for d in descs.iter() {
-        // Cada atributo puede faltar: se mira uno a uno.
-        // SAFETY: `d` es un descriptor vivo; lo copiado llega con +1 y lo suelta su envoltorio.
-        // Las claves son constantes de CoreText y el valor del rasgo, un CFNumber del diccionario.
-        let (mono, family) = unsafe {
-            let copy = |key| {
-                let v = CTFontDescriptorCopyAttribute(d.as_CFTypeRef(), key);
-                (!v.is_null()).then(|| CFType::wrap_under_create_rule(v))
-            };
-            let mono = copy(kCTFontTraitsAttribute)
-                .and_then(|t| t.downcast_into::<CFDictionary>())
-                // Retenido mientras vive el diccionario (`t` se suelta al acabar este cierre).
-                .and_then(|t| {
-                    t.find(kCTFontSymbolicTrait as *const _).map(|v| CFType::wrap_under_get_rule(*v as CFTypeRef))
-                })
-                .and_then(|v| v.downcast_into::<CFNumber>())
-                .and_then(|n| n.to_i64())
-                .is_some_and(|bits| bits as u32 & MONOSPACE != 0);
-            let family = copy(kCTFontFamilyNameAttribute).and_then(|f| f.downcast_into::<CFString>());
-            (mono, family)
+        // SAFETY: `d` es un descriptor vivo; el CFString copiado llega con +1 y lo suelta su envoltorio.
+        let family = unsafe {
+            let v = CTFontDescriptorCopyAttribute(d.as_CFTypeRef(), kCTFontFamilyNameAttribute);
+            (!v.is_null()).then(|| CFType::wrap_under_create_rule(v)).and_then(|f| f.downcast_into::<CFString>())
         };
-        if let (true, Some(f)) = (mono, family) {
+        if let Some(f) = family {
             out.push(f.to_string());
         }
     }
@@ -128,6 +170,12 @@ mod tests {
         let font = core_text::font::new_from_name("Menlo", 12.0).unwrap();
         let g = super::glyph(&font, 'M').unwrap();
         assert!(super::advance(&font, g) > 0.0);
+        // El lote ASCII coincide con la consulta carácter a carácter.
+        let batch = super::ascii_advances(&font);
+        for b in 32u8..127 {
+            let expected = super::glyph(&font, b as char).map_or(-1.0, |g| super::advance(&font, g) as f32);
+            assert_eq!(batch[b as usize], expected, "byte {b}");
+        }
         // Fuera del plano básico no hay glifo de un solo código.
         assert_eq!(super::glyph(&font, '😀'), None);
         assert!(super::monospace_families().iter().any(|f| f == "Menlo"));

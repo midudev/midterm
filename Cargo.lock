@@ -93,7 +93,6 @@ dependencies = [
  "regex-automata",
  "rustix 1.1.6",
  "rustix-openpty",
- "serde",
  "signal-hook",
  "unicode-width",
  "vte",
@@ -211,9 +210,6 @@ name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
-dependencies = [
- "serde_core",
-]
 
 [[package]]
 name = "block-buffer"
@@ -1170,7 +1166,11 @@ dependencies = [
  "libc",
  "memchr",
  "midterm-ffi",
+ "midterm-i18n",
+ "midterm-icons",
  "midterm-platform",
+ "midterm-scanner",
+ "midterm-syntax",
  "native-tls",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -1188,14 +1188,6 @@ dependencies = [
  "softbuffer",
  "tempfile",
  "toml",
- "tree-sitter",
- "tree-sitter-css",
- "tree-sitter-go",
- "tree-sitter-html",
- "tree-sitter-javascript",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-typescript",
  "unicode-width",
  "wgpu",
  "windows",
@@ -1226,8 +1218,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "midterm-i18n"
+version = "0.2.0"
+
+[[package]]
+name = "midterm-icons"
+version = "0.2.0"
+
+[[package]]
 name = "midterm-platform"
 version = "0.2.0"
+
+[[package]]
+name = "midterm-scanner"
+version = "0.2.0"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
+name = "midterm-syntax"
+version = "0.2.0"
+dependencies = [
+ "tree-sitter",
+ "tree-sitter-css",
+ "tree-sitter-go",
+ "tree-sitter-html",
+ "tree-sitter-javascript",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
+]
 
 [[package]]
 name = "miow"
@@ -2000,8 +2021,6 @@ version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f020237b6c8eed93db2e2cb53c00c60a8e1bc73da7d073199a1180401450218d"
 dependencies = [
- "aho-corasick",
- "memchr",
  "regex-automata",
  "regex-syntax",
 ]
@@ -2768,7 +2787,6 @@ dependencies = [
  "cursor-icon",
  "log",
  "memchr",
- "serde",
 ]
 
 [[package]]

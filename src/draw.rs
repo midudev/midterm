@@ -2683,6 +2683,24 @@ mod tests {
     use alacritty_terminal::event::VoidListener;
     use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 
+    fn with_fonts<R>(scale: f32, f: impl FnOnce(&Fonts) -> R) -> R {
+        use std::cell::RefCell;
+        thread_local! {
+            static CACHE: RefCell<Vec<(u32, Fonts)>> = const { RefCell::new(Vec::new()) };
+        }
+        let key = scale.to_bits();
+        CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            let pos = if let Some(i) = cache.iter().position(|(k, _)| *k == key) {
+                i
+            } else {
+                cache.push((key, Fonts::new(None, 13.0, scale, 1.2).unwrap()));
+                cache.len() - 1
+            };
+            f(&cache[pos].1)
+        })
+    }
+
     #[test]
     fn only_full_rows_bleed_into_the_margin() {
         let mut t = Term::new(term_config(100, CursorShape::Block, false), &Dims { cols: 6, rows: 5 }, VoidListener);
@@ -2803,10 +2821,10 @@ mod tests {
         scanner.feed(prompt.as_bytes(), &mut out, &mut events);
         let mut p: Processor<StdSyncHandler> = Processor::new();
         p.advance(&mut t, &out);
-        let fonts = Fonts::new(None, 13.0, 2.0, 1.2).unwrap();
+        with_fonts(2.0, |fonts| {
         let (cw, ch) = (fonts.cell_w, fonts.cell_h);
         let chips = line_chips(&t, Line(0));
-        let spans = chip_spans(&t.grid()[Line(0)], chips.iter().map(|c| (c.start, c.end, c.split, chip_kind(&c.link))), &fonts);
+        let spans = chip_spans(&t.grid()[Line(0)], chips.iter().map(|c| (c.start, c.end, c.split, chip_kind(&c.link))), fonts);
         // " ▢▢main " | " ±12 +1420 -642 " | " ▢▢ ": las cifras, más estrechas que sus celdas; los
         // logos se corren lo que les sobra.
         assert_eq!(chips.iter().map(|c| (c.start, c.end)).collect::<Vec<_>>(), [(0, 7), (8, 23), (24, 27)]);
@@ -2815,7 +2833,7 @@ mod tests {
         assert!(spans[1].w < 14.0 * cw && spans[1].shift == 0.0);
         assert_eq!(spans[2].shift, (14.0 * cw - spans[1].w).round());
 
-        let at = |x: f32| clickable_chip_at(&t, (0.0, 0.0), &fonts, x, ch).map(|c| c.branch);
+        let at = |x: f32| clickable_chip_at(&t, (0.0, 0.0), fonts, x, ch).map(|c| c.branch);
         assert_eq!(at(spans[0].x + 3.0 * cw), Some(true));
         assert_eq!(at(spans[1].x + spans[1].w / 2.0), Some(false));
         // Donde estaban las últimas celdas de las cifras ahora van los logos: no abren nada.
@@ -2823,8 +2841,9 @@ mod tests {
         assert_eq!(at(spans[1].x + spans[1].w + cw), None);
         // Por encima y por debajo del fondo, tampoco.
         let r = chip_hover_rect(spans[1].x, spans[1].w, 0.0, cw, ch);
-        assert!(clickable_chip_at(&t, (0.0, 0.0), &fonts, spans[1].x, r.y - 1.0).is_none());
-        assert!(clickable_chip_at(&t, (0.0, 0.0), &fonts, spans[1].x, r.y + r.h + 1.0).is_none());
+        assert!(clickable_chip_at(&t, (0.0, 0.0), fonts, spans[1].x, r.y - 1.0).is_none());
+        assert!(clickable_chip_at(&t, (0.0, 0.0), fonts, spans[1].x, r.y + r.h + 1.0).is_none());
+        });
     }
 
     #[test]
@@ -2867,7 +2886,7 @@ mod tests {
 
     #[test]
     fn space_tab_bar_layout_fits_and_shrinks() {
-        let fonts = Fonts::new(None, 13.0, 2.0, 1.2).unwrap();
+        with_fonts(2.0, |fonts| {
         let info = |label: &str, icons: Vec<SpaceIcon>, active: bool| TabInfo {
             key: 0,
             label: label.into(),
@@ -2877,16 +2896,16 @@ mod tests {
             icons,
         };
         // Oculta herramientas y espacios en la pantalla inicial limpia.
-        let hidden = tab_bar_layout(&fonts, 2.0, 1600.0, 200.0, &[info("midterm", vec![], true)], false, false, None);
+        let hidden = tab_bar_layout(fonts, 2.0, 1600.0, 200.0, &[info("midterm", vec![], true)], false, false, None);
         assert!(hidden.tabs.is_empty() && hidden.new_space.w == 0.0 && hidden.strip.w == 0.0 && hidden.update.w == 0.0);
         // Incluso en la pantalla inicial limpia, el botón de actualización se ve arriba a la derecha.
         let hidden_upd =
-            tab_bar_layout(&fonts, 2.0, 1600.0, 200.0, &[info("midterm", vec![], true)], false, false, Some("Update"));
+            tab_bar_layout(fonts, 2.0, 1600.0, 200.0, &[info("midterm", vec![], true)], false, false, Some("Update"));
         assert!(hidden_upd.update.w > hidden_upd.update.h && hidden_upd.update.x + hidden_upd.update.w < 1600.0);
 
         // Con un solo espacio, no enseña botón de cerrar y deja sitio libre para arrastrar.
         let one = tab_bar_layout(
-            &fonts,
+            fonts,
             2.0,
             1800.0,
             220.0,
@@ -2912,7 +2931,7 @@ mod tests {
                 )
             })
             .collect();
-        let bar = tab_bar_layout(&fonts, 2.0, 1500.0, 220.0, &many, true, false, Some("Update"));
+        let bar = tab_bar_layout(fonts, 2.0, 1500.0, 220.0, &many, true, false, Some("Update"));
         assert_eq!(bar.tabs.len(), 8);
         assert!(bar.update.w > bar.update.h && bar.update.x + bar.update.w < bar.stats.x);
         for hit in &bar.tabs {
@@ -2924,21 +2943,22 @@ mod tests {
         let mut mixed = many;
         mixed[0] = info("x", vec![], false);
         mixed[7] = info("last active project", vec![SpaceIcon::Agent(Agent::Codex)], true);
-        let bar = tab_bar_layout(&fonts, 2.0, 1500.0, 220.0, &mixed, true, false, Some("Update"));
+        let bar = tab_bar_layout(fonts, 2.0, 1500.0, 220.0, &mixed, true, false, Some("Update"));
         assert_eq!(bar.tabs.len(), mixed.len());
         for tab in &bar.tabs {
             assert!(tab.close.w > 0.0 && tab.close.x >= tab.pill.x);
             assert!(tab.close.x + tab.close.w <= tab.pill.x + tab.pill.w);
         }
+        });
     }
 
     #[test]
     fn revoke_stays_visible_and_separate_from_pairing_on_narrow_windows() {
         for scale in [1.0, 2.0] {
-            let fonts = Fonts::new(None, 13.0, scale, 1.2).unwrap();
+            with_fonts(scale, |fonts| {
             for width in [360.0, 420.0, 540.0, 800.0, 1100.0] {
                 let inset = if width >= 800.0 { 260.0 } else { 110.0 } * scale;
-                let layout = |on| tab_bar_layout(&fonts, scale, width * scale, inset, &[], true, on, None);
+                let layout = |on| tab_bar_layout(fonts, scale, width * scale, inset, &[], true, on, None);
                 let bar = layout(true);
                 let off = layout(false);
                 assert_eq!(off.revoke.w, 0.0);
@@ -2952,6 +2972,7 @@ mod tests {
                     assert!(bar.remote.w > bar.remote.h);
                 }
             }
+            });
         }
     }
 

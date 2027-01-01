@@ -1,0 +1,22 @@
+[package]
+name = "midterm-syntax"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.90"
+description = "Resaltado léxico por líneas y análisis sintáctico local con tree-sitter para midterm"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+doctest = false
+
+[dependencies]
+# Análisis local de la sintaxis en el editor, sin Node ni servidores de lenguaje.
+tree-sitter = { version = "0.26", default-features = false }
+tree-sitter-javascript = "0.23"
+tree-sitter-typescript = "0.23"
+tree-sitter-rust = "0.24"
+tree-sitter-python = "0.23"
+tree-sitter-go = "0.23"
+tree-sitter-html = "0.23"
+tree-sitter-css = "0.23"

@@ -13,7 +13,7 @@ for (const target of targets) {
     await $`cargo tree --locked -e normal,build --prefix none --target ${target} -p midterm`.text();
   for (const row of tree.trim().split("\n")) {
     const [name, version] = row.split(" ");
-    if (!["midterm", "midterm-platform", "midterm-ffi"].includes(name))
+    if (name !== "midterm" && !name.startsWith("midterm-"))
       crates.add(`${name} ${version}`);
   }
 }

@@ -53,7 +53,7 @@ impl Worker {
             .spawn(move || {
                 let ext = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
                 let lang = syntax::detect(&path.to_string_lossy());
-                let mut parser = parser(&ext);
+                let mut parser = midterm_syntax::parser::Parser::new(&ext);
                 let mut service = None;
                 let mut try_ts = matches!(ext.as_str(), "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs");
                 while rx.recv().is_ok() {
@@ -123,24 +123,7 @@ fn identifiers(text: &str, lang: &Lang) -> Vec<String> {
     words.into_iter().map(str::to_owned).collect()
 }
 
-fn parser(ext: &str) -> Option<tree_sitter::Parser> {
-    let language = match ext {
-        "ts" | "cts" | "mts" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
-        "tsx" => tree_sitter_typescript::LANGUAGE_TSX,
-        "js" | "mjs" | "cjs" | "jsx" => tree_sitter_javascript::LANGUAGE,
-        "rs" => tree_sitter_rust::LANGUAGE,
-        "py" | "pyi" => tree_sitter_python::LANGUAGE,
-        "go" => tree_sitter_go::LANGUAGE,
-        "html" | "htm" => tree_sitter_html::LANGUAGE,
-        "css" => tree_sitter_css::LANGUAGE,
-        _ => return None,
-    };
-    let mut p = tree_sitter::Parser::new();
-    p.set_language(&language.into()).ok()?;
-    Some(p)
-}
-
-fn diagnose(text: &str, ext: &str, parser: Option<&mut tree_sitter::Parser>) -> Vec<Problem> {
+fn diagnose(text: &str, ext: &str, parser: Option<&mut midterm_syntax::parser::Parser>) -> Vec<Problem> {
     if matches!(ext, "json" | "webmanifest") {
         return serde_json::from_str::<serde_json::Value>(text)
             .err()
@@ -163,36 +146,18 @@ fn diagnose(text: &str, ext: &str, parser: Option<&mut tree_sitter::Parser>) -> 
             .into_iter()
             .collect();
     }
-    let Some(tree) = parser.and_then(|p| p.parse(text, None)) else { return Vec::new() };
-    let mut cursor = tree.walk();
-    let mut problems = Vec::new();
-    // Solo se baja por ramas con errores. Sin recursión incluso ante entradas muy anidadas.
-    loop {
-        let node = cursor.node();
-        if node.is_error() || node.is_missing() || node.kind() == "erroneous_end_tag" {
-            let p = node.start_position();
-            let q = node.end_position();
-            let message =
-                if node.is_missing() { tf(S::CodeExpected, &[&node.kind()]) } else { t(S::CodeSyntax).into() };
-            problems.push(Problem {
-                line: p.row,
-                col: p.column,
-                end: if q.row == p.row { q.column } else { p.column + 1 },
-                message,
-            });
-            if problems.len() >= 64 {
-                break;
-            }
-        } else if (node.has_error() || matches!(ext, "htm" | "html")) && cursor.goto_first_child() {
-            continue;
-        }
-        while !cursor.goto_next_sibling() {
-            if !cursor.goto_parent() {
-                return problems;
-            }
-        }
-    }
-    problems
+    let Some(parser) = parser else { return Vec::new() };
+    parser
+        .errors(text, ext)
+        .into_iter()
+        .map(|err| {
+            let message = match err.missing {
+                Some(kind) => tf(S::CodeExpected, &[&kind]),
+                None => t(S::CodeSyntax).into(),
+            };
+            Problem { line: err.line, col: err.col, end: err.end, message }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -212,7 +177,7 @@ mod tests {
             ("json", r#"{"a":1}"#, r#"{"a":}"#),
             ("toml", "a=1", "a="),
         ] {
-            let mut p = parser(ext);
+            let mut p = midterm_syntax::parser::Parser::new(ext);
             assert!(diagnose(good, ext, p.as_mut()).is_empty(), "{ext}");
             assert!(!diagnose(bad, ext, p.as_mut()).is_empty(), "{ext}");
         }

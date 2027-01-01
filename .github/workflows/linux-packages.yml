@@ -53,9 +53,11 @@ jobs:
       - name: Install native dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libfontconfig-dev libfreetype-dev libssl-dev \
+          sudo apt-get install -y --no-install-recommends lld libfontconfig-dev libfreetype-dev libssl-dev \
             libxkbcommon-dev libxkbcommon-x11-0 fonts-dejavu-core gpgv sqlite3 zsh
       - name: Test workspace and shell integration
+        env:
+          CARGO_BUILD_RUSTFLAGS: "-C llvm-args=-inline-threshold=100 -C link-arg=-fuse-ld=lld"
         run: |
           cargo test --workspace --locked --no-fail-fast
           python3 scripts/test-bash.py

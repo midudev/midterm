@@ -106,11 +106,15 @@ ditto -x -k "target/dist/$ZIP" target/dist
 printf 'Midterm %s\n' "$VERSION" >target/dist/release-notes.md
 MOCK
 chmod +x scripts/*.sh bin/*
+if real_git=$(/usr/bin/xcrun --find git 2>/dev/null) && [ -x "$real_git" ]; then
+  ln -sf "$real_git" bin/git
+fi
 source scripts/macos.sh
 [ "$(signing_identity local)" = BBB ]
 [ "$(signing_identity)" = BBB ]
 
 # La CLI conserva el nombre con espacios y empaqueta una copia que pasa Gatekeeper.
+# No toca Git ni el resto del ensayo: corre en paralelo mientras se prueban los flujos de release.
 mkdir -p "prueba de firma"
 (
   cd "prueba de firma"
@@ -121,7 +125,8 @@ mkdir -p "prueba de firma"
   shasum -a 256 -c ./*.sha256
   ditto -x -k ./*.zip extraida
   ../../scripts/macos-sign.sh verify "extraida/Midterm Prueba.app" dev.midu.midterm
-)
+) &
+sign_pid=$!
 
 # Ambos remotos son repositorios bare dentro del directorio temporal.
 git init -q --bare -b main tap.git
@@ -243,4 +248,5 @@ git push -qu origin main
 expect_failure --draft "$VERSION"
 grep -Fq "v$VERSION ya está publicada" log || { cat log; exit 1; }
 [ -e published ] && [ ! -e draft ]
+wait "$sign_pid"
 echo "✓ Release, validación del ZIP, rollback y cask comprobados en repositorios temporales"

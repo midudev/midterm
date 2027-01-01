@@ -46,8 +46,8 @@ Los títulos de nivel 3 agrupan las funciones por tema y los de nivel 4 crean de
 |---|---|
 | `pane.rs` | PTY y shell (hilos de lectura y escritura bloqueantes), estado del terminal. En Windows, `pane/windows.rs` elige el perfil y `crates/ffi/src/win32/pty.rs` gestiona ConPTY |
 | `agents.rs` | Qué agente corre en un panel: el grupo de procesos en primer plano del PTY y el ejecutable y los argumentos de cada proceso (`KERN_PROCARGS2`) |
-| `logos.rs` | Logos de los agentes: trazados SVG, relleno con antialiasing, degradados y desenfoque gaussiano |
-| `scanner.rs` | Intercepta OSC 133 y marca el prompt dentro de la propia rejilla; recoge el estado de Claude Code (OSC 7501) y el progreso (OSC 9;4); reconoce XTVERSION para contestarla |
+| `logos.rs` / `crates/icons` | Iconos de la interfaz, trazados SVG de agentes y tecnologías, rasterizador con antialiasing/degradados/desenfoque y catálogo de ficheros (`midterm-icons`) |
+| `scanner.rs` / `crates/scanner` | Intercepta OSC 133 y marca el prompt dentro de la propia rejilla; recoge el estado de Claude Code (OSC 7501) y el progreso (OSC 9;4); reconoce XTVERSION para contestarla (`midterm-scanner`) |
 | `blocks.rs` | Reconstruye los bloques a partir de esas marcas y detecta enlaces |
 | `renderer.rs` | El frame (rectángulos y glifos instanciados, en capas) y la caché de glifos, con atlas que crecen bajo demanda. macOS usa Metal y Core Animation. Linux usa Vulkan mediante wgpu (`renderer/linux/gpu.rs`). Windows usa Direct3D 12 (`renderer/windows/gpu.rs` y `crates/ffi/src/win32/d3d12.rs`). Los tres comparten el renderizador por CPU (`renderer/soft.rs`) |
 | `font.rs` | Fuentes vía `crossfont` (CoreText en macOS, fontconfig y FreeType en Linux, DirectWrite en Windows) y reserva automática para emoji y CJK |
@@ -55,7 +55,8 @@ Los títulos de nivel 3 agrupan las funciones por tema y los de nivel 4 crean de
 | `diff.rs` | Pide los cambios a `git` en paralelo, parsea el diff y calcula las palabras que cambian |
 | `diffview.rs` | Panel de cambios: filas virtualizadas, cabecera fija, contexto desplegable, teclado y ratón |
 | `filetree.rs` | Ficheros del proyecto para la barra lateral: carpetas, `git status` y `check-ignore` en otro hilo, la lista para el buscador y el logo de cada fichero. La vista es `sidebar/tree.rs` |
-| `syntax.rs` | Resaltado de sintaxis mínimo por líneas (el estado entre líneas cabe en un byte) |
+| `syntax.rs` / `crates/syntax` | Resaltado de sintaxis mínimo por líneas (el estado entre líneas cabe en un byte) y análisis sintáctico local con tree-sitter (`midterm-syntax`) |
+| `i18n.rs` / `crates/i18n` | Textos de la interfaz en todos los idiomas soportados (`midterm-i18n`) |
 | `draw.rs` | Construye cada frame: paneles, bloques, pestañas, buscador y paleta |
 | `peek.rs` | Vista previa de ficheros: encuentra la ruta bajo el ratón, lee su contenido en otro hilo y dibuja la tarjeta |
 | `quicklook.rs` | Miniaturas de Quick Look e iconos del Finder (QuickLook, CoreGraphics y LaunchServices, sin dependencias nuevas) |

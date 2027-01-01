@@ -1,22 +1,10 @@
-//! Iconos del explorador. Solo se indexan al abrirlo y solo se rasterizan los que se ven.
-//! La misma asociación sirve de icono de fichero o de insignia en la esquina de una carpeta.
+//! Iconos del explorador: traduce las coincidencias de agente del catálogo de `midterm-icons`.
 
-use std::collections::HashMap;
 use std::path::Path;
-use std::sync::LazyLock;
 
 use crate::agents::Agent;
-use crate::logos::{colored, logo, Logo, Paint};
-
-struct Entry {
-    files: &'static str,
-    extensions: &'static str,
-    folders: &'static str,
-    dark: Logo,
-    light: Option<Logo>,
-}
-
-include!("../assets/file-icons/catalog.rs");
+pub use midterm_icons::fileicons::artwork;
+use midterm_icons::fileicons::{lookup, Match};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Symbol {
@@ -24,91 +12,20 @@ pub enum Symbol {
     Agent(Agent),
 }
 
-const _: () = assert!(CATALOG.len() <= 1024);
-
-type Index = HashMap<&'static str, u16>;
-
-#[derive(Default)]
-struct Catalog {
-    files: Index,
-    extensions: Index,
-    folders: Index,
-}
-
-static INDEX: LazyLock<Catalog> = LazyLock::new(|| {
-    let mut index = Catalog::default();
-    for (i, entry) in CATALOG.iter().enumerate() {
-        for (map, keys) in [
-            (&mut index.files, entry.files),
-            (&mut index.extensions, entry.extensions),
-            (&mut index.folders, entry.folders),
-        ] {
-            map.extend(keys.split_ascii_whitespace().map(|key| (key, i as u16)));
-        }
-    }
-    index
-});
-
-/// Claves propias en la caché del renderizador. 512 tamaños por variante de cada diseño,
-/// por encima de los sustitutos de UTF-16. Las dos variantes comparten entrada si son iguales.
-pub fn artwork(id: u16, dark: bool, size: u32) -> (char, &'static Logo) {
-    let entry = &CATALOG[id as usize];
-    let light = entry.light.as_ref().filter(|_| !dark);
-    let key = 0x10000 + u32::from(id) * 1024 + u32::from(light.is_some()) * 512 + size.min(511);
-    (char::from_u32(key).unwrap(), light.unwrap_or(&entry.dark))
-}
-
 pub fn of(path: &Path, folder: bool) -> Option<Symbol> {
-    let file = path.file_name()?.to_str()?;
-    let parent = path.parent().and_then(Path::file_name).and_then(|p| p.to_str()).unwrap_or_default();
-    let mut pair = format!("{parent}/{file}");
-    pair.make_ascii_lowercase();
-    let name = &pair[parent.len() + 1..];
-    let table = if folder { &INDEX.folders } else { &INDEX.files };
-    // Las reglas específicas de una carpeta (.github/workflows, .config/eslintrc…) van primero.
-    if let Some(&id) = table.get(pair.as_str()).or_else(|| table.get(name)) {
-        return Some(Symbol::Catalog(id));
+    match lookup(path, folder)? {
+        Match::Catalog(id) => Some(Symbol::Catalog(id)),
+        Match::Agent(key) => Some(Symbol::Agent(match key {
+            "codex" => Agent::Codex,
+            "copilot" => Agent::Copilot,
+            "kiro" => Agent::Kiro,
+            "amp" => Agent::Amp,
+            "qwen" => Agent::Qwen,
+            "openclaw" => Agent::OpenClaw,
+            "antigravity" => Agent::Antigravity,
+            _ => return None,
+        })),
     }
-    if folder {
-        return match name {
-            ".codex" | "codex" => Some(Symbol::Agent(Agent::Codex)),
-            ".copilot" => Some(Symbol::Agent(Agent::Copilot)),
-            ".kiro" => Some(Symbol::Agent(Agent::Kiro)),
-            ".amp" => Some(Symbol::Agent(Agent::Amp)),
-            ".qwen" => Some(Symbol::Agent(Agent::Qwen)),
-            ".openclaw" => Some(Symbol::Agent(Agent::OpenClaw)),
-            ".antigravity" => Some(Symbol::Agent(Agent::Antigravity)),
-            n if n.ends_with(".lproj") => table.get("i18n").copied().map(Symbol::Catalog),
-            n if n.ends_with(".xcodeproj") || n.ends_with(".xcworkspace") => {
-                table.get("xcode").copied().map(Symbol::Catalog)
-            },
-            _ => None,
-        };
-    }
-    let alias = match name {
-        "codex.md" => return Some(Symbol::Agent(Agent::Codex)),
-        n if n.starts_with(".env.") => ".env.example",
-        n if n.starts_with("dockerfile.") || n.starts_with("containerfile.") => "dockerfile",
-        n if n.starts_with("readme.") && n.ends_with(".md") => "readme.md",
-        n if n.starts_with("license.") => "license",
-        n if n.starts_with("tsconfig.") && n.ends_with(".json") => "tsconfig.json",
-        n if parent.eq_ignore_ascii_case("workflows")
-            && (n.ends_with(".yml") || n.ends_with(".yaml"))
-            && path.ancestors().nth(2).and_then(Path::file_name).is_some_and(|p| p.eq_ignore_ascii_case(".github")) =>
-        {
-            ".github/workflows/*.yml"
-        },
-        _ => return extension(name).map(Symbol::Catalog),
-    };
-    table.get(alias).copied().map(Symbol::Catalog)
-}
-
-/// Primero el sufijo más largo (p. ej. test.tsx antes que tsx). El catálogo tiene hasta tres
-/// componentes. Limitar la búsqueda evita repasar una y otra vez nombres con muchos puntos.
-fn extension(name: &str) -> Option<u16> {
-    let start = name.rmatch_indices('.').nth(3).map_or(0, |(i, _)| i + 1);
-    let tail = &name[start..];
-    tail.match_indices('.').find_map(|(i, _)| INDEX.extensions.get(&tail[i + 1..]).copied())
 }
 
 #[cfg(test)]
@@ -151,36 +68,5 @@ mod tests {
         }
         assert_eq!(of(Path::new("repo/.codex"), true), Some(Symbol::Agent(Agent::Codex)));
         assert_eq!(of(Path::new("not-a-file.ts"), true), None);
-    }
-
-    #[test]
-    fn catalog_has_visible_art_and_distinct_cache_keys() {
-        assert!(INDEX.extensions.keys().all(|ext| ext.matches('.').count() < 3));
-        let mut keys = HashSet::new();
-        let mut logos = Vec::new();
-        for (i, entry) in CATALOG.iter().enumerate() {
-            for dark in [true, false] {
-                if !dark && entry.light.is_none() {
-                    continue;
-                }
-                let (key, logo) = artwork(i as u16, dark, 16);
-                assert!(keys.insert(key));
-                logos.push((i, dark, logo));
-            }
-        }
-
-        // Las claves se comprueban juntas, pero cada variante se puede rasterizar por separado.
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-        std::thread::scope(|scope| {
-            for batch in logos.chunks(logos.len().div_ceil(threads)) {
-                scope.spawn(move || {
-                    for &(i, dark, logo) in batch {
-                        let art = crate::logos::rasterize(logo, 16);
-                        let alpha = art.color.iter().flatten().skip(3).step_by(4);
-                        assert!(art.ink.iter().flatten().chain(alpha).any(|a| *a > 64), "icono {i}, dark={dark}");
-                    }
-                });
-            }
-        });
     }
 }
