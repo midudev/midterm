@@ -84,6 +84,15 @@ jobs:
           wait "$install" || status=$?
           exit "$status"
 
+      - name: TEMP repeat
+        shell: bash
+        env:
+          CARGO_BUILD_RUSTFLAGS: "-C llvm-args=-inline-threshold=100 -C link-arg=-fuse-ld=lld"
+        run: |
+          bad=0
+          for i in 1 2 3 4 5 6 7 8; do cargo test --workspace --locked --no-fail-fast >out.txt 2>&1 || { bad=1; grep -E 'FAILED|panicked' -A3 out.txt; }; grep 'test result' out.txt | head -1; done
+          exit $bad
+
   # A la vez que las pruebas: lo que no se adjunta hasta que pasan las dos cosas es la release.
   build:
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')

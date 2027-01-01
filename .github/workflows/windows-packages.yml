@@ -93,6 +93,13 @@ jobs:
             timeout-minutes: 6
             run: ./scripts/test-windows-wsl.ps1
 
+      - name: TEMP repeat
+        shell: bash
+        run: |
+          bad=0
+          for i in 1 2 3 4 5 6 7 8; do cargo test --workspace --locked --no-fail-fast >out.txt 2>&1 || { bad=1; grep -E 'FAILED|panicked' -A3 out.txt; }; grep 'test result' out.txt | head -1; done
+          exit $bad
+
   app:
     name: Windows ${{ matrix.arch }}
     if: github.ref_type != 'tag' && (github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'chore(release)') || github.event_name != 'push')
