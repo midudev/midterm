@@ -76,6 +76,19 @@ self.addEventListener('fetch', (e) => {
   e.respondWith(Promise.race([response, slow.then(() => cached).then((hit) => hit || response)]));
 });
 
+/**
+ * Midterm 0.2.0 cifra los avisos como el resto de mensajes al móvil, sin hora ni identificador. Se
+ * aceptan hasta que llega el primero de los de ahora: desde ahí, uno de esos solo puede ser antiguo
+ * y repetido.
+ */
+async function oldPush(key, sealed, now) {
+  if (await MTC.idbGet('dated')) return null;
+  const d = await MTC.open(key, 'h', sealed);
+  // Las pantallas y el estado de las sesiones también van así, pero llevan su tipo.
+  if (!d || 't' in d) return null;
+  return { ...d, old: true, t: 'push', ts: now, n: MTC.b64url(crypto.getRandomValues(new Uint8Array(9))) };
+}
+
 self.addEventListener('push', (e) => {
   e.waitUntil(
     (async () => {
@@ -86,8 +99,9 @@ self.addEventListener('push', (e) => {
         const stored = await MTC.idbGet('key');
         const pair = typeof stored === 'string' ? await MTC.pairing(stored) : stored;
         if (!pair?.key) return;
-        const d = await MTC.open(pair.key, 'n', MTC.unb64url(msg.d));
+        const sealed = MTC.unb64url(msg.d);
         const now = Date.now();
+        const d = (await MTC.open(pair.key, 'n', sealed).catch(() => null)) ?? (await oldPush(pair.key, sealed, now));
         // La hora del aviso es la del equipo. La página apunta cuánto se aparta el reloj del móvil.
         const skew = Number(await MTC.idbGet('skew')) || 0;
         const fresh = (at) => Math.abs(at - d.ts) <= PUSH_FRESH_MS;
@@ -109,6 +123,7 @@ self.addEventListener('push', (e) => {
         for (const [k, until] of seenPushes) if (now > until) seenPushes.delete(k);
         if (seenPushes.has(d.n) || seenPushes.size >= 512) return;
         seenPushes.set(d.n, now + 2 * PUSH_FRESH_MS);
+        if (!d.old) await MTC.idbSet('dated', true).catch(() => {});
         n = d;
       } catch {
         return;

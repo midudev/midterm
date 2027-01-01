@@ -265,6 +265,7 @@ async function boot() {
 
 async function remember(pair) {
   try {
+    await MTC.idbSet('dated', undefined); // ver oldPush en sw.js
     await MTC.idbSet('key', pair);
     S.saved = true;
     // Debe notificar de verdad a las otras pestañas o revertir la vinculación persistente.

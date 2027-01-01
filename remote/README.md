@@ -38,7 +38,8 @@ Equipo (midterm) ──wss──▶ Worker /ws/<sala> ──▶ Durable Object �
   lista, la pregunta y el detalle deben coincidir con la petición que sigue activa.
 - Los avisos Web Push usan VAPID por sala y cifrado RFC 8291 (en un registro ≤ 4096 bytes).
   El contenido viaja además cifrado con la clave del QR bajo el dominio `n`, con marca de
-  tiempo e identificador aleatorio que el service worker valida contra repeticiones. Si algún
+  tiempo e identificador aleatorio que el service worker valida contra repeticiones. Los de Midterm
+  0.2.0, con el dominio `h` y sin hora, valen hasta que llega el primero de los nuevos. Si algún
   móvil está mirando, se omite el aviso. El proveedor debe estar en la lista de destinos HTTPS
   permitidos, y la sala no guarda nada hasta que un móvil activa los avisos.
 

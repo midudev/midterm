@@ -114,6 +114,7 @@ test("cached shell survives a failed or slow network and a late response updates
 /** El service worker con la clave guardada: recibe avisos y apunta los que enseña. */
 async function pushWorker(stored) {
   const key = await MTC.importKey(crypto.getRandomValues(new Uint8Array(32)));
+  const saved = { key: { key }, ...stored };
   const handlers = {};
   const shown = [];
   runInNewContext(source, {
@@ -123,12 +124,14 @@ async function pushWorker(stored) {
       },
       MTC: {
         ...MTC,
-        idbGet: async (name) => ({ key: { key }, ...stored })[name],
+        idbGet: async (name) => saved[name],
+        idbSet: async (name, value) => (saved[name] = value),
       },
       clients: { matchAll: async () => [] },
       registration: { showNotification: async (title) => shown.push(title) },
     },
     importScripts() {},
+    crypto,
   });
   return async (domain, payload) => {
     const d = MTC.b64url(await MTC.seal(key, domain, payload));
@@ -167,6 +170,18 @@ test("alerts are shown once, while fresh by the clock of the computer", async ()
   expect(await late("n", shifted)).toEqual(["Claude"]);
   expect(await late("n", shifted)).toEqual([]);
   expect(await late("n", alert())).toEqual(["Claude"]);
+});
+
+test("alerts from Midterm 0.2.0 still arrive, but not once the newer ones do", async () => {
+  const push = await pushWorker();
+  const old = { title: "Codex", body: "Done", pane: 2, tag: "p2" };
+  expect(await push("h", old)).toEqual(["Codex"]);
+  // El relé no puede hacer pasar por aviso otro mensaje del equipo.
+  expect(await push("h", { ...old, t: "state" })).toEqual([]);
+  expect(await push("h", { ...old, pane: "2" })).toEqual([]);
+  expect(await push("h", null)).toEqual([]);
+  expect(await push("n", alert())).toEqual(["Claude"]);
+  expect(await push("h", old)).toEqual([]);
 });
 
 test("only static same-origin assets can populate the cache", async () => {
