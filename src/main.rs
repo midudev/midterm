@@ -100,6 +100,23 @@ fn use_config_language() {
     i18n::set_from(&config::Config::load().0.language);
 }
 
+fn cli_error(message: impl std::fmt::Display) -> ! {
+    #[cfg(windows)]
+    ffi::win32::attach_cli();
+    eprintln!("midterm: {message}");
+    std::process::exit(2);
+}
+
+// ConPTY necesita una ruta absoluta. Una carpeta explícita inválida debe fallar
+// antes de abrir la ventana, sin aplicar la ruta alternativa de una sesión antigua.
+fn cli_directory(dir: &std::path::Path) -> std::io::Result<PathBuf> {
+    let path = std::path::absolute(dir)?;
+    if !path.metadata()?.is_dir() {
+        return Err(std::io::ErrorKind::NotADirectory.into());
+    }
+    Ok(path)
+}
+
 fn main() {
     #[cfg(windows)]
     ffi::win32::harden_dll_search();
@@ -147,20 +164,19 @@ fn main() {
         match a.to_string_lossy().as_ref() {
             "--cwd" | "-d" | "--working-directory" => {
                 let Some(dir) = args.next().filter(|d| !d.is_empty()) else {
-                    #[cfg(windows)]
-                    ffi::win32::attach_cli();
-                    eprintln!("midterm: --cwd <directory>");
-                    std::process::exit(2);
+                    cli_error("--cwd <directory>");
                 };
-                cwd = Some(dir.into());
+                let path =
+                    cli_directory(dir.as_ref()).unwrap_or_else(|e| cli_error(format_args!("--cwd {dir:?}: {e}")));
+                cwd = Some(path);
             },
             #[cfg(windows)]
             "--shell" => {
-                let Some(shell) = args.next().and_then(|s| s.into_string().ok()) else { std::process::exit(2) };
+                let Some(shell) = args.next().and_then(|s| s.into_string().ok()).filter(|s| !s.is_empty()) else {
+                    cli_error("--shell <profile>");
+                };
                 if let Err(e) = pane::windows::resolve(&shell) {
-                    ffi::win32::attach_cli();
-                    eprintln!("midterm: {e}");
-                    std::process::exit(2);
+                    cli_error(e);
                 }
                 let _ = pane::windows::SHELL.set(shell);
             },
@@ -235,4 +251,20 @@ fn main() {
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("midterm: {e}");
     }
+}
+
+#[test]
+fn cli_requires_an_existing_directory_and_resolves_relative_paths() {
+    use std::io::ErrorKind;
+    use std::path::Path;
+
+    assert_eq!(cli_directory(Path::new(".")).unwrap(), std::env::current_dir().unwrap());
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("código & pruebas");
+    assert_eq!(cli_directory(&path).unwrap_err().kind(), ErrorKind::NotFound);
+    std::fs::write(&path, "file").unwrap();
+    assert_eq!(cli_directory(&path).unwrap_err().kind(), ErrorKind::NotADirectory);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert_eq!(cli_directory(&path).unwrap(), path);
 }

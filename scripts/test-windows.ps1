@@ -37,6 +37,8 @@ function Test-Cli([string]$Exe) {
     if ($licenses -notmatch 'Material Extensions') { throw 'Missing icon license' }
     if ($licenses -notmatch 'alacritty_terminal v') { throw 'Missing third-party notices' }
     $null = Invoke-MidtermCli $Exe '--cwd' 2
+    $null = Invoke-MidtermCli $Exe "--cwd ""$Exe""" 2
+    $null = Invoke-MidtermCli $Exe '--shell' 2
     $null = Invoke-MidtermCli $Exe '--finish-update' 2
     Write-Host "$out ($Arch)"
 }
@@ -63,7 +65,10 @@ function Test-Window([string]$Mode, [string]$Shell) {
     @("agent_tools = $tools", 'update_agents = false', 'check_updates = false', 'restore_session = false', 'animations = false') |
         Set-Content -Encoding ascii "$conf\config.toml"
     $shot = "$root\screen.ppm"
-    $psi = [Diagnostics.ProcessStartInfo]::new("$base.exe", "--shell $Shell --cwd ""$root""")
+    # Git Bash y su cliente MCP prueban una ruta relativa con espacios.
+    $cwd = if ($mcp) { Split-Path -Leaf $root } else { $root }
+    $psi = [Diagnostics.ProcessStartInfo]::new("$base.exe", "--shell $Shell --cwd ""$cwd""")
+    $psi.WorkingDirectory = Split-Path -Parent $root
     $psi.UseShellExecute = $false
     $psi.RedirectStandardError = $true
     foreach ($name in @('APPDATA','LOCALAPPDATA','XDG_CONFIG_HOME','USERPROFILE','HOME')) {
