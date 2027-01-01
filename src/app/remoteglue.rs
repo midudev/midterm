@@ -335,10 +335,11 @@ impl App {
                         self.remote_note(phone, &i18n::tf(S::RemoteQueued, &[&n]));
                         self.redraw_all();
                     }
-                } else if let Err(why @ (S::AgentAnswerFirst | S::AgentMayAsk)) = self.prompt_agent(id, &text) {
+                } else if let Err(why) = self.prompt_agent(id, &text) {
                     // Espera un permiso o una respuesta. A la cola no: solo avanza cuando acaba un
                     // turno, y al rechazar la petición el agente pasa a `idle` sin acabarlo.
-                    self.remote_unsent(phone, id, i18n::t(why), &text);
+                    let asks = matches!(why, S::AgentAnswerFirst | S::AgentMayAsk);
+                    self.remote_unsent(phone, id, i18n::t(if asks { why } else { S::RemoteClosed }), &text);
                 }
             },
             "answer" => {
