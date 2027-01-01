@@ -785,6 +785,7 @@ strings! {
 
     AboutTagline => "The macOS terminal built for coding with agents.\nNative, fast and lightweight — Rust, Metal & Alacritty.",
         "La terminal para macOS hecha para programar con agentes.\nNativa, rápida y ligera — Rust, Metal y Alacritty.";
+    ManualUrl => "https://github.com/midudev/midterm/blob/main/docs/manual.en.md", "https://github.com/midudev/midterm/blob/main/docs/manual.md";
     AboutManual => "Manual", "Manual";
     AboutIssues => "Report an Issue", "Informar de un problema";
     MenuRemote => "Remote Control…", "Control remoto…";

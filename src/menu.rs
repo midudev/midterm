@@ -17,7 +17,6 @@ mod macos;
 pub use macos::{install, rebuild, shortcut, show_about};
 
 pub const REPO_URL: &str = "https://github.com/midudev/midterm";
-pub const MANUAL_URL: &str = "https://github.com/midudev/midterm/blob/main/docs/manual.md";
 pub const ISSUES_URL: &str = "https://github.com/midudev/midterm/issues";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

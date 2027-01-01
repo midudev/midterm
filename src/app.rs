@@ -1740,7 +1740,7 @@ impl App {
             MenuAction::MoveTabToWindow => self.do_action(Action::MoveTabToWindow),
             MenuAction::NextPane => self.do_action(Action::NextPane),
 
-            MenuAction::OpenManual => platform::open(crate::menu::MANUAL_URL),
+            MenuAction::OpenManual => platform::open(i18n::t(S::ManualUrl)),
             MenuAction::ReportIssue => platform::open(crate::menu::ISSUES_URL),
             MenuAction::OpenGitHub => platform::open(crate::menu::REPO_URL),
         }

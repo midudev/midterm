@@ -3,7 +3,7 @@
 
 use winit::event_loop::EventLoopProxy;
 
-use super::{menus, Entry, Menu, MenuAction, Mods, Responder, Role, Target, Title, DOWN, ISSUES_URL, MANUAL_URL, REPO_URL, UP};
+use super::{menus, Entry, Menu, MenuAction, Mods, Responder, Role, Target, Title, DOWN, ISSUES_URL, REPO_URL, UP};
 use crate::i18n::{t, S};
 use crate::pane::UserEvent;
 
@@ -38,7 +38,7 @@ pub fn show_about() {
         version: env!("CARGO_PKG_VERSION"),
         build,
         tagline: t(S::AboutTagline),
-        links: &[("GitHub", REPO_URL), (t(S::AboutManual), MANUAL_URL), (t(S::AboutIssues), ISSUES_URL)],
+        links: &[("GitHub", REPO_URL), (t(S::AboutManual), t(S::ManualUrl)), (t(S::AboutIssues), ISSUES_URL)],
         copyright: "© 2026 midudev",
     };
     ffi::menu::show_about(&info);
