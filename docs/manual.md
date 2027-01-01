@@ -86,6 +86,8 @@ Con «Reducir movimiento» (Ajustes del Sistema → Accesibilidad) no se anima. 
 
 Lo que corría no sigue, pero las conversaciones de Claude Code se reanudan (`claude --resume` con su id de `~/.claude/sessions`). Cerrar la última ventana la descarta (solo se recuerda dónde estaba).
 
+**Salir en macOS lo cierra todo** (también al cerrar la última ventana), incluso lo que separaste del terminal: servidores de `tmux` y `screen`, procesos con `nohup` o `setsid` y demonios de los agentes. Reciben SIGTERM y, a los 3 segundos, SIGKILL los que sigan. Es a propósito: mientras quede alguno, el Dock enseña la app «Ejecutándose en segundo plano». Para que algo siga al salir, no lo arranques desde Midterm (por ejemplo, usa `launchd`) o déjalo en otra máquina. Cerrar una pestaña, un panel o una ventana, si queda otra, no los toca. En Linux, lo que separas del terminal sigue al salir.
+
 Se guarda en `session/`, dentro de la carpeta de datos de cada sistema (ver Configuración). Solo la primera instancia de Midterm recupera y guarda la sesión. Puedes desactivar la restauración con `restore_session = false`.
 
 Si Midterm no puede leer la sesión o la guardó una versión incompatible, te avisa y conserva la carpeta sin sobrescribirla. Para empezar de cero, cierra Midterm y mueve `session/` a un lugar privado. La copia puede contener texto sensible del terminal.
@@ -102,6 +104,7 @@ Se recarga al terminar cada comando y al volver a la ventana, y sigue al termina
 
 - `↑↓`/`j k` desplazan; `n`/`p`, cambio siguiente/anterior; `]`/`[` (o `⇥`), fichero siguiente/anterior.
 - `↩` pliega el fichero, `a` pliega o despliega todos y `e` despliega su contexto.
+- `s` acepta (*stage*) el fragmento marcado en el margen: el que tiene debajo el ratón o, si te mueves con el teclado, el primero que se ve. `X` lo descarta: la primera vez lo marca en rojo y la segunda lo confirma, porque no se puede deshacer. Un fichero sin seguimiento va a la papelera.
 - `f` lo amplía a toda la ventana (con la lista de ficheros) o lo acopla; su borde cambia el ancho.
 - `y` copia la ruta, `r` recarga y `Esc` cierra; `⌘⌥←/→` mueven el foco entre terminal y panel.
 - `midterm --diff` abre con el panel ya abierto.

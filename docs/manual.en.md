@@ -51,6 +51,8 @@ The start screen fills the window until you open a terminal or agent. Each pane 
 
 **Session restore** saves window positions and sizes, tabs, splits, tool panes, terminal output, colors and command blocks on quit, shutdown or logout. Each terminal reopens in its directory with a dated divider above the new prompt. Commands stop on quit. Claude Code conversations resume with `claude --resume` using the session ID in `~/.claude/sessions`. Closing the last window discards the session but remembers its position. The first running instance saves and restores your session in the `session/` folder inside your system’s data directory (see Configuration). Set `restore_session = false` to turn restoration off.
 
+**Quitting on macOS closes everything** (closing the last window quits too), including processes you detached from the terminal: `tmux` and `screen` servers, anything started with `nohup` or `setsid`, and agent daemons. They receive SIGTERM, and whatever is still running after 3 seconds receives SIGKILL. This is deliberate: while one of them is alive, the Dock shows the app as running in the background. To keep something running after you quit, start it outside Midterm (with `launchd`, for example) or on another machine. Closing a tab, a pane or any window but the last leaves detached processes alone. On Linux, detached processes keep running after you quit.
+
 If Midterm cannot read your session or detects an incompatible version, it warns you and leaves the saved folder intact. To start fresh, quit Midterm and move `session/` to a private location. The backup may contain sensitive terminal output.
 
 ### Git changes and project files
@@ -61,6 +63,7 @@ Press `⌘E` or click the branch or changes label to see the active repository�
 
 - Scroll with `↑↓` or `j k`. Move between changes with `n` and `p` or between files with `]`, `[` and `⇥`.
 - Press `↩` to toggle a file, `a` to toggle all files and `e` to expand context.
+- Press `s` to stage the hunk marked in the margin: the one under the pointer or, when you move with the keyboard, the first one in view. Press `X` to discard it. The first press marks it in red and the second confirms, because it can’t be undone. An untracked file goes to the Trash.
 - Press `f` to switch between docked and full-window views. In the latter, you also get a file list.
 - Copy a path with `y`, reload with `r` and close with `Esc`. Move focus with `⌘⌥←` and `⌘⌥→`.
 
