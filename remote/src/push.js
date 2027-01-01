@@ -3,6 +3,8 @@
 // para el servicio de avisos del navegador (Apple, Google, Mozilla).
 
 const enc = new TextEncoder();
+// RFC 8291 / 8188 con un solo registro de 4096 bytes: 86 de cabecera + 1 delimitador + 16 etiqueta.
+export const MAX_PUSH_PAYLOAD = 4096 - 86 - 17;
 
 export function b64url(bytes) {
   let s = '';
@@ -55,6 +57,7 @@ async function vapidHeader(endpoint, vapid, subject) {
  * (solo para comprobarlo con los vectores del RFC).
  */
 export async function encryptPayload(sub, payload, test) {
+  if (payload.byteLength > MAX_PUSH_PAYLOAD) throw new RangeError('Push payload too large');
   const uaPublic = unb64url(sub.keys.p256dh);
   const auth = unb64url(sub.keys.auth);
   const local = test?.local ?? (await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']));
@@ -101,6 +104,9 @@ export function validSub(sub) {
   if (typeof p256dh !== 'string' || !/^[A-Za-z0-9_-]{87}$/.test(p256dh)) return false;
   if (typeof auth !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(auth)) return false;
   try {
+    const pub = unb64url(p256dh);
+    const secret = unb64url(auth);
+    if (pub.length !== 65 || pub[0] !== 0x04 || secret.length !== 16) return false;
     const url = new URL(sub.endpoint);
     if (url.protocol !== 'https:' || url.port || url.username || url.password || url.hash || url.pathname === '/') return false;
     return PUSH_HOSTS.some((h) => url.hostname === h || url.hostname.endsWith('.' + h));

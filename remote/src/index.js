@@ -16,7 +16,8 @@ import { MAX_PHONES, ROOM, roleFor, withinBudget } from './policy.js';
 const ALL = '********';
 const MAX_SUBS = 8;
 const PUSH_PER_MINUTE = 30;
-const MAX_PUSH_DATA = 8192;
+const MAX_PUSH_DATA = 3800;
+const PUSH_DATA = /^[A-Za-z0-9_-]{39,3800}$/;
 const enc = new TextEncoder();
 
 export default {
@@ -44,19 +45,24 @@ export class Room extends DurableObject {
     if (!role) return new Response(null, { status: 403 });
     if (role === 'phone' && this.phones().length >= MAX_PHONES) return new Response(null, { status: 429 });
     const { 0: client, 1: server } = new globalThis.WebSocketPair();
-    const id = role === 'host' ? 'host' : newId();
+    const existingIds = role === 'phone' ? new Set(this.phones().map((p) => p.id)) : null;
+    const id = role === 'host' ? 'host' : uniqueId(existingIds);
     if (role === 'host') {
       // Un solo Mac por sala: el nuevo (otra ventana de midterm, una reconexión) manda.
       for (const old of this.ctx.getWebSockets('host')) old.close(4001, 'replaced');
     }
     this.ctx.acceptWebSocket(server, role === 'host' ? [role] : [role, id]);
-    server.serializeAttachment({ role, id, visible: true, name: url.searchParams.get('name')?.slice(0, 40) || '' });
+    server.serializeAttachment({ role, id, visible: true });
     if (role === 'host') {
-      server.send(JSON.stringify({ t: 'phones', list: this.phones() }));
-      this.toPhones({ t: 'host', on: true });
+      const list = this.phones();
+      server.send(JSON.stringify({ t: 'phones', list }));
+      const vapid = list.length ? await this.vapid() : null;
+      this.toPhones(vapid ? { t: 'host', on: true, vapid: vapid.publicKey } : { t: 'host', on: true });
     } else {
-      const vapid = await this.vapid();
-      server.send(JSON.stringify({ t: 'hello', id, host: this.host() != null, vapid: vapid.publicKey }));
+      const hasHost = this.host() != null;
+      // No crear almacenamiento persistente para salas aleatorias donde nunca ha entrado un Mac.
+      const vapid = hasHost ? await this.vapid() : await this.ctx.storage.get('vapid');
+      server.send(JSON.stringify({ t: 'hello', id, host: hasHost, vapid: vapid?.publicKey ?? null }));
       this.toHost({ t: 'phones', list: this.phones() });
     }
     return new Response(null, { status: 101, webSocket: client });
@@ -75,7 +81,7 @@ export class Room extends DurableObject {
         const to = new TextDecoder().decode(data.subarray(0, 8));
         const body = data.subarray(8);
         for (const p of this.ctx.getWebSockets('phone')) {
-          if (to === ALL || p.deserializeAttachment().id === to) safeSend(p, body);
+          if (p.readyState === WebSocket.OPEN && (to === ALL || p.deserializeAttachment()?.id === to)) safeSend(p, body);
         }
       } else {
         const host = this.host();
@@ -100,20 +106,23 @@ export class Room extends DurableObject {
         ws.serializeAttachment(me);
         this.toHost({ t: 'phones', list: this.phones() });
       } else if (m.t === 'sub' && validSub(m.sub)) {
+        if (this.host() == null && (await this.ctx.storage.get('vapid')) == null) return;
         const subs = (await this.ctx.storage.get('subs')) ?? [];
         const rest = subs.filter((s) => s.endpoint !== m.sub.endpoint);
         rest.unshift({ endpoint: m.sub.endpoint, keys: { p256dh: m.sub.keys.p256dh, auth: m.sub.keys.auth } });
         await this.ctx.storage.put('subs', rest.slice(0, MAX_SUBS));
         ws.send(JSON.stringify({ t: 'subbed' }));
-      } else if (m.t === 'unsub' && typeof m.endpoint === 'string') {
-        const subs = (await this.ctx.storage.get('subs')) ?? [];
-        await this.ctx.storage.put(
-          'subs',
-          subs.filter((s) => s.endpoint !== m.endpoint),
-        );
+      } else if (m.t === 'unsub' && typeof m.endpoint === 'string' && m.endpoint.length <= 1024) {
+        const subs = await this.ctx.storage.get('subs');
+        if (!subs?.length) return;
+        const next = subs.filter((s) => s.endpoint !== m.endpoint);
+        if (next.length === subs.length) return;
+        if (next.length) await this.ctx.storage.put('subs', next);
+        else await this.ctx.storage.delete('subs');
       }
     } else if (me.role === 'host') {
-      if (m.t === 'push' && typeof m.data === 'string' && m.data.length <= MAX_PUSH_DATA && this.pushAllowed()) await this.push(m);
+      if (m.t === 'push' && typeof m.data === 'string' && m.data.length <= MAX_PUSH_DATA && PUSH_DATA.test(m.data) && this.pushAllowed())
+        await this.push(m);
       else if (m.t === 'forget') await this.ctx.storage.deleteAll();
     }
   }
@@ -141,8 +150,9 @@ export class Room extends DurableObject {
       .filter((w) => w !== except && w.readyState === WebSocket.OPEN)
       .map((w) => {
         const a = w.deserializeAttachment();
-        return { id: a.id, visible: a.visible, name: a.name };
-      });
+        return a ? { id: a.id, visible: a.visible } : null;
+      })
+      .filter(Boolean);
   }
 
   toHost(m) {
@@ -199,17 +209,20 @@ export class Room extends DurableObject {
     if (dead.length) {
       // Puede haber cambiado la lista (incluso un "forget") mientras se enviaban los avisos.
       const current = await this.ctx.storage.get('subs');
-      if (current)
-        await this.ctx.storage.put(
-          'subs',
-          current.filter((s) => !dead.includes(s.endpoint)),
-        );
+      if (current) {
+        const next = current.filter((s) => !dead.includes(s.endpoint));
+        if (next.length) await this.ctx.storage.put('subs', next);
+        else await this.ctx.storage.delete('subs');
+      }
     }
   }
 }
 
-function newId() {
-  return b64url(crypto.getRandomValues(new Uint8Array(6)));
+function uniqueId(taken) {
+  let id;
+  do id = b64url(crypto.getRandomValues(new Uint8Array(6)));
+  while (taken?.has(id));
+  return id;
 }
 
 function safeSend(ws, data) {

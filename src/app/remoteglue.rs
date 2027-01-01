@@ -312,6 +312,9 @@ impl App {
             "answer" => {
                 if let Some(id) = pane {
                     let (Some(seen), Some(yes)) = (msg["seen"].as_str(), msg["yes"].as_bool()) else { return };
+                    if seen.len() > 16 * 1024 {
+                        return;
+                    }
                     let sent = self.respond_permission(id, yes, Some(seen.to_owned()));
                     if let Some(r) = &self.remote.link {
                         r.send(Some(phone), json!({ "t": "answered", "pane": id, "yes": yes, "sent": sent }));
@@ -545,6 +548,8 @@ impl App {
             (None, None) => agentstatus::state_text(&st).to_string(),
         };
         if let Some(r) = &self.remote.link {
+            let title = clip_push(&title, 120);
+            let body = clip_push(&body, 500);
             let tag = format!("p{pane}");
             r.push(json!({ "title": title, "body": body, "pane": pane, "tag": tag }), tag.clone());
         }
@@ -874,6 +879,17 @@ pub(super) fn draw_bar_button(ctx: &mut Ctx, r: Rect, remote: &RemoteState, over
     }
 }
 
+/// Recorta textos de avisos push por límite de caracteres (RFC 8291 impone un techo de 4 KiB).
+fn clip_push(s: &str, max_chars: usize) -> String {
+    let mut iter = s.chars();
+    let head: String = iter.by_ref().take(max_chars).collect();
+    if iter.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
 /// El nombre de un agente para la web (`claude`, `codex`…).
 fn agent_id(a: crate::agents::Agent) -> String {
     format!("{a:?}").to_lowercase()
@@ -1021,5 +1037,11 @@ mod tests {
         assert!(!allowed(&json!({"t":"answer","yes":true}), true, Some(1), None));
         assert!(!allowed(&json!({"t":"answer","seen":"question"}), true, Some(1), None));
         assert!(!allowed(&json!({"t":"answer","yes":"true","seen":"question"}), true, Some(1), None));
+    }
+
+    #[test]
+    fn push_text_is_clipped_cleanly_on_unicode_boundaries() {
+        assert_eq!(clip_push("hola", 10), "hola");
+        assert_eq!(clip_push("ñandú🚀extra", 6), "ñandú🚀…");
     }
 }

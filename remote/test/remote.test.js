@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from 'bun:test';
 import { Session } from '../public/session.js';
 import { ROOM, roleFor, withinBudget } from '../src/policy.js';
-import { b64url, sendPush, validSub, vapidKeys } from '../src/push.js';
+import { b64url, encryptPayload, MAX_PUSH_PAYLOAD, sendPush, validSub, vapidKeys } from '../src/push.js';
 import '../public/crypto.js';
 
 const { MTC } = self;
@@ -28,12 +28,18 @@ test('the saved pairing is non-extractable and interoperates with the native roo
   const bytes = await MTC.seal(pair.key, 'p', { t: 'hi' });
   expect(await MTC.open(pair.key, 'p', bytes)).toEqual({ t: 'hi' });
   await expect(MTC.open(pair.key, 'h', bytes)).rejects.toThrow();
+  await expect(MTC.open(pair.key, 'n', bytes)).rejects.toThrow();
+  const push = await MTC.seal(pair.key, 'n', { t: 'push' });
+  expect(await MTC.open(pair.key, 'n', push)).toEqual({ t: 'push' });
+  await expect(MTC.open(pair.key, 'h', push)).rejects.toThrow();
 });
 
 test('each session binds both directions to the greeting and orders its messages', () => {
   const s = new Session('phone_01');
   const hi = s.message({ t: 'hi' });
   const reply = { t: 'state', hello: hi.n, session: 'a'.repeat(22), seq: 1 };
+  // Rechaza mensajes sin sesión incluso antes del primer estado (sin degradación a versión vieja).
+  expect(s.accept({ t: 'state' })).toBe(false);
   expect(s.accept({ ...reply, hello: 'different' })).toBe(false);
   expect(s.accept(reply)).toBe(true);
   expect(s.accept(reply)).toBe(false);
@@ -80,7 +86,9 @@ test('relay budgets bound frame size, frequency and total bytes, then reset', ()
 });
 
 test('push only accepts known HTTPS providers with valid subscription fields', () => {
-  const keys = { p256dh: 'a'.repeat(87), auth: 'b'.repeat(22) };
+  const rawPub = new Uint8Array(65);
+  rawPub[0] = 0x04;
+  const keys = { p256dh: b64url(rawPub), auth: b64url(new Uint8Array(16)) };
   for (const host of ['fcm.googleapis.com', 'web.push.apple.com', 'updates.push.services.mozilla.com']) {
     expect(validSub({ endpoint: 'https://' + host + '/subscription', keys })).toBe(true);
   }
@@ -93,7 +101,18 @@ test('push only accepts known HTTPS providers with valid subscription fields', (
   ]) {
     expect(validSub({ endpoint, keys })).toBe(false);
   }
+  expect(validSub({ endpoint: 'https://web.push.apple.com/send', keys: { ...keys, p256dh: 'a'.repeat(87) } })).toBe(false);
   expect(validSub({ endpoint: 'https://web.push.apple.com/send', keys: { ...keys, auth: '' } })).toBe(false);
+});
+
+test('push enforces the RFC 8291 single-record payload limit', async () => {
+  const device = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const p256dh = b64url(await crypto.subtle.exportKey('raw', device.publicKey));
+  const keys = { p256dh, auth: b64url(crypto.getRandomValues(new Uint8Array(16))) };
+  const sub = { endpoint: 'https://web.push.apple.com/test', keys };
+  await expect(encryptPayload(sub, new Uint8Array(MAX_PUSH_PAYLOAD + 1))).rejects.toThrow(RangeError);
+  const encrypted = await encryptPayload(sub, new Uint8Array(MAX_PUSH_PAYLOAD));
+  expect(encrypted.byteLength).toBe(4096);
 });
 
 test('push validates stored destinations again and never follows redirects', async () => {

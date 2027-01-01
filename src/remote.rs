@@ -32,7 +32,7 @@ use serde_json::{json, Value};
 use winit::event_loop::EventLoopProxy;
 
 use crate::pane::UserEvent;
-use link::{Key, Msg, Ws, TO_HOST, TO_PHONE};
+use link::{Key, Msg, Ws, TO_HOST, TO_PHONE, TO_PUSH};
 use peers::Peers;
 use screen::Mirror;
 
@@ -136,13 +136,25 @@ fn save_to(path: &Path, s: &Saved) -> io::Result<()> {
 }
 
 pub fn relay_url(saved: &Saved) -> String {
-    std::env::var("MIDTERM_REMOTE_RELAY")
+    let raw = std::env::var("MIDTERM_REMOTE_RELAY")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| saved.relay.clone())
-        .unwrap_or_else(|| DEFAULT_RELAY.to_string())
-        .trim_end_matches('/')
-        .to_string()
+        .unwrap_or_else(|| DEFAULT_RELAY.to_string());
+    let trimmed = raw.trim().trim_end_matches('/');
+    // Normalizamos el host a minúsculas solo si la URL ya es un relé válido.
+    if link::valid_relay(trimmed) {
+        if let Some(u) = link::parse_url(trimmed) {
+            let scheme = if u.tls { "https" } else { "http" };
+            let default_port = if u.tls { 443 } else { 80 };
+            return if u.port == default_port {
+                format!("{scheme}://{}", u.host)
+            } else {
+                format!("{scheme}://{}:{}", u.host, u.port)
+            };
+        }
+    }
+    trimmed.to_string()
 }
 
 /// La dirección que abre el móvil (la del QR).
@@ -424,7 +436,10 @@ impl Net {
     }
 
     /// Lo que pide la App. Sin conexión, lo que iba al relé se pierde (el móvil lo pedirá).
-    fn commands(&mut self, mut ws: Option<&mut Ws>) {
+    /// Devuelve `false` si falló el envío por el WebSocket y conviene reconectar.
+    fn commands(&mut self, mut ws: Option<&mut Ws>) -> bool {
+        let mut ok = true;
+        let mut forgot = false;
         while let Ok(c) = self.rx.try_recv() {
             if self.link.strong_count() == 0 && !matches!(c, Cmd::Forget | Cmd::Stop) {
                 continue;
@@ -433,21 +448,30 @@ impl Net {
                 Cmd::Stop => self.stop = true,
                 Cmd::Send { to, msg } => {
                     if let Some(ws) = ws.as_deref_mut() {
-                        self.send(ws, to.as_deref(), msg);
+                        ok &= self.send(ws, to.as_deref(), msg);
                     }
                 },
-                Cmd::Push { msg, topic } => {
+                Cmd::Push { mut msg, topic } => {
+                    let mut nonce = [0u8; 9];
+                    if getrandom::fill(&mut nonce).is_err() {
+                        continue;
+                    }
+                    msg["t"] = Value::String("push".into());
+                    msg["ts"] = Value::from(chrono::Utc::now().timestamp_millis());
+                    msg["n"] = Value::String(link::b64(&nonce));
                     if let Some((ws, sealed)) =
-                        ws.as_deref_mut().zip(self.key.seal(TO_PHONE, msg.to_string().as_bytes()))
+                        ws.as_deref_mut().zip(self.key.seal(TO_PUSH, msg.to_string().as_bytes()))
                     {
                         let m = json!({ "t": "push", "data": link::b64(&sealed), "topic": topic });
-                        let _ = ws.send_text(&m.to_string());
+                        if ws.send_text(&m.to_string()).is_err() {
+                            ok = false;
+                        }
                     }
                 },
                 Cmd::View { phone, mut mirror } => {
                     if let Some(ws) = ws.as_deref_mut().filter(|_| self.peers.visible(&phone)) {
                         if let Some(f) = mirror.frame() {
-                            self.send(ws, Some(&phone), f);
+                            ok &= self.send(ws, Some(&phone), f);
                         }
                         self.views.insert(phone, (*mirror, Instant::now()));
                     }
@@ -457,21 +481,42 @@ impl Net {
                 },
                 Cmd::Forget => {
                     if let Some(ws) = ws.as_deref_mut() {
-                        let _ = ws.send_text(r#"{"t":"forget"}"#);
+                        if ws.send_text(r#"{"t":"forget"}"#).is_ok() {
+                            forgot = true;
+                        } else {
+                            ok = false;
+                        }
                     }
                 },
             }
         }
+        if forgot {
+            if let Some(ws) = ws {
+                let until = Instant::now() + Duration::from_millis(300);
+                while ws.wants_write() && Instant::now() < until {
+                    let (_, writable) = self.wait(Some(ws), until.saturating_duration_since(Instant::now()));
+                    if writable && ws.flush().is_err() {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+        }
+        ok
     }
 
-    fn send(&mut self, ws: &mut Ws, to: Option<&str>, mut msg: Value) {
+    fn send(&mut self, ws: &mut Ws, to: Option<&str>, mut msg: Value) -> bool {
+        let mut ok = true;
         self.peers.replies(to, &mut msg, |id, reply| {
             let Some(sealed) = self.key.seal(TO_PHONE, reply.to_string().as_bytes()) else { return };
             let mut out = Vec::with_capacity(8 + sealed.len());
             out.extend_from_slice(id.as_bytes());
             out.extend_from_slice(&sealed);
-            let _ = ws.send_binary(&out);
+            if ws.send_binary(&out).is_err() {
+                ok = false;
+            }
         });
+        ok
     }
 
     fn session(&mut self, ws: &mut Ws) {
@@ -496,22 +541,27 @@ impl Net {
             } else {
                 self.wait(Some(ws), timeout.max(Duration::from_millis(5)))
             };
+            // Procesar órdenes de la App antes de comprobar revocación garantiza que `Cmd::Forget`
+            // llegue al relé aunque `remote.json` ya se haya sobrescrito al revocar.
+            if !self.commands(Some(ws)) || self.stop {
+                return;
+            }
             if readable || last_check.elapsed() >= TICK {
                 if !self.authorized() {
                     return;
                 }
                 last_check = Instant::now();
             }
-            self.commands(Some(ws));
-            if self.stop {
-                return;
-            }
             if readable {
                 match ws.read() {
-                    Ok(msgs) => {
-                        last_rx = Instant::now();
+                    Ok((msgs, activity)) => {
+                        if activity {
+                            last_rx = Instant::now();
+                        }
                         for m in msgs {
-                            self.incoming(ws, m);
+                            if !self.incoming(ws, m) {
+                                return;
+                            }
                         }
                     },
                     Err(_) => return,
@@ -530,7 +580,9 @@ impl Net {
                 }
             }
             for (phone, f) in out {
-                self.send(ws, Some(&phone), f);
+                if !self.send(ws, Some(&phone), f) {
+                    return;
+                }
             }
             if now - last_ping >= PING {
                 last_ping = now;
@@ -548,13 +600,13 @@ impl Net {
         }
     }
 
-    fn incoming(&mut self, ws: &mut Ws, m: Msg) {
+    fn incoming(&mut self, ws: &mut Ws, m: Msg) -> bool {
         match m {
             Msg::Text(t) => {
                 if t == "pong" || t.len() > 8192 {
-                    return;
+                    return true;
                 }
-                let Ok(v) = serde_json::from_str::<Value>(&t) else { return };
+                let Ok(v) = serde_json::from_str::<Value>(&t) else { return true };
                 if v["t"] == "phones" {
                     let before = self.peers.phones();
                     self.peers.update(&v["list"]);
@@ -567,29 +619,34 @@ impl Net {
             },
             Msg::Binary(data) => {
                 if data.len() < 8 {
-                    return;
+                    return true;
                 }
-                let phone = String::from_utf8_lossy(&data[..8]).into_owned();
-                let Some(plain) = self.key.open(TO_HOST, &data[8..]) else { return };
-                let Ok(msg) = serde_json::from_slice::<Value>(&plain) else { return };
+                let Ok(phone) = std::str::from_utf8(&data[..8]) else { return true };
+                if !self.peers.is_connected(phone) {
+                    return true;
+                }
+                let phone = phone.to_owned();
+                let Some(plain) = self.key.open(TO_HOST, &data[8..]) else { return true };
+                let Ok(msg) = serde_json::from_slice::<Value>(&plain) else { return true };
                 if !self.peers.accept(&phone, &msg, chrono::Utc::now().timestamp_millis()) {
-                    return;
+                    return true;
                 }
                 if msg["t"] == "hi" {
                     self.event(Event::Phones(self.peers.phones()));
                 }
                 if msg["t"] == "more" {
                     // El historial lo da el propio hilo: no hace falta molestar a la App.
-                    let have = msg["have"].as_u64().unwrap_or(0) as usize;
+                    let have = msg["have"].as_u64().and_then(|v| usize::try_from(v).ok()).unwrap_or(usize::MAX);
                     let reply = self.views.get(&phone).filter(|(m, _)| msg["pane"].as_u64() == Some(m.pane as u64));
                     if let Some(r) = reply.map(|(m, _)| m.older(have)) {
-                        self.send(ws, Some(&phone), r);
+                        return self.send(ws, Some(&phone), r);
                     }
-                    return;
+                    return true;
                 }
                 self.event(Event::Msg { phone, msg });
             },
         }
+        true
     }
 }
 

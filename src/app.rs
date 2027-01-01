@@ -324,6 +324,8 @@ pub struct App {
     procs: procglue::ProcsState,
     /// Avisos de agentes dentro de la ventana enfocada, dónde se dibujaron y el que está bajo el ratón.
     notices: Vec<crate::smart::Notice>,
+    /// Último permiso respondido por panel (clave, `last_output`, instante) para evitar dobles Enter.
+    answered_permissions: HashMap<usize, (String, Option<Instant>, Instant)>,
     /// Versiones nuevas de los agentes que aún no se han enseñado (llegaron con midterm detrás).
     news: Vec<crate::updates::Updated>,
     notices_drawn: Vec<crate::smart::NoticeHit>,
@@ -568,6 +570,7 @@ impl App {
             ports: Default::default(),
             procs: Default::default(),
             notices: Vec::new(),
+            answered_permissions: HashMap::new(),
             news: Vec::new(),
             notices_drawn: Vec::new(),
             notice_hover: None,

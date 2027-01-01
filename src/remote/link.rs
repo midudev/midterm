@@ -9,7 +9,8 @@ use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 #[cfg(unix)]
 use std::os::fd::{AsFd, BorrowedFd};
-use std::time::Duration;
+use std::sync::atomic::{compiler_fence, Ordering};
+use std::time::{Duration, Instant};
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -17,10 +18,11 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD as B64};
 use base64::Engine;
 use sha2::{Digest, Sha256};
 
-/// Dirección de cada mensaje, como dato asociado del cifrado: el relé no puede devolverle a uno
-/// lo que él mismo mandó.
+/// Dirección y dominio de cada mensaje, como dato asociado del cifrado: el relé no puede
+/// devolverle a uno lo que él mismo mandó ni mezclar avisos push con tramas del WebSocket.
 pub const TO_PHONE: &[u8] = b"h";
 pub const TO_HOST: &[u8] = b"p";
+pub const TO_PUSH: &[u8] = b"n";
 
 const CONNECT_WAIT: Duration = Duration::from_secs(8);
 /// Lo más que se acepta de un mensaje (las órdenes del móvil son pequeñas).
@@ -34,6 +36,14 @@ const MAX_HEADERS: usize = 16 << 10;
 #[derive(Clone)]
 pub struct Key {
     raw: [u8; 32],
+}
+
+impl Drop for Key {
+    fn drop(&mut self) {
+        self.raw.fill(0);
+        std::hint::black_box(&self.raw);
+        compiler_fence(Ordering::SeqCst);
+    }
 }
 
 impl Key {
@@ -171,6 +181,7 @@ pub fn parse_url(url: &str) -> Option<Url> {
         Some((h, p)) if p.bytes().all(|b| b.is_ascii_digit()) => (h, p.parse().ok()?),
         _ => (authority, if tls { 443 } else { 80 }),
     };
+    let host = host.to_ascii_lowercase();
     if port == 0
         || host.len() > 253
         || host.split('.').any(|label| {
@@ -180,11 +191,11 @@ pub fn parse_url(url: &str) -> Option<Url> {
                 || label.ends_with('-')
                 || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         })
-        || (!tls && !matches!(host, "127.0.0.1" | "localhost"))
+        || (!tls && !matches!(host.as_str(), "127.0.0.1" | "localhost"))
     {
         return None;
     }
-    Some(Url { tls, host: host.to_string(), port, path: path.to_string() })
+    Some(Url { tls, host, port, path: path.to_string() })
 }
 
 /// El QR solo apunta al origen que sirve la PWA. HTTP se reserva para desarrollo local.
@@ -221,14 +232,34 @@ impl Ws {
     /// Abre el WebSocket (`url` con su ruta y consulta) y lo deja sin bloquear.
     pub fn connect(url: &str) -> io::Result<Ws> {
         let u = parse_url(url).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "URL"))?;
-        let addr = (u.host.as_str(), u.port)
-            .to_socket_addrs()?
-            .next()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "DNS"))?;
-        let tcp = TcpStream::connect_timeout(&addr, CONNECT_WAIT)?;
+        let addrs: Vec<_> = (u.host.as_str(), u.port).to_socket_addrs()?.take(8).collect();
+        if addrs.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "DNS"));
+        }
+        let deadline = Instant::now() + CONNECT_WAIT;
+        let mut last_err = None;
+        let mut tcp = None;
+        for addr in addrs {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                break;
+            }
+            match TcpStream::connect_timeout(&addr, rem) {
+                Ok(s) => {
+                    tcp = Some(s);
+                    break;
+                },
+                Err(e) => last_err = Some(e),
+            }
+        }
+        let tcp = tcp.ok_or_else(|| last_err.unwrap_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "connect")))?;
         tcp.set_nodelay(true)?;
-        tcp.set_read_timeout(Some(CONNECT_WAIT))?;
-        tcp.set_write_timeout(Some(CONNECT_WAIT))?;
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "connect"));
+        }
+        tcp.set_read_timeout(Some(rem))?;
+        tcp.set_write_timeout(Some(rem))?;
         let mut stream = if u.tls {
             let tls = native_tls::TlsConnector::builder()
                 .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
@@ -256,6 +287,11 @@ impl Ws {
         let mut buf = Vec::new();
         let mut chunk = [0u8; 1024];
         let end = loop {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "saludo"));
+            }
+            stream.tcp().set_read_timeout(Some(rem))?;
             let n = stream.read(&mut chunk)?;
             if n == 0 {
                 return Err(io::ErrorKind::UnexpectedEof.into());
@@ -271,8 +307,12 @@ impl Ws {
         if end > MAX_HEADERS || !std::str::from_utf8(&buf[..end]).is_ok_and(|head| valid_upgrade(head, &key)) {
             return Err(io::Error::other("WebSocket"));
         }
+        stream.tcp().set_read_timeout(None)?;
+        stream.tcp().set_write_timeout(None)?;
         stream.tcp().set_nonblocking(true)?;
-        Ok(Ws { stream, rbuf: buf[end..].to_vec(), wbuf: Vec::new(), buffered: true, partial: None })
+        let rbuf = buf[end..].to_vec();
+        let buffered = !rbuf.is_empty();
+        Ok(Ws { stream, rbuf, wbuf: Vec::new(), buffered, partial: None })
     }
 
     #[cfg(windows)]
@@ -328,8 +368,9 @@ impl Ws {
         Ok(())
     }
 
-    /// Lee todo lo que haya llegado y devuelve los mensajes completos. `Err` si se ha cerrado.
-    pub fn read(&mut self) -> io::Result<Vec<Msg>> {
+    /// Lee todo lo que haya llegado y devuelve los mensajes completos junto con si hubo tráfico
+    /// real del servidor. `Err` si se ha cerrado.
+    pub fn read(&mut self) -> io::Result<(Vec<Msg>, bool)> {
         let mut chunk = [0u8; 16 * 1024];
         let mut used = 0;
         while used < 64 * 1024 {
@@ -347,18 +388,18 @@ impl Ws {
         self.buffered = used >= 64 * 1024;
         let mut out = Vec::new();
         let mut offset = 0;
-        while let Some((fin, op, payload, used)) = parse_frame(&self.rbuf[offset..])? {
-            offset += used;
+        while let Some((fin, op, payload, consumed)) = parse_frame(&self.rbuf[offset..])? {
+            offset += consumed;
             match op {
                 0x8 => return Err(io::ErrorKind::ConnectionAborted.into()),
                 0x9 => self.send_frame(0xA, &payload)?,
                 0xA => {},
                 0x0 => {
                     let Some((_, buf)) = self.partial.as_mut() else { return Err(io::ErrorKind::InvalidData.into()) };
-                    buf.extend_from_slice(&payload);
-                    if buf.len() > MAX_MESSAGE {
+                    if buf.len().saturating_add(payload.len()) > MAX_MESSAGE {
                         return Err(io::Error::other("mensaje enorme"));
                     }
+                    buf.extend_from_slice(&payload);
                     if fin {
                         let (kind, data) = self.partial.take().expect("hay mensaje a medias");
                         out.push(message(kind, data)?);
@@ -372,7 +413,7 @@ impl Ws {
         }
         self.rbuf.drain(..offset);
         self.flush()?;
-        Ok(out)
+        Ok((out, used > 0 || offset > 0))
     }
 
     pub fn close(&mut self) {
@@ -479,6 +520,7 @@ mod tests {
         ] {
             assert!(!valid_relay(url), "{url}");
         }
+        assert_eq!(parse_url("https://My-Relay.Example:4443").map(|u| u.host), Some("my-relay.example".into()));
         assert_eq!(parse_url("wss://h").map(|u| (u.port, u.path)), Some((443, "/".into())));
         assert_eq!(parse_url("ftp://h"), None);
         assert_eq!(parse_url("https://"), None);
@@ -541,8 +583,13 @@ mod tests {
         let k = Key::random().unwrap();
         let sealed = k.seal(TO_PHONE, b"hola").unwrap();
         assert_eq!(k.open(TO_PHONE, &sealed).as_deref(), Some(&b"hola"[..]));
-        // Lo que va al móvil no vale como si viniera de él.
+        // Lo que va al móvil no vale como si viniera de él ni como aviso push.
         assert_eq!(k.open(TO_HOST, &sealed), None);
+        assert_eq!(k.open(TO_PUSH, &sealed), None);
+        let push = k.seal(TO_PUSH, b"aviso").unwrap();
+        assert_eq!(k.open(TO_PUSH, &push).as_deref(), Some(&b"aviso"[..]));
+        assert_eq!(k.open(TO_PHONE, &push), None);
+        assert_eq!(k.open(TO_HOST, &push), None);
         let mut bad = sealed.clone();
         bad[20] ^= 1;
         assert_eq!(k.open(TO_PHONE, &bad), None);

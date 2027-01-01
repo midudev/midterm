@@ -76,24 +76,33 @@
 
   const idbGet = async (k) => {
     const d = await db();
-    return new Promise((res, rej) => {
-      const r = d.transaction('kv').objectStore('kv').get(k);
-      r.onsuccess = () => res(r.result);
-      r.onerror = () => rej(r.error);
+    try {
+      return await new Promise((res, rej) => {
+        const tx = d.transaction('kv');
+        const r = tx.objectStore('kv').get(k);
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+        tx.onabort = () => rej(tx.error);
+      });
+    } finally {
       d.close();
-    });
+    }
   };
 
   const idbSet = async (k, v) => {
     const d = await db();
-    return new Promise((res, rej) => {
-      const tx = d.transaction('kv', 'readwrite');
-      if (v === undefined) tx.objectStore('kv').delete(k);
-      else tx.objectStore('kv').put(v, k);
-      tx.oncomplete = () => res();
-      tx.onabort = () => rej(tx.error);
+    try {
+      await new Promise((res, rej) => {
+        const tx = d.transaction('kv', 'readwrite');
+        if (v === undefined) tx.objectStore('kv').delete(k);
+        else tx.objectStore('kv').put(v, k);
+        tx.oncomplete = () => res();
+        tx.onerror = () => rej(tx.error);
+        tx.onabort = () => rej(tx.error);
+      });
+    } finally {
       d.close();
-    });
+    }
   };
 
   self.MTC = { b64url, unb64url, keyFromLink, pairing, room, importKey, seal, open, idbGet, idbSet };

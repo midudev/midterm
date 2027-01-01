@@ -520,25 +520,40 @@ impl App {
     /// el foco de donde está el usuario. `seen`: la pregunta tal como se ha visto (`ask_key`),
     /// en el aviso o en el móvil; `None` si quien contesta no la manda.
     pub(super) fn respond_permission(&mut self, pane: usize, approve: bool, seen: Option<String>) -> bool {
+        let now = Instant::now();
+        self.answered_permissions.retain(|_, (_, _, at)| now.saturating_duration_since(*at) < Duration::from_secs(10));
         let name = self.notices.iter().find(|n| n.pane == pane).map(|n| n.name.clone()).unwrap_or_default();
         let bytes = if approve { vec![b'\r'] } else { vec![0x1b] };
         // Solo si el agente sigue preguntando lo mismo: entre que se ve la pregunta (y más desde
         // el móvil) y se contesta, puede haber pasado a otro permiso o a la shell, y ese Enter
         // aprobaría otra orden o ejecutaría lo que hubiera escrito.
         let live = self.live_permission(pane);
-        let same =
-            live.as_ref().is_some_and(|w| seen.as_ref().is_none_or(|s| *s == ask_key(&w.text, w.detail.as_deref())));
+        let live_key = live.as_ref().map(|w| ask_key(&w.text, w.detail.as_deref()));
+        let last_output = self.panes.get(&pane).map(|p| p.shared.lock().last_output);
+        let duplicate = live_key.as_ref().is_some_and(|key| {
+            self.answered_permissions.get(&pane).is_some_and(|(prev_key, prev_out, at)| {
+                prev_key == key
+                    && (last_output == Some(*prev_out)
+                        || now.saturating_duration_since(*at) < Duration::from_millis(1500))
+            })
+        });
+        let same = !duplicate && live_key.as_ref().is_some_and(|key| seen.as_ref().is_none_or(|s| s == key));
         let sent = same
             && self.panes.get(&pane).is_some_and(|p| {
                 p.write(bytes);
                 true
             });
+        if sent {
+            if let Some(key) = live_key {
+                self.answered_permissions.insert(pane, (key, last_output.flatten(), now));
+            }
+        }
         if sent || live.is_none() {
             self.notices.retain(|n| n.pane != pane);
             crate::notify::clear(pane);
         } else {
             // Pregunta otra cosa: el aviso pasa a enseñarla.
-            self.sync_waiting_notices(Instant::now());
+            self.sync_waiting_notices(now);
         }
         if sent && !name.is_empty() {
             self.toast(i18n::tf(if approve { S::NoticeApproved } else { S::NoticeRejected }, &[&name]));

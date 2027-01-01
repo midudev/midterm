@@ -35,6 +35,12 @@ fn transform(bytes: &[u8], save: bool) -> io::Result<Vec<u8>> {
             return Ok(Vec::new());
         }
         let bytes = std::slice::from_raw_parts(result.pbData, result.cbData as usize).to_vec();
+        if !save {
+            for b in std::slice::from_raw_parts_mut(result.pbData, result.cbData as usize) {
+                std::ptr::write_volatile(b, 0);
+            }
+            std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+        }
         LocalFree(result.pbData.cast());
         Ok(bytes)
     }

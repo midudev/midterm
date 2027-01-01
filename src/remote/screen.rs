@@ -82,7 +82,7 @@ impl Mirror {
             // en el que la pantalla de antes encaja con la de ahora.
             k = shifted(&self.prev, &hashes, empty_hash());
         }
-        if k > MAX_SCROLL {
+        if k > MAX_SCROLL || k > hist {
             return Some(self.reset(term, cols, rows, alt, hist, cursor, hashes));
         }
         let colors = term.colors();
@@ -354,5 +354,22 @@ mod tests {
         assert_eq!(shifted(&[1, 2, 3, 4, 5], &[3, 4, 5, 6, 7], b), 2);
         // Solo filas en blanco no cuentan como desplazamiento.
         assert_eq!(shifted(&[1, 0, 0, 0, 0], &[0, 0, 0, 0, 9], b), 0);
+    }
+
+    #[test]
+    fn shifted_exceeding_history_resets_without_panicking() {
+        let cfg = Config { scrolling_history: 1, ..Config::default() };
+        let mut t = Term::new(cfg, &TermSize::new(20, 6), VoidListener);
+        let mut p: Processor<StdSyncHandler> = Processor::new();
+        p.advance(&mut t, b"h0\r\nl1\r\nl2\r\nl3\r\nl4\r\nl5\r\nl6");
+        assert_eq!(t.grid().history_size(), 1);
+        let prev: Vec<u64> = (0..6).map(|r| row_hash(&t, Line(r), None)).collect();
+        // Dos líneas nuevas con historial limitado a 1: la pantalla sube 2 filas pero `hist` sigue en 1.
+        p.advance(&mut t, b"\r\nl7\r\nl8");
+        assert_eq!(t.grid().history_size(), 1);
+        let now: Vec<u64> = (0..6).map(|r| row_hash(&t, Line(r), None)).collect();
+        let k = shifted(&prev, &now, empty_hash());
+        assert_eq!(k, 2);
+        assert!(k > t.grid().history_size());
     }
 }

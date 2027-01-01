@@ -20,8 +20,7 @@ pub(super) struct Peers {
 
 struct Peer {
     name: String,
-    // La primera versión de la web solo mandaba ts y n, sin identificador de transporte.
-    session: Option<Session>,
+    session: Session,
 }
 
 struct Session {
@@ -43,6 +42,10 @@ impl Peers {
 
     pub fn is_empty(&self) -> bool {
         self.active.is_empty()
+    }
+
+    pub fn is_connected(&self, id: &str) -> bool {
+        self.connected.contains_key(id)
     }
 
     pub fn visible(&self, id: &str) -> bool {
@@ -87,23 +90,18 @@ impl Peers {
         if self.seen.len() >= MAX_SEEN {
             return false;
         }
-        let bound = msg.get("phone").is_some();
-        if bound && msg["phone"].as_str() != Some(phone) {
+        if msg["phone"].as_str() != Some(phone) {
             return false;
         }
         if msg["t"] == "hi" {
-            if self.active.contains_key(phone) || msg.get("session").is_some() {
+            if self.active.contains_key(phone) || msg.get("session").is_some() || msg.get("seq").is_some() {
                 return false;
             }
-            let session = if bound {
-                let mut bytes = [0; 16];
-                if getrandom::fill(&mut bytes).is_err() {
-                    return false;
-                }
-                Some(Session { hello: n.to_owned(), id: link::b64(&bytes), received: 0, sent: 0 })
-            } else {
-                None
-            };
+            let mut bytes = [0; 16];
+            if getrandom::fill(&mut bytes).is_err() {
+                return false;
+            }
+            let session = Session { hello: n.to_owned(), id: link::b64(&bytes), received: 0, sent: 0 };
             let name = msg["name"]
                 .as_str()
                 .filter(|s| matches!(*s, "iPhone" | "iPad" | "Android" | "Navegador"))
@@ -114,15 +112,11 @@ impl Peers {
                 return false;
             }
             let Some(peer) = self.active.get_mut(phone) else { return false };
-            if let Some(s) = &mut peer.session {
-                let Some(seq) = msg["seq"].as_u64() else { return false };
-                if !bound || msg["session"].as_str() != Some(s.id.as_str()) || seq <= s.received {
-                    return false;
-                }
-                s.received = seq;
-            } else if bound || msg.get("session").is_some() || msg.get("seq").is_some() {
+            let Some(seq) = msg["seq"].as_u64() else { return false };
+            if msg["session"].as_str() != Some(peer.session.id.as_str()) || seq <= peer.session.received {
                 return false;
             }
+            peer.session.received = seq;
         }
         self.seen.insert(n.to_owned(), ts);
         true
@@ -134,12 +128,10 @@ impl Peers {
             if to.is_some_and(|id| id != phone) {
                 continue;
             }
-            if let Some(s) = &mut peer.session {
-                s.sent += 1;
-                msg["hello"] = Value::String(s.hello.clone());
-                msg["session"] = Value::String(s.id.clone());
-                msg["seq"] = Value::from(s.sent);
-            }
+            peer.session.sent += 1;
+            msg["hello"] = Value::String(peer.session.hello.clone());
+            msg["session"] = Value::String(peer.session.id.clone());
+            msg["seq"] = Value::from(peer.session.sent);
             send(phone, msg);
             if let Some(obj) = msg.as_object_mut() {
                 obj.remove("hello");
@@ -233,14 +225,20 @@ mod tests {
         let mut p = Peers::default();
         session(&mut p, "000000000001");
         p.update(&json!([{"id":ID,"visible":true},{"id":"phone_02","visible":true},{"id":"phone_03","visible":true}]));
-        assert!(p.accept("phone_02", &json!({"t":"hi","ts":NOW,"n":"000000000002"}), NOW));
+        // Un saludo sin identificador de transporte (sin sesión) se rechaza siempre.
+        assert!(!p.accept("phone_02", &json!({"t":"hi","ts":NOW,"n":"000000000002"}), NOW));
+        assert!(!p.accept("phone_02", &json!({"t":"hi","ts":NOW,"n":"000000000002","phone":"phone_02","seq":1}), NOW));
+        assert!(p.accept("phone_02", &json!({"t":"hi","ts":NOW,"n":"000000000002","phone":"phone_02"}), NOW));
         let mut recipients = Vec::new();
+        let mut sessions = Vec::new();
         p.replies(None, &mut json!({"t":"state"}), |id, m| {
-            assert_eq!(m["session"].is_string(), id == ID);
+            assert!(m["session"].is_string());
             recipients.push(id.to_owned());
+            sessions.push(m["session"].as_str().unwrap().to_owned());
         });
         crate::sort::ascending(&mut recipients);
         assert_eq!(recipients, [ID, "phone_02"]);
+        assert_ne!(sessions[0], sessions[1]);
         assert!(!p.accept("phone_02", &json!({"t":"view","ts":NOW,"n":"000000000003","phone":"phone_02"}), NOW));
     }
 }

@@ -23,8 +23,6 @@ export class Session {
 
   accept(m) {
     if (!m || typeof m !== 'object' || !this.hello) return false;
-    // Mac anterior a la negociación de sesión. Nunca cambiar de formato a mitad del enlace.
-    if (!('hello' in m || 'session' in m || 'seq' in m)) return !this.id;
     if (m.hello !== this.hello || typeof m.session !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(m.session)) return false;
     if (!Number.isSafeInteger(m.seq) || m.seq <= this.received) return false;
     if (this.id && this.id !== m.session) return false;

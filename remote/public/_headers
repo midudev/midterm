@@ -1,8 +1,12 @@
-# Cabeceras de la PWA (Workers Static Assets). La CSP de los scripts va en index.html, para que
-# también valga con `bun remote/dev.js`; aquí lo que solo funciona como cabecera: que ninguna web
-# meta la PWA en un iframe (donde podría engañarte para pulsar Aprobar).
+# Cabeceras de la PWA (Workers Static Assets). La CSP de los scripts va también en index.html,
+# para que valga con `bun remote/dev.js`; aquí reforzamos todo a nivel HTTP, incluyendo
+# frame-ancestors, HSTS, aislamiento de origen y permisos.
 /*
-  Content-Security-Policy: frame-ancestors 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'none'
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
   X-Frame-Options: DENY
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Resource-Policy: same-origin

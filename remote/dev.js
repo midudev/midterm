@@ -11,8 +11,13 @@ const roomOf = (name) => {
   if (!rooms.has(name)) rooms.set(name, { host: null, phones: new Map() });
   return rooms.get(name);
 };
-const phones = (r) => [...r.phones.values()].map((w) => ({ id: w.data.id, visible: w.data.visible, name: w.data.name }));
-const newId = () => Buffer.from(crypto.getRandomValues(new Uint8Array(6))).toString('base64url');
+const phones = (r) => [...r.phones.values()].map((w) => ({ id: w.data.id, visible: w.data.visible }));
+const uniqueId = (r) => {
+  let id;
+  do id = Buffer.from(crypto.getRandomValues(new Uint8Array(6))).toString('base64url');
+  while (r?.phones.has(id));
+  return id;
+};
 
 const server = Bun.serve({
   port: Number(process.env.PORT) || 8787,
@@ -28,9 +33,8 @@ const server = Bun.serve({
       const data = {
         room: m[1],
         role,
-        id: role === 'host' ? 'host' : newId(),
+        id: role === 'host' ? 'host' : uniqueId(rooms.get(m[1])),
         visible: true,
-        name: url.searchParams.get('name')?.slice(0, 40) || '',
         budget: {},
       };
       return srv.upgrade(req, { data }) ? undefined : new Response('WebSocket only', { status: 426 });
@@ -39,7 +43,12 @@ const server = Bun.serve({
     const path = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
     if (!/^[\w-]+\.(?:html|css|js|webmanifest|png)$/.test(path)) return new Response(null, { status: 404 });
     const file = Bun.file(dir + path);
-    const headers = { 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "frame-ancestors 'none'", 'Referrer-Policy': 'no-referrer' };
+    const headers = {
+      'X-Frame-Options': 'DENY',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "frame-ancestors 'none'",
+      'Referrer-Policy': 'no-referrer',
+    };
     return file.exists().then((ok) => (ok ? new Response(file, { headers }) : new Response(null, { status: 404 })));
   },
   websocket: {

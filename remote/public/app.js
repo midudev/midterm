@@ -233,7 +233,8 @@ async function boot() {
   }
   if (!pair?.key || !pair.room) return showPair(hash ? L.pairBad : '');
   if (old || pair === fromLink) await remember(pair);
-  if (initialPane != null) S.pendingOpen = Number(initialPane);
+  const parsedPane = initialPane != null ? Number(initialPane) : NaN;
+  if (Number.isSafeInteger(parsedPane) && parsedPane >= 0) S.pendingOpen = parsedPane;
   start(pair);
 }
 
@@ -302,7 +303,7 @@ function connect(now) {
   if (now) S.retry = 0;
   setLink('connecting');
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  const ws = new WebSocket(`${proto}://${location.host}/ws/${S.room}?role=phone&name=${encodeURIComponent(deviceName())}`);
+  const ws = new WebSocket(`${proto}://${location.host}/ws/${S.room}?role=phone`);
   ws.binaryType = 'arraybuffer';
   S.ws = ws;
   S.relay = false;
@@ -310,17 +311,24 @@ function connect(now) {
   S.session = null;
   S.hostOn = null;
   S.synced = false;
+  let lastRx = Date.now();
   ws.onopen = () => {
     if (S.ws !== ws) return;
     S.retry = 0;
+    lastRx = Date.now();
     clearInterval(beat);
-    beat = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send('ping'), 25000);
+    beat = setInterval(() => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      if (Date.now() - lastRx > 65_000) return ws.close();
+      ws.send('ping');
+    }, 25000);
     relaySend({ t: 'vis', v: document.visibilityState === 'visible' });
   };
   let incoming = Promise.resolve();
   let pendingBytes = 0;
   ws.onmessage = ({ data }) => {
     if (S.ws !== ws) return;
+    lastRx = Date.now();
     if (typeof data === 'string') return onRelay(data);
     const session = S.session;
     if (!session || data.byteLength < 29) return;
@@ -380,11 +388,13 @@ function onRelay(text) {
   if (m.t === 'hello' && !S.relay && /^[A-Za-z0-9_-]{8}$/.test(m.id)) {
     S.relay = true;
     S.myId = m.id;
-    S.vapid = m.vapid;
+    if (typeof m.vapid === 'string') S.vapid = m.vapid;
     setHost(m.host);
-    if (pushWanted()) subscribePush(true);
+    if (S.vapid && pushWanted()) subscribePush(true);
   } else if (m.t === 'host' && S.relay) {
+    if (typeof m.vapid === 'string') S.vapid = m.vapid;
     setHost(m.on);
+    if (m.on && S.vapid && pushWanted()) subscribePush(true);
   } else if (m.t === 'subbed') {
     renderNotifCard();
   }
@@ -418,11 +428,13 @@ async function onHost(buf, session) {
       onState(m);
       break;
     case 'logos':
-      for (const [id, svg] of Object.entries(m.svg)) {
-        if (typeof svg === 'string') S.logos.set(id, svg);
+      if (m.svg && typeof m.svg === 'object') {
+        for (const [id, svg] of Object.entries(m.svg)) {
+          if (typeof svg === 'string' && svg.length <= 65536 && S.logos.size < 64) S.logos.set(id, svg);
+        }
+        renderHome();
+        renderSessHead();
       }
-      renderHome();
-      renderSessHead();
       break;
     case 'screen':
       if (m.pane === S.view) term?.apply(m);
@@ -450,12 +462,12 @@ function setLink(state) {
 
 // ───────────────────────── Tema ─────────────────────────
 
-const hex = (n) => '#' + (n >>> 0).toString(16).padStart(6, '0');
+const hex = (n) => '#' + ((n & 0xffffff) >>> 0).toString(16).padStart(6, '0');
 
 function applyTheme(t) {
-  if (!t) return;
+  if (!t || typeof t !== 'object') return;
   const r = document.documentElement.style;
-  const set = (k, v) => v != null && r.setProperty(k, typeof v === 'number' ? hex(v) : v);
+  const set = (k, v) => typeof v === 'number' && Number.isFinite(v) && r.setProperty(k, hex(v));
   set('--bg', t.bg);
   set('--fg', t.fg);
   set('--chrome', t.chrome);
@@ -470,11 +482,15 @@ function applyTheme(t) {
   set('--term-fg', t.termFg ?? t.fg);
   document.documentElement.classList.toggle('light', !t.dark);
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta && t.bg != null) meta.content = hex(t.bg);
-  localStorage.setItem('mt.theme', JSON.stringify(t));
+  if (meta && typeof t.bg === 'number' && Number.isFinite(t.bg)) meta.content = hex(t.bg);
+  try {
+    localStorage.setItem('mt.theme', JSON.stringify(t));
+  } catch {}
 }
 
-applyTheme(JSON.parse(localStorage.getItem('mt.theme') || 'null'));
+try {
+  applyTheme(JSON.parse(localStorage.getItem('mt.theme') || 'null'));
+} catch {}
 
 // ───────────────────────── Estado de las sesiones ─────────────────────────
 
@@ -485,7 +501,7 @@ function onState(m) {
   S.mac = m.mac || S.mac;
   localStorage.setItem('mt.mac', S.mac);
   S.stateAt = Date.now();
-  for (const s of m.sessions) s.at = s.since != null ? Date.now() - s.since * 1000 : null;
+  for (const s of m.sessions) s.at = typeof s.since === 'number' && Number.isFinite(s.since) ? Date.now() - s.since * 1000 : null;
   S.sessions = m.sessions;
   if (JSON.stringify(m.theme) !== JSON.stringify(S.theme)) {
     S.theme = m.theme;
@@ -723,7 +739,7 @@ function sessionRow(s) {
 
 function askCard(s) {
   const a = s.ask || {};
-  const who = [s.name, subtitlePlace(s) !== s.name ? subtitlePlace(s) : null, s.topic && s.place ? null : null].filter(Boolean).join(' · ');
+  const who = [s.name, subtitlePlace(s) !== s.name ? subtitlePlace(s) : null].filter(Boolean).join(' · ');
   const detail = a.detail ? `<div class="detail ${a.mono ? 'mono' : ''}">${esc(a.detail)}</div>` : '';
   const actions = a.permission
     ? `<div class="actions"><button class="btn reject">${esc(L.reject)} <kbd>esc</kbd></button><button class="btn primary approve">${esc(L.approve)} <kbd>⏎</kbd></button></div>`
@@ -753,7 +769,6 @@ async function answer(id, yes, node) {
   node.dataset.pending = '1';
   // Solo el Mac sabe si seguía pendiente el mismo permiso. El estado llegará por separado.
   const sent = await send({ t: 'answer', pane: id, yes, seen });
-  if (sent && !S.session?.id) toast(L.sent);
   setTimeout(() => delete node.dataset.pending, sent ? 1500 : 0);
 }
 
@@ -1222,10 +1237,13 @@ function lineNode(line) {
     d.textContent = line;
     return d;
   }
+  if (!Array.isArray(line) || typeof line[0] !== 'string') return d;
   const text = line[0];
   let pos = 0;
   for (let i = 1; i < line.length; i++) {
+    if (!Array.isArray(line[i])) continue;
     const [len, fg, bg, fl] = line[i];
+    if (typeof len !== 'number' || len < 0) continue;
     const part = text.slice(pos, pos + len);
     pos += len;
     if (fg < 0 && bg < 0 && !fl) {
@@ -1420,41 +1438,47 @@ class Term {
 
   apply(m) {
     const L_ = this.lines;
+    const scroll = typeof m.scroll === 'number' && m.scroll > 0 ? Math.min(Math.trunc(m.scroll), 400) : 0;
     if (m.reset) {
+      const rows = Math.max(1, Math.min(500, Math.trunc(Number(m.rows) || 0)));
+      const cols = Math.max(1, Math.min(500, Math.trunc(Number(m.cols) || 0)));
       L_.textContent = '';
       this.exhausted = false;
       this.loading = false;
       this.hint.hidden = true;
       this.alt = !!m.alt;
-      this.rows = m.rows;
-      this.cols = m.cols;
+      this.rows = rows;
+      this.cols = cols;
       const frag = document.createDocumentFragment();
-      for (const line of m.hist || []) frag.append(lineNode(line));
-      for (let i = 0; i < m.rows; i++) frag.append(document.createElement('div'));
+      for (const line of Array.isArray(m.hist) ? m.hist.slice(-MAX_LINES) : []) frag.append(lineNode(line));
+      for (let i = 0; i < rows; i++) frag.append(document.createElement('div'));
       L_.append(frag);
       if (!m.fit) this.node.classList.add('nofit');
       else this.node.classList.toggle('nofit', !S.fit);
       this.atBottom = true;
-    } else if (m.scroll > 0) {
+    } else if (scroll > 0) {
       const frag = document.createDocumentFragment();
-      for (let i = 0; i < Math.min(m.scroll, this.rows); i++) frag.append(document.createElement('div'));
-      // Desplazado más de una pantalla: lo que pasó por medio no se vio; se marca con un hueco.
+      for (let i = 0; i < scroll; i++) frag.append(document.createElement('div'));
       L_.append(frag);
     }
     const base = L_.childElementCount - this.rows;
-    for (const [i, line] of m.set || []) {
-      const old = L_.children[base + i];
-      if (old) old.replaceWith(lineNode(line));
+    if (Array.isArray(m.set)) {
+      for (const entry of m.set) {
+        if (!Array.isArray(entry)) continue;
+        const [i, line] = entry;
+        const old = L_.children[base + i];
+        if (old) old.replaceWith(lineNode(line));
+      }
     }
     while (L_.childElementCount > MAX_LINES) L_.firstElementChild.remove();
     if (this.atBottom) this.stick();
-    else if (m.scroll > 0 || (m.set || []).length) this.jump.classList.add('show');
+    else if (scroll > 0 || (Array.isArray(m.set) && m.set.length)) this.jump.classList.add('show');
   }
 
   older(lines) {
     this.loading = false;
     this.hint.hidden = true;
-    if (!lines.length) {
+    if (!Array.isArray(lines) || !lines.length) {
       this.exhausted = true;
       return;
     }
@@ -1516,7 +1540,8 @@ function openSettings() {
   sheet.querySelector('.smaller').onclick = () => size(-1);
   sheet.querySelector('.bigger').onclick = () => size(1);
   sheet.querySelector('.unpair').onclick = async () => {
-    const unsubscribe = unsubscribePush();
+    // Enviar `unsub` al relé mientras el WebSocket sigue abierto antes de desconectar.
+    await Promise.race([unsubscribePush(), new Promise((resolve) => setTimeout(resolve, 1500))]);
     disconnect();
     try {
       await MTC.idbSet('key', undefined);
@@ -1526,7 +1551,6 @@ function openSettings() {
     for (const key of Object.keys(localStorage)) {
       if (key.startsWith('mt.')) localStorage.removeItem(key);
     }
-    await Promise.race([unsubscribe, new Promise((resolve) => setTimeout(resolve, 1500))]);
     location.replace(location.pathname);
   };
   // Deslizar hacia abajo para cerrar.

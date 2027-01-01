@@ -19,20 +19,21 @@ Mac (midterm) ──wss──▶ Worker /ws/<sala> ──▶ Durable Object «Ro
 - La sala son los primeros 16 bytes de `SHA-256("midterm-remote/room" ‖ clave)` en base64url.
   El identificador de sala permite enrutar mensajes. Midterm exige un saludo cifrado antes
   de considerar conectado el teléfono.
-- Los mensajes usan AES-256-GCM, `[nonce de 12 bytes][cifrado+etiqueta]`, con la dirección
-  (`h` hacia el móvil, `p` hacia el Mac) como dato asociado. El Mac filtra mensajes repetidos
-  y marcas de tiempo que difieran más de dos minutos de su reloj.
-- La web actual incluye el identificador de conexión en el saludo. El Mac devuelve el valor
-  aleatorio del saludo y un identificador de sesión nuevo. Cada extremo comprueba la sesión y
-  el número de secuencia creciente. Para que funcionen estas comprobaciones deben estar
-  actualizados los dos extremos. La versión anterior conserva el control por hora e identificador.
+- Los mensajes usan AES-256-GCM, `[nonce de 12 bytes][cifrado+etiqueta]`, con el dominio
+  (`h` del Mac al móvil, `p` del móvil al Mac y `n` para avisos push) como dato asociado.
+  El Mac filtra mensajes repetidos y marcas de tiempo que difieran más de dos minutos de su reloj.
+- La web incluye el identificador de conexión en el saludo. El Mac devuelve el valor
+  aleatorio del saludo y un identificador de sesión nuevo. Cada extremo exige siempre la
+  sesión y un número de secuencia estrictamente creciente (sin modo legado).
 - El relé antepone ocho bytes de identificador al enviar al Mac y los retira en el sentido
   contrario. Los frames de texto comunican presencia y avisos. Se admiten hasta ocho móviles
   por sala. Escribir requiere tener visible el panel elegido. Para aprobar o rechazar desde la
   lista, la pregunta y el detalle deben coincidir con la petición que sigue activa.
-- Los avisos Web Push usan VAPID por sala y cifrado RFC 8291. El contenido viaja además
-  cifrado con la clave del QR y lo descifra el service worker. Si algún móvil está mirando,
-  se omite el aviso. El proveedor debe estar en la lista de destinos HTTPS permitidos.
+- Los avisos Web Push usan VAPID por sala y cifrado RFC 8291 (en un registro ≤ 4096 bytes).
+  El contenido viaja además cifrado con la clave del QR bajo el dominio `n`, con marca de
+  tiempo e identificador aleatorio que el service worker valida contra repeticiones. Si algún
+  móvil está mirando, se omite el aviso. El proveedor debe estar en la lista de destinos HTTPS
+  permitidos, y el relé solo crea almacenamiento persistente cuando hay un Mac en la sala.
 
 ## Revocar el acceso
 

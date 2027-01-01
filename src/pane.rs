@@ -802,6 +802,9 @@ impl Pane {
         // Sin caracteres de control (salvo saltos y tabuladores): un ESC cerraría el pegado antes
         // de tiempo (`\e[201~`) y lo que sigue llegaría como teclas; un ^C o ^U, igual.
         let text: String = text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
+        if text.is_empty() {
+            return;
+        }
         let text = text.as_str();
         let bracketed = self.shared.lock().term.mode().contains(TermMode::BRACKETED_PASTE);
         if bracketed {
