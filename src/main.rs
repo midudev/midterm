@@ -26,6 +26,7 @@ mod draw;
 mod fileicons;
 mod filetree;
 mod font;
+mod gitsafe;
 mod goal;
 mod history;
 mod home;

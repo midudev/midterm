@@ -216,6 +216,7 @@ strings! {
     DiffReviewSent => "Sent {} review comments to agent", "{} comentarios enviados al agente";
     DiffHunkStaged => "Hunk staged", "Hunk aceptado (staged)";
     DiffHunkDiscarded => "Hunk discarded", "Hunk descartado";
+    DiffRepoFilter => "This repository runs its own Git filter on this file. Use git in the terminal.", "Este repositorio aplica su propio filtro de Git a este fichero. Usa git en la terminal.";
     DiffNoAgent => "No agent running in this tab to send the review to", "No hay ningún agente en marcha en esta pestaña al que enviar la revisión";
 
     // ── Click-to-Prompt (browser picker) ──

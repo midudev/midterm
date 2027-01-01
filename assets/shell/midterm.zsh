@@ -72,10 +72,41 @@ typeset -g _midterm_git_dir=
 
 _midterm_git_query() {
   emulate -L zsh
-  local out line head oid s
-  local -i files=0 add=0 del=0
-  local -a git_safe=(--no-optional-locks -c core.fsmonitor=false -c core.untrackedCache=false -c protocol.ext.allow=never)
-  if out=$(command git $git_safe status --porcelain=v2 --branch 2>/dev/null); then
+  local out line head oid s key var
+  local -i files=0 add=0 del=0 extended=0 n=0
+  # La configuración del repo la escribe quien lo hizo y puede llevar órdenes que `git status` y
+  # `git diff` ejecutan solos. Lo mismo que hace `src/gitsafe.rs` en la app: ni repos «bare» sin
+  # pedirlos, ni red, ni los filtros que defina el propio repo.
+  local -a git_safe=(--no-optional-locks -c core.fsmonitor=false -c core.untrackedCache=false -c safe.bareRepository=explicit)
+  local -a whole=(--no-ext-diff --no-textconv --ignore-submodules=dirty)
+  local -aU own all
+  local -x GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none
+  out=$(command git $git_safe config --show-scope --name-only --get-regexp '^(filter|lfs\.extension)\.' 2>/dev/null)
+  (( $? <= 1 )) || { print -r -- ''; return }
+  for line in ${(f)out}; do
+    key=${line#*$'\t'}
+    # Lo que no es tuyo es del repo (local, worktree y lo que incluyan).
+    [[ $line == (global|system|command)$'\t'* ]] && var= || var=repo
+    if [[ $key == filter.* ]]; then
+      all+=("${key%.*}")
+      [[ -n $var ]] && own+=("${key%.*}")
+    elif [[ -n $var ]]; then
+      extended=1  # Git LFS, aunque sea el tuyo, ejecutaría la extensión del repo
+    fi
+  done
+  (( extended )) && own=($all)
+  if (( $#own )); then
+    # Por el entorno: `-c` corta por el primer `=` y un filtro puede llamarse `a=b`.
+    n=${GIT_CONFIG_COUNT:-0}
+    for key in $own; do
+      for var in clean= smudge= process= required=false; do
+        local -x "GIT_CONFIG_KEY_$n=$key.${var%%=*}" "GIT_CONFIG_VALUE_$n=${var#*=}"
+        (( ++n ))
+      done
+    done
+    local -x GIT_CONFIG_COUNT=$n
+  fi
+  if out=$(command git $git_safe status --porcelain=v2 --branch --ignore-submodules=dirty 2>/dev/null); then
     for line in ${(f)out}; do
       case $line in
         ('# branch.oid '*) oid=${line#\# branch.oid } ;;
@@ -88,10 +119,10 @@ _midterm_git_query() {
     if (( files )); then
       local -a stats
       if [[ $oid == '(initial)' ]]; then
-        stats=("$(LC_ALL=C command git $git_safe diff --shortstat --cached 2>/dev/null)"
-               "$(LC_ALL=C command git $git_safe diff --shortstat 2>/dev/null)")
+        stats=("$(LC_ALL=C command git $git_safe diff --shortstat $whole --cached -- 2>/dev/null)"
+               "$(LC_ALL=C command git $git_safe diff --shortstat $whole -- 2>/dev/null)")
       else
-        stats=("$(LC_ALL=C command git $git_safe diff --shortstat HEAD 2>/dev/null)")
+        stats=("$(LC_ALL=C command git $git_safe diff --shortstat $whole HEAD -- 2>/dev/null)")
       fi
       for s in $stats; do
         [[ $s =~ '([0-9]+) insertion' ]] && (( add += match[1] ))

@@ -137,14 +137,8 @@ pub fn rel(root: &Path, path: &Path) -> Option<String> {
 // ───────────────────────── git ─────────────────────────
 
 fn git(root: &Path, args: &[&str], input: Option<&[u8]>) -> Option<Vec<u8>> {
-    let mut child = crate::os::command(crate::diff::git_bin()?)
-        .arg("--no-optional-locks")
-        .args(["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "protocol.ext.allow=never"])
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("LC_ALL", "C")
+    let mut child = crate::gitsafe::command(crate::diff::git_bin()?, root, args)
+        .ok()?
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -275,7 +269,9 @@ fn refresh(gen: u64, root: PathBuf, dirs: Vec<PathBuf>) -> Snapshot {
         .collect();
     let git = is_repo(&root)
         .then(|| {
-            let out = git(&root, &["-c", "core.quotepath=off", "status", "--porcelain=v1", "-z", "--branch"], None)?;
+            // Sin entrar en los submódulos: cada uno trae su configuración.
+            let args = ["-c", "core.quotepath=off", "status", "--porcelain=v1", "-z", "--branch", "--ignore-submodules=dirty"];
+            let out = git(&root, &args, None)?;
             let mut g = parse_status(&out);
             // Lo ignorado, de entre lo que se ve.
             let mut ask = Vec::new();

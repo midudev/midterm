@@ -249,16 +249,7 @@ pub(crate) fn git_bin() -> Option<&'static str> {
 
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let bin = git_bin().ok_or_else(|| t(if cfg!(target_os = "macos") { S::GitMissingMac } else { S::GitMissing }))?;
-    let out = crate::os::command(bin)
-        .arg("--no-optional-locks")
-        .args(["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "protocol.ext.allow=never"])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .stderr(Stdio::piped())
+    let out = crate::gitsafe::command(bin, dir, args)?
         .output()
         .map_err(|e| format!("git: {e}"))?;
     if !out.status.success() {
@@ -1026,6 +1017,11 @@ pub fn hunk_patch(file: &FileDiff, hi: usize) -> Option<String> {
 /// un único hunk del diff.
 pub fn apply_hunk(root: &Path, file: &FileDiff, hi: usize, stage: bool) -> Result<(), String> {
     use std::io::Write;
+    let bin = git_bin().ok_or_else(|| t(if cfg!(target_os = "macos") { S::GitMissingMac } else { S::GitMissing }))?;
+    // Con un filtro del repo (anulado en `gitsafe`), lo que se ve aquí no es lo que git guarda.
+    if (stage || file.status != Status::Untracked) && crate::gitsafe::filtered(bin, root, &file.path)? {
+        return Err(t(S::DiffRepoFilter).into());
+    }
     if file.status == Status::Untracked {
         if stage {
             git(root, &["add", "--", &file.path])?;
@@ -1045,16 +1041,9 @@ pub fn apply_hunk(root: &Path, file: &FileDiff, hi: usize, stage: bool) -> Resul
         }
     }
     let patch = hunk_patch(file, hi).ok_or_else(|| "invalid hunk".to_string())?;
-    let bin = git_bin().ok_or_else(|| t(if cfg!(target_os = "macos") { S::GitMissingMac } else { S::GitMissing }))?;
-    let mut cmd = crate::os::command(bin);
-    cmd.arg("--no-optional-locks")
-        .args(["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "protocol.ext.allow=never"])
-        .arg("-C")
-        .arg(root)
-        .args(["apply", "--unidiff-zero", if stage { "--cached" } else { "--reverse" }, "-"])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("LC_ALL", "C")
-        .stdin(Stdio::piped())
+    let args = ["apply", "--unidiff-zero", if stage { "--cached" } else { "--reverse" }, "-"];
+    let mut cmd = crate::gitsafe::command(bin, root, &args)?;
+    cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
