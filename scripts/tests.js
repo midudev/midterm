@@ -30,5 +30,5 @@ const rust =
 
 await Promise.all([
   ...rust,
-  run("Web, cliente remoto y MCP", [process.execPath, "test"]),
+  run("Web, cliente remoto y MCP", [process.execPath, "test", "--parallel=2"]),
 ]);

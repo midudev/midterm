@@ -795,9 +795,10 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         // El marcador y la respuesta a la señal deben escribirse una sola vez,
         // sin los búferes de `print` de zsh ni la configuración de la shell del usuario.
+        let script = "trap 'echo term' TERM; echo ok; for i in 1 2 3; do read -r -t 3; done";
         let mut child = Command::new("/bin/bash")
             .env_clear()
-            .args(["--noprofile", "--norc", "-c", "trap 'echo term' TERM; echo ok; for i in 1 2 3; do read -r -t 3; done"])
+            .args(["--noprofile", "--norc", "-c", script])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(OwnedFd::from(listener))

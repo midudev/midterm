@@ -76,7 +76,7 @@ jobs:
           wait "$mcp"
           wait "$notices"
       - name: Test the remote client, relay, browser tools, downloads and manual
-        run: bun test
+        run: bun test --parallel=2
       - name: Build the remote client and relay
         working-directory: remote
         run: bun run cf build
@@ -84,4 +84,4 @@ jobs:
         run: |
           bun check scripts/tests.js remote/cloudflare.config.ts remote/wrangler.config.ts
           bun lint remote/src remote/public remote/test scripts/mcp/*.js scripts/web.test.js scripts/licenses.js scripts/tests.js
-          bun fmt --check remote/package.json scripts/mcp/package.json scripts/web.test.js scripts/licenses.js scripts/tests.js remote/public/preferences.js remote/test/preferences.test.js remote/test/sw.test.js
+          bun fmt --check remote/package.json scripts/mcp/package.json scripts/mcp/page*.js scripts/web.test.js scripts/licenses.js scripts/tests.js remote/public/preferences.js remote/test/preferences.test.js remote/test/sw.test.js

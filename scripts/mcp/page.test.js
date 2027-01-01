@@ -1,37 +1,8 @@
-// cd scripts/mcp && bun install --frozen-lockfile && bun test. Solo las pruebas usan Happy DOM.
-import { afterEach, expect, test } from "bun:test";
-import { Window } from "happy-dom";
+// cd scripts/mcp && bun install --frozen-lockfile && bun test --parallel=2
+import { expect, test } from "bun:test";
+import { setupPage } from "./page-fixture.js";
 
-const source = await Bun.file(
-  new URL("../../src/app/mcppage.js", import.meta.url),
-).text();
-const load = new Function(
-  "window",
-  "document",
-  "NodeFilter",
-  "MutationObserver",
-  "performance",
-  "return (" + source + ")",
-);
-let window;
-
-function page(html) {
-  window = new Window({
-    settings: {
-      disableJavaScriptEvaluation: true,
-      disableJavaScriptFileLoading: true,
-      disableCSSFileLoading: true,
-    },
-  });
-  const { document, NodeFilter, MutationObserver, performance } = window;
-  document.body.innerHTML = html;
-  const m = load(window, document, NodeFilter, MutationObserver, performance);
-  return { m, document, snapshot: (options = {}) => m.snapshot(options).text };
-}
-
-afterEach(async () => {
-  await window.happyDOM.close();
-});
+const page = setupPage();
 
 test("la vista automática conserva los controles y evita repetir URL y etiquetas", () => {
   const links = Array.from(
@@ -321,7 +292,7 @@ test("los lotes conservan avisos, coincidencias parciales y errores de validaci�
 });
 
 test("una consulta de cambios vuelve a mostrar los datos de página tras un cambio de título o URL", () => {
-  const { m, document } = page(
+  const { m, document, window } = page(
     '<button>Guardar</button><aside role="status">Cargando</aside><div role="alert">Aviso</div>',
   );
   const first = m.snapshot({ mode: "auto" });
@@ -567,31 +538,4 @@ test("el traslado de un control en una página grande ocupa una sola referencia"
   expect(moved).toContain("Orden guardado");
   expect(moved).not.toContain("@e399");
   expect(snapshot({ mode: "diff" })).toBe("");
-});
-
-test("las vistas parciales de un formulario gigante cubren el mismo tramo aunque cambie el formato", () => {
-  const fields = Array.from(
-    { length: 5000 },
-    (_, i) =>
-      `<input value="privado ${i}" placeholder="Nombre de una persona en un formulario de ejemplo realmente muy largo, campo ${i}">`,
-  ).join("");
-  const { m, document } = page(fields);
-  const first = m.snapshot({ mode: "auto", max: 2400 });
-  expect(first.n).toBeLessThan(5000);
-  expect(first.text).toContain("partial");
-  expect(first.text).not.toContain("privado");
-  const same = m.snapshot({ mode: "auto", max: 1500 });
-  expect(same.n).toBe(first.n);
-  expect(same.text).toBe("");
-  const full = m.snapshot({ mode: "full", max: 1500 });
-  expect(full.n).toBe(first.n);
-  expect(full.text).toContain("privado");
-  const diff = m.snapshot({ mode: "diff", max: 1500 });
-  expect(diff.n).toBe(first.n);
-  expect(diff.text).toBe("No changes in partial view.");
-  const last = document.querySelector("input:last-child");
-  last.id = "ultimo";
-  expect(m.snapshot({ selector: "#ultimo", mode: "full" }).text).toContain(
-    "privado 4999",
-  );
 });

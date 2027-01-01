@@ -33,7 +33,7 @@ bun scripts/tests.js
 
 El comando mide cada grupo y muestra el detalle de los fallos. Añade `--verbose` para ver también las pruebas que pasan. La primera compilación usa un solo proceso de Cargo. Cuando ya existe el directorio `debug`, en macOS se inicia WebKit en paralelo con las pruebas unitarias de Rust.
 
-Para acotar una ejecución, usa `cargo test` para el paquete principal, `cargo test --workspace` para todos los crates y `bun test` para la web, el cliente remoto y MCP. Bun excluye las copias de `target/`, las herramientas descargadas del modelo y sus ejecuciones. Las pruebas de instalación, WSL, el vigilante y la evaluación del modelo se ejecutan por separado.
+Para acotar una ejecución, usa `cargo test` para el paquete principal, `cargo test --workspace` para todos los crates y `bun test --parallel=2` para la web, el cliente remoto y MCP. Los dos procesos de Bun permiten probar el formulario de 5000 campos mientras se ejecutan los demás archivos. Para depurar en serie, usa `bun test`. Se excluyen las copias de `target/`, las herramientas descargadas del modelo y sus ejecuciones. Las pruebas de instalación, WSL, el vigilante y la evaluación del modelo se ejecutan por separado.
 
 Para medir cuánto tardan los tests, repite el comando sin cambios y separa el tiempo de compilación (`Finished`) del de ejecución (`test result`). Usa `--profile production` para medir el rendimiento o el tamaño de lo que se publica.
 
