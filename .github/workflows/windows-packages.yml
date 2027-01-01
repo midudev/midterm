@@ -22,6 +22,8 @@ env:
 jobs:
   build:
     name: Windows ${{ matrix.arch }}
+    # release.sh sube main y la etiqueta a la vez. Solo la etiqueta genera los paquetes de la release.
+    if: github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'chore(release)') || github.event_name != 'push'
     strategy:
       fail-fast: false
       matrix:
@@ -34,13 +36,15 @@ jobs:
             target: aarch64-pc-windows-msvc
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Native MSVC toolchain
-        shell: pwsh
         run: |
           rustup toolchain install stable-${{ matrix.target }} --profile minimal --no-self-update
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -63,22 +67,25 @@ jobs:
         if: matrix.arch == 'x64'
         timeout-minutes: 4
         run: |
-          # Windows Server incluye WSL1. La distribución se crea solo en este runner.
-          $name = "MidtermCI-$env:GITHUB_RUN_ID"
-          $root = Join-Path $env:RUNNER_TEMP $name
+          # La distribución se crea solo en este runner.
+          $root = Join-Path $env:RUNNER_TEMP "MidtermCI-$env:GITHUB_RUN_ID"
           $image = 'https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/alpine-minirootfs-3.25.1-x86_64.tar.gz'
           Invoke-WebRequest $image -OutFile "$root.tar.gz"
           if ((Get-FileHash "$root.tar.gz").Hash -ne 'b1382140c8e6c1b83d2aa7a1e2f1ea96d049110e9e75f79ea64af63ec0fa5a53') {
             throw 'Unexpected Alpine image digest'
           }
-          wsl.exe --import $name $root "$root.tar.gz" --version 1
-          if ($LASTEXITCODE) { throw 'WSL import failed' }
-          try {
-            $env:MIDTERM_TEST_WSL_DISTRO = $name
-            cargo test --locked --bin midterm pane::windows::tests::wsl_conpty -- --exact --ignored
-            if ($LASTEXITCODE) { throw 'WSL terminal failed' }
-          } finally {
-            wsl.exe --unregister $name
+          foreach ($version in 1,2) {
+            $name = "MidtermCI-$env:GITHUB_RUN_ID-$version"
+            Write-Host "Testing WSL $version"
+            wsl.exe --import $name "$root-$version" "$root.tar.gz" --version $version
+            if ($LASTEXITCODE) { throw "WSL $version import failed" }
+            try {
+              $env:MIDTERM_TEST_WSL_DISTRO = $name
+              cargo test --locked --bin midterm pane::windows::tests::wsl_conpty -- --exact --ignored
+              if ($LASTEXITCODE) { throw "WSL $version terminal failed" }
+            } finally {
+              wsl.exe --unregister $name
+            }
           }
 
       - name: Build and verify the portable executable

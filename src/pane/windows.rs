@@ -301,7 +301,8 @@ mod tests {
                 let _ = writer.write_all(b"\x1b[1;1R");
             }
             output.push_str(&chunk);
-            if !sent && (output.contains("# ") || output.contains("$ ")) {
+            // ConPTY puede sustituir el espacio final del prompt por CSI 1 C.
+            if !sent && output.contains(['#', '$']) {
                 writer.write_all(b"printf 'midterm-wsl-%s\\n' $((6*7))\r").unwrap();
                 sent = true;
             }

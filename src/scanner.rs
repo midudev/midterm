@@ -818,6 +818,30 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn only_a_signed_absolute_directory_updates_the_pane() {
+        let mut s = Scanner::with_key(b"c0ffee".to_vec());
+        let (mut out, mut ev) = (Vec::new(), Vec::new());
+        for prompt in [
+            "k=bad;cwd=C:\\untrusted",
+            "cwd=C:\\missing",
+            "k=c0ffee;cwd=relative",
+            "k=c0ffee;cwd=C:\\inva\nlid",
+            "k=c0ffee;cwd=D:\\mi proyecto;test",
+        ] {
+            s.feed(format!("\x1b]133;A;{prompt}\x07").as_bytes(), &mut out, &mut ev);
+        }
+        let dirs: Vec<_> = ev
+            .into_iter()
+            .filter_map(|event| match event {
+                ScanEvent::Directory(path) => Some(path),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dirs, [std::path::PathBuf::from(r"D:\mi proyecto;test")]);
+    }
+
     #[test]
     fn command_needs_the_key() {
         // Lo que imprime un programa (`cat`, otra máquina por ssh) no conoce la clave: su orden no
