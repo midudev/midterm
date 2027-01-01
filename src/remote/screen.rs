@@ -28,6 +28,14 @@ const FIRST_HISTORY: usize = 300;
 pub const OLDER_PAGE: usize = 300;
 /// Si el texto sube más que esto entre dos vistazos, se empieza de cero.
 const MAX_SCROLL: usize = 400;
+/// Lo que puede ocupar un mensaje, entre filas de la pantalla e historial. El relé y el móvil
+/// cortan la conexión con los de más de 8 MiB, y al volver se mandaría otra vez lo mismo. Una
+/// pantalla de 500 × 200 con un color en cada celda ocupa unos 3 MB.
+const SCREEN_BYTES: usize = 4 << 20;
+const HISTORY_BYTES: usize = 1 << 20;
+/// Marcas que se mandan de cada celda (tildes sueltas, uniones de emojis). Las que se usan de
+/// verdad no pasan de diez; un programa puede amontonar miles.
+const MAX_MARKS: usize = 16;
 
 const BOLD: u8 = 1;
 const ITALIC: u8 = 2;
@@ -85,28 +93,28 @@ impl Mirror {
         if k > MAX_SCROLL || k > hist {
             return Some(self.reset(term, cols, rows, alt, hist, cursor, hashes));
         }
-        let colors = term.colors();
-        let mut set = Vec::new();
+        let mut changed = Vec::new();
         // Las que acaban de pasar al historial (de la más antigua a la más reciente).
         for j in (1..=k).rev() {
             let line = Line(-(j as i32));
             let before = (k - j < rows).then(|| self.prev.get(k - j).copied()).flatten();
             if before != Some(row_hash(term, line, None)) {
-                set.push(json!([-(j as i64), encode(term, line, &self.theme, colors, None)]));
+                changed.push((line, None));
             }
         }
         let blank = empty_hash();
         for (i, h) in hashes.iter().enumerate() {
             let before = self.prev.get(i + k).copied().unwrap_or(blank);
             if before != *h {
-                set.push(json!([i, encode(term, Line(i as i32), &self.theme, colors, cursor)]));
+                changed.push((Line(i as i32), cursor));
             }
         }
         self.prev = hashes;
         self.hist = hist;
-        if k == 0 && set.is_empty() {
+        if k == 0 && changed.is_empty() {
             return None;
         }
+        let set = screen_rows(term, &self.theme, changed);
         Some(json!({ "t": "screen", "pane": self.pane, "scroll": k, "set": set }))
     }
 
@@ -121,12 +129,8 @@ impl Mirror {
         cursor: Option<(usize, usize)>,
         hashes: Vec<u64>,
     ) -> Value {
-        let colors = term.colors();
-        let n = hist.min(FIRST_HISTORY);
-        let history: Vec<Value> =
-            (1..=n).rev().map(|j| encode(term, Line(-(j as i32)), &self.theme, colors, None)).collect();
-        let set: Vec<Value> =
-            (0..rows).map(|r| json!([r, encode(term, Line(r as i32), &self.theme, colors, cursor)])).collect();
+        let history = history_rows(term, &self.theme, 1, hist.min(FIRST_HISTORY));
+        let set = screen_rows(term, &self.theme, (0..rows).map(|r| (Line(r as i32), cursor)));
         (self.cols, self.rows, self.alt, self.hist, self.prev) = (cols, rows, alt, hist, hashes);
         json!({
             "t": "screen", "pane": self.pane, "reset": true, "cols": cols, "rows": rows, "alt": alt,
@@ -142,10 +146,52 @@ impl Mirror {
         let have = have.min(hist);
         let from = have + 1;
         let to = have.saturating_add(OLDER_PAGE).min(hist);
-        let lines: Vec<Value> =
-            (from..=to).rev().map(|j| encode(term, Line(-(j as i32)), &self.theme, term.colors(), None)).collect();
+        let lines = history_rows(term, &self.theme, from, to);
         json!({ "t": "older", "pane": self.pane, "lines": lines })
     }
+}
+
+/// Las filas que han cambiado, con su índice. Si juntas ocupan demasiado, las últimas van sin
+/// colores ni marcas.
+fn screen_rows<T>(
+    term: &Term<T>,
+    theme: &Theme,
+    rows: impl IntoIterator<Item = (Line, Option<(usize, usize)>)>,
+) -> Vec<Value> {
+    let mut left = SCREEN_BYTES;
+    let row = |(line, cursor): (Line, _)| {
+        let mut row = encode(term, line, theme, term.colors(), cursor);
+        if size(&row) > left {
+            row = plain(term, line);
+        }
+        left = left.saturating_sub(size(&row));
+        json!([line.0, row])
+    };
+    rows.into_iter().map(row).collect()
+}
+
+/// Las filas `from..=to` del historial (1 es la última), de la más antigua a la más nueva. Si
+/// ocupan demasiado van menos, pero siempre alguna: el móvil pide el resto al seguir subiendo.
+fn history_rows<T>(term: &Term<T>, theme: &Theme, from: usize, to: usize) -> Vec<Value> {
+    let mut left = HISTORY_BYTES;
+    let mut out = Vec::new();
+    for j in from..=to {
+        let row = encode(term, Line(-(j as i32)), theme, term.colors(), None);
+        let n = size(&row);
+        if n > left && !out.is_empty() {
+            break;
+        }
+        left = left.saturating_sub(n);
+        out.push(row);
+    }
+    out.reverse();
+    out
+}
+
+/// Lo que ocupa una fila en el mensaje, más o menos.
+fn size(row: &Value) -> usize {
+    let text = |v: &Value| v.as_str().map_or(0, str::len) + 8;
+    row.as_array().map_or_else(|| text(row), |parts| text(&parts[0]) + (parts.len() - 1) * 28)
 }
 
 /// Dónde está el cursor (fila, columna) si se ve.
@@ -203,9 +249,7 @@ fn row_hash<T>(term: &Term<T>, line: Line, cursor: Option<(usize, usize)>) -> u6
         hash_color(cell.fg, &mut h);
         hash_color(cell.bg, &mut h);
         cell.flags.bits().hash(&mut h);
-        if let Some(z) = cell.zerowidth() {
-            z.hash(&mut h);
-        }
+        marks(cell).hash(&mut h);
     }
     cur.hash(&mut h);
     h.finish()
@@ -218,6 +262,12 @@ fn hash_color(c: alacritty_terminal::vte::ansi::Color, h: &mut impl Hasher) {
         AnsiColor::Indexed(i) => (1u8, i as u16).hash(h),
         AnsiColor::Spec(rgb) => (2u8, rgb.r, rgb.g, rgb.b).hash(h),
     }
+}
+
+/// Las marcas que acompañan al carácter de la celda.
+fn marks(cell: &alacritty_terminal::term::cell::Cell) -> &[char] {
+    let all = cell.zerowidth().unwrap_or_default();
+    &all[..all.len().min(MAX_MARKS)]
 }
 
 fn blank_cell(cell: &alacritty_terminal::term::cell::Cell) -> bool {
@@ -281,9 +331,7 @@ fn encode<T>(term: &Term<T>, line: Line, theme: &Theme, colors: &Colors, cursor:
         let before = text.len();
         let ch = if cell.c == '\0' || cell.flags.contains(Flags::HIDDEN) { ' ' } else { cell.c };
         text.push(ch);
-        if let Some(z) = cell.zerowidth() {
-            text.extend(z.iter());
-        }
+        text.extend(marks(cell));
         let units = text[before..].encode_utf16().count();
         match runs.last_mut() {
             Some(r) if (r.1, r.2, r.3) == (fg, bg, fl) => r.0 += units,
@@ -296,6 +344,19 @@ fn encode<T>(term: &Term<T>, line: Line, theme: &Theme, colors: &Colors, cursor:
     let mut out = vec![Value::String(text)];
     out.extend(runs.into_iter().map(|(n, fg, bg, fl)| json!([n, fg, bg, fl])));
     Value::Array(out)
+}
+
+/// Una fila sin colores ni marcas.
+fn plain<T>(term: &Term<T>, line: Line) -> Value {
+    let row = &term.grid()[line];
+    let mut text = String::new();
+    for cell in (0..term.columns()).map(|c| &row[Column(c)]) {
+        if !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+            text.push(if cell.c == '\0' || cell.flags.contains(Flags::HIDDEN) { ' ' } else { cell.c });
+        }
+    }
+    text.truncate(text.trim_end().len());
+    Value::String(text)
 }
 
 #[cfg(test)]
@@ -345,6 +406,50 @@ mod tests {
         let arr = v.as_array().unwrap();
         assert_eq!(arr[0], json!("😀x"));
         assert_eq!(arr[1][0], json!(2));
+    }
+
+    #[test]
+    fn a_screen_full_of_marks_fits_in_one_message() {
+        // Cada celda lleva cientos de tildes sueltas: la pantalla entera pasaba de 8 MiB, que es
+        // donde el relé y el móvil cortan.
+        let cell = format!("a{}", "\u{301}".repeat(400));
+        let input = cell.repeat(100 * 120);
+        let t = term(100, 40, &input);
+        let th = theme();
+        assert_eq!(t.grid().history_size(), 80);
+        let bytes = |rows: &[Value]| json!(rows).to_string().len();
+        let set = screen_rows(&t, &th, (0..40).map(|r| (Line(r), None)));
+        let history = history_rows(&t, &th, 1, 80);
+        assert_eq!((set.len(), history.len()), (40, 80));
+        assert!(bytes(&set) + bytes(&history) < 1 << 20);
+        // Los emojis compuestos y las tildes de verdad llegan enteros.
+        let t = term(20, 1, "e\u{301} 👩\u{200d}\u{1f3fd} 🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}");
+        let row = encode(&t, Line(0), &th, t.colors(), None);
+        let text = row.as_str().unwrap_or_else(|| row[0].as_str().unwrap());
+        assert!(text.contains("e\u{301}") && text.contains("\u{e006e}\u{e0067}\u{e007f}"), "{text:?}");
+    }
+
+    #[test]
+    fn a_huge_screen_loses_its_colours_before_the_connection() {
+        // Un color distinto en cada celda de un terminal enorme.
+        let (cols, rows) = (500, 500);
+        let mut input = String::new();
+        for i in 0..cols * rows * 2 {
+            let (r, g, b) = (100 + i % 150, 100 + i / 150 % 150, 200);
+            input += &format!("\x1b[38;2;{r};{g};{b};48;2;{g};{r};{b}mx");
+        }
+        let t = term(cols, rows, &input);
+        let th = theme();
+        let set = screen_rows(&t, &th, (0..rows as i32).map(|r| (Line(r), None)));
+        assert_eq!(set.len(), rows);
+        assert!(set[0][1].is_array());
+        assert_eq!(set[rows - 1][1], json!("x".repeat(cols)));
+        // El historial va por partes: las más nuevas primero y luego el resto.
+        let first = history_rows(&t, &th, 1, FIRST_HISTORY);
+        assert!(!first.is_empty() && first.len() < FIRST_HISTORY);
+        assert!(!history_rows(&t, &th, first.len() + 1, rows).is_empty());
+        let message = json!({ "hist": first, "set": set }).to_string();
+        assert!(message.len() < 7 << 20, "{}", message.len());
     }
 
     #[test]
