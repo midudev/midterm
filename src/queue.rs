@@ -7,6 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
+use crate::agents::Agent;
 use crate::config::Color;
 use crate::draw::Ctx;
 use crate::font;
@@ -116,8 +117,19 @@ impl PromptQueue {
         true
     }
 
+    /// El prompt que sale al terminar un turno. Solo con un agente reconocido por su proceso: el
+    /// aviso de fin de turno es texto que puede escribir cualquiera (un `cat`, una web con `curl`),
+    /// y en una shell, un `ssh` o un REPL el mensaje y su Enter serían una orden. Si no lo hay, la
+    /// cola espera, a la vista en el pie del panel.
+    pub fn after_turn(&mut self, pane: usize, ok: bool, agent: Option<Agent>, waiting: bool) -> Option<String> {
+        if !ok || waiting || agent.is_none() {
+            return None;
+        }
+        self.pop_next(pane)
+    }
+
     /// Saca el siguiente prompt de la cola del panel (orden FIFO).
-    pub fn pop_next(&mut self, pane: usize) -> Option<String> {
+    fn pop_next(&mut self, pane: usize) -> Option<String> {
         let q = self.items.get_mut(&pane)?;
         let next = q.pop_front();
         if q.is_empty() {
@@ -364,6 +376,19 @@ mod tests {
         q.remove(1, 0); // quita "segundo"
         assert_eq!(q.pop_next(1).as_deref(), Some("tercero"));
         assert_eq!(q.pop_next(1), None);
+        assert_eq!(q.len(1), 0);
+    }
+
+    #[test]
+    fn prompts_go_out_by_themselves_only_to_an_idle_agent() {
+        let mut q = PromptQueue::new();
+        assert!(q.push(1, "rm -rf build y vuelve a compilar".into()));
+        // Sin agente (ya ha salido, o el aviso lo ha escrito otra cosa), el turno falló o pide permiso.
+        assert_eq!(q.after_turn(1, true, None, false), None);
+        assert_eq!(q.after_turn(1, false, Some(Agent::Claude), false), None);
+        assert_eq!(q.after_turn(1, true, Some(Agent::Claude), true), None);
+        assert_eq!(q.len(1), 1);
+        assert!(q.after_turn(1, true, Some(Agent::Claude), false).is_some());
         assert_eq!(q.len(1), 0);
     }
 

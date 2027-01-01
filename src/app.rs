@@ -1781,6 +1781,19 @@ impl App {
         ids.into_iter().find(|id| self.panes.get(id).is_some_and(|p| p.agent.is_some()))
     }
 
+    /// Mira qué agente hay en el panel (ver `Pane::refresh_agent`) y, si acaba de arrancar, apunta su
+    /// proyecto. Devuelve `true` si ha cambiado.
+    fn refresh_agent(&mut self, pane: usize) -> bool {
+        let Some(p) = self.panes.get_mut(&pane) else { return false };
+        if !p.refresh_agent() {
+            return false;
+        }
+        if let Some(dir) = p.agent.and_then(|_| p.cwd()) {
+            self.record_agent_project(&dir);
+        }
+        true
+    }
+
     /// Envía un prompt a un panel concreto (ver `Pane::send_prompt`).
     pub(super) fn send_prompt_to_pane(&self, pane: usize, text: &str) -> bool {
         let Some(p) = self.panes.get(&pane) else { return false };
@@ -4677,19 +4690,8 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 // Ha arrancado o terminado un agente (cambia el logo de su pestaña) o ha cambiado
                 // el tema de su conversación (Claude Code `/goal`, Antigravity).
-                let mut redraw = false;
-                let mut agent_cwd = None;
-                let agy_query = self.panes.get_mut(&pid).and_then(|p| {
-                    let changed = p.refresh_agent();
-                    if changed && p.agent.is_some() {
-                        agent_cwd = p.cwd();
-                    }
-                    redraw |= changed;
-                    p.refresh_goal(&mut redraw)
-                });
-                if let Some(dir) = agent_cwd {
-                    self.record_agent_project(&dir);
-                }
+                let mut redraw = self.refresh_agent(pid);
+                let agy_query = self.panes.get_mut(&pid).and_then(|p| p.refresh_goal(&mut redraw));
                 if let Some(query) = agy_query {
                     let proxy = self.proxy.clone();
                     std::thread::spawn(move || {
@@ -4817,18 +4819,21 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::AgentDone { pane, ok, secs } => {
                 // Si hay prompts encolados y el agente terminó bien (sin estar bloqueado pidiendo permiso),
                 // enviamos automáticamente el siguiente mensaje de la cola.
-                let blocked = self.panes.get(&pane).is_some_and(|p| {
-                    crate::agentstatus::status(&p.shared.lock(), p.agent, Instant::now())
-                        .is_some_and(|st| st.state == crate::agentstatus::State::Waiting)
+                // El agente se vuelve a mirar: puede haber salido ya, o no haberse mirado nunca si su
+                // pestaña no se ha visto.
+                if self.refresh_agent(pane) {
+                    self.redraw_all();
+                }
+                let (agent, waiting) = self.panes.get(&pane).map_or((None, false), |p| {
+                    let st = crate::agentstatus::status(&p.shared.lock(), p.agent, Instant::now());
+                    (p.agent, st.is_some_and(|st| st.state == crate::agentstatus::State::Waiting))
                 });
-                if ok && !blocked {
-                    if let Some(next) = self.queue.pop_next(pane) {
-                        if self.send_prompt_to_pane(pane, &next) {
-                            let left = self.queue.len(pane);
-                            self.toast(i18n::tf(S::QueueSent, &[&left]));
-                            self.redraw_all();
-                            return;
-                        }
+                if let Some(next) = self.queue.after_turn(pane, ok, agent, waiting) {
+                    if self.send_prompt_to_pane(pane, &next) {
+                        let left = self.queue.len(pane);
+                        self.toast(i18n::tf(S::QueueSent, &[&left]));
+                        self.redraw_all();
+                        return;
                     }
                 }
                 self.remote_agent_event(pane, Some((ok, secs)));
