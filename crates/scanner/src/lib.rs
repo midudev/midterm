@@ -108,7 +108,19 @@ enum State {
     StrEsc,
 }
 
+/// Lo que se guarda de un OSC: un título o un enlace no llegan ni de lejos.
 const MAX_OSC: usize = 16 * 1024;
+/// Lo que cabe en una copia al portapapeles (OSC 52), en base64: unos 6 MB de texto.
+const MAX_COPY: usize = 8 * 1024 * 1024;
+
+/// Lo más que puede ocupar el OSC que empieza por `osc`.
+fn osc_limit(osc: &[u8]) -> usize {
+    if osc.starts_with(b"52;") {
+        MAX_COPY
+    } else {
+        MAX_OSC
+    }
+}
 
 pub struct Scanner {
     state: State,
@@ -274,15 +286,10 @@ impl Scanner {
                         },
                     }
                 },
-                // OSC: se guarda (hasta MAX_OSC) y se decide al terminar si es nuestro.
+                // OSC: se guarda (hasta su tope) y se decide al terminar si es nuestro.
                 State::Osc => {
                     let end = memchr::memchr2(0x07, 0x1b, rest);
-                    let body = &rest[..end.unwrap_or(rest.len())];
-                    let room = MAX_OSC - self.osc.len();
-                    if body.len() > room {
-                        self.osc_overflow = true;
-                    }
-                    self.osc.extend_from_slice(&body[..body.len().min(room)]);
+                    self.osc_push(&rest[..end.unwrap_or(rest.len())]);
                     let Some(n) = end else { return &[] };
                     if rest[n] == 0x07 {
                         self.finish_osc(true, out, events);
@@ -323,12 +330,30 @@ impl Scanner {
         &input[start..end]
     }
 
+    /// Guarda un tramo del OSC en curso. El tope depende de cómo empieza, y el principio puede
+    /// llegar en este mismo tramo: se llena el de siempre y se vuelve a mirar.
+    fn osc_push(&mut self, mut body: &[u8]) {
+        while !body.is_empty() {
+            let room = osc_limit(&self.osc) - self.osc.len();
+            if room == 0 {
+                self.osc_overflow = true;
+                return;
+            }
+            let (now, rest) = body.split_at(body.len().min(room));
+            self.osc.extend_from_slice(now);
+            body = rest;
+        }
+    }
+
     fn finish_osc(&mut self, bel: bool, out: &mut Vec<u8>, events: &mut Vec<ScanEvent>) {
         // Los manejadores cambian las marcas. Préstales el contenido sin duplicarlo y
         // recupera el mismo buffer para la siguiente secuencia.
         let osc = std::mem::take(&mut self.osc);
         self.emit_osc(&osc, bel, out, events);
-        self.osc = osc;
+        // Una copia enorme no deja el buffer ocupado para siempre.
+        if osc.capacity() <= 4 * MAX_OSC {
+            self.osc = osc;
+        }
     }
 
     fn emit_osc(&mut self, osc: &[u8], bel: bool, out: &mut Vec<u8>, events: &mut Vec<ScanEvent>) {
@@ -350,6 +375,11 @@ impl Scanner {
                 events.push(ScanEvent::Progress(matches!(state, b"1" | b"3")));
                 return;
             }
+        }
+        // Una copia cortada no es lo que se quería copiar: antes de dejar a medias el
+        // portapapeles, se queda como estaba.
+        if self.osc_overflow && osc.starts_with(b"52;") {
+            return;
         }
         // Un OSC 8 ajeno con nuestro esquema también marcaría celdas.
         if osc.starts_with(b"8;") && osc.windows(MARK_SCHEME.len()).any(|w| w == MARK_SCHEME.as_bytes()) {
@@ -618,7 +648,7 @@ impl Scanner {
                     },
                     0x1b => self.state = State::OscEsc,
                     _ => {
-                        if self.osc.len() < MAX_OSC {
+                        if self.osc.len() < osc_limit(&self.osc) {
                             self.osc.push(b);
                         } else {
                             self.osc_overflow = true;
@@ -709,9 +739,9 @@ mod tests {
             for _ in 0..rnd(40) + 1 {
                 input.extend_from_slice(PIECES[rnd(PIECES.len())]);
             }
-            // Algún OSC enorme, para el límite de MAX_OSC.
+            // Algún OSC enorme, para los topes.
             if rnd(200) == 0 {
-                input.extend_from_slice(b"\x1b]0;");
+                input.extend_from_slice(if rnd(2) == 0 { b"\x1b]0;" } else { b"\x1b]52;c;" });
                 input.extend(std::iter::repeat_n(b'x', MAX_OSC + rnd(40)));
                 input.extend_from_slice(b"\x07fin");
             }
@@ -769,6 +799,20 @@ mod tests {
         let (out, ev) = run(&[input]);
         assert_eq!(out, input.to_vec());
         assert!(ev.is_empty());
+    }
+
+    #[test]
+    fn large_copies_arrive_whole_or_not_at_all() {
+        let copy = |n: usize| [b"\x1b]52;c;".as_slice(), &vec![b'Q'; n], b"\x07"].concat();
+        for n in [MAX_OSC - 5, MAX_OSC, 1024 * 1024, MAX_COPY - 5] {
+            let input = copy(n);
+            assert!(run(&[&input]).0 == input, "{n}");
+            assert!(run(&input.chunks(65_536).collect::<Vec<_>>()).0 == input, "{n} en trozos");
+        }
+        assert_eq!(run(&[b"a", &copy(MAX_COPY), b"b"]).0, b"ab");
+        // Lo demás conserva el tope de siempre.
+        let title = [b"\x1b]0;".as_slice(), &vec![b'x'; MAX_OSC], b"\x07"].concat();
+        assert_eq!(run(&[&title]).0.len(), MAX_OSC + 3);
     }
 
     #[test]

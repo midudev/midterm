@@ -1196,6 +1196,10 @@ fn reader_loop(
         }
 
         events.clear();
+        // Tras una copia enorme (OSC 52), la memoria vuelve.
+        if scratch.capacity() > 1024 * 1024 {
+            scratch = Vec::new();
+        }
         let out = scanner.filtered(&buf, &mut scratch, &mut events);
         // Antes de procesar el resto: las preguntas van seguidas de un DA1 que contesta el
         // emulador, y nuestras respuestas tienen que llegar antes que la suya (y en orden).
