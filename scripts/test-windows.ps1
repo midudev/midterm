@@ -41,6 +41,20 @@ function Test-Cli([string]$Exe) {
     Write-Host "$out ($Arch)"
 }
 
+function Remove-TestProfile([string]$Root) {
+    # ConPTY cierra la shell en otro hilo. Puede seguir usando su carpeta de trabajo
+    # unos instantes despues de que WaitForExit confirme el cierre de la ventana.
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while (Test-Path -LiteralPath $Root) {
+        try {
+            Remove-Item -Recurse -Force -LiteralPath $Root -ErrorAction Stop
+        } catch [IO.IOException], [UnauthorizedAccessException] {
+            if ($timer.ElapsedMilliseconds -ge 10000) { throw }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
+
 function Test-Window([string]$Mode, [string]$Shell) {
     $root = Join-Path ([IO.Path]::GetTempPath()) "Midterm test $([guid]::NewGuid())"
     $conf = New-Item -ItemType Directory -Force "$root\midterm"
@@ -134,7 +148,7 @@ unset bridge
         if (!$p.HasExited) { $p.Kill(); $p.WaitForExit() }
         if ($log.Wait(5000)) { Write-Host $log.Result }
         $p.Dispose()
-        Remove-Item -Recurse -Force -LiteralPath $root
+        Remove-TestProfile $root
     }
 }
 
@@ -193,7 +207,7 @@ function Test-PortableUpdate {
             if (!$proc.HasExited) { $proc.Kill(); $proc.WaitForExit() }
             $proc.Dispose()
         }
-        Remove-Item -Recurse -Force -LiteralPath $root
+        Remove-TestProfile $root
     }
 }
 
