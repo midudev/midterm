@@ -91,6 +91,9 @@ impl App {
             return;
         }
         let Call { client, tool, args, reply, .. } = call;
+        if !self.cfg.agent_tools {
+            return reply.send(Err("Agent tools are disabled in Midterm settings.".into()));
+        }
         // El panel del agente: el de la shell más cercana entre sus antecesores.
         let caller =
             client.chain.iter().find_map(|pid| self.panes.iter().find(|(_, p)| p.pid() == *pid).map(|(id, _)| *id));
@@ -303,7 +306,16 @@ impl App {
         let mark = view.map_or(0, WebView::network_mark);
         let console = view.map_or(0, WebView::console_mark);
         let url = match args["url"].as_str().map(str::trim).filter(|u| !u.is_empty()) {
-            Some(u) => Some(crate::webpane::normalize(u, &current).ok_or_else(|| format!("Not a URL: {u}"))?),
+            Some(u) => {
+                let norm = crate::webpane::normalize(u, &current).ok_or_else(|| format!("Not a URL: {u}"))?;
+                let allowed = norm.eq_ignore_ascii_case("about:blank")
+                    || norm.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://"))
+                    || norm.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://"));
+                if !allowed {
+                    return Err(format!("Unsupported URL scheme: {norm}"));
+                }
+                Some(norm)
+            },
             None => None,
         };
         let id = match (target, url) {

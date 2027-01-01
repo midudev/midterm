@@ -3,7 +3,7 @@
 El Worker de Cloudflare sirve la web del móvil (`public/`, una PWA sin compilar) y conecta
 los WebSockets mediante un Durable Object por sala. La clave viaja tras el `#` del enlace del QR.
 El navegador omite el fragmento al pedir la página. La PWA lo quita de la barra de direcciones
-y guarda una clave de Web Crypto no exportable en IndexedDB si el navegador lo permite.
+y guarda una clave de Web Crypto no exportable en IndexedDB si el navegador lo permite. Si el almacenamiento está bloqueado, la vinculación dura en la pestaña actual y se desactivan los avisos push.
 
 **El QR y el enlace dan control completo de las terminales.** Usa un origen HTTPS de confianza,
 dedicado a la PWA. El cifrado protege los mensajes en tránsito, pero el código que sirve ese
@@ -11,7 +11,7 @@ origen se ejecuta en el móvil y tiene acceso a los datos descifrados. El relé 
 las conexiones, su visibilidad y las suscripciones push. Evita registrar las rutas de las salas.
 
 ```
-Mac (midterm) ──wss──▶ Worker /ws/<sala> ──▶ Durable Object «Room» ◀──wss── móvil (PWA)
+Equipo (midterm) ──wss──▶ Worker /ws/<sala> ──▶ Durable Object «Room» ◀──wss── móvil (PWA)
 ```
 
 ## Protocolo
@@ -20,12 +20,12 @@ Mac (midterm) ──wss──▶ Worker /ws/<sala> ──▶ Durable Object «Ro
   El identificador de sala permite enrutar mensajes. Midterm exige un saludo cifrado antes
   de considerar conectado el teléfono.
 - Los mensajes usan AES-256-GCM, `[nonce de 12 bytes][cifrado+etiqueta]`, con el dominio
-  (`h` del Mac al móvil, `p` del móvil al Mac y `n` para avisos push) como dato asociado.
-  El Mac filtra mensajes repetidos y marcas de tiempo que difieran más de dos minutos de su reloj.
-- La web incluye el identificador de conexión en el saludo. El Mac devuelve el valor
+  (`h` del equipo al móvil, `p` del móvil al equipo y `n` para avisos push) como dato asociado.
+  El equipo filtra mensajes repetidos y marcas de tiempo que difieran más de dos minutos de su reloj.
+- La web incluye el identificador de conexión en el saludo. El equipo devuelve el valor
   aleatorio del saludo y un identificador de sesión nuevo. Cada extremo exige siempre la
   sesión y un número de secuencia estrictamente creciente (sin modo legado).
-- El relé antepone ocho bytes de identificador al enviar al Mac y los retira en el sentido
+- El relé antepone ocho bytes de identificador al enviar al equipo y los retira en el sentido
   contrario. Los frames de texto comunican presencia y avisos. Se admiten hasta ocho móviles
   por sala. Escribir requiere tener visible el panel elegido. Para aprobar o rechazar desde la
   lista, la pregunta y el detalle deben coincidir con la petición que sigue activa.
@@ -33,7 +33,7 @@ Mac (midterm) ──wss──▶ Worker /ws/<sala> ──▶ Durable Object «Ro
   El contenido viaja además cifrado con la clave del QR bajo el dominio `n`, con marca de
   tiempo e identificador aleatorio que el service worker valida contra repeticiones. Si algún
   móvil está mirando, se omite el aviso. El proveedor debe estar en la lista de destinos HTTPS
-  permitidos, y el relé solo crea almacenamiento persistente cuando hay un Mac en la sala.
+  permitidos, y el relé solo crea almacenamiento persistente cuando hay un equipo en la sala.
 
 ## Revocar el acceso
 
@@ -45,7 +45,7 @@ a enseñarlo con **Mostrar QR**.
 
 **Código nuevo** invalida el enlace para todos los móviles y mantiene el control activo con una
 clave nueva. Ambas opciones descartan los mensajes del móvil pendientes de la cola del agente.
-La desvinculación en el móvil solo borra el acceso de ese navegador. Mantén `remote.json` privado (0600).
+La desvinculación en el móvil solo borra el acceso de ese navegador. En macOS y Linux mantén `remote.json` privado (0600). Windows guarda `remote.dat` protegido con DPAPI.
 
 ## Desplegar
 

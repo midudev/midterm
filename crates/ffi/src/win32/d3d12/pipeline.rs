@@ -15,7 +15,14 @@ const SHADER: &[u8] = include_bytes!("../shader.hlsl");
 
 fn bytes(blob: &ID3DBlob) -> &[u8] {
     // SAFETY: el bytecode de D3DCompile/Serialize no cambia y vive tanto como el blob.
-    unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()) }
+    unsafe {
+        let len = blob.GetBufferSize();
+        let ptr = blob.GetBufferPointer().cast::<u8>();
+        if len == 0 || ptr.is_null() {
+            return &[];
+        }
+        std::slice::from_raw_parts(ptr, len)
+    }
 }
 
 fn compile(entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {

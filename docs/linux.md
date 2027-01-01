@@ -47,7 +47,7 @@ Los paquetes dejan el programa en `/usr/bin/midterm`, la fuente en `/usr/share/m
 
 ### Sin repositorio
 
-Cada versión deja también en [Releases](https://github.com/midudev/midterm/releases) los mismos paquetes sueltos, un AppImage y un `.tar.gz`, con sus sumas en `SHA256SUMS`, firmadas con la misma clave en `SHA256SUMS.asc`: `gpg --verify SHA256SUMS.asc SHA256SUMS` (con la clave importada) y luego `sha256sum -c SHA256SUMS --ignore-missing`. Con estos, las versiones nuevas hay que bajarlas a mano.
+Cada versión deja también en [Releases](https://github.com/midudev/midterm/releases) los mismos paquetes sueltos, un AppImage y un `.tar.gz`, con sus sumas en `SHA256SUMS`, firmadas con la misma clave en `SHA256SUMS.asc`: `gpg --verify SHA256SUMS.asc SHA256SUMS` (con la clave importada) y luego `sha256sum -c SHA256SUMS --ignore-missing`. Para AppImage y el binario portátil, el botón de actualización puede sustituir el ejecutable si tienes permiso de escritura y el sistema incluye `gpgv`. Comprueba la firma y la suma antes de reemplazarlo. Si instalas un paquete del sistema, usa el gestor de tu distribución.
 
 | Fichero | Para | Instalarlo |
 |---|---|---|
@@ -64,12 +64,14 @@ En arm64 son los mismos con `arm64` (el `.deb`) o `aarch64` (el resto).
 
 ### Desde el código
 
+Usa Rust 1.90 o posterior. El instalador compila con las versiones de `Cargo.lock`.
+
 ```sh
 sudo apt install build-essential pkg-config libfontconfig-dev libfreetype-dev libssl-dev   # Debian, Ubuntu, WSL
 ./scripts/install-linux.sh                 # compila y lo instala en ~/.local (PREFIX=… para otro sitio)
 ```
 
-Para desinstalarlo, ejecuta `./scripts/install-linux.sh --uninstall`.
+Para desinstalarlo, ejecuta `./scripts/install-linux.sh --uninstall`. Conserva las sesiones, los datos de usuario y la configuración. Si instalaste con un `PREFIX` personalizado, pasa la misma ruta al desinstalar.
 
 Deja el programa en `~/.local/bin/midterm`, la fuente Hack en `~/.local/share/midterm/fonts` (la busca al lado del binario, en `../share/midterm/fonts`), una entrada en el menú de aplicaciones y el icono.
 
@@ -166,7 +168,8 @@ Las dependencias de wgpu y pollster se declaran solo para Linux. El código de V
 
 ```sh
 scripts/linux.sh setup                                    # la primera vez: crea la máquina e instala Rust
-scripts/linux.sh test --workspace
+scripts/linux.sh test --workspace --locked
+scripts/linux.sh run scripts/test-install-linux.sh
 scripts/linux.sh clippy --all-targets --features bench
 scripts/linux.sh build --profile dev-fast --features bench
 scripts/linux.sh run python3 scripts/test-bash.py         # la integración con bash, en un PTY
@@ -212,7 +215,7 @@ Hay que compilar en la glibc más antigua que se admite: un binario hecho en Ubu
 ```sh
 docker run --rm -v "$PWD:/src:ro" -v midterm-pkg:/work -e CARGO_TARGET_DIR=/work/target ubuntu:22.04 bash -c '
   apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-    build-essential pkg-config curl ca-certificates file imagemagick libfontconfig-dev libfreetype-dev libssl-dev >/dev/null
+    build-essential pkg-config curl ca-certificates file imagemagick libfontconfig-dev libfreetype-dev libssl-dev libxkbcommon0 >/dev/null
   curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal >/dev/null && . ~/.cargo/env
   /src/scripts/package-linux.sh'
 ```

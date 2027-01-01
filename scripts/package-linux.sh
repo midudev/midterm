@@ -44,9 +44,6 @@ RUNTIME_VERSION=20251108
 
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 TARGET=$(realpath -m "${CARGO_TARGET_DIR:-target}")
-WORK="$TARGET/package"
-STAGE="$WORK/root"
-DIST="$TARGET/dist"
 TOOLS="$TARGET/package-tools"
 
 # Baja una herramienta si no está ya, y comprueba su suma.
@@ -59,58 +56,105 @@ fetch() {
   chmod +x "$out"
 }
 mkdir -p "$TOOLS"
-fetch "https://github.com/goreleaser/nfpm/releases/download/v$NFPM_VERSION/nfpm_${NFPM_VERSION}_$NFPM_TAR.tar.gz" \
-  "$NFPM_SHA" "$TOOLS/nfpm.tar.gz"
-tar -xzf "$TOOLS/nfpm.tar.gz" -C "$TOOLS" nfpm
+fetch_pids=()
+(
+  fetch "https://github.com/goreleaser/nfpm/releases/download/v$NFPM_VERSION/nfpm_${NFPM_VERSION}_$NFPM_TAR.tar.gz" \
+    "$NFPM_SHA" "$TOOLS/nfpm.tar.gz"
+  tar -xzf "$TOOLS/nfpm.tar.gz" -C "$TOOLS" nfpm
+) &
+fetch_pids+=($!)
 fetch "https://github.com/linuxdeploy/linuxdeploy/releases/download/$LINUXDEPLOY_VERSION/linuxdeploy-$ARCH.AppImage" \
-  "$LINUXDEPLOY_SHA" "$TOOLS/linuxdeploy"
+  "$LINUXDEPLOY_SHA" "$TOOLS/linuxdeploy" &
+fetch_pids+=($!)
 fetch "https://github.com/AppImage/appimagetool/releases/download/$APPIMAGETOOL_VERSION/appimagetool-$ARCH.AppImage" \
-  "$APPIMAGETOOL_SHA" "$TOOLS/appimagetool"
+  "$APPIMAGETOOL_SHA" "$TOOLS/appimagetool" &
+fetch_pids+=($!)
 # El runtime que va delante del AppImage (appimagetool lo bajaría sin fijar la versión).
 fetch "https://github.com/AppImage/type2-runtime/releases/download/$RUNTIME_VERSION/runtime-$ARCH" \
-  "$RUNTIME_SHA" "$TOOLS/runtime"
+  "$RUNTIME_SHA" "$TOOLS/runtime" &
+fetch_pids+=($!)
 
-[ -n "${NO_BUILD:-}" ] || cargo build --profile production --locked
+[ "${NO_BUILD:-0}" = 1 ] || cargo build --profile production --locked
+for pid in "${fetch_pids[@]}"; do wait "$pid"; done
+[[ "$("$TARGET/production/midterm" --version)" == "midterm $VERSION" ]] || {
+  echo "El binario no coincide con la versión $VERSION de Cargo.toml" >&2
+  exit 1
+}
 
 # Lo que se instala, como queda en /usr. Las fuentes van en share/midterm/fonts, donde las busca
 # el programa (al lado de bin/).
-rm -rf "$WORK" "$DIST"
+# No vaciar target/dist ni target/package. Se pueden compartir con otra
+# arquitectura o con un paquete de macOS que ya se ha notarizado.
+WORK=$(mktemp -d "$TARGET/midterm-package.XXXXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+STAGE="$WORK/root"
+DIST="$WORK/dist"
 mkdir -p "$STAGE/usr/bin" "$STAGE/usr/share/midterm/fonts" "$STAGE/usr/share/applications" "$DIST"
 install -m755 "$TARGET/production/midterm" "$STAGE/usr/bin/midterm"
 install -m644 assets/fonts/*.ttf assets/fonts/LICENSE-Hack.md "$STAGE/usr/share/midterm/fonts/"
 install -m644 assets/linux/midterm.desktop "$STAGE/usr/share/applications/"
 install -Dm644 LICENSE "$STAGE/usr/share/licenses/midterm/LICENSE"
+install -Dm644 assets/file-icons/LICENSE "$STAGE/usr/share/licenses/midterm/LICENSE-File-Icons.txt"
 install -Dm644 assets/linux/copyright "$STAGE/usr/share/doc/midterm/copyright"
+icon_pids=()
 for s in 512 256 128 64 48; do
   mkdir -p "$STAGE/usr/share/icons/hicolor/${s}x$s/apps"
-  convert assets/icon-1024.png -resize "${s}x$s" "$STAGE/usr/share/icons/hicolor/${s}x$s/apps/midterm.png"
+  convert assets/icon-1024.png -resize "${s}x$s" "$STAGE/usr/share/icons/hicolor/${s}x$s/apps/midterm.png" &
+  icon_pids+=($!)
 done
+for pid in "${icon_pids[@]}"; do wait "$pid"; done
 
-# .deb, .rpm y el de Arch (las rutas de nfpm.yaml son relativas a $WORK).
+# .deb, .rpm, Arch, AppImage y .tar.gz leen $STAGE y escriben salidas independientes: se generan a la vez.
 export VERSION NFPM_ARCH
+pkg_pids=()
 for packager in deb rpm archlinux; do
-  (cd "$WORK" && "$TOOLS/nfpm" package --config "$OLDPWD/assets/linux/nfpm.yaml" --packager "$packager" --target "$DIST/" >/dev/null)
+  (cd "$WORK" && "$TOOLS/nfpm" package --config "$OLDPWD/assets/linux/nfpm.yaml" --packager "$packager" --target "$DIST/" >/dev/null) &
+  pkg_pids+=($!)
 done
 
 # AppImage: linuxdeploy mete OpenSSL (que no traen todas las distribuciones con la misma versión)
 # y apunta el binario a él con RPATH, sin LD_LIBRARY_PATH que heredarían las shells de los
 # paneles. fontconfig, FreeType, Wayland y X11 son los del sistema.
-export APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1   # sin FUSE (contenedores); el binario ya va sin símbolos
-APPDIR="$WORK/AppDir"
-cp -a "$STAGE" "$APPDIR"
-(cd "$WORK" && "$TOOLS/linuxdeploy" --appdir "$APPDIR" --executable "$APPDIR/usr/bin/midterm" \
-  --desktop-file "$APPDIR/usr/share/applications/midterm.desktop" \
-  --icon-file "$APPDIR/usr/share/icons/hicolor/256x256/apps/midterm.png" >"$WORK/linuxdeploy.log" 2>&1) ||
-  { tail -20 "$WORK/linuxdeploy.log" >&2; exit 1; }
-(cd "$WORK" && env ARCH="$ARCH" "$TOOLS/appimagetool" --no-appstream --runtime-file "$TOOLS/runtime" "$APPDIR" \
-  "$DIST/Midterm-$VERSION-$ARCH.AppImage" >"$WORK/appimagetool.log" 2>&1) ||
-  { tail -20 "$WORK/appimagetool.log" >&2; exit 1; }
+(
+  export APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1   # sin FUSE (contenedores); el binario ya va sin símbolos
+  APPDIR="$WORK/AppDir"
+  cp -a "$STAGE" "$APPDIR"
+  (cd "$WORK" && "$TOOLS/linuxdeploy" --appdir "$APPDIR" --executable "$APPDIR/usr/bin/midterm" \
+    --desktop-file "$APPDIR/usr/share/applications/midterm.desktop" \
+    --icon-file "$APPDIR/usr/share/icons/hicolor/256x256/apps/midterm.png" >"$WORK/linuxdeploy.log" 2>&1) ||
+    { tail -20 "$WORK/linuxdeploy.log" >&2; exit 1; }
+  (cd "$WORK" && env ARCH="$ARCH" "$TOOLS/appimagetool" --no-appstream --runtime-file "$TOOLS/runtime" "$APPDIR" \
+    "$DIST/Midterm-$VERSION-$ARCH.AppImage" >"$WORK/appimagetool.log" 2>&1) ||
+    { tail -20 "$WORK/appimagetool.log" >&2; exit 1; }
+) &
+pkg_pids+=($!)
 
 # .tar.gz: bin/ y share/, para descomprimir donde se quiera.
 TARBALL="midterm-$VERSION-linux-$ARCH"
-mkdir -p "$WORK/$TARBALL"
-cp -a "$STAGE/usr/." "$WORK/$TARBALL/"
-tar -C "$WORK" -czf "$DIST/$TARBALL.tar.gz" "$TARBALL"
+(
+  mkdir -p "$WORK/$TARBALL"
+  cp -a "$STAGE/usr/." "$WORK/$TARBALL/"
+  tar -C "$WORK" -czf "$DIST/$TARBALL.tar.gz" "$TARBALL"
+) &
+pkg_pids+=($!)
+
+for pid in "${pkg_pids[@]}"; do wait "$pid"; done
+
+# Comprueba los dos formatos portátiles ya empaquetados en la máquina de destino.
+mkdir -p "$WORK/check"
+tar -C "$WORK/check" -xzf "$DIST/$TARBALL.tar.gz"
+export APPIMAGE_EXTRACT_AND_RUN=1 # Tampoco hay FUSE al probar el AppImage en CI.
+for bin in "$WORK/check/$TARBALL/bin/midterm" "$DIST/Midterm-$VERSION-$ARCH.AppImage"; do
+  [[ "$(timeout 60 "$bin" --version)" == "midterm $VERSION" ]] || { echo "No arranca $bin" >&2; exit 1; }
+  timeout 60 "$bin" --help >"$WORK/check/help"
+  grep -q -- '--cwd' "$WORK/check/help"
+  timeout 60 "$bin" --licenses >"$WORK/check/licenses"
+  grep -q 'Material Extensions' "$WORK/check/licenses"
+  grep -q 'alacritty_terminal v' "$WORK/check/licenses"
+  grep -q 'SIL OPEN FONT LICENSE' "$WORK/check/licenses"
+done
 
 (cd "$DIST" && sha256sum -- * >"SHA256SUMS-$ARCH")
 ls -la "$DIST"
+mkdir -p "$TARGET/dist"
+mv -f "$DIST"/* "$TARGET/dist/"

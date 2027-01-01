@@ -61,10 +61,10 @@ verify_download() (
 )
 
 wait_for_packages() {
-  local workflow="$1-packages.yml" run attempt
+  local workflow="$1-packages.yml" run
   echo "Esperando a que GitHub Actions adjunte los paquetes de $1…"
   # La ejecución puede tardar unos segundos en aparecer después del push.
-  for attempt in {1..30}; do
+  for _ in {1..30}; do
     run=$(gh run list --workflow "$workflow" --event push --commit "$release_commit" \
       --limit 10 --json databaseId,headBranch --jq "map(select(.headBranch == \"$tag\"))[0].databaseId // empty")
     if [ -n "$run" ]; then
@@ -76,23 +76,29 @@ wait_for_packages() {
   die "no ha arrancado $workflow para $tag"
 }
 
-check_packages() {
-  local assets arch deb name
+check_packages() (
+  local assets arch deb name tmp
+  local patterns=()
   assets=$(gh release view "$tag" --json assets --jq '.assets[].name')
   for arch in x86_64 aarch64; do
     if [ "$arch" = x86_64 ]; then deb=amd64; else deb=arm64; fi
-    for name in SHA256SUMS SHA256SUMS.asc \
-      "midterm_${version}-1_$deb.deb" "midterm-$version-1.$arch.rpm" \
+    for name in "midterm_${version}-1_$deb.deb" "midterm-$version-1.$arch.rpm" \
       "midterm-$version-1-$arch.pkg.tar.zst" "midterm-$version-1-$arch.pkg.tar.zst.sig" \
       "Midterm-$version-$arch.AppImage" "midterm-$version-linux-$arch.tar.gz"; do
       grep -Fxq "$name" <<<"$assets" || die "falta $name en $tag"
+      patterns+=(--pattern "$name")
     done
   done
-  for name in SHA256SUMS-windows SHA256SUMS-windows.asc \
+  for name in SHA256SUMS SHA256SUMS.asc SHA256SUMS-windows SHA256SUMS-windows.asc \
     "Midterm-$version-windows-"{x64,arm64}.{exe,msi}; do
     grep -Fxq "$name" <<<"$assets" || die "falta $name en $tag"
+    patterns+=(--pattern "$name")
   done
-}
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  gh release download "$tag" --dir "$tmp" "${patterns[@]}"
+  scripts/verify-packages.sh "$version" "$tmp"
+)
 
 # Se arma antes de tocar la versión. Tras el push, el borrador se puede retomar
 # con --publish y ya no se reescribe el historial local.
@@ -118,6 +124,8 @@ create_draft() {
   git merge-base --is-ancestor origin/main HEAD || die "main va por detrás de origin/main"
   git rev-parse -q --verify "refs/tags/$tag" >/dev/null && die "la versión $tag ya existe"
   check_signing
+  cargo test --locked --workspace --no-fail-fast
+  [ -z "$(git status --porcelain)" ] || die "ha cambiado el código durante las pruebas"
 
   base=$(git rev-parse HEAD)
   release_commit=
@@ -147,12 +155,14 @@ create_draft() {
   git push --quiet --atomic origin main "refs/tags/$tag"
   trap - EXIT INT TERM
 
-  # Linux o Windows pueden haber creado ya el borrador de esta misma etiqueta.
-  if gh release view "$tag" >/dev/null 2>&1; then
-    gh release edit "$tag" --notes-file "$dist/release-notes.md"
-  else
-    gh release create "$tag" --draft --verify-tag --title "Midterm $version" --notes-file "$dist/release-notes.md"
+  # Linux o Windows pueden crear el borrador entre la consulta y el alta.
+  if ! gh release view "$tag" >/dev/null 2>&1; then
+    gh release create "$tag" --draft --verify-tag --title "Midterm $version" --notes-file "$dist/release-notes.md" ||
+      gh release view "$tag" >/dev/null
   fi
+  [ "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true ] || die "$tag ya está publicada"
+  gh release edit "$tag" --notes-file "$dist/release-notes.md"
+  [ "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true ] || die "$tag ya está publicada"
   gh release upload "$tag" "$dist/$zip" "$dist/$zip.sha256" --clobber
   echo "✓ Borrador $tag listo. Para continuar manualmente, ./scripts/release.sh --publish $version"
 }
@@ -166,6 +176,7 @@ elif [ "$mode" = --tap ]; then
 fi
 
 if [ "$mode" = release ] || [ "$mode" = --draft ]; then
+  command -v gpg >/dev/null && command -v gpgv >/dev/null || die "instala GnuPG para verificar los paquetes"
   create_draft
   [ "$mode" != --draft ] || exit 0
   wait_for_packages linux

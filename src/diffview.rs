@@ -21,7 +21,7 @@ use winit::window::CursorIcon;
 
 use crate::config::{Color, Theme};
 use crate::diff::{DiffSet, FileDiff, Kind, Status};
-use crate::diffedit::{self, Edit, Motion, Pos, SaveError, StartError};
+use crate::diffedit::{self, Edit, Motion, Pos, SaveError, SaveMode, StartError};
 use crate::draw::{truncate, Ctx, SearchButton, SEARCH_CAP};
 use crate::font;
 use crate::i18n::{self, S};
@@ -466,10 +466,11 @@ impl DiffView {
     /// editando lo nuevo. Devuelve un aviso si no se ha podido guardar lo editado.
     pub fn set_data(&mut self, mut set: DiffSet) -> Option<String> {
         let same = self.set.as_ref().is_some_and(|s| s.root == set.root) && set.error.is_none();
-        let mut notice = None;
         if !same {
-            notice = self.stop_edit().err();
-            self.edit = None;
+            if let Err(message) = self.stop_edit() {
+                // Mantener el editor y la raíz originales hasta resolver el conflicto.
+                return Some(message);
+            }
         } else if let Some(e) = self.edit.as_mut() {
             let incoming = set.files.iter().position(|f| f.path == e.path);
             let disk = incoming.and_then(|i| set.files[i].source.as_ref()).map(|s| s.text());
@@ -520,7 +521,7 @@ impl DiffView {
             }
         }
         self.clamp();
-        notice
+        None
     }
 
     fn file_index(&self, path: &str) -> Option<usize> {
@@ -1051,16 +1052,16 @@ impl DiffView {
         }
     }
 
-    fn save(&mut self) -> Result<bool, String> {
-        // En el visor, la ruta del fichero ya es absoluta.
-        let root = match (&self.file, &self.set) {
-            (Some(_), _) => PathBuf::from("/"),
-            (None, Some(s)) => s.root.clone(),
+    fn save(&mut self, mode: SaveMode) -> Result<bool, String> {
+        let Some(e) = self.edit.as_mut() else { return Ok(false) };
+        let result = match (&self.file, &self.set) {
+            (Some(file), _) => e.save_file(&file.path, mode),
+            (None, Some(s)) => e.save(&s.root, mode),
             (None, None) => return Ok(false),
         };
-        let Some(e) = self.edit.as_mut() else { return Ok(false) };
-        e.save(&root).map_err(|err| match err {
+        result.map_err(|err| match err {
             SaveError::Changed => i18n::tf(S::DiffChangedOnDisk, &[&e.path]),
+            SaveError::Deleted => i18n::tf(S::DiffDeletedOnDisk, &[&e.path]),
             SaveError::Io(msg) => i18n::tf(S::DiffSaveFailed, &[&e.path, &msg]),
         })
     }
@@ -1072,7 +1073,7 @@ impl DiffView {
         if self.edit.is_none() {
             return Ok(false);
         }
-        let saved = self.save()?;
+        let saved = self.save(SaveMode::Automatic)?;
         if self.file.is_some() {
             // El visor de ficheros sigue editable.
             return Ok(saved);
@@ -1572,7 +1573,7 @@ impl DiffView {
         let e = self.edit.as_mut()?;
         match key {
             "s" => {
-                return Some(match self.save() {
+                return Some(match self.save(SaveMode::Explicit) {
                     Ok(_) => Intent::Redraw,
                     Err(msg) => Intent::Toast(msg),
                 })
@@ -2068,12 +2069,12 @@ impl DiffView {
                         ctx.text(L_TERM, g.sign_x, y, sign, mark.alpha(0.8), font::REGULAR);
                     }
                     let text = f.text(&l);
-                    let hide = diff_mask(ctx, &f.path, text);
+                    let hide: &[Range<usize>] = if ctx.redact { f.line_mask(li as usize) } else { &[] };
                     let cut = draw_code(
                         ctx,
                         &pal,
                         f.lang,
-                        &hide,
+                        hide,
                         text,
                         l.state,
                         f.emph(&l),
@@ -2098,12 +2099,12 @@ impl DiffView {
                 Row::Src(_, n) => {
                     let src = f.source.as_ref().unwrap();
                     draw_number(ctx, &g, y, n, pal.faint);
-                    let hide = diff_mask(ctx, &f.path, src.line(n));
+                    let hide: &[Range<usize>] = if ctx.redact { f.source_mask(n) } else { &[] };
                     let cut = draw_code(
                         ctx,
                         &pal,
                         f.lang,
-                        &hide,
+                        hide,
                         src.line(n),
                         src.state(n),
                         &[],
@@ -2911,14 +2912,6 @@ fn group(n: usize) -> String {
     out
 }
 
-fn diff_mask(ctx: &Ctx, path: &str, text: &str) -> Vec<Range<usize>> {
-    if !ctx.redact {
-        return Vec::new();
-    }
-    let chars: Vec<_> = text.chars().collect();
-    crate::redact::find_file(&[&chars], path).pop().unwrap_or_default()
-}
-
 /// Dibuja una línea coloreada. `at` = (x, y, x donde se corta). Devuelve true si no ha cabido entera.
 #[allow(clippy::too_many_arguments)]
 fn draw_code(
@@ -3333,8 +3326,7 @@ new file mode 100644
 
     /// El visor de un fichero en disco, ya leído (abierto en la línea 2).
     fn page(name: &str, text: &str) -> (DiffView, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("midterm-page-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::Builder::new().prefix(&format!("midterm-page-{name}-")).tempdir().unwrap().keep();
         let path = dir.join("notas.md");
         std::fs::write(&path, text).unwrap();
         let mut v = DiffView::for_source(0, path.clone(), Some(2));
@@ -3403,16 +3395,53 @@ new file mode 100644
     }
 
     #[test]
+    fn switching_repositories_cannot_discard_or_confirm_conflicting_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("a.txt");
+        let mut v = view();
+        let set = v.set.as_mut().unwrap();
+        set.root = root.path().into();
+        std::fs::write(&path, set.files[0].source.as_ref().unwrap().text()).unwrap();
+        v.begin_edit(0, Pos::new(0, 0)).unwrap();
+        v.edit_text("ours ");
+        std::fs::write(&path, "external change\n").unwrap();
+        for _ in 0..2 {
+            assert!(v.set_data(view().set.take().unwrap()).is_some());
+            assert_eq!(v.set.as_ref().unwrap().root, root.path());
+            assert!(v.edit.as_ref().unwrap().dirty());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "external change\n");
+        }
+        assert_eq!(v.edit_cmd("s", false, None), Some(Intent::Redraw));
+        assert!(std::fs::read_to_string(&path).unwrap().starts_with("ours l1"));
+    }
+
+    #[test]
+    fn closing_a_page_does_not_confirm_overwriting_an_external_change() {
+        let (mut v, path) = page("conflict", "uno\ndos\n");
+        v.edit_text("cambio ");
+        std::fs::write(&path, "versión externa\n").unwrap();
+        assert!(v.stop_edit().is_err());
+        assert!(v.stop_edit().is_err());
+        assert!(v.editing());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "versión externa\n");
+        assert_eq!(v.edit_cmd("s", false, None), Some(Intent::Redraw));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "uno\ncambio dos\n");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn read_only_page() {
         let (mut v, path) = page("ro", "uno\n");
         assert!(v.editing());
-        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        let original = std::fs::metadata(&path).unwrap().permissions();
+        let mut perms = original.clone();
         perms.set_readonly(true);
         std::fs::set_permissions(&path, perms).unwrap();
         reload(&mut v, &path);
         assert!(!v.editing());
         assert_eq!(v.open_find(), Intent::None);
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        std::fs::set_permissions(&path, original).unwrap();
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

@@ -213,7 +213,7 @@ pub fn repaint(t: &mut Target, dmg: &Damage, sc: &Scene, cursor: bool, sprites: 
         if i == L_CURSOR && !cursor {
             continue;
         }
-        for r in l.rects.chunks_exact(RECT_STRIDE) {
+        for r in l.rects.as_chunks::<RECT_STRIDE>().0 {
             // La tabla del color, solo si el rectángulo toca algo que se repinta.
             let mut flat = None;
             dmg.each(size, area(r), |clip| rect(t, clip, [0.0, 0.0], r, flat.get_or_insert_with(|| Flat::of(r))));
@@ -221,7 +221,7 @@ pub fn repaint(t: &mut Target, dmg: &Damage, sc: &Scene, cursor: bool, sprites: 
         for r in sc.frame.sprite_rects_in(i, sprites) {
             dmg.each(size, area(r), |clip| rect(t, clip, [0.0, 0.0], r, &Flat::of(r)));
         }
-        for g in l.glyphs.chunks_exact(GLYPH_STRIDE) {
+        for g in l.glyphs.as_chunks::<GLYPH_STRIDE>().0 {
             dmg.each(size, area(g), |clip| glyph(t, clip, [0.0, 0.0], sc, g, &mut ink));
         }
     }
@@ -287,13 +287,13 @@ pub fn paint(t: &mut Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, cur
         if i == L_CURSOR && !cursor {
             continue;
         }
-        for r in l.rects.chunks_exact(RECT_STRIDE).filter(|r| visible(r)) {
+        for r in l.rects.as_chunks::<RECT_STRIDE>().0.iter().filter(|r| visible(*r)) {
             rect(t, clip, origin, r, &Flat::of(r));
         }
         for r in f.sprite_rects_in(i, sprites).filter(|r| visible(r)) {
             rect(t, clip, origin, r, &Flat::of(r));
         }
-        for g in l.glyphs.chunks_exact(GLYPH_STRIDE).filter(|g| visible(g)) {
+        for g in l.glyphs.as_chunks::<GLYPH_STRIDE>().0.iter().filter(|g| visible(*g)) {
             glyph(t, clip, origin, sc, g, &mut ink);
         }
     }

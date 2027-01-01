@@ -16,7 +16,7 @@
 //! (`cargo run` desde otra) ni lo recupera ni lo pisa.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -194,44 +194,107 @@ fn dir() -> PathBuf {
 /// con `O_CLOEXEC`, así que las shells no lo heredan.
 pub fn owned() -> bool {
     static LOCK: OnceLock<Option<std::fs::File>> = OnceLock::new();
-    LOCK.get_or_init(|| {
-        let base = config::data_dir();
-        crate::os::private_dir().create(&base).ok()?;
-        let mut options = crate::os::private_file();
-        options.create(true).truncate(false);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            options.share_mode(0);
-        }
-        let f = options.open(base.join("session.lock")).ok()?;
-        #[cfg(unix)]
-        rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive).ok()?;
-        Some(f)
-    })
-    .is_some()
+    LOCK.get_or_init(|| crate::os::profile_lock("session.lock")).is_some()
 }
 
-pub fn load() -> Option<Session> {
-    let text = std::fs::read_to_string(dir().join("session.toml")).ok()?;
-    let s: Session = toml::from_str(&text).ok()?;
-    (s.version == VERSION).then_some(s)
+/// Solo `Ok(None)` significa que se puede empezar una sesión nueva sin pisar otra.
+pub fn load() -> std::io::Result<Option<Session>> {
+    load_from(&config::data_dir())
+}
+
+fn load_from(base: &Path) -> std::io::Result<Option<Session>> {
+    use std::io::{Error, ErrorKind};
+    recover_previous(base)?;
+    let cur = base.join("session");
+    let file = cur.join("session.toml");
+    let meta = match cur.symlink_metadata() {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        other => other?,
+    };
+    if !meta.is_dir() {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    if !file.try_exists()? && std::fs::read_dir(&cur)?.next().is_none() {
+        return Ok(None);
+    }
+    if !file.symlink_metadata()?.is_file() {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    let text = std::fs::read_to_string(file)?;
+    // Los errores de TOML incluyen el contenido de la línea. No exponerlo en el aviso ni en el log.
+    let s: Session = toml::from_str(&text).map_err(|_| Error::from(ErrorKind::InvalidData))?;
+    if s.version != VERSION {
+        return Err(ErrorKind::Unsupported.into());
+    }
+    if s.windows.iter().any(|w| !w.zoom.is_finite() || w.tabs.iter().any(|t| !valid_layout(t))) {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    Ok(Some(s))
+}
+
+/// El árbol se guarda plano. Validar sus dos ramas antes de construirlo de forma
+/// recursiva evita agotar la pila con una cadena de divisiones en un fichero dañado.
+fn valid_layout(tab: &TabState) -> bool {
+    let mut pending = vec![0];
+    for node in &tab.nodes {
+        let Some(depth) = pending.pop() else { return false };
+        if node.kind == "split" {
+            if depth >= 128 {
+                return false;
+            }
+            pending.extend([depth + 1; 2]);
+        }
+    }
+    pending.is_empty() && tab.floats.iter().all(|f| f.node.kind != "split")
 }
 
 /// Lo que se veía en un terminal (`NodeState::screen`).
 pub fn read_screen(name: &str) -> Vec<u8> {
-    if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
+    if !name.ends_with(".ans") || name.contains(['/', '\\', ':']) || name.starts_with('.') {
         return Vec::new();
     }
-    std::fs::read(dir().join(name)).unwrap_or_default()
+    let path = dir().join(name);
+    if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        return Vec::new();
+    }
+    std::fs::read(path).unwrap_or_default()
+}
+
+/// Si se interrumpió el cambio de carpetas entre los dos renombrados, la última
+/// sesión completa está en `session.old`. Nunca la pisamos al arrancar de nuevo.
+fn recover_previous(base: &Path) -> std::io::Result<()> {
+    let (cur, old) = (base.join("session"), base.join("session.old"));
+    if !cur.try_exists()? && old.try_exists()? {
+        std::fs::rename(old, cur)?;
+    }
+    Ok(())
+}
+
+fn replace_session(base: &Path) -> std::io::Result<()> {
+    recover_previous(base)?;
+    let (cur, tmp, old) = (base.join("session"), base.join("session.new"), base.join("session.old"));
+    if cur.try_exists()? {
+        if old.try_exists()? {
+            std::fs::remove_dir_all(&old)?;
+        }
+        std::fs::rename(&cur, &old)?;
+    }
+    if let Err(e) = std::fs::rename(tmp, cur) {
+        recover_previous(base)?;
+        return Err(e);
+    }
+    let _ = std::fs::remove_dir_all(old);
+    Ok(())
 }
 
 /// Guarda la sesión y lo que se veía en cada terminal (nombre del fichero y contenido). Se
 /// escribe aparte y se cambia de una vez por la anterior: si algo falla a medias, queda la de antes.
 pub fn save(session: &Session, screens: &[(String, Vec<u8>)]) -> std::io::Result<()> {
     let base = config::data_dir();
-    let (cur, tmp, old) = (dir(), base.join("session.new"), base.join("session.old"));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = base.join("session.new");
+    if tmp.try_exists()? {
+        std::fs::remove_dir_all(&tmp)?;
+    }
     crate::os::private_dir().create(&tmp)?;
     let write = |name: &str, bytes: &[u8]| -> std::io::Result<()> {
         let mut f = crate::os::private_file().create_new(true).open(tmp.join(name))?;
@@ -242,13 +305,7 @@ pub fn save(session: &Session, screens: &[(String, Vec<u8>)]) -> std::io::Result
     }
     let text = toml::to_string(session).map_err(std::io::Error::other)?;
     write("session.toml", text.as_bytes())?;
-    let _ = std::fs::remove_dir_all(&old);
-    if cur.exists() {
-        std::fs::rename(&cur, &old)?;
-    }
-    std::fs::rename(&tmp, &cur)?;
-    let _ = std::fs::remove_dir_all(&old);
-    Ok(())
+    replace_session(&base)
 }
 
 /// Guarda la sesión con midterm abierta, sobre la que hay: escribe los terminales que han cambiado
@@ -256,6 +313,7 @@ pub fn save(session: &Session, screens: &[(String, Vec<u8>)]) -> std::io::Result
 /// que ya no nombra. Si se corta a medias (el cuelgue que esto quiere cubrir), el `session.toml`
 /// que queda está entero y sus ficheros, en su sitio.
 pub fn save_live(session: &Session, fresh: &[(String, Vec<u8>)]) -> std::io::Result<()> {
+    recover_previous(&config::data_dir())?;
     write_live(&dir(), session, fresh)
 }
 
@@ -276,7 +334,7 @@ fn write_live(cur: &std::path::Path, session: &Session, fresh: &[(String, Vec<u8
         .windows
         .iter()
         .flat_map(|w| &w.tabs)
-        .flat_map(|t| &t.nodes)
+        .flat_map(|t| t.nodes.iter().chain(t.floats.iter().map(|f| &f.node)))
         .filter_map(|n| n.screen.as_deref())
         .collect();
     for e in std::fs::read_dir(cur)?.flatten() {
@@ -293,17 +351,16 @@ pub fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// Conversión común para sesiones, cuotas y estadísticas, con la zona local vigente.
+pub fn local_date(secs: u64) -> Option<jiff::ZonedDateTime> {
+    let t = jiff::Timestamp::from_second(secs.try_into().ok()?).ok()?;
+    Some(t.to_zoned_datetime(jiff::tz::TimeZone::system()))
+}
+
 /// La fecha `secs` (segundos desde 1970) en hora local con el formato de `strftime`.
 pub fn local_time(secs: u64, format: &str) -> String {
-    use chrono::TimeZone;
-    use std::fmt::Write;
-    let Some(t) = chrono::Local.timestamp_opt(secs as i64, 0).single() else { return String::new() };
-    let mut out = String::new();
-    // Un formato que chrono no entiende da error (con `to_string` sería un pánico).
-    match write!(out, "{}", t.format(format)) {
-        Ok(()) => out,
-        Err(_) => String::new(),
-    }
+    let Some(t) = local_date(secs) else { return String::new() };
+    jiff::fmt::strtime::format(format, &t).unwrap_or_default()
 }
 
 // ───────────────────────── Terminal ─────────────────────────
@@ -703,15 +760,82 @@ mod tests {
     }
 
     #[test]
+    fn local_times_reject_out_of_range_sessions_and_invalid_formats() {
+        assert!(local_date(u64::MAX).is_none());
+        assert_eq!(local_time(u64::MAX, "%Y"), "");
+        assert_eq!(local_time(1_800_000_000, "%"), "");
+        assert_eq!(local_time(1_800_000_000, "%Y-%m-%d %H:%M").len(), 16);
+        assert_eq!(local_time(1_800_000_000, "%b %d · %H:%M").chars().count(), 14);
+    }
+
+    #[test]
+    fn no_session_is_distinct_from_a_broken_or_newer_session() {
+        let base = tempfile::tempdir().unwrap();
+        let load = || load_from(base.path());
+        assert!(load().unwrap().is_none());
+        let dir = base.path().join("session");
+        std::fs::create_dir(&dir).unwrap();
+        assert!(load().unwrap().is_none());
+        std::fs::write(dir.join("0.ans"), b"keep").unwrap();
+        assert!(load().is_err());
+        let path = dir.join("session.toml");
+        for invalid in ["version =", "version = 999", "version = 1\n[[windows]]\nzoom = nan"] {
+            std::fs::write(&path, invalid).unwrap();
+            assert!(load().is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+            assert_eq!(std::fs::read(dir.join("0.ans")).unwrap(), b"keep");
+        }
+        std::fs::write(&path, "version = 1\nsidebar_closed = true").unwrap();
+        assert!(load().unwrap().unwrap().sidebar_closed);
+    }
+
+    #[test]
+    fn a_damaged_flat_layout_cannot_recurse_without_limit() {
+        let split = || NodeState { kind: "split".into(), ..Default::default() };
+        let term = || NodeState { kind: "term".into(), ..Default::default() };
+        let mut t = TabState { nodes: vec![split(), term()], ..Default::default() };
+        assert!(!valid_layout(&t));
+        t.nodes.push(term());
+        assert!(valid_layout(&t));
+        t.nodes.push(term());
+        assert!(!valid_layout(&t));
+        t.nodes = (0..256).map(|_| split()).chain((0..257).map(|_| term())).collect();
+        assert!(!valid_layout(&t));
+    }
+
+    #[test]
+    fn interrupted_session_swap_recovers_before_loading_or_saving_again() {
+        let base = tempfile::tempdir().unwrap();
+        let cur = base.path().join("session");
+        let old = base.path().join("session.old");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("screen.ans"), b"previous").unwrap();
+        recover_previous(base.path()).unwrap();
+        assert_eq!(std::fs::read(cur.join("screen.ans")).unwrap(), b"previous");
+
+        // Si el segundo renombrado falla, la sesión sigue disponible inmediatamente.
+        assert!(replace_session(base.path()).is_err());
+        assert_eq!(std::fs::read(cur.join("screen.ans")).unwrap(), b"previous");
+        let tmp = base.path().join("session.new");
+        std::fs::create_dir(&tmp).unwrap();
+        std::fs::write(tmp.join("screen.ans"), b"next").unwrap();
+        replace_session(base.path()).unwrap();
+        assert_eq!(std::fs::read(cur.join("screen.ans")).unwrap(), b"next");
+        assert!(!old.exists());
+    }
+
+    #[test]
     fn live_save_keeps_only_what_the_session_names() {
-        let dir = std::env::temp_dir().join(format!("midterm-live-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("session");
         let node = |screen: &str| NodeState { kind: "term".into(), screen: Some(screen.into()), ..Default::default() };
         let tab = |nodes| TabState { focused: 0, maximized: None, floats: Vec::new(), nodes };
         let mut s = Session::new();
         s.windows =
             vec![WinState { tabs: vec![tab(vec![node("1-1.ans")]), tab(vec![node("1-2.ans")])], ..Default::default() }];
-        write_live(&dir, &s, &[("1-1.ans".into(), b"a".to_vec()), ("1-2.ans".into(), b"b".to_vec())]).unwrap();
+        s.windows[0].tabs[0].floats.push(FloatState { node: node("1-4.ans"), ..Default::default() });
+        let fresh = [("1-1.ans", b'a'), ("1-2.ans", b'b'), ("1-4.ans", b'd')].map(|(name, c)| (name.into(), vec![c]));
+        write_live(&dir, &s, &fresh).unwrap();
         // La segunda vez: un terminal ha cambiado (fichero nuevo), el otro sigue igual y se ha
         // cerrado una pestaña que no tenía nada.
         s.windows[0].tabs[1] = tab(vec![node("1-3.ans")]);
@@ -719,13 +843,16 @@ mod tests {
         let mut names: Vec<_> =
             std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
         crate::sort::ascending(&mut names);
-        assert_eq!(names, ["1-1.ans", "1-3.ans", "session.toml"]);
+        assert_eq!(names, ["1-1.ans", "1-3.ans", "1-4.ans", "session.toml"]);
+        assert_eq!(std::fs::read(dir.join("1-4.ans")).unwrap(), b"d");
         let back: Session = toml::from_str(&std::fs::read_to_string(dir.join("session.toml")).unwrap()).unwrap();
         assert_eq!(back.windows[0].tabs[1].nodes[0].screen.as_deref(), Some("1-3.ans"));
         // Un nombre ya usado no pisa lo que hay: falla y el session.toml de antes sigue entero.
         assert!(write_live(&dir, &s, &[("1-1.ans".into(), b"x".to_vec())]).is_err());
         assert_eq!(std::fs::read(dir.join("1-1.ans")).unwrap(), b"a");
-        let _ = std::fs::remove_dir_all(&dir);
+        s.windows[0].tabs[0].floats.clear();
+        write_live(&dir, &s, &[]).unwrap();
+        assert!(!dir.join("1-4.ans").exists());
     }
 
     #[test]

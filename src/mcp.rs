@@ -26,7 +26,7 @@ use std::os::unix::fs::PermissionsExt;
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream as Connection};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -50,10 +50,10 @@ const START_WAIT: Duration = Duration::from_millis(300);
 /// mucho, a que acaben las peticiones que ha empezado).
 const SETTLE: Duration = Duration::from_millis(120);
 /// Tras una que no ha empezado a cargar nada: un momento para los errores y peticiones que lance
-/// justo después.
-const QUIET: Duration = Duration::from_millis(30);
+/// justo después. En pruebas con dobles en memoria no hace falta esperar.
+const QUIET: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 30 });
 /// Cada cuánto se pregunta por el estado del navegador mientras se espera.
-const POLL: Duration = Duration::from_millis(25);
+const POLL: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 25 });
 /// `browser_wait`: plazo por defecto y máximo (ms), y cada cuánto se comprueba como poco y como
 /// mucho (según lo que cueste: ver `check_interval`).
 const WAIT_DEFAULT_MS: u64 = 5_000;
@@ -80,10 +80,24 @@ const RETRY: &str = "\u{2}";
 const GAVE_UP: &str = "\u{3}";
 
 static SOCKET: OnceLock<PathBuf> = OnceLock::new();
+static ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// El permiso se comprueba por mensaje, también en las conexiones que estaban
+/// abiertas al desactivar MCP. Al volver a activarlo se reutiliza el listener.
+pub fn set_enabled(enabled: bool, proxy: &EventLoopProxy<UserEvent>) {
+    ENABLED.store(enabled, Ordering::Release);
+    if enabled && SOCKET.get().is_none() {
+        start(proxy.clone());
+    }
+}
+
+fn enabled() -> bool {
+    ENABLED.load(Ordering::Acquire)
+}
 
 /// La ruta del socket, si se ha podido abrir.
 pub fn socket_path() -> Option<&'static Path> {
-    SOCKET.get().map(PathBuf::as_path)
+    SOCKET.get().filter(|_| enabled()).map(PathBuf::as_path)
 }
 
 /// Lo que devuelve una herramienta: su contenido (texto, imágenes) o un error para el agente.
@@ -657,15 +671,107 @@ fn parse_error() -> Value {
 
 // ───────────────────────── El socket (dentro de midterm) ─────────────────────────
 
+const MAX_MCP_LINE: usize = 2 * 1024 * 1024;
+const MAX_MCP_CONNS: usize = 32;
+const MAX_MCP_INFLIGHT: usize = 16;
+
+static ACTIVE_CONNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn try_acquire_conn() -> bool {
+    let mut cur = ACTIVE_CONNS.load(Ordering::Acquire);
+    while cur < MAX_MCP_CONNS {
+        match ACTIVE_CONNS.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return true,
+            Err(next) => cur = next,
+        }
+    }
+    false
+}
+
+struct ConnGuard;
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        ACTIVE_CONNS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+enum BoundedLine {
+    Eof,
+    Line(String),
+    TooLong,
+}
+
+fn read_line_bounded<R: BufRead>(reader: &mut R, limit: usize) -> std::io::Result<BoundedLine> {
+    let mut buf = Vec::new();
+    let mut too_long = false;
+    loop {
+        let avail = reader.fill_buf()?;
+        if avail.is_empty() {
+            if buf.is_empty() && !too_long {
+                return Ok(BoundedLine::Eof);
+            }
+            break;
+        }
+        if let Some(pos) = memchr::memchr(b'\n', avail) {
+            if !too_long && buf.len() + pos <= limit {
+                buf.extend_from_slice(&avail[..pos]);
+            } else {
+                too_long = true;
+            }
+            reader.consume(pos + 1);
+            break;
+        }
+        let n = avail.len();
+        if !too_long && buf.len() + n <= limit {
+            buf.extend_from_slice(avail);
+        } else {
+            too_long = true;
+            buf.clear();
+        }
+        reader.consume(n);
+    }
+    if too_long {
+        return Ok(BoundedLine::TooLong);
+    }
+    if buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+    String::from_utf8(buf)
+        .map(BoundedLine::Line)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
 #[cfg(windows)]
-pub fn start(proxy: EventLoopProxy<UserEvent>) {
+fn start(proxy: EventLoopProxy<UserEvent>) {
     let Ok(mut listener) = ipc::Listener::bind() else { return };
     if std::thread::Builder::new()
         .name("mcp".into())
         .spawn(move || {
-            while let Ok(stream) = listener.accept() {
-                let proxy = proxy.clone();
-                let _ = std::thread::Builder::new().name("mcp-conn".into()).spawn(move || serve(stream, proxy));
+            let mut failures = 0u32;
+            loop {
+                match listener.accept() {
+                    Ok(stream) => {
+                        failures = 0;
+                        if !try_acquire_conn() {
+                            continue;
+                        }
+                        let proxy = proxy.clone();
+                        let spawned = std::thread::Builder::new().name("mcp-conn".into()).spawn(move || {
+                            let _guard = ConnGuard;
+                            serve(stream, proxy);
+                        });
+                        if spawned.is_err() {
+                            ACTIVE_CONNS.fetch_sub(1, Ordering::AcqRel);
+                        }
+                    },
+                    Err(_) => {
+                        failures = failures.saturating_add(1);
+                        if failures > 16 {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(25));
+                    },
+                }
             }
         })
         .is_ok()
@@ -684,7 +790,7 @@ fn find_socket() -> Option<Connection> {
 /// Abre el socket y atiende a los agentes en otros hilos. Sin socket (no se puede crear), los
 /// paneles no llevan `MIDTERM_SOCKET` y el resto sigue igual.
 #[cfg(unix)]
-pub fn start(proxy: EventLoopProxy<UserEvent>) {
+fn start(proxy: EventLoopProxy<UserEvent>) {
     let dir = temp_dir();
     clean_stale(&dir);
     let path = socket_of(&dir, std::process::id());
@@ -695,8 +801,17 @@ pub fn start(proxy: EventLoopProxy<UserEvent>) {
     let _ = SOCKET.set(path);
     let spawned = std::thread::Builder::new().name("mcp".into()).spawn(move || {
         for stream in listener.incoming().flatten() {
+            if !try_acquire_conn() {
+                continue;
+            }
             let proxy = proxy.clone();
-            let _ = std::thread::Builder::new().name("mcp-conn".into()).spawn(move || serve(stream, proxy));
+            let spawned = std::thread::Builder::new().name("mcp-conn".into()).spawn(move || {
+                let _guard = ConnGuard;
+                serve(stream, proxy);
+            });
+            if spawned.is_err() {
+                ACTIVE_CONNS.fetch_sub(1, Ordering::AcqRel);
+            }
         }
     });
     if spawned.is_err() {
@@ -704,11 +819,18 @@ pub fn start(proxy: EventLoopProxy<UserEvent>) {
     }
 }
 
-/// La carpeta temporal de tu usuario (la de `TMPDIR`), preguntada al sistema: así la app y el
-/// puente dan con la misma aunque a uno le falte la variable.
+/// La carpeta temporal privada de tu usuario (`_CS_DARWIN_USER_TEMP_DIR` en macOS,
+/// `XDG_RUNTIME_DIR` validado en Linux), o un subdirectorio `0700` propio bajo `data_dir()`.
 #[cfg(unix)]
 fn temp_dir() -> PathBuf {
-    ffi::proc::user_temp_dir().unwrap_or_else(std::env::temp_dir)
+    if let Some(dir) = ffi::proc::user_temp_dir() {
+        return dir;
+    }
+    let fallback = crate::config::data_dir().join("run");
+    if crate::os::private_dir().create(&fallback).is_ok() {
+        return fallback;
+    }
+    std::env::temp_dir()
 }
 
 #[cfg(unix)]
@@ -716,24 +838,23 @@ fn socket_of(dir: &Path, pid: u32) -> PathBuf {
     dir.join(format!("midterm-{pid}.sock"))
 }
 
-/// El socket de la midterm en la que corre este proceso: el de `MIDTERM_SOCKET` o, si el agente
-/// no ha pasado la variable, el de su antecesor que sea midterm.
+/// El socket de la midterm en la que corre este proceso: el de `MIDTERM_SOCKET` (solo si el par
+/// en el kernel pertenece a nuestra cadena de antecesores) o el de su antecesor que sea midterm.
 #[cfg(unix)]
 fn find_socket() -> Option<Connection> {
-    // Solo un socket de tu usuario: sin `XDG_RUNTIME_DIR`, en Linux la carpeta es `/tmp`, y otro
-    // usuario podría dejar ahí un `midterm-<pid>.sock` y hacerse pasar por midterm ante el agente.
-    let connect = |p: &Path| Connection::connect(p).ok().filter(|s| peer(s).is_some());
+    let chain = ancestors(std::process::id());
+    let connect = |p: &Path| Connection::connect(p).ok().filter(|s| peer(s).is_some_and(|pid| chain.contains(&pid)));
     if let Some(s) = std::env::var_os(ENV).and_then(|p| connect(Path::new(&p))) {
         return Some(s);
     }
     let dir = temp_dir();
-    ancestors(std::process::id()).into_iter().skip(1).find_map(|pid| connect(&socket_of(&dir, pid)))
+    chain.iter().skip(1).find_map(|&pid| connect(&socket_of(&dir, pid)))
 }
 
 /// Borra el socket (al salir).
 pub fn cleanup() {
     #[cfg(unix)]
-    if let Some(p) = socket_path() {
+    if let Some(p) = SOCKET.get() {
         let _ = std::fs::remove_file(p);
     }
 }
@@ -741,6 +862,8 @@ pub fn cleanup() {
 /// Sockets de midterms que ya no existen (se cerraron sin `cleanup`: un fallo, `kill`).
 #[cfg(unix)]
 fn clean_stale(dir: &Path) {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let me = rustix::process::getuid().as_raw();
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
         let name = e.file_name();
@@ -749,11 +872,16 @@ fn clean_stale(dir: &Path) {
         else {
             continue;
         };
+        let path = e.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        if !meta.file_type().is_socket() || meta.uid() != me {
+            continue;
+        }
         // `kill` con la señal 0 solo comprueba si el proceso existe.
         let dead = rustix::process::Pid::from_raw(pid)
             .is_some_and(|p| rustix::process::test_kill_process(p) == Err(rustix::io::Errno::SRCH));
         if dead {
-            let _ = std::fs::remove_file(e.path());
+            let _ = std::fs::remove_file(&path);
         }
     }
 }
@@ -772,15 +900,30 @@ fn serve(stream: Connection, proxy: EventLoopProxy<UserEvent>) {
     let Some(pid) = peer(&stream) else { return };
     static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
     let client = Arc::new(Client::new(NEXT_CLIENT.fetch_add(1, Ordering::Relaxed), ancestors(pid)));
-    serve_calls(stream, move |request, tool, args| dispatch(&proxy, &client, request, tool, args));
+    serve_calls(stream, enabled, move |request, tool, args| dispatch(&proxy, &client, request, tool, args));
 }
 
-fn serve_calls(stream: Connection, dispatch: impl Fn(&Arc<Request>, &str, Value) -> Outcome + Clone + Send + 'static) {
+fn serve_calls(
+    stream: Connection,
+    allowed: impl Fn() -> bool,
+    dispatch: impl Fn(&Arc<Request>, &str, Value) -> Outcome + Clone + Send + 'static,
+) {
     let Ok(read) = stream.try_clone() else { return };
     let out = Arc::new(Mutex::new(BufWriter::with_capacity(16 * 1024, stream)));
     let active = Arc::new(Mutex::new(HashMap::<Value, Arc<Request>>::new()));
-    for line in BufReader::new(read).lines() {
-        let Ok(line) = line else { break };
+    let mut reader = BufReader::new(read);
+    loop {
+        let line = match read_line_bounded(&mut reader, MAX_MCP_LINE) {
+            Ok(BoundedLine::Line(line)) => line,
+            Ok(BoundedLine::TooLong) => {
+                write_message(
+                    &out,
+                    &json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Request too large."}}),
+                );
+                continue;
+            },
+            Ok(BoundedLine::Eof) | Err(_) => break,
+        };
         #[cfg(windows)]
         if line == "\0" {
             break;
@@ -800,8 +943,9 @@ fn serve_calls(stream: Connection, dispatch: impl Fn(&Arc<Request>, &str, Value)
             }
             continue;
         }
-        if msg.get("method").and_then(Value::as_str) != Some("tools/call") {
-            if let Some(r) = handle(&msg, true, |_, _| unreachable!()) {
+        let inside = allowed();
+        if !inside || msg.get("method").and_then(Value::as_str) != Some("tools/call") {
+            if let Some(r) = handle(&msg, inside, |_, _| unreachable!()) {
                 write_message(&out, &r);
             }
             continue;
@@ -815,6 +959,14 @@ fn serve_calls(stream: Connection, dispatch: impl Fn(&Arc<Request>, &str, Value)
                 write_message(
                     &out,
                     &json!({"jsonrpc":"2.0","id":id,"error":{"code":-32600,"message":"Duplicate request ID."}}),
+                );
+                continue;
+            }
+            if calls.len() >= MAX_MCP_INFLIGHT {
+                drop(calls);
+                write_message(
+                    &out,
+                    &json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"Too many concurrent tool calls."}}),
                 );
                 continue;
             }
@@ -903,7 +1055,9 @@ fn ask_ready(
                     }
                     return Err((e, true));
                 }
-                std::thread::sleep(check_interval(t.elapsed()).min(limit.saturating_sub(since.elapsed())));
+                if !cfg!(test) {
+                    std::thread::sleep(check_interval(t.elapsed()).min(limit.saturating_sub(since.elapsed())));
+                }
             },
             r => return r.map(|out| (out, since.elapsed())).map_err(|e| (e, false)),
         }
@@ -1338,24 +1492,27 @@ fn peer(s: &Connection) -> Option<u32> {
     (uid == rustix::process::getuid().as_raw()).then_some(pid)
 }
 
-/// El proceso y sus antecesores, hasta `launchd`.
+/// El proceso y sus antecesores, hasta `launchd`, comprobando `start_us` para impedir
+/// atribución falsa por reutilización de PIDs (especialmente en Windows).
 fn ancestors(pid: u32) -> Vec<u32> {
     let mut out = vec![pid];
-    let mut p = pid;
+    let mut cur = match ffi::proc::info(pid as i32) {
+        Some(i) => i,
+        None => return out,
+    };
     while out.len() < 64 {
-        match parent(p) {
-            Some(pp) if pp > 1 && !out.contains(&pp) => {
-                out.push(pp);
-                p = pp;
-            },
-            _ => break,
+        let pp = cur.ppid;
+        if pp <= 1 || out.contains(&pp) {
+            break;
         }
+        let Some(pinfo) = ffi::proc::info(pp as i32) else { break };
+        if cur.start_us > 0 && pinfo.start_us > 0 && pinfo.start_us > cur.start_us {
+            break;
+        }
+        out.push(pp);
+        cur = pinfo;
     }
     out
-}
-
-fn parent(pid: u32) -> Option<u32> {
-    ffi::proc::info(pid as i32).map(|info| info.ppid)
 }
 
 // ───────────────────────── El puente (`midterm mcp`) ─────────────────────────
@@ -1522,7 +1679,7 @@ mod tests {
         let (mut client, server) = Connection::pair().unwrap();
         let (events, received) = mpsc::channel();
         let handler = std::thread::spawn(move || {
-            serve_calls(server, move |request, tool, _| {
+            serve_calls(server, || true, move |request, tool, _| {
                 if tool == "_browser_check" {
                     let (_reply, rx) = request.channel()?;
                     events.send("waiting").unwrap();
@@ -1555,6 +1712,32 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(&responses[0]).unwrap()["id"], 9);
         handler.join().unwrap();
         assert!(received.try_recv().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn disabling_tools_applies_to_an_open_connection() {
+        let (mut client, server) = Connection::pair().unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let allowed = Arc::new(AtomicBool::new(true));
+        let permission = allowed.clone();
+        let handler = std::thread::spawn(move || {
+            serve_calls(server, || permission.load(Ordering::Acquire), |_, _, _| panic!("permission revoked"));
+        });
+        let mut reader = BufReader::new(client.try_clone().unwrap());
+        let mut query = |method: &str| {
+            let msg = json!({"jsonrpc":"2.0","id":1,"method":method,"params":{"name":"list_panes"}});
+            writeln!(client, "{msg}").unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()["result"].take()
+        };
+        assert!(!query("tools/list")["tools"].as_array().unwrap().is_empty());
+        allowed.store(false, Ordering::Release);
+        assert_eq!(query("tools/list")["tools"], json!([]));
+        assert_eq!(query("tools/call")["isError"], true);
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        handler.join().unwrap();
     }
 
     #[test]
@@ -1973,10 +2156,11 @@ mod tests {
         let me = std::process::id();
         let chain = ancestors(me);
         assert_eq!(chain[0], me);
-        // SAFETY: getppid no falla.
         #[cfg(unix)]
-        assert_eq!(chain.get(1).copied(), Some(std::os::unix::process::parent_id()));
+        let parent = std::os::unix::process::parent_id();
         #[cfg(windows)]
-        assert_eq!(chain.get(1).copied(), parent(me));
+        let parent = ffi::proc::info(me as i32).unwrap().ppid;
+        // PID 0 y el init del espacio de procesos nunca son clientes del puente.
+        assert_eq!(chain.get(1).copied(), (parent > 1).then_some(parent));
     }
 }

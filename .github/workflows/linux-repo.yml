@@ -35,12 +35,7 @@ jobs:
     environment: release
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
       BUCKET: s3://midterm-packages/midterm
-      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-      AWS_ENDPOINT_URL: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
       AWS_DEFAULT_REGION: auto
       # Las sumas que la AWS CLI manda por defecto desde la 2.23, que R2 no siempre acepta.
       AWS_REQUEST_CHECKSUM_CALCULATION: when_required
@@ -56,20 +51,43 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
             apt-utils createrepo-c rpm pacman-package-manager makepkg libarchive-tools zstd >/dev/null
 
+      - name: Download the packages of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          published=$(gh release view "$TAG" --json isDraft,isPrerelease,tagName \
+            --jq 'select(.isDraft == false and .isPrerelease == false) | .tagName')
+          test "$published" = "$TAG"
+          gh release download "$TAG" --dir dist \
+            --pattern '*.deb' --pattern '*.rpm' --pattern '*.pkg.tar.zst' --pattern '*.pkg.tar.zst.sig' \
+            --pattern SHA256SUMS --pattern SHA256SUMS.asc
+          version=${TAG#v}
+          for arch in x86_64 aarch64; do
+            deb=amd64
+            if [ "$arch" = aarch64 ]; then deb=arm64; fi
+            test -s "dist/midterm_${version}-1_$deb.deb"
+            test -s "dist/midterm-$version-1.$arch.rpm"
+            test -s "dist/midterm-$version-1-$arch.pkg.tar.zst"
+            test -s "dist/midterm-$version-1-$arch.pkg.tar.zst.sig"
+          done
+          ls -la dist
+
+      - name: Download the repositories
+        env: &storage
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_ENDPOINT_URL: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+        run: aws s3 sync "$BUCKET" repo --no-progress --only-show-errors
+
+      - name: Verify the existing packages before signing
+        run: scripts/linux-repo.sh verify repo
+
       - name: Import the signing key
         env:
           PACKAGES_SIGNING_KEY: ${{ secrets.PACKAGES_SIGNING_KEY }}
         run: gpg --batch --quiet --import <<<"$PACKAGES_SIGNING_KEY"
-
-      - name: Download the packages of the release
-        run: |
-          gh release download "$TAG" --dir dist \
-            --pattern '*.deb' --pattern '*.rpm' --pattern '*.pkg.tar.zst' --pattern '*.pkg.tar.zst.sig' \
-            --pattern SHA256SUMS --pattern SHA256SUMS.asc
-          ls -la dist
-
-      - name: Download the repositories
-        run: aws s3 sync "$BUCKET" repo --no-progress --only-show-errors
 
       - name: Update the repositories
         run: scripts/linux-repo.sh update dist repo
@@ -77,6 +95,7 @@ jobs:
       # En tres pasadas, para que nadie vea un índice que nombre algo que aún no está: primero los
       # paquetes, luego los índices (sin caché en Cloudflare) y al final se borra lo viejo.
       - name: Upload the repositories
+        env: *storage
         run: |
           aws s3 sync repo "$BUCKET" --no-progress --only-show-errors \
             --exclude '*Release*' --exclude '*repomd.xml*' --exclude '*/midterm.db*' --exclude '*/midterm.files*'

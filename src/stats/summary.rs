@@ -3,8 +3,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use chrono::{Datelike, Local, TimeZone, Timelike};
-
 use super::{Task, Use};
 use crate::agents::Agent;
 
@@ -236,9 +234,17 @@ pub struct Summary {
 
 /// Medianoche local del día de `t`.
 fn midnight(t: u64) -> u64 {
-    let Some(d) = Local.timestamp_opt(t as i64, 0).single() else { return t - t % DAY };
-    let naive = d.date_naive().and_hms_opt(0, 0, 0).unwrap_or_default();
-    Local.from_local_datetime(&naive).earliest().map_or(t - t % DAY, |m| m.timestamp().max(0) as u64)
+    crate::restore::local_date(t).and_then(|d| day_start(&d)).unwrap_or(t - t % DAY)
+}
+
+fn day_start(d: &jiff::ZonedDateTime) -> Option<u64> {
+    Some(d.start_of_day().ok()?.timestamp().as_second().max(0) as u64)
+}
+
+/// No todas las zonas horarias tienen un desfase de horas enteras con UTC.
+fn next_hour(t: u64, date: Option<&jiff::ZonedDateTime>) -> u64 {
+    let elapsed = date.map_or(t % 3600, |d| d.minute() as u64 * 60 + d.second() as u64);
+    t.saturating_add(3600 - elapsed)
 }
 
 /// Medianoches de los días de `from` a `to`.
@@ -409,15 +415,16 @@ impl Summary {
                 // Hora a hora, al día y a la casilla de la semana que les toca.
                 let mut x = a;
                 while x < b {
-                    let end = ((x / 3600 + 1) * 3600).min(b);
+                    let local = crate::restore::local_date(x);
+                    let end = next_hour(x, local.as_ref()).min(b);
                     if let Some(d) = day_index(&starts, x) {
                         s.days[d].secs += end - x;
                         if !task_days.contains(&d) {
                             task_days.push(d);
                         }
                     }
-                    if let Some(lt) = Local.timestamp_opt(x as i64, 0).single() {
-                        s.heat[lt.weekday().num_days_from_monday() as usize][lt.hour() as usize] += end - x;
+                    if let Some(lt) = local {
+                        s.heat[lt.weekday().to_monday_zero_offset() as usize][lt.hour() as usize] += end - x;
                     }
                     x = end;
                 }
@@ -699,6 +706,24 @@ impl WeekUsage {
 mod tests {
     use super::*;
     use crate::stats::Builder;
+
+    #[test]
+    fn days_and_hours_follow_the_local_clock() {
+        let east = jiff::tz::TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
+        let start = |iso: &str| {
+            let date = iso.parse::<jiff::Timestamp>().unwrap().to_zoned_datetime(east.clone());
+            day_start(&date).unwrap()
+        };
+        assert_eq!(start("2024-03-11T12:00Z") - start("2024-03-10T12:00Z"), 23 * 3600);
+        assert_eq!(start("2024-11-04T12:00Z") - start("2024-11-03T12:00Z"), 25 * 3600);
+
+        let ktm = jiff::tz::TimeZone::posix("NPT-5:45").unwrap();
+        let before = "2024-01-01T18:14:30Z".parse::<jiff::Timestamp>().unwrap();
+        let local = before.to_zoned_datetime(ktm);
+        assert_eq!(local.hour(), 23);
+        let x = before.as_second() as u64;
+        assert_eq!(next_hour(x, Some(&local)), x + 30);
+    }
 
     #[test]
     fn model_names_read_well() {

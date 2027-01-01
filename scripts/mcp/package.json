@@ -1,5 +1,6 @@
 {
   "private": true,
+  "packageManager": "bun@1.5.0",
   "devDependencies": {
     "happy-dom": "21.0.4"
   }

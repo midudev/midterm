@@ -268,6 +268,7 @@ details[open] summary::after { content: "−" }
 p a { text-decoration: underline; text-underline-offset: 4px; color: var(--text) }
 #instalar { text-align: center; padding-block: 13vh 15vh }
 #instalar h2 span { color: var(--accent) }
+.installer > div[id] { scroll-margin-top: 220px }
 .installer { text-align: left; margin-top: 44px; border-top: 1px solid var(--line) }
 .systems { text-align: center; margin: 18px 0 38px }
 .systems button, .copy { border-radius: 8px; padding: 9px 18px }

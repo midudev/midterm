@@ -41,12 +41,34 @@ pub(super) struct AutoState {
     awake: Option<web::Awake>,
 }
 
-/// Es una dirección de esta máquina (un servidor de desarrollo).
+/// Es una dirección HTTP(S) de esta máquina (un servidor de desarrollo).
 fn is_local(url: &str) -> bool {
-    let Some(rest) = url.split_once("://").map(|(_, r)| r) else { return false };
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let name = host.rsplit_once(':').map_or(host, |(h, _)| h);
-    matches!(name, "localhost" | "127.0.0.1" | "0.0.0.0" | "[::1]") || name.ends_with(".localhost")
+    let Some((scheme, rest)) = url.split_once("://") else { return false };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let name = if let Some(inner) = authority.strip_prefix('[') {
+        let Some((ipv6, tail)) = inner.split_once(']') else { return false };
+        if !tail.is_empty()
+            && !tail.strip_prefix(':').is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return false;
+        }
+        return ipv6 == "::1";
+    } else if let Some((h, port)) = authority.rsplit_once(':') {
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        h
+    } else {
+        authority
+    };
+    let lower = name.to_ascii_lowercase();
+    matches!(lower.as_str(), "localhost" | "127.0.0.1" | "0.0.0.0") || lower.ends_with(".localhost")
 }
 
 /// Un servidor que merece navegador: contesta con una página (o es HTTPS, o redirige).
@@ -76,7 +98,9 @@ impl App {
     pub(super) fn web_open(&mut self, url: &str) {
         // Sin navegador integrado (Linux), en el del sistema.
         if !web::AVAILABLE {
-            platform::open(url);
+            if crate::urls::safe_to_open(url) {
+                platform::open(url);
+            }
             return;
         }
         if self.tabs.get(self.active).is_none() {
@@ -541,7 +565,11 @@ impl App {
                 self.web_navigate(id, &u);
                 return;
             },
-            WebIntent::External(u) => platform::open(&u),
+            WebIntent::External(u) => {
+                if crate::urls::safe_to_open(&u) {
+                    platform::open(&u);
+                }
+            },
             WebIntent::Pick => {
                 self.toggle_web_pick(id);
                 return;
@@ -849,7 +877,11 @@ impl App {
                 self.web_pip_toggle_expand(id);
                 return;
             },
-            PipIntent::External(u) => platform::open(&u),
+            PipIntent::External(u) => {
+                if crate::urls::safe_to_open(&u) {
+                    platform::open(&u);
+                }
+            },
             PipIntent::FocusPage => {
                 pip.focused = true;
             },
@@ -1133,14 +1165,68 @@ fn outside_of([x, y, w, h]: [f64; 4]) -> Vec<crate::web::Hole> {
     ]
 }
 
+/// Guarda la captura PNG del `WKWebView` y la recorta al rectángulo seleccionado (+ margen)
+/// usando `sips` nativo de macOS. Devuelve la ruta al PNG temporal.
+fn save_cropped_pick(png: &[u8], p: &web::PickPayload) -> Option<PathBuf> {
+    use std::io::Write;
+    let dir = {
+        #[cfg(unix)]
+        {
+            ffi::proc::user_temp_dir().unwrap_or_else(std::env::temp_dir)
+        }
+        #[cfg(not(unix))]
+        {
+            std::env::temp_dir()
+        }
+    };
+    let mut tmp = tempfile::Builder::new().prefix("midterm-pick-").suffix(".png").rand_bytes(8).tempfile_in(&dir).ok()?;
+    tmp.write_all(png).ok()?;
+    tmp.flush().ok()?;
+    let (_, path) = tmp.keep().ok()?;
+    let pad = 16.0;
+    let x = (p.x - pad).max(0.0).round() as u32;
+    let y = (p.y - pad).max(0.0).round() as u32;
+    let max_w = (p.viewport_w - x as f64).max(1.0);
+    let max_h = (p.viewport_h - y as f64).max(1.0);
+    let w = (p.w + 2.0 * pad).clamp(1.0, max_w).round() as u32;
+    let h = (p.h + 2.0 * pad).clamp(1.0, max_h).round() as u32;
+    if cfg!(target_os = "macos") && w >= 4 && h >= 4 {
+        let _ = std::process::Command::new("/usr/bin/sips")
+            .args([
+                "--cropOffset",
+                &y.to_string(),
+                &x.to_string(),
+                "--cropToHeightWidth",
+                &h.to_string(),
+                &w.to_string(),
+            ])
+            .arg(&path)
+            .output();
+    }
+    Some(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn urls() {
-        assert!(is_local("http://localhost:3000/x") && is_local("http://127.0.0.1:8000") && is_local("http://app.localhost"));
-        assert!(!is_local("https://midu.dev") && !is_local("about:blank"));
+        assert!(
+            is_local("http://localhost:3000/x")
+                && is_local("http://127.0.0.1:8000")
+                && is_local("http://app.localhost")
+                && is_local("http://[::1]/")
+                && is_local("http://[::1]:3000/")
+        );
+        assert!(
+            !is_local("https://midu.dev")
+                && !is_local("about:blank")
+                && !is_local("file://localhost/etc/passwd")
+                && !is_local("smb://localhost/share")
+                && !is_local("https://localhost:80@evil.example/")
+                && !is_local("javascript://localhost/%0aalert(1)")
+        );
     }
 }
 
@@ -1203,33 +1289,4 @@ impl App {
             );
         }
     }
-}
-
-/// Guarda la captura PNG del `WKWebView` y la recorta al rectángulo seleccionado (+ margen)
-/// usando `sips` nativo de macOS. Devuelve la ruta al PNG temporal.
-fn save_cropped_pick(png: &[u8], p: &web::PickPayload) -> Option<PathBuf> {
-    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
-    let path = std::env::temp_dir().join(format!("midterm-pick-{ts}.png"));
-    std::fs::write(&path, png).ok()?;
-    let pad = 16.0;
-    let x = (p.x - pad).max(0.0).round() as u32;
-    let y = (p.y - pad).max(0.0).round() as u32;
-    let max_w = (p.viewport_w - x as f64).max(1.0);
-    let max_h = (p.viewport_h - y as f64).max(1.0);
-    let w = (p.w + 2.0 * pad).clamp(1.0, max_w).round() as u32;
-    let h = (p.h + 2.0 * pad).clamp(1.0, max_h).round() as u32;
-    if cfg!(target_os = "macos") && w >= 4 && h >= 4 {
-        let _ = std::process::Command::new("/usr/bin/sips")
-            .args([
-                "--cropOffset",
-                &y.to_string(),
-                &x.to_string(),
-                "--cropToHeightWidth",
-                &h.to_string(),
-                &w.to_string(),
-            ])
-            .arg(&path)
-            .output();
-    }
-    Some(path)
 }

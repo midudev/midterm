@@ -300,17 +300,41 @@ pub struct Frames<'a> {
 }
 
 impl Frames<'_> {
-    /// Las del búfer `buffer` (un `AVAudioPCMBuffer` de `channels` canales `f32`), si las hay.
+    /// Las del búfer `buffer` (un `AVAudioPCMBuffer` en `f32`), si las hay.
     ///
     /// # Safety
-    /// `buffer` es un `AVAudioPCMBuffer` de `channels` canales en `f32`.
-    unsafe fn of(buffer: &AnyObject, channels: usize) -> Option<Frames<'_>> {
-        // SAFETY: propiedades de `AVAudioPCMBuffer`.
-        let (len, data, stride): (u32, *const *mut f32, usize) =
-            unsafe { (msg_send![buffer, frameLength], msg_send![buffer, floatChannelData], msg_send![buffer, stride]) };
-        // SAFETY: si no es nulo, `data` apunta a los punteros de los canales.
-        if len == 0 || data.is_null() || unsafe { (*data).is_null() } {
+    /// `buffer` es un `AVAudioPCMBuffer` en `f32`.
+    unsafe fn of(buffer: &AnyObject, fallback_channels: usize) -> Option<Frames<'_>> {
+        // SAFETY: propiedades de `AVAudioPCMBuffer` y `AVAudioFormat`.
+        let (len, data, stride, format): (u32, *const *mut f32, usize, *mut AnyObject) = unsafe {
+            (
+                msg_send![buffer, frameLength],
+                msg_send![buffer, floatChannelData],
+                msg_send![buffer, stride],
+                msg_send![buffer, format],
+            )
+        };
+        let (channels, interleaved) = match unsafe { format.as_ref() } {
+            Some(fmt) => {
+                let ch: u32 = unsafe { msg_send![fmt, channelCount] };
+                let inter: bool = unsafe { msg_send![fmt, isInterleaved] };
+                (ch as usize, inter)
+            },
+            None => (fallback_channels, stride > 1),
+        };
+        if len == 0 || channels == 0 || data.is_null() {
             return None;
+        }
+        if interleaved || stride > 1 {
+            if stride < channels || unsafe { (*data).is_null() } {
+                return None;
+            }
+        } else {
+            for c in 0..channels {
+                if unsafe { (*data.add(c)).is_null() } {
+                    return None;
+                }
+            }
         }
         Some(Frames { data, stride, len: len as usize, channels, _buffer: PhantomData })
     }

@@ -22,6 +22,10 @@ cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Linux ] || { echo "Esto es para Linux (en macOS: scripts/install.sh)" >&2; exit 1; }
 
 PREFIX=${PREFIX:-$HOME/.local}
+if [[ "$PREFIX" != /* || "$PREFIX" =~ [[:cntrl:]] ]]; then
+  echo "PREFIX debe ser una ruta absoluta sin caracteres de control" >&2
+  exit 1
+fi
 BIN="$PREFIX/bin/midterm"
 SHARE="$PREFIX/share"
 DESKTOP="$SHARE/applications/midterm.desktop"
@@ -33,11 +37,26 @@ if [ -n "${WSL_DISTRO_NAME:-}" ] || grep -qi microsoft /proc/sys/kernel/osreleas
 COPY_START=
 case "$DESKTOP" in /usr/share/applications/* | /usr/local/share/applications/*) ;; *) COPY_START=$WSL ;; esac
 
+# Exec se interpreta dos veces: primero como valor .desktop y luego como argumentos.
+# Un % literal se escribe %%, para que no se convierta en un código de campo.
+EXEC=$BIN
+if [[ "$BIN" == *[!a-zA-Z0-9_./-]* ]]; then
+  escaped=$(printf '%s' "$BIN" | sed -e 's/["\\`$]/\\&/g' -e 's/\\/\\\\/g' -e 's/%/%%/g')
+  EXEC="\"$escaped\""
+fi
+
 if [ "${1:-}" = --uninstall ]; then
   rm -f "$BIN" "$DESKTOP"
-  rm -rf "$SHARE/midterm"
-  find "$ICONS" -name midterm.png -path '*/apps/*' -delete 2>/dev/null || true
-  if [ -n "$COPY_START" ] && grep -qsxF "Exec=$BIN" "$START_MENU"; then
+  # ~/.local/share/midterm también contiene las sesiones y los datos del usuario.
+  for font in assets/fonts/*.ttf assets/fonts/LICENSE-Hack.md; do
+    rm -f "$SHARE/midterm/fonts/${font##*/}"
+  done
+  rm -f "$SHARE/licenses/midterm/LICENSE" "$SHARE/licenses/midterm/LICENSE-File-Icons.txt"
+  rmdir "$SHARE/midterm/fonts" "$SHARE/midterm" "$SHARE/licenses/midterm" 2>/dev/null || true
+  for s in 512 256 128 64 48; do
+    rm -f "$ICONS/${s}x$s/apps/midterm.png"
+  done
+  if [ -n "$COPY_START" ] && grep -qsxF -e "Exec=$EXEC" -e "Exec=$BIN" "$START_MENU"; then
     sudo rm -f "$START_MENU"
   fi
   echo "✓ Desinstalado de $PREFIX"
@@ -49,15 +68,21 @@ export PATH="$HOME/.cargo/bin:$PATH"
 # build.rs y las macros de todas las dependencias, y target/ y ~/.cargo quedarían de root.
 if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
   sudo -u "$SUDO_USER" env PATH="$PATH" HOME="$(getent passwd "$SUDO_USER" | cut -d: -f6)" \
-    ${CARGO_TARGET_DIR:+CARGO_TARGET_DIR="$CARGO_TARGET_DIR"} cargo build --release
+    ${CARGO_TARGET_DIR:+CARGO_TARGET_DIR="$CARGO_TARGET_DIR"} cargo build --release --locked
 else
-  cargo build --release
+  cargo build --release --locked
 fi
 TARGET=${CARGO_TARGET_DIR:-target}
 
 install -Dm755 "$TARGET/release/midterm" "$BIN"
+mkdir -p "$SHARE"
+if [ ! -d "$SHARE/midterm" ]; then
+  if [ "$(id -u)" = 0 ]; then mkdir -m755 "$SHARE/midterm"; else mkdir -m700 "$SHARE/midterm"; fi
+fi
 mkdir -p "$SHARE/midterm/fonts"
 install -m644 assets/fonts/*.ttf assets/fonts/LICENSE-Hack.md "$SHARE/midterm/fonts/"
+install -Dm644 LICENSE "$SHARE/licenses/midterm/LICENSE"
+install -Dm644 assets/file-icons/LICENSE "$SHARE/licenses/midterm/LICENSE-File-Icons.txt"
 
 # El icono a los tamaños de siempre si hay ImageMagick; si no, el grande (los escritorios lo escalan).
 if command -v convert >/dev/null 2>&1; then
@@ -76,7 +101,13 @@ ICON=midterm
 
 # La entrada de los paquetes, con la ruta del programa y la del icono.
 mkdir -p "$(dirname "$DESKTOP")"
-sed -e "s|^Exec=.*|Exec=$BIN|" -e "s|^Icon=.*|Icon=$ICON|" assets/linux/midterm.desktop >"$DESKTOP"
+while IFS= read -r line; do
+  case "$line" in
+    Exec=*) printf 'Exec=%s\n' "$EXEC" ;;
+    Icon=*) printf 'Icon=%s\n' "${ICON//\\/\\\\}" ;;
+    *) printf '%s\n' "$line" ;;
+  esac
+done <assets/linux/midterm.desktop >"$DESKTOP"
 
 if [ -n "$COPY_START" ]; then
   echo "En WSL, el menú Inicio de Windows solo lee $(dirname "$START_MENU") (y /usr/share/applications):"

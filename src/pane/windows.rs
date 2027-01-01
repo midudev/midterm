@@ -230,6 +230,7 @@ pub fn ancestor_cwd(ancestors: &[u32]) -> Option<PathBuf> {
 pub fn process_cwd(mut pid: u32) -> Option<PathBuf> {
     // Solo se atribuyen carpetas de los paneles de esta instancia. Las órdenes
     // heredan la última carpeta que comunicó la shell en una marca autenticada.
+    let mut prev_start = ffi::proc::info(pid as i32).map(|i| i.start_us).unwrap_or(0);
     for _ in 0..16 {
         let dir = directories().lock().unwrap().get(&pid).and_then(Weak::upgrade);
         if let Some(dir) = dir {
@@ -238,7 +239,13 @@ pub fn process_cwd(mut pid: u32) -> Option<PathBuf> {
         if pid == 0 || pid == std::process::id() {
             break;
         }
-        pid = ffi::proc::info(pid as i32)?.ppid;
+        let cur = ffi::proc::info(pid as i32)?;
+        let parent = ffi::proc::info(cur.ppid as i32)?;
+        if prev_start > 0 && parent.start_us > 0 && parent.start_us > prev_start {
+            break;
+        }
+        prev_start = parent.start_us;
+        pid = cur.ppid;
     }
     None
 }

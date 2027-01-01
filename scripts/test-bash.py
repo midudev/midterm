@@ -22,7 +22,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "assets", "shell", "midterm.bash")
 
 
-def run(argv, lines, env):
+def run(argv, lines, env, *, resume=True):
     pid, fd = pty.fork()
     if pid == 0:
         os.execvpe(argv[0], argv, env)
@@ -56,7 +56,8 @@ def run(argv, lines, env):
     try:
         # MIDTERM_RUN dibuja su propio prompt. Para cada orden esperamos el
         # siguiente A y B, sin contar como prompt un redibujado de readline (B).
-        read_until(b"\x1b]133;D;")
+        if resume:
+            read_until(b"\x1b]133;D;")
         for line in [*lines, "exit"]:
             read_until(b"\x1b]133;A\x07")
             read_until(b"\x1b]133;B\x07")
@@ -85,6 +86,8 @@ def check_shell(major, minor, home):
     with open(f"{home}/.bashrc", "w") as f:
         # Como starship: rehace PS1 en cada prompt y enseña el código de salida.
         f.write("HISTCONTROL=ignorespace\nHISTFILE=~/.hist\nPROMPT_COMMAND='_u=$?; PS1=\"[u$_u]\\$ \"'\n")
+        # Ninguna prueba debe ejecutar el agente real del usuario.
+        f.write('claude() { echo "resumed claude $*"; }\ncodex() { echo "resumed codex $*"; }\n')
     open(f"{home}/.sudo_as_admin_successful", "w").close()
     env = {
         "PATH": os.environ["PATH"],
@@ -94,7 +97,7 @@ def check_shell(major, minor, home):
         "MIDTERM_BASH_INJECT": "1",
         "HISTFILE": f"{home}/.bash_history",
         "MIDTERM_BASH_UNEXPORT_HISTFILE": "1",
-        "MIDTERM_RUN": "echo resumed",
+        "MIDTERM_RUN": "claude --resume test-123",
         "MIDTERM_KEY": "c0ffee",
     }
     out = run(
@@ -118,7 +121,7 @@ def check_shell(major, minor, home):
     text = re.sub(r"\x1b\][^\x07]*\x07|\x1b\[[0-9;?]*[A-Za-z]", "", out).replace("\r", "")
 
     expected = [
-        "A", "B", "C;k=c0ffee;cmd=echo resumed", "D;0",
+        "A", "B", "C;k=c0ffee;cmd=claude --resume test-123", "D;0",
         "A", "B", "C;k=c0ffee;cmd=echo profile=$FROM_PROFILE", "D;0",
         "A", "B", "C;k=c0ffee;cmd=false", "D;1",
         "A", "B",  # línea vacía: ni C ni D
@@ -130,15 +133,19 @@ def check_shell(major, minor, home):
     if dedup[: len(expected)] != expected:
         failures.append(f"marcas:\n  esperadas {expected}\n  recibidas {dedup[:len(expected)]}")
     checks = {
-        "se ejecuta MIDTERM_RUN": "resumed\n" in text,
+        "se reanuda Claude": "resumed claude --resume test-123\n" in text,
         "carga ~/.bash_profile": "profile=1" in text,
         "tu PROMPT_COMMAND ve $?": "[u1]$" in text and "[u3]$" in text,
-        "historial sin la oculta ni la del espacio": re.search(r"hist=echo resumed\|echo profile=\$FROM_PROFILE\|false\|\(exit 3\)\|echo", text) is not None
+        "historial sin la oculta ni la del espacio": re.search(r"hist=claude --resume test-123\|echo profile=\$FROM_PROFILE\|false\|\(exit 3\)\|echo", text) is not None
         and "hidden|" not in text and "secret|" not in text,
         "HISTFILE tuyo y sin exportar, sin modo POSIX, de login": "state=" + home + "/.hist 0 posix off login_shell on" in text,
         "/etc/bash.bashrc una sola vez": text.count("To run a command as administrator") <= 1,
         "la clave de las marcas no llega a lo que se ejecuta": "key=0" in text,
     }
+    codex = run(["bash", "--posix", "-l"], [], {**env, "MIDTERM_RUN": " codex resume test_2"})
+    checks["se reanuda Codex"] = "resumed codex resume test_2" in codex
+    rejected = run(["bash", "--posix", "-l"], [], {**env, "MIDTERM_RUN": "echo unexpected"}, resume=False)
+    checks["se ignoran otras órdenes"] = "unexpected" not in rejected and "133;D;" not in rejected
     failures += [name for name, ok in checks.items() if not ok]
     if failures:
         print("FALLA:\n" + "\n".join(failures))

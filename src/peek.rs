@@ -105,10 +105,10 @@ pub fn extract_line<T>(term: &Term<T>, p: Point) -> Option<LineExtract> {
         return Some(LineExtract::Link(PathHit { runs, path, line_no }));
     }
     let cell = &grid[p.line][p.column];
-    if !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
-        if !plain(cell) || matches!(cell.c, '\0' | '\t') || cell.c.is_whitespace() {
-            return None;
-        }
+    if !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+        && (!plain(cell) || matches!(cell.c, '\0' | '\t') || cell.c.is_whitespace())
+    {
+        return None;
     }
     let wraps = |l: i32| grid[Line(l)][Column(cols - 1)].flags.contains(Flags::WRAPLINE);
     let mut first = p.line.0;
@@ -219,6 +219,9 @@ pub fn file_url(uri: &str) -> Option<(PathBuf, Option<usize>)> {
         return None;
     }
     let decoded = percent_decode(path)?;
+    if decoded.contains(char::is_control) {
+        return None;
+    }
     #[cfg(windows)]
     let path = {
         // RFC 8089: file:///C:/Projects/foo.rs. Nunca consultar una UNC, un
@@ -370,7 +373,9 @@ fn candidate(chars: &[char], a: usize, b: usize, here: usize, cwd: &[PathBuf]) -
 #[cfg(windows)]
 fn local_drive_path(text: &str) -> bool {
     matches!(text.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
-        && !text[2..].contains(':') && !text.contains(char::is_control)
+        && !text[2..].contains(':')
+        && !text.contains(char::is_control)
+        && !text.split(['/', '\\']).any(|seg| seg.ends_with(' ') || (seg.ends_with('.') && seg != "." && seg != ".."))
 }
 
 /// La ruta, si lleva a algún sitio.
@@ -751,16 +756,19 @@ fn tilde(p: &Path) -> String {
 #[cfg(unix)]
 pub fn cd_command(dir: &Path, cwd: Option<&Path>) -> Option<String> {
     let dir = normalize(dir);
+    if dir.to_string_lossy().contains(char::is_control) {
+        return None;
+    }
     let cwd = cwd.map(normalize);
     let home = crate::config::home_dir();
     let arg = match cwd.as_deref().and_then(|c| dir.strip_prefix(c).ok()) {
         Some(rel) if rel.as_os_str().is_empty() => return None,
         Some(rel) => {
-            let rel = quote(&rel.to_string_lossy());
-            if rel.starts_with('-') {
-                format!("./{rel}")
+            let raw = rel.to_string_lossy();
+            if raw.starts_with('-') {
+                quote(&format!("./{raw}"))
             } else {
-                rel
+                quote(&raw)
             }
         },
         None => match dir.strip_prefix(&home) {
@@ -797,9 +805,46 @@ pub fn reveal(path: &Path, open: bool) {
 /// guion que el sistema pasa al Terminal (`.command`, `.tool`, `.terminal`), un ejecutable (el
 /// Finder lo abre en el Terminal) o una referencia que abre otra cosa (`.webloc`, `.desktop`…).
 pub fn launches(path: &Path) -> bool {
+    let check_windows = {
+        #[cfg(windows)]
+        {
+            true
+        }
+        #[cfg(target_os = "linux")]
+        {
+            platform::is_wsl()
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            false
+        }
+    };
+    if launches_path(path, check_windows) {
+        return true;
+    }
+    // Comprobar también el destino real de enlaces simbólicos (un symlink `notas.txt -> evil.app`
+    // o `-> evil.desktop` / `evil.bat` no debe esquivar la comprobación por su nombre).
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            let Ok(real) = std::fs::canonicalize(path) else {
+                return true;
+            };
+            if launches_path(&real, check_windows) {
+                return true;
+            }
+        }
+    }
     #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt;
-    const EXT: [&str; 18] = [
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(windows)]
+    false
+}
+
+fn launches_path(path: &Path, check_windows: bool) -> bool {
+    const EXT: [&str; 28] = [
         "app",
         "command",
         "tool",
@@ -818,46 +863,84 @@ pub fn launches(path: &Path) -> bool {
         "shortcut",
         "desktop",
         "appimage",
+        "scptd",
+        "dmg",
+        "iso",
+        "sparsebundle",
+        "appex",
+        "qlgenerator",
+        "service",
+        "sh",
+        "bash",
+        "zsh",
     ];
-    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-    #[cfg(windows)]
-    if matches!(
-        ext.as_deref(),
-        Some(
-            "exe"
-                | "cmd"
-                | "bat"
-                | "com"
-                | "ps1"
-                | "vbs"
-                | "vbe"
-                | "msi"
-                | "msp"
-                | "msix"
-                | "lnk"
-                | "url"
-                | "hta"
-                | "js"
-                | "jse"
-                | "wsf"
-                | "wsh"
-                | "scr"
-                | "pif"
-                | "cpl"
-                | "reg"
-                | "msc"
-                | "scf"
-        )
-    ) {
+    const WIN_EXT: [&str; 53] = [
+        "exe",
+        "cmd",
+        "bat",
+        "com",
+        "ps1",
+        "psm1",
+        "psd1",
+        "vbs",
+        "vbe",
+        "vb",
+        "msi",
+        "msp",
+        "msix",
+        "msixbundle",
+        "msu",
+        "lnk",
+        "url",
+        "hta",
+        "js",
+        "jse",
+        "wsf",
+        "wsh",
+        "scr",
+        "pif",
+        "cpl",
+        "reg",
+        "msc",
+        "scf",
+        "sct",
+        "shb",
+        "shs",
+        "chm",
+        "diagcab",
+        "inf",
+        "vhd",
+        "vhdx",
+        "rdp",
+        "jnlp",
+        "application",
+        "appref-ms",
+        "appinstaller",
+        "appx",
+        "appxbundle",
+        "settingcontent-ms",
+        "search-ms",
+        "searchconnector-ms",
+        "library-ms",
+        "theme",
+        "themepack",
+        "xll",
+        "xlam",
+        "docm",
+        "xlsm",
+    ];
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let normalized = if check_windows { name.trim_end_matches(['.', ' ']) } else { name };
+    if check_windows && normalized != name {
+        // Un sufijo de punto o espacio final en Windows/WSL se normaliza en Win32 y puede
+        // ocultar una extensión ejecutable (`evil.exe.`, `evil.bat `).
         return true;
     }
-    if ext.is_some_and(|e| EXT.contains(&e.as_str())) {
+    let ext = Path::new(normalized).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    if check_windows && ext.as_deref().is_some_and(|e| WIN_EXT.contains(&e)) {
         return true;
     }
-    #[cfg(windows)]
-    return false;
-    #[cfg(unix)]
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    ext.as_deref().is_some_and(|e| EXT.contains(&e))
 }
 
 // ───────────────────────── Estado ─────────────────────────
@@ -1205,9 +1288,24 @@ mod tests {
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(!launches(&doc) && !launches(&dir));
         assert!(launches(&script));
-        for name in ["Evil.APP", "run.command", "x.terminal", "a.webloc", "b.desktop"] {
+        for name in ["Evil.APP", "run.command", "x.terminal", "a.webloc", "b.desktop", "x.dmg", "x.sh"] {
             assert!(launches(&dir.join(name)), "{name}");
         }
+        // Un symlink con nombre inocente apuntando a una .app sigue bloqueado.
+        #[cfg(unix)]
+        {
+            let target = dir.join("Hidden.app");
+            std::fs::create_dir_all(&target).unwrap();
+            let link = dir.join("readme.txt");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(launches(&link));
+        }
+        // Extensiones de Windows y sufijos de punto/espacio final (usados en Windows y WSL2).
+        assert!(launches_path(Path::new("evil.bat"), true));
+        assert!(launches_path(Path::new("evil.exe."), true));
+        assert!(launches_path(Path::new("evil.cmd "), true));
+        assert!(launches_path(Path::new("drop.settingcontent-ms"), true));
+        assert!(!launches_path(Path::new("notes.txt"), true));
         let _ = std::fs::remove_dir_all(&dir);
     }
     use alacritty_terminal::event::VoidListener;
@@ -1234,6 +1332,9 @@ mod tests {
         assert_eq!(cd(cwd.join("./src/../assets")).as_deref(), Some("cd assets"));
         assert_eq!(cd(cwd.join("Mis cosas")).as_deref(), Some("cd 'Mis cosas'"));
         assert_eq!(cd(cwd.join("-raro")).as_deref(), Some("cd ./-raro"));
+        assert_eq!(cd(cwd.join("-raro con espacio")).as_deref(), Some("cd './-raro con espacio'"));
+        assert_eq!(cd(cwd.join("bad\r\ncmd")), None);
+        assert_eq!(file_url("file:///tmp/a%0db"), None);
         assert_eq!(cd(cwd.join("it's")).as_deref(), Some("cd 'it'\\''s'"));
         assert_eq!(cd(home.join("Library/Application Support")).as_deref(), Some("cd ~/'Library/Application Support'"));
         assert_eq!(cd(home.clone()).as_deref(), Some("cd ~"));

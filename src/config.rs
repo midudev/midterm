@@ -11,7 +11,7 @@ use serde::Deserialize;
 pub struct Config {
     /// Idioma de la interfaz: "en" (por defecto) o "es". Ver `i18n`.
     pub language: String,
-    /// Familia de la fuente. Si no se indica: Hack (incluida con la app) → Geist Mono → JetBrains Mono → SF Mono → Menlo.
+    /// Familia de la fuente. Por defecto, Hack en macOS y Linux o Cascadia Mono y Consolas en Windows.
     pub font_family: Option<String>,
     /// Tamaño en puntos.
     pub font_size: f32,
@@ -37,6 +37,8 @@ pub struct Config {
     pub dim_inactive_panes: bool,
     /// Copiar automáticamente al seleccionar.
     pub copy_on_select: bool,
+    /// Lectura del portapapeles por programas de la terminal (`OSC 52`): "ask", "allow" o "deny".
+    pub clipboard_read: String,
     /// ↑ en el prompt abre el menú de historial (necesita la integración con zsh).
     pub history_menu: bool,
     /// Sugerencia semitransparente del historial mientras escribes; ⇥ o → la aceptan (zsh).
@@ -111,6 +113,7 @@ impl Default for Config {
             prompt: "midterm".into(),
             dim_inactive_panes: true,
             copy_on_select: false,
+            clipboard_read: "ask".into(),
             history_menu: true,
             autosuggest: true,
             file_preview: true,
@@ -138,7 +141,7 @@ pub const DEFAULT_CONFIG: &str = r##"# midterm — configuration
 # Reloads automatically when the window regains focus.
 
 language = "en"           # "en" (English) | "es" (Español)
-# font_family = "Hack"         # default: Hack (bundled) → Geist Mono → JetBrains Mono → SF Mono → Menlo
+# font_family = "Hack"         # bundled on macOS and Linux, Windows uses Cascadia Mono or Consolas
 font_size = 13.0
 line_height = 1.05        # with Hack, 1:2 cells (keeps the Claude Code logo and block glyphs in proportion)
 padding = 16.0            # text margin in points (minimum 9), shared by the shell and agents
@@ -150,6 +153,7 @@ shell_integration = true  # command blocks in zsh
 prompt = "midterm"        # "midterm": folder, git branch and changes | "shell": your own (starship, p10k…)
 dim_inactive_panes = true
 copy_on_select = false
+clipboard_read = "ask"    # "ask" | "allow" | "deny": whether terminal programs can read your clipboard via OSC 52
 history_menu = true       # ↑ at the prompt opens the history menu (⌃P is still zsh's)
 autosuggest = true        # faded suggestion from your history as you type; ⇥ or → accepts it (new panes)
 file_preview = true       # hover a path to peek at it; click enters the folder or opens the file; ⌘-click shows it in Finder
@@ -159,9 +163,9 @@ cursor_blink = true       # smooth fade; stops after 30 s idle, programs can ask
 animations = true         # false: no transitions, fades, hover glow or sliding titles (spinners still spin); the cursor blinks without fading
 notify_after_secs = 10.0
 agent_notifications = true # macOS notification when an agent needs you or finishes (in-window while midterm is in front)
-update_agents = true      # every few hours, in the background, each installed agent runs its own update (claude update…) and you see what's new
+update_agents = true      # let installed agents run their own update commands in the background
 check_updates = true      # check GitHub on launch and every few hours for a new version of midterm
-agent_tools = true        # agents (Claude Code, Codex…) can read other panes and use midterm's browser; midterm registers itself in them
+agent_tools = true        # register Midterm with local agents via MCP and allow access to other panes and the built-in browser
 restore_session = true    # on quit, keep windows, tabs, panes and their scrollback; Claude Code conversations resume
 background_opacity = 1.0  # 0.3–1.0; below 1 the window is translucent
 background_blur = false   # blurs what's behind the window (with opacity < 1)
@@ -181,8 +185,8 @@ stream_font_size = 18.0   # text size while stream_mode is on
 "##;
 
 pub fn config_dir() -> PathBuf {
-    if let Some(x) = std::env::var_os("XDG_CONFIG_HOME") {
-        return PathBuf::from(x).join("midterm");
+    if let Some(x) = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()) {
+        return x.join("midterm");
     }
     #[cfg(windows)]
     return platform::config_dir();
@@ -218,16 +222,31 @@ impl Config {
         (self.padding * scale).round()
     }
 
-    /// Carga la config; si no existe o tiene errores, usa valores por defecto.
+    /// Si no existe se usan los valores por defecto. Un error no debe volver
+    /// a activar integraciones que el usuario pudo haber deshabilitado.
     pub fn load() -> (Config, Option<String>) {
-        match std::fs::read_to_string(config_path()) {
+        Self::from_file(std::fs::read_to_string(config_path()))
+    }
+
+    fn from_file(file: std::io::Result<String>) -> (Config, Option<String>) {
+        let fallback = |error| {
+            let cfg = Config {
+                update_agents: false,
+                agent_tools: false,
+                check_updates: false,
+                restore_session: false,
+                agent_notifications: false,
+                ..Config::default()
+            };
+            (cfg, Some(format!("config.toml: {error}")))
+        };
+        match file {
             Ok(text) => match toml::from_str::<Config>(&text) {
                 Ok(cfg) => (cfg.sanitized(), None),
-                Err(e) => (Config::default(), Some(format!("config.toml: {}", e.message()))),
+                Err(e) => fallback(e.message().to_string()),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Config::default(), None),
-            // Que se vea: si no, parece que se ha ignorado sin más.
-            Err(e) => (Config::default(), Some(format!("config.toml: {e}"))),
+            Err(e) => fallback(e.to_string()),
         }
     }
 
@@ -235,7 +254,7 @@ impl Config {
     pub fn ensure_file() -> PathBuf {
         let path = config_path();
         if !path.exists() {
-            let _ = std::fs::create_dir_all(config_dir());
+            let _ = crate::os::private_dir().create(config_dir());
             #[cfg(windows)]
             let contents = DEFAULT_CONFIG
                 .replace("# shell = \"/bin/zsh\"", "# shell = \"pwsh\"  # powershell, cmd, git-bash, wsl, wsl:Ubuntu or an absolute .exe path")
@@ -244,7 +263,10 @@ impl Config {
                 .replace("macOS notification", "Windows notification");
             #[cfg(unix)]
             let contents = DEFAULT_CONFIG;
-            let _ = std::fs::write(&path, contents);
+            if let Ok(mut file) = crate::os::private_file().create_new(true).open(&path) {
+                use std::io::Write;
+                let _ = file.write_all(contents.as_bytes());
+            }
         }
         path
     }
@@ -264,10 +286,10 @@ impl Config {
     }
 
     fn sanitized(mut self) -> Self {
-        self.font_size = self.font_size.clamp(6.0, 72.0);
+        self.font_size = if self.font_size.is_nan() { 13.0 } else { self.font_size.clamp(6.0, 72.0) };
         self.stream_font_size =
             if self.stream_font_size.is_nan() { 18.0 } else { self.stream_font_size.clamp(6.0, 72.0) };
-        self.line_height = self.line_height.clamp(0.8, 3.0);
+        self.line_height = if self.line_height.is_nan() { 1.05 } else { self.line_height.clamp(0.8, 3.0) };
         self.padding = if self.padding.is_nan() { MIN_PADDING } else { self.padding.clamp(MIN_PADDING, 80.0) };
         self.scrollback = self.scrollback.min(200_000);
         self.background_opacity =
@@ -498,6 +520,40 @@ mod tests {
         let cfg: Config = toml::from_str(DEFAULT_CONFIG).unwrap();
         assert_eq!(cfg.font_size, 13.0);
         assert!(cfg.shell_integration);
+        assert!(cfg.update_agents && cfg.agent_tools && cfg.check_updates);
+    }
+
+    #[test]
+    fn agent_settings_default_on_and_respect_individual_choices() {
+        for (text, tools, updates) in [
+            ("", true, true),
+            ("agent_tools = false", false, true),
+            ("update_agents = false", true, false),
+            ("agent_tools = false\nupdate_agents = false", false, false),
+        ] {
+            let (cfg, err) = Config::from_file(Ok(text.into()));
+            assert!(err.is_none());
+            assert_eq!((cfg.agent_tools, cfg.update_agents), (tools, updates));
+        }
+        let (cfg, err) = Config::from_file(Err(std::io::ErrorKind::NotFound.into()));
+        assert!(err.is_none() && cfg.agent_tools && cfg.update_agents && cfg.check_updates);
+    }
+
+    #[test]
+    fn broken_config_does_not_start_integrations() {
+        for file in [Ok("update_agents = false\n[".into()), Err(std::io::ErrorKind::PermissionDenied.into())] {
+            let (cfg, err) = Config::from_file(file);
+            assert!(err.is_some());
+            assert!(!cfg.agent_tools && !cfg.update_agents && !cfg.check_updates && !cfg.restore_session);
+        }
+    }
+
+    #[test]
+    fn invalid_font_metrics_never_reach_the_renderer() {
+        let cfg: Config = toml::from_str("font_size = nan\nline_height = nan").unwrap();
+        let cfg = cfg.sanitized();
+        assert_eq!(cfg.font_size, Config::default().font_size);
+        assert_eq!(cfg.line_height, Config::default().line_height);
     }
 
     #[test]

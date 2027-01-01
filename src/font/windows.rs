@@ -1,7 +1,8 @@
 //! DirectWrite, a través del mismo rasterizador de crossfont que usa Alacritty en Windows.
 use std::sync::OnceLock;
 
-pub const DEFAULT_FAMILIES: &[&str] = &["Cascadia Mono", "Consolas", "Lucida Console", "Courier New"];
+pub const DEFAULT_FAMILIES: &[&str] =
+    &["Cascadia Mono", "Consolas", "Lucida Console", "Courier New", "Hack", "DejaVu Sans Mono", "Liberation Mono"];
 
 pub fn size(px: f32) -> crossfont::Size {
     crossfont::Size::from_px(px)

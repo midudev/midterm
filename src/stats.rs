@@ -287,7 +287,7 @@ pub(crate) fn clean_title(s: &str) -> String {
 
 /// Segundos desde 1970 de una fecha RFC 3339 («2026-11-20T23:11:30.152Z»).
 pub fn rfc3339(s: &str) -> u64 {
-    chrono::DateTime::parse_from_rfc3339(s).map_or(0, |d| d.timestamp().max(0) as u64)
+    s.parse::<jiff::Timestamp>().map_or(0, |d| d.as_second().max(0) as u64)
 }
 
 /// El texto entre comillas que sigue a `key` (con sus comillas: `"cwd":"`), sin desescapar.
@@ -535,10 +535,12 @@ fn join(tasks: Vec<Task>) -> Vec<Task> {
 
 /// Sustituye `path` entero (a través de un temporal), para que nadie lo lea a medias.
 fn write_file(path: &Path, data: &[u8]) {
+    use std::io::Write;
     let tmp = path.with_extension("json.tmp");
     let saved = (|| {
-        std::fs::create_dir_all(path.parent()?).ok()?;
-        std::fs::write(&tmp, data).ok()?;
+        crate::os::private_dir().create(path.parent()?).ok()?;
+        let mut f = crate::os::private_file().create(true).truncate(true).open(&tmp).ok()?;
+        f.write_all(data).ok()?;
         std::fs::rename(&tmp, path).ok()
     })();
     if saved.is_none() {

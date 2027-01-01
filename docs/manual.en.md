@@ -49,7 +49,9 @@ The start screen fills the window until you open a terminal or agent. Each pane 
 
 #### Restore your session
 
-**Session restore** saves window positions and sizes, tabs, splits, tool panes, terminal output, colors and command blocks on quit, shutdown or logout. Each terminal reopens in its directory with a dated divider above the new prompt. Commands stop on quit. Claude Code conversations resume with `claude --resume` using the session ID in `~/.claude/sessions`. Closing the last window discards the session but remembers its position. Session data lives in `~/Library/Application Support/midterm/session/` with access limited to your user. A second running instance skips restore and save. Set `restore_session = false` to turn restoration off.
+**Session restore** saves window positions and sizes, tabs, splits, tool panes, terminal output, colors and command blocks on quit, shutdown or logout. Each terminal reopens in its directory with a dated divider above the new prompt. Commands stop on quit. Claude Code conversations resume with `claude --resume` using the session ID in `~/.claude/sessions`. Closing the last window discards the session but remembers its position. The first running instance saves and restores your session in the `session/` folder inside your system’s data directory (see Configuration). Set `restore_session = false` to turn restoration off.
+
+If Midterm cannot read your session or detects an incompatible version, it warns you and leaves the saved folder intact. To start fresh, quit Midterm and move `session/` to a private location. The backup may contain sensitive terminal output.
 
 ### Git changes and project files
 
@@ -106,7 +108,7 @@ Use the toolbar to open Agents, Ports and Processes. Resize these panes, move be
 
 #### Update agents
 
-- **Updates** run every six hours in the background using each agent’s update command. A notification shows version changes and, when available, release notes. Midterm stores `agent-updates.log` and `agent-versions.json` under `~/Library/Application Support/midterm`. Set `update_agents = false` to disable updates.
+- **Keep agents updated** is on by default. Midterm runs each installed agent’s update command every six hours. Turn it off in Preferences or set `update_agents = false`. Midterm records version changes in `agent-updates.log` and `agent-versions.json` in the data directory. When release notes are available, it fetches them from GitHub.
 
 #### Find open ports
 
@@ -130,9 +132,11 @@ Press `⌘L` to enter an address. Enter `3000` or `:3000` for `localhost:3000`, 
 
 #### Connect an agent with MCP
 
-The **MCP server** lets agents read other panes and test changes in the built-in browser. At startup, Midterm registers once per user with Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, opencode and Pi. Restart existing agent sessions after registration. Removing a registration keeps it removed unless you move the app. Registration logs are in `mcp-agents.json` and `mcp-agents.log` under `~/Library/Application Support/midterm/`.
+**Agent tools (MCP)** is on by default. It lets agents running inside Midterm read the output of other panes, including sensitive text. On macOS, agents can also control the built-in browser. Before starting an untrusted agent or project, turn this setting off in Preferences or set `agent_tools = false`.
 
-For another agent, add the stdio server `/Applications/Midterm.app/Contents/MacOS/midterm mcp`. Set `agent_tools = false` to disable registration, the socket and tools.
+Midterm registers its MCP server once per user with installed versions of Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, opencode and Pi. Restart existing agent sessions after registration. Removing a registration keeps it removed unless you move the app. Registration logs are in `mcp-agents.json` and `mcp-agents.log` in the data directory.
+
+For another agent, use the installed Midterm executable with the `mcp` argument as a stdio server. Disabling the setting blocks new tool calls immediately, including on open connections. It leaves existing agent configuration entries in place. With the option off at startup, Midterm skips registration and does not start the MCP listener.
 
 #### Explore MCP tools
 
@@ -189,7 +193,7 @@ Click a folder to change directory or, while a command runs, open it in Finder. 
 
 - Press `⌘F` to search. Navigate matches with `↩` and `⇧↩` or `⌘G` and `⌘⇧G`. Click the text to resume editing.
 - Press `⌘E` to expand or dock the viewer, `⌘R` to reload while preserving unsaved changes, `⌘S` to save or `Esc` to save and close.
-- Switching files, clicking the terminal or quitting also saves. If the file changed on disk, Midterm warns you before a second save overwrites it.
+- Switching files, clicking the terminal or quitting also saves. If another program changed or deleted the file, Midterm keeps the editor open and warns you. Choose Save (`⌘S` on macOS, `Ctrl+S` on Linux and Windows) to overwrite that version or recreate the file. A further change triggers a new warning.
 - Use `⌘`-click to reveal a path in Finder or `⌘⌥`-click to open it with the default app. Clicks within your current command still move the cursor.
 
 #### Disable previews
@@ -222,7 +226,7 @@ Use the phone button, the Midterm menu or the palette to display a QR code. If r
 
 Sessions waiting for you appear first. Tap to approve or decline requests, read live output and history, send keys or type directly. Messages sent while an agent is working go into a queue. Fit to phone temporarily resizes the pane to your screen and restores it when you leave. After 45 seconds of desktop inactivity, the phone can notify you of completed turns or requests while the web app is in the background.
 
-#### Revoke access from your Mac
+#### Revoke access from your computer
 
 When a phone connects, Midterm hides the QR code and updates the count next to the phone icon. If you see an unfamiliar connection or have shared the link, click **Revoke access** at the top right (**Revoke** in narrow windows). You can also press `⌘P` and search for **Revoke mobile access**.
 
@@ -234,7 +238,7 @@ One click disconnects **all phones**, invalidates the QR code and link, and turn
 
 **The QR code and link give full control of your terminals.** Keep them private. Stream mode hides the QR code and blocks copying the link. The web app removes the key from the address bar on startup. Messages use AES-256-GCM end-to-end encryption. While remote control is active, `caffeinate -i` prevents idle sleep on your Mac.
 
-Settings live in `~/Library/Application Support/midterm/remote.json`. Set `MIDTERM_REMOTE_RELAY` to use your own trusted HTTPS relay as described in `remote/README.md`.
+The browser stores a non-exportable key in IndexedDB when available. If storage is blocked, the pairing lasts for the current tab and push alerts are unavailable. The desktop stores the pairing in `remote.json` in its data directory on macOS and Linux, or in `remote.dat` protected by DPAPI on Windows. Set `MIDTERM_REMOTE_RELAY` to use your own trusted HTTPS relay.
 
 ### Stream mode
 
@@ -254,6 +258,8 @@ Turn on Stream mode in Preferences, from the command palette or with `stream_mod
 Open Preferences with `⌘,`. Choose English or Spanish, preview a theme or installed monospace font with `↑↓`, confirm with `↩` or cancel with `Esc`. Changes apply immediately. Midterm edits individual lines in `config.toml` to preserve comments and reloads the file when you return to the window.
 
 #### Terminal support
+
+A program requesting a clipboard read with OSC 52 must get your approval. Reject or dismiss the prompt to keep the clipboard private.
 
 Midterm supports 24-bit color, bold, italics, colored and wavy underlines, CJK, emoji, IME, dead keys, mouse input, bracketed paste, OSC 8 links, OSC 52 clipboard access, synchronized updates, scroll regions, XTVERSION, per-pane focus events, OSC 7501 and OSC 9;4. It draws box and block characters directly to avoid gaps. Drag files into a terminal to insert their paths. Long commands can signal completion in the Dock while the window is in the background.
 
@@ -302,11 +308,19 @@ Midterm supports 24-bit color, bold, italics, colored and wavy underlines, CJK, 
 
 ## Configuration
 
-Press `⌘⌥,` to create `~/.config/midterm/config.toml` with defaults and open it. Common options are also in Preferences (`⌘,`).
+Press `⌘⌥,` to create the settings file with defaults and open it. Use Preferences (`⌘,`) for common options. On Linux and Windows, use `Ctrl+Alt+,` to open the file and `Ctrl+Shift+,` for Preferences.
+
+| System | Configuration | Data and saved sessions |
+| --- | --- | --- |
+| macOS | `~/.config/midterm/config.toml` | `~/Library/Application Support/midterm` |
+| Linux and WSL2 | `~/.config/midterm/config.toml` | `~/.local/share/midterm` |
+| Windows | `%APPDATA%\midterm\config.toml` | `%LOCALAPPDATA%\midterm` |
+
+An absolute `XDG_CONFIG_HOME` overrides the settings directory. On Linux, `XDG_DATA_HOME` overrides the data directory. If the file contains errors, the running app keeps its previous settings. When starting with an unreadable configuration, Midterm skips automatic updates, agent integrations and session restoration, preserving the previous session.
 
 ```toml
 language = "en"            # "en" or "es"
-# font_family = "Geist Mono"   # Geist Mono → JetBrains Mono → SF Mono → Menlo
+# font_family = "Hack"         # Bundled on macOS and Linux
 font_size = 13.0
 line_height = 1.25
 padding = 16.0
@@ -325,7 +339,10 @@ cursor_blink = true        # Steady after 30 seconds idle or at the program’s 
 animations = true          # Transitions, fades and hover effects
 notify_after_secs = 10.0   # Set to inf to disable
 agent_notifications = true # System notifications in the background
-update_agents = true       # Automatic agent updates and release notes
+update_agents = true       # Run each agent’s update command
+agent_tools = true         # Allow MCP access to other panes
+check_updates = true       # Check for new Midterm releases
+restore_session = true     # Save sessions and terminal output
 background_opacity = 1.0   # 0.3–1.0
 background_blur = false    # Blur behind translucent windows
 stream_mode = false        # Mask secrets, enlarge text and show keystrokes
@@ -357,13 +374,21 @@ function __mt_post --on-event fish_postexec; printf '\e]133;D;%s\a' $status; end
 
 Midterm signs each block’s command with the pane’s `MIDTERM_KEY`. Unsigned commands stay out of history and the repeat action so terminal output cannot insert commands there.
 
-**bash** supports the other features without command blocks.
+On macOS and Linux, **bash 4.4 or later** also marks the start and end of each command. The bash 3.2 bundled with macOS opens without command blocks. The Midterm prompt, inline suggestions and syntax highlighting require zsh.
 
 ## By design
 
 Midterm leaves AI and accounts to your agents. It has no telemetry, font ligatures, Kitty graphics protocol or native macOS tabs.
 
+## Updating Midterm
+
+Midterm checks GitHub when it starts and every six hours. Set `check_updates = false` to disable these automatic requests. You can still check manually from the command palette. Click **Update** to download, verify and restart. Save your work first because running shell processes stop during a restart.
+
+On macOS, Midterm checks the ZIP checksum, app version, Developer ID and Gatekeeper assessment. On Windows and Linux, it checks the OpenPGP signature with `gpgv` and matches the package checksum to the signed manifest. If the verifier is unavailable or the installation is read-only, use the manual download. For Linux packages managed by apt, dnf, zypper or pacman, update with the package manager.
+
 ## Windows
+
+### Install and verify Midterm on Windows
 
 Midterm runs natively on Windows 10 version 1809 or later and Windows 11. Download the MSI installer or portable EXE from [GitHub Releases](https://github.com/midudev/midterm/releases/latest). Choose **x64** for Intel or AMD and **ARM64** for Windows on ARM.
 
@@ -393,6 +418,30 @@ The keyboard uses the [Linux shortcuts](#linux-shortcuts). Midterm uses Direct3D
 
 ## Linux
 
+### Install on Linux and WSL2
+
+Midterm supports x86_64 and ARM64 with glibc 2.35 or later. It needs a Wayland or X11 desktop. On Windows, use WSL2 with WSLg to run the Linux build.
+
+The [signed repositories](https://github.com/midudev/midterm#linux--wsl2) provide updates through apt, dnf, zypper and pacman. Verify that the signing key fingerprint is `D275 7C92 046F 49C9 C3C2 4C8A 718F 01D0 243D 776F` before trusting the key.
+
+For Debian, Ubuntu and WSL, download the key and check its fingerprint first.
+
+```sh
+curl -fsSLo midterm.gpg https://pkg.midudev.com/midterm/midterm.gpg
+gpg --show-keys --fingerprint midterm.gpg
+```
+
+If it matches, add the repository and install Midterm.
+
+```sh
+sudo install -Dm644 midterm.gpg /etc/apt/keyrings/midterm.gpg
+echo "deb [signed-by=/etc/apt/keyrings/midterm.gpg] https://pkg.midudev.com/midterm/deb stable main" |
+  sudo tee /etc/apt/sources.list.d/midterm.list
+sudo apt update && sudo apt install midterm
+```
+
+For a portable copy, download the AppImage or `.tar.gz` matching your architecture from [GitHub Releases](https://github.com/midudev/midterm/releases/latest). Verify `SHA256SUMS.asc` against `SHA256SUMS` with the same key and compare the file's SHA-256 digest. Make the AppImage executable or unpack the archive and run `bin/midterm`. If FUSE is unavailable, launch the AppImage with `APPIMAGE_EXTRACT_AND_RUN=1`.
+
 ### Building from source
 
 On Debian, Ubuntu and WSL2 with WSLg, install the build dependencies and run the installer in the repository.
@@ -402,7 +451,7 @@ sudo apt install build-essential pkg-config libfontconfig-dev libfreetype-dev li
 ./scripts/install-linux.sh
 ```
 
-The installer puts the binary in `~/.local/bin/midterm`, Hack in `~/.local/share/midterm/fonts` and adds a desktop entry and icon. Use `PREFIX` for a different location. To remove the installation, run `./scripts/install-linux.sh --uninstall`.
+The installer puts the binary in `~/.local/bin/midterm`, Hack in `~/.local/share/midterm/fonts` and adds a desktop entry and icon. Use `PREFIX` for a different location. To remove the installation, run `./scripts/install-linux.sh --uninstall`. This preserves your configuration, saved sessions and other user data.
 
 WSLg reads Start menu entries from system directories, so the installer also copies a desktop entry with an absolute icon path to `/usr/local/share/applications`. This step may ask for your sudo password.
 

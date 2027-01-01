@@ -30,11 +30,14 @@ impl Service {
         #[cfg(unix)]
         let node = dirs.iter().filter_map(|p| outside(p.join("node"))).find(|p| crate::home::is_exec(p))?;
         const TYPESCRIPT: &str = "node_modules/typescript/lib/typescript.js";
+        #[cfg(unix)]
         let paths = [
             "/Applications/Visual Studio Code.app/Contents/Resources/app/extensions",
             "/usr/share/code/resources/app/extensions",
             "/usr/lib",
         ];
+        #[cfg(not(unix))]
+        let paths: [&str; 0] = [];
         let ts = dirs
             .iter()
             .filter_map(|dir| dir.parent().map(|p| p.join("lib")))
@@ -46,7 +49,7 @@ impl Service {
             .current_dir(crate::os::neutral_dir())
             .env_remove("NODE_OPTIONS")
             .env_remove("NODE_PATH")
-            .args(["--max-old-space-size=256", "-e", include_str!("typescript.js")])
+            .args(["--max-old-space-size=256", "-e", include_str!("typescript.js"), "--"])
             .arg(ts)
             .arg(path)
             .stdin(Stdio::piped())

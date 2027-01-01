@@ -133,8 +133,23 @@ impl App {
     /// La sesión que hay que recuperar al abrir, si toca.
     /// Con `restore_session = false` la sesión no vuelve, pero la barra lateral sí se abre plegada
     /// si así se dejó: devuelve eso aparte (true: plegada).
-    pub(super) fn session_to_restore(&self) -> (Option<Session>, bool) {
-        let saved = enabled().then(restore::load).flatten();
+    pub(super) fn session_to_restore(&mut self) -> (Option<Session>, bool) {
+        if self.preserve_saved_session || !enabled() {
+            return (None, false);
+        }
+        let saved = match restore::load() {
+            Ok(saved) => saved,
+            Err(error) => {
+                self.preserve_saved_session = true;
+                let message = if error.kind() == std::io::ErrorKind::Unsupported {
+                    S::SessionIncompatible
+                } else {
+                    S::SessionUnreadable
+                };
+                self.startup_error = Some(i18n::t(message).into());
+                return (None, false);
+            },
+        };
         let closed = saved.as_ref().is_some_and(|s| s.sidebar_closed);
         (saved.filter(|_| self.cfg.restore_session), closed)
     }
@@ -169,7 +184,7 @@ impl App {
     /// dejan su sitio, para que la próxima se abra ahí.
     pub(super) fn save_session(&mut self) {
         // Sin ninguna ventana no se llegó a arrancar: la sesión guardada se queda como estaba.
-        if self.gfx.is_none() && self.others.is_empty() || !enabled() {
+        if self.preserve_saved_session || self.gfx.is_none() && self.others.is_empty() || !enabled() {
             return;
         }
         let mut screens = Vec::new();
@@ -199,7 +214,7 @@ impl App {
     }
 
     fn autosave(&mut self) {
-        if !self.cfg.restore_session || self.gfx.is_none() && self.others.is_empty() || !enabled() {
+        if self.preserve_saved_session || !self.cfg.restore_session || self.gfx.is_none() && self.others.is_empty() || !enabled() {
             return;
         }
         let mut auto = std::mem::take(&mut self.autosave);
@@ -498,7 +513,7 @@ impl App {
             let text = i18n::tf(S::SessionRestored, &[&when]);
             banner = Some(restore::add_banner(&mut screen, &mut blocks, &text));
         }
-        let run = n.claude.as_ref().map(|id| format!(" claude --resume {id}"));
+        let run = n.claude.as_deref().filter(|id| restore::valid_id(id)).map(|id| format!(" claude --resume {id}"));
         Restored { screen, blocks, run, banner }
     }
 }

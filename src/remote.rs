@@ -457,7 +457,7 @@ impl Net {
                         continue;
                     }
                     msg["t"] = Value::String("push".into());
-                    msg["ts"] = Value::from(chrono::Utc::now().timestamp_millis());
+                    msg["ts"] = Value::from(jiff::Timestamp::now().as_millisecond());
                     msg["n"] = Value::String(link::b64(&nonce));
                     if let Some((ws, sealed)) =
                         ws.as_deref_mut().zip(self.key.seal(TO_PUSH, msg.to_string().as_bytes()))
@@ -628,7 +628,7 @@ impl Net {
                 let phone = phone.to_owned();
                 let Some(plain) = self.key.open(TO_HOST, &data[8..]) else { return true };
                 let Ok(msg) = serde_json::from_slice::<Value>(&plain) else { return true };
-                if !self.peers.accept(&phone, &msg, chrono::Utc::now().timestamp_millis()) {
+                if !self.peers.accept(&phone, &msg, jiff::Timestamp::now().as_millisecond()) {
                     return true;
                 }
                 if msg["t"] == "hi" {

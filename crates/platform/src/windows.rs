@@ -32,12 +32,26 @@ fn explorer() -> Command {
     Command::new(folder("SystemRoot").unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("explorer.exe"))
 }
 
+fn is_local_drive(target: &str) -> bool {
+    matches!(target.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
+        && !target[2..].contains(':')
+        && !target.contains(char::is_control)
+}
+
+fn is_safe_url(target: &str) -> bool {
+    let scheme_ok = ["http://", "https://", "mailto:"]
+        .iter()
+        .any(|s| target.len() > s.len() && target.as_bytes()[..s.len()].eq_ignore_ascii_case(s.as_bytes()));
+    scheme_ok
+        && target
+            .chars()
+            .all(|c| !c.is_whitespace() && !c.is_control() && !"\"'<>`{}|^\\,".contains(c))
+}
+
 pub fn open(target: &str) {
-    // El Explorador interpreta las opciones /select, /root… incluso dentro de comillas.
-    // Los enlaces llegan de la lista de esquemas permitidos de la aplicación.
-    if Path::new(target).is_absolute()
-        || ["http://", "https://", "mailto:", "file://"].iter().any(|s| target.starts_with(s))
-    {
+    // El Explorador interpreta las opciones `/select,`, `/root,`… y divide por `,` incluso dentro
+    // de comillas. Nunca aceptamos `file://`, rutas UNC (`\\servidor\…`) ni comas.
+    if (is_local_drive(target) && !target.contains(',')) || is_safe_url(target) {
         let mut cmd = explorer();
         cmd.arg(target);
         launch(cmd);
@@ -51,7 +65,22 @@ pub fn open_text(path: &Path) {
 }
 
 pub fn reveal(path: &Path) {
+    let text = path.to_string_lossy();
+    if !is_local_drive(&text) {
+        return;
+    }
     let mut cmd = explorer();
+    if text.contains(',') {
+        let Some(parent) = path.parent().filter(|p| {
+            let s = p.to_string_lossy();
+            is_local_drive(&s) && !s.contains(',')
+        }) else {
+            return;
+        };
+        cmd.arg(parent);
+        launch(cmd);
+        return;
+    }
     if path.is_file() {
         cmd.arg("/select,");
     }

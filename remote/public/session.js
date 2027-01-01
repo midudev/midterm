@@ -1,5 +1,5 @@
-// Cada WebSocket y cada reconexión del Mac empieza con un saludo aleatorio.
-// El primer estado devuelve el saludo y el identificador de sesión elegido por el Mac.
+// Cada WebSocket y cada reconexión del equipo empieza con un saludo aleatorio.
+// El primer estado devuelve el saludo y el identificador de sesión elegido por el equipo.
 export class Session {
   constructor(phone) {
     this.phone = phone;

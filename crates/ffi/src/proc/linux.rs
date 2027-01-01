@@ -109,7 +109,7 @@ pub fn task(pid: i32) -> Option<Task> {
     let info = to_info(pid, &st)?;
     Some(Task {
         info,
-        cpu_ns: (st.utime + st.stime) * 1_000_000_000 / ticks(),
+        cpu_ns: (((u128::from(st.utime) + u128::from(st.stime)) * 1_000_000_000) / u128::from(ticks())) as u64,
         resident: st.rss * rustix::param::page_size() as u64,
     })
 }
@@ -276,9 +276,16 @@ pub fn pressure() -> Pressure {
     }
 }
 
-/// La carpeta de tu usuario para sockets y demás (`XDG_RUNTIME_DIR`, solo tuya), si la hay.
+/// La carpeta de tu usuario para sockets y demás (`XDG_RUNTIME_DIR`, solo tuya y con modo 0700).
 pub fn user_temp_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_absolute() && d.is_dir())
+    use std::os::unix::fs::MetadataExt;
+    let dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    if !dir.is_absolute() {
+        return None;
+    }
+    let meta = std::fs::symlink_metadata(&dir).ok()?;
+    let me = rustix::process::geteuid().as_raw();
+    (!meta.file_type().is_symlink() && meta.is_dir() && meta.uid() == me && meta.mode() & 0o077 == 0).then_some(dir)
 }
 
 /// Usuario y pid de quien está al otro lado de un socket de Unix (`SO_PEERCRED`).

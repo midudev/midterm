@@ -76,12 +76,21 @@ pub fn idle_seconds() -> f64 {
 /// la del AppImage (`APPIMAGE`: lo de dentro se monta en una carpeta distinta cada vez) o la del
 /// binario, salvo si es uno de `target/` mientras se desarrolla.
 pub fn installed_exe() -> Option<PathBuf> {
-    let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
-    if let Some(p) = appimage.filter(|p| p.is_absolute() && p.is_file()) {
-        return Some(p);
-    }
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
-    installed(&exe).then_some(exe)
+    appimage_for(&exe).or_else(|| installed(&exe).then_some(exe))
+}
+
+/// Una aplicación ajena puede dejar APPDIR y APPIMAGE en el entorno de sus hijos.
+/// Solo corresponden a Midterm si el binario está en su ruta dentro del montaje.
+pub fn appimage_for(exe: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let app = PathBuf::from(std::env::var_os("APPIMAGE")?);
+    let dir = PathBuf::from(std::env::var_os("APPDIR")?);
+    if !dir.is_absolute() || !app.is_absolute() || exe != dir.canonicalize().ok()?.join("usr/bin/midterm") {
+        return None;
+    }
+    let meta = app.metadata().ok()?;
+    (meta.is_file() && meta.permissions().mode() & 0o111 != 0).then_some(app)
 }
 
 fn installed(exe: &Path) -> bool {

@@ -34,11 +34,10 @@
     <true/>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
-    <!-- Navegador integrado (WKWebView): permitir imágenes y recursos HTTP o locales -->
+    <!-- Navegador integrado (WKWebView): permitir imágenes y recursos HTTP o locales sin
+         desactivar ATS globalmente en el resto de la aplicación. -->
     <key>NSAppTransportSecurity</key>
     <dict>
-        <key>NSAllowsArbitraryLoads</key>
-        <true/>
         <key>NSAllowsArbitraryLoadsInWebContent</key>
         <true/>
         <key>NSAllowsLocalNetworking</key>

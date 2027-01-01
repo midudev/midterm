@@ -79,8 +79,14 @@ pub fn fetch_cli_models(agent: Agent) -> Option<Vec<ModelOption>> {
         Agent::Junie => ("junie", &["list-models"]),
         _ => return None,
     };
-    let exe = find_bin(bin);
-    let out = crate::os::command(exe).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let exe = find_bin(bin)?;
+    let out = crate::os::command(exe)
+        .current_dir(crate::os::neutral_dir())
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -105,8 +111,8 @@ pub fn fetch_cli_models(agent: Agent) -> Option<Vec<ModelOption>> {
     })
 }
 
-fn find_bin(bin: &str) -> PathBuf {
-    crate::home::find_bin(&crate::home::bin_dirs(), bin).unwrap_or_else(|| PathBuf::from(bin))
+fn find_bin(bin: &str) -> Option<PathBuf> {
+    crate::home::find_bin(&crate::home::bin_dirs(), bin)
 }
 
 fn load_cache(agent: Agent) -> Vec<ModelOption> {

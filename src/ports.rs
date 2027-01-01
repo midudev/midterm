@@ -361,8 +361,9 @@ fn probe_agent_sessions(addr: IpAddr, port: u16) -> Option<bool> {
 }
 
 fn parse_sessions_response(buf: &[u8]) -> Option<bool> {
-    let text = String::from_utf8_lossy(buf);
-    let (head, body) = text.split_once("\r\n\r\n")?;
+    let sep = buf.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = String::from_utf8_lossy(&buf[..sep]);
+    let body = &buf[sep + 4..];
     let mut parts = head.lines().next()?.split_whitespace();
     if !parts.next()?.starts_with("HTTP/") {
         return None;
@@ -375,14 +376,15 @@ fn parse_sessions_response(buf: &[u8]) -> Option<bool> {
         .lines()
         .skip(1)
         .any(|l| l.split_once(':').is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked")));
-    let decoded;
-    let json_str = if chunked {
-        decoded = decode_chunked(body)?;
-        decoded.as_str()
+    let decoded_bytes;
+    let body_bytes: &[u8] = if chunked {
+        decoded_bytes = decode_chunked(body)?;
+        &decoded_bytes
     } else {
-        body.trim()
+        body
     };
-    let val: serde_json::Value = serde_json::from_str(json_str).ok()?;
+    let text = String::from_utf8_lossy(body_bytes);
+    let val: serde_json::Value = serde_json::from_str(text.trim()).ok()?;
     if let Some(arr) = val.as_array() {
         return Some(!arr.is_empty());
     }
@@ -398,20 +400,23 @@ fn parse_sessions_response(buf: &[u8]) -> Option<bool> {
     None
 }
 
-fn decode_chunked(mut s: &str) -> Option<String> {
-    let mut out = String::new();
+fn decode_chunked(mut s: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
     loop {
-        let (len_line, rest) = s.split_once("\r\n")?;
+        let crlf = s.windows(2).position(|w| w == b"\r\n")?;
+        let len_line = std::str::from_utf8(&s[..crlf]).ok()?;
+        let rest = &s[crlf + 2..];
         let hex = len_line.split(';').next()?.trim();
         let len = usize::from_str_radix(hex, 16).ok()?;
         if len == 0 {
             return Some(out);
         }
-        if rest.len() < len + 2 {
+        let end = len.checked_add(2)?;
+        if rest.len() < end || &rest[len..end] != b"\r\n" {
             return None;
         }
-        out.push_str(&rest[..len]);
-        s = &rest[len + 2..];
+        out.extend_from_slice(&rest[..len]);
+        s = &rest[end..];
     }
 }
 
@@ -982,5 +987,8 @@ mod tests {
             Some(false)
         );
         assert_eq!(parse_sessions_response(b"HTTP/1.1 404 Not Found\r\n\r\nnot found"), None);
+        // Tamaños hex extremos o UTF-8 partido entre chunks no provocan pánico ni desbordamiento.
+        assert_eq!(decode_chunked(b"ffffffffffffffff\r\nabc\r\n0\r\n\r\n"), None);
+        assert_eq!(decode_chunked(b"1\r\n\xc3\r\n1\r\n\xa9\r\n0\r\n\r\n"), Some("é".as_bytes().to_vec()));
     }
 }

@@ -15,6 +15,8 @@ El MSI instala la aplicación para tu usuario en `%LOCALAPPDATA%\Programs\Midter
 
 El EXE incluye el runtime de Visual C++ y se puede ejecutar directamente. No registra accesos directos. Las dos variantes usan las mismas carpetas de configuración y datos.
 
+Para actualizar desde la aplicación, Midterm necesita `gpgv.exe` de GnuPG o de Git para Windows en una ruta de instalación estándar. Comprueba la firma del manifiesto y la suma del instalador o del EXE antes de reiniciar. Si falta el verificador, abre la página de la versión para descargarla a mano.
+
 ### Comprobar la descarga
 
 Los archivos de Windows no llevan firma Authenticode. SmartScreen puede mostrar un aviso de editor desconocido. Junto al instalador y el ejecutable están `SHA256SUMS-windows` y su firma OpenPGP, `SHA256SUMS-windows.asc`.
@@ -80,13 +82,13 @@ Los atajos siguen las [equivalencias de Linux](linux.md#atajos). Ctrl+C sigue ll
 
 Midterm busca un adaptador Direct3D 12 y usa el renderizador por CPU si no lo encuentra o si se pierde el dispositivo. Para diagnosticar un problema gráfico en PowerShell, define `$env:MIDTERM_RENDER = 'cpu'` antes de abrir Midterm. Para volver a la selección automática, ejecuta `Remove-Item Env:MIDTERM_RENDER`. El modo `warp` fuerza Direct3D 12 por software para pruebas.
 
-DirectWrite carga las fuentes del sistema. Se prueba Cascadia Mono y después Consolas, Lucida Console y Courier New. Para la interfaz se usa Segoe UI. Los enlaces se abren en el navegador predeterminado. El navegador integrado WebKit, el dictado y el desenfoque de fondo son exclusivos de macOS.
+DirectWrite carga las fuentes del sistema. Se prueba Cascadia Mono y después Consolas, Lucida Console y Courier New. Si faltan, se busca otra fuente monoespaciada instalada. La interfaz prefiere Segoe UI. Los enlaces se abren en el navegador predeterminado. El navegador integrado WebKit, el dictado y el desenfoque de fondo son exclusivos de macOS.
 
-Los datos de sesión están en `%LOCALAPPDATA%\midterm`. La clave de vinculación del móvil se protege con DPAPI para el usuario actual. El servidor MCP local utiliza una tubería con nombre que solo acepta clientes locales del mismo usuario. Las herramientas de paneles están disponibles en Windows.
+Los datos de sesión están en `%LOCALAPPDATA%\midterm`. La clave de vinculación del móvil se protege con DPAPI para el usuario actual. El servidor MCP está activo por defecto. Puedes desactivar **Herramientas MCP** en Preferencias. El servidor local utiliza una tubería con nombre que solo acepta clientes locales del mismo usuario. Las herramientas de paneles están disponibles en Windows.
 
 ## Compilar y probar
 
-Usa Rust estable para MSVC, las herramientas de compilación de Visual Studio con C++ para la arquitectura elegida y el SDK de Windows. Ejecuta en la raíz del proyecto con PowerShell.
+Usa Rust estable 1.90 o posterior para MSVC, las herramientas de compilación de Visual Studio con C++ para la arquitectura elegida y el SDK de Windows. Ejecuta en la raíz del proyecto con PowerShell.
 
 ```powershell
 cargo test --workspace --locked --no-fail-fast -- --test-threads=1

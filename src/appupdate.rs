@@ -1,6 +1,6 @@
 //! Actualizaciones de Midterm para macOS, Linux y Windows: busca la última versión publicada en
-//! GitHub (`midudev/midterm`), la descarga con progreso, verifica su integridad (y en macOS, la
-//! firma Developer ID y la notarización de Apple) y la instala al cerrar la app para volver a
+//! GitHub (`midudev/midterm`), la descarga con progreso, verifica su integridad y la firma
+//! (Developer ID y notarización en macOS, OpenPGP en Linux y Windows) y la instala al cerrar para
 //! abrirla ya actualizada.
 //!
 //! Cuando la app no puede reemplazarse a sí misma (paquete del sistema en Linux, AppTranslocation
@@ -17,6 +17,9 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::i18n::{t, tf, S};
+
+#[cfg(any(test, windows, target_os = "linux"))]
+mod signature;
 
 /// Repositorio de GitHub del que salen las versiones.
 pub const REPO: &str = "midudev/midterm";
@@ -52,12 +55,23 @@ pub struct Version {
 
 impl Version {
     pub fn parse(text: &str) -> Option<Self> {
-        let text = text.trim().trim_start_matches('v');
+        let text = text.trim();
+        let text = text.strip_prefix('v').unwrap_or(text);
         let (core, pre) = match text.split_once('-') {
-            Some((core, pre)) => (core, Some(pre.to_string())),
+            Some((core, pre)) => {
+                if pre.split('.').any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) {
+                    return None;
+                }
+                (core, Some(pre.to_string()))
+            },
             None => (text, None),
         };
-        let mut parts = core.split('.').map(|n| n.parse::<u64>().ok());
+        let mut parts = core.split('.').map(|n| {
+            if n.len() > 1 && n.starts_with('0') || !n.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            n.parse::<u64>().ok()
+        });
         let numbers = [parts.next()??, parts.next()??, parts.next()??];
         parts.next().is_none().then_some(Self { numbers, pre })
     }
@@ -173,14 +187,15 @@ pub struct Release {
 }
 
 /// Versión preparada en disco y verificada, lista para sustituir a la actual al cerrar.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Staged {
-    pub kind: InstallKind,
-    pub path: PathBuf,
+    kind: InstallKind,
+    path: PathBuf,
+    dir: tempfile::TempDir,
 }
 
 /// Mensajes del hilo de actualizaciones hacia el hilo principal.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub enum Event {
     /// Resultado de buscar una versión nueva (automática o manual).
     Checked { manual: bool, result: Result<Option<Release>, String> },
@@ -266,15 +281,15 @@ pub fn running_target() -> Option<Target> {
     }
     #[cfg(target_os = "linux")]
     {
-        if let Some(appimage) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file()) {
+        let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+        if let Some(appimage) = crate::os::appimage_for(&exe) {
             return Some(Target { kind: InstallKind::LinuxAppImage, path: appimage });
         }
-        let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
         if exe.components().any(|c| c.as_os_str() == "target") {
             return None;
         }
         let parent = exe.parent().unwrap_or(Path::new("/"));
-        let kind = if ffi::proc::is_writable(parent) && ffi::proc::is_writable(&exe) {
+        let kind = if !exe.starts_with("/usr/bin") && ffi::proc::is_writable(parent) && ffi::proc::is_writable(&exe) {
             InstallKind::LinuxTarball
         } else {
             InstallKind::LinuxPackage
@@ -289,6 +304,11 @@ pub fn install_blocker(target: Option<&Target>) -> Option<S> {
     let Some(target) = target else {
         return Some(S::UpdateBlockerDev);
     };
+    if matches!(target.kind, InstallKind::LinuxAppImage | InstallKind::LinuxTarball | InstallKind::WindowsPortable | InstallKind::WindowsMsi)
+        && !has_verifier()
+    {
+        return Some(S::UpdateBlockerVerifier);
+    }
     match target.kind {
         InstallKind::MacApp => {
             if target.path.components().any(|c| c.as_os_str() == "AppTranslocation") {
@@ -300,19 +320,20 @@ pub fn install_blocker(target: Option<&Target>) -> Option<S> {
             None
         },
         InstallKind::LinuxPackage => Some(S::UpdateBlockerSystemPkg),
-        InstallKind::LinuxAppImage | InstallKind::LinuxTarball => {
-            if !path_writable(&target.path) {
-                return Some(S::UpdateBlockerPermission);
-            }
-            None
-        },
-        InstallKind::WindowsMsi | InstallKind::WindowsPortable => {
+        InstallKind::LinuxAppImage | InstallKind::LinuxTarball | InstallKind::WindowsMsi | InstallKind::WindowsPortable => {
             if !path_writable(&target.path) {
                 return Some(S::UpdateBlockerPermission);
             }
             None
         },
     }
+}
+
+fn has_verifier() -> bool {
+    #[cfg(target_os = "macos")]
+    return true;
+    #[cfg(any(windows, target_os = "linux"))]
+    signature::verifier().is_some()
 }
 
 fn path_writable(path: &Path) -> bool {
@@ -379,7 +400,7 @@ fn newer_release(
     kind: Option<InstallKind>,
 ) -> Option<Release> {
     let version = Version::parse(&release.tag_name)?;
-    if release.draft || release.prerelease || version <= *current {
+    if release.draft || release.prerelease || version.pre.is_some() || version <= *current {
         return None;
     }
     let (package, download_url) = select_assets(&release.assets, &version, plat, kind);
@@ -426,6 +447,9 @@ fn select_assets(
     let download_url = find_asset(assets, &asset_name);
     let package = download_url.as_ref().and_then(|url| {
         let checksum_url = find_asset(assets, &checksum_name)?;
+        if !single_checksum {
+            find_asset(assets, &format!("{checksum_name}.asc"))?;
+        }
         Some(Package { filename: asset_name, url: url.clone(), checksum_url, single_checksum })
     });
     (package, download_url)
@@ -451,7 +475,7 @@ fn select_changes(releases: Vec<GitHubRelease>, from: &Version, to: &Version) ->
         .filter(|r| !r.draft && !r.prerelease)
         .filter_map(|r| {
             let version = Version::parse(&r.tag_name)?;
-            (version > *from && version <= *to).then(|| Changes {
+            (version.pre.is_none() && version > *from && version <= *to).then(|| Changes {
                 sections: note_sections(r.body.as_deref().unwrap_or_default()),
                 date: r.published_at.and_then(|d| d.get(..10).map(str::to_string)),
                 page: r.html_url,
@@ -518,7 +542,7 @@ fn staging_dir(target: &Path) -> PathBuf {
     {
         use std::os::unix::fs::MetadataExt;
         let device = |p: &Path| std::fs::metadata(p).map(|m| m.dev()).ok();
-        let _ = std::fs::create_dir_all(&cache);
+        let _ = crate::os::private_dir().create(&cache);
         if device(&cache).is_some() && device(&cache) == device(parent) {
             return cache;
         }
@@ -529,11 +553,24 @@ fn staging_dir(target: &Path) -> PathBuf {
         // En Windows, si está en la misma letra de unidad (C:\), usamos caché; si no, al lado.
         let root = |p: &Path| p.components().next().map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase());
         if root(&cache) == root(parent) {
-            let _ = std::fs::create_dir_all(&cache);
+            let _ = crate::os::private_dir().create(&cache);
             return cache;
         }
         parent.join(".Midterm-update")
     }
+}
+
+fn new_stage(root: &Path) -> io::Result<tempfile::TempDir> {
+    crate::os::private_dir().create(root)?;
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let dir = builder.prefix("midterm-").tempdir_in(root)?;
+    std::fs::write(dir.path().join(".midterm-stage"), std::process::id().to_string())?;
+    Ok(dir)
 }
 
 /// Descarga el paquete de `release`, comprueba su SHA-256 y la firma/formato del sistema, y lo
@@ -544,44 +581,53 @@ pub fn prepare(
     progress: &mut dyn FnMut(usize, Option<usize>),
 ) -> Result<Staged, String> {
     let pkg = release.package.as_ref().ok_or_else(|| t(S::UpdateNoAsset).to_string())?;
-    let bytes = http_get(&pkg.url, &[], MAX_DOWNLOAD, progress)?;
+    let root = staging_dir(&target.path);
+    let dir = new_stage(&root).map_err(|e| e.to_string())?;
+    let stage = dir.path();
     let sum_bytes = http_get(&pkg.checksum_url, &[], MAX_JSON, &mut |_, _| {})?;
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        let sig = http_get(&format!("{}.asc", pkg.checksum_url), &[], 64 * 1024, &mut |_, _| {})?;
+        signature::verify(stage, &sum_bytes, &sig).map_err(|_| t(S::UpdateInvalidSignature).to_string())?;
+    }
     let sum_text = String::from_utf8_lossy(&sum_bytes);
     let expected = expected_sha256(&sum_text, &pkg.filename, pkg.single_checksum)
         .ok_or_else(|| t(S::UpdateChecksumMismatch).to_string())?;
+    let bytes = http_get(&pkg.url, &[], MAX_DOWNLOAD, progress)?;
+    progress(bytes.len(), Some(bytes.len()));
     if !expected.eq_ignore_ascii_case(&sha256_hex(&bytes)) {
         return Err(t(S::UpdateChecksumMismatch).to_string());
     }
 
-    let stage = staging_dir(&target.path);
-    clean(&stage);
-    std::fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
-
-    match target.kind {
-        InstallKind::MacApp => prepare_macos(&bytes, &release.version, &stage),
-        InstallKind::WindowsPortable => prepare_windows_portable(&bytes, &stage),
-        InstallKind::WindowsMsi => prepare_windows_msi(&bytes, &pkg.filename, &stage),
-        InstallKind::LinuxAppImage => prepare_linux_appimage(&bytes, &stage),
-        InstallKind::LinuxTarball => prepare_linux_tarball(&bytes, &release.version, &stage),
+    let path = match target.kind {
+        InstallKind::MacApp => prepare_macos(&bytes, &release.version, stage),
+        InstallKind::WindowsPortable => prepare_windows_portable(&bytes, stage),
+        InstallKind::WindowsMsi => prepare_windows_msi(&bytes, &pkg.filename, stage),
+        InstallKind::LinuxAppImage => prepare_linux_appimage(&bytes, stage),
+        InstallKind::LinuxTarball => prepare_linux_tarball(&bytes, &release.version, stage),
         InstallKind::LinuxPackage => Err(t(S::UpdateBlockerSystemPkg).to_string()),
-    }
+    }?;
+    Ok(Staged { kind: target.kind, path, dir })
 }
 
 /// Extrae el hash SHA-256 esperado para `filename` desde un fichero `.sha256` o `SHA256SUMS`.
 fn expected_sha256(text: &str, filename: &str, single: bool) -> Option<String> {
-    if single {
-        let first = text.split_whitespace().next()?;
-        return is_sha256(first).then(|| first.to_string());
-    }
-    for line in text.lines() {
-        let line = line.trim();
-        let Some((hash, rest)) = line.split_once(char::is_whitespace) else { continue };
-        let name = rest.trim().trim_start_matches('*');
-        if name == filename && is_sha256(hash) {
-            return Some(hash.to_string());
+    let mut found = None;
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let (hash, file) = match line.split_once(char::is_whitespace) {
+            Some((hash, file)) => (hash, file.trim_start()),
+            None if single => (line, filename),
+            None => return None,
+        };
+        let file = file.strip_prefix('*').unwrap_or(file);
+        if !is_sha256(hash) || single && file != filename {
+            return None;
+        }
+        if file == filename && found.replace(hash).is_some() {
+            return None;
         }
     }
-    None
+    found.map(str::to_string)
 }
 
 fn is_sha256(s: &str) -> bool {
@@ -589,7 +635,7 @@ fn is_sha256(s: &str) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn prepare_macos(zip: &[u8], version: &Version, stage: &Path) -> Result<Staged, String> {
+fn prepare_macos(zip: &[u8], version: &Version, stage: &Path) -> Result<PathBuf, String> {
     let zip_path = stage.join("Midterm.zip");
     std::fs::write(&zip_path, zip).map_err(|e| e.to_string())?;
     let unzipped = stage.join("app");
@@ -606,11 +652,11 @@ fn prepare_macos(zip: &[u8], version: &Version, stage: &Path) -> Result<Staged, 
     }
     let new_app = unzipped.join(APP_NAME);
     verify_macos(&new_app, version)?;
-    Ok(Staged { kind: InstallKind::MacApp, path: new_app })
+    Ok(new_app)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn prepare_macos(_zip: &[u8], _version: &Version, _stage: &Path) -> Result<Staged, String> {
+fn prepare_macos(_zip: &[u8], _version: &Version, _stage: &Path) -> Result<PathBuf, String> {
     Err("macOS only".into())
 }
 
@@ -675,28 +721,31 @@ fn verify_windows_pe(bytes: &[u8], arm64: bool) -> bool {
     subsystem == 2
 }
 
-fn prepare_windows_portable(bytes: &[u8], stage: &Path) -> Result<Staged, String> {
+fn prepare_windows_portable(bytes: &[u8], stage: &Path) -> Result<PathBuf, String> {
     if !verify_windows_pe(bytes, cfg!(target_arch = "aarch64")) {
         return Err(t(S::UpdateExtractFailed).to_string());
     }
     let staged = stage.join("midterm-new.exe");
     std::fs::write(&staged, bytes).map_err(|e| e.to_string())?;
-    Ok(Staged { kind: InstallKind::WindowsPortable, path: staged })
+    Ok(staged)
 }
 
-fn prepare_windows_msi(bytes: &[u8], filename: &str, stage: &Path) -> Result<Staged, String> {
+fn prepare_windows_msi(bytes: &[u8], filename: &str, stage: &Path) -> Result<PathBuf, String> {
     // Cabecera de fichero compuesto OLE (MSI).
     const OLE_MAGIC: &[u8; 8] = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
     if !bytes.starts_with(OLE_MAGIC) {
         return Err(t(S::UpdateExtractFailed).to_string());
     }
+    if Path::new(filename).file_name() != Some(filename.as_ref()) {
+        return Err(t(S::UpdateExtractFailed).to_string());
+    }
     let staged = stage.join(filename);
     std::fs::write(&staged, bytes).map_err(|e| e.to_string())?;
-    Ok(Staged { kind: InstallKind::WindowsMsi, path: staged })
+    Ok(staged)
 }
 
 #[cfg(target_os = "linux")]
-fn prepare_linux_appimage(bytes: &[u8], stage: &Path) -> Result<Staged, String> {
+fn prepare_linux_appimage(bytes: &[u8], stage: &Path) -> Result<PathBuf, String> {
     use std::os::unix::fs::PermissionsExt;
     if !bytes.starts_with(b"\x7fELF") {
         return Err(t(S::UpdateExtractFailed).to_string());
@@ -704,22 +753,22 @@ fn prepare_linux_appimage(bytes: &[u8], stage: &Path) -> Result<Staged, String> 
     let staged = stage.join("Midterm.AppImage");
     std::fs::write(&staged, bytes).map_err(|e| e.to_string())?;
     std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-    Ok(Staged { kind: InstallKind::LinuxAppImage, path: staged })
+    Ok(staged)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn prepare_linux_appimage(_bytes: &[u8], _stage: &Path) -> Result<Staged, String> {
+fn prepare_linux_appimage(_bytes: &[u8], _stage: &Path) -> Result<PathBuf, String> {
     Err("Linux only".into())
 }
 
 #[cfg(target_os = "linux")]
-fn prepare_linux_tarball(bytes: &[u8], version: &Version, stage: &Path) -> Result<Staged, String> {
+fn prepare_linux_tarball(bytes: &[u8], version: &Version, stage: &Path) -> Result<PathBuf, String> {
     use std::os::unix::fs::PermissionsExt;
     let tar_path = stage.join("midterm.tar.gz");
     std::fs::write(&tar_path, bytes).map_err(|e| e.to_string())?;
     let unpacked = stage.join("unpacked");
     std::fs::create_dir_all(&unpacked).map_err(|e| e.to_string())?;
-    run_cmd(Command::new("tar").args(["-xzf"]).arg(&tar_path).arg("-C").arg(&unpacked))
+    run_cmd(Command::new("/usr/bin/tar").env_remove("TAR_OPTIONS").args(["-xzf"]).arg(&tar_path).arg("-C").arg(&unpacked))
         .map_err(|_| t(S::UpdateExtractFailed).to_string())?;
     let _ = std::fs::remove_file(&tar_path);
     let arch = if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" };
@@ -733,11 +782,11 @@ fn prepare_linux_tarball(bytes: &[u8], version: &Version, stage: &Path) -> Resul
     if out.trim() != expected {
         return Err(tf(S::UpdateWrongVersion, &[&out.trim(), version]));
     }
-    Ok(Staged { kind: InstallKind::LinuxTarball, path: bin })
+    Ok(bin)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn prepare_linux_tarball(_bytes: &[u8], _version: &Version, _stage: &Path) -> Result<Staged, String> {
+fn prepare_linux_tarball(_bytes: &[u8], _version: &Version, _stage: &Path) -> Result<PathBuf, String> {
     Err("Linux only".into())
 }
 
@@ -745,8 +794,11 @@ fn prepare_linux_tarball(_bytes: &[u8], _version: &Version, _stage: &Path) -> Re
 
 /// Programa la instalación de `staged`: en cuanto se cierre este proceso, el ayudante
 /// ([`finish`]) sustituye la versión instalada y vuelve a abrir Midterm.
-pub fn install_when_closed(staged: &Staged, target: &Target) -> Result<(), String> {
-    let helper = helper_exe(staged, target)?;
+pub fn install_when_closed(staged: Staged, target: &Target) -> Result<(), String> {
+    if staged.kind != target.kind {
+        return Err(t(S::UpdateScheduleFailed).into());
+    }
+    let helper = helper_exe(&staged)?;
     let mut cmd = Command::new(&helper);
     cmd.arg(FINISH_FLAG)
         .arg(std::process::id().to_string())
@@ -768,43 +820,71 @@ pub fn install_when_closed(staged: &Staged, target: &Target) -> Result<(), Strin
         cmd.creation_flags(0x0000_0008 | 0x0800_0000 | 0x0000_0200);
     }
     cmd.spawn().map_err(|e| format!("{}: {e}", t(S::UpdateScheduleFailed)))?;
+    // Desde ahora limpia el ayudante, incluso si hay dos instancias de Midterm.
+    let _ = staged.dir.keep();
     Ok(())
 }
 
 /// Qué ejecutable corre `--finish-update` para que nunca mantenga bloqueada la instalación vieja.
-fn helper_exe(staged: &Staged, target: &Target) -> Result<PathBuf, String> {
-    match staged.kind {
-        // En macOS, el proceso actual está en memoria y `renamex_np` + `remove_dir_all` funcionan.
-        InstallKind::MacApp => std::env::current_exe().map_err(|e| e.to_string()),
-        // En AppImage y tarball, lanzamos el ejecutable nuevo para no retener el viejo ni su FUSE.
-        InstallKind::LinuxAppImage | InstallKind::LinuxTarball => Ok(staged.path.clone()),
-        // En Windows portátil lanzamos el `.exe` nuevo; en MSI copiamos el actual a staging para
-        // que `msiexec` encuentre `midterm.exe` completamente libre.
-        InstallKind::WindowsPortable => Ok(staged.path.clone()),
-        InstallKind::WindowsMsi => {
-            let cur = std::env::current_exe().map_err(|e| e.to_string())?;
-            let copy = staging_dir(&target.path).join("midterm-updater.exe");
-            std::fs::copy(&cur, &copy).map_err(|e| e.to_string())?;
-            Ok(copy)
-        },
-        InstallKind::LinuxPackage => Err(t(S::UpdateBlockerSystemPkg).to_string()),
+fn helper_exe(_staged: &Staged) -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // Conservar el protocolo de la versión que programa la actualización. En
+    // Windows ejecutar una copia para poder renombrar ambos EXE.
+    #[cfg(windows)]
+    {
+        let copy = _staged.dir.path().join("midterm-updater.exe");
+        std::fs::copy(&exe, &copy).map_err(|e| e.to_string())?;
+        Ok(copy)
     }
+    #[cfg(unix)]
+    Ok(exe)
+}
+
+fn stage_for(root: &Path, staged: &Path) -> Option<PathBuf> {
+    let relative = staged.strip_prefix(root).ok()?;
+    if relative.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return None;
+    }
+    let name = relative.iter().next()?.to_str()?;
+    let suffix = name.strip_prefix("midterm-")?;
+    if suffix.len() < 6 || !suffix.bytes().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let dir = root.join(name);
+    if !dir.join(".midterm-stage").symlink_metadata().ok()?.is_file()
+        || !dir.symlink_metadata().ok()?.is_dir()
+        || staged.symlink_metadata().ok()?.is_symlink()
+    {
+        return None;
+    }
+    let resolved = staged.canonicalize().ok()?;
+    let canonical_dir = dir.canonicalize().ok()?;
+    (resolved != canonical_dir && resolved.starts_with(canonical_dir)).then_some(dir)
 }
 
 /// `midterm --finish-update <pid> <kind> <staged> <target>`: espera a que termine `pid`, aplica
 /// la actualización y relanza Midterm.
-pub fn finish(args: &[String]) -> i32 {
-    let at = args.iter().position(|a| a == FINISH_FLAG).unwrap_or(0);
-    let (Some(pid), Some(kind), Some(staged), Some(target)) = (
-        args.get(at + 1).and_then(|p| p.parse::<u32>().ok()),
-        args.get(at + 2).and_then(|k| InstallKind::from_tag(k)),
-        args.get(at + 3).map(Path::new),
-        args.get(at + 4).map(Path::new),
-    ) else {
+pub fn finish(args: &[std::ffi::OsString]) -> i32 {
+    let [_, flag, pid, kind, staged, target] = args else { return 2 };
+    let Some(pid) = pid.to_str().and_then(|p| p.parse::<u32>().ok()).filter(|p| *p > 0) else { return 2 };
+    let Some(kind) = kind.to_str().and_then(InstallKind::from_tag) else { return 2 };
+    let (staged, target) = (Path::new(staged), Path::new(target));
+    if flag != FINISH_FLAG || !target.is_absolute() || !staged.is_absolute() || !target.exists() {
         return 2;
-    };
-    let stage = staging_dir(target);
-    if !staged.starts_with(&stage) {
+    }
+    #[cfg(unix)]
+    if running_target().is_none_or(|t| t.kind != kind || t.path != target) || kind == InstallKind::LinuxPackage {
+        return 2;
+    }
+    let Some(stage) = stage_for(&staging_dir(target), staged) else { return 2 };
+    if std::fs::read_to_string(stage.join(".midterm-stage")).ok() != Some(pid.to_string()) {
+        return 2;
+    }
+    #[cfg(windows)]
+    if !matches!(kind, InstallKind::WindowsPortable | InstallKind::WindowsMsi)
+        || target.extension().is_none_or(|e| !e.eq_ignore_ascii_case("exe"))
+        || std::env::current_exe().ok() != Some(stage.join("midterm-updater.exe"))
+    {
         return 2;
     }
     let deadline = Instant::now() + WAIT_FOR_EXIT;
@@ -821,7 +901,7 @@ pub fn finish(args: &[String]) -> i32 {
         let _ = write_failure(err);
     }
     // En macOS y Linux podemos limpiar el staging ya; en Windows el propio ayudante corre desde
-    // staging y se limpia en el siguiente arranque (`clean_leftovers`).
+    // staging y se limpia en un arranque posterior (`clean_leftovers`).
     #[cfg(unix)]
     clean(&stage);
 
@@ -866,31 +946,15 @@ fn apply_update(kind: InstallKind, staged: &Path, target: &Path) -> Result<(), S
         },
         #[cfg(windows)]
         InstallKind::WindowsPortable => {
-            let backup = target.with_extension("exe.old");
-            let _ = std::fs::remove_file(&backup);
-            // Esperar un instante extra por si el antivirus/Windows tarda en soltar el ejecutable.
-            let mut last_err = None;
+            // Mismo volumen. Si el antivirus retiene el destino, la instalación
+            // anterior permanece intacta hasta que el reemplazo atómico funcione.
             for _ in 0..20 {
-                match std::fs::rename(target, &backup) {
-                    Ok(()) => {
-                        last_err = None;
-                        break;
-                    },
-                    Err(e) => {
-                        last_err = Some(e);
-                        std::thread::sleep(Duration::from_millis(150));
-                    },
+                if std::fs::rename(staged, target).is_ok() {
+                    return Ok(());
                 }
+                std::thread::sleep(Duration::from_millis(150));
             }
-            if let Some(e) = last_err {
-                return Err(e.to_string());
-            }
-            if let Err(e) = std::fs::copy(staged, target) {
-                let _ = std::fs::rename(&backup, target);
-                return Err(e.to_string());
-            }
-            let _ = std::fs::remove_file(&backup);
-            Ok(())
+            std::fs::rename(staged, target).map_err(|e| e.to_string())
         },
         #[cfg(windows)]
         InstallKind::WindowsMsi => {
@@ -901,7 +965,7 @@ fn apply_update(kind: InstallKind, staged: &Path, target: &Path) -> Result<(), S
                 .args(["/qb", "/norestart"])
                 .status()
                 .map_err(|e| e.to_string())?;
-            if !status.success() {
+            if !matches!(status.code(), Some(0 | 3010)) {
                 return Err(format!("msiexec: {status}"));
             }
             Ok(())
@@ -921,8 +985,11 @@ fn relaunch(kind: InstallKind, target: &Path) -> i32 {
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = kind;
-        match Command::new(target).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        let mut command = Command::new(target);
+        if kind == InstallKind::LinuxAppImage {
+            command.env_remove("APPIMAGE").env_remove("APPDIR");
+        }
+        match command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
             Ok(_) => 0,
             Err(_) => 1,
         }
@@ -946,7 +1013,7 @@ fn failure_marker() -> PathBuf {
 fn write_failure(err: &str) -> io::Result<()> {
     let marker = failure_marker();
     if let Some(dir) = marker.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        let _ = crate::os::private_dir().create(dir);
     }
     std::fs::write(marker, err)
 }
@@ -962,12 +1029,18 @@ pub fn take_failure() -> Option<String> {
 
 /// Borra restos de una actualización anterior.
 pub fn clean_leftovers(target: &Target) {
-    clean(&staging_dir(&target.path));
-    #[cfg(windows)]
-    {
-        let old = target.path.with_extension("exe.old");
-        if old.exists() {
-            let _ = std::fs::remove_file(old);
+    let root = staging_dir(&target.path);
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !entry.file_type().is_ok_and(|f| f.is_dir()) || !entry.file_name().to_string_lossy().starts_with("midterm-") {
+            continue;
+        }
+        // Un segundo arranque no debe borrar una descarga en curso.
+        if path.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() > 86400)
+            && path.join(".midterm-stage").is_file()
+        {
+            clean(&path);
         }
     }
 }
@@ -991,7 +1064,7 @@ pub fn check_upgraded_from() -> Option<Version> {
 fn check_upgraded_from_in(path: &Path, current: &Version) -> Option<Version> {
     let prev = std::fs::read_to_string(path).ok().and_then(|s| Version::parse(&s));
     if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        let _ = crate::os::private_dir().create(dir);
     }
     let _ = std::fs::write(path, current.to_string());
     prev.filter(|p| p < current)
@@ -1001,7 +1074,7 @@ fn check_upgraded_from_in(path: &Path, current: &Version) -> Option<Version> {
 pub fn restore_last_version(version: &Version) {
     let path = last_version_path();
     if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        let _ = crate::os::private_dir().create(dir);
     }
     let _ = std::fs::write(path, version.to_string());
 }
@@ -1327,7 +1400,7 @@ mod tests {
         assert!(v("1.0.0-beta.2") > v("1.0.0-beta.1"));
         assert_eq!(v("v1.2.3"), v("1.2.3"));
         assert_eq!(v("1.2.3-rc.1").to_string(), "1.2.3-rc.1");
-        for bad in ["", "1.2", "1.2.3.4", "a.b.c", "nightly"] {
+        for bad in ["", "1.2", "1.2.3.4", "a.b.c", "nightly", "01.2.3", "+1.2.3", "1.2.3-", "1.2.3-../x"] {
             assert!(Version::parse(bad).is_none(), "{bad}");
         }
         assert_eq!(Version::current().to_string(), env!("CARGO_PKG_VERSION"));
@@ -1343,11 +1416,13 @@ mod tests {
             "Midterm-0.3.0-windows-arm64.msi",
             "Midterm-0.3.0-windows-arm64.exe",
             "SHA256SUMS-windows",
+            "SHA256SUMS-windows.asc",
             "Midterm-0.3.0-x86_64.AppImage",
             "midterm-0.3.0-linux-x86_64.tar.gz",
             "Midterm-0.3.0-aarch64.AppImage",
             "midterm-0.3.0-linux-aarch64.tar.gz",
             "SHA256SUMS",
+            "SHA256SUMS.asc",
         ];
         // macOS
         let mac = newer_release(gh("v0.3.0", &assets), &v("0.2.0"), Platform::MacArm64, Some(InstallKind::MacApp)).unwrap();
@@ -1375,6 +1450,19 @@ mod tests {
         let mut pre = gh("v0.3.0", &assets);
         pre.prerelease = true;
         assert!(newer_release(pre, &v("0.2.0"), Platform::MacArm64, None).is_none());
+        assert!(newer_release(gh("v0.3.0-rc.1", &assets), &v("0.2.0"), Platform::MacArm64, None).is_none());
+    }
+
+    #[test]
+    fn unsigned_manifest_never_enables_automatic_installation() {
+        for (platform, kind, file, sums) in [
+            (Platform::WindowsX64, InstallKind::WindowsMsi, "Midterm-0.3.0-windows-x64.msi", "SHA256SUMS-windows"),
+            (Platform::LinuxAarch64, InstallKind::LinuxAppImage, "Midterm-0.3.0-aarch64.AppImage", "SHA256SUMS"),
+        ] {
+            let release = newer_release(gh("v0.3.0", &[file, sums]), &v("0.2.0"), platform, Some(kind)).unwrap();
+            assert!(release.package.is_none());
+            assert!(release.download_url.unwrap().ends_with(file));
+        }
     }
 
     #[test]
@@ -1391,6 +1479,87 @@ mod tests {
         );
         assert_eq!(expected_sha256(&sums, "Midterm-0.3.0-windows-x64.msi", false).as_deref(), Some(hash));
         assert_eq!(expected_sha256(&sums, "missing.msi", false), None);
+        assert_eq!(expected_sha256(&sums.repeat(2), "Midterm-0.3.0-windows-x64.msi", false), None);
+        assert_eq!(expected_sha256(hash, "midterm.zip", true).as_deref(), Some(hash));
+        assert_eq!(expected_sha256(&format!("{hash} *midterm.zip"), "midterm.zip", true).as_deref(), Some(hash));
+        for bad in [format!("{hash} other.zip"), format!("{hash}midterm.zip"), format!("{hash}\n{hash}")] {
+            assert!(expected_sha256(&bad, "midterm.zip", true).is_none());
+        }
+    }
+
+    #[test]
+    fn stages_are_private_and_independent() {
+        let root = tempfile::tempdir().unwrap();
+        let first = new_stage(root.path()).unwrap();
+        let second = new_stage(root.path()).unwrap();
+        let file = first.path().join("midterm-new.exe");
+        std::fs::write(&file, b"test").unwrap();
+        assert_eq!(stage_for(root.path(), &file).as_deref(), Some(first.path()));
+        assert!(stage_for(root.path(), first.path()).is_none());
+        let traversal = first.path().join("..").join(second.path().file_name().unwrap()).join(".midterm-stage");
+        assert!(stage_for(root.path(), &traversal).is_none());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{symlink, PermissionsExt};
+            assert_eq!(first.path().metadata().unwrap().permissions().mode() & 0o077, 0);
+            symlink(second.path(), first.path().join("other")).unwrap();
+            assert!(stage_for(root.path(), &first.path().join("other/.midterm-stage")).is_none());
+            symlink(&file, first.path().join("link")).unwrap();
+            assert!(stage_for(root.path(), &first.path().join("link")).is_none());
+        }
+        std::fs::remove_file(first.path().join(".midterm-stage")).unwrap();
+        assert!(stage_for(root.path(), &file).is_none());
+        drop(first);
+        assert!(!file.exists());
+        assert!(second.path().join(".midterm-stage").is_file());
+    }
+
+    #[test]
+    #[ignore = "MIDTERM_TEST_PACKAGES must point to a complete, signed release"]
+    fn stages_real_release_packages_without_installing() {
+        let dir = PathBuf::from(std::env::var_os("MIDTERM_TEST_PACKAGES").unwrap());
+        let version = Version::current();
+        let scratch = tempfile::tempdir().unwrap();
+        let read = |file: &str| std::fs::read(dir.join(file)).unwrap();
+        let signed = |sums: &str, file: &str| {
+            let manifest = read(sums);
+            let stage = new_stage(scratch.path()).unwrap();
+            signature::verify(stage.path(), &manifest, &read(&format!("{sums}.asc"))).unwrap();
+            let hash = expected_sha256(std::str::from_utf8(&manifest).unwrap(), file, false).unwrap();
+            let bytes = read(file);
+            assert!(hash.eq_ignore_ascii_case(&sha256_hex(&bytes)));
+            bytes
+        };
+        for arch in ["x64", "arm64"] {
+            let name = format!("Midterm-{version}-windows-{arch}");
+            let exe = signed("SHA256SUMS-windows", &format!("{name}.exe"));
+            assert!(verify_windows_pe(&exe, arch == "arm64"));
+            let msi = format!("{name}.msi");
+            let stage = new_stage(scratch.path()).unwrap();
+            let path = prepare_windows_msi(&signed("SHA256SUMS-windows", &msi), &msi, stage.path()).unwrap();
+            assert_eq!(stage_for(scratch.path(), &path).as_deref(), Some(stage.path()));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let name = format!("Midterm-{version}-macos-arm64.zip");
+            let zip = read(&name);
+            let sums = read(&format!("{name}.sha256"));
+            assert_eq!(expected_sha256(std::str::from_utf8(&sums).unwrap(), &name, true), Some(sha256_hex(&zip)));
+            let stage = new_stage(scratch.path()).unwrap();
+            let app = prepare_macos(&zip, &version, stage.path()).unwrap();
+            assert_eq!(stage_for(scratch.path(), &app).as_deref(), Some(stage.path()));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let arch = std::env::consts::ARCH;
+            let stage = new_stage(scratch.path()).unwrap();
+            let app = signed("SHA256SUMS", &format!("Midterm-{version}-{arch}.AppImage"));
+            let image = prepare_linux_appimage(&app, stage.path()).unwrap();
+            assert_eq!(stage_for(scratch.path(), &image).as_deref(), Some(stage.path()));
+            let tar = signed("SHA256SUMS", &format!("midterm-{version}-linux-{arch}.tar.gz"));
+            let bin = prepare_linux_tarball(&tar, &version, stage.path()).unwrap();
+            assert_eq!(stage_for(scratch.path(), &bin).as_deref(), Some(stage.path()));
+        }
     }
 
     #[test]

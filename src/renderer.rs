@@ -878,7 +878,7 @@ mod clip_tests {
         f.rect(L_UI, 0.0, 0.0, 30.0, 30.0, c);
         let r = &f.layers[L_UI].rects;
         assert_eq!(r.len(), 4 * RECT_STRIDE);
-        let area: f32 = r.chunks_exact(RECT_STRIDE).map(|q| q[2] * q[3]).sum();
+        let area: f32 = r.as_chunks::<RECT_STRIDE>().0.iter().map(|q| q[2] * q[3]).sum();
         assert_eq!(area, 900.0 - 100.0);
         // Del todo debajo: nada.
         f.rect(L_TERM, 12.0, 12.0, 4.0, 4.0, c);

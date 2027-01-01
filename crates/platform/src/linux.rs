@@ -27,12 +27,15 @@ fn xdg_dir(var: Option<std::ffi::OsString>, fallback: &str) -> PathBuf {
     var.map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home_dir().join(fallback))
 }
 
-/// ¿Es una URL (`https://…`, `mailto:…`) y no una ruta?
-fn is_url(target: &str) -> bool {
-    let Some((scheme, _)) = target.split_once(':') else { return false };
-    scheme.len() > 1
-        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+/// ¿Es una URL web o correo permitida (sin espacios, controles ni metacaracteres peligrosos)?
+fn safe_url(target: &str) -> bool {
+    let scheme_ok = ["http://", "https://", "mailto:"]
+        .iter()
+        .any(|s| target.len() > s.len() && target.as_bytes()[..s.len()].eq_ignore_ascii_case(s.as_bytes()));
+    scheme_ok
+        && target
+            .chars()
+            .all(|c| !c.is_whitespace() && !c.is_control() && !"\"'<>`{}|^\\$;".contains(c))
 }
 
 /// Dónde se abren las cosas.
@@ -52,25 +55,38 @@ fn desktop() -> Desktop {
     }
 }
 
-/// ¿Hay un programa con este nombre en el `PATH`?
+/// ¿Hay un programa ejecutable con este nombre en una carpeta absoluta del `PATH`?
 pub fn in_path(program: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    if program.is_empty() || program.contains('/') {
+        return false;
+    }
     let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path).any(|dir| dir.join(program).is_file())
+    std::env::split_paths(&path).filter(|dir| dir.is_absolute()).any(|dir| {
+        std::fs::metadata(dir.join(program))
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    })
 }
 
 /// Abre una URL o un fichero con la app por defecto.
 pub fn open(target: &str) {
-    launch(open_cmd(target, desktop()));
+    if let Some(cmd) = open_cmd(target, desktop()) {
+        launch(cmd);
+    }
 }
 
 /// Abre un fichero de texto en el editor de texto.
 pub fn open_text(path: &Path) {
-    launch(open_text_cmd(path, desktop()));
+    if let Some(cmd) = open_text_cmd(path, desktop()) {
+        launch(cmd);
+    }
 }
 
 /// Enseña el fichero en el gestor de ficheros.
 pub fn reveal(path: &Path) {
-    launch(reveal_cmd(path, desktop()));
+    if let Some(cmd) = reveal_cmd(path, desktop()) {
+        launch(cmd);
+    }
 }
 
 fn command<S: AsRef<OsStr>>(program: impl AsRef<OsStr>, args: impl IntoIterator<Item = S>) -> Command {
@@ -84,32 +100,65 @@ fn windows(name: &str) -> PathBuf {
     windows_exe(name).unwrap_or_else(|| PathBuf::from(name))
 }
 
-fn open_cmd(target: &str, d: Desktop) -> Command {
+fn safe_local_path(target: &str) -> bool {
+    target.starts_with('/') && !target.contains(char::is_control)
+}
+
+fn open_cmd(target: &str, d: Desktop) -> Option<Command> {
+    if safe_url(target) {
+        return match d {
+            Desktop::Linux => Some(command("xdg-open", [target])),
+            // Evitamos pasar URLs no confiables por el wrapper bash `wslview`: directo a explorer.exe
+            // siempre que no contenga comas (que Explorer usa como separador de opciones).
+            Desktop::Wsl { .. } if !target.contains(',') => Some(command(windows("explorer.exe"), [target])),
+            Desktop::Wsl { .. } => Some(command(windows("explorer.exe"), [target.replace(',', "%2C")])),
+        };
+    }
+    if !safe_local_path(target) {
+        return None;
+    }
     match d {
-        Desktop::Linux => command("xdg-open", [target]),
-        Desktop::Wsl { wslview: true } => command("wslview", [target]),
-        Desktop::Wsl { wslview: false } if is_url(target) => command(windows("explorer.exe"), [target]),
-        Desktop::Wsl { wslview: false } => command(windows("explorer.exe"), [wsl::windows_path(Path::new(target))]),
+        Desktop::Linux => Some(command("xdg-open", [target])),
+        Desktop::Wsl { wslview: true } => Some(command("wslview", [target])),
+        Desktop::Wsl { wslview: false } => {
+            let win = wsl::windows_path(Path::new(target))?;
+            (!win.contains(',')).then(|| command(windows("explorer.exe"), [win]))
+        },
     }
 }
 
-fn open_text_cmd(path: &Path, d: Desktop) -> Command {
+fn open_text_cmd(path: &Path, d: Desktop) -> Option<Command> {
+    if !path.is_absolute() || path.to_string_lossy().contains(char::is_control) {
+        return None;
+    }
     match d {
-        Desktop::Linux => command("xdg-open", [path]),
+        Desktop::Linux => Some(command("xdg-open", [path])),
         // El Bloc de notas está siempre y abre las rutas `\\wsl.localhost\…`; una extensión sin
         // app asociada (`.toml`) haría que Windows preguntara con qué abrirla.
-        Desktop::Wsl { .. } => command(windows("notepad.exe"), [wsl::windows_path(path)]),
+        Desktop::Wsl { .. } => Some(command(windows("notepad.exe"), [wsl::windows_path(path)?])),
     }
 }
 
-fn reveal_cmd(path: &Path, d: Desktop) -> Command {
+fn reveal_cmd(path: &Path, d: Desktop) -> Option<Command> {
+    if !path.is_absolute() || path.to_string_lossy().contains(char::is_control) {
+        return None;
+    }
     match d {
         // Sin una forma común de seleccionar el fichero: se abre su carpeta.
         Desktop::Linux => {
             let dir = if path.is_dir() { path } else { path.parent().unwrap_or(path) };
-            command("xdg-open", [dir])
+            Some(command("xdg-open", [dir]))
         },
-        Desktop::Wsl { .. } => command(windows("explorer.exe"), [format!("/select,{}", wsl::windows_path(path))]),
+        Desktop::Wsl { .. } => {
+            let win = wsl::windows_path(path)?;
+            // `explorer.exe` divide argumentos por `,`: si la ruta contiene coma o `\` dentro
+            // de un componente Linux, abrimos su carpeta padre en vez de pasar `/select,`.
+            if path.to_string_lossy().contains([',', '\\']) {
+                let parent = path.parent().filter(|p| !p.to_string_lossy().contains([',', '\\']))?;
+                return Some(command(windows("explorer.exe"), [wsl::windows_path(parent)?]));
+            }
+            Some(command(windows("explorer.exe"), ["/select,".to_string(), win]))
+        },
     }
 }
 
@@ -124,30 +173,35 @@ mod tests {
 
     #[test]
     fn opens_with_xdg_open_on_a_linux_desktop() {
-        assert_eq!(parts(&open_cmd("https://midu.dev", Desktop::Linux)), ["xdg-open", "https://midu.dev"]);
-        assert_eq!(parts(&open_text_cmd(Path::new("/home/a/c.toml"), Desktop::Linux)), ["xdg-open", "/home/a/c.toml"]);
-        assert_eq!(parts(&reveal_cmd(Path::new("/home/a/c.toml"), Desktop::Linux)), ["xdg-open", "/home/a"]);
-        assert_eq!(parts(&reveal_cmd(Path::new("/"), Desktop::Linux)), ["xdg-open", "/"]);
+        assert_eq!(parts(&open_cmd("https://midu.dev", Desktop::Linux).unwrap()), ["xdg-open", "https://midu.dev"]);
+        assert_eq!(parts(&open_text_cmd(Path::new("/home/a/c.toml"), Desktop::Linux).unwrap()), ["xdg-open", "/home/a/c.toml"]);
+        assert_eq!(parts(&reveal_cmd(Path::new("/home/a/c.toml"), Desktop::Linux).unwrap()), ["xdg-open", "/home/a"]);
+        assert_eq!(parts(&reveal_cmd(Path::new("/"), Desktop::Linux).unwrap()), ["xdg-open", "/"]);
     }
 
     #[test]
     fn opens_in_windows_inside_wsl() {
         let plain = Desktop::Wsl { wslview: false };
-        assert_eq!(parts(&open_cmd("https://midu.dev/?a=1&b=2", plain)), ["explorer.exe", "https://midu.dev/?a=1&b=2"]);
-        assert_eq!(parts(&open_cmd("/mnt/c/Users/a/x.pdf", plain)), ["explorer.exe", "C:\\Users\\a\\x.pdf"]);
-        assert_eq!(parts(&open_text_cmd(Path::new("/mnt/d/c.toml"), plain)), ["notepad.exe", "D:\\c.toml"]);
+        let url = "https://midu.dev/?a=1&b=2";
+        assert_eq!(parts(&open_cmd(url, plain).unwrap()), ["explorer.exe", url]);
+        assert_eq!(parts(&open_cmd(url, Desktop::Linux).unwrap()), ["xdg-open", url]);
+        assert_eq!(parts(&open_cmd("https://midu.dev/a,b", plain).unwrap()), ["explorer.exe", "https://midu.dev/a%2Cb"]);
+        assert_eq!(parts(&open_cmd("/mnt/c/Users/a/x.pdf", plain).unwrap()), ["explorer.exe", "C:\\Users\\a\\x.pdf"]);
+        assert_eq!(parts(&open_text_cmd(Path::new("/mnt/d/c.toml"), plain).unwrap()), ["notepad.exe", "D:\\c.toml"]);
         assert_eq!(
-            parts(&reveal_cmd(Path::new("/mnt/c/a b/c.txt"), plain)),
-            ["explorer.exe", "/select,C:\\a b\\c.txt"]
+            parts(&reveal_cmd(Path::new("/mnt/c/a b/c.txt"), plain).unwrap()),
+            ["explorer.exe", "/select,", "C:\\a b\\c.txt"]
         );
         let view = Desktop::Wsl { wslview: true };
-        assert_eq!(parts(&open_cmd("/home/a/x.pdf", view)), ["wslview", "/home/a/x.pdf"]);
+        assert_eq!(parts(&open_cmd("/home/a/x.pdf", view).unwrap()), ["wslview", "/home/a/x.pdf"]);
+        assert!(open_cmd("file:///etc/passwd", plain).is_none());
+        assert!(open_cmd("-option", Desktop::Linux).is_none());
     }
 
     #[test]
-    fn tells_urls_from_paths() {
-        assert!(is_url("https://midu.dev") && is_url("mailto:a@b.c") && is_url("vscode://file/x"));
-        assert!(!is_url("/home/a/b.txt") && !is_url("notas.txt") && !is_url("C:\\x") && !is_url("a b:c"));
+    fn validates_safe_urls() {
+        assert!(safe_url("https://midu.dev") && safe_url("mailto:a@b.c"));
+        assert!(!safe_url("vscode://file/x") && !safe_url("file:///etc/passwd") && !safe_url("https://a b"));
     }
 
     #[test]

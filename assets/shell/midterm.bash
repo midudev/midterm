@@ -106,10 +106,20 @@ builtin unset MIDTERM_RUN
 _midterm_run_now() {
   local cmd=$_midterm_run
   _midterm_run=
-  builtin history -s -- "$cmd"
-  builtin printf '\e]133;A\a\e]133;B\a\e]133;C;k=%s;cmd=%s\a' "$_midterm_k" "${cmd//[[:cntrl:]]/ }"
-  builtin eval -- "$cmd"
-  builtin printf '\e]133;D;%s\a' "$?"
+  # Solo reanudamos las órdenes generadas por midterm, sin evaluar texto arbitrario.
+  if [[ $cmd =~ ^[[:space:]]*claude[[:space:]]+--resume[[:space:]]+([A-Za-z0-9_-]{1,64})[[:space:]]*$ ]]; then
+    local id=${BASH_REMATCH[1]}
+    builtin history -s -- "$cmd"
+    builtin printf '\e]133;A\a\e]133;B\a\e]133;C;k=%s;cmd=%s\a' "$_midterm_k" "${cmd//[[:cntrl:]]/ }"
+    claude --resume "$id"
+    builtin printf '\e]133;D;%s\a' "$?"
+  elif [[ $cmd =~ ^[[:space:]]*codex[[:space:]]+resume[[:space:]]+([A-Za-z0-9_-]{1,64})[[:space:]]*$ ]]; then
+    local id=${BASH_REMATCH[1]}
+    builtin history -s -- "$cmd"
+    builtin printf '\e]133;A\a\e]133;B\a\e]133;C;k=%s;cmd=%s\a' "$_midterm_k" "${cmd//[[:cntrl:]]/ }"
+    codex resume "$id"
+    builtin printf '\e]133;D;%s\a' "$?"
+  fi
 }
 
 # Último de PROMPT_COMMAND: justo antes de pintar el prompt. PS1 puede cambiar en cada prompt

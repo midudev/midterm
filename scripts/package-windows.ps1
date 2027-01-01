@@ -1,4 +1,4 @@
-# Windows PowerShell 5.1 o PowerShell 7. Build usa el SDK de Windows y Rust MSVC
+﻿# Windows PowerShell 5.1 o PowerShell 7. Build usa el SDK de Windows y Rust MSVC
 # nativos. Installer usa WiX 3.14 y también se puede ejecutar en x64 para ARM64.
 [CmdletBinding()]
 param(
@@ -51,7 +51,7 @@ if ($Step -ne 'Installer') {
     try {
         $env:RUSTFLAGS = '-C llvm-args=-inline-threshold=100 -C target-feature=+crt-static'
         $target = if ($Arch -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
-        cargo rustc --target $target --profile production --locked --bin midterm -- -C "link-arg=$temp/midterm.res" -C 'link-arg=/MANIFEST:NO'
+        cargo rustc --target $target --profile production --locked --bin midterm -- -C "link-arg=$temp/midterm.res" -C 'link-arg=/MANIFEST:NO' -C 'link-arg=/DEPENDENTLOADFLAG:0x800'
         if ($LASTEXITCODE) { throw 'MSVC build failed' }
     } finally { $env:RUSTFLAGS = $oldFlags }
     Copy-Item "target/$target/production/midterm.exe" "$base.exe" -Force

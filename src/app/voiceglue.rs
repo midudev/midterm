@@ -78,9 +78,10 @@ impl App {
 
     /// Corta el dictado ya, con lo oído hasta ahora (ya está en el mensaje).
     pub(super) fn voice_cancel(&mut self) {
-        let Some(v) = self.voice.take() else { return };
-        voice::vlog!("cortado en {:?}", v.phase());
-        drop(v);
+        {
+            let Some(_voice) = self.voice.take() else { return };
+            voice::vlog!("cortado en {:?}", _voice.phase());
+        }
         for h in self.homes.values_mut() {
             h.voice_end();
         }

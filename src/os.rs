@@ -102,6 +102,43 @@ pub fn private_file() -> std::fs::OpenOptions {
     options
 }
 
+/// El bloqueo vive mientras el proceso conserva el fichero. Las distintas
+/// instancias comparten el perfil, pero no deben ejecutar la misma tarea a la vez.
+pub fn profile_lock(name: &str) -> Option<std::fs::File> {
+    let base = crate::config::data_dir();
+    private_dir().create(&base).ok()?;
+    lock_file(&base.join(name))
+}
+
+fn lock_file(path: &std::path::Path) -> Option<std::fs::File> {
+    let mut options = private_file();
+    options.create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let f = options.open(path).ok()?;
+    #[cfg(unix)]
+    rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive).ok()?;
+    Some(f)
+}
+
+#[test]
+fn profile_jobs_are_exclusive_and_release_their_locks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("job.lock");
+    let guard = lock_file(&path).unwrap();
+    assert!(lock_file(&path).is_none());
+    drop(guard);
+    assert!(lock_file(&path).is_some());
+}
+
 pub fn sqlite() -> std::process::Command {
     #[cfg(unix)]
     let mut cmd = command("/usr/bin/sqlite3");

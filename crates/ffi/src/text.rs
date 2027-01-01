@@ -63,7 +63,7 @@ pub fn monospace_families() -> Vec<String> {
         if list.is_null() {
             return out;
         }
-        CFArray::<CFType>::wrap_under_get_rule(list)
+        CFArray::<CFType>::wrap_under_create_rule(list)
     };
     for d in descs.iter() {
         // Cada atributo puede faltar: se mira uno a uno.

@@ -162,7 +162,7 @@ pub struct Palette {
 
 impl Palette {
     pub fn new(cwd: Option<&Path>, remote_on: bool, shell: &str) -> Palette {
-        let tasks = cwd.map(load_project_tasks).unwrap_or_default();
+        let tasks = cwd.map(|c| load_project_tasks_for_shell(c, shell)).unwrap_or_default();
         let mut items: Vec<Item> = tasks.into_iter().map(Item::Task).collect();
         items.extend(
             ACTIONS
@@ -439,12 +439,17 @@ const MAX_TASK_FILE: u64 = 512 * 1024;
 
 /// Lee sin lanzar procesos las tareas del directorio activo:
 /// `package.json` (scripts), `Makefile`, `justfile` y `[alias]` de Cargo.
-pub fn load_project_tasks(cwd: &Path) -> Vec<ProjectTask> {
+#[cfg(test)]
+fn load_project_tasks(cwd: &Path) -> Vec<ProjectTask> {
+    load_project_tasks_for_shell(cwd, "")
+}
+
+fn load_project_tasks_for_shell(cwd: &Path, shell: &str) -> Vec<ProjectTask> {
     let mut out = Vec::new();
-    load_package_json(cwd, &mut out);
-    load_makefile(cwd, &mut out);
-    load_justfile(cwd, &mut out);
-    load_cargo_aliases(cwd, &mut out);
+    load_package_json(cwd, shell, &mut out);
+    load_makefile(cwd, shell, &mut out);
+    load_justfile(cwd, shell, &mut out);
+    load_cargo_aliases(cwd, shell, &mut out);
     out.truncate(MAX_TASKS);
     out
 }
@@ -487,15 +492,16 @@ fn detect_js_runner(cwd: &Path, pkg: &serde_json::Value) -> (&'static str, &'sta
     ("npm", "npm run")
 }
 
-fn load_package_json(cwd: &Path, out: &mut Vec<ProjectTask>) {
+fn load_package_json(cwd: &Path, shell: &str, out: &mut Vec<ProjectTask>) {
     let Some(text) = read_small(&cwd.join("package.json")) else { return };
     let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) else { return };
     let Some(scripts) = val.get("scripts").and_then(|v| v.as_object()) else { return };
     let (runner, prefix) = detect_js_runner(cwd, &val);
     for (name, body) in scripts {
         let Some(body) = body.as_str() else { continue };
+        let Some(arg) = shell_arg(name, shell) else { continue };
         let body = body.trim();
-        let command = format!("{prefix} {}", shell_arg(name));
+        let command = if name.starts_with('-') { format!("{prefix} -- {arg}") } else { format!("{prefix} {arg}") };
         out.push(ProjectTask {
             name: name.clone(),
             runner,
@@ -505,7 +511,7 @@ fn load_package_json(cwd: &Path, out: &mut Vec<ProjectTask>) {
     }
 }
 
-fn load_makefile(cwd: &Path, out: &mut Vec<ProjectTask>) {
+fn load_makefile(cwd: &Path, shell: &str, out: &mut Vec<ProjectTask>) {
     let text = ["Makefile", "makefile", "GNUmakefile"].iter().find_map(|f| read_small(&cwd.join(f)));
     let Some(text) = text else { return };
     let mut seen = std::collections::HashSet::new();
@@ -519,23 +525,25 @@ fn load_makefile(cwd: &Path, out: &mut Vec<ProjectTask>) {
         }
         let target = lhs.trim();
         if target.is_empty()
+            || target.starts_with('-')
             || target.contains([' ', '\t', '$', '%', '/', '='])
             || !target.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
         {
             continue;
         }
+        let Some(arg) = shell_arg(target, shell) else { continue };
         if seen.insert(target.to_owned()) {
             out.push(ProjectTask {
                 name: target.to_owned(),
                 runner: "make",
-                command: format!("make {}", shell_arg(target)),
+                command: format!("make {arg}"),
                 detail: None,
             });
         }
     }
 }
 
-fn load_justfile(cwd: &Path, out: &mut Vec<ProjectTask>) {
+fn load_justfile(cwd: &Path, shell: &str, out: &mut Vec<ProjectTask>) {
     let text = ["justfile", "Justfile", ".justfile"].iter().find_map(|f| read_small(&cwd.join(f)));
     let Some(text) = text else { return };
     let mut seen = std::collections::HashSet::new();
@@ -552,23 +560,24 @@ fn load_justfile(cwd: &Path, out: &mut Vec<ProjectTask>) {
         }
         let name = lhs.split_whitespace().next().unwrap_or("");
         if name.is_empty()
-            || name.starts_with('_')
+            || name.starts_with(['_', '-'])
             || !name.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c))
         {
             continue;
         }
+        let Some(arg) = shell_arg(name, shell) else { continue };
         if seen.insert(name.to_owned()) {
             out.push(ProjectTask {
                 name: name.to_owned(),
                 runner: "just",
-                command: format!("just {}", shell_arg(name)),
+                command: format!("just {arg}"),
                 detail: None,
             });
         }
     }
 }
 
-fn load_cargo_aliases(cwd: &Path, out: &mut Vec<ProjectTask>) {
+fn load_cargo_aliases(cwd: &Path, shell: &str, out: &mut Vec<ProjectTask>) {
     let mut seen = std::collections::HashSet::new();
     let candidates = [cwd.join(".cargo/config.toml"), cwd.join(".cargo/config"), cwd.join("Cargo.toml")];
     for path in &candidates {
@@ -576,6 +585,10 @@ fn load_cargo_aliases(cwd: &Path, out: &mut Vec<ProjectTask>) {
         let Ok(val) = toml::from_str::<toml::Table>(&text) else { continue };
         let Some(aliases) = val.get("alias").and_then(|v| v.as_table()) else { continue };
         for (name, expansion) in aliases {
+            if name.starts_with('-') {
+                continue;
+            }
+            let Some(arg) = shell_arg(name, shell) else { continue };
             if !seen.insert(name.clone()) {
                 continue;
             }
@@ -590,18 +603,25 @@ fn load_cargo_aliases(cwd: &Path, out: &mut Vec<ProjectTask>) {
             out.push(ProjectTask {
                 name: name.clone(),
                 runner: "cargo",
-                command: format!("cargo {}", shell_arg(name)),
+                command: format!("cargo {arg}"),
                 detail,
             });
         }
     }
 }
 
-fn shell_arg(s: &str) -> String {
-    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-:/@+=".contains(c)) {
-        s.to_owned()
+fn shell_arg(s: &str, _shell: &str) -> Option<String> {
+    if s.is_empty() || s.contains(char::is_control) {
+        return None;
+    }
+    #[cfg(windows)]
+    if matches!(_shell, "pwsh" | "powershell" | "cmd") {
+        return crate::pane::windows::argument(_shell, s);
+    }
+    if s.chars().all(|c| c.is_ascii_alphanumeric() || "._-:/@+=".contains(c)) {
+        Some(s.to_owned())
     } else {
-        format!("'{}'", s.replace('\'', "'\\''"))
+        Some(format!("'{}'", s.replace('\'', "'\\''")))
     }
 }
 
@@ -728,5 +748,19 @@ mod tests {
         assert!(pal.item(0).unwrap().is_task());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_control_characters_and_guards_flag_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("package.json"),
+            r#"{"scripts":{"ok":"echo hi","bad\r\nid":"echo no","-flag":"echo flag"}}"#,
+        )
+        .unwrap();
+        let tasks = load_project_tasks(dir.path());
+        assert!(tasks.iter().any(|t| t.name == "ok"));
+        assert!(!tasks.iter().any(|t| t.name.contains('\r')));
+        assert!(tasks.iter().any(|t| t.name == "-flag" && t.command == "npm run -- -flag"));
     }
 }

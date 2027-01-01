@@ -179,7 +179,10 @@ fn command_line(h: HANDLE) -> Option<Vec<String>> {
         wide.push(0);
         let mut argc = 0;
         let argv = CommandLineToArgvW(wide.as_ptr(), &mut argc);
-        if argv.is_null() {
+        if argv.is_null() || argc <= 0 {
+            if !argv.is_null() {
+                LocalFree(argv.cast());
+            }
             return None;
         }
         let args = (0..argc as usize)
@@ -359,13 +362,13 @@ pub fn is_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
-    // SAFETY: handle de consulta que se cierra al soltar `OwnedHandle`.
-    let Some(handle) = owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) }) else {
+    // SAFETY: handle de espera que se cierra al soltar `OwnedHandle`.
+    let Some(handle) = owned(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) }) else {
         return false;
     };
-    let mut code = 0u32;
-    // SAFETY: `code` es una variable local donde escribe el sistema.
-    unsafe { GetExitCodeProcess(handle.as_raw_handle(), &mut code) != 0 && code == STILL_ACTIVE }
+    // SAFETY: consulta sin bloqueo sobre un handle válido. Un proceso puede terminar
+    // incluso con el código STILL_ACTIVE, por eso miramos la señal del proceso.
+    unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) == WAIT_TIMEOUT }
 }
 
 /// Trabajo privado para las consultas de agentes con plazo. No se toca el grupo de

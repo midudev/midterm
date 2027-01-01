@@ -1,5 +1,6 @@
 {
   "name": "midterm-remote",
+  "packageManager": "bun@1.5.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,5 +11,12 @@
     "cf": "^1.4.0",
     "wrangler": "^4.172.1"
   },
-  "trustedDependencies": ["esbuild", "sharp", "workerd"]
+  "overrides": {
+    "ws": "8.23.4"
+  },
+  "trustedDependencies": [
+    "esbuild",
+    "sharp",
+    "workerd"
+  ]
 }

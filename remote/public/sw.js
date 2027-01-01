@@ -1,39 +1,46 @@
-// Service worker: la web abre al momento aunque la red vaya mal, y los avisos de tu Mac llegan
+// Service worker: la web abre al momento aunque la red vaya mal, y los avisos de tu equipo llegan
 // con la app cerrada. El contenido del aviso viene cifrado de punta a punta; aquí se descifra con
 // la clave guardada al vincular.
 
 importScripts('crypto.js');
 const { MTC } = self;
 
-const CACHE = 'midterm-v3';
+const CACHE = 'midterm-v4';
 const PUSH_FRESH_MS = 3_900_000; // TTL de 1 h + margen de reloj de 5 min.
 const seenPushes = new Map();
 const SHELL = [
   './',
   'index.html',
   'app.js',
+  'preferences.js',
   'session.js',
   'style.css',
   'crypto.js',
   'manifest.webmanifest',
   'icon-180.png',
   'icon-192.png',
+  'icon-512.png',
 ];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(
-    caches
-      .open(CACHE)
+    Promise.resolve()
+      .then(() => caches.open(CACHE))
       .then((c) => c.addAll(SHELL))
+      .catch((err) => {
+        // Sin almacenamiento se puede arrancar en línea. Conserva el worker anterior si falla la descarga.
+        if (err.name !== 'SecurityError' && err.name !== 'QuotaExceededError') throw err;
+      })
       .then(() => self.skipWaiting()),
   );
 });
 
 self.addEventListener('activate', (e) => {
   e.waitUntil(
-    caches
-      .keys()
+    Promise.resolve()
+      .then(() => caches.keys())
       .then((keys) => Promise.all(keys.filter((k) => k.startsWith('midterm-') && k !== CACHE).map((k) => caches.delete(k))))
+      .catch(() => {}) // El navegador puede haber revocado el acceso al almacenamiento.
       .then(() => self.clients.claim()),
   );
 });
@@ -46,18 +53,27 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/ws/')) return;
   const key = url.pathname === '/' || url.pathname === '/index.html' ? './' : url.pathname;
   if (key !== './' && (!SHELL.includes(key.slice(1)) || url.search)) return;
-  e.respondWith(
-    caches.open(CACHE).then(async (c) => {
-      const fresh = fetch(e.request).then((res) => {
-        if (res.ok && res.type === 'basic' && !res.redirected && !url.search) c.put(key, res.clone());
-        return res;
-      });
-      const hit = await c.match(key, { ignoreSearch: true });
-      if (!hit) return fresh;
-      const slow = new Promise((r) => setTimeout(() => r(hit), PATIENCE));
-      return Promise.race([fresh.catch(() => hit), slow]);
-    }),
+  const cache = Promise.resolve().then(() => caches.open(CACHE)).catch(() => null);
+  const cached = cache.then((c) => c?.match(key, { ignoreSearch: true })).catch(() => null);
+  const fresh = fetch(e.request);
+  // Mantén vivo el worker hasta guardar la respuesta tardía. Si falta espacio, la red sigue funcionando.
+  e.waitUntil(
+    fresh.then((res) => {
+      if (!res.ok || res.type !== 'basic' || res.redirected || url.search) return;
+      const copy = res.clone();
+      return cache.then((c) => c?.put(key, copy));
+    }).catch(() => {}),
   );
+  const response = fresh.then(
+    async (res) => res.status >= 500 ? (await cached) || res : res,
+    async (err) => {
+      const hit = await cached;
+      if (hit) return hit;
+      throw err;
+    },
+  );
+  const slow = new Promise((resolve) => setTimeout(resolve, PATIENCE));
+  e.respondWith(Promise.race([response, slow.then(() => cached).then((hit) => hit || response)]));
 });
 
 self.addEventListener('push', (e) => {

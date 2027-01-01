@@ -20,6 +20,14 @@ pub fn current_uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
+/// En un espacio de nombres de PID el líder del grupo puede estar fuera y el
+/// núcleo devuelve 0. No se puede representar con `rustix::process::Pid`.
+#[cfg(unix)]
+pub fn current_group() -> i32 {
+    // SAFETY: sin argumentos.
+    unsafe { libc::getpgrp() }
+}
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -168,9 +176,7 @@ mod tests {
         assert!(children(info.ppid).contains(&me));
         #[cfg(unix)]
         {
-            // SAFETY: sin argumentos.
-            let pgid = unsafe { libc::getpgrp() };
-            assert!(group(pgid).contains(&(me as i32)));
+            assert!(group(current_group()).contains(&(me as i32)));
         }
         assert!(cpu_times().is_some_and(|c| c.busy + c.idle > 0));
         assert!(memory().is_some_and(|m| m.total > 0 && m.used <= m.total));

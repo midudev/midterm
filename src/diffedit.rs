@@ -9,8 +9,10 @@
 //! agente) mientras tanto.
 
 use std::collections::HashMap;
+use std::io::{self, Read, Seek, Write};
 use std::path::Path;
 
+use sha2::{Digest, Sha256};
 use unicode_width::UnicodeWidthChar;
 
 use crate::diff::{EditHunk, EditLine, FileDiff, Kind, Status};
@@ -23,6 +25,12 @@ const CONTEXT: usize = 3;
 /// Celdas, como mucho, de la tabla de la subsecuencia común (si no, se quita y se añade todo).
 const MAX_LCS: usize = 1 << 20;
 const MAX_UNDO: usize = 1000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SaveMode {
+    Automatic,
+    Explicit,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Op {
@@ -91,9 +99,22 @@ pub enum StartError {
 
 #[derive(Debug, PartialEq)]
 pub enum SaveError {
-    /// Ha cambiado en disco desde que se leyó; el siguiente intento lo sobrescribe.
+    /// Una segunda orden explícita de Guardar confirma esa versión concreta.
     Changed,
+    Deleted,
     Io(String),
+}
+
+impl From<io::Error> for SaveError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error.to_string())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExternalVersion {
+    Changed([u8; 32]),
+    Deleted,
 }
 
 /// Se puede editar: tiene lado nuevo y es texto.
@@ -121,7 +142,8 @@ pub struct Edit {
     undo: Vec<Step>,
     redo: Vec<Step>,
     dirty: bool,
-    force: bool,
+    /// La versión externa del último aviso. Solo Guardar puede confirmar esa versión.
+    conflict: Option<ExternalVersion>,
     /// Lo que mete ⇥: un tabulador o los espacios que use el fichero.
     indent: String,
     /// Cambios desde la última consulta: (línea, cuántas había, cuántas hay).
@@ -220,7 +242,7 @@ impl Edit {
             undo: Vec::new(),
             redo: Vec::new(),
             dirty: false,
-            force: false,
+            conflict: None,
             splices: Vec::new(),
         }
     }
@@ -928,26 +950,95 @@ impl Edit {
     }
 
     /// Guarda en `root`/ruta. `Ok(false)` si no había nada que guardar. Si el fichero ha cambiado
-    /// en disco desde que se leyó, no lo toca la primera vez.
-    pub fn save(&mut self, root: &Path) -> Result<bool, SaveError> {
+    /// en disco desde que se leyó, pide confirmación para esa versión concreta.
+    pub fn save(&mut self, root: &Path, mode: SaveMode) -> Result<bool, SaveError> {
+        self.save_under(root, &root.join(&self.path), mode)
+    }
+
+    /// Para un fichero abierto directamente, la referencia es su propia carpeta. En
+    /// Windows puede estar en otra unidad o en un recurso compartido. Se conserva la
+    /// ruta de disco original, aunque no sea representable como texto UTF-8.
+    pub fn save_file(&mut self, path: &Path, mode: SaveMode) -> Result<bool, SaveError> {
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        self.save_under(parent, path, mode)
+    }
+
+    fn save_under(&mut self, root: &Path, path: &Path, mode: SaveMode) -> Result<bool, SaveError> {
         if !self.dirty {
             return Ok(false);
         }
-        let path = root.join(&self.path);
-        if !self.force && std::fs::read(&path).ok().as_deref() != Some(self.base.as_bytes()) {
-            self.force = true;
-            return Err(SaveError::Changed);
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).canonicalize()?;
+        if !parent.starts_with(root.canonicalize()?) {
+            return Err(SaveError::Io("path escapes repository root".into()));
         }
+        let name = path.file_name().ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let target = parent.join(name);
         let text = self.disk_text();
-        std::fs::write(&path, &text).map_err(|e| SaveError::Io(e.to_string()))?;
+        match target.symlink_metadata() {
+            Ok(meta) if meta.is_file() => self.write_existing(&target, &text, mode)?,
+            Ok(_) => return Err(SaveError::Io("refusing to write through symlink or non-regular file".into())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if !self.confirmed(ExternalVersion::Deleted, mode) {
+                    return Err(SaveError::Deleted);
+                }
+                // Otro editor puede haberlo vuelto a crear después del aviso.
+                let mut tmp = tempfile::NamedTempFile::new_in(&parent)?;
+                tmp.write_all(text.as_bytes())?;
+                tmp.persist_noclobber(&target).map_err(|e| e.error)?;
+            },
+            Err(e) => return Err(e.into()),
+        }
         // La siguiente tecla no se agrupa con la última anterior a ⌘S.
         if let Some(step) = self.undo.last_mut() {
             step.group = Group::Other;
         }
         self.base = text;
         self.dirty = false;
-        self.force = false;
+        self.conflict = None;
         Ok(true)
+    }
+
+    fn confirmed(&mut self, version: ExternalVersion, mode: SaveMode) -> bool {
+        self.conflict.replace(version) == Some(version) && mode == SaveMode::Explicit
+    }
+
+    fn write_existing(&mut self, path: &Path, text: &str, mode: SaveMode) -> Result<(), SaveError> {
+        // Leer y escribir sobre el mismo descriptor, sin truncar al abrir ni perder
+        // permisos, enlaces duros o atributos extendidos al guardar.
+        let mut options = std::fs::File::options();
+        options.read(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut file = options.open(path)?;
+        // El fichero puede haber crecido mientras se editaba. No cargarlo sin límite
+        // ni interpretar un fallo de lectura como permiso para sobrescribirlo.
+        let limit = (32 << 20).max(self.base.len());
+        let mut disk = Vec::new();
+        (&mut file).take(limit as u64 + 1).read_to_end(&mut disk)?;
+        if disk.len() > limit {
+            self.conflict = None;
+            return Err(SaveError::Io(crate::i18n::t(crate::i18n::S::PeekUnreadable).into()));
+        }
+        if disk != self.base.as_bytes() {
+            let version = ExternalVersion::Changed(Sha256::digest(&disk).into());
+            if !self.confirmed(version, mode) {
+                return Err(SaveError::Changed);
+            }
+        }
+        let mut write = |bytes: &[u8]| -> io::Result<()> {
+            file.rewind()?;
+            file.write_all(bytes)?;
+            file.set_len(bytes.len() as u64)
+        };
+        if let Err(error) = write(text.as_bytes()) {
+            // Si el volumen se llenó, intentar restaurar los bytes anteriores.
+            let _ = write(&disk);
+            return Err(error.into());
+        }
+        Ok(())
     }
 }
 
@@ -1225,17 +1316,22 @@ mod tests {
     fn saves_without_clobbering_changes_on_disk() {
         let (root, f) = setup("save");
         let mut e = Edit::start(&f, &root).unwrap();
-        assert_eq!(e.save(&root), Ok(false));
+        assert_eq!(e.save(&root, SaveMode::Explicit), Ok(false));
         e.place(Pos::new(0, 0), false);
         e.insert("# ");
-        assert_eq!(e.save(&root), Ok(true));
+        assert_eq!(e.save(&root, SaveMode::Explicit), Ok(true));
         let disk = std::fs::read_to_string(root.join("a.txt")).unwrap();
         assert!(disk.starts_with("# l1\nl2\n") && disk.ends_with("l30\n"));
         // Otro lo cambia: la primera vez no se guarda; la segunda, sí.
         e.insert("x");
         std::fs::write(root.join("a.txt"), "otro\n").unwrap();
-        assert_eq!(e.save(&root), Err(SaveError::Changed));
-        assert_eq!(e.save(&root), Ok(true));
+        assert_eq!(e.save(&root, SaveMode::Explicit), Err(SaveError::Changed));
+        assert_eq!(e.save(&root, SaveMode::Automatic), Err(SaveError::Changed));
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "otro\n");
+        std::fs::write(root.join("a.txt"), "otro cambio\n").unwrap();
+        assert_eq!(e.save(&root, SaveMode::Explicit), Err(SaveError::Changed));
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "otro cambio\n");
+        assert_eq!(e.save(&root, SaveMode::Explicit), Ok(true));
         assert!(std::fs::read_to_string(root.join("a.txt")).unwrap().starts_with("# xl1\n"));
         // Con el disco distinto del diff, no se empieza a editar.
         assert!(matches!(Edit::start(&f, &root), Err(StartError::Stale)));
@@ -1248,7 +1344,7 @@ mod tests {
         let mut e = Edit::start(&f, &root).unwrap();
         e.insert("a");
         e.insert("b");
-        e.save(&root).unwrap();
+        e.save(&root, SaveMode::Explicit).unwrap();
         e.insert("c");
         e.replace_selection("paste");
         assert!(e.undo());
@@ -1329,7 +1425,7 @@ mod tests {
         e.insert("fn main() {}");
         let g = e.file_diff(&f);
         assert_eq!(shape(&g), vec![(Kind::Add, "fn main() {}".to_string())]);
-        assert_eq!(e.save(&root), Ok(true));
+        assert_eq!(e.save(&root, SaveMode::Explicit), Ok(true));
         assert_eq!(std::fs::read_to_string(root.join("n.rs")).unwrap(), "fn main() {}\n");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1349,6 +1445,90 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_file_needs_confirmation_and_a_replacement_gets_a_new_warning() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("deleted.txt");
+        let src = Source::new("one".into(), &crate::syntax::PLAIN);
+        let mut edit = Edit::plain("deleted.txt".into(), &src);
+        edit.insert("new ");
+        for _ in 0..2 {
+            assert_eq!(edit.save_file(&path, SaveMode::Automatic), Err(SaveError::Deleted));
+            assert!(!path.exists());
+        }
+        std::fs::write(&path, "other").unwrap();
+        assert_eq!(edit.save_file(&path, SaveMode::Explicit), Err(SaveError::Changed));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "other");
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(edit.save_file(&path, SaveMode::Explicit), Err(SaveError::Deleted));
+        assert!(edit.dirty());
+        assert_eq!(edit.save_file(&path, SaveMode::Explicit), Ok(true));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new one");
+        assert!(!edit.dirty());
+    }
+
+    #[test]
+    fn writing_a_shorter_file_updates_the_original_and_removes_trailing_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("one");
+        let second = root.path().join("two");
+        std::fs::write(&path, "original").unwrap();
+        std::fs::hard_link(&path, &second).unwrap();
+        let src = Source::new("original".into(), &crate::syntax::PLAIN);
+        let mut edit = Edit::plain("one".into(), &src);
+        edit.select(Pos::new(0, 0), Pos::new(0, 8));
+        edit.replace_selection("x");
+        assert_eq!(edit.save(root.path(), SaveMode::Explicit), Ok(true));
+        assert_eq!(std::fs::read(second).unwrap(), b"x");
+    }
+
+    #[test]
+    fn repository_save_stays_inside_the_original_root() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        let outside = parent.path().join("outside.txt");
+        std::fs::write(&outside, "original").unwrap();
+        let src = Source::new("original".into(), &crate::syntax::PLAIN);
+        let mut edit = Edit::plain("../outside.txt".into(), &src);
+        edit.insert("new");
+        for mode in [SaveMode::Automatic, SaveMode::Explicit, SaveMode::Explicit] {
+            assert!(matches!(edit.save(&root, mode), Err(SaveError::Io(_))));
+        }
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "original");
+        std::fs::remove_file(&outside).unwrap();
+        for _ in 0..2 {
+            assert!(matches!(edit.save(&root, SaveMode::Explicit), Err(SaveError::Io(_))));
+        }
+        assert!(!outside.exists());
+        assert!(edit.dirty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn standalone_save_keeps_original_names_and_rejects_replaced_links() {
+        let root = tempfile::tempdir().unwrap();
+        #[cfg(target_os = "linux")]
+        let path = {
+            use std::os::unix::ffi::OsStrExt;
+            root.path().join(std::ffi::OsStr::from_bytes(b"notes-\xff.txt"))
+        };
+        #[cfg(target_os = "macos")]
+        let path = root.path().join("notas-ñ.txt");
+        let other = root.path().join("other.txt");
+        let src = Source::new("original".into(), &crate::syntax::PLAIN);
+        std::fs::write(&path, "original").unwrap();
+        let mut edit = Edit::plain(path.to_string_lossy().into_owned(), &src);
+        edit.insert("new ");
+        assert_eq!(edit.save_file(&path, SaveMode::Automatic), Ok(true));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new original");
+        std::fs::rename(&path, &other).unwrap();
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        edit.insert("more ");
+        assert!(matches!(edit.save_file(&path, SaveMode::Explicit), Err(SaveError::Io(_))));
+        assert_eq!(std::fs::read_to_string(other).unwrap(), "new original");
+    }
+
+    #[test]
     fn plain_file_keeps_line_endings() {
         let root = std::env::temp_dir().join(format!("midterm-diffedit-plain-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
@@ -1361,7 +1541,7 @@ mod tests {
         e.place(Pos::new(1, 3), false);
         e.insert("!");
         assert_eq!(e.source(lang).line(2), "dos!");
-        assert_eq!(e.save(Path::new("/")), Ok(true));
+        assert_eq!(e.save_file(&path, SaveMode::Explicit), Ok(true));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "uno\r\ndos!\r\n");
         let _ = std::fs::remove_dir_all(&root);
     }

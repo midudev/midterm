@@ -203,4 +203,5 @@ jobs:
             gh release create "$TAG" --verify-tag --draft --generate-notes --title "Midterm ${TAG#v}" ||
               gh release view "$TAG" >/dev/null
           fi
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
           gh release upload "$TAG" dist/* --clobber

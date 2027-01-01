@@ -2,9 +2,12 @@
 //! acción por defecto y `--wait`, pulsar el aviso trae midterm con el panel. En WSL no hay quien
 //! los enseñe en Linux: van a Windows, con PowerShell (sin respuesta al pulsarlos).
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Via {
@@ -14,6 +17,11 @@ enum Via {
 
 /// Avisos mostrados de cada panel (su número para el servidor de avisos), para poder quitarlos.
 static SHOWN: Mutex<Vec<(usize, u32)>> = Mutex::new(Vec::new());
+/// Límite de ráfagas por panel (`OSC 7501` no está autenticado) y de subprocesos concurrentes.
+static LAST_SENT: OnceLock<Mutex<HashMap<usize, Instant>>> = OnceLock::new();
+static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+const MIN_INTERVAL: Duration = Duration::from_secs(3);
+const MAX_IN_FLIGHT: usize = 4;
 
 fn via() -> Option<Via> {
     static VIA: OnceLock<Option<Via>> = OnceLock::new();
@@ -41,13 +49,49 @@ pub fn init() -> bool {
 pub fn request_permission() {}
 
 pub fn send(pane: usize, title: &str, body: &str) {
+    let Some(via) = via() else { return };
+    {
+        let mut map = LAST_SENT.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        if map.get(&pane).is_some_and(|t| now.saturating_duration_since(*t) < MIN_INTERVAL) {
+            return;
+        }
+        map.retain(|_, t| now.saturating_duration_since(*t) < Duration::from_secs(60));
+        map.insert(pane, now);
+    }
+    let acquired = {
+        let mut cur = IN_FLIGHT.load(Ordering::Acquire);
+        loop {
+            if cur >= MAX_IN_FLIGHT {
+                break false;
+            }
+            match IN_FLIGHT.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => break true,
+                Err(next) => cur = next,
+            }
+        }
+    };
+    if !acquired {
+        return;
+    }
+    clear(pane);
     let (title, body) = (title.to_string(), body.to_string());
-    let via = via();
-    let _ = std::thread::Builder::new().name("notify".into()).spawn(move || match via {
-        Some(Via::NotifySend) => notify_send(pane, &title, &body),
-        Some(Via::Windows) => windows_toast(&title, &body),
-        None => {},
+    let spawned = std::thread::Builder::new().name("notify".into()).spawn(move || {
+        struct Guard;
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        let _guard = Guard;
+        match via {
+            Via::NotifySend => notify_send(pane, &title, &body),
+            Via::Windows => windows_toast(&title, &body),
+        }
     });
+    if spawned.is_err() {
+        IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// Lanza `notify-send` y espera a que se cierre el aviso: si se pulsa, dice la acción.

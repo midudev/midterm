@@ -29,12 +29,14 @@ pub enum Field {
     Scrollback,
     OptionAsAlt,
     CopyOnSelect,
+    ClipboardRead,
     DimInactive,
     HistoryMenu,
     Autosuggest,
     FilePreview,
     Notify,
     AgentNotify,
+    AgentTools,
     UpdateAgents,
     CheckUpdates,
     RestoreSession,
@@ -79,12 +81,14 @@ const ENTRIES: &[Entry] = &[
     Entry::Field(Field::Scrollback),
     Entry::Field(Field::OptionAsAlt),
     Entry::Field(Field::CopyOnSelect),
+    Entry::Field(Field::ClipboardRead),
     Entry::Field(Field::DimInactive),
     Entry::Field(Field::HistoryMenu),
     Entry::Field(Field::Autosuggest),
     Entry::Field(Field::FilePreview),
     Entry::Field(Field::Notify),
     Entry::Field(Field::AgentNotify),
+    Entry::Field(Field::AgentTools),
     Entry::Field(Field::UpdateAgents),
     Entry::Field(Field::RestoreSession),
     Entry::Section(S::SecStream),
@@ -111,6 +115,8 @@ const CURSOR_COLORS: &[(&str, S)] = &[
 ];
 const OPTION_ALT: &[(&str, S)] =
     &[("none", S::AltNone), ("left", S::AltLeft), ("right", S::AltRight), ("both", S::AltBoth)];
+const CLIPBOARD_READ: &[(&str, S)] =
+    &[("ask", S::ClipboardReadAsk), ("allow", S::ClipboardReadAllow), ("deny", S::ClipboardReadDeny)];
 const SCROLLBACK: &[usize] = &[1_000, 2_000, 5_000, 10_000, 20_000, 50_000, 100_000];
 const NOTIFY: &[f32] = &[3.0, 5.0, 10.0, 30.0, 60.0, f32::INFINITY];
 
@@ -126,6 +132,7 @@ impl Field {
             | Field::CursorColor
             | Field::Scrollback
             | Field::OptionAsAlt
+            | Field::ClipboardRead
             | Field::Notify => Kind::Choice,
             Field::CursorBlink
             | Field::Animations
@@ -136,6 +143,7 @@ impl Field {
             | Field::Autosuggest
             | Field::FilePreview
             | Field::AgentNotify
+            | Field::AgentTools
             | Field::UpdateAgents
             | Field::CheckUpdates
             | Field::RestoreSession
@@ -162,12 +170,14 @@ impl Field {
             Field::Scrollback => S::FieldScrollback,
             Field::OptionAsAlt => S::FieldOptionAsAlt,
             Field::CopyOnSelect => S::FieldCopyOnSelect,
+            Field::ClipboardRead => S::FieldClipboardRead,
             Field::DimInactive => S::FieldDimInactive,
             Field::HistoryMenu => S::FieldHistoryMenu,
             Field::Autosuggest => S::FieldAutosuggest,
             Field::FilePreview => S::FieldFilePreview,
             Field::Notify => S::FieldNotify,
             Field::AgentNotify => S::FieldAgentNotify,
+            Field::AgentTools => S::FieldAgentTools,
             Field::UpdateAgents => S::FieldUpdateAgents,
             Field::CheckUpdates => S::FieldCheckUpdates,
             Field::RestoreSession => S::FieldRestoreSession,
@@ -195,12 +205,14 @@ impl Field {
             Field::Scrollback => S::HelpScrollback,
             Field::OptionAsAlt => S::HelpOptionAsAlt,
             Field::CopyOnSelect => S::HelpCopyOnSelect,
+            Field::ClipboardRead => S::HelpClipboardRead,
             Field::DimInactive => S::HelpDimInactive,
             Field::HistoryMenu => S::HelpHistoryMenu,
             Field::Autosuggest => S::HelpAutosuggest,
             Field::FilePreview => S::HelpFilePreview,
             Field::Notify => S::HelpNotify,
             Field::AgentNotify => S::HelpAgentNotify,
+            Field::AgentTools => S::HelpAgentTools,
             Field::UpdateAgents => S::HelpUpdateAgents,
             Field::CheckUpdates => S::HelpCheckUpdates,
             Field::RestoreSession => S::HelpRestoreSession,
@@ -259,6 +271,7 @@ fn toggle(cfg: &mut Config, f: Field) -> &mut bool {
         Field::Autosuggest => &mut cfg.autosuggest,
         Field::FilePreview => &mut cfg.file_preview,
         Field::AgentNotify => &mut cfg.agent_notifications,
+        Field::AgentTools => &mut cfg.agent_tools,
         Field::UpdateAgents => &mut cfg.update_agents,
         Field::CheckUpdates => &mut cfg.check_updates,
         Field::RestoreSession => &mut cfg.restore_session,
@@ -278,6 +291,7 @@ fn toggle_get(cfg: &Config, f: Field) -> bool {
         Field::Autosuggest => cfg.autosuggest,
         Field::FilePreview => cfg.file_preview,
         Field::AgentNotify => cfg.agent_notifications,
+        Field::AgentTools => cfg.agent_tools,
         Field::UpdateAgents => cfg.update_agents,
         Field::CheckUpdates => cfg.check_updates,
         Field::RestoreSession => cfg.restore_session,
@@ -368,6 +382,11 @@ fn value_label(cfg: &Config, f: Field) -> String {
             .find(|(id, _)| *id == cfg.option_as_alt)
             .map(|(_, l)| t(*l).to_string())
             .unwrap_or_else(|| t(S::AltNone).into()),
+        Field::ClipboardRead => CLIPBOARD_READ
+            .iter()
+            .find(|(id, _)| *id == cfg.clipboard_read)
+            .map(|(_, l)| t(*l).to_string())
+            .unwrap_or_else(|| t(S::ClipboardReadAsk).into()),
         Field::Scrollback => fmt_lines(cfg.scrollback),
         Field::Notify if cfg.notify_after_secs.is_infinite() => t(S::NotifyNever).into(),
         Field::Notify => tf(S::NotifyAfter, &[&fmt_num(cfg.notify_after_secs)]),
@@ -380,6 +399,7 @@ fn value_label(cfg: &Config, f: Field) -> String {
         | Field::Autosuggest
         | Field::FilePreview
         | Field::AgentNotify
+        | Field::AgentTools
         | Field::UpdateAgents
         | Field::CheckUpdates
         | Field::RestoreSession
@@ -443,6 +463,10 @@ fn adjust(cfg: &mut Config, f: Field, delta: i32, fonts: &[String], wrap: bool) 
             Field::OptionAsAlt => {
                 let i = OPTION_ALT.iter().position(|(id, _)| *id == cfg.option_as_alt).unwrap_or(0);
                 cfg.option_as_alt = OPTION_ALT[step(i, delta, OPTION_ALT.len(), true)].0.into();
+            },
+            Field::ClipboardRead => {
+                let i = CLIPBOARD_READ.iter().position(|(id, _)| *id == cfg.clipboard_read).unwrap_or(0);
+                cfg.clipboard_read = CLIPBOARD_READ[step(i, delta, CLIPBOARD_READ.len(), true)].0.into();
             },
             Field::Scrollback => {
                 let i = nearest(SCROLLBACK.iter().map(|&n| n as f32), cfg.scrollback as f32);
@@ -523,6 +547,9 @@ pub fn changed_keys(old: &Config, new: &Config) -> Vec<(&'static str, String)> {
     if old.option_as_alt != new.option_as_alt {
         out.push(("option_as_alt", toml_str(&new.option_as_alt)));
     }
+    if old.clipboard_read != new.clipboard_read {
+        out.push(("clipboard_read", toml_str(&new.clipboard_read)));
+    }
     if old.scrollback != new.scrollback {
         out.push(("scrollback", new.scrollback.to_string()));
     }
@@ -535,6 +562,7 @@ pub fn changed_keys(old: &Config, new: &Config) -> Vec<(&'static str, String)> {
         ("autosuggest", old.autosuggest, new.autosuggest),
         ("file_preview", old.file_preview, new.file_preview),
         ("agent_notifications", old.agent_notifications, new.agent_notifications),
+        ("agent_tools", old.agent_tools, new.agent_tools),
         ("update_agents", old.update_agents, new.update_agents),
         ("check_updates", old.check_updates, new.check_updates),
         ("restore_session", old.restore_session, new.restore_session),
@@ -1235,14 +1263,15 @@ mod tests {
         new.animations = false;
         new.file_preview = false;
         new.agent_notifications = false;
-        new.update_agents = false;
+        new.agent_tools = !base.agent_tools;
+        new.update_agents = !base.update_agents;
         new.check_updates = false;
         new.restore_session = false;
         new.stream_mode = true;
         new.stream_keys = false;
         new.stream_font_size = 20.0;
         let keys = changed_keys(&base, &new);
-        assert_eq!(keys.len(), 26);
+        assert_eq!(keys.len(), 27);
         let mut text = config::DEFAULT_CONFIG.to_string();
         for (k, v) in &keys {
             text = set_root_key(&text, k, v);

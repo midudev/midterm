@@ -139,6 +139,7 @@ pub fn rel(root: &Path, path: &Path) -> Option<String> {
 fn git(root: &Path, args: &[&str], input: Option<&[u8]>) -> Option<Vec<u8>> {
     let mut child = crate::os::command(crate::diff::git_bin()?)
         .arg("--no-optional-locks")
+        .args(["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "protocol.ext.allow=never"])
         .arg("-C")
         .arg(root)
         .args(args)

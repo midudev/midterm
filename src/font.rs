@@ -116,21 +116,16 @@ impl Fonts {
         let px = size_pt * scale;
         let size = sys::size(px);
 
-        let mut candidates: Vec<&str> = Vec::new();
-        if let Some(f) = family {
-            candidates.push(f);
-        }
-        candidates.extend(sys::DEFAULT_FAMILIES.iter().copied());
-
         let style = |slant, weight| Style::Description { slant, weight };
-        let mut chosen = None;
-        for name in candidates {
+        let mut try_family = |name: &str| {
             let desc = FontDesc::new(name, style(Slant::Normal, Weight::Normal));
-            if let Ok(key) = rasterizer.load_font(&desc, size) {
-                chosen = Some((name.to_string(), key));
-                break;
-            }
-        }
+            rasterizer.load_font(&desc, size).ok().map(|key| (name.to_owned(), key))
+        };
+        let chosen = family.into_iter().chain(sys::DEFAULT_FAMILIES.iter().copied()).find_map(&mut try_family);
+        // En instalaciones reducidas de Windows pueden faltar incluso las fuentes
+        // habituales. Solo enumerar DirectWrite si han fallado todas.
+        #[cfg(windows)]
+        let chosen = chosen.or_else(|| sys::monospace_families().iter().find_map(|name| try_family(name)));
         let (family, regular) = chosen.ok_or_else(|| crate::i18n::t(crate::i18n::S::NoMonospaceFont).to_string())?;
 
         let mut load = |slant, weight| {

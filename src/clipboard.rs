@@ -3,6 +3,9 @@
 
 use std::path::PathBuf;
 
+/// Codifica la respuesta del terminal tras autorizar una lectura del portapapeles.
+pub type Reply = std::sync::Arc<dyn Fn(&str) -> String + Sync + Send>;
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]

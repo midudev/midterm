@@ -74,7 +74,8 @@ _midterm_git_query() {
   emulate -L zsh
   local out line head oid s
   local -i files=0 add=0 del=0
-  if out=$(command git --no-optional-locks status --porcelain=v2 --branch 2>/dev/null); then
+  local -a git_safe=(--no-optional-locks -c core.fsmonitor=false -c core.untrackedCache=false -c protocol.ext.allow=never)
+  if out=$(command git $git_safe status --porcelain=v2 --branch 2>/dev/null); then
     for line in ${(f)out}; do
       case $line in
         ('# branch.oid '*) oid=${line#\# branch.oid } ;;
@@ -87,10 +88,10 @@ _midterm_git_query() {
     if (( files )); then
       local -a stats
       if [[ $oid == '(initial)' ]]; then
-        stats=("$(LC_ALL=C command git --no-optional-locks diff --shortstat --cached 2>/dev/null)"
-               "$(LC_ALL=C command git --no-optional-locks diff --shortstat 2>/dev/null)")
+        stats=("$(LC_ALL=C command git $git_safe diff --shortstat --cached 2>/dev/null)"
+               "$(LC_ALL=C command git $git_safe diff --shortstat 2>/dev/null)")
       else
-        stats=("$(LC_ALL=C command git --no-optional-locks diff --shortstat HEAD 2>/dev/null)")
+        stats=("$(LC_ALL=C command git $git_safe diff --shortstat HEAD 2>/dev/null)")
       fi
       for s in $stats; do
         [[ $s =~ '([0-9]+) insertion' ]] && (( add += match[1] ))

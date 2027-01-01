@@ -729,22 +729,30 @@ mod tests {
 
     #[test]
     fn every_agent_has_a_logo() {
-        for agent in Agent::ALL {
-            let art = rasterize(of(agent), 24);
-            let ink = art.ink.as_ref().map_or(0, |v| v.iter().filter(|&&a| a > 128).count());
-            let color = art.color.as_ref().map_or(0, |v| v.as_chunks::<4>().0.iter().filter(|px| px[3] > 128).count());
-            let total = ink + color;
-            // Se ve, pero no es un cuadrado lleno (salvo los logos que lo son de por sí).
-            assert!(total > 32 && total < 24 * 24 - 32, "{agent:?}: {total}");
-            match agent {
-                Agent::Codex => assert!(art.color.is_none()),
-                Agent::Claude => assert!(art.ink.is_none()),
-                Agent::Kimi => assert!(ink > 0 && color > 0),
-                Agent::MiniMax => check_minimax_gradient(art.color.as_deref().unwrap()),
-                Agent::Antigravity => check_colored_arch(art.color.as_deref().unwrap()),
-                _ => {},
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(6);
+        std::thread::scope(|scope| {
+            for batch in Agent::ALL.chunks(Agent::ALL.len().div_ceil(threads)) {
+                scope.spawn(move || {
+                    for &agent in batch {
+                        let art = rasterize(of(agent), 24);
+                        let ink = art.ink.as_ref().map_or(0, |v| v.iter().filter(|&&a| a > 128).count());
+                        let color =
+                            art.color.as_ref().map_or(0, |v| v.as_chunks::<4>().0.iter().filter(|px| px[3] > 128).count());
+                        let total = ink + color;
+                        // Se ve, pero no es un cuadrado lleno (salvo los logos que lo son de por sí).
+                        assert!(total > 32 && total < 24 * 24 - 32, "{agent:?}: {total}");
+                        match agent {
+                            Agent::Codex => assert!(art.color.is_none()),
+                            Agent::Claude => assert!(art.ink.is_none()),
+                            Agent::Kimi => assert!(ink > 0 && color > 0),
+                            Agent::MiniMax => check_minimax_gradient(art.color.as_deref().unwrap()),
+                            Agent::Antigravity => check_colored_arch(art.color.as_deref().unwrap()),
+                            _ => {},
+                        }
+                    }
+                });
             }
-        }
+        });
     }
 
     /// Rosa a la izquierda y naranja a la derecha, en los trazos verticales de cada extremo.
@@ -765,7 +773,7 @@ mod tests {
         assert_eq!(px(12, 21)[3], 0);
         assert_eq!(px(1, 2)[3], 0);
         // Premultiplicado: ningún canal pasa del alfa.
-        assert!(art.chunks_exact(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));
+        assert!(art.as_chunks::<4>().0.iter().all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));
         // Cálido arriba (amarillo, naranja) y azul en las patas.
         let (top, l, r) = (px(12, 2), px(3, 20), px(21, 20));
         assert!(top[0] > top[2] && l[2] > l[0] && r[2] > r[0], "{top:?} {l:?} {r:?}");

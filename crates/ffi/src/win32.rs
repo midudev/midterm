@@ -27,6 +27,16 @@ pub(crate) fn wide(s: &OsStr) -> Option<Vec<u16>> {
     Some(buf)
 }
 
+/// Restringe las cargas dinámicas de DLL (`LoadLibrary`, COM, Shell) a `System32`, evitando
+/// el secuestro de DLL desde la carpeta de descargas o el directorio de trabajo actual.
+pub fn harden_dll_search() {
+    use windows_sys::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
+    // SAFETY: llamada global sin punteros prestados antes de cargar DLLs opcionales.
+    unsafe {
+        SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+}
+
 /// Las aplicaciones GUI arrancan sin consola. Conservamos cualquier redirección
 /// del llamador y solo nos unimos a su consola para las opciones de la CLI.
 pub fn attach_cli() {

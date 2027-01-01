@@ -6,9 +6,9 @@ use super::{sys, Cell};
 
 /// La familia genérica: fontconfig la resuelve a la sans-serif del escritorio.
 #[cfg(target_os = "linux")]
-const FAMILY: &str = "sans-serif";
+const FAMILIES: &[&str] = &["sans-serif"];
 #[cfg(windows)]
-const FAMILY: &str = "Segoe UI";
+const FAMILIES: &[&str] = &["Segoe UI", "Arial", "DejaVu Sans", "Liberation Sans"];
 
 pub struct Face {
     rasterizer: RefCell<Option<Rasterizer>>,
@@ -26,15 +26,20 @@ impl Face {
     pub fn new(emphasized: bool, px: f32) -> Face {
         let size = sys::size(px);
         let weight = if emphasized { Weight::Bold } else { Weight::Normal };
-        let desc = FontDesc::new(FAMILY, Style::Description { slant: Slant::Normal, weight });
         let mut rasterizer = Rasterizer::new().ok();
-        let key = rasterizer.as_mut().and_then(|r| r.load_font(&desc, size).ok());
+        let loaded = rasterizer.as_mut().and_then(|r| {
+            FAMILIES.iter().find_map(|&family| {
+                let desc = FontDesc::new(family, Style::Description { slant: Slant::Normal, weight });
+                r.load_font(&desc, size).ok().map(|key| (family, key))
+            })
+        });
+        let key = loaded.map(|(_, key)| key);
         let mut face = Face {
             rasterizer: RefCell::new(rasterizer),
             key,
             size,
             #[cfg(windows)]
-            advances: ffi::win32::Advances::new(FAMILY, emphasized, px),
+            advances: loaded.and_then(|(family, _)| ffi::win32::Advances::new(family, emphasized, px)),
             cell: Cell { w: (px * 0.6).round().max(1.0), h: (px * 1.2).round().max(1.0), baseline: px.round() },
             ascii: [-1.0; 128],
         };

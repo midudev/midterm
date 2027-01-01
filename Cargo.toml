@@ -2,8 +2,8 @@
 name = "midterm"
 version = "0.2.0"
 edition = "2021"
-# La más alta que piden las dependencias (alacritty_terminal → home).
-rust-version = "1.88"
+# La mínima compatible con las dependencias de Cargo.lock, incluida tree-sitter-language.
+rust-version = "1.90"
 description = "Una terminal mínima, rápida y ligera para macOS, Linux y Windows"
 license = "GPL-3.0-only"
 
@@ -15,7 +15,7 @@ alacritty_terminal = "0.26"
 crossfont = "0.9"
 winit = "0.30"
 serde_json = "1"
-chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+jiff = { version = "1.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 libc = "0.2"
@@ -73,14 +73,15 @@ objc2 = "0.6"
 # Bloques de Objective-C: la respuesta del diálogo para elegir ficheros (`NSOpenPanel`).
 block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
-    "std", "NSArray", "NSBundle", "NSError", "NSGeometry", "NSProcessInfo", "NSString", "NSURL", "NSUserDefaults", "NSValue",
+    "std", "NSArray", "NSBundle", "NSError", "NSProcessInfo", "NSString", "NSURL", "NSUserDefaults", "NSValue",
     "objc2-core-foundation",
 ] }
 # AppKit con tipos: los mensajes van comprobados al compilar y la mayoría son seguros.
+# `setLayer:` vive en `midterm-ffi` para que `objc2-app-kit` compile en paralelo con Metal y QuartzCore.
 objc2-app-kit = { version = "0.3", default-features = false, features = [
-    "std", "bitflags", "block2", "NSApplication", "NSButton", "NSColor", "NSColorSpace", "NSControl", "NSEvent", "NSGraphics", "NSGraphicsContext",
-    "NSOpenPanel", "NSPanel", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSSavePanel", "NSScreen", "NSView",
-    "NSWindow", "NSWorkspace", "NSAccessibility", "NSDockTile", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core",
+    "std", "bitflags", "block2", "NSApplication", "NSButton", "NSColor", "NSColorSpace", "NSControl", "NSEvent",
+    "NSOpenPanel", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSScreen", "NSView",
+    "NSWindow", "NSWorkspace", "NSAccessibility", "NSDockTile", "objc2-core-foundation", "objc2-core-graphics",
 ] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = [
     "std", "bitflags", "block2", "UNNotificationContent", "UNNotificationRequest", "UNNotificationSound",
@@ -127,6 +128,10 @@ core-foundation = "0.10"
 core-text = "21"
 core-graphics = "0.24"
 
+# Las pruebas imprimen fichero y línea del fallo sin DWARF; omitirlo acelera compilar y enlazar.
+[profile.test]
+debug = 0
+
 # ThinLTO paraleliza el enlace de las compilaciones locales optimizadas.
 [profile.release]
 opt-level = 3
@@ -135,11 +140,11 @@ codegen-units = 16
 panic = "abort"
 strip = true
 
-# Las descargas de macOS y Linux conservan la optimización completa y el tamaño de distribución.
+# Las descargas de macOS, Linux y Windows conservan LTO completa; las unidades de `release`
+# paralelizan la fase previa antes de fundir todo el programa en un solo módulo.
 [profile.production]
 inherits = "release"
 lto = "fat"
-codegen-units = 1
 
 # Las proc-macros y los build scripts no se recortan: en macOS 27 `strip` deja sus dylib
 # inservibles («mis-aligned LINKEDIT string pool») y una compilación limpia falla.

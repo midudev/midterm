@@ -16,6 +16,7 @@ use std::fs::File;
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
@@ -98,17 +99,30 @@ fn versions_path() -> PathBuf {
     config::data_dir().join("agent-versions.json")
 }
 
+// La preferencia en memoria también cuenta si se desactiva y falla la escritura
+// del fichero. Otra instancia puede haberla desactivado en disco mientras tanto.
+static ENABLED: AtomicBool = AtomicBool::new(false);
+
+pub fn set_enabled(value: bool) {
+    ENABLED.store(value, Ordering::Release);
+}
+
+fn enabled() -> bool {
+    ENABLED.load(Ordering::Acquire) && Config::load().0.update_agents
+}
+
 /// Pone en marcha el hilo. En el banco de pruebas no: allí no se toca lo instalado.
-pub fn start(proxy: EventLoopProxy<UserEvent>) {
+pub fn start(proxy: EventLoopProxy<UserEvent>, initial: bool) {
     if cfg!(feature = "bench") {
         return;
     }
+    set_enabled(initial);
     let _ = std::thread::Builder::new().name("agent-updates".into()).stack_size(256 * 1024).spawn(move || {
         std::thread::sleep(FIRST);
         loop {
             let log = log_path();
-            if Config::load().0.update_agents && due(&log, SystemTime::now()) {
-                let news = run(&log, &versions_path());
+            if enabled() && due(&log, SystemTime::now()) {
+                let news = run_if_due(&log);
                 if !news.is_empty() {
                     let _ = proxy.send_event(UserEvent::AgentsUpdated(news));
                 }
@@ -116,6 +130,14 @@ pub fn start(proxy: EventLoopProxy<UserEvent>) {
             std::thread::sleep(CHECK);
         }
     });
+}
+
+fn run_if_due(log: &Path) -> Vec<Updated> {
+    let Some(_lock) = crate::os::profile_lock("agent-updates.lock") else { return Vec::new() };
+    if !due(log, SystemTime::now()) || !enabled() {
+        return Vec::new();
+    }
+    run(log, &versions_path(), enabled)
 }
 
 /// ¿Ha pasado `EVERY` desde la última ronda (la última vez que se escribió el registro)?
@@ -126,13 +148,11 @@ fn due(log: &Path, now: SystemTime) -> bool {
 
 /// Una ronda: actualiza, de uno en uno, los agentes que estén instalados. Devuelve los que han
 /// subido de versión desde la última vez, ya con sus notas.
-fn run(log: &Path, versions: &Path) -> Vec<Updated> {
+fn run(log: &Path, versions: &Path, enabled: impl Fn() -> bool) -> Vec<Updated> {
     let dirs = crate::home::bin_dirs();
     // La app abierta desde el Dock no tiene el PATH de la shell, y hay órdenes que tiran de npm,
     // brew o curl.
-    let mut path = dirs.clone();
-    path.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from));
-    let path = std::env::join_paths(path).unwrap_or_default();
+    let path = crate::home::agent_path(&dirs);
     let installed: Vec<(&Updater, PathBuf)> = UPDATERS
         .iter()
         .filter_map(|u| {
@@ -140,8 +160,9 @@ fn run(log: &Path, versions: &Path) -> Vec<Updated> {
             Some((u, exe))
         })
         .collect();
-    round(log, versions, &installed, &path)
+    round(log, versions, &installed, &path, &enabled)
         .into_iter()
+        .take_while(|_| enabled())
         .map(|(u, from, to)| {
             let (notes, url) = match u.notes {
                 Some((repo, prefix)) => release_notes(repo, prefix, &from, &to),
@@ -159,19 +180,35 @@ fn round<'a>(
     versions: &Path,
     installed: &[(&'a Updater, PathBuf)],
     path: &std::ffi::OsStr,
+    enabled: impl Fn() -> bool,
 ) -> Vec<(&'a Updater, String, String)> {
     let dir = versions.parent().unwrap_or(Path::new("/tmp"));
-    let _ = std::fs::create_dir_all(dir);
-    let Ok(mut out) = File::create(log) else { return Vec::new() };
+    let _ = crate::os::private_dir().create(dir);
+    let mut opts = crate::os::private_file();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let Ok(mut out) = opts.create(true).truncate(true).open(log) else { return Vec::new() };
     let mut known = load_versions(versions);
     let mut news = Vec::new();
     for &(u, ref exe) in installed {
+        if !enabled() {
+            break;
+        }
         // La primera vez no hay con qué comparar: se mira antes de actualizar.
         let before = known.get(u.bin).cloned().or_else(|| version(exe, path, dir));
+        if !enabled() {
+            break;
+        }
         let _ = writeln!(out, "$ {} {}", u.bin, u.args.join(" "));
         let start = Instant::now();
         let status = exec(exe, u.args, path, &out, TIMEOUT);
         let _ = writeln!(out, "→ {status} ({} s)", start.elapsed().as_secs());
+        if !enabled() {
+            break;
+        }
         let Some(after) = version(exe, path, dir) else {
             let _ = writeln!(out);
             continue;
@@ -192,21 +229,21 @@ fn load_versions(path: &Path) -> BTreeMap<String, String> {
 
 fn save_versions(path: &Path, known: &BTreeMap<String, String>) {
     if let Ok(json) = serde_json::to_vec_pretty(known) {
-        let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, json).is_ok() {
-            let _ = std::fs::rename(&tmp, path);
+        let Some(dir) = path.parent() else { return };
+        if let Ok(mut tmp) = tempfile::NamedTempFile::new_in(dir) {
+            if tmp.write_all(&json).is_ok() {
+                let _ = tmp.persist(path);
+            }
         }
     }
 }
 
 /// La versión instalada, de lo que dice `--version` (que pasa por un fichero de `dir`).
 fn version(exe: &Path, path: &std::ffi::OsStr, dir: &Path) -> Option<String> {
-    let tmp = dir.join(format!(".agent-version-{}", std::process::id()));
-    let mut out = File::options().read(true).write(true).create(true).truncate(true).open(&tmp).ok()?;
+    let mut out = tempfile::tempfile_in(dir).ok()?;
     exec(exe, &["--version"], path, &out, VERSION_TIMEOUT);
     let mut text = String::new();
     let read = out.rewind().and_then(|_| (&mut out).take(64 * 1024).read_to_string(&mut text));
-    let _ = std::fs::remove_file(&tmp);
     read.ok()?;
     parse_version(&text)
 }
@@ -263,7 +300,8 @@ fn exec(exe: &Path, args: &[&str], path: &std::ffi::OsStr, out: &File, timeout: 
         .stdout(stdout)
         .stderr(stderr);
     // Prioridad de segundo plano de macOS (CPU, disco y red al mínimo) y, por si lo que lance
-    // no la hereda, también la de siempre.
+    // no la hereda, también la de siempre. En pruebas no se frena (ya se prueba en `ffi::proc`).
+    #[cfg(not(test))]
     ffi::proc::background(&mut cmd, Some(10));
     let Ok((mut child, group)) = crate::os::ChildGroup::spawn(&mut cmd) else { return "no se pudo lanzar".into() };
     let deadline = Instant::now() + timeout;
@@ -323,7 +361,12 @@ fn pick_releases(list: &Value, prefix: &str, from: &str, to: &str) -> Vec<(Strin
             let plain = !v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == '.');
             (plain && newer(v, from) && !newer(v, to)).then(|| {
                 let body = r["body"].as_str().unwrap_or_default().to_string();
-                (v.to_string(), body, r["html_url"].as_str().unwrap_or_default().to_string())
+                let html = r["html_url"]
+                    .as_str()
+                    .filter(|u| u.starts_with("https://github.com/") && crate::urls::safe_to_open(u))
+                    .unwrap_or_default()
+                    .to_string();
+                (v.to_string(), body, html)
             })
         })
         .collect();
@@ -531,7 +574,7 @@ mod tests {
         let script = r#"#!/bin/sh
 d=${0%/*}
 case "$1" in
-    --version) read -r v < "$d/v"; echo "$v (Claude Code)";;
+    --version) touch "$d/checked"; read -r v < "$d/v"; echo "$v (Claude Code)";;
     update) [ -f "$d/next" ] && mv "$d/next" "$d/v"; echo done;;
 esac
 "#;
@@ -547,14 +590,19 @@ esac
 
         std::fs::write(dir.join("v"), "2.1.329\n").unwrap();
         std::fs::write(dir.join("next"), "2.1.330\n").unwrap();
-        let news = round(&log, &versions, &installed, &path);
+        assert!(round(&log, &versions, &installed, &path, || false).is_empty());
+        assert!(dir.join("next").exists(), "no se actualiza sin permiso");
+        assert!(round(&log, &versions, &installed, &path, || !dir.join("checked").exists()).is_empty());
+        assert!(dir.join("checked").exists());
+        assert!(dir.join("next").exists(), "respeta el cambio de preferencias mientras se comprueba la versión");
+        let news = round(&log, &versions, &installed, &path, || true);
         assert_eq!(bumps(news), [("2.1.329".to_string(), "2.1.330".to_string())]);
         assert!(std::fs::read_to_string(&log).unwrap().contains("versión: 2.1.329 → 2.1.330"));
 
-        assert!(round(&log, &versions, &installed, &path).is_empty(), "sin cambios no hay aviso");
+        assert!(round(&log, &versions, &installed, &path, || true).is_empty(), "sin cambios no hay aviso");
 
         std::fs::write(dir.join("v"), "2.1.331\n").unwrap();
-        let news = round(&log, &versions, &installed, &path);
+        let news = round(&log, &versions, &installed, &path, || true);
         assert_eq!(bumps(news), [("2.1.330".to_string(), "2.1.331".to_string())]);
         assert_eq!(load_versions(&versions)["claude"], "2.1.331");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -574,7 +622,9 @@ esac
     #[ignore]
     fn real() {
         let dir = std::env::temp_dir();
-        let news = run(&dir.join("midterm-agent-updates.log"), &dir.join("midterm-agent-versions.json"));
+        let news = run(&dir.join("midterm-agent-updates.log"), &dir.join("midterm-agent-versions.json"), || {
+            Config::load().0.update_agents
+        });
         println!("{}", std::fs::read_to_string(dir.join("midterm-agent-updates.log")).unwrap());
         println!("{news:#?}");
     }

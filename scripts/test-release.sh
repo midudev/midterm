@@ -17,7 +17,7 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.org
 export GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.org
 mkdir -p "$sandbox"/{bin,assets/homebrew,scripts,target/dist}
-cp scripts/{release,macos,macos-sign}.sh "$sandbox/scripts/"
+cp scripts/{release,macos,macos-sign,verify-packages}.sh "$sandbox/scripts/"
 cp assets/homebrew/midterm.rb "$sandbox/assets/homebrew/"
 cp assets/Info.plist "$sandbox/assets/"
 cp "target/dist/$ZIP" "target/dist/$ZIP.sha256" "$sandbox/target/dist/"
@@ -38,7 +38,7 @@ case "$1 $2" in
     esac ;;
   'run watch') touch "watched-$3" ;;
   'release create') touch draft ;;
-  'release upload') test -s "$4" && test -s "$5" ;;
+  'release upload') test -f draft && test -s "$4" && test -s "$5" ;;
   'release view')
     if [ "${5:-}" = assets ]; then
       cat packages
@@ -46,8 +46,24 @@ case "$1 $2" in
     elif [ -f published ]; then echo false
     else exit 1
     fi ;;
-  'release download') cp "target/dist/$ZIP" "target/dist/$ZIP.sha256" "$5/" ;;
-  'release edit') [ "$4" = --draft=false ]; mv draft published ;;
+  'release download')
+    if [ "$7" = "$ZIP" ]; then
+      cp "target/dist/$ZIP" "target/dist/$ZIP.sha256" "$5/"
+    else
+      dest=$5; shift 5
+      while [ "$#" -gt 0 ]; do
+        [ "$1" = --pattern ]
+        cp "fixtures/$2" "$dest/"
+        shift 2
+      done
+    fi ;;
+  'release edit')
+    [ -f draft ]
+    case "$4" in
+      --draft=false) mv draft published ;;
+      --notes-file) test -f "$5" ;;
+      *) exit 1 ;;
+    esac ;;
   *) echo "gh inesperado: $*" >&2; exit 1 ;;
 esac
 MOCK
@@ -76,6 +92,7 @@ if [ "${FAIL_BUILD:-0}" = 1 ]; then
   exit 1
 fi
 ditto -x -k "target/dist/$ZIP" target/dist
+printf 'Midterm %s\n' "$VERSION" >target/dist/release-notes.md
 MOCK
 chmod +x scripts/*.sh bin/*
 source scripts/macos.sh
@@ -137,6 +154,36 @@ printf '%s\n' SHA256SUMS-windows{,.asc} "Midterm-$VERSION-windows-"{x64,arm64}.e
 expect_failure --publish "$VERSION"
 grep -q 'windows-arm64.msi' log
 echo "Midterm-$VERSION-windows-arm64.msi" >>packages
+# Clave efímera y paquetes de prueba. Nunca usar el llavero del mantenedor.
+export GNUPGHOME="$sandbox/gnupg"
+mkdir -m 700 "$GNUPGHOME"
+mkdir -p assets/linux fixtures
+gpg --batch --passphrase '' --quick-generate-key 'Test <test@example.org>' ed25519 sign 1d
+gpg --batch --armor --export >assets/linux/midterm.asc
+git add assets/linux/midterm.asc
+git commit -qm "Test public key"
+(
+  cd fixtures
+  while read -r name; do
+    case "$name" in SHA256SUMS*|*.sig) continue ;; esac
+    echo "$name" >"$name"
+  done <../packages
+  for pkg in *.pkg.tar.zst; do gpg --batch --detach-sign "$pkg"; done
+  shasum -a 256 ./*.deb ./*.rpm ./*.zst* ./*.AppImage ./*.tar.gz | sed 's|  \./|  |' >SHA256SUMS
+  shasum -a 256 *.exe *.msi >SHA256SUMS-windows
+  for sums in SHA256SUMS SHA256SUMS-windows; do gpg --batch --armor --detach-sign "$sums"; done
+)
+msi="fixtures/Midterm-$VERSION-windows-arm64.msi"
+cp "$msi" saved
+echo bad >>"$msi"
+expect_failure --publish "$VERSION"
+grep -q 'SHA-256 incorrecto' log
+mv saved "$msi"
+cp fixtures/SHA256SUMS saved
+echo bad >>fixtures/SHA256SUMS
+expect_failure --publish "$VERSION"
+[ -e draft ] && [ ! -e published ]
+mv saved fixtures/SHA256SUMS
 cp "target/dist/$ZIP.sha256" saved
 echo bad >"target/dist/$ZIP.sha256"
 expect_failure --publish "$VERSION"
@@ -160,4 +207,12 @@ mv published previous
 ./scripts/release.sh "$VERSION"
 [ -e published ]
 [ "$(git -C tap.git rev-list --count main)" = 1 ]
+# Nunca editar notas ni sobrescribir el ZIP si se publicó durante la compilación.
+git init -q --bare -b main raced.git
+git remote set-url origin "$sandbox/raced.git"
+git tag -d "v$VERSION" >/dev/null
+git push -qu origin main
+expect_failure --draft "$VERSION"
+grep -Fq "v$VERSION ya está publicada" log || { cat log; exit 1; }
+[ -e published ] && [ ! -e draft ]
 echo "✓ Release, validación del ZIP, rollback y cask comprobados en repositorios temporales"

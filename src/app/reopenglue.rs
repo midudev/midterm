@@ -121,6 +121,9 @@ fn blank() -> Restored {
 impl App {
     /// ⌘W, la × de una tarjeta: cierra el panel `id` de la ventana actual (se puede deshacer).
     pub(super) fn close_pane_by_hand(&mut self, id: usize) {
+        if !self.can_close_terminal(id) {
+            return;
+        }
         self.remember_pane(id);
         self.archive_on_close(&[id]);
         self.close_pane(id);
@@ -128,6 +131,9 @@ impl App {
 
     /// ⇧⌘W, la × de una pestaña: la cierra (se puede deshacer).
     pub(super) fn close_tab_by_hand(&mut self, ti: usize) {
+        if ti >= self.tabs.len() || !self.can_close_last_tab() {
+            return;
+        }
         self.remember_tab(ti);
         self.close_tab(ti);
     }
@@ -363,7 +369,7 @@ impl App {
                     }
                     cmd
                 },
-                None => n.claude.as_ref().map(|id| format!(" claude --resume {id}")),
+                None => n.claude.as_deref().filter(|id| restore::valid_id(id)).map(|id| format!(" claude --resume {id}")),
             };
             let banner = (!screen.is_empty()).then(|| restore::add_banner(&mut screen, &mut blocks, &text));
             gifts.push(Some(Restored { screen, blocks, run, banner }));

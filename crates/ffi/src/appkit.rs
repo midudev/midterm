@@ -36,6 +36,14 @@ pub fn superview(view: &NSView) -> Option<Retained<NSView>> {
     unsafe { view.superview() }
 }
 
+/// Asigna la capa Core Animation de `view` sin acoplar `objc2-app-kit` a `objc2-quartz-core`.
+pub fn set_layer(view: &NSView, layer: &objc2_quartz_core::CALayer) {
+    // SAFETY: `setLayer:` recibe una `CALayer` viva; `&NSView` solo existe en el hilo principal.
+    unsafe {
+        let _: () = msg_send![view, setLayer: layer];
+    }
+}
+
 /// Amplía la ventana (o la devuelve a su tamaño) en la siguiente vuelta del bucle de eventos,
 /// como `performSelector:withObject:afterDelay:` con `zoom:`.
 pub fn zoom_later(window: &NSWindow) {

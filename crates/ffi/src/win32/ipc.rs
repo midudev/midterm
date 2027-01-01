@@ -115,7 +115,13 @@ impl Listener {
 
     pub fn accept(&mut self) -> Result<Pipe> {
         // SAFETY: no se lee ni se escribe en la instancia hasta completar la conexión.
-        run(&self.next, |h, ov| unsafe { ConnectNamedPipe(h, ov) })?;
+        if let Err(err) = run(&self.next, |h, ov| unsafe { ConnectNamedPipe(h, ov) }) {
+            // Reemplazar la instancia fallida para que el bucle de escucha siga operativo.
+            if let Ok(fresh) = instance(&self.path, false) {
+                self.next = fresh;
+            }
+            return Err(err);
+        }
         let next = instance(&self.path, false)?;
         Ok(Pipe { file: Arc::new(std::mem::replace(&mut self.next, next)), server: true })
     }

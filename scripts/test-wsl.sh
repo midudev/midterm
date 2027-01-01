@@ -174,7 +174,7 @@ expect "Ctrl+Alt+, abre la configuración en el Bloc de notas" "notepad.exe «\\
 expect "URL al navegador de Windows" 'explorer.exe «https://midu.dev/?a=1&b=2»'
 expect "fichero de C: con su ruta de Windows" 'explorer.exe «C:\Users\midu\informe.pdf»'
 expect "texto en el Bloc de notas, por \\\\wsl.localhost" "notepad.exe «\\\\wsl.localhost\\Ubuntu$(winrun)\\home\\notas.txt»"
-expect "enseñar el fichero en el Explorador" 'explorer.exe «/select,C:\Users\midu\informe.pdf»'
+expect "enseñar el fichero en el Explorador" 'explorer.exe «/select,» «C:\Users\midu\informe.pdf»'
 expect "aviso de Windows por PowerShell" 'powershell.exe «-NoProfile» «-NonInteractive» «-Command»'
 expect "título y texto por WSLENV, sin «::»" 'WSLENV=WT_SESSION:WT_PROFILE_ID:MIDTERM_TITLE/u:MIDTERM_BODY/u MIDTERM_TITLE=Claude ha terminado MIDTERM_BODY=Revisa «midterm» & lo demás'
 stop
@@ -189,7 +189,7 @@ type_and_open_config
 cmd "open /mnt/c/Users/midu/informe.pdf"
 cmd "notify Hola|desde WSL"
 sleep 1.5
-expect "Bloc de notas desde C: (no está en el PATH)" '/mnt/c/Windows/System32/notepad.exe «\\wsl.localhost\Ubuntu'
+expect "Bloc de notas desde C: (no está en el PATH)" "/mnt/c/Windows/System32/notepad.exe «\\\\wsl.localhost\\Ubuntu$(winrun)\\home\\.config\\midterm\\config.toml»"
 expect "la ruta, por wslpath" 'wslpath -w'
 expect "Explorador desde C:" '/mnt/c/Windows/explorer.exe «C:\Users\midu\informe.pdf»'
 expect "PowerShell desde C:" '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe «-NoProfile»'

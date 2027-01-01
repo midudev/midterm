@@ -24,9 +24,8 @@ fn level(theme: &crate::config::Theme, left: Option<u8>) -> Color {
 
 /// Diferencia con UTC y día de la semana (0, el domingo) del instante `t` en hora local.
 fn local_day(t: u64) -> (i64, usize) {
-    use chrono::{Datelike, Offset, TimeZone};
-    let Some(t) = chrono::Local.timestamp_opt(t as i64, 0).single() else { return (0, 0) };
-    (t.offset().fix().local_minus_utc() as i64, t.weekday().num_days_from_sunday() as usize)
+    let Some(t) = crate::restore::local_date(t) else { return (0, 0) };
+    (i64::from(t.offset().seconds()), t.weekday().to_sunday_zero_offset() as usize)
 }
 
 /// Las medianoches (hora local) entre `from` y `to`, con el día de la semana que empieza en

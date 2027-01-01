@@ -39,6 +39,10 @@ mod mac {
         let info = bundle.info_dictionary();
         let key = CFString::from_static_string("CFBundleIconFile");
         let name = info.find(&key)?.downcast::<CFString>()?.to_string();
+        let mut comps = Path::new(&name).components();
+        if !matches!((comps.next(), comps.next()), (Some(std::path::Component::Normal(_)), None)) {
+            return None;
+        }
         let res = path.join("Contents/Resources");
         [res.join(&name), res.join(format!("{name}.icns"))].into_iter().find(|p| p.is_file())
     }

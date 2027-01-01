@@ -203,8 +203,9 @@ fn quote(s: &str) -> String {
 /// la shell, así que además del suyo se miran las de los instaladores habituales.
 pub(crate) fn bin_dirs() -> Vec<PathBuf> {
     let home = config::home_dir();
-    let mut dirs: Vec<PathBuf> =
-        std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).filter(|d| d.is_absolute()).collect())
+        .unwrap_or_default();
     for d in [
         ".local/bin",
         ".bun/bin",
@@ -224,8 +225,11 @@ pub(crate) fn bin_dirs() -> Vec<PathBuf> {
         dirs.push(home.join("AppData/Local/pnpm"));
         dirs.push(home.join("AppData/Local/Microsoft/WinGet/Links"));
     }
-    dirs.push("/opt/homebrew/bin".into());
-    dirs.push("/usr/local/bin".into());
+    #[cfg(unix)]
+    {
+        dirs.push("/opt/homebrew/bin".into());
+        dirs.push("/usr/local/bin".into());
+    }
     if let Ok(rd) = std::fs::read_dir(home.join(".nvm/versions/node")) {
         dirs.extend(rd.flatten().map(|e| e.path().join("bin")));
     }
@@ -238,6 +242,14 @@ pub(crate) fn bin_dirs() -> Vec<PathBuf> {
         dirs.push(d.join("aliases/default/bin"));
     }
     dirs
+}
+
+/// PATH para ejecutar los agentes desde la interfaz, también al abrir desde el Dock.
+pub(crate) fn agent_path(dirs: &[PathBuf]) -> std::ffi::OsString {
+    let paths = dirs.iter().map(PathBuf::as_path);
+    #[cfg(unix)]
+    let paths = paths.chain(["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(Path::new));
+    std::env::join_paths(paths).unwrap_or_default()
 }
 
 pub(crate) fn find_bin(dirs: &[PathBuf], bin: &str) -> Option<PathBuf> {
@@ -258,6 +270,30 @@ pub(crate) fn is_exec(p: &Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
+/// Lee un fichero pequeño y regular sin bloquear el hilo de interfaz (ni FIFOs ni /dev/zero).
+fn read_small_regular(path: &Path) -> Option<String> {
+    use std::io::Read;
+    const LIMIT: u64 = 4096;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = opts.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > LIMIT {
+        return None;
+    }
+    let mut buf = Vec::with_capacity((meta.len() as usize).min(LIMIT as usize));
+    file.take(LIMIT + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > LIMIT {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
+
 /// La rama de git de la carpeta (o el commit, abreviado, si no hay rama), leyendo `.git/HEAD`:
 /// sin lanzar git, que la pantalla se dibuja ya.
 fn git_branch(dir: &Path) -> Option<String> {
@@ -267,13 +303,13 @@ fn git_branch(dir: &Path) -> Option<String> {
             git.join("HEAD")
         } else if git.is_file() {
             // Un worktree: `.git` es un fichero que dice dónde está su carpeta de git.
-            let s = std::fs::read_to_string(&git).ok()?;
+            let s = read_small_regular(&git)?;
             let gd = PathBuf::from(s.trim().strip_prefix("gitdir:")?.trim());
             if gd.is_absolute() { gd } else { p.join(gd) }.join("HEAD")
         } else {
             continue;
         };
-        let h = std::fs::read_to_string(head).ok()?;
+        let h = read_small_regular(&head)?;
         let h = h.trim();
         return Some(match h.strip_prefix("ref: ") {
             Some(r) => r.strip_prefix("refs/heads/").unwrap_or(r).to_string(),
@@ -630,7 +666,7 @@ impl Home {
     fn save_prefs(&self) {
         let mut body = format!("agent={}\nfull={}\n", LAUNCHERS[self.agent].bin, u8::from(self.full));
         let mut entries: Vec<(&String, &String)> = self.selected_models.iter().collect();
-        entries.sort_by(|a, b| a.0.cmp(b.0));
+        crate::sort::by(&mut entries, |a, b| a.0.cmp(b.0));
         for (bin, id) in entries {
             body.push_str(&format!("model.{bin}={id}\n"));
         }

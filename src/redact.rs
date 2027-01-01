@@ -142,8 +142,8 @@ impl Mask {
 }
 
 /// Cuántas líneas de encima de lo visible se leen para saber si se está dentro de una clave
-/// privada (una RSA de 4096 bits ocupa ~50) o de un .env que empieza más arriba.
-const LOOKBACK: i32 = 64;
+/// privada (una RSA de 8192 bits ocupa ~100 líneas) o de un .env que empieza más arriba.
+const LOOKBACK: i32 = 256;
 /// Límite de filas de una línea partida por el ajuste que se siguen fuera de lo visible.
 const WRAP_LIMIT: i32 = 64;
 

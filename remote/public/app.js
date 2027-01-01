@@ -1,17 +1,19 @@
-// midterm en el móvil: tus agentes y terminales del Mac, en vivo.
+// midterm en el móvil: tus agentes y terminales del equipo, en vivo.
 //
-// Sin framework ni compilación: carga al momento por 4G. Todo lo que habla con el Mac va cifrado
+// Sin framework ni compilación: carga al momento por 4G. Todo lo que habla con el equipo va cifrado
 // (ver crypto.js); el relé solo junta las dos puntas.
 
 import { Session } from './session.js';
+import { preferences } from './preferences.js';
 
 const { MTC } = self;
+const prefs = preferences();
 // Limpiar el enlace antes de consultar el almacenamiento o inicializar la interfaz.
 let pairingHash = location.hash;
 const initialPane = new URLSearchParams(location.search).get('pane');
 if (pairingHash || location.search) history.replaceState(null, '', location.pathname);
 // La cámara puede reutilizar la pestaña abierta y cambiar solo el fragmento.
-// Pasa por el mismo arranque que un QR nuevo, incluida la confirmación de cambio de Mac.
+// Pasa por el mismo arranque que un QR nuevo, incluida la confirmación de cambio de equipo.
 addEventListener('hashchange', () => {
   if (location.hash) location.reload();
 });
@@ -21,10 +23,10 @@ addEventListener('hashchange', () => {
 const ES = {
   secureOnly: 'Abre midterm con HTTPS para vincular el móvil.',
   temporary: 'No se pudo guardar la clave. Esta vinculación solo dura en esta pestaña.',
-  unlinkFailed: 'No se pudo borrar la clave. Genera un código nuevo en el Mac.',
+  unlinkFailed: 'No se pudo borrar la clave. Genera un código nuevo en el equipo.',
   pairTitle: 'midterm, en tu bolsillo',
   pairBody: 'Sigue a tus agentes, aprueba lo que te piden y escribe en tus terminales desde aquí.',
-  pairStep1: 'Abre midterm en tu Mac.',
+  pairStep1: 'Abre midterm en tu equipo.',
   pairStep2: 'Abre <kbd>Control remoto…</kbd> y pulsa <kbd>Mostrar QR</kbd> si está oculto.',
   pairStep3: 'Escanea el código con la cámara.',
   pairPaste: 'O pega el enlace',
@@ -32,9 +34,9 @@ const ES = {
   pairBad: 'Ese enlace no es de midterm.',
   connecting: 'Conectando…',
   online: 'En línea',
-  macOff: 'Tu Mac no responde',
+  macOff: 'Tu equipo no responde',
   otherMac:
-    'Este enlace es de otro Mac. ¿Dejar el tuyo y conectar con ese? Hazlo solo si el enlace es tuyo: quien lo haya creado verá lo que escribas.',
+    'Este enlace pertenece a otro equipo. ¿Quieres desconectarte del actual y cambiar de equipo? Quien haya creado el enlace verá lo que escribas.',
   macOffBody: 'Puede que esté dormido o que midterm esté cerrado. En cuanto vuelva, lo verás aquí.',
   offline: 'Sin conexión',
   needYou: 'Te necesitan',
@@ -54,7 +56,7 @@ const ES = {
   command: 'Escribe un comando',
   direct: 'Lo que escribas va directo al terminal',
   empty: 'No hay nada abierto en midterm.',
-  emptyHint: 'Abre una sesión en tu Mac y aparecerá aquí.',
+  emptyHint: 'Abre una sesión en tu equipo y aparecerá aquí.',
   notifTitle: 'Avisos',
   notifBody: 'Te avisamos cuando un agente te necesite o termine y no estés mirando.',
   notifOn: 'Activar avisos',
@@ -63,8 +65,12 @@ const ES = {
   notifReady: 'Avisos activados',
   newOutput: 'Nuevo',
   loadingOlder: 'Cargando lo anterior…',
-  closed: 'Esta sesión se ha cerrado en el Mac.',
+  closed: 'Esta sesión se ha cerrado en el equipo.',
   settings: 'Ajustes',
+  close: 'Cerrar',
+  back: 'Volver',
+  send: 'Enviar',
+  enter: 'Intro',
   fit: 'Ajustar al móvil',
   fitBody: 'El terminal se adapta al ancho de la pantalla mientras lo miras.',
   textSize: 'Tamaño del texto',
@@ -84,10 +90,10 @@ const ES = {
 const EN = {
   secureOnly: 'Open midterm over HTTPS to link this phone.',
   temporary: 'Could not save your key. This pairing will only last in this tab.',
-  unlinkFailed: 'Could not erase the key. Generate a new code on your Mac.',
+  unlinkFailed: 'Could not erase the key. Generate a new code on your computer.',
   pairTitle: 'midterm, in your pocket',
   pairBody: 'Follow your agents, approve what they ask and type in your terminals from here.',
-  pairStep1: 'Open midterm on your Mac.',
+  pairStep1: 'Open midterm on your computer.',
   pairStep2: 'Open <kbd>Remote Control…</kbd> and choose <kbd>Show QR</kbd> if hidden.',
   pairStep3: 'Scan the code with your camera.',
   pairPaste: 'Or paste the link',
@@ -95,9 +101,9 @@ const EN = {
   pairBad: 'That is not a midterm link.',
   connecting: 'Connecting…',
   online: 'Online',
-  macOff: 'Your Mac is not answering',
+  macOff: 'Your computer is not answering',
   otherMac:
-    'This link is for another Mac. Disconnect from yours and connect to that one? Only do it if the link is yours: whoever made it will see what you type.',
+    'This link belongs to another computer. Disconnect from yours and switch computers? Whoever created the link will see what you type.',
   macOffBody: 'It may be asleep or midterm may be closed. It will show up here as soon as it is back.',
   offline: 'Offline',
   needYou: 'Need you',
@@ -117,7 +123,7 @@ const EN = {
   command: 'Type a command',
   direct: 'What you type goes straight to the terminal',
   empty: 'Nothing is open in midterm.',
-  emptyHint: 'Start a session on your Mac and it will show up here.',
+  emptyHint: 'Start a session on your computer and it will show up here.',
   notifTitle: 'Notifications',
   notifBody: 'Get notified when an agent needs you or finishes while you are not looking.',
   notifOn: 'Turn on',
@@ -126,8 +132,12 @@ const EN = {
   notifReady: 'Notifications on',
   newOutput: 'New',
   loadingOlder: 'Loading earlier output…',
-  closed: 'This session was closed on the Mac.',
+  closed: 'This session was closed on the computer.',
   settings: 'Settings',
+  close: 'Close',
+  back: 'Back',
+  send: 'Send',
+  enter: 'Enter',
   fit: 'Fit to phone',
   fitBody: 'The terminal adapts to the screen width while you look at it.',
   textSize: 'Text size',
@@ -184,6 +194,7 @@ function el(html) {
 
 const S = {
   key: null,
+  saved: false,
   room: null,
   ws: null,
   link: 'idle', // idle | connecting | open | offline
@@ -192,14 +203,14 @@ const S = {
   myId: null,
   session: null,
   vapid: null,
-  mac: localStorage.getItem('mt.mac') || '',
+  mac: prefs.get('mt.mac') || '',
   theme: null,
   sessions: [],
   logos: new Map(),
   stateAt: 0,
   view: null, // panel abierto
-  fit: localStorage.getItem('mt.fit') !== '0',
-  size: Number(localStorage.getItem('mt.size')) || 13,
+  fit: prefs.get('mt.fit') !== '0',
+  size: Math.max(9, Math.min(20, Number(prefs.get('mt.size')) || 13)),
   direct: false,
   retry: 0,
   synced: false,
@@ -214,17 +225,21 @@ async function boot() {
   pairingHash = '';
   trackViewport();
   if (!isSecureContext || !crypto.subtle) return showPair(L.secureOnly);
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
-    navigator.serviceWorker.addEventListener('message', (e) => {
+  try {
+    const worker = navigator.serviceWorker;
+    worker?.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
+    worker?.addEventListener('message', (e) => {
       if (e.data?.open != null) openSession(e.data.open);
     });
+  } catch {
+    // Sin permisos de almacenamiento se puede conectar en la pestaña actual.
   }
   // Migración de la versión que guardaba dos copias del enlace en claro.
-  const previous = localStorage.getItem('mt.key');
-  localStorage.removeItem('mt.key');
-  localStorage.removeItem('mt.logos');
+  const previous = prefs.get('mt.key');
+  if (previous && !prefs.remove('mt.key')) return showPair(L.unlinkFailed);
+  prefs.remove('mt.logos');
   const stored = await MTC.idbGet('key').catch(() => null);
+  S.saved = !!stored;
   const old = previous || (typeof stored === 'string' ? stored : null);
   let pair = old ? await MTC.pairing(old) : stored;
   const fromLink = await MTC.pairing(hash);
@@ -232,7 +247,7 @@ async function boot() {
     pair = fromLink;
   }
   if (!pair?.key || !pair.room) return showPair(hash ? L.pairBad : '');
-  if (old || pair === fromLink) await remember(pair);
+  if ((old || pair === fromLink) && !(await remember(pair))) return showPair(L.unlinkFailed);
   const parsedPane = initialPane != null ? Number(initialPane) : NaN;
   if (Number.isSafeInteger(parsedPane) && parsedPane >= 0) S.pendingOpen = parsedPane;
   start(pair);
@@ -241,12 +256,22 @@ async function boot() {
 async function remember(pair) {
   try {
     await MTC.idbSet('key', pair);
+    S.saved = true;
+    // Debe notificar de verdad a las otras pestañas o revertir la vinculación persistente.
     localStorage.setItem('mt.pairing', crypto.randomUUID());
   } catch {
     // Si IndexedDB no admite CryptoKey, la clave solo dura en esta pestaña.
-    await MTC.idbSet('key', undefined).catch(() => {});
+    if (S.saved) {
+      try {
+        await MTC.idbSet('key', undefined);
+        S.saved = false;
+      } catch {
+        return false;
+      }
+    }
     toast(L.temporary);
   }
+  return true;
 }
 
 function disconnect() {
@@ -258,7 +283,7 @@ function disconnect() {
   clearTimeout(retryTimer);
 }
 
-// Las pestañas abiertas tampoco deben conservar acceso al cambiar de Mac o desvincular.
+// Las pestañas abiertas tampoco deben conservar acceso al cambiar de equipo o desvincular.
 addEventListener('storage', (event) => {
   if (event.key === 'mt.pairing' || event.key === null) {
     disconnect();
@@ -275,7 +300,7 @@ function start({ key, room }) {
   document.addEventListener('visibilitychange', () => {
     const visible = document.visibilityState === 'visible';
     relaySend({ t: 'vis', v: visible });
-    // Al ocultarse, el Mac suelta el panel (vuelve a su tamaño); al volver, se pide otra vez.
+    // Al ocultarse, el equipo suelta el panel (vuelve a su tamaño); al volver, se pide otra vez.
     if (visible && S.link !== 'open') connect(true);
     else if (visible && S.view != null) sendView();
   });
@@ -483,14 +508,14 @@ function applyTheme(t) {
   document.documentElement.classList.toggle('light', !t.dark);
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta && typeof t.bg === 'number' && Number.isFinite(t.bg)) meta.content = hex(t.bg);
-  try {
-    localStorage.setItem('mt.theme', JSON.stringify(t));
-  } catch {}
+  prefs.set('mt.theme', JSON.stringify(t));
 }
 
 try {
-  applyTheme(JSON.parse(localStorage.getItem('mt.theme') || 'null'));
-} catch {}
+  applyTheme(JSON.parse(prefs.get('mt.theme') || 'null'));
+} catch {
+  prefs.remove('mt.theme');
+}
 
 // ───────────────────────── Estado de las sesiones ─────────────────────────
 
@@ -499,7 +524,7 @@ function onState(m) {
   const first = !S.synced;
   S.synced = true;
   S.mac = m.mac || S.mac;
-  localStorage.setItem('mt.mac', S.mac);
+  prefs.set('mt.mac', S.mac);
   S.stateAt = Date.now();
   for (const s of m.sessions) s.at = typeof s.since === 'number' && Number.isFinite(s.since) ? Date.now() - s.since * 1000 : null;
   S.sessions = m.sessions;
@@ -599,7 +624,7 @@ function showPair(error) {
     const pair = await MTC.pairing(e.target.link.value);
     e.target.reset();
     if (!pair) return (s.querySelector('.err').textContent = L.pairBad);
-    await remember(pair);
+    if (!(await remember(pair))) return (s.querySelector('.err').textContent = L.unlinkFailed);
     start(pair);
   });
   app.append(s);
@@ -760,14 +785,14 @@ function bindRow(node, s) {
 }
 
 async function answer(id, yes, node) {
-  // La pregunta que se está viendo: el Mac solo contesta si el agente sigue preguntando eso
+  // La pregunta que se está viendo: el equipo solo contesta si el agente sigue preguntando eso
   // (`ask_key` en src/app/smartglue.rs).
   const a = byId(id)?.ask;
   if (!a?.permission || !node?.isConnected) return;
   const seen = `${a.text ?? ''}\n${a.detail ?? ''}`;
   if (node.dataset.pending) return;
   node.dataset.pending = '1';
-  // Solo el Mac sabe si seguía pendiente el mismo permiso. El estado llegará por separado.
+  // Solo el equipo sabe si seguía pendiente el mismo permiso. El estado llegará por separado.
   const sent = await send({ t: 'answer', pane: id, yes, seen });
   setTimeout(() => delete node.dataset.pending, sent ? 1500 : 0);
 }
@@ -786,13 +811,13 @@ function tick() {
 
 const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent);
 const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-const pushWanted = () => localStorage.getItem('mt.push') === '1' && self.Notification?.permission === 'granted';
+const pushWanted = () => S.saved && prefs.get('mt.push') === '1' && self.Notification?.permission === 'granted';
 
 function renderNotifCard() {
   if (!home) return;
   const box = home.querySelector('.notif');
-  const dismissed = localStorage.getItem('mt.notifHidden') === '1';
-  if (dismissed || pushWanted()) return (box.innerHTML = '');
+  const dismissed = prefs.get('mt.notifHidden') === '1';
+  if (!S.saved || dismissed || pushWanted()) return (box.innerHTML = '');
   if (isIos && !standalone) {
     box.innerHTML = `<div class="card"><div style="color:var(--accent)">${ICON.share}</div><div class="body"><div class="t">${esc(L.notifTitle)}</div><div class="d">${esc(L.notifIos)}</div></div></div>`;
     return;
@@ -825,7 +850,7 @@ async function subscribePush(quiet) {
     if (!S.key) return;
     S.pushEndpoint = sub.endpoint;
     relaySend({ t: 'sub', sub: sub.toJSON() });
-    localStorage.setItem('mt.push', '1');
+    prefs.set('mt.push', '1');
     if (!quiet) toast(L.notifReady);
     renderNotifCard();
   } catch {
@@ -834,7 +859,7 @@ async function subscribePush(quiet) {
 }
 
 async function unsubscribePush() {
-  localStorage.setItem('mt.push', '0');
+  prefs.set('mt.push', '0');
   if (S.pushEndpoint) relaySend({ t: 'unsub', endpoint: S.pushEndpoint });
   const previous = S.pushEndpoint;
   S.pushEndpoint = null;
@@ -853,7 +878,7 @@ async function unsubscribePush() {
 
 // ───────────────────────── Sesión ─────────────────────────
 
-function openSession(id) {
+function openSession(id, fromHistory = false) {
   if (!byId(id)) return;
   if (sess) closeSession(true);
   S.view = id;
@@ -861,7 +886,7 @@ function openSession(id) {
   sess = el(`
     <div class="screen sess ahead">
       <div class="head sess-head">
-        <button class="icon-btn back" aria-label="Back">${ICON.back}</button>
+        <button class="icon-btn back" aria-label="${esc(L.back)}">${ICON.back}</button>
         <div class="sh-badge"></div>
         <div class="sess-title"><div class="t"></div><div class="s"></div></div>
         <button class="icon-btn fitb" aria-label="${esc(L.fit)}">${ICON.fit}</button>
@@ -875,20 +900,21 @@ function openSession(id) {
         <div class="keys"></div>
         <div class="composer">
           <div class="field"><span class="p">›</span><textarea rows="1" enterkeyhint="send" autocomplete="off" autocapitalize="sentences"></textarea></div>
-          <button class="send" aria-label="Send"></button>
+          <button class="send" aria-label="${esc(L.send)}"></button>
         </div>
       </div>
     </div>`);
   app.append(sess);
   home?.classList.add('behind');
+  if (home) home.inert = true;
   const screen = sess;
   requestAnimationFrame(() => requestAnimationFrame(() => screen.classList.remove('ahead')));
-  sess.querySelector('.back').onclick = () => closeSession();
+  sess.querySelector('.back').onclick = () => history.back();
   const fitb = sess.querySelector('.fitb');
   fitb.classList.toggle('on', S.fit);
   fitb.onclick = () => {
     S.fit = !S.fit;
-    localStorage.setItem('mt.fit', S.fit ? '1' : '0');
+    prefs.set('mt.fit', S.fit ? '1' : '0');
     fitb.classList.toggle('on', S.fit);
     term.setFit(S.fit);
     sendView();
@@ -899,7 +925,10 @@ function openSession(id) {
   renderSessHead();
   renderDock();
   edgeSwipe(sess);
-  history.pushState({ sess: id }, '');
+  if (!fromHistory) {
+    if (history.state?.sess != null) history.replaceState({ sess: id }, '');
+    else history.pushState({ sess: id }, '');
+  }
   requestAnimationFrame(sendView);
 }
 
@@ -911,6 +940,8 @@ function closeSession(instant) {
   term = null;
   S.view = null;
   home?.classList.remove('behind');
+  if (home) home.inert = false;
+  s.inert = true;
   if (instant) s.remove();
   else {
     s.classList.add('ahead');
@@ -920,8 +951,9 @@ function closeSession(instant) {
   renderHome();
 }
 
-addEventListener('popstate', () => {
-  if (sess) closeSession();
+addEventListener('popstate', (event) => {
+  if (event.state?.sess != null && byId(event.state.sess)) openSession(event.state.sess, true);
+  else if (sess) closeSession();
 });
 
 // Deslizar desde el borde izquierdo para volver, como en el resto de apps.
@@ -1168,6 +1200,7 @@ function syncSend() {
   const enter = empty || S.direct;
   if (b.dataset.mode === (enter ? 'enter' : 'send')) return;
   b.dataset.mode = enter ? 'enter' : 'send';
+  b.setAttribute('aria-label', enter ? L.enter : L.send);
   b.classList.toggle('enter', enter);
   b.innerHTML = enter ? '⏎' : ICON.up;
 }
@@ -1225,7 +1258,7 @@ async function submit() {
 //
 // Las filas llegan como texto con tramos de estilo: [texto, [largo, color, fondo, marcas]…]
 // (o solo el texto). Las últimas `rows` filas son la pantalla; lo de encima, el historial.
-// Al desplazarse la pantalla, el Mac solo cuenta cuántas filas han subido y manda las nuevas.
+// Al desplazarse la pantalla, el equipo solo cuenta cuántas filas han subido y manda las nuevas.
 
 const FL = { 1: 'b', 2: 'i', 4: 'u', 8: 'd', 16: 's', 64: 'c' };
 const MAX_LINES = 4000;
@@ -1279,7 +1312,7 @@ class Term {
     node.addEventListener('scroll', () => this.onScroll(), { passive: true });
     jump.onclick = () => this.stick(true);
     // En la pantalla alternativa (Claude Code a pantalla completa, less, vim…) aquí no hay
-    // historial: el gesto viaja al Mac como la rueda del ratón y es el programa el que se mueve.
+    // historial: el gesto viaja al equipo como la rueda del ratón y es el programa el que se mueve.
     this.wheelPx = 0;
     this.wheelOut = 0;
     this.wheelAt = null;
@@ -1306,7 +1339,7 @@ class Term {
   }
 
   // `px` > 0: hacia arriba (lo anterior). Se manda una fila por cada alto de línea recorrido, como
-  // la rueda en el Mac, y como mucho un mensaje por frame.
+  // la rueda en el equipo, y como mucho un mensaje por frame.
   wheel(px, at) {
     // Al cambiar de sentido, lo que sobró del otro no cuenta.
     if (px * this.wheelPx < 0) this.wheelPx = 0;
@@ -1494,19 +1527,25 @@ class Term {
 // ───────────────────────── Ajustes ─────────────────────────
 
 function openSettings() {
+  const trigger = document.activeElement;
   const veil = el('<div class="veil"></div>');
   const pushOn = pushWanted();
   const sheet = el(`
-    <div class="sheet" role="dialog">
+    <div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(L.settings)}">
       <div class="grip"></div>
+      <button class="sheet-close" aria-label="${esc(L.close)}">×</button>
       <h2>${esc(S.mac || 'midterm')}</h2>
       <div class="s">${ICON.lock}${esc(L.linked)}</div>
-      ${'PushManager' in self && (!isIos || standalone) ? `<button class="opt push"><div class="body"><div>${esc(L.notifTitle)}</div><div class="d">${esc(L.notifBody)}</div></div><div class="switch ${pushOn ? 'on' : ''}"></div></button>` : ''}
+      ${S.saved && 'PushManager' in self && (!isIos || standalone) ? `<button class="opt push"><div class="body"><div>${esc(L.notifTitle)}</div><div class="d">${esc(L.notifBody)}</div></div><div class="switch ${pushOn ? 'on' : ''}"></div></button>` : ''}
       <button class="opt fit"><div class="body"><div>${esc(L.fit)}</div><div class="d">${esc(L.fitBody)}</div></div><div class="switch ${S.fit ? 'on' : ''}"></div></button>
       <div class="opt"><div class="body"><div>${esc(L.textSize)}</div></div><div class="stepper"><button class="key smaller">A−</button><button class="key bigger">A+</button></div></div>
       <button class="opt danger unpair"><div class="body"><div>${esc(L.unpair)}</div><div class="d">${esc(L.unpairBody)}</div></div></button>
     </div>`);
   const close = () => {
+    if (sheet.inert) return;
+    sheet.inert = true;
+    app.inert = false;
+    trigger?.focus({ preventScroll: true });
     veil.classList.remove('show');
     sheet.classList.remove('show');
     setTimeout(() => {
@@ -1515,6 +1554,10 @@ function openSettings() {
     }, 400);
   };
   veil.onclick = close;
+  sheet.querySelector('.sheet-close').onclick = close;
+  sheet.onkeydown = (event) => {
+    if (event.key === 'Escape') close();
+  };
   sheet.querySelector('.push')?.addEventListener('click', async (e) => {
     const sw = e.currentTarget.querySelector('.switch');
     if (sw.classList.contains('on')) {
@@ -1528,12 +1571,12 @@ function openSettings() {
   });
   sheet.querySelector('.fit').onclick = (e) => {
     S.fit = !S.fit;
-    localStorage.setItem('mt.fit', S.fit ? '1' : '0');
+    prefs.set('mt.fit', S.fit ? '1' : '0');
     e.currentTarget.querySelector('.switch').classList.toggle('on', S.fit);
   };
   const size = (d) => {
     S.size = Math.max(9, Math.min(20, S.size + d));
-    localStorage.setItem('mt.size', String(S.size));
+    prefs.set('mt.size', String(S.size));
     term?.setSize(S.size);
     sendView();
   };
@@ -1544,13 +1587,11 @@ function openSettings() {
     await Promise.race([unsubscribePush(), new Promise((resolve) => setTimeout(resolve, 1500))]);
     disconnect();
     try {
-      await MTC.idbSet('key', undefined);
+      if (S.saved) await MTC.idbSet('key', undefined);
     } catch {
       return toast(L.unlinkFailed);
     }
-    for (const key of Object.keys(localStorage)) {
-      if (key.startsWith('mt.')) localStorage.removeItem(key);
-    }
+    if (!prefs.clear() && prefs.get('mt.key')) return toast(L.unlinkFailed);
     location.replace(location.pathname);
   };
   // Deslizar hacia abajo para cerrar.
@@ -1575,6 +1616,8 @@ function openSettings() {
     if (dy > 90) close();
   });
   document.body.append(veil, sheet);
+  app.inert = true;
+  sheet.querySelector('.sheet-close').focus({ preventScroll: true });
   requestAnimationFrame(() => {
     veil.classList.add('show');
     sheet.classList.add('show');
@@ -1588,7 +1631,7 @@ let toastTimer = null;
 
 function toast(text) {
   if (!toastEl) {
-    toastEl = el('<div class="toast"></div>');
+    toastEl = el('<div class="toast" role="status"></div>');
     document.body.append(toastEl);
   }
   toastEl.textContent = text;

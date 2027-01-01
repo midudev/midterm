@@ -2,12 +2,13 @@
 name = "midterm-platform"
 version = "0.2.0"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.90"
 description = "Lo que cambia de un sistema a otro sin necesitar `unsafe`: abrir enlaces y ficheros, carpetas de datos, WSL"
 license = "GPL-3.0-only"
 publish = false
 
 [lib]
 name = "platform"
+doctest = false
 
 [dependencies]

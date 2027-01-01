@@ -405,7 +405,7 @@ impl Renderer {
         // Al redimensionar, el último frame se queda arriba a la izquierda en vez de estirarse.
         layer.setContentsGravity(ffi::quartz::gravity_top_left());
         layer.setOpaque(false);
-        view.setLayer(Some(&layer));
+        ffi::appkit::set_layer(&view, &layer);
         view.setWantsLayer(true);
         view.setLayerContentsPlacement(NSViewLayerContentsPlacement::TopLeft);
         let overlays = CALayer::new();
@@ -947,7 +947,6 @@ impl Renderer {
                 }
             });
         }
-        drop(dmg);
         self.cpu.dirty_scratch = dirty_buf;
         std::mem::swap(&mut buf.tiles, &mut hashes);
         self.cpu.tiles_scratch = hashes;
@@ -1083,7 +1082,7 @@ impl Renderer {
         let metal = self.read_pixels(width, height);
         self.shoot_cpu(frame, width, height, clear);
         let (mut n, mut max) = (0u32, 0u8);
-        for (i, (m, c)) in metal.chunks_exact(4).zip(self.cpu.shot.chunks_exact(4)).enumerate() {
+        for (i, (m, c)) in metal.as_chunks::<4>().0.iter().zip(self.cpu.shot.as_chunks::<4>().0).enumerate() {
             let d = m[0].abs_diff(c[2]).max(m[1].abs_diff(c[1])).max(m[2].abs_diff(c[0])).max(m[3].abs_diff(c[3]));
             if d > 0 && n < 4 {
                 eprintln!("  ({}, {}): metal {:?}, cpu {:?}", i % width as usize, i / width as usize, &m[..3], [c[2], c[1], c[0]]);
@@ -1296,14 +1295,14 @@ impl Renderer {
         let mut buf = vec![0u8; w * h * 4];
         if self.cpu.shot.len() == buf.len() {
             buf.copy_from_slice(&self.cpu.shot);
-            for px in buf.chunks_exact_mut(4) {
+            for px in buf.as_chunks_mut::<4>().0 {
                 px.swap(0, 2); // BGRA → RGBA
             }
             return buf;
         }
         let Some(tex) = self.shot.as_ref().filter(|t| t.width() == w && t.height() == h) else { return buf };
         ffi::metal::read_texture(tex, [0, 0, w, h], &mut buf);
-        for px in buf.chunks_exact_mut(4) {
+        for px in buf.as_chunks_mut::<4>().0 {
             px.swap(0, 2); // BGRA → RGBA
         }
         buf
@@ -1332,7 +1331,7 @@ fn verify(t: &soft::Target, scene: &soft::Scene, cursor: bool) {
     soft::paint(&mut whole, [0, 0, t.w, t.h], [0.0, 0.0], scene, cursor, Sprites::None);
     let mut n = 0usize;
     for (y, row) in full.chunks_exact(t.w * 4).enumerate() {
-        n += row.chunks_exact(4).zip(t.row(y).chunks_exact(4)).filter(|(a, b)| a != b).count();
+        n += row.as_chunks::<4>().0.iter().zip(t.row(y).as_chunks::<4>().0).filter(|(a, b)| a != b).count();
     }
     eprintln!("verify: {n} distintos");
 }

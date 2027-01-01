@@ -19,3 +19,8 @@ Copyright: 2018 Source Foundry Authors
            2003 Bitstream, Inc.
 License: MIT and Bitstream-Vera
  The full text is in /usr/share/midterm/fonts/LICENSE-Hack.md.
+
+Files: assets/file-icons/*
+Copyright: 2025 Material Extensions
+License: MIT
+ The full text is in /usr/share/licenses/midterm/LICENSE-File-Icons.txt.

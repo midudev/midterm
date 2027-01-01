@@ -29,6 +29,7 @@ cp -R assets/*.lproj "$APP/Contents/Resources/"
 # Fuente Hack y licencias: viajan dentro del bundle para cualquier Mac.
 cp assets/fonts/*.ttf assets/fonts/LICENSE-Hack.md "$APP/Contents/Resources/fonts/"
 cp LICENSE "$APP/Contents/Resources/LICENSE"
+cp assets/file-icons/LICENSE "$APP/Contents/Resources/LICENSE-File-Icons.txt"
 
 # Se comparten los tamaños entre perfiles. Solo se regenera al cambiar el PNG.
 # El directorio temporal permite dos builds simultáneas sin compartir el iconset.
@@ -63,7 +64,7 @@ if [ -z "$IDENTITY" ]; then
   IDENTITY=-
 fi
 # El vigilante conserva el Developer ID y evita la consulta de sellado de tiempo al guardar.
-set -- --force --sign "$IDENTITY" --entitlements assets/entitlements.plist
+set -- --force --options runtime --sign "$IDENTITY" --entitlements assets/entitlements.plist
 if [ "$profile" = dev-fast ]; then set -- "$@" --timestamp=none; fi
 codesign "$@" "$APP"
 echo "✓ $APP"

@@ -56,6 +56,8 @@ struct Shared {
     refs: Rc<Cell<u64>>,
     /// El color de fondo de la página, si se sabe (ver `BG_LEVEL`).
     bg: Cell<Option<[f32; 4]>>,
+    /// Token aleatorio por activación del selector visual (solo válido en `defaultClientWorld`).
+    pick_token: RefCell<Option<String>>,
 }
 
 /// Lo que manda `CONSOLE_JS` de cada petición, al empezar (`start`) y al acabar (`end`).
@@ -360,6 +362,29 @@ fn on_event(id: usize, ev: ffi::web::Event) {
                 send(id, Event::Popup(url));
             }
         },
+        // Mensaje del selector visual desde `WKContentWorld.defaultClientWorld`, autenticado con
+        // el token aleatorio de la activación actual (inaccesible para los scripts de la página).
+        E::Picker(body) => {
+            if body.len() > MESSAGE_MAX {
+                return;
+            }
+            if let Ok((level, token, text)) = serde_json::from_str::<(String, String, String)>(&body) {
+                let valid = s
+                    .as_ref()
+                    .and_then(|s| s.pick_token.borrow_mut().take())
+                    .is_some_and(|expected| expected == token);
+                if !valid {
+                    return;
+                }
+                if level == "__midterm_pick" {
+                    if let Ok(payload) = serde_json::from_str::<PickPayload>(&text) {
+                        send(id, Event::Picked(payload));
+                    }
+                } else if level == "__midterm_pick_cancel" {
+                    send(id, Event::PickCancelled);
+                }
+            }
+        },
         // Un mensaje de `CONSOLE_JS`: `[nivel, texto]` en JSON.
         E::Console(body) => {
             // Lo que manda `CONSOLE_JS` ya va recortado (4000 caracteres, URL de 2000), pero una
@@ -369,14 +394,7 @@ fn on_event(id: usize, ev: ffi::web::Event) {
                 return;
             }
             if let Ok((level, text)) = serde_json::from_str::<(String, String)>(&body) {
-                if level == "__midterm_pick" {
-                    if let Ok(payload) = serde_json::from_str::<PickPayload>(&text) {
-                        send(id, Event::Picked(payload));
-                    }
-                    return;
-                }
-                if level == "__midterm_pick_cancel" {
-                    send(id, Event::PickCancelled);
+                if level == "__midterm_pick" || level == "__midterm_pick_cancel" {
                     return;
                 }
                 if level == NET_LEVEL {
@@ -470,6 +488,7 @@ impl Shared {
             requests: Cell::new(0),
             refs: Rc::new(Cell::new(0)),
             bg: Cell::new(None),
+            pick_token: RefCell::new(None),
         }
     }
 
@@ -919,14 +938,22 @@ impl WebView {
         self.view.eval(bodies, done);
     }
 
-    /// Activa el selector visual «Apunta y pide» sobre la página.
+    /// Activa el selector visual «Apunta y pide» sobre la página en un `WKContentWorld` aislado.
     pub fn start_picker(&self) {
-        self.eval(vec![PICKER_START_JS.to_owned()], |_| {});
+        let mut raw = [0u8; 16];
+        if getrandom::fill(&mut raw).is_err() {
+            return;
+        }
+        let token: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+        *self.shared.pick_token.borrow_mut() = Some(token.clone());
+        let script = format!("const __MIDTERM_PICK_TOKEN = {token:?};\n{PICKER_START_JS}");
+        self.view.eval_isolated(vec![script], |_| {});
     }
 
     /// Desactiva el selector visual si estaba abierto.
     pub fn stop_picker(&self) {
-        self.eval(vec![PICKER_STOP_JS.to_owned()], |_| {});
+        self.shared.pick_token.borrow_mut().take();
+        self.view.eval_isolated(vec![PICKER_STOP_JS.to_owned()], |_| {});
     }
 }
 
@@ -935,8 +962,8 @@ const PICKER_STOP_JS: &str = r#"if (window.__midtermPickerCleanup) { window.__mi
 const PICKER_START_JS: &str = r#"
 if (window.__midtermPickerCleanup) { window.__midtermPickerCleanup(); }
 const send = (lvl, txt) => {
-  const h = window.webkit && webkit.messageHandlers && webkit.messageHandlers.midtermConsole;
-  if (h) h.postMessage(JSON.stringify([lvl, txt]));
+  const h = window.webkit && webkit.messageHandlers && webkit.messageHandlers.midtermPicker;
+  if (h) h.postMessage(JSON.stringify([lvl, __MIDTERM_PICK_TOKEN, txt]));
 };
 const root = document.createElement('div');
 root.id = '__midterm_picker_root';

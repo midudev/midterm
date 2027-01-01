@@ -13,17 +13,32 @@ $base = "$PWD\target\dist\Midterm-$version-windows-$Arch"
 $actual = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
 if ($actual -ne $Arch) { throw "Expected $Arch, running on $actual" }
 
-function Test-Version([string]$Exe) {
-    $psi = [Diagnostics.ProcessStartInfo]::new($Exe, '--version')
+function Invoke-MidtermCli([string]$Exe, [string]$Option, [int]$ExpectedCode = 0) {
+    $psi = [Diagnostics.ProcessStartInfo]::new($Exe, $Option)
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
     $p = [Diagnostics.Process]::Start($psi)
     try {
-        if (!$p.WaitForExit(10000)) { $p.Kill(); throw '--version timed out' }
-        $out = $p.StandardOutput.ReadToEnd().Trim()
-        if ($p.ExitCode -ne 0 -or $out -ne "midterm $version") { throw "Version check failed: $out ($($p.ExitCode))" }
-        Write-Host "$out ($Arch)"
+        # Leer mientras escribe el proceso. Las licencias superan el tamaño de la tubería.
+        $stdout = $p.StandardOutput.ReadToEndAsync()
+        $stderr = $p.StandardError.ReadToEndAsync()
+        if (!$p.WaitForExit(10000)) { $p.Kill(); throw "$Option timed out" }
+        if ($p.ExitCode -ne $ExpectedCode) { throw "$Option returned $($p.ExitCode): $($stderr.Result)" }
+        return $stdout.Result.Trim()
     } finally { $p.Dispose() }
+}
+
+function Test-Cli([string]$Exe) {
+    $out = Invoke-MidtermCli $Exe '--version'
+    if ($out -ne "midterm $version") { throw "Version check failed: $out" }
+    if ((Invoke-MidtermCli $Exe '--help') -notmatch '--shell') { throw 'Missing shell profiles in help' }
+    $licenses = Invoke-MidtermCli $Exe '--licenses'
+    if ($licenses -notmatch 'Material Extensions') { throw 'Missing icon license' }
+    if ($licenses -notmatch 'alacritty_terminal v') { throw 'Missing third-party notices' }
+    $null = Invoke-MidtermCli $Exe '--cwd' 2
+    $null = Invoke-MidtermCli $Exe '--finish-update' 2
+    Write-Host "$out ($Arch)"
 }
 
 function Test-Window([string]$Mode, [string]$Shell) {
@@ -31,7 +46,7 @@ function Test-Window([string]$Mode, [string]$Shell) {
     $conf = New-Item -ItemType Directory -Force "$root\midterm"
     $mcp = $Shell -eq 'git-bash'
     $tools = if ($mcp) { 'true' } else { 'false' }
-    @("agent_tools = $tools", 'update_agents = false', 'restore_session = false', 'animations = false') |
+    @("agent_tools = $tools", 'update_agents = false', 'check_updates = false', 'restore_session = false', 'animations = false') |
         Set-Content -Encoding ascii "$conf\config.toml"
     $shot = "$root\screen.ppm"
     $psi = [Diagnostics.ProcessStartInfo]::new("$base.exe", "--shell $Shell --cwd ""$root""")
@@ -123,6 +138,65 @@ unset bridge
     }
 }
 
+function Test-PortableUpdate {
+    # La instalacion, la cache y la configuracion solo existen en esta carpeta temporal.
+    $name = "midterm-test-$([guid]::NewGuid().ToString('N'))"
+    $root = Join-Path ([IO.Path]::GetTempPath()) "Midterm update $name"
+    $stage = "$root\midterm\Cache\Update\midterm-test01"
+    $exe = "$root\$name.exe"
+    $shot = "$root\updated.ppm"
+    $helper = $null
+    $app = $null
+    try {
+        $null = New-Item -ItemType Directory -Force $stage
+        @('agent_tools = false', 'update_agents = false', 'check_updates = false', 'restore_session = false') |
+            Set-Content -Encoding ascii "$root\midterm\config.toml"
+        Copy-Item "$base.exe" "$stage\midterm-updater.exe"
+        Copy-Item "$base.exe" "$stage\replacement.exe"
+        Copy-Item "$base.exe" $exe
+        $previous = Start-Process "$env:SystemRoot\System32\cmd.exe" -ArgumentList '/d /c exit 0' -Wait -PassThru
+        $oldPid = $previous.Id
+        $previous.Dispose()
+        [IO.File]::WriteAllText("$stage\.midterm-stage", "$oldPid")
+        $psi = [Diagnostics.ProcessStartInfo]::new(
+            "$stage\midterm-updater.exe", "--finish-update $oldPid win-portable ""$stage\replacement.exe"" ""$exe"""
+        )
+        $psi.UseShellExecute = $false
+        foreach ($var in @('APPDATA','LOCALAPPDATA','USERPROFILE','HOME')) { $psi.EnvironmentVariables[$var] = $root }
+        $psi.EnvironmentVariables['MIDTERM_RENDER'] = 'cpu'
+        $psi.EnvironmentVariables['MIDTERM_HOME'] = '0'
+        $psi.EnvironmentVariables['MIDTERM_SCREENSHOT_NOW'] = $shot
+        $helper = [Diagnostics.Process]::Start($psi)
+        if (!$helper.WaitForExit(15000)) { throw 'Update timed out' }
+        if ($helper.ExitCode -ne 0) { throw "Update helper exited with $($helper.ExitCode)" }
+        if ((Test-Path "$stage\replacement.exe") -or (Test-Path "$root\midterm\Cache\update-failed.txt")) {
+            throw 'The portable executable was not replaced'
+        }
+        $until = [DateTime]::UtcNow.AddSeconds(25)
+        while ([DateTime]::UtcNow -lt $until) {
+            if ((Test-Path $shot) -and (Get-Item $shot).Length -gt 30000) { break }
+            Start-Sleep -Milliseconds 100
+        }
+        $app = Get-Process -Name $name -ErrorAction Stop
+        if ($app.Path -ne $exe -or !(Test-Path $shot) -or (Get-Item $shot).Length -le 30000) {
+            throw 'Updated app did not open a window'
+        }
+        # Get-Process necesita mantener el identificador abierto para consultar el codigo de salida.
+        $null = $app.Handle
+        if (!$app.CloseMainWindow()) { throw 'Updated app did not accept a window close request' }
+        if (!$app.WaitForExit(10000) -or $app.ExitCode -ne 0) { throw 'Updated app did not close normally' }
+        Write-Host "Replaced and relaunched the $Arch portable app"
+    } finally {
+        if (!$app) { $app = Get-Process -Name $name -ErrorAction SilentlyContinue }
+        foreach ($proc in @($helper, $app)) {
+            if (!$proc) { continue }
+            if (!$proc.HasExited) { $proc.Kill(); $proc.WaitForExit() }
+            $proc.Dispose()
+        }
+        Remove-Item -Recurse -Force -LiteralPath $root
+    }
+}
+
 function Invoke-Msi([string]$Action) {
     $log = "$env:RUNNER_TEMP\midterm-$Action.log"
     $p = Start-Process msiexec.exe -ArgumentList "/$Action ""$base.msi"" /qn /norestart /l*v ""$log""" -Wait -PassThru
@@ -142,7 +216,9 @@ if ($Installer) {
     if ((Test-Path $exe) -or (Test-Path $shortcut) -or (Test-Path $appId)) { throw 'Midterm is already installed' }
     Invoke-Msi 'i'
     try {
-        Test-Version $exe
+        Test-Cli $exe
+        $iconsLicense = Join-Path (Split-Path $exe) 'LICENSE-File-Icons.txt'
+        if (!(Test-Path $iconsLicense)) { throw 'Missing icon license' }
         if ((Get-FileHash $exe).Hash -ne (Get-FileHash "$base.exe").Hash) { throw 'Installed binary is different' }
         if (!(Test-Path $shortcut) -or !(Test-Path $appId)) { throw 'Start menu registration missing' }
         $target = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath
@@ -151,8 +227,9 @@ if ($Installer) {
     if ((Test-Path $exe) -or (Test-Path $shortcut) -or (Test-Path $appId)) { throw 'Incomplete uninstall' }
     Write-Host "Installed and removed the $Arch MSI"
 } else {
-    Test-Version "$base.exe"
+    Test-Cli "$base.exe"
     Test-Window 'warp' 'powershell'
     Test-Window 'cpu' 'cmd'
+    Test-PortableUpdate
     if ($env:GITHUB_ACTIONS -eq 'true') { Test-Window 'auto' 'git-bash' }
 }

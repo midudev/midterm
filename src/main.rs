@@ -101,14 +101,17 @@ fn use_config_language() {
 }
 
 fn main() {
+    #[cfg(windows)]
+    ffi::win32::harden_dll_search();
     // `midterm mcp`: el servidor MCP que lanzan los agentes (ver `mcp`), sin ventanas. Antes de
     // quitar `MIDTERM_SOCKET`, que es donde se conecta.
-    if std::env::args().nth(1).as_deref() == Some("mcp") {
+    let first = std::env::args_os().nth(1);
+    if first.as_deref() == Some("mcp".as_ref()) {
         std::process::exit(mcp::bridge());
     }
     // `midterm --finish-update <pid> <kind> <staged> <target>`: termina una actualización al salir.
-    if std::env::args().any(|a| a == appupdate::FINISH_FLAG) {
-        let args: Vec<String> = std::env::args().collect();
+    if first.as_deref() == Some(appupdate::FINISH_FLAG.as_ref()) {
+        let args: Vec<_> = std::env::args_os().collect();
         std::process::exit(appupdate::finish(&args));
     }
     // Viene del Info.plist (LSEnvironment): con ella, malloc devuelve al sistema la memoria que se
@@ -139,13 +142,21 @@ fn main() {
     let mut cwd: Option<PathBuf> = None;
     let mut diff = false;
     let mut panels = Vec::new();
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args_os().skip(1);
     while let Some(a) = args.next() {
-        match a.as_str() {
-            "--cwd" | "-d" | "--working-directory" => cwd = args.next().map(PathBuf::from),
+        match a.to_string_lossy().as_ref() {
+            "--cwd" | "-d" | "--working-directory" => {
+                let Some(dir) = args.next().filter(|d| !d.is_empty()) else {
+                    #[cfg(windows)]
+                    ffi::win32::attach_cli();
+                    eprintln!("midterm: --cwd <directory>");
+                    std::process::exit(2);
+                };
+                cwd = Some(dir.into());
+            },
             #[cfg(windows)]
             "--shell" => {
-                let Some(shell) = args.next() else { std::process::exit(2) };
+                let Some(shell) = args.next().and_then(|s| s.into_string().ok()) else { std::process::exit(2) };
                 if let Err(e) = pane::windows::resolve(&shell) {
                     ffi::win32::attach_cli();
                     eprintln!("midterm: {e}");
@@ -161,6 +172,30 @@ fn main() {
                 #[cfg(windows)]
                 ffi::win32::attach_cli();
                 println!("midterm {}", env!("CARGO_PKG_VERSION"));
+                return;
+            },
+            "--licenses" => {
+                #[cfg(windows)]
+                ffi::win32::attach_cli();
+                use std::io::Write;
+                let mut out = std::io::stdout().lock();
+                let _ = out.write_all(
+                    concat!(
+                        "Midterm\n",
+                        include_str!("../LICENSE"),
+                        "\nMaterial Icon Theme\n",
+                        include_str!("../assets/file-icons/LICENSE"),
+                        "\n",
+                        include_str!("../assets/THIRD-PARTY-NOTICES.txt"),
+                    )
+                    .as_bytes(),
+                );
+                #[cfg(unix)]
+                let _ = out.write_all(concat!("\nHack\n", include_str!("../assets/fonts/LICENSE-Hack.md")).as_bytes());
+                #[cfg(target_os = "linux")]
+                let _ = out.write_all(
+                    concat!("\nCantarell\n", include_str!("../assets/fonts/LICENSE-Cantarell.txt")).as_bytes(),
+                );
                 return;
             },
             "--help" | "-h" => {
@@ -190,13 +225,9 @@ fn main() {
         },
     };
     event_loop.set_control_flow(ControlFlow::Wait);
-    if config::Config::load().0.agent_tools {
-        mcp::start(event_loop.create_proxy());
-        mcpsetup::start(event_loop.create_proxy());
-    }
     let mut app = app::App::new(event_loop.create_proxy(), cwd);
+    app.configure_agent_tools();
     app.start_updates();
-    updates::start(event_loop.create_proxy());
     if diff {
         app.start_with_diff();
     }

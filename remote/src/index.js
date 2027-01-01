@@ -16,6 +16,7 @@ import { MAX_PHONES, ROOM, roleFor, withinBudget } from './policy.js';
 const ALL = '********';
 const MAX_SUBS = 8;
 const PUSH_PER_MINUTE = 30;
+const ROOM_IDLE_TTL_MS = 30 * 24 * 3600 * 1000;
 const MAX_PUSH_DATA = 3800;
 const PUSH_DATA = /^[A-Za-z0-9_-]{39,3800}$/;
 const enc = new TextEncoder();
@@ -171,7 +172,16 @@ export class Room extends DurableObject {
       v = await vapidKeys();
       await this.ctx.storage.put('vapid', v);
     }
+    await this.ctx.storage.setAlarm(Date.now() + ROOM_IDLE_TTL_MS);
     return v;
+  }
+
+  async alarm() {
+    if (this.ctx.getWebSockets().length === 0) {
+      await this.ctx.storage.deleteAll();
+    } else {
+      await this.ctx.storage.setAlarm(Date.now() + ROOM_IDLE_TTL_MS);
+    }
   }
 
   /** Si cabe otro aviso este minuto (la cuenta vive en memoria: al hibernar empieza de cero). */

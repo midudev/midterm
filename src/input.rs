@@ -192,13 +192,24 @@ pub fn clear_command(_shell: &str) -> &'static [u8] {
 }
 
 /// Rutas escapadas y separadas por espacios (ficheros soltados o copiados en Finder).
+/// Omite rutas con caracteres de control para evitar inyección de órdenes en PTY sin bracketed paste.
 pub fn quote_paths(paths: &[std::path::PathBuf], _shell: &str) -> String {
     #[cfg(windows)]
     if matches!(_shell, "pwsh" | "powershell" | "cmd" | "bash" | "wsl") {
-        return paths.iter().map(|p| crate::pane::windows::path_argument(_shell, p))
-            .collect::<Option<Vec<_>>>().unwrap_or_default().join(" ");
+        return paths
+            .iter()
+            .filter_map(|p| crate::pane::windows::path_argument(_shell, p))
+            .collect::<Vec<_>>()
+            .join(" ");
     }
-    paths.iter().map(|p| shell_quote(&p.to_string_lossy())).collect::<Vec<_>>().join(" ")
+    paths
+        .iter()
+        .filter_map(|p| {
+            let s = p.to_string_lossy();
+            (!s.contains(char::is_control)).then(|| shell_quote(&s))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Escapa una ruta para pegarla en la shell (arrastrar y soltar ficheros).
@@ -254,7 +265,7 @@ mod tests {
         assert_eq!(paste_bytes("x\x1by", TermMode::BRACKETED_PASTE), b"\x1b[200~xy\x1b[201~");
         // Pegado vacío: Claude Code lo toma como «hay una imagen en el portapapeles».
         assert_eq!(paste_bytes("", TermMode::BRACKETED_PASTE), b"\x1b[200~\x1b[201~");
-        let paths = ["/tmp/ok.png".into(), "/tmp/Captura ñ.png".into()];
+        let paths = ["/tmp/ok.png".into(), "/tmp/Captura ñ.png".into(), "/tmp/evil\r\nid".into()];
         assert_eq!(quote_paths(&paths, "bash"), "/tmp/ok.png '/tmp/Captura ñ.png'");
         assert_eq!(shell_quote("/tmp/a b"), "'/tmp/a b'");
         assert_eq!(shell_quote("/tmp/ok.txt"), "/tmp/ok.txt");

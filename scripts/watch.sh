@@ -21,7 +21,15 @@ WATCHED=(src crates assets LICENSE Cargo.toml Cargo.lock .cargo/config.toml scri
 log() { echo "[$(date '+%H:%M:%S')] $*"; }
 
 notify() {
-  osascript -e "display notification \"$1\" with title \"Midterm\"" >/dev/null 2>&1 || true
+  osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "Midterm"' -e 'end run' -- "$1" >/dev/null 2>&1 || true
+}
+
+xml_escape() {
+  local s=$1
+  s=${s//&/&amp;}
+  s=${s//</&lt;}
+  s=${s//>/&gt;}
+  printf '%s' "$s"
 }
 
 newer_than() {
@@ -64,6 +72,8 @@ case "${1:-}" in
   "") watch ;;
   start)
     mkdir -p "$(dirname "$PLIST")" "$(dirname "$LOG")"
+    root_xml=$(xml_escape "$ROOT")
+    log_xml=$(xml_escape "$LOG")
     cat >"$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -71,12 +81,12 @@ case "${1:-}" in
 <dict>
     <key>Label</key><string>$LABEL</string>
     <key>ProgramArguments</key>
-    <array><string>/bin/bash</string><string>$ROOT/scripts/watch.sh</string></array>
-    <key>WorkingDirectory</key><string>$ROOT</string>
+    <array><string>/bin/bash</string><string>$root_xml/scripts/watch.sh</string></array>
+    <key>WorkingDirectory</key><string>$root_xml</string>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><true/>
-    <key>StandardOutPath</key><string>$LOG</string>
-    <key>StandardErrorPath</key><string>$LOG</string>
+    <key>StandardOutPath</key><string>$log_xml</string>
+    <key>StandardErrorPath</key><string>$log_xml</string>
 </dict>
 </plist>
 EOF

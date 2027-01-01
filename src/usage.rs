@@ -6,7 +6,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Months};
+use jiff::{tz::TimeZone, Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use winit::event_loop::EventLoopProxy;
@@ -48,8 +48,8 @@ impl Quota {
         match self.period {
             Period::Week => end.checked_sub(7 * DAY),
             Period::Month => {
-                let end = DateTime::from_timestamp(end.try_into().ok()?, 0)?;
-                end.checked_sub_months(Months::new(1))?.timestamp().try_into().ok()
+                let end = Timestamp::from_second(end.try_into().ok()?).ok()?.to_zoned_datetime(TimeZone::UTC);
+                end.checked_sub(1.month()).ok()?.timestamp().as_second().try_into().ok()
             },
         }
     }
@@ -377,7 +377,7 @@ fn codex(path: &Path) -> Reading {
 }
 
 fn instant(v: &Value) -> Option<u64> {
-    DateTime::parse_from_rfc3339(v.as_str()?).ok()?.timestamp().try_into().ok()
+    v.as_str()?.parse::<Timestamp>().ok()?.as_second().try_into().ok()
 }
 
 fn claude(path: &Path) -> Reading {
@@ -941,11 +941,13 @@ fn save_cache(accounts: &[Account]) {
 
 /// Replaces `path` whole (through a temporary file), so a reader never sees half of it.
 fn write_file(path: &Path, data: &[u8]) {
+    use std::io::Write;
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("cache.json");
     let tmp = path.with_file_name(format!("{name}.{}.tmp", std::process::id()));
     let saved = (|| {
-        std::fs::create_dir_all(path.parent()?).ok()?;
-        std::fs::write(&tmp, data).ok()?;
+        crate::os::private_dir().create(path.parent()?).ok()?;
+        let mut f = crate::os::private_file().create(true).truncate(true).open(&tmp).ok()?;
+        f.write_all(data).ok()?;
         std::fs::rename(&tmp, path).ok()
     })();
     if saved.is_none() {
@@ -1111,6 +1113,22 @@ mod tests {
             (Agent::Grok, None),
             (Agent::Copilot, None),
         ]);
+    }
+
+    #[test]
+    fn calendar_month_ends_and_offset_timestamps_keep_the_time_of_day() {
+        for (renewal, expected) in [
+            ("2028-03-31T11:24:30+01:00", "2028-02-29T10:24:30Z"),
+            ("2027-03-31T10:24:30.042Z", "2027-02-28T10:24:30Z"),
+            ("2027-01-01T10:24:30Z", "2026-12-01T10:24:30Z"),
+        ] {
+            let end = instant(&json!(renewal)).unwrap();
+            let month = Quota::from_used(10.0, Some(end), Period::Month).unwrap();
+            assert_eq!(month.start(), Some(instant(&json!(expected)).unwrap()));
+        }
+        assert_eq!(instant(&json!("1969-12-31T23:59:59Z")), None);
+        assert_eq!(instant(&json!("2027-02-30T12:00:00Z")), None);
+        assert_eq!(instant(&json!("2027-01-01T10:24:30")), None);
     }
 
     #[test]

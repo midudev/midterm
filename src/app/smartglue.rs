@@ -358,7 +358,19 @@ impl App {
         let held = if self.mouse.outside { None } else { self.notice_at(self.mouse.pos.0, self.mouse.pos.1) };
         let held = held.map(|(p, _)| p);
         let before = self.notices.len();
-        self.notices.retain(|n| n.until > now || Some(n.pane) == held);
+        let mut expired_clip = Vec::new();
+        self.notices.retain(|n| {
+            let keep = n.until > now || Some(n.pane) == held;
+            if !keep {
+                if let Some(target) = n.clipboard {
+                    expired_clip.push(target);
+                }
+            }
+            keep
+        });
+        for target in expired_clip {
+            self.clipboard_requests.remove(&target);
+        }
         // Mientras alguno entra, se va o cambia de hueco, un frame por paso.
         let moving = self.notices.iter().any(|n| n.animating(now, Some(n.pane) == held));
         if self.notices.len() != before {
@@ -499,6 +511,15 @@ impl App {
             return false;
         };
         if button == MouseButton::Left {
+            if let Some(target) = self.notices.iter().find(|n| n.pane == pane).and_then(|n| n.clipboard) {
+                match part {
+                    smart::NoticePart::Approve => self.respond_clipboard(target, true),
+                    smart::NoticePart::Always => self.respond_clipboard_always(target),
+                    smart::NoticePart::Reject | smart::NoticePart::Close => self.respond_clipboard(target, false),
+                    smart::NoticePart::Card => self.go_to_pane(target),
+                }
+                return true;
+            }
             match part {
                 smart::NoticePart::Close => {
                     self.notices.retain(|n| n.pane != pane);
@@ -510,6 +531,7 @@ impl App {
                 smart::NoticePart::Reject => {
                     self.respond_permission(pane, false, self.notice_seen(pane));
                 },
+                smart::NoticePart::Always => {},
                 smart::NoticePart::Card => self.go_to_pane(pane),
             }
         }
@@ -564,11 +586,109 @@ impl App {
 
     /// Atajo rápido (`⌥⌘Y` / `⌥⌘N`): responde al primer aviso de permiso pendiente sin mover el foco.
     pub(super) fn respond_top_permission(&mut self, approve: bool) -> bool {
-        let Some(pane) = self.notices.iter().find(|n| n.permission).map(|n| n.pane) else {
+        let Some((pane, clipboard)) =
+            self.notices.iter().find(|n| n.permission).map(|n| (n.pane, n.clipboard))
+        else {
             return false;
         };
-        self.respond_permission(pane, approve, self.notice_seen(pane));
+        if let Some(target) = clipboard {
+            self.respond_clipboard(target, approve);
+        } else {
+            self.respond_permission(pane, approve, self.notice_seen(pane));
+        }
         true
+    }
+
+    /// Pide confirmación interactiva antes de entregar el portapapeles a una consulta `OSC 52`,
+    /// salvo que el usuario haya configurado `clipboard_read = "allow"` o `"deny"`.
+    pub(super) fn request_clipboard_load(
+        &mut self,
+        pane: usize,
+        format: clipboard::Reply,
+    ) {
+        match self.cfg.clipboard_read.as_str() {
+            "allow" => {
+                if let Some(p) = self.panes.get(&pane) {
+                    let text = self.clipboard.get();
+                    p.write(format(&text).into_bytes());
+                }
+                return;
+            },
+            "deny" => return,
+            _ => {},
+        }
+        let Some(p) = self.panes.get(&pane) else { return };
+        let name = p
+            .agent
+            .map(agentstatus::agent_name)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| p.shell_name.clone());
+        let place = p.cwd_label.clone();
+        let agent = p.agent;
+        self.clipboard_requests.insert(pane, format);
+        let key = smart::clipboard_key(pane);
+        let now = Instant::now();
+        let until = now + smart::NOTICE_PERM_FOR;
+        self.notices.retain(|n| n.pane != key);
+        self.notices.insert(
+            0,
+            Notice {
+                pane: key,
+                agent,
+                name,
+                place,
+                text: i18n::t(S::NoticeAskClipboard).into(),
+                permission: true,
+                detail: Some(i18n::t(S::NoticeClipboardDetail).into()),
+                detail_mono: false,
+                state: State::Waiting,
+                until,
+                born: now,
+                synced: None,
+                slot: None,
+                news: None,
+                clipboard: Some(pane),
+            },
+        );
+        self.notices.truncate(3);
+        self.redraw_all();
+    }
+
+    /// Aprueba o rechaza una lectura `OSC 52` del portapapeles solicitada por `pane`.
+    pub(super) fn respond_clipboard(&mut self, pane: usize, approve: bool) {
+        let key = smart::clipboard_key(pane);
+        self.notices.retain(|n| n.pane != key);
+        let req = self.clipboard_requests.remove(&pane);
+        if approve {
+            if let (Some(format), Some(p)) = (req, self.panes.get(&pane)) {
+                let text = self.clipboard.get();
+                p.write(format(&text).into_bytes());
+                self.toast(i18n::t(S::NoticeClipboardAllowed));
+            }
+        } else if req.is_some() {
+            self.toast(i18n::t(S::NoticeClipboardDenied));
+        }
+        self.redraw_all();
+    }
+
+    /// Aprueba la lectura `OSC 52` y guarda `clipboard_read = "allow"` en `config.toml` para no volver a preguntar.
+    pub(super) fn respond_clipboard_always(&mut self, _pane: usize) {
+        self.cfg.clipboard_read = "allow".into();
+        if crate::prefs::save(&[("clipboard_read", "\"allow\"".into())]).is_ok() {
+            self.cfg_mtime = crate::config::config_mtime();
+        }
+        self.notices.retain(|n| n.clipboard.is_none());
+        let pending: Vec<_> = self.clipboard_requests.drain().collect();
+        if !pending.is_empty() {
+            let text = self.clipboard.get();
+            for (target, format) in pending {
+                if let Some(p) = self.panes.get(&target) {
+                    p.write(format(&text).into_bytes());
+                }
+            }
+        }
+        self.toast(i18n::t(S::NoticeClipboardAlwaysAllowed));
+        self.redraw_all();
     }
 
     /// La pregunta que enseña el aviso del panel (ver `ask_key`).
@@ -766,11 +886,16 @@ impl App {
 
     /// ⌘J: al agente del último aviso o, si no hay, al que más te necesita y no estás viendo.
     pub(super) fn jump_to_agent(&mut self) {
-        let target = self.notices.iter().find(|n| n.news.is_none()).map(|n| n.pane).or_else(|| {
-            let (rows, _) = self.agent_rows();
-            let pick = |f: &dyn Fn(&AgentRow) -> bool| rows.iter().find(|a| !a.here && f(a)).map(|a| a.pane);
-            pick(&|a| a.status.state == State::Waiting).or_else(|| pick(&|a| matches!(a.status.state, State::Done(_))))
-        });
+        let target = self
+            .notices
+            .iter()
+            .find(|n| n.news.is_none() && n.clipboard.is_none())
+            .map(|n| n.pane)
+            .or_else(|| {
+                let (rows, _) = self.agent_rows();
+                let pick = |f: &dyn Fn(&AgentRow) -> bool| rows.iter().find(|a| !a.here && f(a)).map(|a| a.pane);
+                pick(&|a| a.status.state == State::Waiting).or_else(|| pick(&|a| matches!(a.status.state, State::Done(_))))
+            });
         match target {
             Some(p) => self.go_to_pane(p),
             None => self.toast(i18n::t(S::SmartNoAgentWaiting)),
@@ -779,19 +904,19 @@ impl App {
 
     /// ¿Hay un aviso activo esperando respuesta del panel `pane`?
     pub(super) fn has_waiting_notice(&self, pane: usize) -> bool {
-        self.notices.iter().any(|n| n.pane == pane && n.state == State::Waiting && n.news.is_none())
+        self.notices.iter().any(|n| n.pane == pane && n.state == State::Waiting && n.news.is_none() && n.clipboard.is_none())
     }
 
     /// Actualiza los avisos en espera si el terminal ha seguido pintando tras `OSC 7501` (por
     /// ejemplo, dentro de una actualización sincronizada) o los quita si el agente ya no espera.
     pub(super) fn sync_waiting_notices(&mut self, now: Instant) {
-        if !self.notices.iter().any(|n| n.state == State::Waiting && n.news.is_none()) {
+        if !self.notices.iter().any(|n| n.state == State::Waiting && n.news.is_none() && n.clipboard.is_none()) {
             return;
         }
         let mut changed = false;
         let mut cleared = Vec::new();
         self.notices.retain_mut(|n| {
-            if n.state != State::Waiting || n.news.is_some() {
+            if n.state != State::Waiting || n.news.is_some() || n.clipboard.is_some() {
                 return true;
             }
             let Some(p) = self.panes.get(&n.pane) else { return true };
@@ -896,6 +1021,7 @@ impl App {
                 synced,
                 slot: None,
                 news: None,
+                clipboard: None,
             };
             self.notices.insert(0, notice);
             self.notices.truncate(3);
@@ -906,7 +1032,13 @@ impl App {
                     Some(d) => format!("{text}\n{d}"),
                     None => text,
                 };
-                crate::notify::send(pane, &title, &body);
+                if self.cfg.stream_mode {
+                    let title = crate::redact::mask(&title);
+                    let body = crate::redact::mask(&body);
+                    crate::notify::send(pane, &title, &body);
+                } else {
+                    crate::notify::send(pane, &title, &body);
+                }
             }
             if done.is_none() {
                 if let Some(g) = &self.gfx {
@@ -1303,9 +1435,10 @@ fn parse_waiting_screen(raw_lines: &[String]) -> Option<ScreenPrompt> {
             // natural y las demás el comando.
             let mut cmd_parts = Vec::new();
             for l in above {
-                if question.is_none() && looks_like_prose_description(l) && cmd_parts.is_empty() {
-                    question = Some(l.to_string());
-                } else if question.is_none() && looks_like_prose_description(l) && !looks_like_code_or_cmd(l) {
+                if question.is_none()
+                    && looks_like_prose_description(l)
+                    && (cmd_parts.is_empty() || !looks_like_code_or_cmd(l))
+                {
                     question = Some(l.to_string());
                 } else {
                     cmd_parts.push(l);

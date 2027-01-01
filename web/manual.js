@@ -55,7 +55,6 @@ function navigate() {
   let page = pages[0]
   if (target?.matches('main section')) {
     page = target.closest('.level3') || target.querySelector('.level3') || target
-    if (id === 'linux') page = target.querySelector('#platform-differences, #lo-que-cambia-en-linux')
   }
   for (const section of pages) section.hidden = section !== page
   for (const group of main.querySelectorAll('.level2:has(.level3)')) {

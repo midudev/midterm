@@ -12,20 +12,25 @@ cleanup() {
   rm -rf "$tmp"
 }
 trap cleanup EXIT
-swiftc scripts/watch.swift -o "$tmp/watch"
+mkdir -p target
+watcher=target/midterm-watch
+if [ ! -x "$watcher" ] || [ scripts/watch.swift -nt "$watcher" ]; then
+  swiftc scripts/watch.swift -o "$watcher"
+fi
+cp "$watcher" "$tmp/watch"
 cd "$tmp"
 mkdir -p scripts src/nested target
 cat >scripts/watch.sh <<'EOF'
 echo "$1" >>calls
 if [ "$1" = --build ]; then
-  while [ -d scripts ] && [ ! -f done ]; do sleep 0.05; done
+  while [ -d scripts ] && [ ! -f done ]; do sleep 0.02; done
 fi
 EOF
 
 wait_for() {
-  for ((i=0; i<200; i++)); do
+  for ((i=0; i<500; i++)); do
     if [ -f calls ] && [ "$(wc -l <calls)" -ge "$1" ]; then return; fi
-    sleep 0.05
+    sleep 0.02
   done
   echo "El vigilante no llegó a la llamada $1" >&2
   exit 1
@@ -35,7 +40,7 @@ wait_for() {
 pid=$!
 wait_for 1
 touch target/output src/.DS_Store
-sleep 0.5
+sleep 0.25
 [ "$(cat calls)" = --initial ]
 
 # Varios guardados atómicos y otros cambios mientras sigue la primera compilación.
@@ -46,9 +51,9 @@ done
 wait_for 2
 rm src/nested/app.rs
 touch Cargo.toml
-sleep 0.3
-touch done
+sleep 0.2
+touch "done"
 wait_for 3
-sleep 0.5
+sleep 0.25
 diff -u <(printf '%s\n' --initial --build --build) calls
 echo "✓ El vigilante agrupa los guardados y conserva los cambios durante la compilación"

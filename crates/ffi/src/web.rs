@@ -38,9 +38,14 @@ pub enum Event {
     Popup(String),
     /// Un mensaje de la página para el manejador de la consola (texto).
     Console(String),
+    /// Un mensaje del selector visual («Apunta y pide») desde el mundo aislado (`defaultClientWorld`).
+    Picker(String),
     /// La página ha tomado el foco (un clic en ella).
     Focused,
 }
+
+/// Nombre del manejador aislado para el selector visual (inaccesible para los scripts de la página).
+const PICKER_HANDLER: &str = "midtermPicker";
 
 /// Propiedades del `WKWebView` que se observan.
 const OBSERVED: [&str; 6] = ["title", "URL", "loading", "estimatedProgress", "canGoBack", "canGoForward"];
@@ -70,6 +75,8 @@ struct NavState {
     /// La vista ya ha pintado un documento real: hasta entonces `drawsBackground` está apagado
     /// para que WebKit no dé un destello blanco al abrir el navegador.
     painted: bool,
+    /// True si la última navegación principal procede de otro origen (para respetar `SameSite=Strict`).
+    last_cross_site: bool,
 }
 
 thread_local! {
@@ -200,6 +207,10 @@ fn delegate() -> Option<Retained<AnyObject>> {
                         b.add_method(
                             sel!(userContentController:didReceiveScriptMessage:),
                             script_message as extern "C" fn(_, _, _, _),
+                        );
+                        b.add_method(
+                            sel!(URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler:),
+                            deny_redirect as extern "C" fn(_, _, _, _, _, _, _),
                         );
                     }
                     if let Some(p) = AnyProtocol::get(c"WKScriptMessageHandler") {
@@ -487,22 +498,54 @@ extern "C" fn observe(
     emit(object, Event::Changed);
 }
 
-/// Un mensaje de la página para el manejador de la consola.
+/// Un mensaje de la página para el manejador de la consola o del selector aislado.
+/// Solo se aceptan mensajes del marco principal (los iframes cross-origin no pueden envenenar
+/// la consola ni falsificar eventos).
 extern "C" fn script_message(_this: &AnyObject, _: Sel, _ucc: *mut AnyObject, message: *mut AnyObject) {
     // SAFETY: WebKit pasa un WKScriptMessage vivo, en el hilo principal.
     unsafe {
         let Some(m) = message.as_ref() else { return };
+        let frame_info: *mut AnyObject = msg_send![m, frameInfo];
+        let is_main = frame_info.as_ref().is_some_and(|fi| {
+            let main: bool = msg_send![fi, isMainFrame];
+            main
+        });
+        if !is_main {
+            return;
+        }
         let view: *mut AnyObject = msg_send![m, webView];
+        let name: *mut NSString = msg_send![m, name];
+        let is_picker = name.as_ref().is_some_and(|n| n.to_string() == PICKER_HANDLER);
         let body: *mut AnyObject = msg_send![m, body];
         if let Some(body) = body.as_ref().and_then(|b| ns_string(b)) {
-            emit(view, Event::Console(body));
+            emit(view, if is_picker { Event::Picker(body) } else { Event::Console(body) });
         }
     }
 }
 
+/// Impide que `local_session` siga redirecciones 3xx hacia orígenes externos o filtre cabeceras
+/// (`Cookie`, `Authorization`): devuelve `nil` para que la respuesta 3xx vuelva a `fetch_and_load_clean`
+/// y se delegue de vuelta a `WKWebView` de forma nativa.
+extern "C" fn deny_redirect(
+    _this: &AnyObject,
+    _: Sel,
+    _session: *mut AnyObject,
+    _task: *mut AnyObject,
+    _response: *mut AnyObject,
+    _new_request: *mut AnyObject,
+    completion: &DynBlock<dyn Fn(*mut AnyObject)>,
+) {
+    completion.call((std::ptr::null_mut(),));
+}
+
 // ───────────────────────── Desarrollo local (CSP y TLS) ─────────────────────────
 
-/// Política de navegación: guarda la petición principal (método y cabeceras) y, si el origen
+/// Esquemas permitidos en navegaciones dentro de `WKWebView`. Bloquea `file:`, `smb:`, `vscode:`, etc.
+fn allowed_nav_scheme(scheme: &str) -> bool {
+    matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "about" | "blob" | "data")
+}
+
+/// Política de navegación: rechaza esquemas no web, guarda la petición principal y, si el origen
 /// local ya está en `UIR_ORIGINS`, intercepta la petición aquí mismo para hacer una sola
 /// descarga al servidor local en vez de dos.
 extern "C" fn decide_nav_action(
@@ -512,6 +555,20 @@ extern "C" fn decide_nav_action(
     action: *mut AnyObject,
     handler: &DynBlock<dyn Fn(isize)>,
 ) {
+    // SAFETY: WebKit pasa objetos vivos en el hilo principal.
+    let allowed = unsafe {
+        action.as_ref().is_none_or(|a| {
+            let req: *mut AnyObject = msg_send![a, request];
+            let url: *mut AnyObject = req.as_ref().map_or(std::ptr::null_mut(), |r| msg_send![r, URL]);
+            let scheme: *mut NSString = url.as_ref().map_or(std::ptr::null_mut(), |u| msg_send![u, scheme]);
+            scheme.as_ref().is_none_or(|s| allowed_nav_scheme(&s.to_string()))
+        })
+    };
+    if !allowed {
+        // WKNavigationActionPolicyCancel = 0.
+        handler.call((0,));
+        return;
+    }
     // SAFETY: WebKit pasa objetos vivos en el hilo principal.
     let preempt: Option<Retained<AnyObject>> = unsafe {
         match (view.as_ref(), action.as_ref()) {
@@ -552,12 +609,30 @@ unsafe fn handle_nav_action(view: &AnyObject, action: &AnyObject) -> Option<Reta
         }
         let req: *mut AnyObject = msg_send![action, request];
         let retained = Retained::retain(req);
+        let source_host = {
+            let src: *mut AnyObject = msg_send![action, sourceFrame];
+            src.as_ref().and_then(|sf| {
+                let sec: *mut AnyObject = msg_send![sf, securityOrigin];
+                let h: *mut NSString = sec.as_ref().map_or(std::ptr::null_mut(), |o| msg_send![o, host]);
+                h.as_ref().map(|s| s.to_string()).filter(|s| !s.is_empty())
+            })
+        };
+        let target_host = req.as_ref().and_then(|r| {
+            let u: *mut AnyObject = msg_send![r, URL];
+            let h: *mut NSString = u.as_ref().map_or(std::ptr::null_mut(), |u| msg_send![u, host]);
+            h.as_ref().map(|s| s.to_string())
+        });
+        let cross_site = match (source_host.as_deref(), target_host.as_deref()) {
+            (Some(sh), Some(th)) => !sh.eq_ignore_ascii_case(th),
+            _ => false,
+        };
         let id = view as *const AnyObject as usize;
         cancel_rewrite(id);
         let bypass = NAV.with(|nav| {
             let mut map = nav.borrow_mut();
             let st = map.entry(id).or_default();
             st.last_request = retained;
+            st.last_cross_site = cross_site;
             st.bypass_once.take()
         });
         if !responds(view, sel!(loadSimulatedRequest:response:responseData:)) {
@@ -798,7 +873,7 @@ unsafe fn rewrite_local_page(view: &AnyObject, url: &AnyObject, from_action: boo
     let Some(url_ret) = (unsafe { Retained::retain(url as *const AnyObject as *mut AnyObject) }) else { return };
     let id = view as *const AnyObject as usize;
 
-    let (gen, saved_headers) = NAV.with(|nav| {
+    let (gen, saved_headers, cross_site) = NAV.with(|nav| {
         let mut map = nav.borrow_mut();
         let st = map.entry(id).or_default();
         if let Some(old) = st.task.take() {
@@ -817,7 +892,7 @@ unsafe fn rewrite_local_page(view: &AnyObject, url: &AnyObject, from_action: boo
             })
         }
         .unwrap_or_default();
-        (st.gen, hdrs)
+        (st.gen, hdrs, st.last_cross_site)
     });
     emit(view, Event::Changed);
 
@@ -836,7 +911,7 @@ unsafe fn rewrite_local_page(view: &AnyObject, url: &AnyObject, from_action: boo
             if !gen_is_current(id, gen) {
                 return;
             }
-            let cookie_header = cookies.as_ref().and_then(|arr| matching_cookie_header(arr, &url_ret));
+            let cookie_header = cookies.as_ref().and_then(|arr| matching_cookie_header(arr, &url_ret, cross_site));
             fetch_and_load_clean(view_ret, url_ret, session, gen, saved_headers, cookie_header, from_action);
         });
         let _: () = msg_send![store, getAllCookies: &*block];
@@ -928,6 +1003,25 @@ unsafe fn fetch_and_load_clean(
             }
             let final_url: *mut AnyObject = msg_send![resp_ref, URL];
             let final_url_ref = final_url.as_ref().unwrap_or(&*orig_url);
+            let status: isize = msg_send![resp_ref, statusCode];
+
+            // Si el servidor devolvió una redirección 3xx o la URL final ya no es un origen local
+            // HTTP, devolvemos la navegación a WebKit sin alterar cabeceras CSP ni seguirla aquí.
+            if (300..400).contains(&status) || local_http_origin(final_url_ref).is_none() {
+                if let Some(url_str) = url_string(&orig_url) {
+                    NAV.with(|nav| {
+                        if let Some(st) = nav.borrow_mut().get_mut(&id) {
+                            st.bypass_once = Some(url_str);
+                        }
+                    });
+                }
+                finish_rewrite(id, gen);
+                let r: *mut AnyObject = msg_send![class!(NSURLRequest), requestWithURL: &*orig_url];
+                if let Some(r) = r.as_ref() {
+                    let _: *mut AnyObject = msg_send![&*view, loadRequest: r];
+                }
+                return;
+            }
 
             // Si anticipamos una descarga (`Content-Disposition: attachment`), se la devolvemos a WebKit.
             if from_action
@@ -949,7 +1043,6 @@ unsafe fn fetch_and_load_clean(
                 return;
             }
 
-            let status: isize = msg_send![resp_ref, statusCode];
             let raw_headers: *mut AnyObject = msg_send![resp_ref, allHeaderFields];
             let entries = raw_headers.as_ref().map(|d| dict_entries(d)).unwrap_or_default();
 
@@ -1091,10 +1184,12 @@ fn local_session() -> Option<Retained<AnyObject>> {
                 let _: () = msg_send![cfg, setHTTPCookieStorage: none];
                 let _: () = msg_send![cfg, setURLCache: none];
                 let main_q: *mut AnyObject = msg_send![class!(NSOperationQueue), mainQueue];
+                let del = delegate();
+                let del_ptr: *const AnyObject = del.as_deref().map_or(std::ptr::null(), |d| d as *const AnyObject);
                 let session: Option<Retained<AnyObject>> = msg_send![
                     class!(NSURLSession),
                     sessionWithConfiguration: cfg,
-                    delegate: none,
+                    delegate: del_ptr,
                     delegateQueue: main_q
                 ];
                 session
@@ -1231,7 +1326,7 @@ unsafe fn dict_entries(dict: &AnyObject) -> Vec<(String, String)> {
 ///
 /// # Safety
 /// `cookies` es un `NSArray<NSHTTPCookie>` vivo y `url` es un `NSURL` vivo.
-unsafe fn matching_cookie_header(cookies: &AnyObject, url: &AnyObject) -> Option<String> {
+unsafe fn matching_cookie_header(cookies: &AnyObject, url: &AnyObject, cross_site: bool) -> Option<String> {
     // SAFETY: API pública de NSArray, NSHTTPCookie y NSURL.
     unsafe {
         let host: *mut NSString = msg_send![url, host];
@@ -1246,6 +1341,12 @@ unsafe fn matching_cookie_header(cookies: &AnyObject, url: &AnyObject) -> Option
             let is_secure: bool = msg_send![c_ref, isSecure];
             if is_secure {
                 continue;
+            }
+            if cross_site && responds(c_ref, sel!(sameSitePolicy)) {
+                let samesite: *mut NSString = msg_send![c_ref, sameSitePolicy];
+                if samesite.as_ref().is_some_and(|s| s.to_string().eq_ignore_ascii_case("Strict")) {
+                    continue;
+                }
             }
             let expires: *mut AnyObject = msg_send![c_ref, expiresDate];
             if let Some(exp) = expires.as_ref() {
@@ -1278,7 +1379,7 @@ fn is_loopback_host(host: &str) -> bool {
     if h.eq_ignore_ascii_case("localhost") || h.eq_ignore_ascii_case("::1") {
         return true;
     }
-    if h.len() > 10 && h[h.len() - 10..].eq_ignore_ascii_case(".localhost") {
+    if h.len() > 10 && h.as_bytes()[h.len() - 10..].eq_ignore_ascii_case(b".localhost") {
         return true;
     }
     if let Ok(ip) = h.parse::<Ipv4Addr>() {
@@ -1296,8 +1397,8 @@ fn is_local_dev_host(host: &str) -> bool {
         return true;
     }
     let h = host.trim_end_matches('.');
-    (h.len() > 6 && h[h.len() - 6..].eq_ignore_ascii_case(".local"))
-        || (h.len() > 5 && h[h.len() - 5..].eq_ignore_ascii_case(".test"))
+    (h.len() > 6 && h.as_bytes()[h.len() - 6..].eq_ignore_ascii_case(b".local"))
+        || (h.len() > 5 && h.as_bytes()[h.len() - 5..].eq_ignore_ascii_case(b".test"))
 }
 
 fn cookie_matches(cookie_domain: &str, cookie_path: &str, host: &str, req_path: &str) -> bool {
@@ -2122,7 +2223,12 @@ impl View {
     /// que devuelva, como texto. Si un cuerpo no es JavaScript válido (`SyntaxError`, que salta
     /// antes de ejecutar nada), prueba el siguiente. `done` se llama una vez, en el hilo principal.
     pub fn eval(&self, bodies: Vec<String>, done: impl FnOnce(Result<String, String>) + 'static) {
-        run_js(self.view.clone(), bodies.into(), Box::new(done));
+        run_js(self.view.clone(), bodies.into(), false, Box::new(done));
+    }
+
+    /// Igual que `eval`, pero en `WKContentWorld.defaultClientWorld` (aislado de los scripts de la página).
+    pub fn eval_isolated(&self, bodies: Vec<String>, done: impl FnOnce(Result<String, String>) + 'static) {
+        run_js(self.view.clone(), bodies.into(), true, Box::new(done));
     }
 }
 
@@ -2146,6 +2252,17 @@ impl Drop for View {
                 if let Some(ucc) = ucc.as_ref() {
                     let name = NSString::from_str(&self.console);
                     let _: () = msg_send![ucc, removeScriptMessageHandlerForName: &*name];
+                    if let Some(world_cls) = AnyClass::get(c"WKContentWorld") {
+                        if responds(ucc, sel!(removeScriptMessageHandlerForName:contentWorld:)) {
+                            let client_world: *mut AnyObject = msg_send![world_cls, defaultClientWorld];
+                            let picker = NSString::from_str(PICKER_HANDLER);
+                            let _: () = msg_send![
+                                ucc,
+                                removeScriptMessageHandlerForName: &*picker,
+                                contentWorld: client_world
+                            ];
+                        }
+                    }
                 }
             }
             let none: *mut AnyObject = std::ptr::null_mut();
@@ -2160,7 +2277,7 @@ impl Drop for View {
 
 type JsDone = Box<dyn FnOnce(Result<String, String>)>;
 
-fn run_js(view: Retained<AnyObject>, mut bodies: VecDeque<String>, done: JsDone) {
+fn run_js(view: Retained<AnyObject>, mut bodies: VecDeque<String>, isolated: bool, done: JsDone) {
     let sel = sel!(callAsyncJavaScript:arguments:inFrame:inContentWorld:completionHandler:);
     let world = AnyClass::get(c"WKContentWorld");
     // SAFETY: vista viva, hilo principal.
@@ -2178,7 +2295,7 @@ fn run_js(view: Retained<AnyObject>, mut bodies: VecDeque<String>, done: JsDone)
                 (Some(e), _) => {
                     let msg = error_text(e);
                     if msg.contains("SyntaxError") && !rest.is_empty() {
-                        return run_js(target.clone(), rest, done);
+                        return run_js(target.clone(), rest, isolated, done);
                     }
                     Err(msg)
                 },
@@ -2194,7 +2311,11 @@ fn run_js(view: Retained<AnyObject>, mut bodies: VecDeque<String>, done: JsDone)
     // SAFETY: vista viva, hilo principal; argumentos y marco nulos son el marco principal sin
     // argumentos. WebKit llama al bloque en el hilo principal.
     unsafe {
-        let world: *mut AnyObject = msg_send![world, pageWorld];
+        let world: *mut AnyObject = if isolated {
+            msg_send![world, defaultClientWorld]
+        } else {
+            msg_send![world, pageWorld]
+        };
         let src = NSString::from_str(&body);
         let none: *mut AnyObject = std::ptr::null_mut();
         let _: () = msg_send![
@@ -2208,7 +2329,8 @@ fn run_js(view: Retained<AnyObject>, mut bodies: VecDeque<String>, done: JsDone)
     }
 }
 
-/// Pone `script` y el manejador `name` en la configuración de una vista nueva.
+/// Pone `script` y el manejador `name` en la configuración de una vista nueva, además del
+/// manejador aislado `midtermPicker` en `WKContentWorld.defaultClientWorld`.
 ///
 /// # Safety
 /// Objetos vivos, hilo principal.
@@ -2227,6 +2349,18 @@ unsafe fn add_console(config: &AnyObject, delegate: &AnyObject, script: &str, na
         let _: () = msg_send![ucc, addUserScript: &*script];
         let name = NSString::from_str(name);
         let _: () = msg_send![ucc, addScriptMessageHandler: delegate, name: &*name];
+        if let Some(world_cls) = AnyClass::get(c"WKContentWorld") {
+            if responds(ucc, sel!(addScriptMessageHandler:contentWorld:name:)) {
+                let client_world: *mut AnyObject = msg_send![world_cls, defaultClientWorld];
+                let picker = NSString::from_str(PICKER_HANDLER);
+                let _: () = msg_send![
+                    ucc,
+                    addScriptMessageHandler: delegate,
+                    contentWorld: client_world,
+                    name: &*picker
+                ];
+            }
+        }
     }
 }
 
@@ -2247,6 +2381,32 @@ unsafe fn png_of(img: &AnyObject) -> Option<Vec<u8>> {
         let len: usize = msg_send![png, length];
         let bytes: *const u8 = msg_send![png, bytes];
         (!bytes.is_null()).then(|| std::slice::from_raw_parts(bytes, len).to_vec())
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn host_checks_do_not_panic_on_multibyte_utf8() {
+        for host in ["éééééé", "éééééé.localhost", "ña.local", "ññ.test", "🚀.local", "aéaéaéaéaéa"] {
+            let _ = is_loopback_host(host);
+            let _ = is_local_dev_host(host);
+        }
+        assert!(is_loopback_host("é.localhost"));
+        assert!(is_local_dev_host("é.local"));
+        assert!(is_local_dev_host("é.test"));
+    }
+
+    #[test]
+    fn nav_scheme_allowlist_blocks_dangerous_schemes() {
+        for ok in ["http", "HTTPS", "about", "blob", "data"] {
+            assert!(allowed_nav_scheme(ok), "{ok}");
+        }
+        for bad in ["file", "smb", "vscode", "ssh", "javascript", "tel"] {
+            assert!(!allowed_nav_scheme(bad), "{bad}");
+        }
     }
 }
 

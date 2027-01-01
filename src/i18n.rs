@@ -176,6 +176,12 @@ strings! {
     NoticeAskPlan => "Approve plan?", "¿Aprobar el plan?";
     NoticeAskTrust => "Trust this folder?", "¿Confiar en esta carpeta?";
     NoticeAskTool => "Allow {}?", "¿Permitir {}?";
+    NoticeAskClipboard => "Read clipboard?", "¿Leer el portapapeles?";
+    NoticeClipboardDetail => "A program in this terminal wants to read your clipboard.", "Un programa en este terminal quiere leer tu portapapeles.";
+    NoticeAlwaysAllow => "Allow and don't ask again", "Permitir y no volver a preguntar";
+    NoticeClipboardAllowed => "Clipboard shared", "Portapapeles compartido";
+    NoticeClipboardAlwaysAllowed => "Clipboard access allowed (won't ask again)", "Lectura del portapapeles permitida siempre";
+    NoticeClipboardDenied => "Clipboard access denied", "Lectura del portapapeles rechazada";
 
     // ── An agent has updated itself ──
     NewsUpdatedTo => "Updated to version {}", "Actualizado a la versión {}";
@@ -235,6 +241,7 @@ strings! {
     FieldScrollback => "Scrollback per pane", "Historial por panel";
     FieldOptionAsAlt => "Option as Alt", "Option como Alt";
     FieldCopyOnSelect => "Copy on select", "Copiar al seleccionar";
+    FieldClipboardRead => "Clipboard read (OSC 52)", "Lectura del portapapeles (OSC 52)";
     FieldDimInactive => "Dim inactive panes", "Atenuar paneles inactivos";
     FieldHistoryMenu => "History on ↑", "Historial con ↑";
     FieldAutosuggest => "Suggestions as you type", "Sugerencias al escribir";
@@ -242,6 +249,9 @@ strings! {
     FieldNotify => "Notify when done", "Avisar al terminar";
     FieldAgentNotify => "Agent notifications", "Avisos de los agentes";
     FieldUpdateAgents => "Keep agents updated", "Agentes al día";
+    FieldAgentTools => "Agent tools (MCP)", "Herramientas MCP";
+    HelpAgentTools => "Register Midterm with agents so they can read other panes and control the built-in browser.",
+        "Registra Midterm en los agentes para que puedan leer otros paneles y controlar el navegador integrado.";
     FieldRestoreSession => "Restore session", "Recuperar la sesión";
     FieldStreamMode => "Stream mode", "Modo directo";
     FieldStreamFontSize => "Font size when streaming", "Tamaño en directo";
@@ -262,6 +272,7 @@ strings! {
     HelpScrollback => "Uses memory as it fills: ~24 bytes per cell.", "Ocupa memoria al llenarse: ~24 bytes por celda.";
     HelpOptionAsAlt => "“No” keeps Option for symbols: @ # | \\ [ ]", "«No» con teclado español: Option escribe @ # | \\ [ ]";
     HelpCopyOnSelect => "Copies to the clipboard as soon as you release the mouse.", "Copia al portapapeles en cuanto sueltas el ratón.";
+    HelpClipboardRead => "Whether programs in a terminal can read your clipboard via OSC 52.", "Si los programas en una terminal pueden leer tu portapapeles con OSC 52.";
     HelpDimInactive => "Darkens unfocused panes when there are several.", "Oscurece los paneles sin foco cuando hay varios.";
     HelpHistoryMenu => "↑ at the prompt opens your history, filtered by what you typed.", "↑ en el prompt abre tu historial, filtrado por lo escrito.";
     HelpAutosuggest => "Faded hint from your history; ⇥ or → accepts it (new panes).", "Sugerencia tenue de tu historial; ⇥ o → la aceptan (paneles nuevos).";
@@ -295,6 +306,9 @@ strings! {
     AltLeft => "Left Option", "Option izquierda";
     AltRight => "Right Option", "Option derecha";
     AltBoth => "Both", "Las dos";
+    ClipboardReadAsk => "Ask", "Preguntar";
+    ClipboardReadAllow => "Always allow", "Permitir siempre";
+    ClipboardReadDeny => "Deny", "Rechazar";
     ThousandsSep => ",", " ";
     LinesN => "{} lines", "{} líneas";
     NotifyNever => "Never", "Nunca";
@@ -320,6 +334,8 @@ strings! {
     // ── Toasts and errors ──
     ShellFailed => "Couldn't start the shell: {}", "No se pudo abrir la shell: {}";
     SessionRestored => "Restored session · {}", "Sesión recuperada · {}";
+    SessionIncompatible => "Incompatible session version. Session saving paused.", "Versión de sesión incompatible. Guardado de sesión en pausa.";
+    SessionUnreadable => "Couldn't read session.toml. Session saving paused.", "No se pudo leer session.toml. Guardado de sesión en pausa.";
     SessionDate => "%Y-%m-%d %H:%M", "%d/%m/%Y %H:%M";
     ConfigReloaded => "Configuration reloaded", "Configuración recargada";
     ConfigApplied => "Configuration applied", "Configuración aplicada";
@@ -335,8 +351,8 @@ strings! {
     RendererFailed => "Can't draw the window ({})", "No se puede pintar la ventana ({})";
     NoMonospaceFont => "no monospace font found", "no se encontró ninguna fuente monoespaciada";
     StartFailed => "couldn't start: {}", "no se pudo iniciar: {}";
-    CliHelp => "Usage: midterm [--cwd <directory>] [--diff] [--agents] [--ports] [--procs]\n       midterm mcp\n\n  --diff    also opens the changes panel (git diff)\n  --agents  also opens the agents panel\n  --ports   also opens the ports panel (web servers)\n  --procs   also opens the processes panel (CPU and memory)\n  mcp       MCP server (stdio) for the coding agents running in midterm",
-        "Uso: midterm [--cwd <directorio>] [--diff] [--agents] [--ports] [--procs]\n     midterm mcp\n\n  --diff    abre también el panel de cambios (git diff)\n  --agents  abre también el panel de agentes\n  --ports   abre también el panel de puertos (servidores web)\n  --procs   abre también el panel de procesos (CPU y memoria)\n  mcp       servidor MCP (stdio) para los agentes que corren en midterm";
+    CliHelp => "Usage: midterm [--cwd <directory>] [--diff] [--agents] [--ports] [--procs]\n       midterm mcp\n\n  --diff    also opens the changes panel (git diff)\n  --agents  also opens the agents panel\n  --ports   also opens the ports panel (web servers)\n  --procs   also opens the processes panel (CPU and memory)\n  --licenses  show application and bundled asset licenses\n  mcp       MCP server (stdio) for the coding agents running in midterm",
+        "Uso: midterm [--cwd <directorio>] [--diff] [--agents] [--ports] [--procs]\n     midterm mcp\n\n  --diff    abre también el panel de cambios (git diff)\n  --agents  abre también el panel de agentes\n  --ports   abre también el panel de puertos (servidores web)\n  --procs   abre también el panel de procesos (CPU y memoria)\n  --licenses  muestra las licencias de la aplicación y sus recursos\n  mcp       servidor MCP (stdio) para los agentes que corren en midterm";
 
     // ── Command blocks ──
     BlockRunning => "● running", "● en curso";
@@ -392,9 +408,6 @@ strings! {
     DiffFiles => "Files", "Ficheros";
     DiffScroll => "scroll", "desplazar";
     DiffHunk => "change", "cambio";
-    DiffFile => "file", "fichero";
-    DiffFold => "fold", "plegar";
-    DiffContext => "context", "contexto";
     DiffDock => "dock", "acoplar";
     DiffExpand => "expand", "ampliar";
     DiffReload => "reload", "recargar";
@@ -415,7 +428,8 @@ strings! {
     DiffFindPrev => "previous", "anterior";
     FileFindPlaceholder => "Find in file", "Buscar en el fichero";
     DiffUnsaved => "unsaved", "sin guardar";
-    DiffChangedOnDisk => "{} has changed on disk: try again to overwrite it", "{} ha cambiado en disco: repítelo para sobrescribirlo";
+    DiffChangedOnDisk => "{} changed on disk. Use Save to overwrite it.", "{} ha cambiado en disco. Pulsa Guardar para sobrescribirlo.";
+    DiffDeletedOnDisk => "{} was deleted. Use Save to recreate it.", "Se ha borrado {}. Pulsa Guardar para volver a crearlo.";
     DiffSaveFailed => "Couldn't save {}: {}", "No se ha podido guardar {}: {}";
     DiffCantEdit => "Can't edit {}: {}", "No se puede editar {}: {}";
     DiffStale => "{} has changed: reloading", "{} ha cambiado: recargando";
@@ -598,7 +612,7 @@ strings! {
     StatsLoading => "Reading the agents' records…", "Leyendo los registros de los agentes…";
     StatsLoadingCount => "{} of {} files", "{} de {} ficheros";
     StatsEmpty => "No agent activity in this period", "No hay actividad de agentes en este periodo";
-    StatsEmptyDetail => "Usage is read from the records Claude Code, Codex, Grok, Copilot and others keep on this Mac", "El uso se lee de los registros que guardan en este Mac Claude Code, Codex, Grok, Copilot y otros";
+    StatsEmptyDetail => "Usage is read from the records Claude Code, Codex, Grok, Copilot and others keep on this computer", "El uso se lee de los registros que guardan en este equipo Claude Code, Codex, Grok, Copilot y otros";
     StatsInput => "Input tokens", "Tokens de entrada";
     StatsOutput => "Output tokens", "Tokens de salida";
     StatsTasks => "Tasks", "Tareas";
@@ -637,8 +651,8 @@ strings! {
     StatsActiveDays => "{} of {} days with agents", "{} de {} días con agentes";
     StatsFilterHint => "click one to see only its usage", "pulsa uno para ver solo lo suyo";
     StatsHow => "How this is counted", "Cómo se cuenta";
-    StatsHowText => "Input counts every token the model reads, including the ones served from the provider's cache; output is what it writes, reasoning included. Agent time joins each task's records with no gap over 10 minutes: two agents working for an hour count two hours. Read from the records of {} on this Mac; nothing is sent anywhere.",
-        "La entrada cuenta todos los tokens que lee el modelo, también los que sirve la caché del proveedor; la salida es lo que escribe, con el razonamiento. El tiempo de agente junta los registros de cada tarea sin huecos de más de 10 minutos: dos agentes trabajando una hora cuentan dos horas. Leído de los registros de {} en este Mac; no se envía nada.";
+    StatsHowText => "Input counts every token the model reads, including the ones served from the provider's cache; output is what it writes, reasoning included. Agent time joins each task's records with no gap over 10 minutes: two agents working for an hour count two hours. Read from the records of {} on this computer; nothing is sent anywhere.",
+        "La entrada cuenta todos los tokens que lee el modelo, también los que sirve la caché del proveedor; la salida es lo que escribe, con el razonamiento. El tiempo de agente junta los registros de cada tarea sin huecos de más de 10 minutos: dos agentes trabajando una hora cuentan dos horas. Leído de los registros de {} en este equipo; no se envía nada.";
     StatsAnd => " and ", " y ";
     StatsWeekdays => "Mon Tue Wed Thu Fri Sat Sun", "lun mar mié jue vie sáb dom";
     StatsWeekdaysLong => "Monday Tuesday Wednesday Thursday Friday Saturday Sunday", "lunes martes miércoles jueves viernes sábado domingo";
@@ -791,7 +805,7 @@ strings! {
     RemoteOffTip => "Disconnect all phones and invalidate the QR code", "Desconectar todos los móviles y anular el QR";
     RemoteTurnedOff => "Access revoked. The QR code and link are no longer valid.", "Acceso revocado. El QR y el enlace ya no sirven.";
     RemoteRekeyed => "New code: linked phones have to scan it again", "Código nuevo: los móviles vinculados tienen que volver a escanearlo";
-    RemoteAwake => "While it's on, your Mac won't go to sleep on its own.", "Mientras esté activo, el Mac no se dormirá solo.";
+    RemoteAwake => "Keep your computer awake while you use remote control.", "Mantén el equipo activo mientras usas el control remoto.";
     RemoteJoined => "Remote control · {} connected", "Control remoto · {} se ha conectado";
     RemoteQueued => "Queued: it goes out when the agent finishes ({} waiting)", "En cola: sale cuando el agente acabe ({} esperando)";
     RemoteQueueFull => "The queue is full", "La cola está llena";
@@ -810,6 +824,7 @@ strings! {
     UpdateHintAuto => "Downloads the new version and restarts Midterm.",
         "Descarga la versión nueva y reinicia Midterm.";
     UpdateHintDownloading => "Downloading Midterm {}…", "Descargando Midterm {}…";
+    UpdateVerifying => "Verifying…", "Verificando…";
     UpdateHintManual => "Opens the download in your browser.",
         "Abre la descarga en el navegador.";
     UpdateHintFailed => "Couldn't update: {}", "No se pudo actualizar: {}";
@@ -840,6 +855,8 @@ strings! {
         "No se pudo programar la instalación";
     UpdateBlockerDev => "Midterm isn't running from an installed package.",
         "Midterm no se está ejecutando desde su app instalada.";
+    UpdateBlockerVerifier => "Install GnuPG (gpgv) to verify updates in Midterm.",
+        "Instala GnuPG (gpgv) para verificar las actualizaciones desde Midterm.";
     UpdateBlockerTranslocation => "Move Midterm to the Applications folder to update it from the app.",
         "Mueve Midterm a la carpeta Aplicaciones para poder actualizarla desde la app.";
     UpdateBlockerPermission => "Your user doesn't have permission to replace Midterm in its folder.",

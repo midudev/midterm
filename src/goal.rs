@@ -351,6 +351,7 @@ mod tests {
         assert_eq!(goal, None);
         let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
         std::io::Write::write_all(&mut f, format!("{LINE}\n").as_bytes()).unwrap();
+        drop(f);
         let (goal, at) = scan(&path, at).unwrap();
         assert!(goal.is_some_and(|g| g.starts_with("mejora")));
         assert_eq!(scan(&path, at).unwrap().0, None);

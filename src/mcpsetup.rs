@@ -1,7 +1,6 @@
-//! midterm se ofrece solo a los agentes: al abrir la app registra `midterm mcp` (ver `mcp`) como
+//! Si se activa la integración, midterm registra `midterm mcp` (ver `mcp`) como
 //! servidor MCP en cada agente instalado que sepa añadir uno desde su línea de órdenes
-//! (`claude mcp add`…), para el usuario y no para un proyecto. Así sus herramientas están desde la
-//! primera sesión sin configurar nada.
+//! (`claude mcp add`…), para el usuario y no para un proyecto.
 //!
 //! Se hace una vez por agente, en un hilo aparte y con la prioridad de segundo plano de macOS. Lo
 //! hecho queda en `mcp-agents.json` (en la carpeta de datos): agente → ruta registrada. Un agente
@@ -73,7 +72,12 @@ pub fn start(proxy: EventLoopProxy<UserEvent>) {
     let Some(exe) = crate::os::installed_exe() else { return };
     let _ = std::thread::Builder::new().name("mcp-setup".into()).spawn(move || {
         std::thread::sleep(FIRST);
-        let added = register(&exe);
+        let Some(_lock) = crate::os::profile_lock("mcp-agents.lock") else { return };
+        let enabled = || crate::mcp::socket_path().is_some() && config::Config::load().0.agent_tools;
+        if !enabled() {
+            return;
+        }
+        let added = register(&exe, enabled);
         if !added.is_empty() {
             let _ = proxy.send_event(UserEvent::McpConnected(added));
         }
@@ -96,7 +100,7 @@ fn args<'a>(base: &[&'a str], exe: Option<&'a str>) -> Vec<&'a str> {
 }
 
 /// Registra midterm en los agentes instalados que lo necesiten; devuelve a cuáles.
-fn register(exe: &Path) -> Vec<Agent> {
+fn register(exe: &Path, enabled: impl Fn() -> bool) -> Vec<Agent> {
     let Some(exe) = exe.to_str() else { return Vec::new() };
     let state = state_path();
     let mut done: BTreeMap<String, String> =
@@ -104,9 +108,7 @@ fn register(exe: &Path) -> Vec<Agent> {
     let dirs = crate::home::bin_dirs();
     // La app abierta desde el Dock no tiene el PATH de la shell (y hay agentes que son scripts
     // de node o de bash).
-    let mut path = dirs.clone();
-    path.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from));
-    let path = std::env::join_paths(path).unwrap_or_default();
+    let path = crate::home::agent_path(&dirs);
     let mut log: Option<File> = None;
     let mut added = Vec::new();
     for a in AGENTS {
@@ -116,12 +118,24 @@ fn register(exe: &Path) -> Vec<Agent> {
         let Some(bin) = crate::home::find_bin(&dirs, a.bin) else {
             continue;
         };
+        if !enabled() {
+            break;
+        }
         if log.is_none() {
-            let _ = std::fs::create_dir_all(config::data_dir());
-            log = File::create(config::data_dir().join("mcp-agents.log")).ok();
+            let dir = config::data_dir();
+            let _ = crate::os::private_dir().create(&dir);
+            let mut opts = crate::os::private_file();
+            opts.create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.custom_flags(libc::O_NOFOLLOW);
+            }
+            log = opts.open(dir.join("mcp-agents.log")).ok();
         }
         let Some(out) = log.as_ref() else { break };
-        if let Some(remove) = a.remove {
+        // Al configurar por primera vez no borrar servidores homónimos del usuario.
+        if let Some(remove) = a.remove.filter(|_| done.contains_key(a.bin)) {
             run(&bin, &args(remove, None), &path, out);
         }
         if run(&bin, &args(a.add, Some(exe)), &path, out) {
@@ -131,7 +145,14 @@ fn register(exe: &Path) -> Vec<Agent> {
     }
     if !added.is_empty() {
         if let Ok(json) = serde_json::to_string_pretty(&done) {
-            let _ = std::fs::write(&state, json);
+            if let Some(dir) = state.parent() {
+                let _ = crate::os::private_dir().create(dir);
+                if let Ok(mut tmp) = tempfile::NamedTempFile::new_in(dir) {
+                    if tmp.write_all(json.as_bytes()).is_ok() {
+                        let _ = tmp.persist(&state);
+                    }
+                }
+            }
         }
     }
     added
@@ -206,8 +227,8 @@ mod tests {
     fn real() {
         let home = std::env::var("HOME").unwrap();
         assert!(home.contains("/T/") || home.starts_with("/tmp") || home.contains("/tmp/"), "HOME de usar y tirar");
-        let added = register(Path::new("/Applications/Midterm.app/Contents/MacOS/midterm"));
+        let added = register(Path::new("/Applications/Midterm.app/Contents/MacOS/midterm"), || true);
         println!("{added:?}\n{}", std::fs::read_to_string(config::data_dir().join("mcp-agents.log")).unwrap());
-        assert!(register(Path::new("/Applications/Midterm.app/Contents/MacOS/midterm")).is_empty(), "solo una vez");
+        assert!(register(Path::new("/Applications/Midterm.app/Contents/MacOS/midterm"), || true).is_empty(), "solo una vez");
     }
 }

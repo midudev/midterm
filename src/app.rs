@@ -210,6 +210,8 @@ pub struct App {
     theme: Theme,
     cfg_mtime: Option<SystemTime>,
     startup_error: Option<String>,
+    /// Al arrancar con un TOML ilegible, no reemplazar la sesión que se omitió.
+    preserve_saved_session: bool,
     proxy: EventLoopProxy<UserEvent>,
     gfx: Option<Gfx>,
     panes: HashMap<usize, Pane>,
@@ -324,6 +326,8 @@ pub struct App {
     procs: procglue::ProcsState,
     /// Avisos de agentes dentro de la ventana enfocada, dónde se dibujaron y el que está bajo el ratón.
     notices: Vec<crate::smart::Notice>,
+    /// Peticiones pendientes de lectura del portapapeles (OSC 52) esperando confirmación del usuario.
+    clipboard_requests: HashMap<usize, clipboard::Reply>,
     /// Último permiso respondido por panel (clave, `last_output`, instante) para evitar dobles Enter.
     answered_permissions: HashMap<usize, (String, Option<Instant>, Instant)>,
     /// Versiones nuevas de los agentes que aún no se han enseñado (llegaron con midterm detrás).
@@ -491,6 +495,7 @@ impl App {
             cfg,
             theme,
             cfg_mtime: config::config_mtime(),
+            preserve_saved_session: startup_error.is_some(),
             startup_error,
             proxy,
             gfx: None,
@@ -541,7 +546,7 @@ impl App {
             initial_cwd,
             initial_panels: Vec::new(),
             frame: Frame::new(),
-            clipboard: Clipboard::default(),
+            clipboard: Default::default(),
             layout: Layout::default(),
             last_ime: None,
             last_title: String::new(),
@@ -570,6 +575,7 @@ impl App {
             ports: Default::default(),
             procs: Default::default(),
             notices: Vec::new(),
+            clipboard_requests: HashMap::new(),
             answered_permissions: HashMap::new(),
             news: Vec::new(),
             notices_drawn: Vec::new(),
@@ -846,9 +852,17 @@ impl App {
         }
     }
 
-    /// Arranca la comprobación de versiones nuevas de Midterm (ver `updateglue`).
+    /// Arranca las comprobaciones de versiones de Midterm y de los agentes.
     pub fn start_updates(&mut self) {
         self.start_app_updates();
+        crate::updates::start(self.proxy.clone(), self.cfg.update_agents);
+    }
+
+    pub fn configure_agent_tools(&self) {
+        crate::mcp::set_enabled(self.cfg.agent_tools, &self.proxy);
+        if self.cfg.agent_tools {
+            crate::mcpsetup::start(self.proxy.clone());
+        }
     }
 
     // ───────────────────────── Paneles y pestañas ─────────────────────────
@@ -1091,7 +1105,9 @@ impl App {
             self.set_cursor_icon(CursorIcon::Default);
         }
         self.animate_layout();
-        if self.file_panel.as_ref().and_then(|v| v.file.as_ref()).is_some_and(|f| !self.pane_visible(f.pane)) {
+        if self.file_panel.as_ref().and_then(|v| v.file.as_ref()).is_some_and(|f| !self.pane_visible(f.pane))
+            && self.save_page()
+        {
             self.file_panel = None;
         }
         if self.search.as_ref().is_some_and(|s| !self.panes.contains_key(&s.pane) || !self.pane_visible(s.pane)) {
@@ -1301,7 +1317,8 @@ impl App {
         self.closed.adopt(id, pane, home);
         self.smart.remove(&id);
         self.web_closed(id);
-        self.notices.retain(|n| n.pane != id);
+        self.notices.retain(|n| n.pane != id && n.clipboard != Some(id));
+        self.clipboard_requests.remove(&id);
         self.queue.clear_pane(id);
         self.close_orphan_tab();
         // Cerrar la última tarjeta devuelve a la pantalla inicial limpia (cerrar desde ella sí
@@ -1438,7 +1455,7 @@ impl App {
                         self.close_pane_by_hand(id);
                     }
                 } else {
-                    self.close_tab(self.active);
+                    self.close_tab_by_hand(self.active);
                 }
             },
             Action::ClosePane => {
@@ -1806,13 +1823,14 @@ impl App {
         }
         self.cfg_mtime = mtime;
         let (cfg, err) = Config::load();
+        // Un TOML incompleto al guardar no debe cambiar las preferencias de privacidad.
+        if let Some(e) = err {
+            self.toast(e);
+            return;
+        }
         let old = std::mem::replace(&mut self.cfg, cfg);
         self.apply_config(&old);
-        match err {
-            Some(e) => self.toast(e),
-            None if force => self.toast(i18n::t(S::ConfigReloaded)),
-            None => self.toast(i18n::t(S::ConfigApplied)),
-        }
+        self.toast(i18n::t(if force { S::ConfigReloaded } else { S::ConfigApplied }));
     }
 
     /// Tema según la configuración y la opacidad del fondo (también la de la barra de pestañas).
@@ -1839,7 +1857,13 @@ impl App {
         }
         if self.cfg.check_updates && !old.check_updates {
             self.update_auto_enabled();
+        } else if !self.cfg.check_updates {
+            self.update.next_check = None;
         }
+        if self.cfg.agent_tools != old.agent_tools {
+            self.configure_agent_tools();
+        }
+        crate::updates::set_enabled(self.cfg.update_agents);
         self.theme = self.build_theme();
         let tc = pane::term_config(self.cfg.scrollback, cursor_shape(&self.cfg), self.cfg.cursor_blink);
         for p in self.panes.values() {
@@ -1956,7 +1980,13 @@ impl App {
                     match prefs::save(&prefs::changed_keys(&base, &cfg)) {
                         // Así, al volver a la ventana no se recarga lo que acabamos de escribir.
                         Ok(()) => self.cfg_mtime = config::config_mtime(),
-                        Err(e) => self.toast(e),
+                        Err(e) => {
+                            self.toast(e);
+                            // No activar permisos que no hemos podido guardar.
+                            if cfg.agent_tools && !self.cfg.agent_tools || cfg.update_agents && !self.cfg.update_agents {
+                                return;
+                            }
+                        },
                     }
                 }
                 if cfg.text_size() != self.cfg.text_size() {
@@ -2040,7 +2070,13 @@ impl App {
         }
         let text = match self.clipboard.paste() {
             clipboard::Paste::Text(t) => t,
-            clipboard::Paste::Files(paths) => input::quote_paths(&paths, self.focused_shell()),
+            clipboard::Paste::Files(paths) => {
+                let quoted = input::quote_paths(&paths, self.focused_shell());
+                if quoted.is_empty() {
+                    return;
+                }
+                quoted
+            },
             // Sin texto que pegar: un pegado vacío es la señal con la que Claude Code (y otras
             // apps de terminal) leen la imagen del portapapeles, como en iTerm2 o Ghostty.
             clipboard::Paste::Image => String::new(),
@@ -2069,7 +2105,10 @@ impl App {
         if self.home_paths(std::slice::from_ref(&path)) {
             return;
         }
-        self.paste_text(&format!("{} ", input::quote_paths(&[path], self.focused_shell())));
+        let quoted = input::quote_paths(&[path], self.focused_shell());
+        if !quoted.is_empty() {
+            self.paste_text(&format!("{quoted} "));
+        }
     }
 
     fn focused_shell(&self) -> &str {
@@ -4519,7 +4558,7 @@ impl App {
         if let Some(path) = screenshot_now {
             let px = g.renderer.read_pixels(size.width, size.height);
             let mut out = format!("P6\n{} {}\n255\n", size.width, size.height).into_bytes();
-            for p in px.chunks_exact(4) {
+            for p in px.as_chunks::<4>().0 {
                 out.extend_from_slice(&p[..3]);
             }
             let _ = std::fs::write(path, out);
@@ -4649,7 +4688,9 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Exited(pid) => {
                 if self.panes.contains_key(&pid) {
                     self.switch_to_pane(pid);
-                    self.close_pane(pid);
+                    if self.can_close_terminal(pid) {
+                        self.close_pane(pid);
+                    }
                 } else {
                     self.closed_exited(pid);
                 }
@@ -4820,12 +4861,7 @@ impl ApplicationHandler<UserEvent> for App {
                         self.redraw();
                     },
                     TermEvent::ClipboardStore(_, text) => self.clipboard.set(&text),
-                    TermEvent::ClipboardLoad(_, f) => {
-                        let text = self.clipboard.get();
-                        if let Some(p) = self.panes.get(&pid) {
-                            p.write(f(&text).into_bytes());
-                        }
-                    },
+                    TermEvent::ClipboardLoad(_, f) => self.request_clipboard_load(pid, f),
                     TermEvent::ColorRequest(i, f) => {
                         let c = {
                             let s = p.shared.lock();
@@ -5040,8 +5076,16 @@ impl ApplicationHandler<UserEvent> for App {
             self.open_window(el, req);
         }
         if self.exit {
-            el.exit();
-            return;
+            match self.diff_save_on_exit() {
+                Ok(()) => {
+                    el.exit();
+                    return;
+                },
+                Err(message) => {
+                    self.exit = false;
+                    self.toast(message);
+                },
+            }
         }
         let mut wake = self.web_auto_wake();
         if let Some(t) = self.web_drive_wake() {
@@ -5087,7 +5131,9 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
-        self.diff_save_on_exit();
+        if let Err(message) = self.diff_save_on_exit() {
+            eprintln!("midterm: {message}");
+        }
         crate::mcp::cleanup();
         self.save_session();
         self.flush_closed();
@@ -5452,6 +5498,7 @@ impl App {
                                 synced: None,
                                 slot: None,
                                 news: None,
+                                clipboard: None,
                             })
                             .collect();
                     },
@@ -5613,7 +5660,7 @@ impl App {
                                 let size = g.window.inner_size();
                                 let px = g.renderer.read_pixels(size.width, size.height);
                                 let mut out = format!("P6\n{} {}\n255\n", size.width, size.height).into_bytes();
-                                for p in px.chunks_exact(4) {
+                                for p in px.as_chunks::<4>().0 {
                                     out.extend_from_slice(&p[..3]);
                                 }
                                 let _ = std::fs::write(path, out);

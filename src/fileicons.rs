@@ -170,7 +170,7 @@ mod tests {
         }
 
         // Las claves se comprueban juntas, pero cada variante se puede rasterizar por separado.
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         std::thread::scope(|scope| {
             for batch in logos.chunks(logos.len().div_ceil(threads)) {
                 scope.spawn(move || {

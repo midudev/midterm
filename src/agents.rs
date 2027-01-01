@@ -247,7 +247,7 @@ mod tests {
         #[cfg(windows)]
         let pgid = me;
         #[cfg(unix)]
-        let pgid = rustix::process::getpgrp().as_raw_nonzero().get();
+        let pgid = ffi::proc::current_group();
         assert!(group(pgid).contains(&me));
     }
 

@@ -14,7 +14,7 @@ impl App {
     /// cierra ventanas (ni midterm).
     pub(super) fn archive_agent(&mut self, pane: usize) {
         let back = self.cur_id();
-        if !self.switch_to_pane(pane) {
+        if !self.switch_to_pane(pane) || !self.can_close_terminal(pane) {
             return;
         }
         if let Some((entry, screen)) = self.archive_snapshot(pane, false) {

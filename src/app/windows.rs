@@ -87,11 +87,6 @@ per_window! {
 }
 
 impl Win {
-    /// Su panel de cambios y su visor de ficheros (para guardar lo editado al salir).
-    pub(super) fn readers_mut(&mut self) -> impl Iterator<Item = &mut crate::diffview::DiffView> {
-        [&mut self.diff, &mut self.file_panel].into_iter().flatten()
-    }
-
     pub(super) fn has_stats(&self) -> bool {
         self.stats.is_some()
     }
@@ -351,7 +346,10 @@ impl App {
     /// Cierra la ventana actual y sus shells (se suelta en `reap_windows`). Los agentes en marcha
     /// se archivan antes (ver `archive_on_close`).
     pub(super) fn close_window(&mut self) {
-        self.save_window_edits();
+        if let Err(message) = self.save_window_edits() {
+            self.toast(message);
+            return;
+        }
         let mut ids = Vec::new();
         for tab in &self.tabs {
             tab.root.panes(&mut ids);
@@ -396,6 +394,23 @@ impl App {
 
     /// Suelta las ventanas que se han quedado sin paneles. Sin ninguna, se sale.
     pub(super) fn reap_windows(&mut self) {
+        // También se llega aquí al salir la última shell por su cuenta. Si hay
+        // un conflicto, mantener la ventana y el editor hasta resolverlo.
+        if self.tabs.is_empty() || self.others.iter().any(|w| w.tabs.is_empty()) {
+            let current = self.cur_id();
+            for id in self.window_ids() {
+                self.switch_to(id);
+                if self.tabs.is_empty() {
+                    if let Err(message) = self.save_window_edits() {
+                        self.new_home_tab(None);
+                        self.toast(message);
+                    }
+                }
+            }
+            if let Some(id) = current {
+                self.switch_to(id);
+            }
+        }
         self.others.retain(|w| !w.tabs.is_empty());
         if self.gfx.is_some() && self.tabs.is_empty() {
             let next = self.others.iter().enumerate().max_by_key(|(_, w)| w.stamp).map(|(i, _)| i);

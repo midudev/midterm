@@ -29,6 +29,14 @@ fn pump_until(timeout: Duration, cond: impl Fn() -> bool) -> bool {
 }
 
 pub fn main() {
+    let safari_version = std::thread::spawn(|| {
+        let info = "/Applications/Safari.app/Contents/Info";
+        let out = std::process::Command::new("/usr/bin/defaults")
+            .args(["read", info, "CFBundleShortVersionString"])
+            .output()
+            .expect("defaults");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    });
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().unwrap().port();
     let auth_hits = Arc::new(AtomicUsize::new(0));
@@ -172,13 +180,9 @@ pub fn main() {
     assert_eq!(plain_hits.load(Ordering::SeqCst), 1, "plain local page must only be fetched once");
 
     // 6. El User-Agent es el del Safari instalado.
-    let info = "/Applications/Safari.app/Contents/Info";
-    let out =
-        std::process::Command::new("/usr/bin/defaults").args(["read", info, "CFBundleShortVersionString"]).output();
-    let safari = String::from_utf8(out.expect("defaults").stdout).unwrap();
+    let safari = safari_version.join().expect("safari version");
     let ua = format!(
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{} Safari/605.1.15",
-        safari.trim()
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{safari} Safari/605.1.15"
     );
     view.load(&format!("http://localhost:{port}/ua"));
     assert!(

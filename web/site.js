@@ -149,11 +149,30 @@ function choose(os) {
     key.textContent = key.dataset[os] ?? key.dataset.linux
   }
 }
-document.querySelectorAll('[data-os]').forEach(button => {
-  button.addEventListener('click', () => choose(button.dataset.os))
-})
 const platform = navigator.userAgentData?.platform || navigator.platform
-choose(/^Win/.test(platform) ? 'windows' : /Linux/.test(platform) ? 'linux' : 'mac')
+const detected = /^Win/.test(platform) ? 'windows' : /Linux/.test(platform) ? 'linux' : 'mac'
+function linkedSystem() {
+  const os = location.hash.slice(1)
+  return ['mac', 'windows', 'linux'].includes(os) ? os : null
+}
+choose(linkedSystem() || detected)
+for (const link of document.querySelectorAll('.actions [data-os]')) {
+  link.addEventListener('click', () => choose(link.dataset.os))
+}
+for (const button of systems.querySelectorAll('button')) {
+  button.addEventListener('click', () => {
+    const os = button.dataset.os
+    choose(os)
+    history.replaceState(null, '', '#' + os)
+  })
+}
+addEventListener('hashchange', () => {
+  const os = linkedSystem()
+  if (os) {
+    choose(os)
+    document.getElementById('instalar').scrollIntoView()
+  }
+})
 
 const copy = document.documentElement.lang === 'es'
   ? { action: 'Copiar comandos', done: 'Copiado ✓', fallback: 'Texto seleccionado. Usa el atajo de copiar.' }

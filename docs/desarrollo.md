@@ -2,7 +2,7 @@
 
 ## Compilar e instalar
 
-Necesitas Rust (`curl https://sh.rustup.rs -sSf | sh`) y las Command Line Tools de Xcode (`xcode-select --install`).
+Necesitas Rust 1.90 o posterior (`curl https://sh.rustup.rs -sSf | sh`) y las Command Line Tools de Xcode (`xcode-select --install`).
 
 ```sh
 ./scripts/bundle.sh                 # compila y crea target/Midterm.app
@@ -22,7 +22,7 @@ O directamente `./scripts/install.sh`, que compila e instala (o actualiza) `/App
 
 `cargo fast` deja sin optimizar el crate principal. Conserva las dependencias optimizadas y la caché incremental entre ejecuciones. Para usar la terminal a diario, `dev-fast` también optimiza el código de la app. Cada perfil guarda su propia caché. Mantén el mismo perfil al editar para aprovecharla.
 
-Las compilaciones locales en `release` usan ThinLTO para paralelizar la optimización. Los paquetes de macOS, Linux y Windows usan `production` con LTO completa y una sola unidad de generación de código.
+Las compilaciones locales en `release` usan ThinLTO para paralelizar la optimización. Los paquetes de macOS, Linux y Windows usan `production` con LTO completa (con unidades de código en paralelo en la fase previa).
 
 Usa `cargo test` para las pruebas del paquete principal y `cargo test --workspace` para incluir también los demás crates y, en macOS, la prueba con WebKit real. Para medir cuánto tardan los tests, repite el comando sin cambios y separa el tiempo de compilación (`Finished`) del de ejecución (`test result`). Usa `--profile production` para medir el rendimiento o el tamaño de lo que se publica.
 
@@ -86,6 +86,10 @@ El truco de los bloques: al recibir `133;A`, midterm abre un hipervínculo OSC 8
 
 Para medir la memoria propia: `cargo run --profile production --features memstats`.
 
+## Licencias de las dependencias
+
+`bun scripts/licenses.js --check` compara los paquetes de Cargo de los cinco destinos con el inventario que se incluye en `midterm --licenses`. Tras cambiar dependencias, usa `bun scripts/licenses.js` con `cargo-about` (probado con 0.9.3), revisa las atribuciones y guarda el fichero generado `assets/THIRD-PARTY-NOTICES.txt` junto a `Cargo.lock`. Para compilar la aplicación basta con los archivos del repositorio.
+
 ## Publicar una versión
 
 Desde un Mac con Apple Silicon, macOS 27 y Xcode, usa la rama `main` al día y sin cambios pendientes. El primer comando prepara la versión actual y el segundo ensaya la publicación con repositorios Git temporales. Solo el tercero publica.
@@ -107,6 +111,15 @@ Las compilaciones locales de `bundle.sh`, `install.sh` y el vigilante prefieren 
 El [script de firma](../scripts/macos-sign.sh) es independiente de Cargo y del resto del repositorio. Para reutilizarlo en otro proyecto, copia ese archivo y ejecuta `./scripts/macos-sign.sh --help`. La orden `doctor` comprueba el llavero, `sign` firma una copia, `package` además la envía a Apple y genera el ZIP, y `verify` comprueba la app notarizada. Usa el plist de permisos propio de la app. Para una app con componentes internos ya firmada por su exportador, usa `notarize` para conservar las firmas.
 
 ### GitHub, Linux, Windows y Homebrew
+
+Necesitas GnuPG con `gpg` y `gpgv`. La publicación ejecuta `cargo test --locked --workspace --no-fail-fast` antes de cambiar la versión. En cada solicitud de cambios, Linux ejecuta la suite, las pruebas de Bash y las de instalación en x86_64 y ARM64. Los paquetes portátiles se prueban una vez montados. Los flujos de Linux y Windows solo adjuntan binarios a borradores.
+
+Con una copia de los archivos de una versión firmada puedes verificar las dos arquitecturas de Linux y Windows sin red y sin importar claves a tu llavero. La prueba de preparación requiere que la versión de `Cargo.toml` coincida con la descarga. En macOS comprueba también el ZIP notarizado. En Linux prueba el AppImage y el contenido del tar de su arquitectura en una carpeta temporal.
+
+```sh
+./scripts/verify-packages.sh X.Y.Z /ruta/a/la/descarga
+MIDTERM_TEST_PACKAGES=/ruta/a/la/descarga cargo test --locked stages_real_release_packages -- --ignored
+```
 
 Inicia sesión con `gh auth login` con acceso de escritura a Midterm y al tap. `release.sh X.Y.Z` actualiza la versión en Cargo y el plist, crea el commit `chore(release): vX.Y.Z` y prepara el paquete firmado. Si falla antes de subirlo, revierte el commit. Sube el commit y la etiqueta juntos y adjunta el ZIP y su suma al borrador de GitHub.
 

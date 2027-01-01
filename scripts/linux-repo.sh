@@ -9,7 +9,7 @@
 #                                            versiones viejas y rehace los índices
 #   scripts/linux-repo.sh verify REPO        que cada paquete de REPO esté en unas sumas firmadas
 #
-# La clave privada tiene que estar en gpg (los workflows la importan del secreto
+# Salvo para `verify`, la clave privada tiene que estar en gpg (los workflows la importan del secreto
 # PACKAGES_SIGNING_KEY); se elige por la huella de assets/linux/midterm.asc. Necesita gpg,
 # apt-ftparchive, createrepo_c, rpmsign y repo-add; en Ubuntu 24.04: apt install apt-utils
 # createrepo-c rpm pacman-package-manager makepkg libarchive-tools zstd (repo-add usa lo de makepkg).
@@ -25,9 +25,11 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 KEY_FILE=${KEY_FILE:-$ROOT/assets/linux/midterm.asc}   # otra solo para probar el script
 BASE_URL=${BASE_URL:-https://pkg.midudev.com/midterm}
 KEEP=${KEEP:-3}   # versiones que se quedan, para poder volver a una anterior
-FPR=$(gpg --batch --with-colons --show-keys "$KEY_FILE" | awk -F: '/^fpr/{print $10; exit}')
-gpg --batch --list-secret-keys "$FPR" >/dev/null 2>&1 ||
-  { echo "Falta en gpg la clave privada $FPR" >&2; exit 1; }
+if [[ ${1:-} != verify ]]; then
+  FPR=$(gpg --batch --with-colons --show-keys "$KEY_FILE" | awk -F: '/^fpr/ && !seen++ {print $10}')
+  [[ -n "$FPR" ]] && gpg --batch --list-secret-keys "$FPR" >/dev/null 2>&1 ||
+    { echo "Falta en gpg la clave privada $FPR" >&2; exit 1; }
+fi
 
 gpg_sign() { gpg --batch --yes --quiet --local-user "$FPR" "$@"; }
 
@@ -48,36 +50,63 @@ checksums() {
   )
 }
 
-# Los paquetes de un directorio (sin bajar a subdirectorios).
-packages() { find "$1" -maxdepth 1 -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.pkg.tar.zst' \); }
+# Los paquetes de un directorio (de forma recursiva, delimitados por NUL).
+packages() { find "$1" -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.pkg.tar.zst' \) -print0; }
 
-# Que cada paquete de REPO esté en unas sumas firmadas de REPO/sums (las de cada release): uno
-# colado en el bucket (con su token, sin la clave de firma) no llega a los índices firmados.
+# Que cada paquete de REPO (y ningún subdirectorio/symlink inesperado) esté en unas sumas
+# firmadas de REPO/sums: uno colado en el bucket (con su token, sin la clave de firma) no llega
+# a los índices firmados, aunque se esconda en un subdirectorio de pool/ o rpm/.
 verify() {
-  local repo=$1 f sum known
+  local repo=$1 f sum known dir a
   known=$(mktemp)
   for f in "$repo"/sums/*.SHA256SUMS; do
     [ -e "$f" ] || continue
+    [ ! -L "$f" ] && [ ! -L "$f.asc" ] || { echo "Enlace simbólico inesperado en sums/: $f" >&2; rm -f "$known"; exit 1; }
     gpgv --quiet --keyring "$KEYRING" "$f.asc" "$f" 2>/dev/null ||
       { echo "Las sumas $f no tienen una firma válida" >&2; rm -f "$known"; exit 1; }
     cat -- "$f" >>"$known"
   done
-  for f in $(packages "$repo/deb/pool/main" 2>/dev/null; for a in x86_64 aarch64; do
-    packages "$repo/rpm/$a" 2>/dev/null
-    packages "$repo/arch/$a" 2>/dev/null
-  done); do
-    sum=$(sha256sum -- "$f" | cut -d' ' -f1)
-    grep -qxF "$sum  ${f##*/}" "$known" ||
-      { echo "$f no está en ninguna suma firmada" >&2; rm -f "$known"; exit 1; }
+  # Comprobar recursivamente cualquier paquete o enlace simbólico bajo deb/pool, rpm/ y arch/.
+  for dir in "$repo/deb/pool" "$repo/rpm/x86_64" "$repo/rpm/aarch64" "$repo/arch/x86_64" "$repo/arch/aarch64"; do
+    [ -d "$dir" ] || continue
+    if [ -n "$(find "$dir" -type l -print -quit 2>/dev/null)" ]; then
+      echo "Enlace simbólico no permitido en $dir" >&2
+      rm -f "$known"
+      exit 1
+    fi
+    while IFS= read -r -d '' f; do
+      sum=$(sha256sum -- "$f" | cut -d' ' -f1)
+      grep -qxF "$sum  ${f##*/}" "$known" ||
+        { echo "$f no está en ninguna suma firmada" >&2; rm -f "$known"; exit 1; }
+    done < <(packages "$dir")
+  done
+  # No permitir subdirectorios inesperados en deb/pool/main, rpm/<arch> (salvo repodata) ni arch/<arch>.
+  if [ -d "$repo/deb/pool" ] && [ -n "$(find "$repo/deb/pool" -mindepth 1 -type d ! -path "$repo/deb/pool/main" -print -quit 2>/dev/null)" ]; then
+    echo "Subdirectorio inesperado en $repo/deb/pool" >&2
+    rm -f "$known"
+    exit 1
+  fi
+  for a in x86_64 aarch64; do
+    if [ -d "$repo/rpm/$a" ] && [ -n "$(find "$repo/rpm/$a" -mindepth 1 -type d ! -path "$repo/rpm/$a/repodata" -print -quit 2>/dev/null)" ]; then
+      echo "Subdirectorio inesperado en $repo/rpm/$a" >&2
+      rm -f "$known"
+      exit 1
+    fi
+    if [ -d "$repo/arch/$a" ] && [ -n "$(find "$repo/arch/$a" -mindepth 1 -type d -print -quit 2>/dev/null)" ]; then
+      echo "Subdirectorio inesperado en $repo/arch/$a" >&2
+      rm -f "$known"
+      exit 1
+    fi
   done
   rm -f "$known"
 }
 
 # Firma con la clave de assets/linux/midterm.asc lo que lo necesita en DIST, y lo comprueba.
-sign() {
+sign() (
   local dist=$1 f
   local check
   check=$(mktemp -d)
+  trap 'rm -rf "$check"' EXIT
   rpmkeys --root "$check" --import "$KEY_FILE"
   for f in "$dist"/*.rpm; do
     # El rpm de Debian y Ubuntu busca gpg2, que ya no existe.
@@ -89,7 +118,7 @@ sign() {
   for f in "$dist"/*.pkg.tar.zst; do
     gpg_sign --detach-sign --output "$f.sig" "$f"
   done
-}
+)
 
 # Deja en DIR las KEEP versiones más nuevas de lo que case con GLOB (con su .sig, si hay).
 prune() {
@@ -103,9 +132,10 @@ update() {
   # Lo que llega de la release: sus sumas firmadas, y cada paquete en ellas y con su suma.
   gpgv --quiet --keyring "$KEYRING" "$dist/SHA256SUMS.asc" "$dist/SHA256SUMS" 2>/dev/null ||
     { echo "$dist/SHA256SUMS no tiene una firma válida" >&2; exit 1; }
-  for f in $(packages "$dist"); do
-    cut -c67- "$dist/SHA256SUMS" | grep -qxF "${f##*/}" || { echo "$f no está en SHA256SUMS" >&2; exit 1; }
-  done
+  while IFS= read -r -d '' f; do
+    grep -qxF -- "${f##*/}" < <(cut -c67- "$dist/SHA256SUMS") ||
+      { echo "$f no está en SHA256SUMS" >&2; exit 1; }
+  done < <(packages "$dist")
   (cd "$dist" && sha256sum --quiet --strict --check --ignore-missing SHA256SUMS)
   id=$(sha256sum -- "$dist/SHA256SUMS" | cut -c1-16)
   mkdir -p "$repo/sums"

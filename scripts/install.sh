@@ -30,7 +30,7 @@ is_open() {
 }
 
 notify() {
-  osascript -e "display notification \"$1\" with title \"$NAME\"" >/dev/null 2>&1 || true
+  osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title (item 2 of argv)' -e 'end run' -- "$1" "$NAME" >/dev/null 2>&1 || true
 }
 
 # Todo lo que toca /Applications o target/pending va bajo un candado: el vigilante, el que
@@ -86,12 +86,12 @@ wait_and_install() {
       status=0
       locked install_pending || status=$?
       case $status in
-        $INSTALLED)
+        "$INSTALLED")
           echo "[$(date '+%F %T')] instalada al cerrar $NAME"
           notify "Nueva versión instalada: ya puedes abrir $NAME."
           return 0 ;;
-        $OPEN) ;;            # se reabrió justo ahora: a seguir esperando
-        $NOTHING) return 0 ;; # ya la instaló otro
+        "$OPEN") ;;            # se reabrió justo ahora: a seguir esperando
+        "$NOTHING") return 0 ;; # ya la instaló otro
         *) echo "[$(date '+%F %T')] ✗ falló la instalación ($status)"; return 1 ;;
       esac
     fi
@@ -100,14 +100,18 @@ wait_and_install() {
 }
 
 case "${1:-}" in
-  --locked) shift; "$@"; exit ;;
+  --locked)
+    case "${2:-}" in
+      install_pending|stage_and_install) "$2"; exit ;;
+      *) echo "Subcomando interno no permitido: ${2:-}" >&2; exit 2 ;;
+    esac ;;
   --wait) wait_and_install; exit ;;
   --pending)
     status=0
     locked install_pending || status=$?
     case $status in
-      $INSTALLED|$NOTHING) exit 0 ;;
-      $OPEN) echo "$NAME sigue abierta: no la instalo" >&2; exit 1 ;;
+      "$INSTALLED"|"$NOTHING") exit 0 ;;
+      "$OPEN") echo "$NAME sigue abierta: no la instalo" >&2; exit 1 ;;
       *) exit $status ;;
     esac ;;
 esac

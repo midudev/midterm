@@ -28,8 +28,9 @@ manual() {
     ' "web/$home" "$source"
     if [[ $lang == es ]]; then
       printf '\n## Linux\n\n'
-      sed -n '/^### Desde el código/,/^## Dónde va cada cosa/{
+      sed -n '/^### Con el gestor de paquetes/,/^## Dónde va cada cosa/{
         /^## Dónde va cada cosa/d
+        s|(\.\./assets/linux/midterm.asc)|(https://pkg.midudev.com/midterm/midterm.asc)|g
         s/^## Lo que cambia/### Lo que cambia/
         s/^### Atajos$/### Atajos de Linux/
         p

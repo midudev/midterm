@@ -86,7 +86,9 @@ Con «Reducir movimiento» (Ajustes del Sistema → Accesibilidad) no se anima. 
 
 Lo que corría no sigue, pero las conversaciones de Claude Code se reanudan (`claude --resume` con su id de `~/.claude/sessions`). Cerrar la última ventana la descarta (solo se recuerda dónde estaba).
 
-Va en `~/Library/Application Support/midterm/session/`, solo legible por ti; una segunda midterm a la vez (`cargo run`) ni recupera ni guarda. `restore_session = false` lo desactiva.
+Se guarda en `session/`, dentro de la carpeta de datos de cada sistema (ver Configuración). Solo la primera instancia de Midterm recupera y guarda la sesión. Puedes desactivar la restauración con `restore_session = false`.
+
+Si Midterm no puede leer la sesión o la guardó una versión incompatible, te avisa y conserva la carpeta sin sobrescribirla. Para empezar de cero, cierra Midterm y mueve `session/` a un lugar privado. La copia puede contener texto sensible del terminal.
 
 ### Git y ficheros
 
@@ -169,11 +171,11 @@ Se detecta por el proceso del terminal (vale con alias, `npx`, scripts o sin int
 
 #### Actualizar agentes
 
-- **Agentes al día**: cada 6 h, en segundo plano y con prioridad mínima, cada agente se actualiza con su orden (`claude update`, `codex update`, `opencode upgrade`…).
+- **Agentes al día** está activado por defecto. Cada seis horas los agentes instalados ejecutan su propia orden de actualización en segundo plano (`claude update`, `codex update`, `opencode upgrade`…).
 - Si alguno sube de versión (también por su cuenta), una tarjeta muestra la anterior y la nueva, sus primeros cambios y cuántos más; pulsarla abre las notas en el navegador de midterm (releases de GitHub de Claude Code, Codex, Copilot CLI, opencode, Kimi, Goose, Pi, Hermes Agent y OpenClaw; del resto, solo la versión).
 - En segundo plano es un aviso de macOS y la tarjeta te espera.
-- Registro en `agent-updates.log` y versiones en `agent-versions.json` (`~/Library/Application Support/midterm`).
-- `update_agents = false` lo desactiva.
+- El registro `agent-updates.log` y las versiones `agent-versions.json` están en la carpeta de datos.
+- Puedes desactivarlo en Preferencias o con `update_agents = false`.
 
 #### Localizar y detener un proceso
 
@@ -207,9 +209,11 @@ Con la página enfocada, los `⌘` son de midterm salvo los de editar (`⌘C/V/X
 
 #### Conectar un agente por MCP
 
-**Herramientas para los agentes** (MCP): los agentes en midterm pueden leer otros paneles (p. ej. los errores del `npm run dev` de al lado) y usar el navegador integrado para comprobar sus cambios.
+**Herramientas MCP** está activado por defecto. Permite que los agentes dentro de Midterm lean lo que aparece en otros paneles, incluidos datos sensibles. En macOS también pueden controlar el navegador integrado. Si vas a trabajar con un proyecto o agente que no conoces, desactiva la opción en Preferencias o con `agent_tools = false` antes de abrirlo.
 
-No hay que configurar nada: al abrir, midterm se registra (una vez por agente, en segundo plano y para tu usuario, no por proyecto) como servidor MCP en Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, opencode y Pi con la orden de cada uno (`claude mcp add --scope user midterm -- …/midterm mcp`), y avisa al terminar. Si lo quitas de un agente no vuelve, salvo si mueves la app. Registro en `mcp-agents.json` y `mcp-agents.log` (`~/Library/Application Support/midterm/`). Las sesiones abiertas lo ven al reiniciarlas. En otros agentes: servidor MCP stdio `/Applications/Midterm.app/Contents/MacOS/midterm mcp`. `agent_tools = false` lo apaga todo (ni socket ni registro; lo registrado deja de ofrecer herramientas).
+Midterm registra su servidor MCP una vez por usuario en Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, opencode y Pi, si están instalados. Reinicia las sesiones de agente que estuvieran abiertas. Si lo quitas de un agente, Midterm respeta esa decisión salvo que muevas la aplicación. Encontrarás `mcp-agents.json` y `mcp-agents.log` en la carpeta de datos.
+
+En otros agentes, configura como servidor stdio el ejecutable de Midterm con el argumento `mcp`. Al desactivar la opción se bloquean al momento las llamadas nuevas, incluso en las conexiones abiertas. Se conservan las entradas de configuración de los agentes. Si arrancas con la opción desactivada, Midterm omite el registro y no abre el servidor MCP.
 
 #### Consultar las herramientas MCP
 
@@ -268,7 +272,7 @@ Clic en código o texto (Markdown, JS/TS, HTML, CSS, Rust, JSON…): lo abre en 
 
 Sus atajos llevan `⌘`: `⌘F` busca (`⏎`/`⇧⏎` o `⌘G`/`⌘⇧G`; clic en el texto vuelve a editar), `⌘E` amplía o acopla, `⌘R` recarga sin pisar lo no guardado, `⌘S` guarda y `Esc` cierra guardando.
 
-También guarda al cambiar de fichero, hacer clic en el terminal o salir; si cambió en disco, avisa y sobrescribe al repetir.
+También guarda al cambiar de fichero, hacer clic en el terminal o salir. Si otro programa cambió o borró el archivo, Midterm mantiene abierto el editor y avisa. Para sobrescribir esa versión o volver a crear el archivo, pulsa Guardar (`⌘S` en macOS, `Ctrl+S` en Linux y Windows). Si vuelve a cambiar, Midterm te avisará de nuevo.
 
 Otros ficheros se abren con su app. En lo que escribes, el clic sigue moviendo el cursor. `⌘`+clic: en el Finder; `⌘⌥`+clic: con su app.
 
@@ -298,7 +302,7 @@ Si encuentra Node y una instalación global de TypeScript o la que incluye VS Co
 
 ### Control remoto
 
-1. Deja el Mac encendido. Puedes conectarte desde otra red sin abrir puertos.
+1. Deja el equipo encendido. Puedes conectarte desde otra red sin abrir puertos.
 2. Pulsa el icono del móvil arriba a la derecha o elige **Control remoto** en la paleta. Si ya está activo, pulsa **Mostrar QR**.
 3. Escanea el código QR con la cámara del móvil. En iPhone, elige **Añadir a pantalla de inicio** para recibir avisos.
 
@@ -308,9 +312,9 @@ En el móvil ves tus agentes y terminales, primero los que te necesitan, con Apr
 
 «Ajustar al móvil» adapta el panel al ancho del teléfono mientras lo miras y lo devuelve al salir.
 
-Si un agente te necesita o termina y llevas 45 s sin tocar el Mac, llega un aviso al móvil (no si tienes la web delante).
+Si un agente te necesita o termina y llevas 45 s sin actividad, llega un aviso al móvil (no si tienes la web delante).
 
-#### Revocar el acceso desde el Mac
+#### Revocar el acceso desde el equipo
 
 Cuando se conecta un móvil, Midterm oculta el QR y actualiza el contador junto al icono del móvil. Si no reconoces una conexión o has compartido el enlace, pulsa **Revocar acceso** arriba a la derecha (**Revocar** en ventanas estrechas). También puedes abrir la paleta con `⌘P` y buscar **Revocar acceso móvil**.
 
@@ -324,7 +328,7 @@ Un clic desconecta a **todos los móviles**, invalida el QR y el enlace, y desac
 
 Mientras esté activo, el Mac no se duerme solo (`caffeinate -i`).
 
-La configuración se guarda en `~/Library/Application Support/midterm/remote.json`. Usa `MIDTERM_REMOTE_RELAY` para elegir tu propio relé HTTPS de confianza (ver `remote/README.md`).
+Cuando es posible, el navegador guarda una clave no exportable en IndexedDB. Si bloqueas el almacenamiento, la vinculación dura mientras mantengas la pestaña abierta y no hay avisos push. La aplicación guarda la vinculación en `remote.json` en la carpeta de datos en macOS y Linux. Windows usa `remote.dat` protegido por DPAPI. Usa `MIDTERM_REMOTE_RELAY` para elegir tu propio relé HTTPS de confianza.
 
 ### Modo directo
 
@@ -348,6 +352,8 @@ Se aplican al momento y se guardan en `config.toml` tocando solo su línea, así
 En Tema y Fuente, `↩` abre una lista con buscador: `↑↓` prueba cada opción en vivo, `↩` la elige y `Esc` deja la que tenías. Las fuentes son las monoespaciadas instaladas.
 
 #### Compatibilidad del terminal
+
+Cuando un programa pide leer el portapapeles mediante OSC 52, Midterm solicita tu permiso. Puedes rechazar la petición o cerrar el aviso para mantener el contenido privado.
 
 **Y además**: enlaces OSC 8, arrastrar ficheros pega su ruta, aviso en el Dock al terminar un comando largo con la ventana en segundo plano y recarga de `config.toml` al volver a la ventana.
 
@@ -396,12 +402,26 @@ En Tema y Fuente, `↩` abre una lista con buscador: `↑↓` prueba cada opció
 | `⌘` + clic | Abrir enlace |
 | Doble / triple clic | Seleccionar palabra / línea |
 
+## Actualizar Midterm
+
+Midterm consulta GitHub al arrancar y cada seis horas. Con `check_updates = false` desactivas las consultas automáticas. Puedes buscar versiones manualmente desde la paleta. Al pulsar **Actualizar** se descarga y verifica el paquete antes de reiniciar. Guarda tu trabajo primero porque al reiniciar se detienen los procesos de la terminal.
+
+En macOS se comprueban la suma del ZIP, la versión, la firma Developer ID y la evaluación de Gatekeeper. En Windows y Linux se valida la firma OpenPGP con `gpgv` y se compara la suma del paquete con la del manifiesto firmado. Sin verificador o sin permisos de escritura, el botón ofrece la descarga manual. Si instalaste Midterm desde apt, dnf, zypper o pacman, usa ese gestor para actualizarlo.
+
 ## Configuración
 
-Todo está en `~/.config/midterm/config.toml` (`⌘⌥,` lo crea con los valores por defecto y lo abre); lo habitual, también en Preferencias (`⌘,`):
+Usa `⌘⌥,` para crear y abrir el archivo de configuración y `⌘,` para abrir Preferencias. En Linux y Windows los atajos son `Ctrl+Alt+,` y `Ctrl+Mayús+,`, respectivamente.
+
+| Sistema | Configuración | Datos y sesiones |
+| --- | --- | --- |
+| macOS | `~/.config/midterm/config.toml` | `~/Library/Application Support/midterm` |
+| Linux y WSL2 | `~/.config/midterm/config.toml` | `~/.local/share/midterm` |
+| Windows | `%APPDATA%\midterm\config.toml` | `%LOCALAPPDATA%\midterm` |
+
+Si defines una ruta absoluta en `XDG_CONFIG_HOME`, Midterm la usa como base para la configuración. En Linux respeta también `XDG_DATA_HOME` para los datos. Si el archivo contiene errores, la aplicación abierta mantiene los últimos ajustes válidos. Si el archivo no se puede leer al arrancar, se omiten las actualizaciones automáticas, el acceso de agentes y la restauración de la sesión. La sesión anterior queda protegida.
 
 ```toml
-# font_family = "Geist Mono"   # por defecto: Geist Mono → JetBrains Mono → SF Mono → Menlo
+# font_family = "Hack"         # incluida en macOS y Linux
 font_size = 13.0
 line_height = 1.25
 padding = 16.0
@@ -420,7 +440,10 @@ cursor_blink = true        # fundido suave; fijo tras 30 s sin actividad o si el
 animations = true          # false: sin transiciones, fundidos ni hover (los indicadores de actividad sí giran); el cursor parpadea sin fundido
 notify_after_secs = 10.0   # inf = no avisar nunca
 agent_notifications = true # aviso de macOS cuando un agente te necesita o termina (con midterm delante, en la ventana)
-update_agents = true       # los agentes se actualizan solos y te cuenta qué traen
+update_agents = true       # ejecutar la actualización de cada agente
+agent_tools = true         # permitir el acceso MCP a otros paneles
+check_updates = true       # buscar nuevas versiones de Midterm
+restore_session = true     # guardar sesiones y salida del terminal
 background_opacity = 1.0   # 0.3–1.0
 background_blur = false    # desenfoca lo de detrás (con opacidad < 1)
 stream_mode = false        # modo directo: tapa secretos, agranda el texto y enseña las teclas
@@ -452,9 +475,11 @@ function __mt_post --on-event fish_postexec; printf '\e]133;D;%s\a' $status; end
 
 La orden de cada bloque va firmada con la clave que midterm da a cada panel en `MIDTERM_KEY` (`k=`): sin ella no entra en el historial de ↑ ni en «Repetir la última», para que lo que se muestra en el terminal (un `cat`, otra máquina por ssh) no pueda colar órdenes.
 
-En bash funciona todo menos los bloques.
+En macOS y Linux, **bash 4.4 o posterior** también marca el inicio y el fin de cada comando. El bash 3.2 incluido en macOS abre la terminal sin bloques. El prompt de Midterm, las sugerencias y el resaltado en la línea de comandos requieren zsh.
 
 ## Windows
+
+### Instalar y verificar Midterm en Windows
 
 Midterm funciona en Windows 10 desde la versión 1809 y en Windows 11. En [GitHub Releases](https://github.com/midudev/midterm/releases/latest) elige **x64** para Intel o AMD y **ARM64** para Windows en ARM. El MSI instala Midterm en `%LOCALAPPDATA%\Programs\Midterm`, crea el acceso directo en Inicio y registra los avisos. El EXE portátil se abre directamente. Los dos guardan los datos en `%LOCALAPPDATA%\midterm` y los ajustes en `%APPDATA%\midterm\config.toml`.
 

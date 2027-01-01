@@ -44,15 +44,15 @@
       <h1><img src="title.svg" alt="midterm" width="650" height="120"></h1>
       <p>La terminal nativa para programar<br> con agentes de IA.</p>
       <div class="actions">
-        <a href="#instalar" data-os="mac">
+        <a href="#mac" data-os="mac">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.2 0c.2 1.6-.5 3.2-1.4 4.2-1 1.1-2.4 1.9-3.9 1.8-.2-1.6.6-3 1.5-4A5.9 5.9 0 0 1 17.2 0ZM21 8.3a5.4 5.4 0 0 0-2.6 4.6c0 3.6 3.1 4.8 3.1 4.8-.3 1.1-1 2.5-1.8 3.6-1.1 1.6-2.1 2.7-3.6 2.7s-2.1-1-4-1-2.6 1-4 1c-1.5 0-2.6-1.4-3.6-2.8C2.4 18.1.9 12.6 3 9.1a5.8 5.8 0 0 1 5-3c1.6 0 3.1 1.1 4.1 1.1s2.8-1.3 4.7-1.2A5.8 5.8 0 0 1 21 8.3Z"/></svg>
           <span><span class="verb">Instalar en </span>macOS</span>
         </a>
-        <a href="#instalar" data-os="windows">
+        <a href="#windows" data-os="windows">
           <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M1 1h8.5v8.5H1zM10.5 1H19v8.5h-8.5zM1 10.5h8.5V19H1zM10.5 10.5H19V19h-8.5z"/></svg>
           <span><span class="verb">Instalar en </span>Windows</span>
         </a>
-        <a href="#instalar" data-os="linux">
+        <a href="#linux" data-os="linux">
           <!-- Tux by Larry Ewing (lewing@isc.tamu.edu), made with GIMP. https://commons.wikimedia.org/wiki/File:Tux.png -->
           <img src="tux.png" alt="" width="24" height="28">
           <span><span class="verb">Instalar en </span>Linux<span class="wsl"> / WSL</span></span>
@@ -131,7 +131,7 @@
           </article>
           <article id="navegador" data-name="Navegador">
             <h2>Que lo pruebe el agente.</h2>
-            <p>Con el servidor MCP integrado, el agente lee otros paneles y encuentra el servidor local.</p>
+            <p>El agente puede leer otros paneles y encontrar el servidor local. Puedes desactivar Herramientas MCP en Preferencias.</p>
             <p>En macOS puede abrir WebKit, hacer clic, rellenar formularios y revisar la consola. Envía un elemento del DOM al prompt o sigue la sesión de agent-browser en una ventana flotante.</p>
             <p>En Windows y Linux los enlaces se abren en tu navegador habitual.</p>
             <figure class="browser"><img src="midterm.png" loading="lazy" decoding="async" alt="El panel WebKit muestra el gráfico de latencia P95 en localhost:5173."></figure>
@@ -171,7 +171,7 @@
         <li><img src="grok.svg" width="38" height="38" loading="lazy" alt="">Grok Build<span class="mcp" role="img" aria-label="MCP automático"></span></li>
         <li><img src="pi.svg" width="38" height="38" loading="lazy" alt="">Pi<span class="mcp" role="img" aria-label="MCP automático"></span></li>
       </ul>
-      <p><span class="mcp"></span>Midterm registra su servidor MCP automáticamente en estos agentes.</p>
+      <p><span class="mcp"></span>Por defecto, Midterm registra su servidor MCP en estos agentes si están instalados.</p>
       <ul class="more-agents" role="list">
         <li>Amp</li><li>Cline</li><li>Goose</li><li>Hermes Agent</li>
         <li>Junie</li><li>Kilo Code</li><li>Kimi</li><li>Kiro</li>
@@ -181,7 +181,7 @@
     <section class="reference" aria-label="Más información">
       <details>
         <summary>Motor nativo y compatibilidad</summary>
-        <p>Rust y el núcleo de Alacritty. Renderizado con Metal en macOS, Vulkan en Linux y Direct3D 12 en Windows. También funciona por CPU. Incluye color de 24 bits, Unicode, emoji, IME, ratón, enlaces OSC 8, portapapeles OSC 52 y actualizaciones sincronizadas.</p>
+        <p>Rust y el núcleo de Alacritty. Renderizado con Metal en macOS, Vulkan en Linux y Direct3D 12 en Windows. También funciona por CPU. Incluye color de 24 bits, Unicode, emoji, IME, ratón, enlaces OSC 8, portapapeles OSC 52 con confirmación de lectura y actualizaciones sincronizadas.</p>
         <p>En Windows y Linux, Ctrl + Mayús sustituye a ⌘. Usa Ctrl + Mayús + Alt para ⇧⌘ y Ctrl + Alt para ⌥⌘. <a href="manual.es.html#linux">Consultar diferencias</a></p>
       </details>
       <details>
@@ -198,25 +198,25 @@
           <button data-os="windows" aria-controls="windows">Windows</button>
           <button data-os="linux" aria-controls="linux">Linux / WSL</button>
         </div>
-        <p>Para acceder a los archivos necesitas permiso en el <a href="https://github.com/midudev/midterm">repositorio privado</a>.</p>
+        <p>Elige tu sistema o consulta <a href="https://github.com/midudev/midterm/releases/latest">todas las descargas en GitHub</a>.</p>
         <div id="mac">
           <h3>macOS 27 o posterior (Apple Silicon)</h3>
           <p>Descarga el ZIP firmado y notarizado desde <a href="https://github.com/midudev/midterm/releases/latest">GitHub Releases</a>, descomprímelo y mueve Midterm.app a Aplicaciones.</p>
-          <p>O compila desde el código con <a href="https://rustup.rs/">Rust 1.88+</a> y las herramientas de línea de comandos de Xcode:</p>
+          <p>O compila desde el código con <a href="https://rustup.rs/">Rust 1.90+</a> y las herramientas de línea de comandos de Xcode:</p>
           <pre><code>git clone https://github.com/midudev/midterm &amp;&amp;
 cd midterm &amp;&amp;
 ./scripts/install.sh</code></pre>
         </div>
         <div id="windows">
           <h3>Windows 10 (1809 o posterior) y Windows 11</h3>
-          <p>En <a href="https://github.com/midudev/midterm/releases/latest">GitHub Releases</a>, elige x64 para Intel o AMD y ARM64 para Windows en ARM. Abre el MSI para instalar Midterm en tu cuenta o descarga el EXE portátil.</p>
+          <p>En <a href="https://github.com/midudev/midterm/releases/latest">GitHub Releases</a>, elige x64 para Intel o AMD y ARM64 para Windows en ARM. Abre el MSI para instalar Midterm en tu cuenta o descarga el EXE portátil. Las sumas están firmadas con OpenPGP. Los archivos no llevan firma Authenticode.</p>
           <p>Abre PowerShell, CMD, Git Bash o WSL desde la paleta con Ctrl + Mayús + P. Midterm usa Direct3D 12 y puede funcionar por CPU.</p>
           <p><a href="manual.es.html#windows">Configurar Windows y verificar la descarga ↗</a></p>
         </div>
         <div id="linux">
           <h3>Linux y WSL2 con WSLg</h3>
           <p>Para X11 o Wayland en x86_64 y arm64 (glibc 2.35+). Instala desde los repositorios firmados de apt, dnf, zypper y pacman en pkg.midudev.com, o descarga los paquetes .deb, .rpm, Arch, AppImage y .tar.gz en <a href="https://github.com/midudev/midterm/releases/latest">GitHub Releases</a>.</p>
-          <p>O compila desde el código en Debian o Ubuntu con <a href="https://rustup.rs/">Rust 1.88+</a> y Git:</p>
+          <p>O compila desde el código en Debian o Ubuntu con <a href="https://rustup.rs/">Rust 1.90+</a> y Git:</p>
           <pre><code>sudo apt install build-essential pkg-config libfontconfig-dev libfreetype-dev libssl-dev &amp;&amp;
 git clone https://github.com/midudev/midterm &amp;&amp;
 cd midterm &amp;&amp;

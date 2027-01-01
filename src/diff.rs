@@ -111,6 +111,8 @@ pub struct FileDiff {
     pub heavy: bool,
     /// Cifras del número de línea más alto.
     pub digits: u32,
+    diff_masks: std::sync::OnceLock<Vec<Vec<std::ops::Range<usize>>>>,
+    source_masks: std::sync::OnceLock<Vec<Vec<std::ops::Range<usize>>>>,
 }
 
 impl FileDiff {
@@ -131,7 +133,28 @@ impl FileDiff {
             source: None,
             heavy: false,
             digits: 1,
+            diff_masks: std::sync::OnceLock::new(),
+            source_masks: std::sync::OnceLock::new(),
         }
+    }
+
+    pub fn line_mask(&self, li: usize) -> &[std::ops::Range<usize>] {
+        let masks = self.diff_masks.get_or_init(|| {
+            let owned: Vec<Vec<char>> = self.lines.iter().map(|l| self.text(l).chars().collect()).collect();
+            let refs: Vec<&[char]> = owned.iter().map(Vec::as_slice).collect();
+            crate::redact::find_file(&refs, &self.path)
+        });
+        masks.get(li).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn source_mask(&self, line_1based: u32) -> &[std::ops::Range<usize>] {
+        let Some(src) = &self.source else { return &[] };
+        let masks = self.source_masks.get_or_init(|| {
+            let owned: Vec<Vec<char>> = (1..=src.lines()).map(|n| src.line(n).chars().collect()).collect();
+            let refs: Vec<&[char]> = owned.iter().map(Vec::as_slice).collect();
+            crate::redact::find_file(&refs, &self.path)
+        });
+        line_1based.checked_sub(1).and_then(|i| masks.get(i as usize)).map_or(&[], Vec::as_slice)
     }
 
     pub fn text(&self, l: &Line) -> &str {
@@ -228,6 +251,7 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let bin = git_bin().ok_or_else(|| t(if cfg!(target_os = "macos") { S::GitMissingMac } else { S::GitMissing }))?;
     let out = crate::os::command(bin)
         .arg("--no-optional-locks")
+        .args(["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "protocol.ext.allow=never"])
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -353,11 +377,33 @@ pub fn load(gen: u64, cwd: &Path) -> DiffSet {
 }
 
 fn read_text(path: &Path) -> Result<String, String> {
-    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    use std::io::Read;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = opts.open(path).map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err(t(S::BinaryFile).into());
+    }
     if meta.len() > MAX_FILE {
         return Err(tf(S::LargeFile, &[&format!("{:.1}", meta.len() as f64 / 1_048_576.0)]));
     }
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::with_capacity((meta.len() as usize).min(64 * 1024));
+    file.take(MAX_FILE + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_FILE {
+        return Err(tf(S::LargeFile, &[&format!("{:.1}", bytes.len() as f64 / 1_048_576.0)]));
+    }
     if bytes[..bytes.len().min(8000)].contains(&0) {
         return Err(t(S::BinaryFile).into());
     }
@@ -943,6 +989,9 @@ pub fn hunk_patch(file: &FileDiff, hi: usize) -> Option<String> {
         return None;
     }
     let old_path = file.old_path.as_deref().unwrap_or(&file.path);
+    if old_path.contains(['\n', '\r', '\0']) || file.path.contains(['\n', '\r', '\0']) {
+        return None;
+    }
     let mut out = String::new();
     out.push_str(&format!("diff --git a/{old_path} b/{}\n", file.path));
     match file.status {
@@ -982,13 +1031,29 @@ pub fn apply_hunk(root: &Path, file: &FileDiff, hi: usize, stage: bool) -> Resul
             git(root, &["add", "--", &file.path])?;
             return Ok(());
         } else {
-            return std::fs::remove_file(root.join(&file.path)).map_err(|e| e.to_string());
+            let target = root.join(&file.path);
+            let meta = std::fs::symlink_metadata(&target).map_err(|e| e.to_string())?;
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err("refusing to remove non-regular file".into());
+            }
+            let canon_root = root.canonicalize().map_err(|e| e.to_string())?;
+            let canon_parent = target.parent().ok_or_else(|| "invalid path".to_string())?.canonicalize().map_err(|e| e.to_string())?;
+            if !canon_parent.starts_with(&canon_root) {
+                return Err("path escapes repository root".into());
+            }
+            return std::fs::remove_file(&target).map_err(|e| e.to_string());
         }
     }
     let patch = hunk_patch(file, hi).ok_or_else(|| "invalid hunk".to_string())?;
-    let mut cmd = crate::os::command("git");
-    cmd.current_dir(root)
+    let bin = git_bin().ok_or_else(|| t(if cfg!(target_os = "macos") { S::GitMissingMac } else { S::GitMissing }))?;
+    let mut cmd = crate::os::command(bin);
+    cmd.arg("--no-optional-locks")
+        .args(["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "protocol.ext.allow=never"])
+        .arg("-C")
+        .arg(root)
         .args(["apply", "--unidiff-zero", if stage { "--cached" } else { "--reverse" }, "-"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1080,6 +1145,17 @@ deleted file mode 100644
         assert_eq!(a.text(&a.lines[4]), "");
         assert_eq!(a.hunks[1].new_first(), 12);
         assert_eq!(a.hunks[1].end - a.hunks[1].first, 2);
+        // Un nombre de fichero con salto de línea no genera parche inyectable.
+        let mut crafted = FileDiff::new("a\n+++ b/other.txt".into(), Status::Modified);
+        crafted.push_line(Kind::Add, 0, 1, "x");
+        crafted.hunks.push(Hunk { old_start: 0, old_len: 0, new_start: 1, new_len: 1, first: 0, end: 1, context: String::new() });
+        assert!(hunk_patch(&crafted, 0).is_none());
+        // Las claves PEM multilínea se redactan enteras en la vista de diff aunque el fichero no sea .pem.
+        let mut pem = FileDiff::new("secrets.yaml".into(), Status::Modified);
+        pem.push_line(Kind::Add, 0, 1, "-----BEGIN RSA PRIVATE KEY-----");
+        pem.push_line(Kind::Add, 0, 2, "MIIEpAIBAAKCAQEA1234567890abcdef");
+        pem.push_line(Kind::Add, 0, 3, "-----END RSA PRIVATE KEY-----");
+        assert!(!pem.line_mask(1).is_empty());
         let r = &files[1];
         assert_eq!(
             (r.status, r.path.as_str(), r.old_path.as_deref()),

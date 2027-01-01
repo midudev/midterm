@@ -89,9 +89,16 @@ struct Spot {
     link: Option<usize>,
 }
 
+fn safe_uri_chars(uri: &str) -> bool {
+    !uri.is_empty()
+        && uri.chars().all(|c| !c.is_whitespace() && !c.is_control() && !"\"'<>`{}|^\\".contains(c))
+}
+
 fn web(uri: &str) -> bool {
     let lower = |n: usize| uri.get(..n).map(str::to_ascii_lowercase);
-    lower(7).as_deref() == Some("http://") || lower(8).as_deref() == Some("https://")
+    safe_uri_chars(uri)
+        && ((uri.len() > 7 && lower(7).as_deref() == Some("http://"))
+            || (uri.len() > 8 && lower(8).as_deref() == Some("https://")))
 }
 
 /// Las direcciones con algún tramo entre las filas `top` y `bottom` (de la rejilla: 0 es la de
@@ -247,9 +254,10 @@ fn typing(s: &Shared, u: &Url) -> bool {
 /// de esquemas los decide quien la escribe (un enlace OSC 8, una página) y abren o ejecutan cosas:
 /// `file:` lanza apps y guiones `.command`, `smb:` monta carpetas, `vscode:`… los de cada app.
 pub fn safe_to_open(uri: &str) -> bool {
-    ["http://", "https://", "mailto:"]
-        .iter()
-        .any(|s| uri.len() > s.len() && uri.as_bytes()[..s.len()].eq_ignore_ascii_case(s.as_bytes()))
+    safe_uri_chars(uri)
+        && ["http://", "https://", "mailto:"]
+            .iter()
+            .any(|s| uri.len() > s.len() && uri.as_bytes()[..s.len()].eq_ignore_ascii_case(s.as_bytes()))
 }
 
 /// La dirección que se abre: `0.0.0.0` y `[::]` (un servidor que escucha en todas, como
@@ -451,6 +459,10 @@ mod tests {
             "",
             "javascript:alert(1)",
             "ñttps://x",
+            "https://example.com/a b",
+            "https://example.com/\"quote\"",
+            "https://example.com/a\\b",
+            "https://example.com/\r\n",
         ] {
             assert!(!safe_to_open(no), "{no}");
         }

@@ -18,6 +18,13 @@ const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
 /// Duración de los 3 latidos al aparecer el botón (como en Midulive).
 const PULSE_DURATION: Duration = Duration::from_millis(3600);
 
+fn simulated_version() -> Option<Version> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    Version::parse(&std::env::var("MIDTERM_UPDATE_FROM").ok()?)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Phase {
     /// Sin versión nueva o sin buscar todavía.
@@ -86,6 +93,7 @@ impl UpdateState {
                     i18n::t(S::UpdateButtonDownload).into()
                 }
             },
+            Phase::Downloading(f) if *f >= 1.0 => i18n::t(S::UpdateVerifying).into(),
             Phase::Downloading(f) => format!("{} %", (f.clamp(0.0, 1.0) * 100.0).floor() as u32),
             Phase::Installing => i18n::t(S::UpdateButtonRestarting).into(),
             Phase::Failed(_) => {
@@ -108,7 +116,10 @@ impl UpdateState {
     fn download_url_for_browser<'a>(&self, release: &'a Release) -> &'a str {
         // En paquetes del sistema de Linux (apt/dnf/pacman) conviene abrir la página de la
         // release con todos los formatos e instrucciones; en el resto, el enlace directo si existe.
-        if self.target.as_ref().is_some_and(|t| t.kind == InstallKind::LinuxPackage) {
+        if self.target.as_ref().is_some_and(|t| t.kind == InstallKind::LinuxPackage)
+            || self.blocker == Some(S::UpdateBlockerVerifier)
+            || release.package.is_none()
+        {
             return &release.page;
         }
         release.download_url.as_deref().unwrap_or(&release.page)
@@ -164,7 +175,7 @@ impl App {
         }
 
         // Novedades si acabamos de estrenar versión.
-        if let Some(from) = appupdate::check_upgraded_from() {
+        if let Some(from) = appupdate::check_upgraded_from().filter(|_| self.cfg.check_updates && target.is_some()) {
             let proxy = self.proxy.clone();
             let to = Version::current();
             let _ = std::thread::Builder::new().name("whats-new".into()).stack_size(512 * 1024).spawn(move || {
@@ -182,7 +193,7 @@ impl App {
         }
 
         // Búsqueda automática: solo en la app instalada, o si se ensaya con MIDTERM_UPDATE_FROM.
-        let forced = std::env::var_os("MIDTERM_UPDATE_FROM").is_some();
+        let forced = simulated_version().is_some();
         if self.cfg.check_updates && (target.is_some() || forced) {
             let delay = if forced { Duration::from_secs(1) } else { FIRST_CHECK };
             self.update.next_check = Some(Instant::now() + delay);
@@ -202,27 +213,30 @@ impl App {
     /// Busca una versión nueva en GitHub. Con `manual`, avisa también si ya estás al día o si
     /// falló la consulta.
     pub(super) fn check_app_updates(&mut self, manual: bool) {
-        if self.update.checking {
+        if self.update.checking || matches!(self.update.phase, Phase::Downloading(_) | Phase::Installing) {
             return;
         }
         self.update.checking = true;
         // `MIDTERM_UPDATE_FROM=0.1.0` simula esa versión para ensayar actualizaciones.
-        let current = std::env::var("MIDTERM_UPDATE_FROM")
-            .ok()
-            .and_then(|v| Version::parse(&v))
-            .unwrap_or_else(Version::current);
+        let current = simulated_version().unwrap_or_else(Version::current);
         let kind = self.update.target.as_ref().map(|t| t.kind);
         let proxy = self.proxy.clone();
-        let _ = std::thread::Builder::new().name("update-check".into()).stack_size(512 * 1024).spawn(move || {
+        let spawned = std::thread::Builder::new().name("update-check".into()).stack_size(512 * 1024).spawn(move || {
             let result = appupdate::check(&current, kind);
             let _ = proxy.send_event(UserEvent::AppUpdate(Event::Checked { manual, result }));
         });
+        if let Err(e) = spawned {
+            self.app_update_event(Event::Checked { manual, result: Err(e.to_string()) });
+        }
     }
 
     pub(super) fn app_update_event(&mut self, ev: Event) {
         match ev {
             Event::Checked { manual, result } => {
                 self.update.checking = false;
+                if !manual && !self.cfg.check_updates {
+                    return;
+                }
                 if self.cfg.check_updates && self.update.target.is_some() {
                     self.update.next_check = Some(Instant::now() + CHECK_EVERY);
                 }
@@ -244,6 +258,13 @@ impl App {
                         }
                     },
                     Ok(None) => {
+                        if self.update.clickable() {
+                            self.update.release = None;
+                            self.update.phase = Phase::Idle;
+                            self.update.appeared = None;
+                            self.relayout();
+                            self.redraw_all();
+                        }
                         if manual {
                             self.toast(i18n::tf(S::UpdateLatestToast, &[&Version::current()]));
                         }
@@ -258,13 +279,16 @@ impl App {
             Event::Progress(fraction) => {
                 if matches!(self.update.phase, Phase::Downloading(_)) {
                     self.update.phase = Phase::Downloading(fraction);
+                    if fraction >= 1.0 {
+                        self.relayout();
+                    }
                     self.redraw_all();
                 }
             },
             Event::Prepared(Ok(staged)) => self.install_app_update(staged),
             Event::Prepared(Err(err)) => self.fail_app_update(err),
             Event::WhatsNew { from, changes } => {
-                if !changes.is_empty() {
+                if self.cfg.check_updates && !changes.is_empty() {
                     self.update.whats_new = Some(WhatsNewCard::new(from, changes));
                     self.redraw_all();
                 }
@@ -313,7 +337,11 @@ impl App {
 
     fn install_app_update(&mut self, staged: Staged) {
         let Some(target) = self.update.target.clone() else { return };
-        if let Err(err) = appupdate::install_when_closed(&staged, &target) {
+        if let Err(message) = self.diff_save_on_exit() {
+            self.fail_app_update(message);
+            return;
+        }
+        if let Err(err) = appupdate::install_when_closed(staged, &target) {
             self.fail_app_update(err);
             return;
         }
@@ -325,12 +353,6 @@ impl App {
     }
 
     fn fail_app_update(&mut self, err: String) {
-        if let Some(target) = self.update.target.clone() {
-            let _ = std::thread::Builder::new()
-                .name("update-clean".into())
-                .stack_size(128 * 1024)
-                .spawn(move || appupdate::clean_leftovers(&target));
-        }
         self.update.phase = Phase::Failed(err.clone());
         self.relayout();
         self.redraw_all();
@@ -540,6 +562,7 @@ pub(super) fn draw_tooltip(ctx: &mut Ctx, anchor: Rect, update: &UpdateState, wi
     let title = format!("Midterm {}", release.version);
     let items = appupdate::highlights(&release.notes);
     let hint = match &update.phase {
+        Phase::Downloading(f) if *f >= 1.0 => i18n::t(S::UpdateVerifying).into(),
         Phase::Downloading(_) => i18n::tf(S::UpdateHintDownloading, &[&release.version]),
         Phase::Installing => i18n::t(S::UpdateButtonRestarting).into(),
         Phase::Failed(err) if update.can_auto_install() => i18n::tf(S::UpdateHintFailed, &[err]),
@@ -812,6 +835,8 @@ mod tests {
         st.phase = Phase::Downloading(0.42);
         assert!(!st.clickable());
         assert_eq!(st.button_label().as_deref(), Some("42 %"));
+        st.phase = Phase::Downloading(1.0);
+        assert_eq!(st.button_label().as_deref(), Some(i18n::t(S::UpdateVerifying)));
 
         st.phase = Phase::Installing;
         assert!(!st.clickable());
@@ -835,5 +860,7 @@ mod tests {
         st.target = Some(Target { kind: InstallKind::WindowsMsi, path: PathBuf::from("C:\\Midterm\\midterm.exe") });
         st.blocker = Some(S::UpdateBlockerPermission);
         assert_eq!(st.download_url_for_browser(rel), "https://example.com/Midterm-0.3.0.zip");
+        st.blocker = Some(S::UpdateBlockerVerifier);
+        assert_eq!(st.download_url_for_browser(rel), rel.page);
     }
 }

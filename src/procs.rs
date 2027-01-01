@@ -289,11 +289,11 @@ mod tests {
         assert!(protected(me));
         assert_eq!(me.cpu, 0.0);
         // La CPU se contabiliza por ticks. En una VM pueden haber transcurrido
-        // 30 ms de reloj sin que el proceso haya consumido siquiera un tick.
+        // varios milisegundos de reloj sin que el proceso haya consumido siquiera un tick.
         let until = Instant::now() + Duration::from_secs(2);
         let snap = loop {
             let t = Instant::now();
-            while t.elapsed() < Duration::from_millis(30) {
+            while t.elapsed() < Duration::from_millis(5) {
                 std::hint::black_box(t.elapsed());
             }
             let snap = s.read();

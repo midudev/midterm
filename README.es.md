@@ -32,8 +32,8 @@
 - **Empieza por lo que quieres hacer.** Al abrirla, escribe (o dicta por voz en macOS) lo que necesitas, adjunta ficheros, elige carpeta reciente, agente y modelo, y se pone en marcha. O abre una terminal de siempre.
 - **Todos tus agentes en una barra lateral.** Sigue todos los agentes abiertos en tus ventanas y espacios agrupados por proyecto, con búsqueda al instante (`⇧⌘F`), filtros (*Todos*, *Esperando*, *Trabajando*), cuota de las cuentas con sesión iniciada y conversaciones archivadas. Reconoce **20 agentes** de serie con sus logos SVG oficiales y detección por proceso: Claude Code, Codex, Antigravity, Gemini CLI, GitHub Copilot CLI, opencode, Amp, Grok Build, Qwen Code, Kiro, Mistral Vibe, Goose, Cline, Kimi, Junie, Kilo Code, MiniMax CLI, Pi, Hermes Agent y OpenClaw.
 - **Entérate al segundo cuando uno te necesita.** Indicadores de estado en vivo (soporte completo de `OSC 7501` en Claude Code: trabajando, subagentes, permisos pendientes y duración del turno), tarjetas en la ventana, avisos nativos del sistema y rebote en el Dock. Pulsa `⌘J` desde cualquier sitio para saltar al agente que te espera.
-- **Tus agentes ven lo mismo que tú (MCP integrado).** Los agentes que corren dentro de midterm pueden leer otros paneles (`list_panes`, `read_pane`) y usar el navegador integrado (`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_fill`, `browser_screenshot`, `browser_console`, `browser_network`, `browser_eval` y más) para comprobar sus propios cambios. Se registra solo, sin configurar nada, en Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, opencode y Pi.
-- **Uso local y actualizaciones en segundo plano.** Consulta tu consumo de tokens, mapas de actividad, modelos, proyectos y coste equivalente a precio de API (`⇧⌘U`) leído únicamente de tus registros locales — nada sale de tu equipo. Además, los agentes instalados pueden mantenerse al día en segundo plano con avisos y notas de la versión.
+- **Tus agentes ven lo mismo que tú (MCP integrado).** Los agentes que corren dentro de midterm pueden leer otros paneles (`list_panes`, `read_pane`) y usar el navegador integrado (`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_fill`, `browser_screenshot`, `browser_console`, `browser_network`, `browser_eval` y más) para comprobar sus propios cambios. Por defecto, Midterm registra su servidor MCP en Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, opencode y Pi. Desactiva **Herramientas MCP** en Preferencias para bloquear el acceso. Las herramientas del navegador requieren macOS.
+- **Uso local y actualizaciones en segundo plano.** Consulta tu consumo de tokens, mapas de actividad, modelos, proyectos y coste equivalente a precio de API (`⇧⌘U`) leído únicamente de tus registros locales — nada sale de tu equipo. Los agentes instalados ejecutan su propia orden de actualización en segundo plano por defecto. Puedes desactivar **Agentes al día** en Preferencias.
 
 ### Espacio de trabajo, navegador y herramientas de código
 
@@ -82,7 +82,7 @@ Necesitas **macOS 27 o posterior** en **Apple Silicon (`arm64`)**. Descarga `Mid
 <details>
 <summary><strong>Compilar desde el código (macOS)</strong></summary>
 
-Necesitas [Rust](https://rustup.rs) (1.88+) y las herramientas de línea de comandos de Xcode (`xcode-select --install`):
+Necesitas [Rust](https://rustup.rs) (1.90+) y las herramientas de línea de comandos de Xcode (`xcode-select --install`):
 
 ```sh
 git clone https://github.com/midudev/midterm && cd midterm
@@ -153,7 +153,7 @@ sudo pacman -Syu midterm
 <details>
 <summary><strong>Compilar desde el código (Linux / WSL)</strong></summary>
 
-Necesitas Rust y las cabeceras de desarrollo de `fontconfig`, `FreeType` y `OpenSSL`:
+Necesitas Rust 1.90 o posterior y las cabeceras de desarrollo de `fontconfig`, `FreeType` y `OpenSSL`:
 
 ```sh
 sudo apt install build-essential pkg-config libfontconfig-dev libfreetype-dev libssl-dev
@@ -190,7 +190,7 @@ También tienes paquetes sueltos `.deb`, `.rpm`, `.pkg.tar.zst`, `AppImage` y `.
 
 ## Configuración
 
-Abre Preferencias con `⌘,` (los cambios se aplican al momento con vista previa en vivo de temas y fuentes), o edita `~/.config/midterm/config.toml` directamente (`⌘⌥,`):
+Abre Preferencias con `⌘,` en macOS o `Ctrl+Mayús+,` en Linux y Windows. La configuración se guarda en `~/.config/midterm/config.toml` en macOS y Linux y en `%APPDATA%\midterm\config.toml` en Windows.
 
 ```toml
 language = "es"              # "en" | "es"
@@ -198,13 +198,18 @@ theme = "dark"               # system, dark, light, dracula, nord, one-dark,
                              # tokyo-night, catppuccin-mocha/latte, gruvbox-dark/light
 font_size = 13.0
 prompt = "midterm"           # "midterm" (chips) | "shell" (mantener tu prompt)
-stream_mode = false          # tapa secretos, agranda el texto y enseña las teclas
+check_updates = true         # buscar nuevas versiones de Midterm en GitHub
+update_agents = true         # permitir que cada agente ejecute su propia actualización
+agent_tools = true           # registrar MCP y permitir el acceso a otros paneles
+restore_session = true       # guardar sesiones e historial de pantalla en este equipo
+stream_mode = false          # tapa secretos reconocidos, agranda el texto y enseña las teclas
 ```
 
-Consulta el [Manual](docs/manual.md) para ver todas las opciones, temas e integración con la shell (zsh, bash y fish).
+Consulta el [manual](docs/manual.md#configuración) para ver todas las opciones. Midterm busca versiones nuevas al arrancar y cada seis horas. Tú decides cuándo instalar. En macOS comprueba la firma Developer ID y la evaluación de Gatekeeper. En Windows y Linux verifica la firma del manifiesto con `gpgv` y la suma del paquete. Sin verificador abre la página de la versión. En Linux, si usas un gestor de paquetes, actualiza desde él.
 
 ## Documentación
 
+- [Seguridad](SECURITY.md#informar-de-un-problema-de-seguridad) — avisos privados, permisos y verificación de descargas
 - [Manual](docs/manual.md) — todas las funciones, atajos, integración con la shell y referencia de `config.toml`
 - [Windows](docs/windows.md) — perfiles de terminal, instalador, versión portátil y pruebas
 - [Linux y WSL](docs/linux.md) — repositorios firmados, paquetes sueltos, atajos en Linux, diferencias y pruebas en WSL2
@@ -214,4 +219,6 @@ Consulta el [Manual](docs/manual.md) para ver todas las opciones, temas e integr
 
 ## Licencia
 
-[GPL-3.0](LICENSE): puedes usarla, estudiarla, cambiarla y repartirla, y si repartes una versión cambiada, debe llevar su código bajo la misma licencia. La fuente Hack incluida lleva la suya ([`assets/fonts/LICENSE-Hack.md`](assets/fonts/LICENSE-Hack.md)), y los datos de evaluación de terceros en `model/data/external` siguen lo indicado en [`model/data/README.md`](model/data/README.md).
+Ejecuta `midterm --licenses` para consultar sin conexión las licencias de la aplicación, sus recursos y [sus dependencias](assets/THIRD-PARTY-NOTICES.txt). También funciona con el ejecutable portátil de Windows. En Wayland, la fuente de reserva del título de la ventana es [Cantarell](assets/fonts/LICENSE-Cantarell.txt).
+
+[GPL-3.0](LICENSE): puedes usarla, estudiarla, cambiarla y repartirla, y si repartes una versión cambiada, debe llevar su código bajo la misma licencia. El [catálogo de Material Icon Theme](assets/file-icons/LICENSE) se distribuye con licencia MIT. La fuente Hack incluida lleva la suya ([`assets/fonts/LICENSE-Hack.md`](assets/fonts/LICENSE-Hack.md)), y los datos de evaluación de terceros en `model/data/external` siguen lo indicado en [`model/data/README.md`](model/data/README.md).

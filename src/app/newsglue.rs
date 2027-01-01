@@ -72,6 +72,7 @@ fn news_notice(u: Updated, now: Instant) -> Notice {
         synced: None,
         slot: None,
         news: Some(u),
+        clipboard: None,
     }
 }
 

@@ -25,6 +25,7 @@
             <Component Id="Application" Guid="A0C7083B-1A53-4217-BC28-708495F95ED2" Win64="yes">
               <File Id="Exe" Name="midterm.exe" Source="$(var.Exe)"/>
               <File Id="License" Name="LICENSE.txt" Source="LICENSE"/>
+              <File Id="IconLicense" Name="LICENSE-File-Icons.txt" Source="assets/file-icons/LICENSE"/>
               <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\midterm.exe"
                              Value="[#Exe]" Type="string" KeyPath="yes"/>
               <RegistryKey Root="HKCU" Key="Software\Classes\AppUserModelId\dev.midu.midterm">

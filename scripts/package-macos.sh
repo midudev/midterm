@@ -43,11 +43,12 @@ fi
 BIN="$APP/Contents/MacOS/midterm"
 [ "$(lipo -archs "$BIN")" = arm64 ] || die "el binario no es arm64"
 [ "$("$BIN" --version)" = "midterm $VERSION" ] || die "la versión del binario no coincide con Cargo.toml"
+cmp -s assets/file-icons/LICENSE "$APP/Contents/Resources/LICENSE-File-Icons.txt" || die "falta la licencia de los iconos"
 rm -f "$ZIP" "$ZIP.sha256" "$DIST/midterm.rb"
 if [ -n "$DEVID" ]; then
   sign_bundle "$APP" "$DEVID" assets/entitlements.plist
 else
-  codesign --force --sign - --entitlements assets/entitlements.plist "$APP"
+  codesign --force --options runtime --sign - --entitlements assets/entitlements.plist "$APP"
   codesign --verify --strict --deep "$APP"
 fi
 

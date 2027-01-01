@@ -11,7 +11,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use chrono::{Datelike, Local, TimeZone};
 use winit::event::{KeyEvent, MouseScrollDelta};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
@@ -1913,8 +1912,8 @@ fn weekday(d: usize, long: bool) -> String {
 
 /// «19 nov» o «Nov 19».
 fn date(t_: u64) -> String {
-    let Some(d) = Local.timestamp_opt(t_ as i64, 0).single() else { return String::new() };
-    let month = t(S::StatsMonths).split(' ').nth(d.month0() as usize).unwrap_or("");
+    let Some(d) = crate::restore::local_date(t_) else { return String::new() };
+    let month = t(S::StatsMonths).split(' ').nth(d.month() as usize - 1).unwrap_or("");
     if t(S::StatsMonthFirst) == "1" {
         format!("{month} {}", d.day())
     } else {
@@ -1924,14 +1923,14 @@ fn date(t_: u64) -> String {
 
 /// «jue 19» o «Thu 19».
 fn short_date(t_: u64) -> String {
-    let Some(d) = Local.timestamp_opt(t_ as i64, 0).single() else { return String::new() };
-    format!("{} {}", weekday(d.weekday().num_days_from_monday() as usize, false), d.day())
+    let Some(d) = crate::restore::local_date(t_) else { return String::new() };
+    format!("{} {}", weekday(d.weekday().to_monday_zero_offset() as usize, false), d.day())
 }
 
 /// «jue 19 nov» o «Thu Nov 19».
 fn long_date(t_: u64) -> String {
-    let Some(d) = Local.timestamp_opt(t_ as i64, 0).single() else { return String::new() };
-    format!("{} {}", weekday(d.weekday().num_days_from_monday() as usize, false), date(t_))
+    let Some(d) = crate::restore::local_date(t_) else { return String::new() };
+    format!("{} {}", weekday(d.weekday().to_monday_zero_offset() as usize, false), date(t_))
 }
 
 #[cfg(test)]

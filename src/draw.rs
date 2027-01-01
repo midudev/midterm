@@ -1784,7 +1784,9 @@ pub fn tab_bar_layout(
     let strip = Rect::new(inset, margin, strip_right - inset, pill_h);
     let avail = (strip.w - pill_h - gap).max(0.0);
     let closable = tabs.len() > 1;
-    let cs = (pill_h - 8.0 * scale).round().max((12.0 * scale).round());
+    // El alto de la fuente de interfaz varía según el sistema. Limitar el botón
+    // evita perder el cierre de pestañas cuando aparece «Actualizar».
+    let cs = (pill_h - 8.0 * scale).clamp(12.0 * scale, 22.0 * scale).round();
     let close_room = if closable { cs + (4.0 * scale).round() } else { 0.0 };
     let pad = (9.0 * scale).round();
     let logo_px = (14.0 * scale).round();
@@ -1812,19 +1814,24 @@ pub fn tab_bar_layout(
         natural
     } else {
         let budget = (avail - total_gaps).max(0.0);
-        let scale_w = if sum_nat > 0.0 { budget / sum_nat } else { 1.0 };
-        natural.into_iter().map(|w| (w * scale_w).floor().max(0.0)).collect()
+        // Reserva un mínimo para todas antes de repartir el resto. Una etiqueta
+        // corta junto a varias largas no debe ocultar el resto de la barra.
+        let count = tabs.len() as f32;
+        let base = (cs + 2.0 * pad).min((budget / count).floor());
+        let ratio = (budget - count * base) / (sum_nat - count * base);
+        natural.into_iter().map(|w| base + ((w - base) * ratio).floor()).collect()
     };
 
     let mut x = inset;
     let mut hits = Vec::with_capacity(tabs.len());
     for (i, &tw) in widths.iter().enumerate() {
-        if tw < (24.0 * scale).round() {
+        if tw < 1.0 {
             break;
         }
         let pill = Rect::new(x, margin, tw, pill_h);
         let rect = Rect::new(x, 0.0, tw, height);
-        let close = if closable && tw >= cs + 2.0 * pad {
+        let cs = cs.min(tw - 2.0 * pad);
+        let close = if closable && cs >= (14.0 * scale).round() {
             Rect::new(x + tw - cs - (5.0 * scale).round(), (margin + (pill_h - cs) / 2.0).round(), cs, cs)
         } else {
             Rect::default()
@@ -1970,7 +1977,7 @@ fn draw_space_tab(
     let tight_step = (logo_px * 0.7).round().max(1.0);
     let cluster_w = |n: usize, step: f32| if n == 0 { 0.0 } else { logo_px + (n - 1) as f32 * step };
     let text_min = (3.5 * lc.w).min(avail_inner * 0.45);
-    let (shown, step, stacked) = if max_icons == 0 {
+    let (shown, step, stacked) = if max_icons == 0 || avail_inner < logo_px {
         (0, loose_step, false)
     } else if cluster_w(max_icons, loose_step) + (7.0 * s).round() + text_min <= avail_inner {
         (max_icons, loose_step, false)
@@ -2039,7 +2046,7 @@ fn draw_space_tab(
         }
     }
 
-    if let Some((size, c)) = mark_badge {
+    if let Some((size, c)) = mark_badge.filter(|(size, _)| avail_inner >= *size) {
         let (mx, my) = if shown > 0 {
             (logo_x + icons_w - s.round(), iy + s.round())
         } else {
@@ -2913,6 +2920,16 @@ mod tests {
             assert!(hit.pill.x + hit.pill.w < bar.update.x);
         }
         assert!(bar.new_space.x + bar.new_space.w <= bar.update.x);
+
+        let mut mixed = many;
+        mixed[0] = info("x", vec![], false);
+        mixed[7] = info("last active project", vec![SpaceIcon::Agent(Agent::Codex)], true);
+        let bar = tab_bar_layout(&fonts, 2.0, 1500.0, 220.0, &mixed, true, false, Some("Update"));
+        assert_eq!(bar.tabs.len(), mixed.len());
+        for tab in &bar.tabs {
+            assert!(tab.close.w > 0.0 && tab.close.x >= tab.pill.x);
+            assert!(tab.close.x + tab.close.w <= tab.pill.x + tab.pill.w);
+        }
     }
 
     #[test]

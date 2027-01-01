@@ -47,15 +47,19 @@
       <li><a href="#preferencias-y-terminal" id="toc-preferencias-y-terminal">Preferencias y terminal</a></li>
       </ul></li>
       <li><a href="#atajos" id="toc-atajos">Atajos</a></li>
+      <li><a href="#actualizar-midterm" id="toc-actualizar-midterm">Actualizar Midterm</a></li>
       <li><a href="#configuración" id="toc-configuración">Configuración</a></li>
       <li><a href="#integración-con-la-shell" id="toc-integración-con-la-shell">Integración con la shell</a></li>
       <li><a href="#windows" id="toc-windows">Windows</a>
       <ul>
+      <li><a href="#instalar-y-verificar-midterm-en-windows" id="toc-instalar-y-verificar-midterm-en-windows">Instalar y verificar Midterm en Windows</a></li>
       <li><a href="#elegir-una-shell" id="toc-elegir-una-shell">Elegir una shell</a></li>
       </ul></li>
       <li><a href="#lo-que-no-hace-a-propósito" id="toc-lo-que-no-hace-a-propósito">Lo que no hace (a propósito)</a></li>
       <li><a href="#linux" id="toc-linux">Linux</a>
       <ul>
+      <li><a href="#con-el-gestor-de-paquetes" id="toc-con-el-gestor-de-paquetes">Con el gestor de paquetes</a></li>
+      <li><a href="#sin-repositorio" id="toc-sin-repositorio">Sin repositorio</a></li>
       <li><a href="#desde-el-código" id="toc-desde-el-código">Desde el código</a></li>
       <li><a href="#lo-que-cambia-en-linux" id="toc-lo-que-cambia-en-linux">Lo que cambia en Linux</a></li>
       <li><a href="#atajos-de-linux" id="toc-atajos-de-linux">Atajos de Linux</a></li>
@@ -165,7 +169,8 @@
 <h4>Recuperar la sesión anterior</h4>
 <p><strong>La sesión vuelve al abrir</strong>: al salir (<code>⌘Q</code>, Dock, apagar o cerrar sesión) se guardan ventanas (sitio y tamaño), pestañas, divisiones, paneles inteligentes y lo que mostraba cada terminal (colores y bloques). Al abrir vuelve igual, cada terminal en su carpeta con lo anterior sobre el prompt y una línea tenue «Sesión recuperada · fecha».</p>
 <p>Lo que corría no sigue, pero las conversaciones de Claude Code se reanudan (<code>claude --resume</code> con su id de <code>~/.claude/sessions</code>). Cerrar la última ventana la descarta (solo se recuerda dónde estaba).</p>
-<p>Va en <code>~/Library/Application Support/midterm/session/</code>, solo legible por ti; una segunda midterm a la vez (<code>cargo run</code>) ni recupera ni guarda. <code>restore_session = false</code> lo desactiva.</p>
+<p>Se guarda en <code>session/</code>, dentro de la carpeta de datos de cada sistema (ver Configuración). Solo la primera instancia de Midterm recupera y guarda la sesión. Puedes desactivar la restauración con <code>restore_session = false</code>.</p>
+<p>Si Midterm no puede leer la sesión o la guardó una versión incompatible, te avisa y conserva la carpeta sin sobrescribirla. Para empezar de cero, cierra Midterm y mueve <code>session/</code> a un lugar privado. La copia puede contener texto sensible del terminal.</p>
 </section>
 </section>
 <section id="git-y-ficheros" class="level3">
@@ -222,7 +227,7 @@
         <li><img src="grok.svg" width="38" height="38" loading="lazy" alt="">Grok Build<span class="mcp" role="img" aria-label="MCP automático"></span></li>
         <li><img src="pi.svg" width="38" height="38" loading="lazy" alt="">Pi<span class="mcp" role="img" aria-label="MCP automático"></span></li>
       </ul>
-      <p><span class="mcp"></span>Midterm registra su servidor MCP automáticamente en estos agentes.</p>
+      <p><span class="mcp"></span>Por defecto, Midterm registra su servidor MCP en estos agentes si están instalados.</p>
       <ul class="more-agents" role="list">
         <li>Amp</li><li>Cline</li><li>Goose</li><li>Hermes Agent</li>
         <li>Junie</li><li>Kilo Code</li><li>Kimi</li><li>Kiro</li>
@@ -264,11 +269,11 @@
 <section id="actualizar-agentes" class="level4">
 <h4>Actualizar agentes</h4>
 <ul>
-<li><strong>Agentes al día</strong>: cada 6 h, en segundo plano y con prioridad mínima, cada agente se actualiza con su orden (<code>claude update</code>, <code>codex update</code>, <code>opencode upgrade</code>…).</li>
+<li><strong>Agentes al día</strong> está activado por defecto. Cada seis horas los agentes instalados ejecutan su propia orden de actualización en segundo plano (<code>claude update</code>, <code>codex update</code>, <code>opencode upgrade</code>…).</li>
 <li>Si alguno sube de versión (también por su cuenta), una tarjeta muestra la anterior y la nueva, sus primeros cambios y cuántos más; pulsarla abre las notas en el navegador de midterm (releases de GitHub de Claude Code, Codex, Copilot CLI, opencode, Kimi, Goose, Pi, Hermes Agent y OpenClaw; del resto, solo la versión).</li>
 <li>En segundo plano es un aviso de macOS y la tarjeta te espera.</li>
-<li>Registro en <code>agent-updates.log</code> y versiones en <code>agent-versions.json</code> (<code>~/Library/Application Support/midterm</code>).</li>
-<li><code>update_agents = false</code> lo desactiva.</li>
+<li>El registro <code>agent-updates.log</code> y las versiones <code>agent-versions.json</code> están en la carpeta de datos.</li>
+<li>Puedes desactivarlo en Preferencias o con <code>update_agents = false</code>.</li>
 </ul>
 </section>
 <section id="localizar-y-detener-un-proceso" class="level4">
@@ -304,8 +309,9 @@
 </section>
 <section id="conectar-un-agente-por-mcp" class="level4">
 <h4>Conectar un agente por MCP</h4>
-<p><strong>Herramientas para los agentes</strong> (MCP): los agentes en midterm pueden leer otros paneles (p. ej. los errores del <code>npm run dev</code> de al lado) y usar el navegador integrado para comprobar sus cambios.</p>
-<p>No hay que configurar nada: al abrir, midterm se registra (una vez por agente, en segundo plano y para tu usuario, no por proyecto) como servidor MCP en Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, opencode y Pi con la orden de cada uno (<code>claude mcp add --scope user midterm -- …/midterm mcp</code>), y avisa al terminar. Si lo quitas de un agente no vuelve, salvo si mueves la app. Registro en <code>mcp-agents.json</code> y <code>mcp-agents.log</code> (<code>~/Library/Application Support/midterm/</code>). Las sesiones abiertas lo ven al reiniciarlas. En otros agentes: servidor MCP stdio <code>/Applications/Midterm.app/Contents/MacOS/midterm mcp</code>. <code>agent_tools = false</code> lo apaga todo (ni socket ni registro; lo registrado deja de ofrecer herramientas).</p>
+<p><strong>Herramientas MCP</strong> está activado por defecto. Permite que los agentes dentro de Midterm lean lo que aparece en otros paneles, incluidos datos sensibles. En macOS también pueden controlar el navegador integrado. Si vas a trabajar con un proyecto o agente que no conoces, desactiva la opción en Preferencias o con <code>agent_tools = false</code> antes de abrirlo.</p>
+<p>Midterm registra su servidor MCP una vez por usuario en Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, opencode y Pi, si están instalados. Reinicia las sesiones de agente que estuvieran abiertas. Si lo quitas de un agente, Midterm respeta esa decisión salvo que muevas la aplicación. Encontrarás <code>mcp-agents.json</code> y <code>mcp-agents.log</code> en la carpeta de datos.</p>
+<p>En otros agentes, configura como servidor stdio el ejecutable de Midterm con el argumento <code>mcp</code>. Al desactivar la opción se bloquean al momento las llamadas nuevas, incluso en las conexiones abiertas. Se conservan las entradas de configuración de los agentes. Si arrancas con la opción desactivada, Midterm omite el registro y no abre el servidor MCP.</p>
 </section>
 <section id="consultar-las-herramientas-mcp" class="level4">
 <h4>Consultar las herramientas MCP</h4>
@@ -361,7 +367,7 @@
 <p>Clic en una carpeta: <code>cd carpeta</code> en el prompt (con algo en marcha, la abre en el Finder).</p>
 <p>Clic en código o texto (Markdown, JS/TS, HTML, CSS, Rust, JSON…): lo abre en un visor de midterm donde se edita (<code>ruta:42</code>, en esa línea; hasta 4 MB, los mayores solo lectura), seleccionando con el ratón o <code>⇧</code> y deshaciendo con <code>⌘Z</code>.</p>
 <p>Sus atajos llevan <code>⌘</code>: <code>⌘F</code> busca (<code>⏎</code>/<code>⇧⏎</code> o <code>⌘G</code>/<code>⌘⇧G</code>; clic en el texto vuelve a editar), <code>⌘E</code> amplía o acopla, <code>⌘R</code> recarga sin pisar lo no guardado, <code>⌘S</code> guarda y <code>Esc</code> cierra guardando.</p>
-<p>También guarda al cambiar de fichero, hacer clic en el terminal o salir; si cambió en disco, avisa y sobrescribe al repetir.</p>
+<p>También guarda al cambiar de fichero, hacer clic en el terminal o salir. Si otro programa cambió o borró el archivo, Midterm mantiene abierto el editor y avisa. Para sobrescribir esa versión o volver a crear el archivo, pulsa Guardar (<code>⌘S</code> en macOS, <code>Ctrl+S</code> en Linux y Windows). Si vuelve a cambiar, Midterm te avisará de nuevo.</p>
 <p>Otros ficheros se abren con su app. En lo que escribes, el clic sigue moviendo el cursor. <code>⌘</code>+clic: en el Finder; <code>⌘⌥</code>+clic: con su app.</p>
 </section>
 <section id="desactivar-la-vista-previa" class="level4">
@@ -419,7 +425,7 @@
 <section id="control-remoto" class="level3">
 <h3>Control remoto</h3>
 <ol type="1">
-<li>Deja el Mac encendido. Puedes conectarte desde otra red sin abrir puertos.</li>
+<li>Deja el equipo encendido. Puedes conectarte desde otra red sin abrir puertos.</li>
 <li>Pulsa el icono del móvil arriba a la derecha o elige <strong>Control remoto</strong> en la paleta. Si ya está activo, pulsa <strong>Mostrar QR</strong>.</li>
 <li>Escanea el código QR con la cámara del móvil. En iPhone, elige <strong>Añadir a pantalla de inicio</strong> para recibir avisos.</li>
 </ol>
@@ -427,10 +433,10 @@
 <h4>Aprobar tareas desde el móvil</h4>
 <p>En el móvil ves tus agentes y terminales, primero los que te necesitan, con Aprobar (<code>⏎</code>) y Rechazar (<code>esc</code>) a un toque; dentro de una sesión, la pantalla en vivo con su historial, teclas (<code>esc</code>, <code>tab</code>, flechas, <code>⌃C</code>…), un campo para escribir al agente (si está trabajando, el mensaje va a la cola) y un modo de tecleo directo.</p>
 <p>«Ajustar al móvil» adapta el panel al ancho del teléfono mientras lo miras y lo devuelve al salir.</p>
-<p>Si un agente te necesita o termina y llevas 45 s sin tocar el Mac, llega un aviso al móvil (no si tienes la web delante).</p>
+<p>Si un agente te necesita o termina y llevas 45 s sin actividad, llega un aviso al móvil (no si tienes la web delante).</p>
 </section>
-<section id="revocar-el-acceso-desde-el-mac" class="level4">
-<h4>Revocar el acceso desde el Mac</h4>
+<section id="revocar-el-acceso-desde-el-equipo" class="level4">
+<h4>Revocar el acceso desde el equipo</h4>
 <p>Cuando se conecta un móvil, Midterm oculta el QR y actualiza el contador junto al icono del móvil. Si no reconoces una conexión o has compartido el enlace, pulsa <strong>Revocar acceso</strong> arriba a la derecha (<strong>Revocar</strong> en ventanas estrechas). También puedes abrir la paleta con <code>⌘P</code> y buscar <strong>Revocar acceso móvil</strong>.</p>
 <p>Un clic desconecta a <strong>todos los móviles</strong>, invalida el QR y el enlace, y desactiva el control remoto. Puedes revocar aunque ya no haya nadie conectado. Para volver a vincular un móvil, pulsa el icono del móvil y escanea el QR nuevo.</p>
 <p><strong>Código nuevo</strong> cambia el QR sin apagar el control remoto. Ambas opciones cancelan los mensajes del móvil que siguen en la cola del agente. <strong>Desvincular este móvil</strong> solo borra la vinculación del navegador actual.</p>
@@ -439,7 +445,7 @@
 <h4>Cifrado y desvinculación</h4>
 <p><strong>El QR y el enlace dan control completo de tus terminales.</strong> Mantenlos en privado. El modo directo oculta el QR y bloquea la copia del enlace. La web elimina la clave de la barra de direcciones al abrirse. Los mensajes viajan cifrados de punta a punta con AES-256-GCM.</p>
 <p>Mientras esté activo, el Mac no se duerme solo (<code>caffeinate -i</code>).</p>
-<p>La configuración se guarda en <code>~/Library/Application Support/midterm/remote.json</code>. Usa <code>MIDTERM_REMOTE_RELAY</code> para elegir tu propio relé HTTPS de confianza (ver <code>remote/README.md</code>).</p>
+<p>Cuando es posible, el navegador guarda una clave no exportable en IndexedDB. Si bloqueas el almacenamiento, la vinculación dura mientras mantengas la pestaña abierta y no hay avisos push. La aplicación guarda la vinculación en <code>remote.json</code> en la carpeta de datos en macOS y Linux. Windows usa <code>remote.dat</code> protegido por DPAPI. Usa <code>MIDTERM_REMOTE_RELAY</code> para elegir tu propio relé HTTPS de confianza.</p>
 </section>
 </section>
 <section id="modo-directo" class="level3">
@@ -466,6 +472,7 @@
 <p>En Tema y Fuente, <code>↩︎</code> abre una lista con buscador: <code>↑↓</code> prueba cada opción en vivo, <code>↩︎</code> la elige y <code>Esc</code> deja la que tenías. Las fuentes son las monoespaciadas instaladas.</p>
 <section id="compatibilidad-del-terminal" class="level4">
 <h4>Compatibilidad del terminal</h4>
+<p>Cuando un programa pide leer el portapapeles mediante OSC 52, Midterm solicita tu permiso. Puedes rechazar la petición o cerrar el aviso para mantener el contenido privado.</p>
 <p><strong>Y además</strong>: enlaces OSC 8, arrastrar ficheros pega su ruta, aviso en el Dock al terminar un comando largo con la ventana en segundo plano y recarga de <code>config.toml</code> al volver a la ventana.</p>
 <p><strong>Compatibilidad</strong>: truecolor, cursiva y negrita, subrayado ondulado y de colores, CJK y emoji, ratón (vim, htop, lazygit…), bracketed paste, portapapeles OSC 52, actualizaciones sincronizadas y scroll por regiones (Claude Code solo los usa en terminales que conoce, salvo con <code>CLAUDE_CODE_FORCE_SYNC_OUTPUT</code>, que midterm pone en cada pestaña), XTVERSION, eventos de foco por panel (sin foco, Claude Code anima a medio ritmo y no prepara la sugerencia del siguiente prompt), estado de Claude Code (OSC 7501), barra de progreso (OSC 9;4), IME y teclas muertas (tildes con teclado español). Los caracteres de caja y de bloque los dibuja midterm para que encajen sin huecos.</p>
 </section>
@@ -636,10 +643,42 @@
 </tbody>
 </table>
 </section>
+<section id="actualizar-midterm" class="level2">
+<h2>Actualizar Midterm</h2>
+<p>Midterm consulta GitHub al arrancar y cada seis horas. Con <code>check_updates = false</code> desactivas las consultas automáticas. Puedes buscar versiones manualmente desde la paleta. Al pulsar <strong>Actualizar</strong> se descarga y verifica el paquete antes de reiniciar. Guarda tu trabajo primero porque al reiniciar se detienen los procesos de la terminal.</p>
+<p>En macOS se comprueban la suma del ZIP, la versión, la firma Developer ID y la evaluación de Gatekeeper. En Windows y Linux se valida la firma OpenPGP con <code>gpgv</code> y se compara la suma del paquete con la del manifiesto firmado. Sin verificador o sin permisos de escritura, el botón ofrece la descarga manual. Si instalaste Midterm desde apt, dnf, zypper o pacman, usa ese gestor para actualizarlo.</p>
+</section>
 <section id="configuración" class="level2">
 <h2>Configuración</h2>
-<p>Todo está en <code>~/.config/midterm/config.toml</code> (<code>⌘⌥,</code> lo crea con los valores por defecto y lo abre); lo habitual, también en Preferencias (<code>⌘,</code>):</p>
-<pre class="toml"><code># font_family = &quot;Geist Mono&quot;   # por defecto: Geist Mono → JetBrains Mono → SF Mono → Menlo
+<p>Usa <code>⌘⌥,</code> para crear y abrir el archivo de configuración y <code>⌘,</code> para abrir Preferencias. En Linux y Windows los atajos son <code>Ctrl+Alt+,</code> y <code>Ctrl+Mayús+,</code>, respectivamente.</p>
+<table>
+<thead>
+<tr>
+<th>Sistema</th>
+<th>Configuración</th>
+<th>Datos y sesiones</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>macOS</td>
+<td><code>~/.config/midterm/config.toml</code></td>
+<td><code>~/Library/Application Support/midterm</code></td>
+</tr>
+<tr>
+<td>Linux y WSL2</td>
+<td><code>~/.config/midterm/config.toml</code></td>
+<td><code>~/.local/share/midterm</code></td>
+</tr>
+<tr>
+<td>Windows</td>
+<td><code>%APPDATA%\midterm\config.toml</code></td>
+<td><code>%LOCALAPPDATA%\midterm</code></td>
+</tr>
+</tbody>
+</table>
+<p>Si defines una ruta absoluta en <code>XDG_CONFIG_HOME</code>, Midterm la usa como base para la configuración. En Linux respeta también <code>XDG_DATA_HOME</code> para los datos. Si el archivo contiene errores, la aplicación abierta mantiene los últimos ajustes válidos. Si el archivo no se puede leer al arrancar, se omiten las actualizaciones automáticas, el acceso de agentes y la restauración de la sesión. La sesión anterior queda protegida.</p>
+<pre class="toml"><code># font_family = &quot;Hack&quot;         # incluida en macOS y Linux
 font_size = 13.0
 line_height = 1.25
 padding = 16.0
@@ -658,7 +697,10 @@ cursor_blink = true        # fundido suave; fijo tras 30 s sin actividad o si el
 animations = true          # false: sin transiciones, fundidos ni hover (los indicadores de actividad sí giran); el cursor parpadea sin fundido
 notify_after_secs = 10.0   # inf = no avisar nunca
 agent_notifications = true # aviso de macOS cuando un agente te necesita o termina (con midterm delante, en la ventana)
-update_agents = true       # los agentes se actualizan solos y te cuenta qué traen
+update_agents = true       # ejecutar la actualización de cada agente
+agent_tools = true         # permitir el acceso MCP a otros paneles
+check_updates = true       # buscar nuevas versiones de Midterm
+restore_session = true     # guardar sesiones y salida del terminal
 background_opacity = 1.0   # 0.3–1.0
 background_blur = false    # desenfoca lo de detrás (con opacidad &lt; 1)
 stream_mode = false        # modo directo: tapa secretos, agranda el texto y enseña las teclas
@@ -681,14 +723,17 @@ function __mt_prompt --on-event fish_prompt; printf &#39;\e]133;A\a&#39;; end
 function __mt_pre --on-event fish_preexec; printf &#39;\e]133;C;k=%s;cmd=%s\a&#39; &quot;$__mt_k&quot; (string replace -ra &#39;[[:cntrl:]]&#39; &#39; &#39; -- &quot;$argv&quot;); end
 function __mt_post --on-event fish_postexec; printf &#39;\e]133;D;%s\a&#39; $status; end</code></pre>
 <p>La orden de cada bloque va firmada con la clave que midterm da a cada panel en <code>MIDTERM_KEY</code> (<code>k=</code>): sin ella no entra en el historial de ↑ ni en «Repetir la última», para que lo que se muestra en el terminal (un <code>cat</code>, otra máquina por ssh) no pueda colar órdenes.</p>
-<p>En bash funciona todo menos los bloques.</p>
+<p>En macOS y Linux, <strong>bash 4.4 o posterior</strong> también marca el inicio y el fin de cada comando. El bash 3.2 incluido en macOS abre la terminal sin bloques. El prompt de Midterm, las sugerencias y el resaltado en la línea de comandos requieren zsh.</p>
 </section>
 <section id="windows" class="level2">
 <h2>Windows</h2>
+<section id="instalar-y-verificar-midterm-en-windows" class="level3">
+<h3>Instalar y verificar Midterm en Windows</h3>
 <p>Midterm funciona en Windows 10 desde la versión 1809 y en Windows 11. En <a href="https://github.com/midudev/midterm/releases/latest">GitHub Releases</a> elige <strong>x64</strong> para Intel o AMD y <strong>ARM64</strong> para Windows en ARM. El MSI instala Midterm en <code>%LOCALAPPDATA%\Programs\Midterm</code>, crea el acceso directo en Inicio y registra los avisos. El EXE portátil se abre directamente. Los dos guardan los datos en <code>%LOCALAPPDATA%\midterm</code> y los ajustes en <code>%APPDATA%\midterm\config.toml</code>.</p>
 <p>Los archivos de Windows no llevan firma Authenticode. Descarga <code>SHA256SUMS-windows</code> y <code>SHA256SUMS-windows.asc</code> de la misma versión. Importa la <a href="https://github.com/midudev/midterm/blob/main/assets/linux/midterm.asc">clave pública</a> en GnuPG tras comprobar que su huella sea <code>D275 7C92 046F 49C9 C3C2 4C8A 718F 01D0 243D 776F</code>. Verifica la firma y compara la suma del archivo descargado con la de la lista firmada.</p>
 <pre class="powershell"><code>gpg --verify .\SHA256SUMS-windows.asc .\SHA256SUMS-windows
 Get-FileHash .\Midterm-*-windows-x64.msi -Algorithm SHA256</code></pre>
+</section>
 <section id="elegir-una-shell" class="level3">
 <h3>Elegir una shell</h3>
 <p>Abre la paleta con <code>Ctrl+Mayús+P</code> y busca la shell. Por defecto se usa PowerShell 7 y, si falta, Windows PowerShell. Para cambiarlo, escribe <code>shell = "pwsh"</code>, <code>"powershell"</code>, <code>"cmd"</code>, <code>"git-bash"</code>, <code>"wsl"</code> o <code>"wsl:Ubuntu"</code> en <code>config.toml</code>. Git Bash requiere Git para Windows. WSL requiere una distribución instalada. PowerShell con PSReadLine y Git Bash admiten bloques de comandos. CMD y WSL abren una sesión básica.</p>
@@ -706,11 +751,80 @@ Get-FileHash .\Midterm-*-windows-x64.msi -Algorithm SHA256</code></pre>
 </section>
 <section id="linux" class="level2">
 <h2>Linux</h2>
+<section id="con-el-gestor-de-paquetes" class="level3">
+<h3>Con el gestor de paquetes</h3>
+<p>Hay repositorios firmados para apt, dnf, zypper y pacman en <code>https://pkg.midudev.com/midterm</code>, para x86_64 y arm64: se instala una vez y las versiones nuevas llegan con las actualizaciones del sistema. Valen en las distribuciones con glibc 2.35 o posterior (Ubuntu 22.04, Debian 12, Fedora 36, openSUSE Tumbleweed, Arch y las de después; RHEL 9 y sus clones no, que tienen la 2.34).</p>
+<p>Debian, Ubuntu y WSL:</p>
+<pre class="sh"><code>sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://pkg.midudev.com/midterm/midterm.gpg | sudo tee /etc/apt/keyrings/midterm.gpg &gt;/dev/null
+echo &quot;deb [signed-by=/etc/apt/keyrings/midterm.gpg] https://pkg.midudev.com/midterm/deb stable main&quot; |
+  sudo tee /etc/apt/sources.list.d/midterm.list
+sudo apt update &amp;&amp; sudo apt install midterm</code></pre>
+<p>Fedora (y RHEL 10):</p>
+<pre class="sh"><code>sudo curl -fsSL -o /etc/yum.repos.d/midterm.repo https://pkg.midudev.com/midterm/rpm/midterm.repo
+sudo dnf install midterm</code></pre>
+<p>openSUSE:</p>
+<pre class="sh"><code>sudo zypper addrepo -f https://pkg.midudev.com/midterm/rpm/midterm.repo
+sudo zypper install midterm</code></pre>
+<p>Arch:</p>
+<pre class="sh"><code>curl -fsSL https://pkg.midudev.com/midterm/midterm.asc | sudo pacman-key --add -
+sudo pacman-key --lsign-key D2757C92046F49C9C3C24C8A718F01D0243D776F
+printf &#39;\n[midterm]\nServer = https://pkg.midudev.com/midterm/arch/$arch\n&#39; | sudo tee -a /etc/pacman.conf
+sudo pacman -Syu midterm</code></pre>
+<p>Al instalar por primera vez, dnf y zypper piden aceptar la clave: tiene que ser la de la huella <code>D275 7C92 046F 49C9 C3C2  4C8A 718F 01D0 243D 776F</code> («Midterm packages <a href="mailto:miduga@gmail.com">miduga@gmail.com</a>»). Con apt, compruébala antes de <code>apt update</code>: <code>gpg --show-keys /etc/apt/keyrings/midterm.gpg</code> tiene que enseñar esa misma huella. Está también en el repositorio, en <a href="https://pkg.midudev.com/midterm/midterm.asc"><code>assets/linux/midterm.asc</code></a>.</p>
+<p>Los paquetes dejan el programa en <code>/usr/bin/midterm</code>, la fuente en <code>/usr/share/midterm/fonts</code>, la entrada del menú, los iconos y la licencia. Piden fontconfig, FreeType, OpenSSL 3 y xkbcommon; las bibliotecas de Wayland y de X11 van como recomendadas (apt, dnf y zypper las instalan por defecto; en Arch son opcionales y un escritorio ya las tiene). En Arch, que ya va por OpenSSL 4, la 3 llega con <code>openssl-3</code>. En WSL la entrada queda en <code>/usr/share/applications</code>, que es donde la busca el menú Inicio.</p>
+</section>
+<section id="sin-repositorio" class="level3">
+<h3>Sin repositorio</h3>
+<p>Cada versión deja también en <a href="https://github.com/midudev/midterm/releases">Releases</a> los mismos paquetes sueltos, un AppImage y un <code>.tar.gz</code>, con sus sumas en <code>SHA256SUMS</code>, firmadas con la misma clave en <code>SHA256SUMS.asc</code>: <code>gpg --verify SHA256SUMS.asc SHA256SUMS</code> (con la clave importada) y luego <code>sha256sum -c SHA256SUMS --ignore-missing</code>. Para AppImage y el binario portátil, el botón de actualización puede sustituir el ejecutable si tienes permiso de escritura y el sistema incluye <code>gpgv</code>. Comprueba la firma y la suma antes de reemplazarlo. Si instalas un paquete del sistema, usa el gestor de tu distribución.</p>
+<table>
+<thead>
+<tr>
+<th>Fichero</th>
+<th>Para</th>
+<th>Instalarlo</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>midterm_&lt;v&gt;-1_amd64.deb</code></td>
+<td>Debian, Ubuntu, WSL</td>
+<td><code>sudo apt install ./midterm_&lt;v&gt;-1_amd64.deb</code></td>
+</tr>
+<tr>
+<td><code>midterm-&lt;v&gt;-1.x86_64.rpm</code></td>
+<td>Fedora, openSUSE</td>
+<td><code>sudo dnf install ./midterm-&lt;v&gt;-1.x86_64.rpm</code> · <code>sudo zypper install ./…</code></td>
+</tr>
+<tr>
+<td><code>midterm-&lt;v&gt;-1-x86_64.pkg.tar.zst</code></td>
+<td>Arch</td>
+<td><code>sudo pacman -U midterm-&lt;v&gt;-1-x86_64.pkg.tar.zst</code></td>
+</tr>
+<tr>
+<td><code>Midterm-&lt;v&gt;-x86_64.AppImage</code></td>
+<td>cualquiera</td>
+<td><code>chmod +x</code> y ejecutarlo</td>
+</tr>
+<tr>
+<td><code>midterm-&lt;v&gt;-linux-x86_64.tar.gz</code></td>
+<td>cualquiera</td>
+<td>descomprimirlo y ejecutar <code>bin/midterm</code></td>
+</tr>
+</tbody>
+</table>
+<p>En arm64 son los mismos con <code>arm64</code> (el <code>.deb</code>) o <code>aarch64</code> (el resto).</p>
+<ul>
+<li><strong>AppImage</strong> lleva dentro OpenSSL y usa del sistema todo lo demás. Monta su contenido con FUSE (<code>fusermount</code>, del paquete <code>fuse3</code>); sin él, <code>APPIMAGE_EXTRACT_AND_RUN=1 ./Midterm-….AppImage</code>. No añade nada al menú.</li>
+<li><strong><code>.tar.gz</code></strong>: <code>bin/</code> y <code>share/</code>, como los deja <code>install-linux.sh</code>; necesita las mismas bibliotecas que el <code>.deb</code> (en Arch, <code>openssl-3</code>).</li>
+</ul>
+</section>
 <section id="desde-el-código" class="level3">
 <h3>Desde el código</h3>
+<p>Usa Rust 1.90 o posterior. El instalador compila con las versiones de <code>Cargo.lock</code>.</p>
 <pre class="sh"><code>sudo apt install build-essential pkg-config libfontconfig-dev libfreetype-dev libssl-dev   # Debian, Ubuntu, WSL
 ./scripts/install-linux.sh                 # compila y lo instala en ~/.local (PREFIX=… para otro sitio)</code></pre>
-<p>Para desinstalarlo, ejecuta <code>./scripts/install-linux.sh --uninstall</code>.</p>
+<p>Para desinstalarlo, ejecuta <code>./scripts/install-linux.sh --uninstall</code>. Conserva las sesiones, los datos de usuario y la configuración. Si instalaste con un <code>PREFIX</code> personalizado, pasa la misma ruta al desinstalar.</p>
 <p>Deja el programa en <code>~/.local/bin/midterm</code>, la fuente Hack en <code>~/.local/share/midterm/fonts</code> (la busca al lado del binario, en <code>../share/midterm/fonts</code>), una entrada en el menú de aplicaciones y el icono.</p>
 <p>En WSL, el menú Inicio de Windows (WSLg) solo lee las entradas de <code>/usr/share/applications</code> y <code>/usr/local/share/applications</code>, y los iconos de <code>/usr/share/icons</code> o con su ruta entera (<code>rdprail-shell/app-list.c</code> de <a href="https://github.com/microsoft/weston-mirror">weston-mirror</a>). Por eso el instalador copia además la entrada a <code>/usr/local/share/applications</code> (pide la contraseña de sudo) y le pone la ruta del icono.</p>
 <p>Al ejecutarse necesita fontconfig, FreeType y OpenSSL, y las bibliotecas de Wayland o las de X11, que carga al arrancar (el mismo binario sirve para los dos). En un WSL recién instalado pueden faltar:</p>

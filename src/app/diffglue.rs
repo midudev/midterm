@@ -86,7 +86,7 @@ impl App {
     }
 
     /// Guarda lo editado en el visor de ficheros. false (con el aviso) si no se ha podido.
-    fn save_page(&mut self) -> bool {
+    pub(super) fn save_page(&mut self) -> bool {
         match self.file_panel.as_mut().map(DiffView::stop_edit) {
             Some(Err(msg)) => {
                 self.toast(msg);
@@ -244,18 +244,46 @@ impl App {
     }
 
     /// Al cerrar la ventana: se guarda lo editado a mano en su panel de cambios y su visor.
-    pub(super) fn save_window_edits(&mut self) {
-        for d in [&mut self.diff, &mut self.file_panel].into_iter().flatten() {
-            let _ = d.stop_edit();
+    pub(super) fn save_window_edits(&mut self) -> Result<(), String> {
+        for d in [&mut self.file_panel, &mut self.diff].into_iter().flatten() {
+            d.stop_edit()?;
         }
+        Ok(())
     }
 
-    /// Al salir de la app: lo mismo en todas las ventanas.
-    pub(super) fn diff_save_on_exit(&mut self) {
-        self.save_window_edits();
-        for d in self.others.iter_mut().flat_map(|w| w.readers_mut()) {
-            let _ = d.stop_edit();
+    /// Si desaparece la última terminal también se cierran los paneles de su ventana.
+    /// Comprobar antes de quitarla para que un conflicto no dependa de poder abrir otra shell.
+    pub(super) fn can_close_terminal(&mut self, id: usize) -> bool {
+        self.tabs.len() != 1
+            || !self.panes.contains_key(&id)
+            || self.tabs[0].root.find_pane(&|other| other != id && self.panes.contains_key(&other)).is_some()
+            || self.can_close_last_tab()
+    }
+
+    pub(super) fn can_close_last_tab(&mut self) -> bool {
+        if self.tabs.len() == 1 {
+            if let Err(message) = self.save_window_edits() {
+                self.toast(message);
+                return false;
+            }
         }
+        true
+    }
+
+    /// Si no se puede salir, dejar delante la ventana que necesita atención.
+    pub(super) fn diff_save_on_exit(&mut self) -> Result<(), String> {
+        let current = self.cur_id();
+        for id in self.window_ids() {
+            self.switch_to(id);
+            if let Err(message) = self.save_window_edits() {
+                self.focus_window();
+                return Err(message);
+            }
+        }
+        if let Some(id) = current {
+            self.switch_to(id);
+        }
+        Ok(())
     }
 
     /// ⌘F, ⌘G y ⌘⇧G con el visor de ficheros enfocado: su buscador (`step`: siguiente o

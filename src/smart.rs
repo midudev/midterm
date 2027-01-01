@@ -1369,6 +1369,7 @@ pub enum NoticePart {
     Close,
     Approve,
     Reject,
+    Always,
 }
 
 /// Un aviso de un agente que no se ve (arriba a la derecha, bajo los botones).
@@ -1397,12 +1398,19 @@ pub struct Notice {
     /// Si es el aviso de que el agente se ha actualizado: lo que trae la versión nueva. No es de
     /// ningún panel (`pane` es `news_key`) y pulsarlo abre las notas.
     pub news: Option<crate::updates::Updated>,
+    /// Si es una petición interactiva de lectura del portapapeles (`OSC 52`): el ID real del panel.
+    pub clipboard: Option<usize>,
 }
 
 /// Clave de los avisos de versión nueva de cada agente en el sitio del panel: no choca con los
 /// de verdad, que se cuentan desde 1.
 pub fn news_key(agent: Agent) -> usize {
     usize::MAX / 2 + agent as usize
+}
+
+/// Clave de los avisos de permiso del portapapeles (OSC 52): no choca con paneles ni novedades.
+pub fn clipboard_key(pane: usize) -> usize {
+    usize::MAX / 4 + pane
 }
 
 pub fn is_news_key(pane: usize) -> bool {
@@ -1415,6 +1423,7 @@ pub struct NoticeHit {
     pub close: Rect,
     pub approve: Option<Rect>,
     pub reject: Option<Rect>,
+    pub always: Option<Rect>,
     pub pane: usize,
 }
 
@@ -1431,6 +1440,8 @@ impl NoticeHit {
             Some(NoticePart::Approve)
         } else if self.reject.is_some_and(|r| r.contains(x, y)) {
             Some(NoticePart::Reject)
+        } else if self.always.is_some_and(|r| r.contains(x, y)) {
+            Some(NoticePart::Always)
         } else if self.card.contains(x, y) {
             Some(NoticePart::Card)
         } else {
@@ -1607,7 +1618,13 @@ pub fn draw_notices(
             (2.0 * dpad_y + dl.len() as f32 * detail_lh + dl.len().saturating_sub(1) as f32 * dlead).round()
         });
         let extra_detail = if detail_box_h > 0.0 { section_gap + detail_box_h } else { 0.0 };
-        let extra_btns = if n.permission { section_gap + btn_h } else { 0.0 };
+        let btn_row_gap = (6.0 * s).round();
+        let has_always = n.permission && n.clipboard.is_some();
+        let extra_btns = if n.permission {
+            section_gap + btn_h + if has_always { btn_row_gap + btn_h } else { 0.0 }
+        } else {
+            0.0
+        };
         let h = base_h + extra_body + extra_detail + extra_btns;
         let y = n.settle(slot_y.round(), now).round();
         slot_y += h + gap;
@@ -1661,7 +1678,8 @@ pub fn draw_notices(
             None => (None, None),
         };
         if a.is_none() && b.is_none() {
-            if let Some(g) = ctx.renderer.icon(Icon::Bot, logo as u32) {
+            let icon = if n.clipboard.is_some() { Icon::Shield } else { Icon::Bot };
+            if let Some(g) = ctx.renderer.icon(icon, logo as u32) {
                 ctx.frame.glyph(L_TOP, &g, lx, ly, theme.fg);
             }
         }
@@ -1689,7 +1707,7 @@ pub fn draw_notices(
         let end = r.x + r.w - pad;
 
         // Arriba: quién y desde dónde; a la derecha, las teclas del atajo (⌘J) centradas con las mayúsculas.
-        let keys = i == 0 && n.news.is_none();
+        let keys = i == 0 && n.news.is_none() && n.clipboard.is_none();
         if keys {
             let head_base = l1 + ctx.fonts.cell(HEAD).baseline;
             let head_cap = ctx.renderer.glyph(ctx.fonts, 'H', HEAD).map_or(head_h * 0.65, |g| g.top);
@@ -1761,6 +1779,7 @@ pub fn draw_notices(
 
         let mut approve_rect = None;
         let mut reject_rect = None;
+        let mut always_rect = None;
         if n.permission {
             let btn_gap = (8.0 * s).round();
             let btn_w = ((r.w - 2.0 * pad - btn_gap) / 2.0).floor();
@@ -1832,6 +1851,29 @@ pub fn draw_notices(
 
             approve_rect = Some(app_r);
             reject_rect = Some(rej_r);
+            if has_always {
+                let alw_r = Rect::new(r.x + pad, cy + btn_h + btn_row_gap, r.w - 2.0 * pad, btn_h);
+                let over_alw = hover.is_some_and(|(hx, hy)| alw_r.contains(hx, hy));
+                let alw_surface = if over_alw {
+                    bg.mix(theme.accent, 0.22)
+                } else {
+                    bg.mix(theme.fg, if theme.dark { 0.065 } else { 0.05 })
+                };
+                let alw_edge = if over_alw {
+                    bg.mix(theme.accent, 0.45)
+                } else {
+                    bg.mix(theme.fg, if theme.dark { 0.13 } else { 0.12 })
+                };
+                ctx.rounded(L_TOP, alw_r, br, alw_edge);
+                let alw_in = Rect::new(alw_r.x + line, alw_r.y + line, alw_r.w - 2.0 * line, alw_r.h - 2.0 * line);
+                ctx.rounded(L_TOP, alw_in, (br - line).max(1.0), alw_surface);
+                let alw_label = ctx.fit(t(S::NoticeAlwaysAllow), alw_r.w - 2.0 * bpad, BTN_FONT);
+                let alw_ty = alw_r.y + ((alw_r.h - btn_fh) / 2.0).round();
+                let alw_fg = if over_alw { theme.accent } else { theme.fg.mix(theme.muted, 0.15) };
+                let lw = ctx.text_width_in(&alw_label, BTN_FONT);
+                ctx.text(L_TOP, alw_r.x + ((alw_r.w - lw) / 2.0).round(), alw_ty, &alw_label, alw_fg, BTN_FONT);
+                always_rect = Some(alw_r);
+            }
             first_perm = false;
         }
 
@@ -1851,7 +1893,7 @@ pub fn draw_notices(
                 ctx.frame.glyph(L_TOP, &g, c.x + o, c.y + o, ink);
             }
         }
-        out.push(NoticeHit { card: r, close: cr, approve: approve_rect, reject: reject_rect, pane: n.pane });
+        out.push(NoticeHit { card: r, close: cr, approve: approve_rect, reject: reject_rect, always: always_rect, pane: n.pane });
     }
     out
 }
