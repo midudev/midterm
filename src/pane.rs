@@ -1691,6 +1691,44 @@ mod tests {
         assert!(tested > 0 || cfg!(not(target_os = "macos")), "macOS trae zsh");
     }
 
+    /// Entrar en una carpeta cuyo `package.json` no acaba nunca (una tubería) no deja el prompt colgado.
+    #[test]
+    #[cfg(unix)]
+    fn a_folder_cannot_hang_the_zsh_prompt() {
+        use std::process::{Command, Stdio};
+        if Command::new("zsh").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (script, pipe, ts) = (dir.path().join("midterm.zsh"), dir.path().join("pipe"), dir.path().join("ts [x]"));
+        std::fs::write(&script, ZSH_INTEGRATION).unwrap();
+        std::fs::create_dir(&pipe).unwrap();
+        std::fs::create_dir(&ts).unwrap();
+        assert!(Command::new("mkfifo").arg(pipe.join("package.json")).status().unwrap().success());
+        std::fs::write(ts.join("package.json"), "{\"devDependencies\": {\"typescript\": \"6\"}}").unwrap();
+        for (folder, tech) in [(&pipe, "js"), (&ts, "ts")] {
+            let mut zsh = Command::new("zsh")
+                .args(["-f", "-i", "-c", "source \"$1\"; tech=; _midterm_tech; print -rn -- \"$tech\"", "zsh"])
+                .arg(&script)
+                .current_dir(folder)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let start = Instant::now();
+            while zsh.try_wait().unwrap().is_none() {
+                if start.elapsed() > Duration::from_secs(10) {
+                    zsh.kill().unwrap();
+                    zsh.wait().unwrap();
+                    panic!("zsh se ha quedado esperando en {}", folder.display());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let out = zsh.wait_with_output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), tech, "{}", folder.display());
+        }
+    }
+
     #[test]
     fn clipboard_queries_reach_the_permission_prompt_only_for_live_output() {
         struct Capture(mpsc::Sender<Event>);

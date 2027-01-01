@@ -274,13 +274,17 @@ _midterm_tech() {
   done
   [[ $tech == js ]] || return 0
   # Del proyecto JS se miran las dos carpetas: en un monorepo el lockfile solo está en la raíz.
-  local f pkg=
+  local f p pkg=
   for d in $dirs; do
     _midterm_has bun.lock bun.lockb bunfig.toml && { tech=bun; return; }
   done
   for d in $dirs; do
     _midterm_has tsconfig.json && { tech=ts; return; }
-    [[ -r $d/package.json ]] && { IFS= read -rd '' f < $d/package.json; pkg+=$f; }
+    # Solo un fichero normal (o un enlace a uno) y de menos de 128 KB: con una tubería o un enlace a
+    # /dev/tty, entrar en la carpeta dejaría el prompt esperando para siempre.
+    for p in $d/package.json(N-.L-131072); do
+      [[ -r $p ]] && { IFS= read -rd '' f < $p; pkg+=$f; }
+    done
   done
   # `"typescript":` en dependencies o devDependencies.
   [[ $pkg == *\"typescript\"[[:space:]]#:* ]] && { tech=ts; return; }
