@@ -208,11 +208,13 @@ Es un `WKWebView` (el motor de Safari, ya en macOS: 0 MB en el `.app` frente a ~
 
 Barra: atrás, adelante, recargar, dirección (clic o `⌘L`; `3000` o `:3000` es `localhost:3000` y `/ruta`, el mismo servidor), abrir fuera y cerrar.
 
-Con la página enfocada, los `⌘` son de midterm salvo los de editar (`⌘C/V/X/A/Z`); `⌘R` recarga, `⌘.` detiene, `⌘+`/`⌘-`/`⌘0` hacen zoom y `⌥⌘I` abre el inspector. Los `target="_blank"` locales se abren en el panel y los de fuera, en tu navegador.
+Con la página enfocada, los `⌘` son de midterm salvo los de editar (`⌘C/V/X/A/Z`); `⌘R` recarga, `⌘.` detiene, `⌘+`/`⌘-`/`⌘0` hacen zoom y `⌥⌘I` abre el inspector. Los `target="_blank"` locales se abren en el panel y los de fuera, en tu navegador, siempre tras un clic: una página no puede abrirlos sola.
 
 #### Conectar un agente por MCP
 
 **Herramientas MCP** está activado por defecto. Permite que los agentes dentro de Midterm lean lo que aparece en otros paneles, incluidos datos sensibles. En macOS también pueden controlar el navegador integrado. Si vas a trabajar con un proyecto o agente que no conoces, desactiva la opción en Preferencias o con `agent_tools = false` antes de abrirlo.
+
+El navegador integrado conserva tus sesiones iniciadas, así que un agente puede actuar en esos sitios como si fueras tú. El texto de una página o de otro panel también puede intentar darle instrucciones: revisa lo que hace donde tus cuentas importen. La barra del navegador muestra **Agente activo** mientras alguno usa la página.
 
 Midterm registra su servidor MCP una vez por usuario en Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, opencode y Pi, si están instalados. Reinicia las sesiones de agente que estuvieran abiertas. Si lo quitas de un agente, Midterm respeta esa decisión salvo que muevas la aplicación. Encontrarás `mcp-agents.json` y `mcp-agents.log` en la carpeta de datos.
 

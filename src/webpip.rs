@@ -206,6 +206,7 @@ impl WebPip {
             back: v.can_back(),
             forward: v.can_forward(),
             error: v.error(),
+            agent: false,
         }
     }
 

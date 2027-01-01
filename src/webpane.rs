@@ -70,6 +70,8 @@ pub struct Info {
     pub back: bool,
     pub forward: bool,
     pub error: Option<String>,
+    /// La está usando un agente.
+    pub agent: bool,
 }
 
 pub struct WebPane {
@@ -115,6 +117,7 @@ impl WebPane {
             back: v.can_back(),
             forward: v.can_forward(),
             error: v.error(),
+            agent: v.driven().is_some(),
         }
     }
 
@@ -382,8 +385,12 @@ impl WebPane {
         }
 
         // La dirección.
-        let field_right = rx + bs - gap - (4.0 * s).round();
-        let field = Rect::new(x + (4.0 * s).round(), by, field_right - (x + (4.0 * s).round()), bs);
+        let mut field_right = rx + bs - gap - (4.0 * s).round();
+        let field_left = x + (4.0 * s).round();
+        if info.agent {
+            field_right = self.draw_agent(ctx, bar, field_left, field_right);
+        }
+        let field = Rect::new(field_left, by, field_right - field_left, bs);
         if field.w > 4.0 * cw {
             self.draw_address(ctx, field, focused, info);
             self.hits.push((field, Hit::Address));
@@ -392,6 +399,27 @@ impl WebPane {
         if let Some(err) = &info.error {
             self.draw_error(ctx, info, err);
         }
+    }
+
+    /// Un agente está usando la página: un punto del color de acento y, si cabe junto a la
+    /// dirección, lo que significa. Va pegado a `right`; devuelve dónde acaba lo que le queda al campo.
+    fn draw_agent(&self, ctx: &mut Ctx, bar: Rect, left: f32, right: f32) -> f32 {
+        let theme = ctx.theme;
+        let (cw, s) = (ctx.fonts.cell_w, ctx.scale);
+        let small = font::UI | font::SMALL;
+        let (dot, gap) = ((6.0 * s).round(), (6.0 * s).round());
+        let label = t(S::WebAgentActive);
+        let text = ctx.text_width_in(label, small).ceil() + gap;
+        // La dirección manda: sin sitio para unas cuantas letras, solo el punto.
+        let text = if right - left - dot - text - 2.0 * gap >= 16.0 * cw { text } else { 0.0 };
+        let x = (right - text - dot - gap).round();
+        let y = (bar.y + (bar.h - dot) / 2.0).round();
+        ctx.rounded(L_PANE_UI, Rect::new(x, y, dot, dot), dot / 2.0, theme.accent);
+        if text > 0.0 {
+            let ty = (bar.y + (bar.h - ctx.fonts.cell(small).h) / 2.0).round();
+            ctx.text(L_PANE_UI, x + dot + gap, ty, label, theme.muted, small);
+        }
+        x - gap
     }
 
     fn draw_address(&mut self, ctx: &mut Ctx, field: Rect, focused: bool, info: &Info) {

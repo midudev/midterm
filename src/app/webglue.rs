@@ -369,6 +369,10 @@ impl App {
         }
         let host = self.gfx.as_ref().and_then(|g| host_view(&g.window));
         let Some(v) = self.webs.get(&id).and_then(|w| w.view.as_ref()) else { return };
+        // Su barra dice que la usa un agente (`webpane::Info::agent`).
+        if v.driven().is_none() {
+            self.redraw_pane(id);
+        }
         v.drive(Instant::now() + DRIVE_FOR);
         if self.web_auto.awake.is_none() {
             self.web_auto.awake = web::Awake::new("An agent is using the browser");
@@ -385,9 +389,12 @@ impl App {
     pub(super) fn web_drive_wake(&mut self) -> Option<Instant> {
         let now = Instant::now();
         let mut next: Option<Instant> = None;
-        for v in self.webs.values().filter_map(|w| w.view.as_ref()) {
+        for (id, v) in self.webs.iter().filter_map(|(id, w)| Some((id, w.view.as_ref()?))) {
             match v.driven() {
-                Some(t) if t <= now => v.release(),
+                Some(t) if t <= now => {
+                    v.release();
+                    self.redraw_pane(*id);
+                },
                 Some(t) => next = Some(next.map_or(t, |n| n.min(t))),
                 None => {},
             }

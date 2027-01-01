@@ -131,11 +131,13 @@ On macOS, hover over a web address in terminal output to see its controls. Click
 
 #### Navigate in the built-in browser
 
-Press `⌘L` to enter an address. Enter `3000` or `:3000` for `localhost:3000`, or a path such as `/settings` to stay on the same server. Use `⌘R` to reload, `⌘.` to stop, `⌘+`, `⌘-` and `⌘0` for zoom, and `⌥⌘I` for the inspector. Standard editing shortcuts go to the page. Local links targeting a new window open in the pane. External ones open in your default browser.
+Press `⌘L` to enter an address. Enter `3000` or `:3000` for `localhost:3000`, or a path such as `/settings` to stay on the same server. Use `⌘R` to reload, `⌘.` to stop, `⌘+`, `⌘-` and `⌘0` for zoom, and `⌥⌘I` for the inspector. Standard editing shortcuts go to the page. Local links targeting a new window open in the pane. External ones open in your default browser, and pages can only open them after a click.
 
 #### Connect an agent with MCP
 
 **Agent tools (MCP)** is on by default. It lets agents running inside Midterm read the output of other panes, including sensitive text. On macOS, agents can also control the built-in browser. Before starting an untrusted agent or project, turn this setting off in Preferences or set `agent_tools = false`.
+
+The built-in browser keeps you signed in between sessions, so an agent can act on those sites as you. Text on a page or in another pane can also try to give the agent instructions, so review what it does where your accounts matter. The browser bar shows **Agent active** while one is using the page.
 
 Midterm registers its MCP server once per user with installed versions of Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, opencode and Pi. Restart existing agent sessions after registration. Removing a registration keeps it removed unless you move the app. Registration logs are in `mcp-agents.json` and `mcp-agents.log` in the data directory.
 
