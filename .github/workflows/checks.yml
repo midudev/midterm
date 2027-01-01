@@ -66,23 +66,22 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: "1.5.0"
-      - name: Test the remote client and relay
+      - name: Prepare Bun tests and check notices for every desktop target
+        run: |
+          bun scripts/licenses.js --check &
+          notices=$!
+          (cd scripts/mcp && bun install --frozen-lockfile) &
+          mcp=$!
+          (cd remote && bun install --frozen-lockfile)
+          wait "$mcp"
+          wait "$notices"
+      - name: Test the remote client, relay, browser tools, downloads and manual
+        run: bun test
+      - name: Build the remote client and relay
         working-directory: remote
-        run: |
-          bun install --frozen-lockfile
-          bun test
-          bun run cf build
-      - name: Test the browser tools
-        working-directory: scripts/mcp
-        run: |
-          bun install --frozen-lockfile
-          bun test
-      - name: Check downloads and manual links
-        run: bun test ./scripts/web.test.js
-      - name: Check notices for every desktop target
-        run: bun scripts/licenses.js --check
+        run: bun run cf build
       - name: Check types and lint
         run: |
-          bun check remote/cloudflare.config.ts remote/wrangler.config.ts
-          bun lint remote/src remote/public remote/test scripts/mcp/*.js scripts/web.test.js scripts/licenses.js
-          bun fmt --check remote/package.json scripts/mcp/package.json scripts/web.test.js scripts/licenses.js remote/public/preferences.js remote/test/preferences.test.js remote/test/sw.test.js
+          bun check scripts/tests.js remote/cloudflare.config.ts remote/wrangler.config.ts
+          bun lint remote/src remote/public remote/test scripts/mcp/*.js scripts/web.test.js scripts/licenses.js scripts/tests.js
+          bun fmt --check remote/package.json scripts/mcp/package.json scripts/web.test.js scripts/licenses.js scripts/tests.js remote/public/preferences.js remote/test/preferences.test.js remote/test/sw.test.js

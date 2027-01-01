@@ -24,7 +24,18 @@ O directamente `./scripts/install.sh`, que compila e instala (o actualiza) `/App
 
 Las compilaciones locales en `release` usan ThinLTO para paralelizar la optimización. Los paquetes de macOS, Linux y Windows usan `production` con LTO completa (con unidades de código en paralelo en la fase previa).
 
-Usa `cargo test` para las pruebas del paquete principal y `cargo test --workspace` para incluir también los demás crates y, en macOS, la prueba con WebKit real. Para medir cuánto tardan los tests, repite el comando sin cambios y separa el tiempo de compilación (`Finished`) del de ejecución (`test result`). Usa `--profile production` para medir el rendimiento o el tamaño de lo que se publica.
+Para probar la aplicación y sus clientes en paralelo, usa Bun 1.5.0 desde la raíz.
+
+```sh
+(cd scripts/mcp && bun install --frozen-lockfile)  # la primera vez y si cambia bun.lock
+bun scripts/tests.js
+```
+
+El comando mide cada grupo y muestra el detalle de los fallos. Añade `--verbose` para ver también las pruebas que pasan. En macOS, WebKit se inicia en paralelo con las pruebas unitarias de Rust. Cargo comparte la compilación y puede hacer esperar a un grupo si ha cambiado el código.
+
+Para acotar una ejecución, usa `cargo test` para el paquete principal, `cargo test --workspace` para todos los crates y `bun test` para la web, el cliente remoto y MCP. Bun excluye las copias de `target/`, las herramientas descargadas del modelo y sus ejecuciones. Las pruebas de instalación, WSL, el vigilante y la evaluación del modelo se ejecutan por separado.
+
+Para medir cuánto tardan los tests, repite el comando sin cambios y separa el tiempo de compilación (`Finished`) del de ejecución (`test result`). Usa `--profile production` para medir el rendimiento o el tamaño de lo que se publica.
 
 **Mientras desarrollas**, `./scripts/watch.sh start` deja un LaunchAgent que reinstala la app con `dev-fast` cada vez que cambia el código, los recursos o la configuración de compilación (también tras reiniciar el Mac). El vigilante usa FSEvents y agrupa los guardados próximos. Si vuelves a editar durante la compilación, compila otra vez al terminar. Avisa cuando acaba o si falla. Si Midterm está abierta no se cierra: la versión nueva se usa al reabrirla. `./scripts/watch.sh stop` lo desactiva, `status` dice si está activo y `log` muestra la salida. Sin argumentos vigila en primer plano.
 

@@ -1,0 +1,3 @@
+[test]
+# Las copias de compilación y las herramientas descargadas incluyen sus propias pruebas.
+pathIgnorePatterns = ["target/**", "model/tools/**", "model/runs/**"]
