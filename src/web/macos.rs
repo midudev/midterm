@@ -5,7 +5,7 @@
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
 use objc2_app_kit::NSView;
@@ -58,6 +58,8 @@ struct Shared {
     bg: Cell<Option<[f32; 4]>>,
     /// Token aleatorio por activación del selector visual (solo válido en `defaultClientWorld`).
     pick_token: RefCell<Option<String>>,
+    /// Las últimas ventanas que ha pedido (`may_open`).
+    opened: RefCell<VecDeque<Instant>>,
 }
 
 /// Lo que manda `CONSOLE_JS` de cada petición, al empezar (`start`) y al acabar (`end`).
@@ -358,7 +360,8 @@ fn on_event(id: usize, ev: ffi::web::Event) {
             send(id, Event::Changed);
         },
         E::Popup(url) => {
-            if !url.is_empty() && url != "about:blank" {
+            let asked = !url.is_empty() && url != "about:blank";
+            if asked && s.is_some_and(|s| may_open(&mut s.opened.borrow_mut(), Instant::now())) {
                 send(id, Event::Popup(url));
             }
         },
@@ -416,6 +419,25 @@ fn on_event(id: usize, ev: ffi::web::Event) {
         },
         E::Focused => send(id, Event::Focused),
     }
+}
+
+/// Lo que separa como mínimo dos ventanas pedidas por una página, y cuántas caben en `OPEN_SPAN`.
+const OPEN_GAP: Duration = Duration::from_millis(500);
+const OPEN_SPAN: Duration = Duration::from_secs(10);
+const OPEN_MAX: usize = 6;
+
+/// La página puede pedir otra ventana ahora. WebKit solo avisa de las que vienen de un gesto, pero
+/// uno solo le vale para pedir muchas durante unos segundos, y las de fuera se abren en el
+/// navegador del usuario.
+fn may_open(opened: &mut VecDeque<Instant>, now: Instant) -> bool {
+    while opened.front().is_some_and(|t| now.saturating_duration_since(*t) >= OPEN_SPAN) {
+        opened.pop_front();
+    }
+    if opened.len() >= OPEN_MAX || opened.back().is_some_and(|t| now.saturating_duration_since(*t) < OPEN_GAP) {
+        return false;
+    }
+    opened.push_back(now);
+    true
 }
 
 /// `rgb(r, g, b)` (o `rgba` opaco), como lo da `getComputedStyle`, de 0 a 1.
@@ -489,6 +511,7 @@ impl Shared {
             refs: Rc::new(Cell::new(0)),
             bg: Cell::new(None),
             pick_token: RefCell::new(None),
+            opened: RefCell::new(VecDeque::new()),
         }
     }
 
@@ -1135,6 +1158,21 @@ mod tests {
         assert_eq!(css_rgb("rgba(10, 10, 10, 0.5)"), None);
         assert_eq!(css_rgb(""), None);
         assert_eq!(css_rgb("color(display-p3 1 0 0)"), None);
+    }
+
+    #[test]
+    fn a_page_cannot_flood_the_browser_with_windows() {
+        let (mut opened, start) = (VecDeque::new(), Instant::now());
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        // Un gesto pide cien seguidas: solo la primera.
+        let burst = (0..100).filter(|i| may_open(&mut opened, at(*i))).count();
+        assert_eq!(burst, 1);
+        // Y sin parar durante un minuto, `OPEN_MAX` cada `OPEN_SPAN`.
+        let minute = (1..600).filter(|i| may_open(&mut opened, at(i * 100))).count();
+        assert_eq!(minute + burst, OPEN_MAX * 6);
+        // Abrir enlaces a mano, uno cada dos segundos, no se nota.
+        let mut opened = VecDeque::new();
+        assert!((0..50).all(|i| may_open(&mut opened, at(i * 2000))));
     }
 
     #[test]

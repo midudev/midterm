@@ -1868,6 +1868,12 @@ impl View {
             if responds(&config, sel!(setUpgradeKnownHostsToHTTPS:)) {
                 let _: () = msg_send![&*config, setUpgradeKnownHostsToHTTPS: false];
             }
+            // Como Safari: `window.open` solo con un gesto del usuario. De serie una app deja que la
+            // página (y los iframes que lleve) pida ventanas cuando quiera.
+            let prefs: *mut AnyObject = msg_send![&*config, preferences];
+            if let Some(p) = prefs.as_ref() {
+                let _: () = msg_send![p, setJavaScriptCanOpenWindowsAutomatically: false];
+            }
             add_console(&config, &delegate, script, console);
             let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(320.0, 240.0));
             let alloc: Allocated<AnyObject> = msg_send![cls, alloc];

@@ -479,8 +479,7 @@ impl App {
                     self.switch_to_pane(pane);
                     self.web_navigate(pane, &url);
                 } else if crate::urls::safe_to_open(&url) {
-                    // Solo web: la página decide el esquema (`smb:`, `vscode:`, `file:`…), y
-                    // `window.open` no necesita un clic.
+                    // Solo web: la página decide el esquema (`smb:`, `vscode:`, `file:`…).
                     platform::open(&url);
                 }
             },

@@ -164,6 +164,7 @@ pub fn main() {
     let stage = Stage::new();
     focus_stays_in_the_terminal(&stage);
     agents_act_without_the_keyboard(&stage);
+    windows_need_a_click(&stage);
     println!("web view: ok");
 }
 
@@ -229,5 +230,29 @@ fn agents_act_without_the_keyboard(s: &Stage) {
     s.js("document.activeElement.blur()");
     s.view.focus();
     assert_eq!(s.js(&act), expected);
+    s.focus_host();
+}
+
+/// Ni la página ni sus iframes abren ventanas solos; un clic en un enlace, sí.
+fn windows_need_a_click(s: &Stage) {
+    let page = "<a href='https://clicked.example/' target=_blank
+        style='position:fixed;left:0;top:100px;width:200px;height:40px;display:block'>link</a>
+        <iframe src=\"data:text/html,<script>setInterval(() => open('https://frame.example/'), 50)</script>\"></iframe>
+        <script>const t = setInterval(() => open('https://page.example/'), 50)</script>";
+    s.page(page);
+    let opened = || -> Vec<String> {
+        let events = s.events.borrow();
+        events.iter().filter_map(|e| if let Event::Popup(u) = e { Some(u.clone()) } else { None }).collect()
+    };
+    pump(QUIET);
+    assert_eq!(opened(), [""; 0]);
+    s.js("clearInterval(t); document.querySelector('iframe').remove()");
+    s.events.borrow_mut().clear();
+    s.click(100.0, 120.0);
+    assert!(pump_until(SOON, || !opened().is_empty()), "a clicked link must open");
+    assert_eq!(opened(), ["https://clicked.example/"]);
+    // Lo que hace un agente cuenta como un gesto: también puede pulsar esos enlaces.
+    s.js("document.querySelector('a').click()");
+    assert!(pump_until(SOON, || opened().len() == 2), "an agent's click must open the link");
     s.focus_host();
 }
