@@ -29,10 +29,10 @@
 
 ### Built for AI coding agents
 
-- **Start from what you want to build.** Launch into a prompt box where you can type (or dictate by voice on macOS), attach files, pick a recent folder, agent, and model, and get moving — or open a regular shell.
+- **Start from what you want to build.** Launch into a prompt box where you can type (or dictate by voice on macOS, using Apple's speech recognition), attach files, pick a recent folder, agent, and model, and get moving — or open a regular shell.
 - **Every agent in one sidebar.** Track running agents across all windows and spaces grouped by project folder, with instant search (`⇧⌘F`), filters (*All*, *Waiting*, *Working*), signed-in account quota rings, and archived conversations. Recognizes **20 agents** out of the box with official SVG logos and process detection: Claude Code, Codex, Antigravity, Gemini CLI, GitHub Copilot CLI, opencode, Amp, Grok Build, Qwen Code, Kiro, Mistral Vibe, Goose, Cline, Kimi, Junie, Kilo Code, MiniMax CLI, Pi, Hermes Agent, and OpenClaw.
 - **Know the second an agent needs you.** Real-time status indicators (including full Claude Code `OSC 7501` support: working, subagents, permission prompts, and turn duration), in-window notices, native OS notifications, and Dock bounce. Press `⌘J` from anywhere to jump straight to the agent waiting on you.
-- **Agents see what you see (built-in MCP).** Agents running inside midterm can read other panes (`list_panes`, `read_pane`) and drive the built-in browser (`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_fill`, `browser_screenshot`, `browser_console`, `browser_network`, `browser_eval`, and more) to inspect their own changes. By default, Midterm registers its MCP server with Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, opencode, and Pi. Turn off **Agent tools (MCP)** in Preferences to block access. Browser tools require macOS.
+- **Agents see what you see (built-in MCP).** Agents running inside midterm can read other panes (`list_panes`, `read_pane`) and drive the built-in browser (`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_fill`, `browser_screenshot`, `browser_console`, `browser_network`, `browser_eval`, and more) to inspect their own changes. By default, Midterm registers its MCP server with Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, opencode, and Pi. The browser keeps your logins between sessions, so an agent misled by a page could act on sites where you are signed in. Turn off **Agent tools (MCP)** in Preferences to block access. Browser tools require macOS.
 - **Local usage analytics.** Midterm reads local logs to show token usage, activity heatmaps, models, projects, and API-equivalent cost (`⇧⌘U`). Those logs stay on your computer.
 - **Account quotas and updates.** To show remaining usage in the sidebar, Midterm can query configured agents and their providers. Installed agents also run their own update commands in the background. Both features are on by default. You can turn off **Agent quotas** and **Keep agents updated** independently in Preferences.
 
@@ -52,7 +52,7 @@
 
 ### Remote control & Stream mode
 
-- **Control from your phone.** Scan a QR code to monitor and control agents and terminals from your phone over 4G or any network — approve or reject prompts in one tap, read live output, queue messages, and get Web Push alerts when away from your desk. End-to-end encrypted (`AES-256-GCM`) via a zero-knowledge Cloudflare Worker relay (self-hostable).
+- **Control from your phone.** Scan a QR code to monitor and control agents and terminals from your phone over 4G or any network — approve or reject prompts in one tap, read live output, queue messages, and get Web Push alerts when away from your desk. Messages are end-to-end encrypted (`AES-256-GCM`) between your computer and your phone. By default they travel through a Cloudflare Worker run by the Midterm maintainer, which sees connection metadata but not their contents. It also serves the phone web app, so use it only if you trust it, or [host your own](remote/README.md). Off until you turn it on.
 - **Stream mode.** Made for demos, recordings, and livestreams: redacts API keys, JWTs, `.env` dumps, and private keys across terminal output, diffs, and previews; enlarges font size; and displays an on-screen keystroke overlay while suppressing password prompts.
 
 ### Native engineering
@@ -104,7 +104,7 @@ Press `Ctrl+Shift+P` to open PowerShell, CMD, Git Bash or WSL. To change the def
 
 Works on **X11**, **Wayland**, and **WSL2** (via WSLg) on `x86_64` and `arm64` (glibc 2.35+: Ubuntu 22.04+, Debian 12+, Fedora 36+, openSUSE Tumbleweed, Arch).
 
-Signed repositories are hosted at `pkg.midudev.com` so updates arrive through your system package manager:
+Signed repositories are hosted at `pkg.midudev.com` so updates arrive through your system package manager. Before you trust the signing key, check that its fingerprint is `D275 7C92 046F 49C9 C3C2 4C8A 718F 01D0 243D 776F`:
 
 <details>
 <summary><strong>Debian, Ubuntu & WSL (apt)</strong></summary>
@@ -112,6 +112,7 @@ Signed repositories are hosted at `pkg.midudev.com` so updates arrive through yo
 ```sh
 sudo install -d -m 0755 /etc/apt/keyrings
 curl -fsSL https://pkg.midudev.com/midterm/midterm.gpg | sudo tee /etc/apt/keyrings/midterm.gpg >/dev/null
+gpg --show-keys --fingerprint /etc/apt/keyrings/midterm.gpg   # compare it with the one above
 echo "deb [signed-by=/etc/apt/keyrings/midterm.gpg] https://pkg.midudev.com/midterm/deb stable main" |
   sudo tee /etc/apt/sources.list.d/midterm.list
 sudo apt update && sudo apt install midterm
@@ -124,7 +125,7 @@ sudo apt update && sudo apt install midterm
 
 ```sh
 sudo curl -fsSL -o /etc/yum.repos.d/midterm.repo https://pkg.midudev.com/midterm/rpm/midterm.repo
-sudo dnf install midterm
+sudo dnf install midterm   # compare the fingerprint before accepting the key
 ```
 
 </details>
@@ -134,7 +135,7 @@ sudo dnf install midterm
 
 ```sh
 sudo zypper addrepo -f https://pkg.midudev.com/midterm/rpm/midterm.repo
-sudo zypper install midterm
+sudo zypper install midterm   # compare the fingerprint before accepting the key
 ```
 
 </details>

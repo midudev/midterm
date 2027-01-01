@@ -66,6 +66,8 @@ Press `⌘E` or click the branch or changes label to see the active repository�
 
 Midterm runs Git on a background thread and renders only visible lines.
 
+When it inspects a repository, Midterm does not run hooks, filters or programs defined by that repository's configuration. Uncommitted changes inside submodules are therefore not counted, and files that go through a repository-defined filter must be staged or discarded from the terminal. Git LFS installed for your user works as usual.
+
 #### Explore project files
 
 **Files** opens with `⇧⌘E` or the Files button at the bottom of the sidebar. The tree starts at the repository root, the current terminal directory outside a repository, or your selected folder on the start screen. It remembers expanded folders per project. File icons identify technologies. Git status letters and colors indicate changes, dots mark affected directories, and ignored paths and `.git` appear dimmed. While visible, the tree refreshes every three seconds, or every twelve seconds in the background. It also refreshes after commands and agent turns and on returning to the window.

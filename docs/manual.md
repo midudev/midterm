@@ -108,6 +108,8 @@ Se recarga al terminar cada comando y al volver a la ventana, y sigue al termina
 
 Solo dibuja lo visible (200 000 líneas cuestan como 20) y pide los cambios a `git` en otro hilo (~15 ms en un repo normal). Sin librerías: `git` y un resaltador propio de ~1000 líneas.
 
+Al consultar un repositorio, Midterm no ejecuta los hooks, filtros ni programas que defina su configuración. Por eso no cuenta los cambios sin confirmar dentro de los submódulos, y los ficheros que pasan por un filtro propio del repositorio se preparan o descartan desde el terminal. Git LFS instalado para tu usuario funciona igual que siempre.
+
 #### Explorar los ficheros del proyecto
 
 **Ficheros** (`⇧⌘E` o el botón «Ficheros» al pie de la barra lateral): el árbol de la carpeta del panel activo en la barra lateral, desde la raíz de su repositorio (o, fuera de uno, desde la carpeta del terminal; en la pantalla de inicio, la elegida en ella). Sigue al panel al cambiar de pestaña o de carpeta y recuerda lo desplegado de cada proyecto.

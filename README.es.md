@@ -29,10 +29,10 @@
 
 ### Hecha para programar con agentes de IA
 
-- **Empieza por lo que quieres hacer.** Al abrirla, escribe (o dicta por voz en macOS) lo que necesitas, adjunta ficheros, elige carpeta reciente, agente y modelo, y se pone en marcha. O abre una terminal de siempre.
+- **Empieza por lo que quieres hacer.** Al abrirla, escribe (o dicta por voz en macOS, con el reconocimiento de voz de Apple) lo que necesitas, adjunta ficheros, elige carpeta reciente, agente y modelo, y se pone en marcha. O abre una terminal de siempre.
 - **Todos tus agentes en una barra lateral.** Sigue todos los agentes abiertos en tus ventanas y espacios agrupados por proyecto, con búsqueda al instante (`⇧⌘F`), filtros (*Todos*, *Esperando*, *Trabajando*), cuota de las cuentas con sesión iniciada y conversaciones archivadas. Reconoce **20 agentes** de serie con sus logos SVG oficiales y detección por proceso: Claude Code, Codex, Antigravity, Gemini CLI, GitHub Copilot CLI, opencode, Amp, Grok Build, Qwen Code, Kiro, Mistral Vibe, Goose, Cline, Kimi, Junie, Kilo Code, MiniMax CLI, Pi, Hermes Agent y OpenClaw.
 - **Entérate al segundo cuando uno te necesita.** Indicadores de estado en vivo (soporte completo de `OSC 7501` en Claude Code: trabajando, subagentes, permisos pendientes y duración del turno), tarjetas en la ventana, avisos nativos del sistema y rebote en el Dock. Pulsa `⌘J` desde cualquier sitio para saltar al agente que te espera.
-- **Tus agentes ven lo mismo que tú (MCP integrado).** Los agentes que corren dentro de midterm pueden leer otros paneles (`list_panes`, `read_pane`) y usar el navegador integrado (`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_fill`, `browser_screenshot`, `browser_console`, `browser_network`, `browser_eval` y más) para comprobar sus propios cambios. Por defecto, Midterm registra su servidor MCP en Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, opencode y Pi. Desactiva **Herramientas MCP** en Preferencias para bloquear el acceso. Las herramientas del navegador requieren macOS.
+- **Tus agentes ven lo mismo que tú (MCP integrado).** Los agentes que corren dentro de midterm pueden leer otros paneles (`list_panes`, `read_pane`) y usar el navegador integrado (`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_fill`, `browser_screenshot`, `browser_console`, `browser_network`, `browser_eval` y más) para comprobar sus propios cambios. Por defecto, Midterm registra su servidor MCP en Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, opencode y Pi. El navegador conserva tus sesiones iniciadas, así que un agente engañado por una página podría actuar en los sitios donde has entrado. Desactiva **Herramientas MCP** en Preferencias para bloquear el acceso. Las herramientas del navegador requieren macOS.
 - **Estadísticas locales.** Midterm lee tus registros locales para mostrarte el consumo de tokens, mapas de actividad, modelos, proyectos y coste equivalente a precio de API (`⇧⌘U`). Esos registros se quedan en tu equipo.
 - **Cuotas y actualizaciones.** Para mostrar la cuota disponible en la barra lateral, Midterm puede consultar a los agentes configurados y a sus proveedores. Los agentes instalados también ejecutan su propia orden de actualización en segundo plano. Ambas funciones están activadas por defecto. Puedes desactivar **Cuotas de los agentes** y **Agentes al día** por separado en Preferencias.
 
@@ -52,7 +52,7 @@
 
 ### Control remoto y modo directo
 
-- **Control desde el móvil.** Escanea un código QR para supervisar y controlar tus agentes y terminales desde el teléfono por 4G o desde cualquier red: aprueba o rechaza permisos con un toque, lee la pantalla en directo, encola mensajes y recibe avisos Web Push cuando no estás delante del equipo. Cifrado de punta a punta (`AES-256-GCM`) a través de un relé en Cloudflare Workers sin acceso a las claves (autoalojable).
+- **Control desde el móvil.** Escanea un código QR para supervisar y controlar tus agentes y terminales desde el teléfono por 4G o desde cualquier red: aprueba o rechaza permisos con un toque, lee la pantalla en directo, encola mensajes y recibe avisos Web Push cuando no estás delante del equipo. Los mensajes van cifrados de punta a punta (`AES-256-GCM`) entre tu equipo y el móvil. Por defecto pasan por un Worker de Cloudflare que mantiene el responsable de Midterm: ve los datos de conexión, pero no el contenido. También sirve la web del móvil, así que úsalo solo si te fías de él o [aloja el tuyo](remote/README.md). Está apagado hasta que lo enciendes.
 - **Modo directo.** Pensado para grabaciones, demos y directos: tapa claves de API, JWTs, volcados de `.env` y claves privadas en la salida, diffs y vistas previas; agranda la tipografía; y muestra en pantalla las teclas que pulsas ocultando contraseñas.
 
 ### Ingeniería nativa
@@ -104,7 +104,7 @@ Pulsa `Ctrl+Mayús+P` y elige PowerShell, CMD, Git Bash o WSL. Para cambiar el p
 
 Funciona en **X11**, **Wayland** y **WSL2** (con WSLg) en `x86_64` y `arm64` (glibc 2.35+: Ubuntu 22.04+, Debian 12+, Fedora 36+, openSUSE Tumbleweed, Arch).
 
-Hay repositorios firmados en `pkg.midudev.com` para recibir actualizaciones desde el gestor de paquetes de tu distribución:
+Hay repositorios firmados en `pkg.midudev.com` para recibir actualizaciones desde el gestor de paquetes de tu distribución. Antes de confiar en la clave de firma, comprueba que su huella es `D275 7C92 046F 49C9 C3C2 4C8A 718F 01D0 243D 776F`:
 
 <details>
 <summary><strong>Debian, Ubuntu y WSL (apt)</strong></summary>
@@ -112,6 +112,7 @@ Hay repositorios firmados en `pkg.midudev.com` para recibir actualizaciones desd
 ```sh
 sudo install -d -m 0755 /etc/apt/keyrings
 curl -fsSL https://pkg.midudev.com/midterm/midterm.gpg | sudo tee /etc/apt/keyrings/midterm.gpg >/dev/null
+gpg --show-keys --fingerprint /etc/apt/keyrings/midterm.gpg   # compárala con la de arriba
 echo "deb [signed-by=/etc/apt/keyrings/midterm.gpg] https://pkg.midudev.com/midterm/deb stable main" |
   sudo tee /etc/apt/sources.list.d/midterm.list
 sudo apt update && sudo apt install midterm
@@ -124,7 +125,7 @@ sudo apt update && sudo apt install midterm
 
 ```sh
 sudo curl -fsSL -o /etc/yum.repos.d/midterm.repo https://pkg.midudev.com/midterm/rpm/midterm.repo
-sudo dnf install midterm
+sudo dnf install midterm   # compara la huella antes de aceptar la clave
 ```
 
 </details>
@@ -134,7 +135,7 @@ sudo dnf install midterm
 
 ```sh
 sudo zypper addrepo -f https://pkg.midudev.com/midterm/rpm/midterm.repo
-sudo zypper install midterm
+sudo zypper install midterm   # compara la huella antes de aceptar la clave
 ```
 
 </details>
