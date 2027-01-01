@@ -13,9 +13,18 @@ O directamente `./scripts/install.sh`, que compila e instala (o actualiza) `/App
 
 ## Mientras desarrollas
 
-Para probarla sin instalar durante el desarrollo, usa `cargo run --profile dev-fast`. Este perfil conserva optimizaciones y reutiliza la compilación anterior al editar código. Para probar la versión de distribución, usa `cargo run --release`.
+| Para qué | Comando | Resultado |
+| --- | --- | --- |
+| Probar un cambio cuanto antes | `cargo fast` | `target/fast/midterm` |
+| Usar la app durante el desarrollo | `cargo run --profile dev-fast` | `target/dev-fast/midterm` |
+| Compilar con las optimizaciones locales | `cargo build --release` | `target/release/midterm` |
+| Medir el binario de distribución | `cargo build --profile production` | `target/production/midterm` |
 
-Usa `cargo test` para las pruebas del paquete principal y `cargo test --workspace` para incluir también los demás crates y, en macOS, la prueba con WebKit real. Para medir cuánto tardan los tests, repite el comando sin cambios y separa el tiempo de compilación (`Finished`) del de ejecución (`test result`). Reserva `--release` para medir rendimiento o tamaño, porque la LTO completa encarece cada recompilación.
+`cargo fast` deja sin optimizar el crate principal. Conserva las dependencias optimizadas y la caché incremental entre ejecuciones. Para usar la terminal a diario, `dev-fast` también optimiza el código de la app. Cada perfil guarda su propia caché. Mantén el mismo perfil al editar para aprovecharla.
+
+Las compilaciones locales en `release` usan ThinLTO para paralelizar la optimización. Los paquetes de macOS y Linux usan `production` con LTO completa y una sola unidad de generación de código.
+
+Usa `cargo test` para las pruebas del paquete principal y `cargo test --workspace` para incluir también los demás crates y, en macOS, la prueba con WebKit real. Para medir cuánto tardan los tests, repite el comando sin cambios y separa el tiempo de compilación (`Finished`) del de ejecución (`test result`). Usa `--profile production` para medir el rendimiento o el tamaño de lo que se publica.
 
 **Mientras desarrollas**, `./scripts/watch.sh start` deja un LaunchAgent que reinstala la app con `dev-fast` cada vez que cambia el código, los recursos o la configuración de compilación (también tras reiniciar el Mac). Avisa con una notificación cuando termina o si falla la compilación. Si Midterm está abierta no se cierra: la versión nueva se usa al reabrirla. `./scripts/watch.sh stop` lo desactiva, `status` dice si está activo y `log` muestra la salida. Sin argumentos vigila en primer plano.
 
@@ -75,7 +84,7 @@ Los títulos de nivel 3 agrupan las funciones por tema y los de nivel 4 crean de
 
 El truco de los bloques: al recibir `133;A`, midterm abre un hipervínculo OSC 8 interno (`midterm:<id>`), que se cierra al ejecutar el comando. Así las celdas del prompt llevan la marca, que se mueve con el texto al hacer scroll, al redimensionar (reflow) y al salir del historial. No hay que llevar la cuenta de números de línea.
 
-Para medir la memoria propia: `cargo run --release --features memstats`.
+Para medir la memoria propia: `cargo run --profile production --features memstats`.
 
 ## Publicar una versión (macOS y Homebrew)
 

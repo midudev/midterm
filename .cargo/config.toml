@@ -8,3 +8,6 @@ MACOSX_DEPLOYMENT_TARGET = "27.0"
 # `RUSTFLAGS` en el entorno reemplaza esta lista; para añadir opciones, repetir esta.
 [build]
 rustflags = ["-C", "llvm-args=-inline-threshold=100"]
+
+[alias]
+fast = "build --profile fast --bin midterm"

@@ -8,8 +8,8 @@
 #   Midterm-<v>-x86_64.AppImage        cualquier distribución con glibc 2.35 o posterior
 #   midterm-<v>-linux-x86_64.tar.gz    el programa y sus ficheros, para descomprimir y usar
 #
-#   scripts/package-linux.sh              compila en release y empaqueta
-#   NO_BUILD=1 scripts/package-linux.sh   con el binario de release que ya haya
+#   scripts/package-linux.sh              compila en production y empaqueta
+#   NO_BUILD=1 scripts/package-linux.sh   reutiliza target/production/midterm
 #
 # Lo usa .github/workflows/linux-packages.yml en un Ubuntu 22.04: se compila en la glibc más
 # antigua que se admite, así vale en las posteriores. Necesita Rust, las cabeceras (ver
@@ -70,13 +70,13 @@ fetch "https://github.com/AppImage/appimagetool/releases/download/$APPIMAGETOOL_
 fetch "https://github.com/AppImage/type2-runtime/releases/download/$RUNTIME_VERSION/runtime-$ARCH" \
   "$RUNTIME_SHA" "$TOOLS/runtime"
 
-[ -n "${NO_BUILD:-}" ] || cargo build --release --locked
+[ -n "${NO_BUILD:-}" ] || cargo build --profile production --locked
 
 # Lo que se instala, como queda en /usr. Las fuentes van en share/midterm/fonts, donde las busca
 # el programa (al lado de bin/).
 rm -rf "$WORK" "$DIST"
 mkdir -p "$STAGE/usr/bin" "$STAGE/usr/share/midterm/fonts" "$STAGE/usr/share/applications" "$DIST"
-install -m755 "$TARGET/release/midterm" "$STAGE/usr/bin/midterm"
+install -m755 "$TARGET/production/midterm" "$STAGE/usr/bin/midterm"
 install -m644 assets/fonts/*.ttf assets/fonts/LICENSE-Hack.md "$STAGE/usr/share/midterm/fonts/"
 install -m644 assets/linux/midterm.desktop "$STAGE/usr/share/applications/"
 install -Dm644 LICENSE "$STAGE/usr/share/licenses/midterm/LICENSE"

@@ -119,25 +119,44 @@ core-foundation = "0.10"
 core-text = "21"
 core-graphics = "0.24"
 
+# ThinLTO paraleliza el enlace de las compilaciones locales optimizadas.
 [profile.release]
 opt-level = 3
-lto = "fat"
-codegen-units = 1
+lto = "thin"
+codegen-units = 16
 panic = "abort"
 strip = true
+
+# Las descargas de macOS y Linux conservan la optimización completa y el tamaño de distribución.
+[profile.production]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
 
 # Las proc-macros y los build scripts no se recortan: en macOS 27 `strip` deja sus dylib
 # inservibles («mis-aligned LINKEDIT string pool») y una compilación limpia falla.
 [profile.release.build-override]
 strip = false
 
-# El vigilante recompila solo las unidades afectadas por cada guardado.
+# Las dependencias se reutilizan entre guardados. Las unidades más pequeñas limitan
+# el trabajo de LLVM al cambiar un módulo de la aplicación.
 [profile.dev-fast]
 inherits = "release"
 opt-level = 2
 lto = "off"
 codegen-units = 16
 incremental = true
+
+[profile.dev-fast.package.midterm]
+opt-level = 1
+codegen-units = 128
+
+# Para comprobar cambios puntuales sin instalar. La app del vigilante sigue optimizada.
+[profile.fast]
+inherits = "dev-fast"
+
+[profile.fast.package.midterm]
+opt-level = 0
 
 [features]
 # Cuenta la memoria que reserva la propia app (para medir); no se usa en la build normal.

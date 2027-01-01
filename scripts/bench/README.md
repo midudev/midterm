@@ -4,9 +4,9 @@ Lanza midterm aislado (su propio `HOME`, sin tu configuración ni tu historial),
 pruebas que hace lo que diga cada escenario, y mide desde fuera. Nada toca la app instalada.
 
 ```sh
-cargo build --release --features bench --target-dir target/bench   # binario con los ganchos
+cargo build --profile production --features bench --target-dir target/bench   # binario con los ganchos
 export BENCH_DIR=/ruta/de/trabajo                                   # por defecto, $TMPDIR/midterm-bench
-BIN=target/bench/release/midterm
+BIN=target/bench/production/midterm
 
 scripts/bench/mem.sh $BIN antes                 # todos los escenarios → $BENCH_DIR/out/antes.tsv
 scripts/bench/mem.sh $BIN despues spinner flood # solo algunos
@@ -16,15 +16,15 @@ scripts/bench/check.sh $BIN                     # CPU y Metal pintan lo mismo, p
 scripts/bench/pix.sh $BIN_A $BIN_B              # dos binarios pintan lo mismo
 ```
 
-Para medir, `--release`: es el binario que se distribuye, pero cada cambio cuesta ~25 s de compilación
-(LTO completa). Para comprobar que algo funciona en la app (capturas, órdenes por `cmd`) basta con
-`cargo build --profile dev-fast --features bench --target-dir target/bench` (~2 s tras un cambio) y
+Para medir la versión distribuida usa `--profile production` (LTO completa). Para probar cambios
+en la app con capturas y órdenes por `cmd`, basta con
+`cargo build --profile dev-fast --features bench --target-dir target/bench` y
 `BIN=target/bench/dev-fast/midterm`.
 
 ## Linux
 
-En Linux, compila con `cargo build --release --features bench --locked` y ejecuta
-`scripts/bench/linux.sh target/release/midterm`. Necesitas Xvfb, xdotool, ImageMagick, Weston
+En Linux, compila con `cargo build --profile production --features bench --locked` y ejecuta
+`scripts/bench/linux.sh target/production/midterm`. Necesitas Xvfb, xdotool, ImageMagick, Weston
 y Perl. La prueba abre pantallas virtuales de X11 y Wayland con un HOME temporal. Compara los
 píxeles enviados al compositor con un repintado completo en cada frame y comprueba la imagen
 al ocultar y restaurar la ventana en X11.
@@ -32,8 +32,8 @@ al ocultar y restaurar la ventana en X11.
 Desde macOS, con la máquina de [desarrollo de Linux](../../docs/linux.md), los comandos son
 
 ```sh
-scripts/linux.sh build --release --features bench --locked
-scripts/linux.sh run sh -c 'scripts/bench/linux.sh "$HOME/target/release/midterm"'
+scripts/linux.sh build --profile production --features bench --locked
+scripts/linux.sh run sh -c 'scripts/bench/linux.sh "$HOME/target/production/midterm"'
 ```
 
 Para comparar dos binarios de Linux compilados con esos mismos parámetros, ejecuta
