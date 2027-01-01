@@ -394,18 +394,18 @@ impl Mic {
         }
     }
 
-    /// Pone la escucha y prepara el motor. `pick` recibe cada búfer en el hilo del audio y dice
+    /// Pone la escucha. `pick` recibe cada búfer en el hilo del audio y dice
     /// qué canal lleva la voz: con varios, solo ese pasa (en mono) a la petición de `feed`; con
-    /// uno, el búfer tal cual.
+    /// uno, el búfer tal cual. Falla si el micrófono se ha desconectado desde `open`.
     pub fn listen(
         &self,
         rate: f64,
         channels: u32,
         feed: Arc<Feed>,
         pick: impl Fn(&Frames) -> usize + Send + Sync + 'static,
-    ) {
+    ) -> Result<(), String> {
         let mono = if channels > 1 { mono_format(rate) } else { None };
-        let Some(pcm) = class(c"AVAudioPCMBuffer") else { return };
+        let pcm = class(c"AVAudioPCMBuffer").ok_or("AVAudioPCMBuffer")?;
         let chans = channels as usize;
         let tap = RcBlock::new(move |buffer: *mut AnyObject, _when: *mut AnyObject| {
             // SAFETY: AVAudioEngine da un `AVAudioPCMBuffer` del formato de la entrada (`chans`
@@ -434,19 +434,17 @@ impl Mic {
             });
             feed.append(feed_buf.as_deref().unwrap_or(buffer));
         });
-        // SAFETY: métodos de `AVAudioEngine` y `AVAudioInputNode`; el bloque de la escucha es
-        // `void (^)(AVAudioPCMBuffer *, AVAudioTime *)` y lo que toca se puede usar desde el hilo
-        // del audio (`Send + Sync`, la petición bajo su cerrojo, el formato solo se lee).
+        // SAFETY: la entrada de un `AVAudioEngine`, que es un `AVAudioNode`; lo que toca el bloque se
+        // puede usar desde el hilo del audio (`Send + Sync`, la petición bajo su cerrojo, el formato
+        // solo se lee).
         unsafe {
             let input: Option<Retained<AnyObject>> = msg_send![&*self.0, inputNode];
-            let Some(input) = input else { return };
-            let none: Option<&AnyObject> = None;
-            let _: () = msg_send![&*input, installTapOnBus: 0usize, bufferSize: 1024u32, format: none, block: &*tap];
-            let _: () = msg_send![&*self.0, prepare];
+            install_tap(&*input.ok_or("inputNode")?, &tap)
         }
     }
 
-    /// Enciende el micrófono.
+    /// Enciende el micrófono. Antes prepara el motor: no se hace aparte porque `prepare` no tiene
+    /// cómo contar un fallo.
     pub fn start(&self) -> Result<(), String> {
         // SAFETY: método de `AVAudioEngine`.
         let started: Result<(), Retained<NSError>> = unsafe { msg_send![&*self.0, startAndReturnError: _] };
@@ -462,6 +460,31 @@ impl Mic {
                 let _: () = msg_send![&*input, removeTapOnBus: 0usize];
             }
             let _: () = msg_send![&*self.0, stop];
+        }
+    }
+}
+
+/// Lo que recibe una escucha: el `AVAudioPCMBuffer` y su `AVAudioTime`.
+type Tap = dyn Fn(*mut AnyObject, *mut AnyObject);
+
+/// Pone `tap` a la salida de `node`. Con la variante que da el error (macOS 27): la otra lanza una
+/// excepción de Objective-C si el micrófono ya no está, y con `panic = "abort"` ni siquiera
+/// `objc2::exception::catch` puede recogerla: cerraría la app.
+///
+/// # Safety
+/// `node` es un `AVAudioNode` y `tap` se puede llamar desde cualquier hilo.
+unsafe fn install_tap(node: &AnyObject, tap: &RcBlock<Tap>) -> Result<(), String> {
+    let none: Option<&AnyObject> = None;
+    let mut error: *mut NSError = std::ptr::null_mut();
+    // SAFETY: lo garantiza quien llama. `error` apunta a un `NSError` del autorelease pool o a nada.
+    unsafe {
+        let ok: bool = msg_send![
+            node, installTapOnBus: 0usize, bufferSize: 1024u32, format: none, error: &mut error, block: &**tap
+        ];
+        match error.as_ref() {
+            _ if ok => Ok(()),
+            Some(e) => Err(e.localizedDescription().to_string()),
+            None => Err("installTapOnBus".into()),
         }
     }
 }
@@ -527,4 +550,31 @@ pub fn feed_file(path: &Path, feed: Arc<Feed>, alive: Arc<AtomicBool>, samples: 
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sin tocar el micrófono: la escucha se pone en un nodo mezclador.
+    #[test]
+    fn a_tap_that_cannot_be_installed_is_an_error_not_an_exception() {
+        let new = |name| -> Retained<AnyObject> {
+            // SAFETY: inicializadores sin argumentos.
+            unsafe { msg_send![class(name).unwrap(), new] }
+        };
+        let (engine, node) = (new(c"AVAudioEngine"), new(c"AVAudioMixerNode"));
+        let tap: RcBlock<Tap> = RcBlock::new(|_: *mut AnyObject, _: *mut AnyObject| {});
+        // SAFETY: un nodo, con un bloque que no hace nada.
+        let install = || unsafe { install_tap(&node, &tap) };
+        // Todavía no es de ningún motor.
+        assert!(install().is_err());
+        // SAFETY: método de `AVAudioEngine`.
+        unsafe {
+            let _: () = msg_send![&*engine, attachNode: &*node];
+        }
+        install().unwrap();
+        // Solo cabe una.
+        assert!(install().is_err());
+    }
 }

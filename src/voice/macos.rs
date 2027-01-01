@@ -418,7 +418,7 @@ impl Voice {
         let level = self.level.clone();
         let chosen = AtomicUsize::new(0);
         // En el hilo del audio: la potencia de cada canal elige el que tiene la voz.
-        mic.listen(rate, channels, self.request.clone(), move |frames| {
+        let listening = mic.listen(rate, channels, self.request.clone(), move |frames| {
             let n = frames.len();
             let power: Vec<f32> = (0..frames.channels())
                 .map(|c| (0..n).map(|i| frames.sample(c, i).powi(2)).sum::<f32>() / n as f32)
@@ -430,6 +430,10 @@ impl Voice {
             meter(&level, loudness(power[c]));
             c
         });
+        if let Err(why) = listening {
+            eprintln!("voice: {why}");
+            return Err(Problem::NoMic);
+        }
         self.engine = Some(mic);
         // La primera tarea, antes de encender el micrófono.
         self.open_task()?;
