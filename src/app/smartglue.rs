@@ -669,7 +669,7 @@ impl App {
             "allow" => {
                 if let Some(p) = self.panes.get(&pane) {
                     let text = self.clipboard.get();
-                    p.write(format(&text).into_bytes());
+                    p.reply(format(&text));
                 }
                 return;
             },

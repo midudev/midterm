@@ -1781,6 +1781,56 @@ impl App {
         ids.into_iter().find(|id| self.panes.get(id).is_some_and(|p| p.agent.is_some()))
     }
 
+    /// Un evento del emulador del panel `pid`.
+    fn term_event(&mut self, pid: usize, e: TermEvent) {
+        let Some(p) = self.panes.get_mut(&pid) else { return };
+        match e {
+            TermEvent::Title(t) => {
+                // Los agentes animan el principio del título mientras trabajan: sin él,
+                // solo hay que repintar cuando cambia lo que dice.
+                let title = Some(crate::pane::clean_title(&t));
+                let block = p.label_meta().1.map(|(id, _)| id);
+                if p.title != title || p.title_block != block {
+                    p.title = title;
+                    p.title_block = block;
+                    self.redraw();
+                }
+            },
+            TermEvent::ResetTitle => {
+                p.title = None;
+                p.title_block = None;
+                self.redraw();
+            },
+            TermEvent::ClipboardStore(_, text) => self.clipboard.set(&text),
+            // La selección primaria es independiente del portapapeles del sistema.
+            TermEvent::ClipboardLoad(ClipboardType::Clipboard, f) => self.request_clipboard_load(pid, f),
+            TermEvent::ColorRequest(i, f) => {
+                let c = {
+                    let s = p.shared.lock();
+                    draw::query_color(i, &self.theme, s.term.colors())
+                };
+                p.reply(f(c.to_rgb()));
+            },
+            TermEvent::TextAreaSizeRequest(f) => {
+                let (cw, ch) =
+                    self.gfx.as_ref().map(|g| (g.fonts.cell_w, g.fonts.cell_h)).unwrap_or((8.0, 16.0));
+                let ws = WindowSize {
+                    num_lines: p.dims.rows as u16,
+                    num_cols: p.dims.cols as u16,
+                    cell_width: cw as u16,
+                    cell_height: ch as u16,
+                };
+                p.reply(f(ws));
+            },
+            TermEvent::Bell if !self.focused => {
+                if let Some(g) = &self.gfx {
+                    g.window.request_user_attention(Some(UserAttentionType::Informational));
+                }
+            },
+            _ => {},
+        }
+    }
+
     /// Mira qué agente hay en el panel (ver `Pane::refresh_agent`) y, si acaba de arrancar, apunta su
     /// proyecto. Devuelve `true` si ha cambiado.
     fn refresh_agent(&mut self, pane: usize) -> bool {
@@ -4861,53 +4911,11 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 self.redraw();
             },
-            UserEvent::Term(pid, e) => {
+            UserEvent::Term(pid, mailbox) => {
                 self.switch_to_pane(pid);
-                let Some(p) = self.panes.get_mut(&pid) else { return };
-                match e {
-                    TermEvent::Title(t) => {
-                        // Los agentes animan el principio del título mientras trabajan: sin él,
-                        // solo hay que repintar cuando cambia lo que dice.
-                        let title = Some(crate::pane::clean_title(&t));
-                        let block = p.label_meta().1.map(|(id, _)| id);
-                        if p.title != title || p.title_block != block {
-                            p.title = title;
-                            p.title_block = block;
-                            self.redraw();
-                        }
-                    },
-                    TermEvent::ResetTitle => {
-                        p.title = None;
-                        p.title_block = None;
-                        self.redraw();
-                    },
-                    TermEvent::ClipboardStore(_, text) => self.clipboard.set(&text),
-                    // La selección primaria es independiente del portapapeles del sistema.
-                    TermEvent::ClipboardLoad(ClipboardType::Clipboard, f) => self.request_clipboard_load(pid, f),
-                    TermEvent::ColorRequest(i, f) => {
-                        let c = {
-                            let s = p.shared.lock();
-                            draw::query_color(i, &self.theme, s.term.colors())
-                        };
-                        p.write(f(c.to_rgb()).into_bytes());
-                    },
-                    TermEvent::TextAreaSizeRequest(f) => {
-                        let (cw, ch) =
-                            self.gfx.as_ref().map(|g| (g.fonts.cell_w, g.fonts.cell_h)).unwrap_or((8.0, 16.0));
-                        let ws = WindowSize {
-                            num_lines: p.dims.rows as u16,
-                            num_cols: p.dims.cols as u16,
-                            cell_width: cw as u16,
-                            cell_height: ch as u16,
-                        };
-                        p.write(f(ws).into_bytes());
-                    },
-                    TermEvent::Bell if !self.focused => {
-                        if let Some(g) = &self.gfx {
-                            g.window.request_user_attention(Some(UserAttentionType::Informational));
-                        }
-                    },
-                    _ => {},
+                // Se vacía aunque el panel ya no esté (recién cerrado, aún se puede reabrir).
+                for e in mailbox.take() {
+                    self.term_event(pid, e);
                 }
             },
         }

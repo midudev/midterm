@@ -1,10 +1,9 @@
 //! Un panel = un PTY con su shell + el estado del terminal (alacritty_terminal).
 
 use std::collections::{HashMap, VecDeque};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::mpsc;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -30,6 +29,9 @@ use crate::guard;
 use crate::scanner::{ProgramState, ScanEvent, Scanner, STATUS_REPLY, VERSION_REPLY};
 
 mod codex;
+mod outbox;
+
+use outbox::{Mailbox, PtyInput};
 
 #[cfg(unix)]
 const ZSHENV: &str = include_str!("../assets/shell/zsh/.zshenv");
@@ -56,8 +58,9 @@ pub enum UserEvent {
     Wakeup(usize),
     /// La shell del panel ha terminado.
     Exited(usize),
-    /// Evento del emulador que necesita al hilo principal.
-    Term(usize, Event),
+    /// Eventos del emulador que necesitan al hilo principal. Va el buzón y no los eventos: hasta que
+    /// se vacía no se manda otro aviso.
+    Term(usize, Arc<Mailbox>),
     /// Nuevo prompt (integración con la shell).
     Prompt(usize),
     /// Un comando ha terminado (o un turno de Claude Code).
@@ -122,19 +125,20 @@ pub enum UserEvent {
 pub struct EventProxy {
     pane: usize,
     proxy: EventLoopProxy<UserEvent>,
-    tx: mpsc::Sender<Vec<u8>>,
+    tx: PtyInput,
+    mailbox: Arc<Mailbox>,
 }
 
 impl EventListener for EventProxy {
     fn send_event(&self, event: Event) {
         match event {
             // Respuestas del terminal (DA, posición del cursor...) vuelven directas al PTY.
-            Event::PtyWrite(s) => {
-                let _ = self.tx.send(s.into_bytes());
-            },
+            Event::PtyWrite(s) => self.tx.reply(s),
             Event::Wakeup | Event::MouseCursorDirty | Event::CursorBlinkingChange => {},
             other => {
-                let _ = self.proxy.send_event(UserEvent::Term(self.pane, other));
+                if self.mailbox.push(other) {
+                    let _ = self.proxy.send_event(UserEvent::Term(self.pane, self.mailbox.clone()));
+                }
             },
         }
     }
@@ -411,7 +415,7 @@ pub struct SpawnOptions {
 
 pub struct Pane {
     pub shared: Arc<FairMutex<Shared>>,
-    tx: mpsc::Sender<Vec<u8>>,
+    tx: PtyInput,
     /// Se suelta en otro hilo (ver `Drop for Pane`): hasta entonces siempre está.
     pty: Option<Pty>,
     pub dirty: Arc<AtomicBool>,
@@ -540,8 +544,8 @@ impl Pane {
         cell: (f32, f32),
         proxy: EventLoopProxy<UserEvent>,
     ) -> std::io::Result<Pane> {
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
-        let listener = EventProxy { pane: id, proxy: proxy.clone(), tx: tx.clone() };
+        let (tx, queue) = PtyInput::new();
+        let listener = EventProxy { pane: id, proxy: proxy.clone(), tx: tx.clone(), mailbox: Default::default() };
         // Lo de la sesión anterior se pinta antes de que arranque la shell: su prompt sale debajo.
         // Los bloques nuevos siguen la numeración de los que vuelven (sus marcas están en el texto).
         let screen = opts.restore.as_ref().map(|r| r.screen.as_slice()).unwrap_or_default();
@@ -615,7 +619,7 @@ impl Pane {
         env.insert("MIDTERM_KEY".into(), mark_key.clone());
         let cwd = opts.cwd.filter(|p| p.is_dir()).or_else(|| Some(config::home_dir()));
         #[cfg(unix)]
-        let (pty, reader, mut writer) = {
+        let (pty, reader, writer) = {
             let mut args = vec!["-l".to_string()];
             if opts.integration && shell_name == "bash" && bash_is_modern(&shell) {
                 if let Some(script) = shell_integration_files().map(|f| f.bash) {
@@ -660,7 +664,7 @@ impl Pane {
             (pty, reader, writer)
         };
         #[cfg(windows)]
-        let (pty, reader, mut writer, shell_name) = Pty::spawn(
+        let (pty, reader, writer, shell_name) = Pty::spawn(
             &shell,
             cwd.as_deref().unwrap_or_else(|| Path::new(".")),
             opts.integration,
@@ -675,11 +679,7 @@ impl Pane {
         let meta_stamp = Arc::new(AtomicU64::new(0));
 
         std::thread::Builder::new().name(format!("pty-write-{id}")).stack_size(64 * 1024).spawn(move || {
-            while let Ok(buf) = rx.recv() {
-                if writer.write_all(&buf).is_err() {
-                    break;
-                }
-            }
+            queue.run(writer);
         })?;
 
         {
@@ -819,8 +819,13 @@ impl Pane {
     pub fn write(&self, bytes: impl Into<Vec<u8>>) {
         let bytes = bytes.into();
         if !bytes.is_empty() {
-            let _ = self.tx.send(bytes);
+            self.tx.send(bytes);
         }
+    }
+
+    /// Contesta a una pregunta del programa. Si no lee su entrada, se pierde (ver `PtyInput::reply`).
+    pub fn reply(&self, bytes: impl Into<Vec<u8>>) {
+        self.tx.reply(bytes);
     }
 
     /// Envía un prompt completo (posiblemente multilínea) al agente o shell del panel y pulsa Enter.
@@ -838,17 +843,17 @@ impl Pane {
             buf.extend_from_slice(b"\x1b[200~");
             buf.extend_from_slice(text.as_bytes());
             buf.extend_from_slice(b"\x1b[201~");
-            let _ = self.tx.send(buf);
+            self.tx.send(buf);
             let tx = self.tx.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(35));
-                let _ = tx.send(vec![b'\r']);
+                tx.send(vec![b'\r']);
             });
         } else {
             let mut buf = Vec::with_capacity(text.len() + 1);
             buf.extend_from_slice(text.as_bytes());
             buf.push(b'\r');
-            let _ = self.tx.send(buf);
+            self.tx.send(buf);
         }
     }
 
@@ -1138,10 +1143,10 @@ fn pty_reader(mut reader: std::fs::File, inbox: &Inbox) {
 /// Un programa acaba de pedir los eventos de foco (modo 1004) en un panel sin foco: se le dice
 /// ya, porque hasta el primer cambio se daría por enfocado (Claude Code en las pestañas de fondo
 /// que reanuda la sesión guardada). Con el candado puesto, como en `Pane::set_focus`.
-fn report_blur(s: &Shared, was: &mut bool, reply: &mpsc::Sender<Vec<u8>>) {
+fn report_blur(s: &Shared, was: &mut bool, reply: &PtyInput) {
     let on = s.term.mode().contains(TermMode::FOCUS_IN_OUT);
     if on && !*was && !s.focused {
-        let _ = reply.send(b"\x1b[O".to_vec());
+        reply.reply(*b"\x1b[O");
     }
     *was = on;
 }
@@ -1172,7 +1177,7 @@ fn reader_loop(
     shared: Arc<FairMutex<Shared>>,
     dirty: Arc<AtomicBool>,
     (activity, reports, meta_stamp): (Arc<AtomicU8>, Arc<AtomicBool>, Arc<AtomicU64>),
-    reply: mpsc::Sender<Vec<u8>>,
+    reply: PtyInput,
     proxy: EventLoopProxy<UserEvent>,
 ) {
     let mut buf = Vec::new();
@@ -1219,12 +1224,8 @@ fn reader_loop(
         // emulador, y nuestras respuestas tienen que llegar antes que la suya (y en orden).
         for ev in &events {
             match ev {
-                ScanEvent::StatusQuery => {
-                    let _ = reply.send(STATUS_REPLY.to_vec());
-                },
-                ScanEvent::VersionQuery => {
-                    let _ = reply.send(VERSION_REPLY.to_vec());
-                },
+                ScanEvent::StatusQuery => reply.reply(STATUS_REPLY),
+                ScanEvent::VersionQuery => reply.reply(VERSION_REPLY),
                 _ => {},
             }
         }
@@ -1367,6 +1368,7 @@ fn reader_loop(
                     s.program_msg = Some(question);
                 }
             }
+            latest(&mut notices);
             reports.store(!s.program.is_empty(), Ordering::Release);
             let now = s.activity() as u8;
             if activity.swap(now, Ordering::AcqRel) != now {
@@ -1394,6 +1396,17 @@ fn reader_loop(
         }
     }
     let _ = proxy.send_event(UserEvent::Exited(id));
+}
+
+/// Deja el último aviso de cada tipo: miles de turnos en una sola lectura del PTY no los ha hecho
+/// ningún programa, y el hilo principal tendría que atenderlos uno a uno.
+fn latest(notices: &mut Vec<UserEvent>) {
+    let kinds: Vec<_> = notices.iter().map(std::mem::discriminant).collect();
+    let mut i = 0;
+    notices.retain(|_| {
+        i += 1;
+        !kinds[i..].contains(&kinds[i - 1])
+    });
 }
 
 /// Borra el terminal entero, pantalla e historial, y deja el cursor arriba (como `clear`).
@@ -1605,6 +1618,7 @@ mod tests {
     use super::*;
     use alacritty_terminal::event::VoidListener;
     use alacritty_terminal::index::{Column, Line, Point};
+    use std::sync::mpsc;
 
     #[test]
     fn bash_loads_the_integration_through_env_in_posix_mode() {
@@ -1713,6 +1727,19 @@ mod tests {
     fn row(t: &Term<VoidListener>, line: i32) -> String {
         let r = &t.grid()[Line(line)];
         (0..t.columns()).map(|c| r[Column(c)].c).collect::<String>().trim_end().to_string()
+    }
+
+    #[test]
+    fn one_notice_of_each_kind_per_read() {
+        let mut n = Vec::new();
+        for i in 0..1000 {
+            n.push(UserEvent::AgentWaiting(1));
+            n.push(UserEvent::AgentDone { pane: 1, ok: i == 999, secs: 0.0 });
+        }
+        n.push(UserEvent::Prompt(1));
+        latest(&mut n);
+        use UserEvent::{AgentDone, AgentWaiting, Prompt};
+        assert!(matches!(n.as_slice(), [AgentWaiting(1), AgentDone { ok: true, .. }, Prompt(1)]));
     }
 
     #[test]
