@@ -33,8 +33,22 @@ if mkdir "$HOME/first" 2>/dev/null; then
 else
   pane=2
 fi
-printf '\033]52;c;?\a'
+# La app procesa ambas consultas en orden. La respuesta de color confirma que
+# la petición de portapapeles de este panel ya está en la cola de avisos.
+printf '\033]52;c;?\a\033]11;?\a'
+if ! IFS= read -r -t 8 -d $'\a' color || [[ $color != $'\033]11;rgb:'* ]]; then
+  touch "$HOME/unexpected"
+  exit 1
+fi
 touch "$HOME/ready$pane"
+if [[ $pane == 2 ]]; then
+  # El siguiente carácter debe llegar después del rechazo, sin respuesta OSC 52.
+  if ! IFS= read -r -t 8 -n 1 key || [[ $key != x ]]; then
+    touch "$HOME/unexpected"
+    exit 1
+  fi
+  touch "$HOME/rejected"
+fi
 while [[ -d "$HOME" && ! -e "$HOME/done" ]]; do
   value=''
   IFS= read -r -t 0.1 -d $'\a' value || true
@@ -65,10 +79,9 @@ window=$(xdotool search --onlyvisible --pid "$app" | head -1)
 xdotool windowfocus "$window"
 xdotool key --clearmodifiers ctrl+alt+d
 wait_file ready2
-sleep 0.6
 # Rechazar el aviso superior (panel 2), aprobar el del panel 1 una sola vez.
-xdotool key --clearmodifiers ctrl+alt+n
-sleep 0.3
+xdotool key --clearmodifiers ctrl+alt+n x
+wait_file rejected
 touch approve
 xdotool key --clearmodifiers ctrl+alt+y
 wait_file granted
