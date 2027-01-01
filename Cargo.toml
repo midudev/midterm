@@ -1,6 +1,6 @@
 [package]
 name = "midterm"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 # La más alta que piden las dependencias (alacritty_terminal → home).
 rust-version = "1.88"
