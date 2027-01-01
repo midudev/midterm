@@ -169,8 +169,9 @@
 <h4>Recuperar la sesión anterior</h4>
 <p><strong>La sesión vuelve al abrir</strong>: al salir (<code>⌘Q</code>, Dock, apagar o cerrar sesión) se guardan ventanas (sitio y tamaño), pestañas, divisiones, paneles inteligentes y lo que mostraba cada terminal (colores y bloques). Al abrir vuelve igual, cada terminal en su carpeta con lo anterior sobre el prompt y una línea tenue «Sesión recuperada · fecha».</p>
 <p>Lo que corría no sigue, pero las conversaciones de Claude Code se reanudan (<code>claude --resume</code> con su id de <code>~/.claude/sessions</code>). Cerrar la última ventana la descarta (solo se recuerda dónde estaba).</p>
+<p><strong>Salir en macOS lo cierra todo</strong> (también al cerrar la última ventana), incluso lo que separaste del terminal: servidores de <code>tmux</code> y <code>screen</code>, procesos con <code>nohup</code> o <code>setsid</code> y demonios de los agentes. Reciben SIGTERM y, a los 3 segundos, SIGKILL los que sigan. Es a propósito: mientras quede alguno, el Dock enseña la app «Ejecutándose en segundo plano». Para que algo siga al salir, no lo arranques desde Midterm (por ejemplo, usa <code>launchd</code>) o déjalo en otra máquina. Cerrar una pestaña, un panel o una ventana, si queda otra, no los toca. En Linux, lo que separas del terminal sigue al salir.</p>
 <p>Se guarda en <code>session/</code>, dentro de la carpeta de datos de cada sistema (ver Configuración). Solo la primera instancia de Midterm recupera y guarda la sesión. Puedes desactivar la restauración con <code>restore_session = false</code>.</p>
-<p>Si Midterm no puede leer la sesión o la guardó una versión incompatible, te avisa y conserva la carpeta sin sobrescribirla. Para empezar de cero, cierra Midterm y mueve <code>session/</code> a un lugar privado. La copia puede contener texto sensible del terminal.</p>
+<p>Si Midterm no puede leer la sesión o la guardó una versión incompatible, te avisa y conserva la carpeta sin sobrescribirla. Para empezar de cero, cierra Midterm y mueve <code>session/</code> a un lugar privado. La copia puede contener texto sensible del terminal. Si dos arranques seguidos se cierran de golpe nada más recuperarla, el siguiente la aparta como <code>session.failed-&lt;fecha&gt;</code> en la misma carpeta, te avisa y empieza de cero.</p>
 </section>
 </section>
 <section id="git-y-ficheros" class="level3">
@@ -183,11 +184,13 @@
 <ul>
 <li><code>↑↓</code>/<code>j k</code> desplazan; <code>n</code>/<code>p</code>, cambio siguiente/anterior; <code>]</code>/<code>[</code> (o <code>⇥</code>), fichero siguiente/anterior.</li>
 <li><code>↩︎</code> pliega el fichero, <code>a</code> pliega o despliega todos y <code>e</code> despliega su contexto.</li>
+<li><code>s</code> acepta (<em>stage</em>) el fragmento marcado en el margen: el que tiene debajo el ratón o, si te mueves con el teclado, el primero que se ve. <code>X</code> lo descarta: la primera vez lo marca en rojo y la segunda lo confirma, porque no se puede deshacer. Un fichero sin seguimiento va a la papelera.</li>
 <li><code>f</code> lo amplía a toda la ventana (con la lista de ficheros) o lo acopla; su borde cambia el ancho.</li>
 <li><code>y</code> copia la ruta, <code>r</code> recarga y <code>Esc</code> cierra; <code>⌘⌥←/→</code> mueven el foco entre terminal y panel.</li>
 <li><code>midterm --diff</code> abre con el panel ya abierto.</li>
 </ul>
 <p>Solo dibuja lo visible (200 000 líneas cuestan como 20) y pide los cambios a <code>git</code> en otro hilo (~15 ms en un repo normal). Sin librerías: <code>git</code> y un resaltador propio de ~1000 líneas.</p>
+<p>Al consultar un repositorio, Midterm no ejecuta los hooks, filtros ni programas que defina su configuración. Por eso no cuenta los cambios sin confirmar dentro de los submódulos, y los ficheros que pasan por un filtro propio del repositorio se preparan o descartan desde el terminal. Git LFS instalado para tu usuario funciona igual que siempre.</p>
 </section>
 <section id="explorar-los-ficheros-del-proyecto" class="level4">
 <h4>Explorar los ficheros del proyecto</h4>
@@ -306,11 +309,12 @@
 <h4>Usar el navegador integrado</h4>
 <p>Es un <code>WKWebView</code> (el motor de Safari, ya en macOS: 0 MB en el <code>.app</code> frente a ~250 de Chromium; sus procesos, ~50 MB con una página sencilla, solo existen desde que abres el primero).</p>
 <p>Barra: atrás, adelante, recargar, dirección (clic o <code>⌘L</code>; <code>3000</code> o <code>:3000</code> es <code>localhost:3000</code> y <code>/ruta</code>, el mismo servidor), abrir fuera y cerrar.</p>
-<p>Con la página enfocada, los <code>⌘</code> son de midterm salvo los de editar (<code>⌘C/V/X/A/Z</code>); <code>⌘R</code> recarga, <code>⌘.</code> detiene, <code>⌘+</code>/<code>⌘-</code>/<code>⌘0</code> hacen zoom y <code>⌥⌘I</code> abre el inspector. Los <code>target="_blank"</code> locales se abren en el panel y los de fuera, en tu navegador.</p>
+<p>Con la página enfocada, los <code>⌘</code> son de midterm salvo los de editar (<code>⌘C/V/X/A/Z</code>); <code>⌘R</code> recarga, <code>⌘.</code> detiene, <code>⌘+</code>/<code>⌘-</code>/<code>⌘0</code> hacen zoom y <code>⌥⌘I</code> abre el inspector. Los <code>target="_blank"</code> locales se abren en el panel y los de fuera, en tu navegador, siempre tras un clic: una página no puede abrirlos sola.</p>
 </section>
 <section id="conectar-un-agente-por-mcp" class="level4">
 <h4>Conectar un agente por MCP</h4>
 <p><strong>Herramientas MCP</strong> está activado por defecto. Permite que los agentes dentro de Midterm lean lo que aparece en otros paneles, incluidos datos sensibles. En macOS también pueden controlar el navegador integrado. Si vas a trabajar con un proyecto o agente que no conoces, desactiva la opción en Preferencias o con <code>agent_tools = false</code> antes de abrirlo.</p>
+<p>El navegador integrado conserva tus sesiones iniciadas, así que un agente puede actuar en esos sitios como si fueras tú. El texto de una página o de otro panel también puede intentar darle instrucciones: revisa lo que hace donde tus cuentas importen. La barra del navegador muestra <strong>Agente activo</strong> mientras alguno usa la página.</p>
 <p>Midterm registra su servidor MCP una vez por usuario en Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, opencode y Pi, si están instalados. Reinicia las sesiones de agente que estuvieran abiertas. Si lo quitas de un agente, Midterm respeta esa decisión salvo que muevas la aplicación. Encontrarás <code>mcp-agents.json</code> y <code>mcp-agents.log</code> en la carpeta de datos.</p>
 <p>En otros agentes, configura como servidor stdio el ejecutable de Midterm con el argumento <code>mcp</code>. Al desactivar la opción se bloquean al momento las llamadas nuevas, incluso en las conexiones abiertas. Se conservan las entradas de configuración de los agentes. Si arrancas con la opción desactivada, Midterm omite el registro y no abre el servidor MCP.</p>
 </section>
@@ -369,6 +373,7 @@
 <p>Clic en código o texto (Markdown, JS/TS, HTML, CSS, Rust, JSON…): lo abre en un visor de midterm donde se edita (<code>ruta:42</code>, en esa línea; hasta 4 MB, los mayores solo lectura), seleccionando con el ratón o <code>⇧</code> y deshaciendo con <code>⌘Z</code>.</p>
 <p>Sus atajos llevan <code>⌘</code>: <code>⌘F</code> busca (<code>⏎</code>/<code>⇧⏎</code> o <code>⌘G</code>/<code>⌘⇧G</code>; clic en el texto vuelve a editar), <code>⌘E</code> amplía o acopla, <code>⌘R</code> recarga sin pisar lo no guardado, <code>⌘S</code> guarda y <code>Esc</code> cierra guardando.</p>
 <p>También guarda al cambiar de fichero, hacer clic en el terminal o salir. Si otro programa cambió o borró el archivo, Midterm mantiene abierto el editor y avisa. Para sobrescribir esa versión o volver a crear el archivo, pulsa Guardar (<code>⌘S</code> en macOS, <code>Ctrl+S</code> en Linux y Windows). Si vuelve a cambiar, Midterm te avisará de nuevo.</p>
+<p>Si al salir queda algo que no se puede guardar, Midterm no se cierra y dice por qué. Vuelve a salir para irte de todos modos: lo editado queda en una copia en <code>recovered/</code>, dentro de la carpeta de datos, y al abrir te avisa. Lo mismo si se apaga el equipo. Un enlace simbólico se edita en su destino si está en el mismo repositorio (o, fuera de uno, en la misma carpeta); si no, es de solo lectura.</p>
 <p>Otros ficheros se abren con su app. En lo que escribes, el clic sigue moviendo el cursor. <code>⌘</code>+clic: en el Finder; <code>⌘⌥</code>+clic: con su app.</p>
 </section>
 <section id="desactivar-la-vista-previa" class="level4">
@@ -428,11 +433,14 @@
 <ol type="1">
 <li>Deja el equipo encendido. Puedes conectarte desde otra red sin abrir puertos.</li>
 <li>Pulsa el icono del móvil arriba a la derecha o elige <strong>Control remoto</strong> en la paleta. Si ya está activo, pulsa <strong>Mostrar QR</strong>.</li>
-<li>Escanea el código QR con la cámara del móvil. En iPhone, elige <strong>Añadir a pantalla de inicio</strong> para recibir avisos.</li>
+<li>Escanea el código QR con la cámara del móvil.</li>
+<li>En iPhone, los avisos solo llegan con la web en la pantalla de inicio. Pulsa <strong>Preparar</strong> en la tarjeta «Avisos» y luego <strong>Compartir › Añadir a pantalla de inicio</strong>. El icono guarda el acceso a tu equipo. Si se abre sin vincular, pega el enlace de <strong>Copiar enlace</strong>.</li>
 </ol>
+<p>El control remoto funciona con una sola copia de Midterm a la vez. Si abres otra, espera su turno y lo toma al cerrar la primera. Si otro equipo usa el mismo enlace, el último que se conecta se queda con los móviles y el anterior te avisa. Para recuperarlos, abre la tarjeta del móvil.</p>
 <section id="aprobar-tareas-desde-el-móvil" class="level4">
 <h4>Aprobar tareas desde el móvil</h4>
 <p>En el móvil ves tus agentes y terminales, primero los que te necesitan, con Aprobar (<code>⏎</code>) y Rechazar (<code>esc</code>) a un toque; dentro de una sesión, la pantalla en vivo con su historial, teclas (<code>esc</code>, <code>tab</code>, flechas, <code>⌃C</code>…), un campo para escribir al agente (si está trabajando, el mensaje va a la cola) y un modo de tecleo directo.</p>
+<p>Aprobar y Rechazar solo aparecen cuando la tarjeta enseña la orden entera. Si es muy larga, el agente la recorta o Midterm no reconoce la pregunta, abre la sesión y responde ahí con las teclas. Mientras un agente espera un permiso no se le mandan mensajes, porque el <code>⏎</code> lo aprobaría: el texto vuelve al campo del móvil.</p>
 <p>«Ajustar al móvil» adapta el panel al ancho del teléfono mientras lo miras y lo devuelve al salir.</p>
 <p>Si un agente te necesita o termina y llevas 45 s sin actividad, llega un aviso al móvil (no si tienes la web delante).</p>
 </section>
@@ -444,7 +452,8 @@
 </section>
 <section id="cifrado-y-desvinculación" class="level4">
 <h4>Cifrado y desvinculación</h4>
-<p><strong>El QR y el enlace dan control completo de tus terminales.</strong> Mantenlos en privado. El modo directo oculta el QR y bloquea la copia del enlace. La web elimina la clave de la barra de direcciones al abrirse. Los mensajes viajan cifrados de punta a punta con AES-256-GCM.</p>
+<p><strong>El QR y el enlace dan control completo de tus terminales.</strong> Mantenlos en privado. El modo directo oculta el QR y bloquea la copia del enlace. La web elimina la clave de la barra de direcciones al abrirse. Los mensajes viajan cifrados de punta a punta con AES-256-GCM. El relé no recibe la clave, pero sirve la web que la usa: elige uno de confianza.</p>
+<p>Si el reloj del móvil va mal, la web usa la hora del equipo. Si falta un mensaje por el camino, la conexión empieza de nuevo.</p>
 <p>Mientras esté activo, el Mac no se duerme solo (<code>caffeinate -i</code>).</p>
 <p>Cuando es posible, el navegador guarda una clave no exportable en IndexedDB. Si bloqueas el almacenamiento, la vinculación dura mientras mantengas la pestaña abierta y no hay avisos push. La aplicación guarda la vinculación en <code>remote.json</code> en la carpeta de datos en macOS y Linux. Windows usa <code>remote.dat</code> protegido por DPAPI. Usa <code>MIDTERM_REMOTE_RELAY</code> para elegir tu propio relé HTTPS de confianza.</p>
 </section>
@@ -723,9 +732,9 @@ stream_font_size = 18.0    # tamaño del texto con el modo directo
 <p>En <strong>fish</strong>, añade a <code>~/.config/fish/config.fish</code>:</p>
 <pre class="fish"><code>set -g __mt_k $MIDTERM_KEY; set -e MIDTERM_KEY
 function __mt_prompt --on-event fish_prompt; printf &#39;\e]133;A\a&#39;; end
-function __mt_pre --on-event fish_preexec; printf &#39;\e]133;C;k=%s;cmd=%s\a&#39; &quot;$__mt_k&quot; (string replace -ra &#39;[[:cntrl:]]&#39; &#39; &#39; -- &quot;$argv&quot;); end
+function __mt_pre --on-event fish_preexec; printf &#39;\e]133;C;k=%s;cmdline_url=%s\a&#39; &quot;$__mt_k&quot; (string escape --style=url -- &quot;$argv&quot;); end
 function __mt_post --on-event fish_postexec; printf &#39;\e]133;D;%s\a&#39; $status; end</code></pre>
-<p>La orden de cada bloque va firmada con la clave que midterm da a cada panel en <code>MIDTERM_KEY</code> (<code>k=</code>): sin ella no entra en el historial de ↑ ni en «Repetir la última», para que lo que se muestra en el terminal (un <code>cat</code>, otra máquina por ssh) no pueda colar órdenes.</p>
+<p>La orden de cada bloque va firmada con la clave que midterm da a cada panel en <code>MIDTERM_KEY</code> (<code>k=</code>): sin ella no entra en el historial de ↑ ni en «Repetir la última», para que lo que se muestra en el terminal (un <code>cat</code>, otra máquina por ssh) no pueda colar órdenes. Va codificada (<code>cmdline_url=</code>) para conservar los saltos de línea. Si tienes en fish el fragmento de una versión anterior (con <code>cmd=</code>), cámbialo por este: con aquel, «Repetir último comando» solo deja la orden escrita, sin ejecutarla, porque no sabe si tenía varias líneas.</p>
 <p>En macOS y Linux, <strong>bash 4.4 o posterior</strong> también marca el inicio y el fin de cada comando. El bash 3.2 incluido en macOS abre la terminal sin bloques. El prompt de Midterm, las sugerencias y el resaltado en la línea de comandos requieren zsh.</p>
 </section>
 <section id="windows" class="level2">
