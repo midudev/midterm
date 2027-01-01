@@ -180,20 +180,32 @@ fn tilde(p: &Path) -> String {
     }
 }
 
-/// El `git` a usar. Al abrir la app desde el Finder el PATH es el mínimo, así que se prueba
-/// también Homebrew. `/usr/bin/git` sin las Command Line Tools abriría su instalador.
-#[cfg(windows)]
+/// Solo rutas absolutas. En Windows Git Bash también puede estar instalado
+/// sin que el usuario haya incluido Git en el PATH de las aplicaciones.
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn git_bin() -> Option<&'static str> {
     static BIN: OnceLock<Option<String>> = OnceLock::new();
     BIN.get_or_init(|| {
-        platform::which("git.exe")
-            .or_else(|| platform::git_bash()?.parent().map(|p| p.join("git.exe")).filter(|p| p.is_file()))
-            .and_then(|p| p.into_os_string().into_string().ok())
+        #[cfg(windows)]
+        let bin = platform::which("git.exe")
+            .or_else(|| platform::git_bash()?.parent().map(|p| p.join("git.exe")).filter(|p| p.is_file()));
+        #[cfg(target_os = "linux")]
+        let bin = {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            std::env::split_paths(&path)
+                .chain([PathBuf::from("/usr/local/bin"), PathBuf::from("/usr/bin")])
+                .filter(|dir| dir.is_absolute())
+                .map(|dir| dir.join("git"))
+                .find(|p| crate::home::is_exec(p))
+        };
+        bin.and_then(|p| p.into_os_string().into_string().ok())
     })
     .as_deref()
 }
 
-#[cfg(unix)]
+/// Al abrir la app desde el Finder el PATH es el mínimo, así que se prueba
+/// también Homebrew. `/usr/bin/git` sin las Command Line Tools abriría su instalador.
+#[cfg(target_os = "macos")]
 pub(crate) fn git_bin() -> Option<&'static str> {
     static BIN: OnceLock<Option<&'static str>> = OnceLock::new();
     *BIN.get_or_init(|| {
@@ -213,7 +225,7 @@ pub(crate) fn git_bin() -> Option<&'static str> {
 }
 
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let bin = git_bin().ok_or(t(S::GitMissing))?;
+    let bin = git_bin().ok_or_else(|| t(if cfg!(target_os = "macos") { S::GitMissingMac } else { S::GitMissing }))?;
     let out = crate::os::command(bin)
         .arg("--no-optional-locks")
         .arg("-C")
@@ -996,6 +1008,26 @@ pub fn apply_hunk(root: &Path, file: &FileDiff, hi: usize, stage: bool) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_git_reads_a_new_project_in_a_path_with_spaces() {
+        if git_bin().is_none() {
+            #[cfg(target_os = "linux")]
+            assert!(!Path::new("/usr/bin/git").is_file(), "system Git was not detected");
+            #[cfg(windows)]
+            assert!(platform::which("git.exe").is_none(), "Git for Windows was not detected");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("mi proyecto");
+        std::fs::create_dir(&dir).unwrap();
+        git(&dir, &["init", "-q"]).unwrap();
+        let name = "midterm prueba.rs";
+        std::fs::write(dir.join(name), "fn main() {}\n").unwrap();
+        let changes = load(1, &dir);
+        assert!(changes.error.is_none(), "{:?}", changes.error);
+        assert!(changes.files.iter().any(|f| f.path == name && f.status == Status::Untracked && f.added == 1));
+    }
 
     const SAMPLE: &str = "diff --git a/src/a.ts b/src/a.ts
 index 1111111..2222222 100644

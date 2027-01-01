@@ -369,7 +369,8 @@ strings! {
     BranchNone => "No other branches", "No hay más ramas";
 
     // ── Changes (git diff) ──
-    GitMissing => "git isn't available (install the Command Line Tools)", "git no está disponible (instala las Command Line Tools)";
+    GitMissing => "Couldn’t find Git. Check your installation and PATH.", "No se encuentra Git. Comprueba la instalación y el PATH.";
+    GitMissingMac => "git isn't available (install the Command Line Tools)", "git no está disponible (instala las Command Line Tools)";
     NotARepo => "Not a git repository", "No es un repositorio git";
     LargeFile => "Large file ({} MB)", "Fichero grande ({} MB)";
     BinaryFile => "Binary file", "Fichero binario";
