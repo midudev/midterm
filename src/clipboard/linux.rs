@@ -1,6 +1,6 @@
 //! Linux: el portapapeles de Wayland o el de X11, según con qué se ha abierto la ventana (en
-//! WSLg, Wayland; Windows lo comparte con los dos). En Wayland hace falta la conexión de la
-//! ventana, así que hasta que hay una (`attach`) no se puede copiar ni pegar.
+//! WSLg, Wayland; Windows lo comparte con los dos). En Wayland hace falta la conexión de las
+//! ventanas, así que hasta que se abre la primera (`attach`) no se puede copiar ni pegar.
 //!
 //! Solo texto: los ficheros copiados en el gestor de ficheros llegan como sus rutas, y las
 //! imágenes las lee cada programa (Claude Code con Ctrl+V, que pasa tal cual a la terminal).
@@ -15,15 +15,15 @@ pub struct Clipboard {
 }
 
 impl Clipboard {
-    /// Conecta con el portapapeles de la ventana (la primera que se abre).
-    pub fn attach(&self, window: &winit::window::Window) {
+    /// Conecta con el portapapeles del servidor gráfico (al abrir la primera ventana).
+    pub fn attach(&self, el: &winit::event_loop::ActiveEventLoop) {
         let mut board = self.board.borrow_mut();
         if board.is_none() {
-            *board = ffi::clipboard::Clipboard::new(window);
+            *board = ffi::clipboard::Clipboard::new(el.owned_display_handle());
         }
     }
 
-    /// Lo suelta antes de que se cierre la conexión con el servidor gráfico (al salir).
+    /// Lo suelta al salir, para que su hilo acabe con la conexión todavía en marcha.
     pub fn release(&self) {
         self.board.borrow_mut().take();
     }

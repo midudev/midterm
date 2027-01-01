@@ -646,8 +646,8 @@ impl App {
             window.set_outer_position(p);
         }
         windows::keep_window_still(&window);
-        // En Linux el portapapeles va con la conexión de la ventana (Wayland o X11).
-        self.clipboard.attach(&window);
+        // En Linux el portapapeles va con la conexión de las ventanas (Wayland o X11).
+        self.clipboard.attach(el);
         let renderer = Renderer::new(&window).map_err(|e| i18n::tf(S::RendererFailed, &[&e]))?;
         let scale = window.scale_factor() as f32;
         let fonts = Fonts::load(self.cfg.font_family.as_deref(), self.font_size(), scale, self.cfg.line_height)?;

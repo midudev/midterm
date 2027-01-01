@@ -5,7 +5,7 @@ use super::Paste;
 pub struct Clipboard;
 
 impl Clipboard {
-    pub fn attach(&self, _window: &winit::window::Window) {}
+    pub fn attach(&self, _el: &winit::event_loop::ActiveEventLoop) {}
     pub fn release(&self) {}
 
     pub fn set(&self, text: &str) {

@@ -19,7 +19,7 @@ pub struct Clipboard;
 
 impl Clipboard {
     /// macOS no necesita la ventana: el portapapeles es del sistema.
-    pub fn attach(&self, _window: &winit::window::Window) {}
+    pub fn attach(&self, _el: &winit::event_loop::ActiveEventLoop) {}
 
     pub fn release(&self) {}
 
