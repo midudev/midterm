@@ -91,7 +91,7 @@ Los datos de sesión están en `%LOCALAPPDATA%\midterm`. La clave de vinculació
 Usa Rust estable 1.90 o posterior para MSVC, las herramientas de compilación de Visual Studio con C++ para la arquitectura elegida y el SDK de Windows. Ejecuta en la raíz del proyecto con PowerShell.
 
 ```powershell
-cargo test --workspace --locked --no-fail-fast -- --test-threads=1
+cargo test --workspace --locked --no-fail-fast
 cargo run --locked -- --shell powershell
 .\scripts\package-windows.ps1 -Arch x64 -Step Build
 .\scripts\test-windows.ps1 -Arch x64

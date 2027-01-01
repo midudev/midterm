@@ -100,10 +100,16 @@ unset bridge
     $log = $p.StandardError.ReadToEndAsync()
     try {
         $until = [DateTime]::UtcNow.AddSeconds(25)
+        $ready = $false
         while (!$p.HasExited -and [DateTime]::UtcNow -lt $until) {
-            if ((Test-Path $shot) -and (Get-Item $shot).Length -gt 30000) { break }
+            $p.Refresh()
+            if ($p.MainWindowHandle -ne [IntPtr]::Zero -and (Test-Path $shot) -and (Get-Item $shot).Length -gt 30000) {
+                $ready = $true
+                break
+            }
             Start-Sleep -Milliseconds 100
         }
+        if (!$ready) { throw "No frame ($Mode, $Shell)" }
         if ($mcp) {
             $until = [DateTime]::UtcNow.AddSeconds(25)
             while (!(Test-Path "$root\panes.json") -and !$p.HasExited -and [DateTime]::UtcNow -lt $until) {
@@ -125,9 +131,8 @@ unset bridge
             if ($reply.result.content[0].text -notmatch 'midterm-bridge-42') { throw "MCP read failed: $reply" }
             Write-Host "MCP listed and read terminal $($listing.you) through named pipes"
         }
-        Start-Sleep -Seconds 2
-        if ($p.HasExited -or !(Test-Path $shot)) { throw "No frame ($Mode, $Shell)" }
-        [void]$p.CloseMainWindow()
+        # Cada frame reescribe el PPM. Comprobar el ultimo cuando termine el proceso.
+        if (!$p.CloseMainWindow()) { throw "Closing the terminal failed ($Mode, $Shell)" }
         if (!$p.WaitForExit(10000)) { throw 'Closing the terminal timed out' }
         if ($p.ExitCode -ne 0) { throw "Window exited with $($p.ExitCode)" }
         $bytes = [IO.File]::ReadAllBytes($shot)

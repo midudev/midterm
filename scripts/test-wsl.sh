@@ -53,6 +53,8 @@ if [ "$(id -u)" = 0 ] && [ -z "${DROPPED:-}" ]; then
   mount --bind /mnt/wslg/version /proc/version
 
   # Los programas de Windows: apuntan cómo se les llama.
+  # Las variables se leen al ejecutar el programa de prueba.
+  # shellcheck disable=SC2016
   shim='#!/bin/sh
 { line=$0
   for a in "$@"; do line="$line «$(printf "%s" "$a" | tr "\n" " ")»"; done
@@ -96,19 +98,41 @@ for _ in $(seq 50); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 0.1; done
 DISPLAY=:99 weston --backend=x11 --renderer=pixman --width=1280 --height=800 --socket=wayland-0 \
   --xwayland --idle-time=0 >"$OUT/weston.log" 2>&1 &
 WESTON=$!
-trap 'kill $WESTON $XVFB 2>/dev/null' EXIT
+APP=
+trap '
+  if [ -n "$APP" ]; then kill "$APP" 2>/dev/null || true; fi
+  kill "$WESTON" "$XVFB" 2>/dev/null || true
+' EXIT
 for _ in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/wayland-0" ] && [ -S /tmp/.X11-unix/X0 ] && break; sleep 0.1; done
 keys() { DISPLAY=:99 xdotool "$@"; }
 
 FAIL=0
 ok() { echo "  ✓ $1"; }
 ko() { echo "  ✗ $1"; FAIL=1; }
-expect() { grep -qF -- "$2" "$WSL_CALLS" && ok "$1" || ko "$1: falta «$2»"; }
+expect() {
+  # Las llamadas de la app a Windows terminan en otros hilos.
+  for _ in {1..100}; do
+    if grep -qF -- "$2" "$WSL_CALLS"; then ok "$1"; return; fi
+    sleep 0.05
+  done
+  ko "$1: falta «$2»"
+}
+
+wait_file() {
+  for _ in {1..200}; do
+    if [ -e "$1" ] && { [ "${2:-}" != --nonempty ] || [ -s "$1" ]; }; then return; fi
+    kill -0 "$APP" 2>/dev/null || break
+    sleep 0.05
+  done
+  echo "No llegó $1" >&2
+  return 1
+}
 
 # Una captura entera y con algo pintado (la app la reescribe en cada frame).
 shot() {
-  sleep 0.5
-  for _ in $(seq 10); do
+  for _ in {1..20}; do
+    # La segunda captura debe incluir un frame posterior a la orden escrita.
+    if [ -n "${2:-}" ] && [ ! "$RUN/now.ppm" -nt "$2" ]; then sleep 0.1; continue; fi
     cp "$RUN/now.ppm" "$RUN/$1.ppm" 2>/dev/null || true
     python3 - "$RUN/$1.ppm" <<'PY' && return 0
 import sys
@@ -121,55 +145,66 @@ except (OSError, ValueError):
 sys.exit(magic != b'P6' or maximum != b'255' or len(px) != w * h * 3 or
          len(set(px[i:i+3] for i in range(0, len(px), 3 * 997))) < 4)
 PY
-    sleep 0.2
+    sleep 0.1
   done
   return 1
 }
 
-cmd() { rm -f "$RUN/cmd-done"; printf '%s\n' "$1" >"$RUN/cmd"; for _ in $(seq 50); do [ -e "$RUN/cmd-done" ] && break; sleep 0.1; done; }
+cmd() {
+  rm -f "$RUN/cmd-done"
+  printf '%s\n' "$@" >"$RUN/cmd.tmp"
+  mv "$RUN/cmd.tmp" "$RUN/cmd"
+  wait_file "$RUN/cmd-done"
+}
 
 start() {
   RUN="$OUT/$1"; mkdir -p "$RUN/home"
+  # Bash señala cuándo está listo para recibir teclas dentro del PTY.
+  echo 'PROMPT_COMMAND=": > ~/ready"' >"$RUN/home/.bash_profile"
   shift
   env "$@" HOME="$RUN/home" BENCH_OUT="$RUN" MIDTERM_SCREENSHOT_NOW="$RUN/now.ppm" SHELL=/bin/bash \
     "$BIN" >"$RUN/log" 2>&1 &
   APP=$!
-  for _ in $(seq 100); do [ -s "$RUN/now.ppm" ] && break; sleep 0.1; done
+  wait_file "$RUN/now.ppm" --nonempty
 }
 
-stop() { cmd quit; sleep 1; kill $APP 2>/dev/null || true; wait $APP 2>/dev/null || true; }
+stop() {
+  cmd quit
+  for _ in {1..100}; do
+    kill -0 "$APP" 2>/dev/null || break
+    sleep 0.05
+  done
+  if kill -0 "$APP" 2>/dev/null; then ko "la aplicación no cerró"; kill "$APP" || true; fi
+  wait "$APP" || ko "la aplicación terminó con error"
+  APP=
+}
 
 # Abre un terminal, le da el foco con un clic, escribe una orden y pulsa Ctrl+Alt+, (⌥⌘,: la
 # configuración, que se abre en el Bloc de notas).
 type_and_open_config() {
   cmd "do newtab"
-  sleep 1.5
+  wait_file "$RUN/home/ready"
   keys mousemove 700 450 click 1
-  sleep 0.3
-  keys type --delay 30 'echo hola desde wsl > ~/tecleado'
+  keys type --delay 5 'echo hola desde wsl > ~/tecleado'
   keys key Return
-  for _ in $(seq 30); do [ -s "$RUN/home/tecleado" ] && break; sleep 0.1; done
-  [ "$(cat "$RUN/home/tecleado" 2>/dev/null)" = "hola desde wsl" ] && ok "llegan las teclas al terminal" || ko "no llegan las teclas"
-  shot 1-terminal || true
+  wait_file "$RUN/home/tecleado" --nonempty
+  if [ "$(<"$RUN/home/tecleado")" = "hola desde wsl" ]; then ok "llegan las teclas al terminal"; else ko "no llegan las teclas"; fi
+  shot 1-terminal "$RUN/home/tecleado" || ko "no pinta el terminal"
   keys key ctrl+alt+comma
-  sleep 1
 }
 
 WINPATH=/mnt/c/Windows:/mnt/c/Windows/System32:/mnt/c/Windows/System32/WindowsPowerShell/v1.0
-winrun() { printf '%s' "$RUN" | tr / '\\'; }
+winrun() { printf '%s' "${RUN//\//\\}"; }
 
 echo "1. Terminal de Windows (Wayland, Windows en el PATH)"
 start 1-terminal WSL_DISTRO_NAME=Ubuntu WSL_INTEROP=/run/WSL/1_interop WSLENV=WT_SESSION:WT_PROFILE_ID: \
   WT_SESSION=0 WAYLAND_DISPLAY=wayland-0 DISPLAY=:0 PATH="$PATH:$WINPATH"
-shot 0-inicio && ok "pinta la ventana" || ko "no pinta"
+if shot 0-inicio; then ok "pinta la ventana"; else ko "no pinta"; fi
 if DISPLAY=:0 xdotool search --class midterm >/dev/null 2>&1; then ko "la ventana es de X11 y debería ser de Wayland"; else ok "la ventana es de Wayland"; fi
 type_and_open_config
-cmd "open https://midu.dev/?a=1&b=2"
-cmd "open /mnt/c/Users/midu/informe.pdf"
-cmd "opentext $RUN/home/notas.txt"
-cmd "reveal /mnt/c/Users/midu/informe.pdf"
-cmd "notify Claude ha terminado|Revisa «midterm» & lo demás"
-sleep 1.5
+cmd "open https://midu.dev/?a=1&b=2" "open /mnt/c/Users/midu/informe.pdf" \
+  "opentext $RUN/home/notas.txt" "reveal /mnt/c/Users/midu/informe.pdf" \
+  "notify Claude ha terminado|Revisa «midterm» & lo demás"
 expect "Ctrl+Alt+, abre la configuración en el Bloc de notas" "notepad.exe «\\\\wsl.localhost\\Ubuntu$(winrun)\\home\\.config"
 expect "URL al navegador de Windows" 'explorer.exe «https://midu.dev/?a=1&b=2»'
 expect "fichero de C: con su ruta de Windows" 'explorer.exe «C:\Users\midu\informe.pdf»'
@@ -183,12 +218,10 @@ echo "2. appendWindowsPath=false y sin WSL_DISTRO_NAME (X11, por XWayland)"
 cp "$WSL_CALLS" "$RUN/calls.log"
 : >"$WSL_CALLS"
 start 2-sin-path DISPLAY=:0 PATH="$PATH:/mnt/winbin"
-shot 0-inicio && ok "pinta la ventana" || ko "no pinta"
+if shot 0-inicio; then ok "pinta la ventana"; else ko "no pinta"; fi
 if DISPLAY=:0 timeout 10 xdotool search --sync --class midterm >/dev/null; then ok "la ventana es de X11"; else ko "no hay ventana de X11"; fi
 type_and_open_config
-cmd "open /mnt/c/Users/midu/informe.pdf"
-cmd "notify Hola|desde WSL"
-sleep 1.5
+cmd "open /mnt/c/Users/midu/informe.pdf" "notify Hola|desde WSL"
 expect "Bloc de notas desde C: (no está en el PATH)" "/mnt/c/Windows/System32/notepad.exe «\\\\wsl.localhost\\Ubuntu$(winrun)\\home\\.config\\midterm\\config.toml»"
 expect "la ruta, por wslpath" 'wslpath -w'
 expect "Explorador desde C:" '/mnt/c/Windows/explorer.exe «C:\Users\midu\informe.pdf»'

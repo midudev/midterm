@@ -45,11 +45,21 @@ jobs:
           persist-credentials: false
 
       - name: Native MSVC toolchain
+        id: rust
         run: |
-          rustup toolchain install stable-${{ matrix.target }} --profile minimal --no-self-update
+          # En CI se aprovecha el Rust estable de la imagen. Para distribuir se actualiza.
+          $toolchain = 'stable-${{ matrix.target }}'
+          $options = @('--profile', 'minimal', '--no-self-update')
+          if ($env:GITHUB_REF_TYPE -ne 'tag' -and $env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') {
+            $options += '--no-update'
+          }
+          rustup toolchain install $toolchain @options
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          "RUSTUP_TOOLCHAIN=stable-${{ matrix.target }}" >> $env:GITHUB_ENV
-          rustc +stable-${{ matrix.target }} -vV
+          "RUSTUP_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+          $info = rustc "+$toolchain" -vV
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $info
+          "version=$($info[0].Split(' ')[1])" >> $env:GITHUB_OUTPUT
 
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
@@ -57,11 +67,13 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
             target/debug
+            target/production
             target/${{ matrix.target }}/production
-          key: windows-${{ matrix.target }}-${{ hashFiles('Cargo.lock', '.cargo/config.toml') }}-${{ github.ref_type }}
+          key: windows-${{ matrix.target }}-${{ github.ref_type }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', '.cargo/config.toml') }}
+          restore-keys: windows-${{ matrix.target }}-${{ github.ref_type }}-${{ steps.rust.outputs.version }}-
 
       - name: Test native shells, IPC and renderer
-        run: cargo test --workspace --locked --no-fail-fast -- --test-threads=1
+        run: cargo test --workspace --locked --no-fail-fast
 
       - name: Open a real Linux shell through WSL and ConPTY
         if: matrix.arch == 'x64'
