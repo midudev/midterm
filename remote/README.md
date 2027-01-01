@@ -32,6 +32,9 @@ Equipo (midterm) ──wss──▶ Worker /ws/<sala> ──▶ Durable Object �
 - Si el saludo llega con más de dos minutos de diferencia, el equipo contesta `clock` con su hora,
   cifrada y atada a ese saludo, y no abre sesión. La web corrige la suya, sin tocar el reloj del
   móvil, y saluda otra vez. Con un Midterm de antes, que calla, la web avisa a los diez segundos.
+- Una sala tiene un solo equipo. Al conectarse otro, el relé cierra al anterior con 4001, y ese no
+  vuelve hasta que alguien abre la tarjeta del móvil. Las copias de Midterm de un mismo usuario no
+  llegan a eso: se turnan con `remote.lock`, junto a `remote.json`.
 - El relé antepone ocho bytes de identificador al enviar al equipo y los retira en el sentido
   contrario. Los frames de texto comunican presencia y avisos. Se admiten hasta ocho móviles
   por sala. Escribir requiere tener visible el panel elegido. Para aprobar o rechazar desde la
@@ -96,6 +99,10 @@ Queda en `https://midterm-remote.<tu-subdominio>.workers.dev`. Entra en el plan 
 
 El plan gratuito da 100 000 peticiones al día para toda la cuenta, que son dos millones de
 mensajes. Si lo usas, baja `DAY_LIMITS.messages` para que una sola sala no lo agote.
+
+Despliega el relé antes de publicar una versión nueva de Midterm. La web nueva entiende a las
+versiones anteriores, pero los avisos de las nuevas solo los abre un service worker reciente: el
+móvil lo actualiza al abrir la web.
 
 ### Si el relé es público
 
