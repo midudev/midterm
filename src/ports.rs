@@ -188,10 +188,9 @@ fn listeners() -> Vec<Port> {
         // del ejecutable con que se lanzó.
         let process = args
             .first()
-            .and_then(|a| a.rsplit('/').next())
+            .map(|a| program_name(a))
             .filter(|a| !a.is_empty() && !a.contains(' '))
             .map_or_else(|| pname.clone(), str::to_string);
-        let cwd = crate::pane::process_cwd(p.pid);
         let mut ancestors = vec![p.pid];
         while let Some(&pp) = parent.get(ancestors.last().unwrap()) {
             if pp <= 1 || ancestors.len() > 64 || ancestors.contains(&pp) {
@@ -199,6 +198,10 @@ fn listeners() -> Vec<Port> {
             }
             ancestors.push(pp);
         }
+        #[cfg(unix)]
+        let cwd = crate::pane::process_cwd(p.pid);
+        #[cfg(windows)]
+        let cwd = crate::pane::windows::ancestor_cwd(&ancestors);
         let system = is_system(&path);
         let devtools = is_devtools(&args);
         for s in socks {
@@ -258,14 +261,17 @@ fn listeners_under(roots: &[u32]) -> Vec<Port> {
         }
         let path = os::pid_path(pid).unwrap_or_default();
         let args = os::args(pid);
-        let fallback = path.rsplit('/').next().unwrap_or("").to_string();
+        let fallback = program_name(&path).to_string();
         let command = command_label(&args, &fallback);
         let process = args
             .first()
-            .and_then(|a| a.rsplit('/').next())
+            .map(|a| program_name(a))
             .filter(|a| !a.is_empty() && !a.contains(' '))
             .map_or(fallback, str::to_string);
+        #[cfg(unix)]
         let cwd = crate::pane::process_cwd(pid);
+        #[cfg(windows)]
+        let cwd = crate::pane::windows::ancestor_cwd(&chain);
         let system = is_system(&path);
         let devtools = is_devtools(&args);
         for s in socks {
@@ -606,10 +612,10 @@ fn clean(s: &str) -> String {
 pub fn command_label(args: &[String], name: &str) -> String {
     const RUNTIMES: &[&str] = &["node", "bun", "deno", "ruby", "php", "java", "tsx", "ts-node", "npx", "bunx"];
     let Some(first) = args.first() else { return name.to_string() };
-    let base = first.rsplit('/').next().unwrap_or(first);
+    let base = program_name(first);
     let runtime = RUNTIMES.contains(&base) || base.starts_with("python");
     let script = args.get(1).is_some_and(|a| {
-        a.contains('/') || [".js", ".mjs", ".cjs", ".ts", ".py", ".rb", ".php"].iter().any(|e| a.ends_with(e))
+        a.contains('/') || (cfg!(windows) && a.contains('\\')) || [".js", ".mjs", ".cjs", ".ts", ".py", ".rb", ".php"].iter().any(|e| a.ends_with(e))
     });
     let rest: Vec<String> = if runtime && script {
         args[1..].iter().map(|a| short_arg(a)).collect()
@@ -625,7 +631,28 @@ pub fn command_label(args: &[String], name: &str) -> String {
     }
 }
 
+pub fn program_name(path: &str) -> &str {
+    #[cfg(windows)]
+    {
+        let base = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        if base.get(base.len().saturating_sub(4)..).is_some_and(|ext|
+            [".exe", ".cmd", ".bat"].iter().any(|e| ext.eq_ignore_ascii_case(e))) {
+            return &base[..base.len() - 4];
+        }
+        base
+    }
+    #[cfg(unix)]
+    path.rsplit('/').next().unwrap_or(path)
+}
+
 fn short_arg(a: &str) -> String {
+    #[cfg(windows)]
+    let normalized;
+    #[cfg(windows)]
+    let a = if a.contains('\\') {
+        normalized = a.replace('\\', "/");
+        normalized.as_str()
+    } else { a };
     if !a.contains('/') {
         return a.to_string();
     }
@@ -819,6 +846,14 @@ mod tests {
         assert_eq!(p.ancestors, vec![child.id(), me]);
         drop(child.stdin.take());
         let _ = child.wait();
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn labels_use_windows_executable_and_script_names() {
+        let args = [r"C:\Program Files\nodejs\node.exe", r"C:\src\project\node_modules\vite\bin\vite.js", "--host"].map(String::from);
+        assert_eq!(command_label(&args, "node.exe"), "vite --host");
+        assert_eq!(program_name(r"D:\Bun\bin\bun.EXE"), "bun");
     }
 
     #[test]

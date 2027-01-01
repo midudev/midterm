@@ -672,8 +672,12 @@ fn probe(agent: Agent, path: &Path, home: &Path) -> Reading {
             } else {
                 "https://api.kimi.com/coding/v1/usages"
             };
+            #[cfg(unix)]
+            let curl = PathBuf::from("/usr/bin/curl");
+            #[cfg(windows)]
+            let curl = platform::system32().join("curl.exe");
             let quota = query(
-                Path::new("/usr/bin/curl"),
+                &curl,
                 &["-q", "-fsS", "--max-time", "8", "-H", "@-", url],
                 move |mut input, output| {
                     writeln!(input, "Authorization: Bearer {token}").ok()?;

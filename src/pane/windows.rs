@@ -217,6 +217,16 @@ impl Drop for Pty {
     }
 }
 
+/// Aprovecha la cadena que los paneles ya han calculado al leer la tabla.
+pub fn ancestor_cwd(ancestors: &[u32]) -> Option<PathBuf> {
+    let dir = {
+        let map = directories().lock().unwrap();
+        ancestors.iter().find_map(|pid| map.get(pid).and_then(Weak::upgrade))?
+    };
+    let path = dir.lock().unwrap().clone();
+    Some(path)
+}
+
 pub fn process_cwd(mut pid: u32) -> Option<PathBuf> {
     // Solo se atribuyen carpetas de los paneles de esta instancia. Las órdenes
     // heredan la última carpeta que comunicó la shell en una marca autenticada.

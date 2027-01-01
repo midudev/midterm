@@ -38,7 +38,7 @@ impl Service {
         let ts = dirs
             .iter()
             .filter_map(|dir| dir.parent().map(|p| p.join("lib")))
-            .chain(dirs.iter().cloned().filter(|_| cfg!(windows)))
+            .chain(dirs.iter().filter(|_| cfg!(windows)).cloned())
             .chain(paths.map(PathBuf::from))
             .filter_map(|p| outside(p.join(TYPESCRIPT)))
             .find(|p| p.is_file())?;

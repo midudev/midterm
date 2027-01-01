@@ -200,10 +200,16 @@ impl Sampler {
                 name: fixed.name.clone(),
                 command: fixed.command.clone(),
                 app: fixed.app.clone(),
+                #[cfg(unix)]
                 cwd: crate::pane::process_cwd(pid).filter(|c| c.as_os_str() != "/"),
+                #[cfg(windows)]
+                cwd: crate::pane::windows::ancestor_cwd(&ancestors),
                 ancestors,
                 cpu,
+                #[cfg(unix)]
                 mem: ffi::proc::footprint(pid as i32).unwrap_or(task.resident),
+                #[cfg(windows)]
+                mem: task.resident,
                 started: SystemTime::UNIX_EPOCH + Duration::from_micros(start_us),
                 suspended: info.stopped,
                 system: fixed.system,
@@ -252,7 +258,7 @@ fn read_fixed(pid: u32, info: &ffi::proc::Info) -> Fixed {
 /// y `pbi_name` se corta a 32 letras. Los shells de login empiezan por `-` (`-zsh`).
 fn display_name(args: &[String], path: &str, comm: &str) -> String {
     let base =
-        |s: &str| s.trim_end_matches('/').rsplit('/').next().unwrap_or(s).trim_start_matches('-').trim().to_string();
+        |s: &str| crate::ports::program_name(s.trim_end_matches('/')).trim_start_matches('-').trim().to_string();
     args.first()
         .map(|a| base(a))
         .filter(|s| !s.is_empty())

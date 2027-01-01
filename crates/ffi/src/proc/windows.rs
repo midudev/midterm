@@ -223,30 +223,52 @@ pub fn all_pids() -> Vec<u32> {
     tree().into_iter().map(|(pid, _)| pid).collect()
 }
 
-pub fn children(parent: u32) -> Vec<u32> {
-    tree().into_iter().filter_map(|(pid, ppid)| (ppid == parent && pid != parent).then_some(pid)).collect()
+/// Enumerar todo Windows una vez por cada nodo del árbol de terminales es
+/// cuadrático. Esta caché solo sirve para descubrir hijos. La identidad y el
+/// estado de cada candidato se consultan siempre desde el handle del proceso.
+fn with_children<T>(f: impl FnOnce(&HashMap<u32, Vec<u32>>) -> T) -> T {
+    type Children = HashMap<u32, Vec<u32>>;
+    thread_local! {
+        static TABLE: std::cell::RefCell<Option<(Instant, Children)>> = const { std::cell::RefCell::new(None) };
+    }
+    TABLE.with_borrow_mut(|cache| {
+        if cache.as_ref().is_none_or(|(time, _)| time.elapsed() >= Duration::from_millis(100)) {
+            let mut rows = Children::new();
+            for (pid, parent) in tree() {
+                if pid != parent {
+                    rows.entry(parent).or_default().push(pid);
+                }
+            }
+            *cache = Some((Instant::now(), rows));
+        }
+        f(&cache.as_ref().unwrap().1)
+    })
 }
 
-/// Descendientes de la shell o de un lanzador, primero los más próximos. El grupo
-/// sirve para identificar el agente, nunca para autorizar una petición ni matar procesos.
+pub fn children(parent: u32) -> Vec<u32> {
+    with_children(|rows| rows.get(&parent).cloned().unwrap_or_default())
+}
+
+/// Descendientes de la shell o de un lanzador, primero los más próximos.
 pub fn group(root: i32) -> Vec<i32> {
-    let mut rows = tree();
-    let mut pids = vec![root];
-    let mut i = 0;
-    while i < pids.len() && pids.len() < 128 {
-        let parent = pids[i] as u32;
-        rows.retain(|&(pid, ppid)| {
-            if parent != ppid {
-                return true;
+    with_children(|rows| {
+        let mut pids = vec![root];
+        let mut i = 0;
+        while i < pids.len() {
+            if let Some(children) = rows.get(&(pids[i] as u32)) {
+                for &pid in children {
+                    if pids.len() >= 128 {
+                        return pids;
+                    }
+                    if !pids.contains(&(pid as i32)) {
+                        pids.push(pid as i32);
+                    }
+                }
             }
-            if pid != root as u32 && pid != parent {
-                pids.push(pid as i32);
-            }
-            false
-        });
-        i += 1;
-    }
-    pids
+            i += 1;
+        }
+        pids
+    })
 }
 
 pub fn cpu_times() -> Option<CpuTimes> {
