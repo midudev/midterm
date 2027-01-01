@@ -526,11 +526,7 @@ impl App {
         if let Some(target) = self.agent_in_active_tab() {
             // Mientras espera una respuesta (un permiso), el Enter del final la daría por ti: el
             // mensaje se queda en la cola y sale cuando acabe el turno.
-            let waiting = self.panes.get(&target).is_some_and(|p| {
-                crate::agentstatus::status(&p.shared.lock(), p.agent, Instant::now())
-                    .is_some_and(|st| st.state == crate::agentstatus::State::Waiting)
-            });
-            if waiting {
+            if self.pane_waiting(target) {
                 let queued = self.queue.push(target, prompt);
                 self.toast(i18n::t(if queued { S::WebPickQueued } else { S::QueueFull }));
                 self.redraw();

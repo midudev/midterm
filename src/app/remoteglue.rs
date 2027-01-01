@@ -573,7 +573,7 @@ impl App {
             },
             (None, None) => agentstatus::state_text(&st).to_string(),
         };
-        if let Some(r) = &self.remote.link {
+        if let Some(r) = self.remote.link.as_ref().filter(|_| crate::notify::allow_push(pane)) {
             let title = clip_push(&title, 120);
             let body = clip_push(&body, 500);
             let tag = format!("p{pane}");

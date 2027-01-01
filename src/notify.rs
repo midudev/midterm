@@ -61,6 +61,12 @@ pub fn send(pane: usize, title: &str, body: &str) {
     }
 }
 
+/// ¿Cabe otro aviso del panel en el móvil? Llevan su propia cuenta: los del equipo no se la gastan.
+pub fn allow_push(pane: usize) -> bool {
+    static PUSHED: Mutex<Vec<(usize, Instant)>> = Mutex::new(Vec::new());
+    allow(&mut PUSHED.lock().unwrap_or_else(|e| e.into_inner()), pane, Instant::now())
+}
+
 /// ¿Cabe otro aviso del panel? Si cabe, queda apuntado.
 fn allow(sent: &mut Vec<(usize, Instant)>, pane: usize, now: Instant) -> bool {
     sent.retain(|(_, at)| now.saturating_duration_since(*at) < WINDOW);
