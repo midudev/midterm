@@ -1862,7 +1862,7 @@ pub fn draw_tab_bar(
     let front = if shown.lifted { L_TOP } else { L_UI };
     if let Some(p) = shown.highlight.filter(|p| p.w >= 1.0) {
         let r = tab_radius(&p);
-        let edge = if shown.placeholder.is_some() { theme.accent } else { theme.fg.mix(theme.border, 0.65) };
+        let edge = if shown.placeholder.is_some() { theme.accent } else { theme.selected_border() };
         ctx.rounded(front, p, r, edge);
         let inner = Rect::new(p.x + line, p.y + line, (p.w - 2.0 * line).max(0.0), (p.h - 2.0 * line).max(0.0));
         ctx.rounded(front, inner, (r - line).max(0.0), active_fill);

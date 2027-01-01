@@ -372,6 +372,11 @@ impl Theme {
         t
     }
 
+    /// Borde de lo seleccionado: la pestaña activa y la tarjeta con el foco llevan el mismo.
+    pub fn selected_border(&self) -> Color {
+        self.border.mix(self.fg, 0.35)
+    }
+
     /// Geist — «Vercel Dark» (https://vercel.com/geist/terminal).
     pub fn dark() -> Theme {
         let h = |s| Color::hex(s).unwrap();

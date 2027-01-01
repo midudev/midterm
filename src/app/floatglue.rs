@@ -1043,8 +1043,8 @@ pub(super) fn draw_chrome(
     let clip_before = ctx.frame.intersect_clip([f.x, f.y, f.w, f.h]);
     let radius = (RADIUS_PT * s).round();
     let line = s.round().max(1.0);
-    // El borde, discreto: con el foco apenas más claro que el de las demás.
-    let edge = if c.focused { theme.border.mix(theme.fg, 0.08) } else { theme.border };
+    // Con el foco, el mismo borde que la pestaña activa.
+    let edge = if c.focused { theme.selected_border() } else { theme.border };
     let head = theme.chrome.mix(theme.fg, if theme.dark { 0.03 } else { 0.035 });
     ctx.rounded(L_TERM, f, radius, edge);
     let inner = Rect::new(f.x + line, f.y + line, f.w - 2.0 * line, f.h - 2.0 * line);

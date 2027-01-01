@@ -513,9 +513,9 @@ impl WebPip {
             ctx.rounded(L_TOP, sh, radius + sp * 0.5, Color([0.0, 0.0, 0.0, alpha]));
         }
 
-        // El marco de las tarjetas (`floatglue::draw_chrome`): borde discreto, cabecera y debajo
+        // El marco de las tarjetas (`floatglue::draw_chrome`): borde, cabecera y debajo
         // el contenido con el fondo del terminal y las esquinas de abajo redondeadas.
-        let edge = if self.focused { theme.border.mix(theme.fg, 0.08) } else { theme.border };
+        let edge = if self.focused { theme.selected_border() } else { theme.border };
         let head = opaque(theme.chrome.mix(theme.fg, if theme.dark { 0.03 } else { 0.035 }));
         let bg = opaque(theme.bg);
         ctx.rounded(L_TOP, rect, radius, edge);
