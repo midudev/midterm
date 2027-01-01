@@ -141,6 +141,7 @@ fn main() {
             "--shell" => {
                 let Some(shell) = args.next() else { std::process::exit(2) };
                 if let Err(e) = pane::windows::resolve(&shell) {
+                    ffi::win32::attach_cli();
                     eprintln!("midterm: {e}");
                     std::process::exit(2);
                 }
@@ -151,12 +152,18 @@ fn main() {
             "--ports" => panels.push(smart::Kind::Ports),
             "--procs" | "--processes" => panels.push(smart::Kind::Procs),
             "--version" | "-V" => {
+                #[cfg(windows)]
+                ffi::win32::attach_cli();
                 println!("midterm {}", env!("CARGO_PKG_VERSION"));
                 return;
             },
             "--help" | "-h" => {
+                #[cfg(windows)]
+                ffi::win32::attach_cli();
                 use_config_language();
                 println!("midterm {}\n\n{}", env!("CARGO_PKG_VERSION"), i18n::t(i18n::S::CliHelp));
+                #[cfg(windows)]
+                println!("  --shell   pwsh | powershell | cmd | git-bash | wsl[:distro] | <.exe>");
                 return;
             },
             // macOS añade -psn_* al abrir desde el Finder en versiones antiguas.

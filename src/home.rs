@@ -120,7 +120,22 @@ const LAUNCHERS: &[Launcher] = &[
 
 impl Launcher {
     /// La orden para la shell: el agente, sus opciones y el mensaje (si hay).
-    fn command(&self, prompt: &str, full: bool, model: Option<&str>) -> String {
+    fn command(&self, prompt: &str, full: bool, model: Option<&str>, _shell: &str) -> String {
+        #[cfg(windows)]
+        let through_ps = _shell == "cmd" && [prompt, model.unwrap_or("")].iter()
+            .any(|s| crate::pane::windows::argument("cmd", s).is_none());
+        #[cfg(windows)]
+        let quote_arg = |s: &str| {
+            if through_ps {
+                crate::pane::windows::powershell_literal(s)
+            } else if matches!(_shell, "pwsh" | "powershell" | "cmd") {
+                crate::pane::windows::argument(_shell, s).expect("validated shell argument")
+            } else {
+                quote(s)
+            }
+        };
+        #[cfg(unix)]
+        let quote_arg = quote;
         let mut cmd = self.bin.to_string();
         if full {
             cmd.push(' ');
@@ -133,13 +148,13 @@ impl Launcher {
                     cmd.push(' ');
                     cmd.push_str(f);
                     cmd.push(' ');
-                    cmd.push_str(&quote(m));
+                    cmd.push_str(&quote_arg(m));
                 },
                 ModelFlag::Equals(f) => {
                     cmd.push(' ');
                     cmd.push_str(f);
                     cmd.push('=');
-                    cmd.push_str(&quote(m));
+                    cmd.push_str(&quote_arg(m));
                 },
             }
         }
@@ -149,7 +164,14 @@ impl Launcher {
                 cmd.push_str(f);
             }
             cmd.push(' ');
-            cmd.push_str(&quote(prompt));
+            cmd.push_str(&quote_arg(prompt));
+        }
+        // CMD expande % e ! incluso dentro de comillas. Al necesitar expresiones
+        // para datos multilínea, los únicos tokens variables son cadenas Base64.
+        #[cfg(windows)]
+        if through_ps {
+            let ps = platform::system32().join(r"WindowsPowerShell\v1.0\powershell.exe");
+            return format!("\"{}\" -NoLogo -NoProfile -Command \"{cmd}\"", ps.display());
         }
         cmd
     }
@@ -220,11 +242,13 @@ pub(crate) fn bin_dirs() -> Vec<PathBuf> {
 
 pub(crate) fn find_bin(dirs: &[PathBuf], bin: &str) -> Option<PathBuf> {
     dirs.iter().filter(|d| d.is_absolute()).find_map(|dir| {
-        let p = dir.join(bin);
         #[cfg(windows)]
-        return ["exe", "cmd", "bat"].iter().map(|ext| p.with_extension(ext)).find(|p| p.is_file());
+        return ["exe", "cmd", "bat"].iter().map(|ext| dir.join(format!("{bin}.{ext}"))).find(|p| p.is_file());
         #[cfg(unix)]
-        is_exec(&p).then_some(p)
+        {
+            let p = dir.join(bin);
+            is_exec(&p).then_some(p)
+        }
     })
 }
 
@@ -404,7 +428,7 @@ pub enum Intent {
     None,
     Redraw,
     /// Abrir el agente: la orden para la shell, en la carpeta de la pantalla.
-    Launch(String),
+    Launch,
     /// Quitar la pantalla y dejar la shell que hay debajo.
     Terminal,
     /// Elegir ficheros: sus rutas se añaden al mensaje (`add_paths`).
@@ -692,12 +716,12 @@ impl Home {
     }
 
     /// La orden que abre el agente elegido con lo escrito.
-    pub fn launch_command(&self) -> String {
-        LAUNCHERS[self.agent].command(self.text.trim(), self.full, self.current_model_id())
+    pub fn launch_command(&self, shell: &str) -> String {
+        LAUNCHERS[self.agent].command(self.text.trim(), self.full, self.current_model_id(), shell)
     }
 
     fn submit(&mut self) -> Intent {
-        Intent::Launch(self.launch_command())
+        Intent::Launch
     }
 
     /// Dónde está el cursor del mensaje (y cuánto texto hay), si se ve: con todo seleccionado
@@ -2036,19 +2060,29 @@ mod tests {
     #[test]
     fn commands() {
         let claude = &LAUNCHERS[0];
-        assert_eq!(claude.command("", false, None), "claude");
-        assert_eq!(claude.command("fix it", true, None), "claude --dangerously-skip-permissions 'fix it'");
+        assert_eq!(claude.command("", false, None, "bash"), "claude");
+        assert_eq!(claude.command("fix it", true, None, "bash"), "claude --dangerously-skip-permissions 'fix it'");
         assert_eq!(
-            claude.command("fix it", true, Some("opus")),
+            claude.command("fix it", true, Some("opus"), "bash"),
             "claude --dangerously-skip-permissions --model 'opus' 'fix it'"
         );
-        assert_eq!(claude.command("it's", false, None), "claude 'it'\\''s'");
+        assert_eq!(claude.command("it's", false, None, "bash"), "claude 'it'\\''s'");
         let gemini = LAUNCHERS.iter().find(|l| l.agent == Agent::Gemini).unwrap();
-        assert_eq!(gemini.command("hola", false, None), "gemini -i 'hola'");
+        assert_eq!(gemini.command("hola", false, None, "bash"), "gemini -i 'hola'");
         let junie = LAUNCHERS.iter().find(|l| l.agent == Agent::Junie).unwrap();
-        assert_eq!(junie.command("hola", false, Some("claude-opus-5-5")), "junie --model='claude-opus-5-5' --prompt 'hola'");
+        assert_eq!(junie.command("hola", false, Some("claude-opus-5-5"), "bash"), "junie --model='claude-opus-5-5' --prompt 'hola'");
         let opencode = LAUNCHERS.iter().find(|l| l.agent == Agent::OpenCode).unwrap();
-        assert_eq!(opencode.command("hola", false, Some("ignored")), "opencode --prompt 'hola'");
+        assert_eq!(opencode.command("hola", false, Some("ignored"), "bash"), "opencode --prompt 'hola'");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn launcher_keeps_prompt_text_out_of_shell_syntax() {
+        let claude = LAUNCHERS.iter().find(|l| l.agent == Agent::Claude).unwrap();
+        assert_eq!(claude.command("it's $env:TEMP", false, None, "pwsh"), "claude 'it''s $env:TEMP'");
+        assert_eq!(claude.command("one & two", false, None, "cmd"), "claude \"one & two\"");
+        let cmd = claude.command("x\"& echo %PATH%\nhi", false, None, "cmd");
+        assert!(cmd.contains("FromBase64String") && !cmd.contains("%PATH%") && !cmd.contains('\n'));
     }
 
     #[test]

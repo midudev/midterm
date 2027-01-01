@@ -83,12 +83,17 @@ fn quote(s: &str) -> String {
 
 /// La orden para cambiar a esa rama: `None` si ya es la actual. Una remota crea su rama local,
 /// que la sigue.
-pub fn switch_command(b: &Branch) -> Option<String> {
-    match (b.current, b.remote) {
-        (true, _) => None,
-        (false, 0) => Some(format!("git switch {}", quote(&b.name))),
-        (false, _) => Some(format!("git switch --track {}", quote(&b.name))),
+pub fn switch_command(b: &Branch, _shell: &str) -> Option<String> {
+    if b.current || b.name.is_empty() || b.name.starts_with('-') || b.name.contains(char::is_control) {
+        return None;
     }
+    let track = if b.remote == 0 { "" } else { "--track " };
+    #[cfg(windows)]
+    if matches!(_shell, "pwsh" | "powershell" | "cmd") {
+        let name = crate::pane::windows::argument(_shell, &b.name)?;
+        return Some(format!("git switch {track}{name}"));
+    }
+    Some(format!("git switch {track}{}", quote(&b.name)))
 }
 
 /// Lo que la App tiene que hacer tras un evento del menú.
@@ -98,7 +103,7 @@ pub enum Intent {
     Redraw,
     Close,
     /// Escribir esta orden en la shell del panel y ejecutarla.
-    Switch(String),
+    Switch(Branch),
 }
 
 pub struct BranchMenu {
@@ -183,7 +188,7 @@ impl BranchMenu {
 
     fn pick(&self, pos: usize) -> Intent {
         let Some(b) = self.results.get(pos).map(|&i| &self.branches[i]) else { return Intent::None };
-        switch_command(b).map_or(Intent::Close, Intent::Switch)
+        if b.current { Intent::Close } else { Intent::Switch(b.clone()) }
     }
 
     /// Teclas con el menú abierto: escribir filtra; ↑ ↓ eligen, ⏎ cambia de rama y esc cierra.
@@ -452,6 +457,7 @@ mod tests {
 
     #[test]
     fn commands() {
+        let switch_command = |branch: &Branch| switch_command(branch, "bash");
         assert_eq!(switch_command(&b("main", 0, true, 0)), None);
         assert_eq!(switch_command(&b("feat/x", 0, false, 0)).as_deref(), Some("git switch feat/x"));
         assert_eq!(switch_command(&b("origin/fix", 7, false, 0)).as_deref(), Some("git switch --track origin/fix"));
@@ -475,6 +481,6 @@ mod tests {
         m.move_by(-100);
         assert_eq!((m.selected, m.top), (0, 0));
         assert_eq!(m.pick(0), Intent::Close);
-        assert_eq!(m.pick(1), Intent::Switch("git switch feature-1".into()));
+        assert_eq!(m.pick(1), Intent::Switch(m.branches[1].clone()));
     }
 }

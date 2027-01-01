@@ -1133,11 +1133,26 @@ impl App {
         dims: Dims,
         restore: Option<crate::restore::Restored>,
     ) -> bool {
+        #[cfg(windows)]
+        let shell = crate::pane::windows::SHELL.get().or(self.cfg.shell.as_ref()).cloned();
+        #[cfg(unix)]
+        let shell = self.cfg.shell.clone();
+        self.spawn_profile(id, cwd, dims, restore, shell)
+    }
+
+    fn spawn_profile(
+        &mut self,
+        id: usize,
+        cwd: Option<PathBuf>,
+        dims: Dims,
+        restore: Option<crate::restore::Restored>,
+        shell: Option<String>,
+    ) -> bool {
         let Some(g) = self.gfx.as_ref() else { return false };
         let cell = (g.fonts.cell_w, g.fonts.cell_h);
         let opts = SpawnOptions {
             cwd,
-            shell: self.cfg.shell.clone(),
+            shell,
             integration: self.cfg.shell_integration,
             #[cfg(unix)]
             prompt: self.cfg.prompt != "shell",
@@ -1375,6 +1390,16 @@ impl App {
     fn do_action(&mut self, a: Action) {
         match a {
             Action::NewTab => self.new_tab(None),
+            #[cfg(windows)]
+            Action::NewShell(shell) => {
+                let cwd = self.term_pane().and_then(|p| p.cwd());
+                let dims = self.content_rect().map(|r| self.dims_for(r)).unwrap_or(Dims { cols: 80, rows: 24 });
+                let id = self.next_id;
+                self.next_id += 1;
+                if self.spawn_profile(id, cwd, dims, None, Some(shell.into())) {
+                    self.insert_auto_card(id, None);
+                }
+            },
             Action::NewSpace => self.new_space(None),
             Action::NewSession => self.new_home_tab(None),
             Action::NewWindow => {
@@ -1988,7 +2013,7 @@ impl App {
         }
         let text = match self.clipboard.paste() {
             clipboard::Paste::Text(t) => t,
-            clipboard::Paste::Files(paths) => input::quote_paths(&paths),
+            clipboard::Paste::Files(paths) => input::quote_paths(&paths, self.focused_shell()),
             // Sin texto que pegar: un pegado vacío es la señal con la que Claude Code (y otras
             // apps de terminal) leen la imagen del portapapeles, como en iTerm2 o Ghostty.
             clipboard::Paste::Image => String::new(),
@@ -2017,7 +2042,11 @@ impl App {
         if self.home_paths(std::slice::from_ref(&path)) {
             return;
         }
-        self.paste_text(&format!("{} ", input::quote_paths(&[path])));
+        self.paste_text(&format!("{} ", input::quote_paths(&[path], self.focused_shell())));
+    }
+
+    fn focused_shell(&self) -> &str {
+        self.focused_pane().map_or("", |p| &p.shell_name)
     }
 
     fn paste_text(&mut self, text: &str) {
@@ -2076,7 +2105,7 @@ impl App {
         });
         match cmd {
             Some(c) => {
-                let mut bytes = vec![0x15];
+                let mut bytes = input::clear_command(self.focused_shell()).to_vec();
                 bytes.extend_from_slice(c.as_bytes());
                 bytes.push(b'\r');
                 self.write_focused(bytes);
@@ -2332,7 +2361,7 @@ impl App {
                     s.at_prompt || !s.integration
                 });
                 if ok {
-                    let mut bytes = vec![0x15];
+                    let mut bytes = input::clear_command(self.focused_shell()).to_vec();
                     bytes.extend_from_slice(task.command.as_bytes());
                     bytes.push(b'\r');
                     self.write_focused(bytes);
@@ -2347,7 +2376,7 @@ impl App {
                     s.at_prompt || !s.integration
                 });
                 if ok {
-                    let mut bytes = vec![0x15];
+                    let mut bytes = input::clear_command(self.focused_shell()).to_vec();
                     bytes.extend_from_slice(cmd.as_bytes());
                     self.write_focused(bytes);
                 } else {
@@ -2531,14 +2560,13 @@ impl App {
     /// Escribe el comando en el prompt (sustituye lo que hubiera) y, con `run`, lo ejecuta.
     fn accept_history(&mut self, cmd: &str, run: bool) {
         let Some(h) = self.history.take() else { return };
-        let mut bytes = vec![0x15];
+        let Some(p) = self.panes.get(&h.pane) else { return };
+        let mut bytes = input::clear_command(&p.shell_name).to_vec();
         bytes.extend_from_slice(cmd.as_bytes());
         if run {
             bytes.push(b'\r');
         }
-        if let Some(p) = self.panes.get(&h.pane) {
-            p.write(bytes);
-        }
+        p.write(bytes);
         self.redraw();
     }
 
@@ -3228,7 +3256,7 @@ impl App {
                 #[cfg(windows)]
                 let Some(cmd) = crate::pane::windows::cd_command(&p.shell_name, path, p.cwd().as_deref()) else { return };
                 p.shared.lock().term.scroll_display(Scroll::Bottom);
-                let mut bytes = vec![0x15];
+                let mut bytes = input::clear_command(&p.shell_name).to_vec();
                 bytes.extend_from_slice(cmd.as_bytes());
                 bytes.push(b'\r');
                 p.write(bytes);
@@ -5451,10 +5479,7 @@ impl App {
                     Some("session") => self.new_home_tab(it.next().map(PathBuf::from)),
                     Some("homesend") => {
                         if let Some(id) = self.home_focused() {
-                            let cmd = self.homes.get_mut(&id).map(|h| h.launch_command());
-                            if let Some(cmd) = cmd {
-                                self.home_launch(id, cmd);
-                            }
+                            self.home_launch(id);
                         }
                     },
                     Some("cast") => {

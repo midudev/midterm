@@ -22,6 +22,10 @@ const NO_HISTORY_KEY: &[u8] = b"\x1b[7717~";
 /// Se entra por la pantalla de inicio, salvo en las medidas del banco de pruebas y con una orden
 /// que ejecutar al abrir (`MIDTERM_RUN`), que quieren la shell. `MIDTERM_HOME=1` la fuerza.
 pub(super) fn at_start() -> bool {
+    #[cfg(windows)]
+    if crate::pane::windows::SHELL.get().is_some() {
+        return false;
+    }
     let set = |k: &str| std::env::var_os(k).is_some();
     std::env::var("MIDTERM_HOME").map_or(!set("MIDTERM_BENCH_SIZE") && !set("MIDTERM_RUN"), |v| v == "1")
 }
@@ -119,7 +123,7 @@ impl App {
         match i {
             HomeIntent::None => {},
             HomeIntent::Redraw => self.redraw(),
-            HomeIntent::Launch(cmd) => self.home_launch(id, cmd),
+            HomeIntent::Launch => self.home_launch(id),
             HomeIntent::Terminal => {
                 if let Some(h) = self.homes.remove(&id) {
                     self.leave_home(id, h);
@@ -193,7 +197,9 @@ impl App {
 
     /// Escribe la orden del agente en la shell del panel y quita la pantalla. Si la shell aún
     /// no está editando la línea, espera a que lo esté (`home_flush`).
-    pub(super) fn home_launch(&mut self, id: usize, cmd: String) {
+    pub(super) fn home_launch(&mut self, id: usize) {
+        let (Some(home), Some(pane)) = (self.homes.get(&id), self.panes.get(&id)) else { return };
+        let cmd = home.launch_command(&pane.shell_name);
         if let Some(h) = self.homes.remove(&id) {
             self.record_agent_project(h.cwd());
             self.leave_home(id, h);
@@ -210,7 +216,7 @@ impl App {
         // El espacio además la deja fuera del menú de ↑ y de las sugerencias.
         // ⌃U después, por si la shell tuviera algo escrito (o no conociera la tecla).
         let mut bytes = if marks { NO_HISTORY_KEY.to_vec() } else { Vec::new() };
-        bytes.push(0x15);
+        bytes.extend_from_slice(input::clear_command(&p.shell_name));
         bytes.extend(input::paste_bytes(&format!(" {cmd}"), mode));
         bytes.push(b'\r');
         // Con las marcas se sabe cuándo empieza: hasta entonces el panel no enseña la shell, y
@@ -218,7 +224,9 @@ impl App {
         if marks {
             p.shared.lock().veil = Some(Instant::now());
         }
-        if !marks || editing(p) {
+        let await_prompt = marks || (cfg!(windows) && self.cfg.shell_integration
+            && matches!(p.shell_name.as_str(), "pwsh" | "powershell" | "bash"));
+        if !await_prompt || editing(p) {
             p.write(bytes);
         } else {
             self.home_pending.insert(id, (bytes, Instant::now()));

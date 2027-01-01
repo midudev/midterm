@@ -27,6 +27,20 @@ pub(crate) fn wide(s: &OsStr) -> Option<Vec<u16>> {
     Some(buf)
 }
 
+/// Las aplicaciones GUI arrancan sin consola. Conservamos cualquier redirección
+/// del llamador y solo nos unimos a su consola para las opciones de la CLI.
+pub fn attach_cli() {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Console::*;
+    // SAFETY: AttachConsole no toma posesión de los handles del padre.
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        if out.is_null() || out == INVALID_HANDLE_VALUE {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
 pub const APP_ID: &str = "dev.midu.midterm";
 
 pub fn app_id() {

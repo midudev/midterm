@@ -22,6 +22,17 @@ pub fn default_shell() -> String {
     }
 }
 
+/// Solo los perfiles conocidos se pueden recuperar desde session.toml. Los
+/// ejecutables personalizados se leen exclusivamente de config.toml o de la CLI.
+pub fn restorable(shell: &str) -> bool {
+    matches!(shell, "cmd" | "pwsh" | "powershell" | "git-bash" | "wsl")
+        || shell.strip_prefix("wsl:").is_some_and(valid_distro)
+}
+
+fn valid_distro(s: &str) -> bool {
+    !s.trim().is_empty() && !s.starts_with('-') && !s.contains(char::is_control)
+}
+
 pub fn resolve(shell: &str) -> io::Result<(PathBuf, String)> {
     let name = shell.to_ascii_lowercase();
     let name = name.strip_suffix(".exe").unwrap_or(&name);
@@ -31,7 +42,8 @@ pub fn resolve(shell: &str) -> io::Result<(PathBuf, String)> {
         "powershell" => Some(system.join(r"WindowsPowerShell\v1.0\powershell.exe")),
         "git-bash" | "git bash" | "bash" => platform::git_bash(),
         "wsl" => Some(system.join("wsl.exe")),
-        _ if name.starts_with("wsl:") => Some(system.join("wsl.exe")),
+        _ if name.starts_with("wsl:") && valid_distro(&shell[4..]) => Some(system.join("wsl.exe")),
+        _ if name.starts_with("wsl:") => return Err(ErrorKind::InvalidInput.into()),
         _ => platform::which(shell),
     }
     .filter(|p| p.is_file() && p.extension().is_some_and(|s| s.eq_ignore_ascii_case("exe")))
@@ -69,7 +81,7 @@ fn args(
             match name {
                 "wsl" if shell.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("wsl:")) => {
                     let distro = &shell[4..];
-                    if distro.trim().is_empty() || distro.starts_with('-') || distro.contains(char::is_control) {
+                    if !valid_distro(distro) {
                         return Err(ErrorKind::InvalidInput.into());
                     }
                     vec!["--distribution".into(), distro.into()]
@@ -88,9 +100,7 @@ pub fn argument(shell: &str, text: &str) -> Option<String> {
     match shell {
         "pwsh" | "powershell" => {
             if text.contains(char::is_control) || text.contains(['‘', '’', '‚', '‛']) {
-                use base64::{engine::general_purpose::STANDARD, Engine};
-                let data = STANDARD.encode(text.as_bytes());
-                Some(format!("([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{data}')))"))
+                Some(powershell_literal(text))
             } else {
                 Some(format!("'{}'", text.replace('\'', "''")))
             }
@@ -99,6 +109,13 @@ pub fn argument(shell: &str, text: &str) -> Option<String> {
         "bash" | "wsl" if !text.contains(char::is_control) => Some(crate::input::shell_quote(text)),
         _ => None,
     }
+}
+
+/// Un dato que no se vuelve a analizar como código, incluso al atravesar CMD.
+pub fn powershell_literal(text: &str) -> String {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let data = STANDARD.encode(text.as_bytes());
+    format!("([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{data}')))")
 }
 
 pub fn path_argument(shell: &str, path: &Path) -> Option<String> {
@@ -238,6 +255,9 @@ mod tests {
         assert_eq!(args("wsl:Ubuntu Dev", "wsl", true, None, &mut env).unwrap(), ["--distribution", "Ubuntu Dev"]);
         assert!(args("wsl:-e", "wsl", true, None, &mut env).is_err());
         assert!(!env.contains_key("MIDTERM_KEY"));
+        assert!(restorable("wsl:Ubuntu Dev"));
+        assert!(!restorable("wsl:--exec"));
+        assert!(!restorable(r"C:\unknown.exe"));
     }
 
     fn interactive(shell: &str, command: &[u8]) {
@@ -281,6 +301,9 @@ mod tests {
             }
             output.push_str(&chunk);
             if !sent && (output.contains("133;B") || output.contains("> ") || output.contains("$ ")) {
+                if name != "bash" {
+                    writer.write_all(crate::input::clear_command(&name)).unwrap();
+                }
                 writer.write_all(command).unwrap();
                 sent = true;
             }
@@ -291,6 +314,7 @@ mod tests {
         drop(pty);
         assert!(output.contains("terminal-ready"), "{shell}: {output:?}");
         assert!(output.contains("133;A;k=test_marker;cwd="), "{shell}: {output:?}");
+        assert!(output.contains("133;C;k=test_marker;cmd="), "{shell}: {output:?}");
     }
 
     #[test]

@@ -232,7 +232,15 @@ impl Config {
         let path = config_path();
         if !path.exists() {
             let _ = std::fs::create_dir_all(config_dir());
-            let _ = std::fs::write(&path, DEFAULT_CONFIG);
+            #[cfg(windows)]
+            let contents = DEFAULT_CONFIG
+                .replace("# shell = \"/bin/zsh\"", "# shell = \"pwsh\"  # powershell, cmd, git-bash, wsl, wsl:Ubuntu or an absolute .exe path")
+                .replace("command blocks in zsh", "command blocks in PowerShell and Git Bash")
+                .replace("⌘-click shows it in Finder", "Ctrl+Shift+click shows it in Explorer")
+                .replace("macOS notification", "Windows notification");
+            #[cfg(unix)]
+            let contents = DEFAULT_CONFIG;
+            let _ = std::fs::write(&path, contents);
         }
         path
     }

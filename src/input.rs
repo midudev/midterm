@@ -183,8 +183,21 @@ pub fn paste_bytes(text: &str, mode: TermMode) -> Vec<u8> {
     }
 }
 
+/// Sustituir la línea de edición sin enviar Ctrl+U como texto a la consola de
+/// Windows. Fin y Ctrl+Inicio borran también lo que queda a la derecha del cursor.
+pub fn clear_command(_shell: &str) -> &'static [u8] {
+    #[cfg(windows)]
+    if matches!(_shell, "pwsh" | "powershell" | "cmd") { return b"\x1b[F\x1b[1;5H"; }
+    b"\x15"
+}
+
 /// Rutas escapadas y separadas por espacios (ficheros soltados o copiados en Finder).
-pub fn quote_paths(paths: &[std::path::PathBuf]) -> String {
+pub fn quote_paths(paths: &[std::path::PathBuf], _shell: &str) -> String {
+    #[cfg(windows)]
+    if matches!(_shell, "pwsh" | "powershell" | "cmd" | "bash" | "wsl") {
+        return paths.iter().map(|p| crate::pane::windows::path_argument(_shell, p))
+            .collect::<Option<Vec<_>>>().unwrap_or_default().join(" ");
+    }
     paths.iter().map(|p| shell_quote(&p.to_string_lossy())).collect::<Vec<_>>().join(" ")
 }
 
@@ -242,7 +255,7 @@ mod tests {
         // Pegado vacío: Claude Code lo toma como «hay una imagen en el portapapeles».
         assert_eq!(paste_bytes("", TermMode::BRACKETED_PASTE), b"\x1b[200~\x1b[201~");
         let paths = ["/tmp/ok.png".into(), "/tmp/Captura ñ.png".into()];
-        assert_eq!(quote_paths(&paths), "/tmp/ok.png '/tmp/Captura ñ.png'");
+        assert_eq!(quote_paths(&paths, "bash"), "/tmp/ok.png '/tmp/Captura ñ.png'");
         assert_eq!(shell_quote("/tmp/a b"), "'/tmp/a b'");
         assert_eq!(shell_quote("/tmp/ok.txt"), "/tmp/ok.txt");
     }

@@ -28,6 +28,9 @@ pub(super) fn kind_of(name: &str) -> Option<Kind> {
 /// empezar igual; `scripts/bench/lib.sh` siempre fija el tamaño), ni en una segunda midterm
 /// (`restore::owned`).
 fn enabled() -> bool {
+    // Una invocación con --shell abre una sesión independiente de la habitual.
+    #[cfg(windows)]
+    if crate::pane::windows::SHELL.get().is_some() { return false; }
     std::env::var_os("MIDTERM_BENCH_SIZE").is_none() && restore::owned()
 }
 
@@ -317,6 +320,8 @@ impl App {
                     st.url = Some(w.view.as_ref().and_then(|v| v.url()).unwrap_or_else(|| w.url.clone()));
                 } else if let Some(p) = self.panes.get(id) {
                     st.cwd = p.cwd().map(|c| c.to_string_lossy().into_owned());
+                    #[cfg(windows)]
+                    { st.profile.clone_from(&p.profile); }
                     st.claude = restore::claude_session(&p.foreground_pids());
                     let resume = st.claude.is_some();
                     let shot = match shots {
@@ -422,6 +427,13 @@ impl App {
                         .find(|(i, _)| *i == id)
                         .map_or(Dims { cols: 80, rows: 24 }, |(_, r)| self.dims_for(*r));
                     let cwd = n.cwd.as_ref().map(PathBuf::from);
+                    #[cfg(windows)]
+                    let ok = match n.profile.as_deref().filter(|s| crate::pane::windows::restorable(s)
+                        && crate::pane::windows::resolve(s).is_ok()) {
+                        Some(shell) => self.spawn_profile(id, cwd, dims, Some(restored(n)), Some(shell.to_owned())),
+                        None => self.spawn_pane_as(id, cwd, dims, Some(restored(n))),
+                    };
+                    #[cfg(unix)]
                     let ok = self.spawn_pane_as(id, cwd, dims, Some(restored(n)));
                     terms += ok as usize;
                     ok

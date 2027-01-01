@@ -7,6 +7,8 @@ use crate::i18n::{t, S};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
     NewTab,
+    #[cfg(windows)]
+    NewShell(&'static str),
     NewSpace,
     NewSession,
     NewWindow,
@@ -166,6 +168,18 @@ impl Palette {
                 .filter(|(action, _, _)| remote_on || *action != Action::RevokeRemote)
                 .map(|(action, label, hint)| Item::Action { action: *action, label: t(*label), hint }),
         );
+        #[cfg(windows)]
+        for (shell, label) in [
+            ("pwsh", "PowerShell 7"),
+            ("powershell", "Windows PowerShell"),
+            ("cmd", "CMD"),
+            ("git-bash", "Git Bash"),
+            ("wsl", "WSL"),
+        ] {
+            if crate::pane::windows::resolve(shell).is_ok() {
+                items.push(Item::Action { action: Action::NewShell(shell), label, hint: t(S::ActNewTab) });
+            }
+        }
         let default_count = items.len();
         items.extend(load_history(3000).into_iter().map(Item::History));
         let opened = std::time::Instant::now();
@@ -589,6 +603,19 @@ mod tests {
         assert!(Fuzzy::new("nt").score("New tab").unwrap() > Fuzzy::new("nt").score("Next pane").unwrap_or(-100));
         assert!(Fuzzy::new("xyz").score("New tab").is_none());
         assert!(Fuzzy::new("git st").score("git status").is_some());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn installed_windows_shells_are_searchable() {
+        for (query, shell) in [("cmd", "cmd"), ("Windows PowerShell", "powershell")] {
+            let mut palette = Palette::new(None, false);
+            palette.query = query.to_string();
+            palette.refilter();
+            assert!(palette.results.iter().any(|&i| matches!(
+                palette.items[i], Item::Action { action: Action::NewShell(s), .. } if s == shell
+            )));
+        }
     }
 
     #[test]

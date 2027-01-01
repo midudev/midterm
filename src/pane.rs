@@ -420,6 +420,8 @@ pub struct Pane {
     pub selected_block: Option<u64>,
     pub scroll_accum: f64,
     pub shell_name: String,
+    #[cfg(windows)]
+    pub profile: Option<String>,
     /// Agente que tiene el terminal (Claude Code, Codex…), para el logo de la pestaña.
     pub agent: Option<Agent>,
     probe: Option<Probe>,
@@ -544,9 +546,6 @@ impl Pane {
             focused: false,
         }));
 
-        #[cfg(windows)]
-        let shell = windows::SHELL.get().or(opts.shell.as_ref()).cloned().unwrap_or_else(default_shell);
-        #[cfg(unix)]
         let shell = opts.shell.clone().unwrap_or_else(default_shell);
         #[cfg(unix)]
         let shell_name = shell.rsplit('/').next().unwrap_or("sh").to_string();
@@ -702,6 +701,8 @@ impl Pane {
             done_folded: None,
             scroll_accum: 0.0,
             shell_name,
+            #[cfg(windows)]
+            profile: windows::restorable(&shell).then_some(shell),
             agent: None,
             probe: None,
             goal: Default::default(),

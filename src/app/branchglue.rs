@@ -50,9 +50,9 @@ impl App {
             Intent::None => return,
             Intent::Redraw => {},
             Intent::Close => self.branches = None,
-            Intent::Switch(cmd) => {
+            Intent::Switch(branch) => {
                 if let Some(m) = self.branches.take() {
-                    self.switch_branch(m.pane, &cmd);
+                    self.switch_branch(m.pane, &branch);
                 }
             },
         }
@@ -61,19 +61,20 @@ impl App {
 
     /// Escribe la orden en el prompt del panel (en lugar de lo que hubiera) y la ejecuta. Con
     /// algo en marcha no se le escribe encima: se copia y se avisa.
-    fn switch_branch(&mut self, pid: usize, cmd: &str) {
+    fn switch_branch(&mut self, pid: usize, branch: &branches::Branch) {
         let Some(p) = self.panes.get(&pid) else { return };
+        let Some(cmd) = branches::switch_command(branch, &p.shell_name) else { return };
         let ready = {
             let s = p.shared.lock();
             s.integration && s.at_prompt && !s.term.mode().contains(TermMode::ALT_SCREEN)
         };
         if ready {
-            let mut bytes = vec![0x15];
+            let mut bytes = crate::input::clear_command(&p.shell_name).to_vec();
             bytes.extend_from_slice(cmd.as_bytes());
             bytes.push(b'\r');
             p.write(bytes);
         } else {
-            self.clipboard.set(cmd);
+            self.clipboard.set(&cmd);
             self.toast(i18n::t(S::CommandRunningCopied));
         }
     }

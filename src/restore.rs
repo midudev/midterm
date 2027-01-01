@@ -132,6 +132,8 @@ pub struct NodeState {
     #[serde(skip_serializing_if = "is_false")]
     pub folded: bool,
     pub cwd: Option<String>,
+    #[cfg(windows)]
+    pub profile: Option<String>,
     /// Fichero, dentro de la carpeta de la sesión, con lo que se veía en el terminal.
     pub screen: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
