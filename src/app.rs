@@ -4751,7 +4751,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.stamp = self.next_stamp();
             },
             Err(e) => {
-                eprintln!("midterm: {e}");
+                elog!("midterm: {e}");
                 el.exit();
                 return;
             },

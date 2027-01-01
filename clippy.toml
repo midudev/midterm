@@ -1,3 +1,7 @@
+disallowed-macros = [
+    { path = "std::eprintln", reason = "usa elog!: con la salida de errores cerrada, `eprintln!` cierra la app" },
+]
+
 # Cada llamada a los `sort*` de la biblioteca estándar deja en el binario su propia copia del
 # algoritmo (3–6 KB). `crate::sort` lo tiene una sola vez.
 disallowed-methods = [

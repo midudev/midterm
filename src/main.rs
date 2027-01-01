@@ -5,6 +5,15 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+/// `eprintln!` sin el pánico (que cierra la app y todas sus sesiones) cuando no se puede escribir:
+/// la terminal desde la que se abrió midterm puede haberse cerrado.
+macro_rules! elog {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 mod agents;
 mod agentstatus;
 mod analysis;
@@ -90,7 +99,7 @@ pub mod memstats {
 
     pub fn report() {
         let mb = |v: isize| v as f64 / 1_048_576.0;
-        eprintln!(
+        elog!(
             "memstats: heap Rust {:.2} MB (pico {:.2} MB)",
             mb(ALLOCATED.load(Ordering::Relaxed)),
             mb(PEAK.load(Ordering::Relaxed))
@@ -108,7 +117,7 @@ fn use_config_language() {
 fn cli_error(message: impl std::fmt::Display) -> ! {
     #[cfg(windows)]
     ffi::win32::attach_cli();
-    eprintln!("midterm: {message}");
+    elog!("midterm: {message}");
     std::process::exit(2);
 }
 
@@ -243,7 +252,7 @@ fn main() {
         Ok(el) => el,
         Err(e) => {
             use_config_language();
-            eprintln!("midterm: {}", i18n::tf(i18n::S::StartFailed, &[&e]));
+            elog!("midterm: {}", i18n::tf(i18n::S::StartFailed, &[&e]));
             std::process::exit(1);
         },
     };
@@ -256,7 +265,7 @@ fn main() {
     }
     app.start_with_panels(panels);
     if let Err(e) = event_loop.run_app(&mut app) {
-        eprintln!("midterm: {e}");
+        elog!("midterm: {e}");
     }
 }
 

@@ -77,7 +77,7 @@ impl Autosave {
         match job.join().unwrap_or_else(|_| Err(std::io::ErrorKind::Other.into())) {
             Ok(()) => self.written = text,
             Err(e) => {
-                eprintln!("midterm: session: {e}");
+                elog!("midterm: session: {e}");
                 // Lo de esta vez puede no haberse escrito: la próxima se vuelca todo otra vez.
                 self.shots.clear();
                 self.written.clear();
@@ -229,7 +229,7 @@ impl App {
             Session { sidebar_closed: self.front_sidebar_closed(), ..Session::new() }
         };
         if let Err(e) = restore::save(&session, &screens) {
-            eprintln!("midterm: session: {e}");
+            elog!("midterm: session: {e}");
         }
     }
 
@@ -283,7 +283,7 @@ impl App {
             match write.spawn(move || restore::save_live(&session, &fresh)) {
                 Ok(job) => auto.writing = Some((job, text)),
                 Err(e) => {
-                    eprintln!("midterm: session: {e}");
+                    elog!("midterm: session: {e}");
                     auto.shots.clear();
                 },
             }

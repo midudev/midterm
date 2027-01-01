@@ -1264,11 +1264,11 @@ impl App {
     pub(super) fn bench_webstate(&self) {
         let focused = self.focused_id();
         if let Some(visible) = self.gfx.as_ref().and_then(|g| super::native::window_visible(&g.window)) {
-            eprintln!("webstate window_visible={visible}");
+            elog!("webstate window_visible={visible}");
         }
         for (id, w) in &self.webs {
             let v = w.view.as_ref();
-            eprintln!(
+            elog!(
                 "webstate pane={id} focused={} page_focus={} editing={} shown={} parked={} driven={} url={:?} tabs={} color={:?}",
                 focused == Some(*id),
                 v.is_some_and(|v| v.focused()),
@@ -1282,7 +1282,7 @@ impl App {
             );
         }
         for (id, p) in &self.web_pips {
-            eprintln!(
+            elog!(
                 "webstate pip={id} owner={} pid={} port={} expanded={} shown={} url={:?}",
                 p.owner,
                 p.pid,

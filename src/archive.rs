@@ -159,7 +159,7 @@ impl Archive {
         let Some(stored) = read_checked(&self.dir) else { return };
         let (gone, list): (Vec<Entry>, Vec<Entry>) = stored.into_iter().partition(|e| e.id == id);
         if let Err(e) = write(&self.dir, &list) {
-            eprintln!("midterm: archive: {e}");
+            elog!("midterm: archive: {e}");
             return;
         }
         for e in &gone {

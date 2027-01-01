@@ -852,7 +852,7 @@ mod tests {
         const CHILD: &str = "MIDTERM_TEST_PORT_CHILD";
         if std::env::var_os(CHILD).is_some() {
             let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            eprintln!("{}", socket.local_addr().unwrap().port());
+            elog!("{}", socket.local_addr().unwrap().port());
             std::io::stdin().read_line(&mut String::new()).unwrap();
             return;
         }

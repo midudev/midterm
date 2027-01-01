@@ -61,18 +61,18 @@ pub fn shot(_number: isize) -> Result<(usize, usize, Vec<u8>), &'static str> {
 
 #[cfg(feature = "bench")]
 pub fn window_shot(_window: &Window, _path: &str) {
-    eprintln!("shot: no disponible en este sistema (usa pixels)");
+    elog!("shot: no disponible en este sistema (usa pixels)");
 }
 
 /// Pruebas: las teclas se mandan desde fuera (`xdotool`, `wtype`).
 #[cfg(feature = "bench")]
 pub fn send_key(_window: &Window, _key: &str, _mods: &str) {
-    eprintln!("webkey: no disponible en este sistema");
+    elog!("webkey: no disponible en este sistema");
 }
 
 #[cfg(feature = "bench")]
 pub fn send_click(_window: &Window, _x: f64, _y: f64) {
-    eprintln!("webclick: no disponible en este sistema");
+    elog!("webclick: no disponible en este sistema");
 }
 
 #[cfg(feature = "bench")]
