@@ -451,7 +451,7 @@ impl App {
                 };
                 a["start"] = refs.get().into();
                 a["attempt"] = args["attempt"].clone();
-                v.eval(page_body(&format!("M.rect({a})")), move |r| {
+                v.look(page_body(&format!("M.rect({a})")), move |r| {
                     let r = page_result(r).and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()));
                     if let Ok(v) = &r {
                         advance_refs(&refs, v["n"].as_u64().unwrap_or(0));
@@ -495,8 +495,8 @@ impl App {
                 let refs = v.refs();
                 let max = args["max"].as_u64().unwrap_or(mcp::LIST_MAX as u64);
                 let o = json!({ "mode": "auto", "client": client.id, "max": max, "start": refs.get() });
-                v.eval(page_body(&format!("JSON.stringify(M.snapshot({o}))")), move |r| {
-                    let r = page_result(r).and_then(|t| snapshot_parse(&t, &refs));
+                v.look(page_body(&format!("JSON.stringify(M.snapshot({o}))")), move |r| {
+                    let r = page_result(r).and_then(|t| snapshot_parse(&t, &refs, max as usize));
                     reply.send(r.map(|s| vec![json!({ "text": s.text, "mode": s.mode })]))
                 });
             },
@@ -525,12 +525,13 @@ impl App {
             head.push_str(&format!("\nFailed requests: {failed}"));
         }
         let mut o = target(args).unwrap_or_else(|| json!({}));
-        o["max"] = budget(args, READ_DEFAULT).into();
+        let max = budget(args, READ_DEFAULT);
+        o["max"] = max.into();
         o["offset"] = args["offset"].as_u64().unwrap_or(0).into();
         o["client"] = client.into();
         if args["html"].as_bool().unwrap_or(false) {
-            return v.eval(page_body(&format!("M.html({o})")), move |r| {
-                reply.send(page_result(r).map(|t| vec![mcp::text(format!("{head}\n\n{t}"))]))
+            return v.look(page_body(&format!("M.html({o})")), move |r| {
+                reply.send(page_result(r).map(|t| vec![mcp::text(format!("{head}\n\n{}", page_clip(&t, max)))]))
             });
         }
         let refs = v.refs();
@@ -539,8 +540,8 @@ impl App {
             o["filter"] = filter.into();
         }
         o["start"] = refs.get().into();
-        v.eval(page_body(&format!("JSON.stringify(M.snapshot({o}))")), move |r| {
-            let r = page_result(r).and_then(|t| snapshot_parse(&t, &refs));
+        v.look(page_body(&format!("JSON.stringify(M.snapshot({o}))")), move |r| {
+            let r = page_result(r).and_then(|t| snapshot_parse(&t, &refs, max));
             reply.send(r.map(|s| vec![mcp::text(s.report(&head, status_at))]))
         });
     }
@@ -594,6 +595,12 @@ fn page_result(r: Result<String, String>) -> Result<String, String> {
     }
 }
 
+/// Lo que devuelve la página ya viene recortado a `max` caracteres, con una nota de lo que falta.
+/// Pero lo recorta código que se ejecuta en ella, y puede cambiarlo: aquí se le pone el tope.
+fn page_clip(t: &str, max: usize) -> String {
+    mcp::clip(t, max + 1_000)
+}
+
 /// Lo que devuelve `M.snapshot`. Cada conexión recuerda la URL y el título de su última vista.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -620,8 +627,9 @@ impl Snapshot {
     }
 }
 
-fn snapshot_parse(json: &str, refs: &std::cell::Cell<u64>) -> Result<Snapshot, String> {
-    let s: Snapshot = serde_json::from_str(json).map_err(|e| format!("Bad outline from the page: {e}"))?;
+fn snapshot_parse(json: &str, refs: &std::cell::Cell<u64>, max: usize) -> Result<Snapshot, String> {
+    let mut s: Snapshot = serde_json::from_str(json).map_err(|e| format!("Bad outline from the page: {e}"))?;
+    s.text = page_clip(&s.text, max);
     advance_refs(refs, s.n);
     Ok(s)
 }
@@ -852,7 +860,7 @@ fn wait_check(v: &WebView, id: usize, args: &Value, reply: Reply) {
         return reply.send(Ok(answer(native, None)));
     }
     js["gone"] = gone.into();
-    v.eval(page_body(&format!("M.check({js})")), move |r| {
+    v.look(page_body(&format!("M.check({js})")), move |r| {
         let page = match r {
             Ok(t) => match t.strip_prefix(EVAL_THREW) {
                 Some(e) => return reply.send(Err(e.to_string())),
@@ -1262,18 +1270,21 @@ mod tests {
         assert_eq!(page_result(Err("WebKit".into())), Err("WebKit".into()));
 
         let refs = std::cell::Cell::new(10);
-        let parsed = snapshot_parse(r#"{"text":"@e11 button \"Go\"","n":11,"mode":"diff"}"#, &refs).unwrap();
+        let parsed = snapshot_parse(r#"{"text":"@e11 button \"Go\"","n":11,"mode":"diff"}"#, &refs, 1_000).unwrap();
         assert_eq!(parsed.text, "@e11 button \"Go\"");
         assert_eq!(parsed.mode, "diff");
         assert_eq!(refs.get(), 11);
         // La cuenta no baja (otro esquema de una página nueva, que empezó en la nuestra).
-        snapshot_parse(r#"{"text":"","n":3}"#, &refs).unwrap();
+        snapshot_parse(r#"{"text":"","n":3}"#, &refs, 1_000).unwrap();
         assert_eq!(refs.get(), 11);
-        assert!(snapshot_parse("not json", &refs).is_err());
+        assert!(snapshot_parse("not json", &refs, 1_000).is_err());
+        // El recorte de la página no es de fiar.
+        let long = format!(r#"{{"text":"{}","n":3}}"#, "ñ".repeat(5_000));
+        assert_eq!(snapshot_parse(&long, &refs, 1_000).unwrap().text.chars().count(), 2_001);
         // Una página no puede llevarlo a donde JavaScript deja de contar de uno en uno.
         let poisoned = std::cell::Cell::new(10);
         for _ in 0..1000 {
-            snapshot_parse(r#"{"text":"","n":9007199254740991}"#, &poisoned).unwrap();
+            snapshot_parse(r#"{"text":"","n":9007199254740991}"#, &poisoned, 1_000).unwrap();
         }
         assert!(poisoned.get() < (1 << 53) / 1_000_000, "{}", poisoned.get());
         let mut meta = json!({ "pane": 1 });
@@ -1304,7 +1315,7 @@ mod tests {
         assert_eq!(diff(true).report(&with_error, head.len()), "Console errors: 2\n\nNo changes.");
         assert!(diff(false).report(head, head.len()).starts_with(head));
         let refs = std::cell::Cell::new(0);
-        let changed = snapshot_parse(r#"{"text":"Saved","n":1,"mode":"diff","samePage":true}"#, &refs).unwrap();
+        let changed = snapshot_parse(r#"{"text":"Saved","n":1,"mode":"diff","samePage":true}"#, &refs, 1_000).unwrap();
         assert_eq!(changed.report(head, head.len()), "Saved");
     }
 

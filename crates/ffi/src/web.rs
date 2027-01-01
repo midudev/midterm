@@ -2380,9 +2380,11 @@ impl View {
             let backing: f64 = window.as_ref().map_or(1.0, |w| msg_send![w, backingScaleFactor]);
             let bounds: NSRect = msg_send![&*self.view, bounds];
             let mut wide = bounds.size.width;
-            if let Some([x, y, w, h]) = rect {
-                // `rect` va en el sistema de la vista, que en WKWebView va de arriba abajo.
-                let r = NSRect::new(NSPoint::new(x, y), NSSize::new(w.max(1.0), h.max(1.0)));
+            if let Some(rect) = rect {
+                // `rect` va en el sistema de la vista, que en WKWebView va de arriba abajo. Lo dice
+                // la página: fuera de la vista no hay nada que capturar, solo memoria que gastar.
+                let [x, y, w, h] = within(rect, [bounds.size.width, bounds.size.height]);
+                let r = NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
                 let _: () = msg_send![&*config, setRect: r];
                 wide = r.size.width;
             }
@@ -2396,13 +2398,17 @@ impl View {
     /// Ejecuta en la página el cuerpo de una función asíncrona (`return`, `await`) y devuelve lo
     /// que devuelva, como texto. Si un cuerpo no es JavaScript válido (`SyntaxError`, que salta
     /// antes de ejecutar nada), prueba el siguiente. `done` se llama una vez, en el hilo principal.
-    pub fn eval(&self, bodies: Vec<String>, done: impl FnOnce(Result<String, String>) + 'static) {
-        run_js(self.view.clone(), bodies.into(), false, Box::new(done));
+    ///
+    /// `gesture`: cuenta como si lo hiciera el usuario (abrir ventanas, copiar…). Solo para lo que
+    /// actúa en la página: al mirarla se ejecuta también código suyo (los métodos que haya
+    /// cambiado), que se aprovecharía.
+    pub fn eval(&self, bodies: Vec<String>, gesture: bool, done: impl FnOnce(Result<String, String>) + 'static) {
+        run_js(self.view.clone(), bodies.into(), Run { isolated: false, gesture }, Box::new(done));
     }
 
     /// Igual que `eval`, pero en `WKContentWorld.defaultClientWorld` (aislado de los scripts de la página).
     pub fn eval_isolated(&self, bodies: Vec<String>, done: impl FnOnce(Result<String, String>) + 'static) {
-        run_js(self.view.clone(), bodies.into(), true, Box::new(done));
+        run_js(self.view.clone(), bodies.into(), Run { isolated: true, gesture: false }, Box::new(done));
     }
 }
 
@@ -2449,10 +2455,32 @@ impl Drop for View {
     }
 }
 
+/// La parte de `[x, y, ancho, alto]` que cae en una vista de `size`, de al menos un punto.
+fn within([x, y, w, h]: [f64; 4], [vw, vh]: [f64; 2]) -> [f64; 4] {
+    let side = |at: f64, len: f64, max: f64| {
+        let max = max.max(1.0);
+        let from = at.clamp(0.0, max - 1.0);
+        (from, (at + len).clamp(from + 1.0, max) - from)
+    };
+    let ((x, w), (y, h)) = (side(x, w, vw), side(y, h, vh));
+    [x, y, w, h]
+}
+
 type JsDone = Box<dyn FnOnce(Result<String, String>)>;
 
-fn run_js(view: Retained<AnyObject>, mut bodies: VecDeque<String>, isolated: bool, done: JsDone) {
-    let sel = sel!(callAsyncJavaScript:arguments:inFrame:inContentWorld:completionHandler:);
+/// Lo que puede devolver la página, en unidades UTF-16. Lo decide ella (también el JSON que arma
+/// midterm, si cambia `JSON.stringify`) y se convierte en el hilo de la ventana.
+const RESULT_MAX: usize = 2_000_000;
+
+/// Dónde se ejecuta un script (el mundo de la página o uno aislado) y si cuenta como un gesto.
+#[derive(Clone, Copy)]
+struct Run {
+    isolated: bool,
+    gesture: bool,
+}
+
+fn run_js(view: Retained<AnyObject>, mut bodies: VecDeque<String>, run: Run, done: JsDone) {
+    let sel = sel!(_callAsyncJavaScript:arguments:inFrame:inContentWorld:withUserGesture:completionHandler:);
     let world = AnyClass::get(c"WKContentWorld");
     // SAFETY: vista viva, hilo principal.
     let Some(world) = world.filter(|_| unsafe { responds(&view, sel) }) else {
@@ -2469,9 +2497,12 @@ fn run_js(view: Retained<AnyObject>, mut bodies: VecDeque<String>, isolated: boo
                 (Some(e), _) => {
                     let msg = error_text(e);
                     if msg.contains("SyntaxError") && !rest.is_empty() {
-                        return run_js(target.clone(), rest, isolated, done);
+                        return run_js(target.clone(), rest, run, done);
                     }
                     Err(msg)
+                },
+                (None, Some(v)) if v.downcast_ref::<NSString>().is_some_and(|s| s.length() > RESULT_MAX) => {
+                    Err("The page returned too much data.".into())
                 },
                 (None, Some(v)) => Ok(ns_string(v).unwrap_or_else(|| {
                     let d: *mut NSString = msg_send![v, description];
@@ -2486,15 +2517,16 @@ fn run_js(view: Retained<AnyObject>, mut bodies: VecDeque<String>, isolated: boo
     // argumentos. WebKit llama al bloque en el hilo principal.
     unsafe {
         let world: *mut AnyObject =
-            if isolated { msg_send![world, defaultClientWorld] } else { msg_send![world, pageWorld] };
+            if run.isolated { msg_send![world, defaultClientWorld] } else { msg_send![world, pageWorld] };
         let src = NSString::from_str(&body);
         let none: *mut AnyObject = std::ptr::null_mut();
         let _: () = msg_send![
             &*view,
-            callAsyncJavaScript: &*src,
+            _callAsyncJavaScript: &*src,
             arguments: none,
             inFrame: none,
             inContentWorld: world,
+            withUserGesture: run.gesture,
             completionHandler: &*block
         ];
     }
@@ -2655,6 +2687,16 @@ mod tests {
             .class()
             .instance_method(sel!(webView:didReceiveAuthenticationChallenge:completionHandler:))
             .is_some());
+    }
+
+    #[test]
+    fn captures_stay_inside_the_view() {
+        let size = [800.0, 600.0];
+        assert_eq!(within([10.0, 20.0, 30.0, 40.0], size), [10.0, 20.0, 30.0, 40.0]);
+        assert_eq!(within([-5.0, 590.0, 30.0, 40.0], size), [0.0, 590.0, 25.0, 10.0]);
+        assert_eq!(within([0.0, 0.0, 2e4, 2e4], size), [0.0, 0.0, 800.0, 600.0]);
+        assert_eq!(within([9e9, -9e9, 0.0, 0.0], size), [799.0, 0.0, 1.0, 1.0]);
+        assert_eq!(within([0.0, 0.0, 10.0, 10.0], [0.0, 0.0]), [0.0, 0.0, 1.0, 1.0]);
     }
 
     #[test]
