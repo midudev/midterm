@@ -11,9 +11,18 @@
 //! - Nada de red: con un objeto que falta, un clon parcial lo pediría con `core.sshCommand`.
 //! - Los filtros (`filter.*`) que define el propio repo se anulan. Los de tu configuración
 //!   (Git LFS) siguen, salvo que el repo les cuelgue extensiones suyas (`lfs.extension.*`).
+//!
+//! Las lecturas tienen además un plazo (`read`).
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
+
+use crate::i18n::{t, S};
+
+/// Con un disco de red caído git no vuelve nunca, y con él se quedarían el árbol o el panel de
+/// cambios. De sobra para un repo enorme que aún no está en la caché del disco.
+const LIMIT: Duration = Duration::from_secs(60);
 
 /// Lo que un repo puede usar para colgar órdenes de `status`, `diff`, `add` o `apply`.
 const FILTER_KEYS: &str = r"^(filter|lfs\.extension)\.";
@@ -30,6 +39,15 @@ pub(crate) fn command(bin: &str, dir: &Path, args: &[&str]) -> Result<Command, S
     Ok(cmd)
 }
 
+/// Ejecuta una orden de `command` que solo lee, con un plazo. Las que escriben (`add`, `apply`) no
+/// van por aquí: cortadas a medias dejarían el índice bloqueado.
+pub(crate) fn read(cmd: &mut Command, input: Option<Vec<u8>>) -> Result<Output, String> {
+    crate::os::output_within(cmd, input, LIMIT).map_err(|e| match e.kind() {
+        std::io::ErrorKind::TimedOut => t(S::GitTimeout).into(),
+        _ => format!("git: {e}"),
+    })
+}
+
 /// ¿Pasa `path` por un filtro que aquí se anula? Lo que se vería (o se guardaría en el índice)
 /// sería el fichero sin filtrar: en un repo con `git-crypt`, el secreto en claro.
 pub(crate) fn filtered(bin: &str, dir: &Path, path: &str) -> Result<bool, String> {
@@ -37,11 +55,7 @@ pub(crate) fn filtered(bin: &str, dir: &Path, path: &str) -> Result<bool, String
     if off.is_empty() {
         return Ok(false);
     }
-    let out = base(bin, dir)
-        .args(["check-attr", "-z", "filter", "--", path])
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| format!("git: {e}"))?;
+    let out = read(base(bin, dir).args(["check-attr", "-z", "filter", "--", path]), None)?;
     if !out.status.success() {
         return Err("git check-attr".into());
     }
@@ -68,10 +82,7 @@ fn base(bin: &str, dir: &Path) -> Command {
 
 /// Los filtros que hay que anular en `dir` (`filter.<nombre>`).
 fn repo_filters(bin: &str, dir: &Path) -> Result<Vec<String>, String> {
-    let out = base(bin, dir)
-        .args(["config", "--show-scope", "--name-only", "--get-regexp", FILTER_KEYS])
-        .output()
-        .map_err(|e| format!("git: {e}"))?;
+    let out = read(base(bin, dir).args(["config", "--show-scope", "--name-only", "--get-regexp", FILTER_KEYS]), None)?;
     match out.status.code() {
         // Un nombre que no es UTF-8 no se podría anular tal cual: mejor no seguir.
         Some(0) => String::from_utf8(out.stdout).map(|s| parse_filters(&s)).map_err(|_| "git config".into()),

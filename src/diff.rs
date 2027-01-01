@@ -250,7 +250,11 @@ pub(crate) fn git_bin() -> Option<&'static str> {
 
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let bin = git_bin().ok_or_else(|| t(if cfg!(target_os = "macos") { S::GitMissingMac } else { S::GitMissing }))?;
-    let out = crate::gitsafe::command(bin, dir, args)?.output().map_err(|e| format!("git: {e}"))?;
+    let out = crate::gitsafe::read(&mut crate::gitsafe::command(bin, dir, args)?, None)?;
+    stdout(out)
+}
+
+fn stdout(out: std::process::Output) -> Result<Vec<u8>, String> {
     if !out.status.success() {
         let msg = String::from_utf8_lossy(&out.stderr);
         let msg = msg.lines().next().unwrap_or("").trim_start_matches("fatal: ").to_string();
@@ -1048,8 +1052,8 @@ pub fn apply_hunk(root: &Path, file: &FileDiff, hi: usize, stage: bool) -> Resul
     }
     if file.status == Status::Untracked {
         if stage {
-            git(root, &["add", "--", &file.path])?;
-            return Ok(());
+            let mut add = crate::gitsafe::command(bin, root, &["add", "--", &file.path])?;
+            return stdout(add.output().map_err(|e| format!("git: {e}"))?).map(|_| ());
         }
         return discard_untracked(root, file, crate::os::trash);
     }

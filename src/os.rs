@@ -93,6 +93,102 @@ impl ChildGroup {
     }
 }
 
+/// La salida de `cmd`, al que se le pasa `input`. Si no acaba en `limit` se cierra con todo lo que
+/// haya lanzado y devuelve `TimedOut`.
+pub fn output_within(
+    cmd: &mut std::process::Command,
+    input: Option<Vec<u8>>,
+    limit: std::time::Duration,
+) -> std::io::Result<std::process::Output> {
+    use std::io::Write;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let until = Instant::now() + limit;
+    let left = || until.saturating_duration_since(Instant::now());
+    cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
+    let (mut child, group) = ChildGroup::spawn(cmd.stdout(Stdio::piped()).stderr(Stdio::piped()))?;
+    if let (Some(data), Some(mut stdin)) = (input, child.stdin.take()) {
+        // En otro hilo: puede llenar su salida antes de haber leído toda la entrada.
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&data);
+        });
+    }
+    let (out, err) = (read_aside(child.stdout.take()), read_aside(child.stderr.take()));
+    if let (Ok(stdout), Ok(stderr)) = (out.recv_timeout(left()), err.recv_timeout(left())) {
+        // Ha cerrado su salida: está acabando.
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(std::process::Output { status, stdout: stdout?, stderr: stderr? });
+            }
+            if left().is_zero() {
+                break;
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    }
+    // Recogerlo también puede tardar: bloqueado en un disco que no responde no muere hasta que vuelve.
+    std::thread::spawn(move || group.terminate(&mut child));
+    Err(std::io::ErrorKind::TimedOut.into())
+}
+
+/// Lee `pipe` entero en otro hilo.
+fn read_aside(
+    pipe: Option<impl std::io::Read + Send + 'static>,
+) -> std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut all = Vec::new();
+        let read = pipe.map_or(Ok(0), |mut p| p.read_to_end(&mut all));
+        let _ = tx.send(read.map(|_| all));
+    });
+    rx
+}
+
+#[test]
+fn output_has_a_deadline_that_reaches_what_the_child_launches() {
+    use std::time::{Duration, Instant};
+    #[cfg(unix)]
+    let shell = |script: &str| {
+        let mut cmd = command("/bin/sh");
+        cmd.args(["-c", script]);
+        cmd
+    };
+    #[cfg(windows)]
+    let shell = |script: &str| {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = command(platform::system32().join("cmd.exe"));
+        cmd.args(["/d", "/c"]).raw_arg(script);
+        cmd
+    };
+    let long = Duration::from_secs(20);
+    // Más de lo que cabe en las tuberías, de ida y de vuelta.
+    let data = b"0123456789abcde\n".repeat(20_000);
+    let out = output_within(&mut shell(if cfg!(windows) { "findstr 0123" } else { "cat" }), Some(data.clone()), long)
+        .unwrap();
+    assert!(out.status.success());
+    #[cfg(unix)]
+    assert_eq!(out.stdout, data);
+    let out = output_within(&mut shell("echo fallo 1>&2 & exit 3"), None, long).unwrap();
+    #[cfg(windows)]
+    assert_eq!(out.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&out.stderr).starts_with("fallo"));
+
+    // El nieto escribe al cabo de un rato, salvo que se haya cerrado con su padre.
+    let dir = tempfile::tempdir().unwrap();
+    let mark = dir.path().join("mark");
+    #[cfg(unix)]
+    let script = format!("(sleep 1; echo x > '{}') & sleep 30", mark.display());
+    #[cfg(windows)]
+    let script =
+        format!("start /b cmd /d /c \"ping -n 2 127.0.0.1 >nul & echo x> {}\" & ping -n 30 127.0.0.1", mark.display());
+    let start = Instant::now();
+    let e = output_within(&mut shell(&script), None, Duration::from_millis(300)).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::TimedOut);
+    assert!(start.elapsed() < Duration::from_secs(10));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!mark.exists(), "lo que lanzó el hijo sigue vivo");
+}
+
 /// En Unix limitamos los permisos desde la creación. En Windows se hereda la ACL
 /// del perfil privado de AppData; la clave del control remoto se protege además con DPAPI.
 pub fn private_dir() -> std::fs::DirBuilder {

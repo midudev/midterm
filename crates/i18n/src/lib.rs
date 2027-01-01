@@ -411,6 +411,7 @@ strings! {
     GitMissing => "Couldn’t find Git. Check your installation and PATH.", "No se encuentra Git. Comprueba la instalación y el PATH.";
     GitMissingMac => "git isn't available (install the Command Line Tools)", "git no está disponible (instala las Command Line Tools)";
     NotARepo => "Not a git repository", "No es un repositorio git";
+    GitTimeout => "Git is not responding: is the disk available?", "Git no responde: ¿está disponible el disco?";
     LargeFile => "Large file ({} MB)", "Fichero grande ({} MB)";
     BinaryFile => "Binary file", "Fichero binario";
     EmptyFile => "Empty file", "Fichero vacío";

@@ -8,9 +8,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Instant;
 
 use winit::event_loop::EventLoopProxy;
@@ -137,21 +135,8 @@ pub fn rel(root: &Path, path: &Path) -> Option<String> {
 // ───────────────────────── git ─────────────────────────
 
 fn git(root: &Path, args: &[&str], input: Option<&[u8]>) -> Option<Vec<u8>> {
-    let mut child = crate::gitsafe::command(crate::diff::git_bin()?, root, args)
-        .ok()?
-        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    if let (Some(data), Some(mut stdin)) = (input, child.stdin.take()) {
-        // En otro hilo: con muchas rutas, git puede llenar su salida antes de leerlas todas.
-        let data = data.to_vec();
-        std::thread::spawn(move || {
-            let _ = stdin.write_all(&data);
-        });
-    }
-    let out = child.wait_with_output().ok()?;
+    let mut cmd = crate::gitsafe::command(crate::diff::git_bin()?, root, args).ok()?;
+    let out = crate::gitsafe::read(&mut cmd, input.map(<[u8]>::to_vec)).ok()?;
     // `check-ignore` sale con 1 si nada está ignorado: también vale.
     (out.status.success() || out.status.code() == Some(1)).then_some(out.stdout)
 }
