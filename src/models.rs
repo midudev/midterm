@@ -627,8 +627,16 @@ mod tests {
         assert_eq!(
             labels(&top(&all, &[])),
             [
-                "Claude Fable 5.2", "Claude Opus 5.5", "Claude Sonnet 5.5", "Gemini 4 Argon", "Gemini 4 Carbon",
-                "Gemini 4 Hydrogen", "GPT-6.2 Astra", "GPT-6.2 Sol", "Grok 4.7", "Junie Lite",
+                "Claude Fable 5.2",
+                "Claude Opus 5.5",
+                "Claude Sonnet 5.5",
+                "Gemini 4 Argon",
+                "Gemini 4 Carbon",
+                "Gemini 4 Hydrogen",
+                "GPT-6.2 Astra",
+                "GPT-6.2 Sol",
+                "Grok 4.7",
+                "Junie Lite",
             ]
         );
         // El modelo elegido entra aunque sea antiguo, y desplaza al último de los demás.
@@ -653,9 +661,16 @@ mod tests {
         assert_eq!(
             labels(&top(&parse_agy(out), &[])),
             [
-                "Gemini 4 Neon (High)", "Gemini 4 Neon (XHigh)", "Gemini 4 Neon (Low)", "Gemini 4 Carbon (Medium)",
-                "Gemini 4 Carbon (High)", "Gemini 4 Carbon (Low)", "Orchestrator (Neon)", "Gemini 3.8 Flash (High)",
-                "Claude Opus 5.5 (High)", "GPT-OSS 120B (Medium)",
+                "Gemini 4 Neon (High)",
+                "Gemini 4 Neon (XHigh)",
+                "Gemini 4 Neon (Low)",
+                "Gemini 4 Carbon (Medium)",
+                "Gemini 4 Carbon (High)",
+                "Gemini 4 Carbon (Low)",
+                "Orchestrator (Neon)",
+                "Gemini 3.8 Flash (High)",
+                "Claude Opus 5.5 (High)",
+                "GPT-OSS 120B (Medium)",
             ]
         );
     }
@@ -671,8 +686,13 @@ mod tests {
         assert_eq!(
             labels(&agy_menu(parse_agy(out))),
             [
-                "Gemini 4 Neon (Low)", "Gemini 4 Neon (Medium)", "Gemini 4 Neon (High)", "Gemini 4 Neon (XHigh)",
-                "Gemini 4 Carbon (Low)", "Gemini 4 Carbon (Medium)", "Gemini 4 Carbon (High)",
+                "Gemini 4 Neon (Low)",
+                "Gemini 4 Neon (Medium)",
+                "Gemini 4 Neon (High)",
+                "Gemini 4 Neon (XHigh)",
+                "Gemini 4 Carbon (Low)",
+                "Gemini 4 Carbon (Medium)",
+                "Gemini 4 Carbon (High)",
             ]
         );
     }
@@ -699,18 +719,39 @@ mod tests {
     #[test]
     fn keeps_latest_copilot_model_per_family() {
         let ids = [
-            "claude-sonnet-5.5", "claude-sonnet-5", "claude-fable-5.2", "claude-fable-5", "claude-opus-5.5",
-            "claude-opus-4.8-fast", "claude-sonnet-4.6", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra",
-            "gpt-6-luna", "gpt-5.3-codex", "mai-code-1.1-flash", "gemini-4-carbon", "gemini-3.8-flash",
-            "grok-4.7", "grok-4.6", "kimi-k3",
+            "claude-sonnet-5.5",
+            "claude-sonnet-5",
+            "claude-fable-5.2",
+            "claude-fable-5",
+            "claude-opus-5.5",
+            "claude-opus-4.8-fast",
+            "claude-sonnet-4.6",
+            "gpt-6.2-sol",
+            "gpt-6.2-astra",
+            "gpt-6.1-terra",
+            "gpt-6-luna",
+            "gpt-5.3-codex",
+            "mai-code-1.1-flash",
+            "gemini-4-carbon",
+            "gemini-3.8-flash",
+            "grok-4.7",
+            "grok-4.6",
+            "kimi-k3",
         ];
         let catalog = ids.iter().map(|id| ModelOption::new(*id, *id)).collect();
         let kept: Vec<String> = latest_per_family(catalog).into_iter().map(|m| m.id).collect();
         assert_eq!(
             kept,
             [
-                "claude-sonnet-5.5", "claude-fable-5.2", "claude-opus-5.5", "gpt-6.2-sol", "gpt-6.2-astra",
-                "mai-code-1.1-flash", "gemini-4-carbon", "grok-4.7", "kimi-k3",
+                "claude-sonnet-5.5",
+                "claude-fable-5.2",
+                "claude-opus-5.5",
+                "gpt-6.2-sol",
+                "gpt-6.2-astra",
+                "mai-code-1.1-flash",
+                "gemini-4-carbon",
+                "grok-4.7",
+                "kimi-k3",
             ]
         );
     }

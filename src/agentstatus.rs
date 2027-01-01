@@ -169,10 +169,7 @@ pub fn agent_name(a: Agent) -> String {
 pub fn is_question_msg(msg: Option<&str>) -> bool {
     let Some(m) = msg.map(str::trim) else { return false };
     let low = m.to_ascii_lowercase();
-    low.starts_with("answer:")
-        || low == "answer question"
-        || low == "input needed"
-        || low.starts_with("mcp input:")
+    low.starts_with("answer:") || low == "answer question" || low == "input needed" || low.starts_with("mcp input:")
 }
 
 /// Limpia el `msg` que manda el agente en espera: quita prefijos redundantes (`approve `,

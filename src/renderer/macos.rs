@@ -10,18 +10,17 @@ use std::time::{Duration, Instant};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSColor, NSView, NSViewLayerContentsPlacement};
+use objc2_foundation::{NSArray, NSNumber, NSPoint, NSRect, NSValue};
 use objc2_foundation::{NSSize as CGSize, NSString};
 use objc2_metal::{
     MTLBlendFactor, MTLBuffer, MTLClearColor, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
-    MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLLibrary, MTLLoadAction,
-    MTLPixelFormat, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
-    MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions, MTLStorageMode, MTLStoreAction,
-    MTLTexture, MTLTextureUsage,
+    MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLLibrary, MTLLoadAction, MTLPixelFormat,
+    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState,
+    MTLResourceOptions, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureUsage,
 };
-use objc2_foundation::{NSArray, NSNumber, NSPoint, NSRect, NSValue};
 use objc2_quartz_core::{
-    CACurrentMediaTime, CAKeyframeAnimation, CALayer, CAMediaTiming,
-    CAMediaTimingFunction, CAMetalDrawable, CAMetalLayer, CATransaction,
+    CACurrentMediaTime, CAKeyframeAnimation, CALayer, CAMediaTiming, CAMediaTimingFunction, CAMetalDrawable,
+    CAMetalLayer, CATransaction,
 };
 use winit::window::Window;
 
@@ -200,7 +199,8 @@ impl Gpu {
             .newLibraryWithSource_options_error(&NSString::from_str(SHADERS), None)
             .map_err(|e| e.localizedDescription().to_string())?;
         let pipeline = |vs: &str, fs: &str| -> Result<Pipeline, String> {
-            let function = |name: &str| lib.newFunctionWithName(&NSString::from_str(name)).ok_or(format!("shader {name}"));
+            let function =
+                |name: &str| lib.newFunctionWithName(&NSString::from_str(name)).ok_or(format!("shader {name}"));
             let desc = MTLRenderPipelineDescriptor::new();
             let (v, f) = (function(vs)?, function(fs)?);
             desc.setVertexFunction(Some(&v));
@@ -431,7 +431,8 @@ impl Renderer {
             image: None,
             slots: Default::default(),
             next_slot: 0,
-            capture: std::env::var_os("MIDTERM_SCREENSHOT_NOW").is_some() || std::env::var("MIDTERM_RENDER").as_deref() == Ok("check"),
+            capture: std::env::var_os("MIDTERM_SCREENSHOT_NOW").is_some()
+                || std::env::var("MIDTERM_RENDER").as_deref() == Ok("check"),
             shot: None,
             synced_at: None,
             overlays,
@@ -886,7 +887,9 @@ impl Renderer {
         // lo que más cuesta de un frame pequeño (medio milisegundo).
         let txn = Transaction::new();
         let cursor = !self.paint_overlays(frame, clear);
-        let seed = clear.0.iter().fold(self.glyphs.epoch, |s, f| (s.rotate_left(7) ^ f.to_bits() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let seed = clear.0.iter().fold(self.glyphs.epoch, |s, f| {
+            (s.rotate_left(7) ^ f.to_bits() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        });
         let mut hashes = std::mem::take(&mut self.cpu.tiles_scratch);
         soft::tiles_into(&mut hashes, frame, w, h, seed, cursor);
         let cols = w.div_ceil(soft::TILE);
@@ -909,7 +912,8 @@ impl Renderer {
         }
         let pick = |bufs: &[Surface]| {
             let free = bufs.iter().enumerate().filter(|(i, b)| Some(*i) != front && !b.in_use());
-            free.min_by_key(|(_, b)| hashes.iter().enumerate().filter(|(k, h)| b.tiles.get(*k) != Some(*h)).count()).map(|(i, _)| i)
+            free.min_by_key(|(_, b)| hashes.iter().enumerate().filter(|(k, h)| b.tiles.get(*k) != Some(*h)).count())
+                .map(|(i, _)| i)
         };
         let mut back = pick(&self.cpu.bufs);
         if back.is_none() && self.cpu.bufs.len() < MAX_SURFACES {
@@ -955,7 +959,9 @@ impl Renderer {
         // La colocación solo cambia con el tamaño, y entonces la capa empieza de cero.
         if !self.cpu.shown {
             self.place_overlays();
-            self.cpu.layer.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), CGSize::new(w as f64 / scale, h as f64 / scale)));
+            self.cpu
+                .layer
+                .setFrame(NSRect::new(NSPoint::new(0.0, 0.0), CGSize::new(w as f64 / scale, h as f64 / scale)));
             self.cpu.layer.setHidden(false);
             bench::note("show_cpu");
         }
@@ -1085,7 +1091,13 @@ impl Renderer {
         for (i, (m, c)) in metal.as_chunks::<4>().0.iter().zip(self.cpu.shot.as_chunks::<4>().0).enumerate() {
             let d = m[0].abs_diff(c[2]).max(m[1].abs_diff(c[1])).max(m[2].abs_diff(c[0])).max(m[3].abs_diff(c[3]));
             if d > 0 && n < 4 {
-                eprintln!("  ({}, {}): metal {:?}, cpu {:?}", i % width as usize, i / width as usize, &m[..3], [c[2], c[1], c[0]]);
+                eprintln!(
+                    "  ({}, {}): metal {:?}, cpu {:?}",
+                    i % width as usize,
+                    i / width as usize,
+                    &m[..3],
+                    [c[2], c[1], c[0]]
+                );
             }
             n += (d > 0) as u32;
             max = max.max(d);
@@ -1131,7 +1143,14 @@ impl Renderer {
     /// Resumen de todo lo que se pinta en `area` (x, y, ancho, alto) con lo que dice el primer
     /// paso, `(cursor, sprites)`: con salida a tope y un indicador en la barra, casi ningún frame
     /// cambia su zona y así no se repintan sus pasos en cada uno.
-    fn region_key(&self, frame: &Frame, area: [f32; 4], tiles: usize, (cursor, sprites): (bool, Sprites), clear: Color) -> u64 {
+    fn region_key(
+        &self,
+        frame: &Frame,
+        area: [f32; 4],
+        tiles: usize,
+        (cursor, sprites): (bool, Sprites),
+        clear: Color,
+    ) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = GlyphHasher::default();
         let floats = |h: &mut GlyphHasher, v: &[f32]| v.iter().for_each(|f| h.write_u32(f.to_bits()));
@@ -1142,7 +1161,12 @@ impl Renderer {
         (tiles, cursor, self.layer.contentsScale().to_bits()).hash(&mut h);
         (self.glyphs.epoch, self.image.as_ref().map(|(k, _)| *k)).hash(&mut h);
         for (i, l) in frame.layers.iter().enumerate() {
-            if (i == L_CURSOR && !cursor) || l.bounds[0] >= x1 || l.bounds[2] <= x0 || l.bounds[1] >= y1 || l.bounds[3] <= y0 {
+            if (i == L_CURSOR && !cursor)
+                || l.bounds[0] >= x1
+                || l.bounds[2] <= x0
+                || l.bounds[1] >= y1
+                || l.bounds[3] <= y0
+            {
                 continue;
             }
             for (data, stride) in [(&l.rects, RECT_STRIDE), (&l.glyphs, GLYPH_STRIDE)] {
@@ -1225,7 +1249,8 @@ impl Renderer {
         let mut at = |t: Instant| next = Some(next.map_or(t, |n: Instant| n.min(t)));
         if !self.finish_handover() {
             let h = &self.cpu.handover;
-            let due = if h.stale { now + Duration::from_millis(2) } else { h.since.map_or(now, |t| t + HANDOVER_COVER) };
+            let due =
+                if h.stale { now + Duration::from_millis(2) } else { h.since.map_or(now, |t| t + HANDOVER_COVER) };
             at(due);
         }
         let front = self.cpu.shown.then_some(self.cpu.front);
@@ -1396,7 +1421,8 @@ fn blink_animation(epoch: Instant) -> Retained<CAKeyframeAnimation> {
 fn strip_animation(n: usize, step_ms: u64, epoch: Instant) -> Retained<CAKeyframeAnimation> {
     let a = CAKeyframeAnimation::animationWithKeyPath(Some(&NSString::from_str("contentsRect")));
     let w = 1.0 / n as f64;
-    let tiles: Vec<_> = (0..n).map(|k| NSValue::new(NSRect::new(NSPoint::new(k as f64 * w, 0.0), CGSize::new(w, 1.0)))).collect();
+    let tiles: Vec<_> =
+        (0..n).map(|k| NSValue::new(NSRect::new(NSPoint::new(k as f64 * w, 0.0), CGSize::new(w, 1.0)))).collect();
     ffi::quartz::set_rects(&a, &NSArray::from_retained_slice(&tiles));
     a.setKeyTimes(Some(&numbers((0..=n).map(|k| k as f64 / n as f64))));
     a.setCalculationMode(ffi::quartz::discrete());

@@ -90,8 +90,7 @@ struct Spot {
 }
 
 fn safe_uri_chars(uri: &str) -> bool {
-    !uri.is_empty()
-        && uri.chars().all(|c| !c.is_whitespace() && !c.is_control() && !"\"'<>`{}|^\\".contains(c))
+    !uri.is_empty() && uri.chars().all(|c| !c.is_whitespace() && !c.is_control() && !"\"'<>`{}|^\\".contains(c))
 }
 
 fn web(uri: &str) -> bool {
@@ -135,13 +134,14 @@ pub fn find<T>(term: &Term<T>, top: i32, bottom: i32, need: usize) -> Vec<Url> {
                 if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
                     continue;
                 }
-                let link = cell.hyperlink().filter(|h| web(h.uri())).map(|h| match links.iter().position(|x| *x == h) {
-                    Some(i) => i,
-                    None => {
-                        links.push(h);
-                        links.len() - 1
-                    },
-                });
+                let link =
+                    cell.hyperlink().filter(|h| web(h.uri())).map(|h| match links.iter().position(|x| *x == h) {
+                        Some(i) => i,
+                        None => {
+                            links.push(h);
+                            links.len() - 1
+                        },
+                    });
                 let wide = cell.flags.contains(Flags::WIDE_CHAR) && col + 1 < cols;
                 spots.push(Spot { c: cell.c, line, start: col, end: col + wide as usize, link });
             }
@@ -302,13 +302,23 @@ fn buttons(u: &Url, origin: (f32, f32), offset: i32, cols: usize, cw: f32, ch: f
     let y = (oy + (r.line + offset) as f32 * ch + (ch - m.side) / 2.0).round();
     let w = 2.0 * m.side + m.gap;
     let x = (ox + (r.end + 1) as f32 * cw + m.lead).min(ox + cols as f32 * cw - w).max(ox).round();
-    [(Button::Inside, Rect::new(x, y, m.side, m.side)), (Button::Outside, Rect::new(x + m.side + m.gap, y, m.side, m.side))]
+    [
+        (Button::Inside, Rect::new(x, y, m.side, m.side)),
+        (Button::Outside, Rect::new(x + m.side + m.gap, y, m.side, m.side)),
+    ]
 }
 
 /// Lo que hay bajo el punto `(x, y)` de un terminal cuya rejilla empieza en `origin`: el botón de
 /// una dirección o la dirección. Los botones que solo salen al pasar el ratón cuentan si son los
 /// de `prev`, la dirección que ya estaba bajo el ratón.
-pub fn hit(s: &Shared, origin: (f32, f32), cell: (f32, f32), scale: f32, at: (f32, f32), prev: Option<&Url>) -> Option<(Url, Option<(Button, Rect)>)> {
+pub fn hit(
+    s: &Shared,
+    origin: (f32, f32),
+    cell: (f32, f32),
+    scale: f32,
+    at: (f32, f32),
+    prev: Option<&Url>,
+) -> Option<(Url, Option<(Button, Rect)>)> {
     let term = &s.term;
     let ((ox, oy), (cw, ch), (x, y)) = (origin, cell, at);
     let (rows, cols) = (term.screen_lines() as i32, term.columns());
@@ -323,9 +333,8 @@ pub fn hit(s: &Shared, origin: (f32, f32), cell: (f32, f32), scale: f32, at: (f3
     let line = row - offset;
     let alt = term.mode().contains(TermMode::ALT_SCREEN);
     let list: Vec<Url> = find(term, line, line, need(cw, ch, scale)).into_iter().filter(|u| !typing(s, u)).collect();
-    let on_button = |u: &Url| {
-        buttons(u, origin, offset, cols, cw, ch, scale).into_iter().find(|(_, r)| r.contains(x, y))
-    };
+    let on_button =
+        |u: &Url| buttons(u, origin, offset, cols, cw, ch, scale).into_iter().find(|(_, r)| r.contains(x, y));
     // Primero los botones que se ven: los fijos y los de la dirección que ya estaba bajo el ratón.
     for u in &list {
         let shown = (u.room && !alt) || prev.is_some_and(|p| p.same(u));
@@ -338,7 +347,9 @@ pub fn hit(s: &Shared, origin: (f32, f32), cell: (f32, f32), scale: f32, at: (f3
         return None;
     }
     let col = col as usize;
-    list.into_iter().find(|u| u.runs.iter().any(|r| r.line == line && (r.start..=r.end).contains(&col))).map(|u| (u, None))
+    list.into_iter()
+        .find(|u| u.runs.iter().any(|r| r.line == line && (r.start..=r.end).contains(&col)))
+        .map(|u| (u, None))
 }
 
 // ───────────────────────── Pintar ─────────────────────────
@@ -381,7 +392,12 @@ pub fn draw(ctx: &mut Ctx, pane: &Pane, rect: Rect, pad: f32, hover: Option<&Hov
     let radius = (5.0 * scale).round() + scale;
     let theme = ctx.theme;
     ctx.rounded(L_PANE_UI, pill, radius, theme.border);
-    ctx.rounded(L_PANE_UI, Rect::new(pill.x + scale, pill.y + scale, pill.w - 2.0 * scale, pill.h - 2.0 * scale), radius - scale, theme.bg);
+    ctx.rounded(
+        L_PANE_UI,
+        Rect::new(pill.x + scale, pill.y + scale, pill.w - 2.0 * scale, pill.h - 2.0 * scale),
+        radius - scale,
+        theme.bg,
+    );
     let over = lit(&h.url);
     button(ctx, L_PANE_UI, r0, b0, over == Some(b0));
     button(ctx, L_PANE_UI, r1, b1, over == Some(b1));
@@ -394,7 +410,14 @@ fn underline(ctx: &mut Ctx, u: &Url, (ox, oy): (f32, f32), offset: i32, rows: i3
         let row = r.line + offset;
         if (0..rows).contains(&row) {
             let y = oy + row as f32 * ch + ctx.fonts.underline_y;
-            ctx.frame.rect(L_DECOR, ox + r.start as f32 * cw, y, (r.end + 1 - r.start) as f32 * cw, h, ctx.theme.accent);
+            ctx.frame.rect(
+                L_DECOR,
+                ox + r.start as f32 * cw,
+                y,
+                (r.end + 1 - r.start) as f32 * cw,
+                h,
+                ctx.theme.accent,
+            );
         }
     }
 }

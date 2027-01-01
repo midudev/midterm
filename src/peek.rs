@@ -227,7 +227,9 @@ pub fn file_url(uri: &str) -> Option<(PathBuf, Option<usize>)> {
         // RFC 8089: file:///C:/Projects/foo.rs. Nunca consultar una UNC, un
         // dispositivo o un flujo de datos alternativo al pasar por un OSC 8.
         let local = decoded.strip_prefix('/')?;
-        if !local_drive_path(local) { return None; }
+        if !local_drive_path(local) {
+            return None;
+        }
         PathBuf::from(local)
     };
     #[cfg(unix)]
@@ -346,7 +348,10 @@ fn candidate(chars: &[char], a: usize, b: usize, here: usize, cwd: &[PathBuf]) -
         }
     }
     // ruta:línea[:columna] (compiladores, grep -n, Claude Code).
-    let drive = cfg!(windows) && s + 2 <= e && chars[s].is_ascii_alphabetic() && chars[s + 1] == ':'
+    let drive = cfg!(windows)
+        && s + 2 <= e
+        && chars[s].is_ascii_alphabetic()
+        && chars[s + 1] == ':'
         && matches!(chars[s + 2], '/' | '\\');
     let start = if drive { s + 2 } else { s };
     let colon = start + chars[start..=e].iter().position(|&c| c == ':')?;
@@ -385,11 +390,15 @@ fn resolve(text: &str, bases: &[PathBuf]) -> Option<PathBuf> {
     }
     let exists = |p: PathBuf| {
         #[cfg(windows)]
-        if !local_drive_path(&p.to_string_lossy()) { return None; }
+        if !local_drive_path(&p.to_string_lossy()) {
+            return None;
+        }
         std::fs::metadata(&p).is_ok().then_some(p)
     };
     #[cfg(windows)]
-    if local_drive_path(text) { return exists(PathBuf::from(text)); }
+    if local_drive_path(text) {
+        return exists(PathBuf::from(text));
+    }
     if text == "~" || text.starts_with("~/") || text.starts_with('/') {
         return exists(expand(text, None));
     }
@@ -925,22 +934,8 @@ fn launches_path(path: &Path, check_windows: bool) -> bool {
     ];
     // Lo que fuera de Windows es un documento o código corriente, y se abre con su editor. `com`,
     // porque una carpeta se puede llamar como un dominio.
-    const WIN_EXT: [&str; 14] = [
-        "com",
-        "ps1",
-        "psm1",
-        "psd1",
-        "vb",
-        "js",
-        "inf",
-        "vhd",
-        "vhdx",
-        "chm",
-        "theme",
-        "xlam",
-        "docm",
-        "xlsm",
-    ];
+    const WIN_EXT: [&str; 14] =
+        ["com", "ps1", "psm1", "psd1", "vb", "js", "inf", "vhd", "vhdx", "chm", "theme", "xlam", "docm", "xlsm"];
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let normalized = if check_windows { name.trim_end_matches(['.', ' ']) } else { name };
     if check_windows && normalized != name {
@@ -1305,12 +1300,16 @@ mod tests {
         }
         // Lo de Windows también lanza algo en los demás (Wine, CrossOver, el navegador), y los
         // enlaces del Finder abren una conexión. El código y las carpetas corrientes, no.
-        for name in ["setup.EXE", "x.msi", "x.bat", "x.lnk", "web.url", "x.jnlp", "x.rdp", "a.vncloc", "a.afploc", "a.term"] {
+        for name in
+            ["setup.EXE", "x.msi", "x.bat", "x.lnk", "web.url", "x.jnlp", "x.rdp", "a.vncloc", "a.afploc", "a.term"]
+        {
             for windows in [false, true] {
                 assert!(launches_path(Path::new(name), windows), "{name}");
             }
         }
-        for name in ["app.js", "midu.dev", "example.com", "Get-It.ps1", "form.vb", "ubuntu.theme", "Makefile", "a.exe.txt"] {
+        for name in
+            ["app.js", "midu.dev", "example.com", "Get-It.ps1", "form.vb", "ubuntu.theme", "Makefile", "a.exe.txt"]
+        {
             assert!(!launches_path(Path::new(name), false), "{name}");
         }
         // Un symlink con nombre inocente apuntando a una .app sigue bloqueado.

@@ -269,9 +269,7 @@ pub fn running_target() -> Option<Target> {
         if exe.components().any(|c| c.as_os_str().eq_ignore_ascii_case("target")) {
             return None;
         }
-        let msi_dir = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .map(|d| d.join("Programs").join("Midterm"));
+        let msi_dir = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).map(|d| d.join("Programs").join("Midterm"));
         let is_msi = msi_dir.is_some_and(|dir| {
             exe.parent().is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(&dir.to_string_lossy()))
                 && dir.join("LICENSE.txt").is_file()
@@ -304,8 +302,10 @@ pub fn install_blocker(target: Option<&Target>) -> Option<S> {
     let Some(target) = target else {
         return Some(S::UpdateBlockerDev);
     };
-    if matches!(target.kind, InstallKind::LinuxAppImage | InstallKind::LinuxTarball | InstallKind::WindowsPortable | InstallKind::WindowsMsi)
-        && !has_verifier()
+    if matches!(
+        target.kind,
+        InstallKind::LinuxAppImage | InstallKind::LinuxTarball | InstallKind::WindowsPortable | InstallKind::WindowsMsi
+    ) && !has_verifier()
     {
         return Some(S::UpdateBlockerVerifier);
     }
@@ -320,7 +320,10 @@ pub fn install_blocker(target: Option<&Target>) -> Option<S> {
             None
         },
         InstallKind::LinuxPackage => Some(S::UpdateBlockerSystemPkg),
-        InstallKind::LinuxAppImage | InstallKind::LinuxTarball | InstallKind::WindowsMsi | InstallKind::WindowsPortable => {
+        InstallKind::LinuxAppImage
+        | InstallKind::LinuxTarball
+        | InstallKind::WindowsMsi
+        | InstallKind::WindowsPortable => {
             if !path_writable(&target.path) {
                 return Some(S::UpdateBlockerPermission);
             }
@@ -768,8 +771,10 @@ fn prepare_linux_tarball(bytes: &[u8], version: &Version, stage: &Path) -> Resul
     std::fs::write(&tar_path, bytes).map_err(|e| e.to_string())?;
     let unpacked = stage.join("unpacked");
     std::fs::create_dir_all(&unpacked).map_err(|e| e.to_string())?;
-    run_cmd(Command::new("/usr/bin/tar").env_remove("TAR_OPTIONS").args(["-xzf"]).arg(&tar_path).arg("-C").arg(&unpacked))
-        .map_err(|_| t(S::UpdateExtractFailed).to_string())?;
+    run_cmd(
+        Command::new("/usr/bin/tar").env_remove("TAR_OPTIONS").args(["-xzf"]).arg(&tar_path).arg("-C").arg(&unpacked),
+    )
+    .map_err(|_| t(S::UpdateExtractFailed).to_string())?;
     let _ = std::fs::remove_file(&tar_path);
     let arch = if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" };
     let bin = unpacked.join(format!("midterm-{version}-linux-{arch}/bin/midterm"));
@@ -1034,11 +1039,17 @@ pub fn clean_leftovers(target: &Target) {
     let Ok(entries) = std::fs::read_dir(root) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
-        if !entry.file_type().is_ok_and(|f| f.is_dir()) || !entry.file_name().to_string_lossy().starts_with("midterm-") {
+        if !entry.file_type().is_ok_and(|f| f.is_dir()) || !entry.file_name().to_string_lossy().starts_with("midterm-")
+        {
             continue;
         }
         // Un segundo arranque no debe borrar una descarga en curso.
-        if path.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() > 86400)
+        if path
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age.as_secs() > 86400)
             && path.join(".midterm-stage").is_file()
         {
             clean(&path);
@@ -1159,7 +1170,11 @@ fn http_get(
         if matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
             if let Some(loc) = resp.location {
                 current = if loc.starts_with('/') {
-                    if port == 443 { format!("https://{host}{loc}") } else { format!("https://{host}:{port}{loc}") }
+                    if port == 443 {
+                        format!("https://{host}{loc}")
+                    } else {
+                        format!("https://{host}:{port}{loc}")
+                    }
                 } else {
                     loc
                 };
@@ -1257,11 +1272,7 @@ fn read_http_response(
                 if buf.len() - h.body_start > max {
                     return Err("response too large".into());
                 }
-                return Ok(HttpResponse {
-                    status: h.status,
-                    location: h.location,
-                    body: buf[h.body_start..].to_vec(),
-                });
+                return Ok(HttpResponse { status: h.status, location: h.location, body: buf[h.body_start..].to_vec() });
             },
         }
     }
@@ -1426,24 +1437,38 @@ mod tests {
             "SHA256SUMS.asc",
         ];
         // macOS
-        let mac = newer_release(gh("v0.3.0", &assets), &v("0.2.0"), Platform::MacArm64, Some(InstallKind::MacApp)).unwrap();
+        let mac =
+            newer_release(gh("v0.3.0", &assets), &v("0.2.0"), Platform::MacArm64, Some(InstallKind::MacApp)).unwrap();
         let pkg = mac.package.unwrap();
         assert_eq!(pkg.filename, "Midterm-0.3.0-macos-arm64.zip");
         assert!(pkg.single_checksum);
         // Windows MSI & Portable (x64 + arm64)
-        let win_msi = newer_release(gh("v0.3.0", &assets), &v("0.2.0"), Platform::WindowsX64, Some(InstallKind::WindowsMsi)).unwrap();
+        let win_msi =
+            newer_release(gh("v0.3.0", &assets), &v("0.2.0"), Platform::WindowsX64, Some(InstallKind::WindowsMsi))
+                .unwrap();
         assert_eq!(win_msi.package.unwrap().filename, "Midterm-0.3.0-windows-x64.msi");
-        let win_exe = newer_release(gh("v0.3.0", &assets), &v("0.2.0"), Platform::WindowsArm64, Some(InstallKind::WindowsPortable)).unwrap();
+        let win_exe = newer_release(
+            gh("v0.3.0", &assets),
+            &v("0.2.0"),
+            Platform::WindowsArm64,
+            Some(InstallKind::WindowsPortable),
+        )
+        .unwrap();
         let pkg = win_exe.package.unwrap();
         assert_eq!(pkg.filename, "Midterm-0.3.0-windows-arm64.exe");
         assert!(!pkg.single_checksum);
         // Linux AppImage & Tarball (x86_64 + aarch64)
-        let lin_app = newer_release(gh("v0.3.0", &assets), &v("0.2.0"), Platform::LinuxX86_64, Some(InstallKind::LinuxAppImage)).unwrap();
+        let lin_app =
+            newer_release(gh("v0.3.0", &assets), &v("0.2.0"), Platform::LinuxX86_64, Some(InstallKind::LinuxAppImage))
+                .unwrap();
         assert_eq!(lin_app.package.unwrap().filename, "Midterm-0.3.0-x86_64.AppImage");
-        let lin_tar = newer_release(gh("v0.3.0", &assets), &v("0.2.0"), Platform::LinuxAarch64, Some(InstallKind::LinuxTarball)).unwrap();
+        let lin_tar =
+            newer_release(gh("v0.3.0", &assets), &v("0.2.0"), Platform::LinuxAarch64, Some(InstallKind::LinuxTarball))
+                .unwrap();
         assert_eq!(lin_tar.package.unwrap().filename, "midterm-0.3.0-linux-aarch64.tar.gz");
         // Sin activos publicados todavía: sigue anunciando la release para abrirla en el navegador.
-        let bare = newer_release(gh("v0.3.0", &[]), &v("0.2.0"), Platform::MacArm64, Some(InstallKind::MacApp)).unwrap();
+        let bare =
+            newer_release(gh("v0.3.0", &[]), &v("0.2.0"), Platform::MacArm64, Some(InstallKind::MacApp)).unwrap();
         assert!(bare.package.is_none());
         assert!(bare.page.ends_with("/v0.3.0"));
         // Misma versión o borrador/beta: nada.
@@ -1471,7 +1496,8 @@ mod tests {
         let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         assert_eq!(sha256_hex(b"abc"), hash);
         assert_eq!(
-            expected_sha256(&format!("{hash}  Midterm-0.3.0-macos-arm64.zip\n"), "Midterm-0.3.0-macos-arm64.zip", true).as_deref(),
+            expected_sha256(&format!("{hash}  Midterm-0.3.0-macos-arm64.zip\n"), "Midterm-0.3.0-macos-arm64.zip", true)
+                .as_deref(),
             Some(hash)
         );
         let sums = format!(
@@ -1568,10 +1594,7 @@ mod tests {
         let notes = "## New\n\n- faster startup\n- tabs\n\n## Fixes\n\n* fix scroll\n\n## Install\n\n- brew install\n";
         assert_eq!(
             note_sections(notes),
-            [
-                ("New".into(), vec!["faster startup".into(), "tabs".into()]),
-                ("Fixes".into(), vec!["fix scroll".into()]),
-            ]
+            [("New".into(), vec!["faster startup".into(), "tabs".into()]), ("Fixes".into(), vec!["fix scroll".into()]),]
         );
         assert_eq!(highlights(notes), ["• Faster startup", "• Tabs", "• Fix scroll"]);
     }

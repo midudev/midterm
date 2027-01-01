@@ -30,7 +30,8 @@ pub fn pick(window: Option<&Window>, folder: bool, dir: Option<&Path>, done: imp
         if response != NSModalResponseOK {
             return;
         }
-        let paths: Vec<PathBuf> = p.URLs().iter().filter_map(|u| u.path()).map(|s| PathBuf::from(s.to_string())).collect();
+        let paths: Vec<PathBuf> =
+            p.URLs().iter().filter_map(|u| u.path()).map(|s| PathBuf::from(s.to_string())).collect();
         if !paths.is_empty() {
             done(paths);
         }

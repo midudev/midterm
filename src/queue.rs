@@ -270,7 +270,8 @@ impl PromptQueue {
         let count = self.len(pane);
         let hdr_h = (sm_h + 8.0 * s).round();
 
-        let total_h = hdr_h + count as f32 * row_h + if editing { input_h + (4.0 * s).round() } else { 0.0 } + (6.0 * s).round();
+        let total_h =
+            hdr_h + count as f32 * row_h + if editing { input_h + (4.0 * s).round() } else { 0.0 } + (6.0 * s).round();
         let box_w = (rect.w - 2.0 * pad).max(120.0 * s);
         let box_x = rect.x + pad;
         let box_y = (rect.y + rect.h - total_h - pad).max(rect.y + pad);
@@ -279,7 +280,12 @@ impl PromptQueue {
         let line = s.round().max(1.0);
         let bg = if theme.dark { Color::hex("#111111").unwrap() } else { theme.bg.mix(Color::rgb(255, 255, 255), 0.7) };
 
-        ctx.rounded(L_PANE_UI, Rect::new(card.x - line, card.y - line, card.w + 2.0 * line, card.h + 2.0 * line), radius + line, theme.border);
+        ctx.rounded(
+            L_PANE_UI,
+            Rect::new(card.x - line, card.y - line, card.w + 2.0 * line, card.h + 2.0 * line),
+            radius + line,
+            theme.border,
+        );
         ctx.rounded(L_PANE_UI, card, radius, bg);
 
         // Cabecera: "Cola de prompts (1/3)" y botón "+" si caben más.
@@ -289,7 +295,8 @@ impl PromptQueue {
         if count < MAX_QUEUED && !editing {
             let add_label = t(S::QueueAdd);
             let add_w = ctx.text_width_in(add_label, SM) + 12.0 * s;
-            let add_r = Rect::new(card.x + card.w - pad - add_w, y + (2.0 * s).round(), add_w, hdr_h - (4.0 * s).round());
+            let add_r =
+                Rect::new(card.x + card.w - pad - add_w, y + (2.0 * s).round(), add_w, hdr_h - (4.0 * s).round());
             let over = hover.is_some_and(|(hx, hy)| add_r.contains(hx, hy));
             ctx.rounded(L_PANE_UI, add_r, (4.0 * s).round(), theme.accent.alpha(if over { 0.26 } else { 0.14 }));
             ctx.text(
@@ -315,7 +322,14 @@ impl PromptQueue {
                 let br = Rect::new(card.x + pad, y + ((row_h - bw) / 2.0).round(), bw, bw);
                 ctx.rounded(L_PANE_UI, br, bw / 2.0, theme.accent.alpha(0.18));
                 let num_w = ctx.text_width_in(&badge, SM);
-                ctx.text(L_PANE_UI, br.x + ((bw - num_w) / 2.0).round(), br.y + ((bw - sm_h) / 2.0).round(), &badge, theme.accent, SM);
+                ctx.text(
+                    L_PANE_UI,
+                    br.x + ((bw - num_w) / 2.0).round(),
+                    br.y + ((bw - sm_h) / 2.0).round(),
+                    &badge,
+                    theme.accent,
+                    SM,
+                );
 
                 let text_x = br.x + bw + (8.0 * s).round();
                 let max_w = (close_r.x - text_x - (6.0 * s).round()).max(20.0 * s);

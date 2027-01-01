@@ -23,8 +23,8 @@ use crate::config::{Color, Theme};
 use crate::draw::Ctx;
 use crate::font;
 use crate::i18n::{t, tf, S};
-use crate::layout::Rect;
 use crate::icons::Icon;
+use crate::layout::Rect;
 use crate::renderer::{L_PANE_UI, L_TERM, L_TOP, L_UI};
 
 const UI: u8 = font::UI;
@@ -258,11 +258,7 @@ impl StatsView {
             self.mouse = Some((x, y));
         }
         self.hover = hit;
-        let icon = if hit.is_some_and(|h| self.is_clickable(h)) {
-            CursorIcon::Pointer
-        } else {
-            CursorIcon::Default
-        };
+        let icon = if hit.is_some_and(|h| self.is_clickable(h)) { CursorIcon::Pointer } else { CursorIcon::Default };
         (changed, icon)
     }
 
@@ -807,11 +803,7 @@ fn kpis(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, out: &mut Out, s: &Sum
             if pill_w + m.cw * 4.0 < iw {
                 let pill_h = m.small_h + m.line * 2.0;
                 let pill = Rect::new((ix + iw - pill_w).round(), (ly - m.line).round(), pill_w.round(), pill_h);
-                let (bg_c, fg_c) = if pct > 0 {
-                    (pal.green.alpha(0.14), pal.green)
-                } else {
-                    (pal.sunken, theme.muted)
-                };
+                let (bg_c, fg_c) = if pct > 0 { (pal.green.alpha(0.14), pal.green) } else { (pal.sunken, theme.muted) };
                 pen.rounded(ctx, pill, pill.h / 2.0, bg_c);
                 pen.text(ctx, (pill.x + px).round(), ly, &badge, fg_c, SMALL);
                 label_max = iw - pill_w - m.cw * 0.8;
@@ -864,7 +856,17 @@ fn flush_bars(x: f32, w: f32, n: usize, bw: f32) -> Vec<f32> {
 
 /// Tokens por día: la entrada hacia arriba y la salida hacia abajo, cada una con su escala.
 #[allow(clippy::too_many_arguments)]
-fn days_chart(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, out: &mut Out, s: &Summary, x: f32, w: f32, y: f32) -> f32 {
+fn days_chart(
+    ctx: &mut Ctx,
+    m: &Metrics,
+    pal: &Pal,
+    pen: &Pen,
+    out: &mut Out,
+    s: &Summary,
+    x: f32,
+    w: f32,
+    y: f32,
+) -> f32 {
     let theme = ctx.theme;
     let label_w = (m.cw * 8.0).round();
     let plot = Rect::new(x + label_w, 0.0, w - label_w, 0.0);
@@ -974,7 +976,17 @@ fn days_chart(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, out: &mut Out, s
 
 /// Día de la semana por hora: el tiempo de agente de cada casilla.
 #[allow(clippy::too_many_arguments)]
-fn heatmap(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, out: &mut Out, s: &Summary, x: f32, w: f32, y: f32) -> f32 {
+fn heatmap(
+    ctx: &mut Ctx,
+    m: &Metrics,
+    pal: &Pal,
+    pen: &Pen,
+    out: &mut Out,
+    s: &Summary,
+    x: f32,
+    w: f32,
+    y: f32,
+) -> f32 {
     let theme = ctx.theme;
     let max = s.heat.iter().flatten().copied().max().unwrap_or(0);
     let note = match busiest_cell(s) {
@@ -1112,11 +1124,8 @@ fn models(
                 break;
             }
             let name = f.label();
-            let text = if name.is_empty() {
-                format!("{}%", percent(share))
-            } else {
-                format!("{name} {}%", percent(share))
-            };
+            let text =
+                if name.is_empty() { format!("{}%", percent(share)) } else { format!("{name} {}%", percent(share)) };
             let item_w = icon + m.cw * 0.45 + ctx.text_width_in(&text, SMALL);
             if lx > x && lx + item_w > x + w {
                 break;
@@ -1259,7 +1268,17 @@ fn agents(
 const TASK_ROWS: usize = 8;
 
 #[allow(clippy::too_many_arguments)]
-fn top_tasks(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, out: &mut Out, s: &Summary, x: f32, w: f32, y: f32) -> f32 {
+fn top_tasks(
+    ctx: &mut Ctx,
+    m: &Metrics,
+    pal: &Pal,
+    pen: &Pen,
+    out: &mut Out,
+    s: &Summary,
+    x: f32,
+    w: f32,
+    y: f32,
+) -> f32 {
     let theme = ctx.theme;
     let mut y = heading(ctx, m, pen, x, w, y, t(S::StatsTopTasks), "");
     let wide = w >= m.cw * 100.0;
@@ -1275,7 +1294,8 @@ fn top_tasks(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, out: &mut Out, s:
     let rights = columns(x + w, &widths);
     let k = usize::from(wide);
     let (r_time, r_out, r_in) = (rights[k], rights[k + 1], rights[k + 2]);
-    let mut heads: Vec<(f32, S)> = vec![(r_time, S::StatsColTime), (r_out, S::StatsOutputShort), (r_in, S::StatsInputShort)];
+    let mut heads: Vec<(f32, S)> =
+        vec![(r_time, S::StatsColTime), (r_out, S::StatsOutputShort), (r_in, S::StatsInputShort)];
     if wide {
         heads.push((rights[0], S::StatsColWhen));
     }
@@ -1362,7 +1382,12 @@ fn projects(
         pen.text(ctx, x, ty, &name, theme.fg, UI);
         let bh = (m.u * 0.32).round();
         let bw = (bar_w * p.tokens.total() as f32 / max as f32).max(m.line * 2.0).round();
-        pen.rounded(ctx, Rect::new(bar_x, (mid - bh / 2.0).round(), bw, bh), (bh / 2.0).min(bw / 2.0), pal.input.alpha(0.7));
+        pen.rounded(
+            ctx,
+            Rect::new(bar_x, (mid - bh / 2.0).round(), bw, bh),
+            (bh / 2.0).min(bw / 2.0),
+            pal.input.alpha(0.7),
+        );
         pen.text_right(ctx, x + w, ty, &compact(p.tokens.total()), theme.muted, UI);
         y += row_h;
     }
@@ -1413,7 +1438,12 @@ fn tools(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, out: &mut Out, s: &Su
         // La barra va detrás del nombre, muy suave.
         let bw = ((w - num) * *n as f32 / max as f32).max(m.line).round();
         let fill = if over { pal.sunken } else { pal.track };
-        pen.rounded(ctx, Rect::new(x - m.cw * 0.5, y + m.line, bw + m.cw * 0.5, row_h - 2.0 * m.line), (m.u * 0.25).round(), fill);
+        pen.rounded(
+            ctx,
+            Rect::new(x - m.cw * 0.5, y + m.line, bw + m.cw * 0.5, row_h - 2.0 * m.line),
+            (m.u * 0.25).round(),
+            fill,
+        );
         let label = ctx.fit(&tool_label(name), w - num - m.cw, UI);
         pen.text(ctx, x, ty, &label, theme.fg, UI);
         pen.text_right(ctx, x + w, ty, &int(*n), if over { theme.fg } else { theme.muted }, UI);
@@ -1550,7 +1580,8 @@ fn tooltip(hit: Hit, s: &Summary, all: &Summary, only: Option<Agent>, bins: &[Bi
             match i {
                 0 => {
                     let mut lines = vec![(t(S::StatsInput).to_string(), true)];
-                    lines.push((tf(S::StatsFreshCached, &[&compact(s.tokens.input), &compact(s.tokens.cached)]), false));
+                    lines
+                        .push((tf(S::StatsFreshCached, &[&compact(s.tokens.input), &compact(s.tokens.cached)]), false));
                     lines.push((
                         format!(
                             "{} · {}",
@@ -1742,7 +1773,12 @@ fn tooltip(hit: Hit, s: &Summary, all: &Summary, only: Option<Agent>, bins: &[Bi
                 false,
             ));
             lines.push((
-                format!("{} · {} · {}", tf(S::StatsOfAgent, &[&duration(r.secs)]), tf(S::StatsTurns, &[&r.turns]), long_date(r.start)),
+                format!(
+                    "{} · {} · {}",
+                    tf(S::StatsOfAgent, &[&duration(r.secs)]),
+                    tf(S::StatsTurns, &[&r.turns]),
+                    long_date(r.start)
+                ),
                 false,
             ));
             lines
@@ -1781,10 +1817,7 @@ fn tooltip(hit: Hit, s: &Summary, all: &Summary, only: Option<Agent>, bins: &[Bi
         Hit::Tool(i) => {
             let (name, n) = s.tools.get(i)?;
             let share = if s.tool_calls > 0 { *n as f64 / s.tool_calls as f64 } else { 0.0 };
-            vec![
-                (tool_label(name), true),
-                (tf(S::StatsCallsShare, &[&int(*n), &percent(share)]), false),
-            ]
+            vec![(tool_label(name), true), (tf(S::StatsCallsShare, &[&int(*n), &percent(share)]), false)]
         },
         _ => return None,
     })

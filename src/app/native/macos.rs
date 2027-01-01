@@ -96,7 +96,11 @@ pub fn set_window_animation(window: &Window) {
     use objc2_app_kit::NSWindowAnimationBehavior;
     if let Some(ns_window) = ffi::appkit::view(window).and_then(|v| v.window()) {
         let off = crate::anim::off();
-        ns_window.setAnimationBehavior(if off { NSWindowAnimationBehavior::None } else { NSWindowAnimationBehavior::Default });
+        ns_window.setAnimationBehavior(if off {
+            NSWindowAnimationBehavior::None
+        } else {
+            NSWindowAnimationBehavior::Default
+        });
     }
 }
 
@@ -179,7 +183,6 @@ pub fn window_shot(window: &Window, path: &str) {
         Err(e) => eprintln!("shot: {e}"),
     }
 }
-
 
 /// Pruebas: una tecla (`t`, `c`, `l`, `escape`…, con `cmd`, `shift`, `alt` o `ctrl` separados por
 /// `+`) como `NSEvent` a la ventana, por el mismo camino que una de verdad pero sin salir del

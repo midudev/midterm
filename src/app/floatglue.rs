@@ -204,12 +204,30 @@ impl FloatHit {
 pub(super) enum FloatDrag {
     /// Moviendo uno libre: `grab`, el ratón respecto a la esquina del marco al empezar; `dock`,
     /// el borde de la zona donde se acoplaría al soltarlo y la caja que tendría.
-    Move { id: usize, grab: (f32, f32), start: (f32, f32), moved: bool, dock: Option<(Drop, Rect)> },
-    Resize { id: usize, edge: Edge, start: (f32, f32), frame: Rect },
+    Move {
+        id: usize,
+        grab: (f32, f32),
+        start: (f32, f32),
+        moved: bool,
+        dock: Option<(Drop, Rect)>,
+    },
+    Resize {
+        id: usize,
+        edge: Edge,
+        start: (f32, f32),
+        frame: Rect,
+    },
     /// Recolocando una tarjeta del mosaico: desde su cabecera (`direct`) o con ⌘ desde cualquier
     /// punto (`!direct`: sin moverse, el clic sigue siendo del panel y ⌘+clic abre enlaces).
     /// `grab`: dónde se agarró, de 0 a 1 a lo ancho; `drop`: dónde quedaría y con qué caja.
-    Arrange { id: usize, start: (f32, f32), direct: bool, moving: bool, grab: f32, drop: Option<(Drop, Rect)> },
+    Arrange {
+        id: usize,
+        start: (f32, f32),
+        direct: bool,
+        moving: bool,
+        grab: f32,
+        drop: Option<(Drop, Rect)>,
+    },
 }
 
 /// Dónde va un panel al soltarlo.
@@ -362,7 +380,12 @@ fn default_float_size(area: Rect, scale: f32) -> (f32, f32) {
 
 /// Se imanta a `edge` si está a menos de `snap`.
 fn snap(v: f32, edges: &[f32], snap: f32) -> f32 {
-    edges.iter().copied().filter(|e| (v - e).abs() < snap).min_by(|a, b| (v - a).abs().total_cmp(&(v - b).abs())).unwrap_or(v)
+    edges
+        .iter()
+        .copied()
+        .filter(|e| (v - e).abs() < snap)
+        .min_by(|a, b| (v - a).abs().total_cmp(&(v - b).abs()))
+        .unwrap_or(v)
 }
 
 /// La caja `frame` estirada desde `edge` hasta el ratón (`d`: lo que se ha movido), sin bajar
@@ -458,8 +481,8 @@ impl App {
         tab.root.tree.panes(&mut tree_ids);
         let last_id = *tree_ids.last().unwrap_or(&id);
 
-        let all_full_h = !open_cards.is_empty()
-            && open_cards.iter().all(|(_, r)| (r.h - content.h).abs() <= 4.0 * scale);
+        let all_full_h =
+            !open_cards.is_empty() && open_cards.iter().all(|(_, r)| (r.h - content.h).abs() <= 4.0 * scale);
         let fits_another_col = content.w >= (open_cards.len() + 1) as f32 * comfort_w + open_cards.len() as f32 * gap;
 
         // El + de una cabecera abre junto a esa tarjeta si hay sitio. Si es demasiado
@@ -477,9 +500,9 @@ impl App {
         } else if let Some(target) = origin.and_then(split) {
             target
         } else {
-            let biggest = open_cards.iter().max_by(|(_, a), (_, b)| {
-                (a.w * a.h).total_cmp(&(b.w * b.h)).then((a.x + a.y).total_cmp(&(b.x + b.y)))
-            });
+            let biggest = open_cards
+                .iter()
+                .max_by(|(_, a), (_, b)| (a.w * a.h).total_cmp(&(b.w * b.h)).then((a.x + a.y).total_cmp(&(b.x + b.y))));
             biggest.and_then(split).unwrap_or((last_id, true))
         };
         tab.root.split(target, id, horizontal);
@@ -552,7 +575,8 @@ impl App {
             },
             None => {
                 let old = std::mem::replace(&mut tab.root.tree, Node::leaf(usize::MAX));
-                tab.root.tree = Node::Split { horizontal: true, ratio: 0.5, a: Box::new(old), b: Box::new(Node::leaf(id)) };
+                tab.root.tree =
+                    Node::Split { horizontal: true, ratio: 0.5, a: Box::new(old), b: Box::new(Node::leaf(id)) };
                 tab.root.tree.equalize();
             },
         }
@@ -623,10 +647,9 @@ impl App {
                         self.focus_pane(g.id);
                         let now = Instant::now();
                         let double = !g.solo
-                            && self
-                                .mouse
-                                .last_card_click
-                                .is_some_and(|(t, id)| id == g.id && now.duration_since(t) < Duration::from_millis(400));
+                            && self.mouse.last_card_click.is_some_and(|(t, id)| {
+                                id == g.id && now.duration_since(t) < Duration::from_millis(400)
+                            });
                         if double {
                             self.mouse.last_card_click = None;
                             self.toggle_maximize_pane(g.id);
@@ -704,7 +727,8 @@ impl App {
                     self.toggle_pill(id);
                 }
             },
-            FloatDrag::Move { id, dock: Some((drop, _)), .. } | FloatDrag::Arrange { id, drop: Some((drop, _)), .. } => {
+            FloatDrag::Move { id, dock: Some((drop, _)), .. }
+            | FloatDrag::Arrange { id, drop: Some((drop, _)), .. } => {
                 self.drop_pane(id, drop);
             },
             // Soltada fuera de cualquier sitio: se queda donde estaba.
@@ -928,7 +952,8 @@ impl App {
     pub(super) fn left_chrome(&self, jobs: &[motion::PaneJob]) -> Vec<FloatChrome> {
         let behind = self.space_anim.iter().flat_map(|sa| sa.left_behind());
         let closed = self.dying.iter().filter_map(|d| d.card.as_ref());
-        let list: Vec<FloatGeom> = closed.chain(behind).filter(|g| jobs.iter().any(|j| j.id == g.id)).copied().collect();
+        let list: Vec<FloatGeom> =
+            closed.chain(behind).filter(|g| jobs.iter().any(|j| j.id == g.id)).copied().collect();
         self.chrome_for(&list, jobs)
     }
 
@@ -956,7 +981,8 @@ impl App {
         let scale = self.scale();
         let focused = self.focused_id().filter(|_| !self.sidebar.focused && !self.diff_focused());
         // La tarjeta del terminal que deja la pantalla de inicio aparece mientras esta se funde.
-        let from_home = self.home_leaving.as_ref().filter(|h| h.3).map(|h| h.0).zip(self.home_leaving_alpha(Instant::now()));
+        let from_home =
+            self.home_leaving.as_ref().filter(|h| h.3).map(|h| h.0).zip(self.home_leaving_alpha(Instant::now()));
         list.iter()
             .map(|g| {
                 let appearing = from_home.filter(|(id, _)| *id == g.id).map_or(1.0, |(_, a)| 1.0 - a);
@@ -995,8 +1021,16 @@ impl App {
     fn button_glow(&self, id: usize) -> [(FloatHit, f32); 2] {
         let now = Instant::now();
         let mut out = NO_GLOW;
-        let hits = [FloatHit::NewTerminal, FloatHit::Pill, FloatHit::Dock, FloatHit::Maximize, FloatHit::Undock, FloatHit::Close];
-        let lit = hits.into_iter().map(|h| (h, self.hovers.amount(HoverKey::Card(id, h), now))).filter(|(_, k)| *k > 0.0);
+        let hits = [
+            FloatHit::NewTerminal,
+            FloatHit::Pill,
+            FloatHit::Dock,
+            FloatHit::Maximize,
+            FloatHit::Undock,
+            FloatHit::Close,
+        ];
+        let lit =
+            hits.into_iter().map(|h| (h, self.hovers.amount(HoverKey::Card(id, h), now))).filter(|(_, k)| *k > 0.0);
         for (slot, g) in out.iter_mut().zip(lit) {
             *slot = g;
         }
@@ -1192,7 +1226,10 @@ mod tests {
         assert_eq!(g.hit(50.0, 50.0, 1.0), None);
         assert_eq!(g.hit(300.0, 250.0, 1.0), Some(FloatHit::Body));
         assert_eq!(g.hit(200.0, 110.0, 1.0), Some(FloatHit::Header));
-        assert!(matches!(g.hit(98.0, 250.0, 1.0), Some(FloatHit::Edge(Edge { w: true, n: false, s: false, e: false }))));
+        assert!(matches!(
+            g.hit(98.0, 250.0, 1.0),
+            Some(FloatHit::Edge(Edge { w: true, n: false, s: false, e: false }))
+        ));
         assert!(matches!(g.hit(499.0, 399.0, 1.0), Some(FloatHit::Edge(Edge { s: true, e: true, .. }))));
         let close = g.buttons(1.0)[0].1;
         assert_eq!(g.hit(close.x + 2.0, close.y + 2.0, 1.0), Some(FloatHit::Close));
@@ -1286,7 +1323,9 @@ mod tests {
         assert!(dropped(&row, 1, Drop::Swap(1)).is_none());
         // 3 debajo de 1: una columna con los dos.
         let t = dropped(&row, 3, Drop::Beside(1, Dir::Down)).unwrap();
-        assert!(matches!(&t, Node::Split { horizontal: true, a, .. } if matches!(**a, Node::Split { horizontal: false, .. })));
+        assert!(
+            matches!(&t, Node::Split { horizontal: true, a, .. } if matches!(**a, Node::Split { horizontal: false, .. }))
+        );
         // Al borde de arriba: una fila entera, con la parte que le toca a cada uno de la fila.
         let t = dropped(&row, 2, Drop::Edge(Dir::Up)).unwrap();
         let Node::Split { horizontal: false, ratio, a, .. } = &t else { panic!("{t:?}") };

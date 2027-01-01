@@ -87,11 +87,7 @@ impl App {
                 } else {
                     has_terminal = true;
                 }
-                let proj = if !p.cwd_label.is_empty() {
-                    p.cwd_label.as_str()
-                } else {
-                    p.shell_name.as_str()
-                };
+                let proj = if !p.cwd_label.is_empty() { p.cwd_label.as_str() } else { p.shell_name.as_str() };
                 if !proj.is_empty() && !projects.iter().any(|existing| existing == proj) {
                     projects.push(proj.to_string());
                 }

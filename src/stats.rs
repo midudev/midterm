@@ -607,7 +607,12 @@ mod tests {
         let t0 = std::time::Instant::now();
         let p = Progress::default();
         let data = load(&crate::config::home_dir(), &p);
-        eprintln!("{} tareas en {:?} ({} ficheros leídos)", data.tasks.len(), t0.elapsed(), p.done.load(Ordering::Relaxed));
+        eprintln!(
+            "{} tareas en {:?} ({} ficheros leídos)",
+            data.tasks.len(),
+            t0.elapsed(),
+            p.done.load(Ordering::Relaxed)
+        );
         let s = Summary::new(&data.tasks, Period::All, None, data.at);
         let m = |n: u64| n as f64 / 1e6;
         eprintln!(
@@ -615,7 +620,13 @@ mod tests {
             s.tasks, s.turns, m(s.tokens.input), m(s.tokens.cached), m(s.tokens.output), s.secs / 3600, s.wall / 3600, s.peak
         );
         for r in &s.models {
-            eprintln!("  modelo {:24} {:>9.1}M {:>7.1}M {:>5} tareas", r.name, m(r.tokens.input_total()), m(r.tokens.output), r.tasks);
+            eprintln!(
+                "  modelo {:24} {:>9.1}M {:>7.1}M {:>5} tareas",
+                r.name,
+                m(r.tokens.input_total()),
+                m(r.tokens.output),
+                r.tasks
+            );
         }
         for r in &s.agents {
             eprintln!("  agente {:?} {:.1}M {} tareas {} h", r.agent, m(r.tokens.total()), r.tasks, r.secs / 3600);
@@ -624,10 +635,21 @@ mod tests {
             eprintln!("  proyecto {} {:.1}M {} tareas", r.name, m(r.tokens.total()), r.tasks);
         }
         for r in s.top.iter().take(8) {
-            eprintln!("  tarea {:?} {:50} {} {:.1}M/{:.2}M {}min", r.agent, r.title, r.project, m(r.tokens.input_total()), m(r.tokens.output), r.secs / 60);
+            eprintln!(
+                "  tarea {:?} {:50} {} {:.1}M/{:.2}M {}min",
+                r.agent,
+                r.title,
+                r.project,
+                m(r.tokens.input_total()),
+                m(r.tokens.output),
+                r.secs / 60
+            );
         }
         eprintln!("  herramientas {} ({} fallos) {:?}", s.tool_calls, s.tool_errors, &s.tools[..s.tools.len().min(6)]);
-        eprintln!("  compactaciones {} subagentes {} +{} -{} ${:.0} mediana {}", s.compactions, s.subagents, s.added, s.removed, s.cost, s.median_task);
+        eprintln!(
+            "  compactaciones {} subagentes {} +{} -{} ${:.0} mediana {}",
+            s.compactions, s.subagents, s.added, s.removed, s.cost, s.median_task
+        );
         eprintln!("  días activos {} de {}", s.active_days(), s.days.len());
     }
 }

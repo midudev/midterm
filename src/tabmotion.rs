@@ -156,7 +156,14 @@ impl TabMotion {
     /// Pone al día las pestañas con las de `tabs` (y su distribución final, `bar`) y dice dónde
     /// se dibuja cada una en este frame. `hovered`: el índice de la que está bajo el ratón.
     /// `still`: sin animaciones (reducir movimiento, o la ventana no se ve).
-    pub fn update(&mut self, bar: &TabBar, tabs: &[TabInfo], hovered: Option<usize>, still: bool, now: Instant) -> Shown {
+    pub fn update(
+        &mut self,
+        bar: &TabBar,
+        tabs: &[TabInfo],
+        hovered: Option<usize>,
+        still: bool,
+        now: Instant,
+    ) -> Shown {
         let frame = bar.strip;
         let (inset, margin, pill_h) = (frame.x, frame.y, frame.h);
         let snap = still || self.frame != Some(frame);
@@ -260,7 +267,11 @@ impl TabMotion {
             let active = s.active.value(now).clamp(0.0, 1.0);
             shown.push(ShownTab { index, info: s.info.clone(), pill, alpha, hover, active });
         }
-        let new_space = if bar.new_space.w > 0.0 { Rect::new(x, bar.new_space.y, bar.new_space.w, bar.new_space.h) } else { bar.new_space };
+        let new_space = if bar.new_space.w > 0.0 {
+            Rect::new(x, bar.new_space.y, bar.new_space.w, bar.new_space.h)
+        } else {
+            bar.new_space
+        };
 
         // El resaltado va con la activa; si la activa cambia, se desliza desde donde estaba.
         if self.lifted.is_some() && preview.is_none() && !self.slots.iter().any(|s| s.x.moving(now)) {
@@ -278,7 +289,8 @@ impl TabMotion {
         }
         let highlight = at.map(|to| match &self.glide {
             Some(g) => {
-                let k = now.saturating_duration_since(g.start).as_secs_f32() / (anim::MOVE.as_secs_f32() * anim::slow());
+                let k =
+                    now.saturating_duration_since(g.start).as_secs_f32() / (anim::MOVE.as_secs_f32() * anim::slow());
                 if k >= 1.0 {
                     to
                 } else {
@@ -303,7 +315,10 @@ impl TabMotion {
 
     /// Algo se sigue moviendo: hace falta otro frame.
     pub fn moving(&self, now: Instant) -> bool {
-        let glide = self.glide.as_ref().is_some_and(|g| now.saturating_duration_since(g.start) < anim::MOVE.mul_f32(anim::slow()));
+        let glide = self
+            .glide
+            .as_ref()
+            .is_some_and(|g| now.saturating_duration_since(g.start) < anim::MOVE.mul_f32(anim::slow()));
         glide
             || self.slots.iter().any(|s| {
                 s.x.moving(now)
@@ -322,7 +337,14 @@ mod tests {
     use crate::pane::Activity;
 
     fn info(key: u64, active: bool) -> TabInfo {
-        TabInfo { key, label: format!("t{key}"), active, activity: None, status: Activity::default(), icons: Vec::new() }
+        TabInfo {
+            key,
+            label: format!("t{key}"),
+            active,
+            activity: None,
+            status: Activity::default(),
+            icons: Vec::new(),
+        }
     }
 
     /// Una barra con pestañas de 100 de ancho y 4 entre ellas, desde x = 10.

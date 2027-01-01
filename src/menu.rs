@@ -163,7 +163,6 @@ impl MenuAction {
     }
 }
 
-
 /// Modificadores de un atajo, tal como se escriben en macOS (⌘ ⇧ ⌥ ⌃). Linux los traduce
 /// (ver `linux.rs`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -263,7 +262,12 @@ impl Menu {
 
 /// Todos los menús, en orden.
 fn menus() -> Vec<Menu> {
-    let act = |title: S, key: &'static str, mods: Mods, a: MenuAction| Entry::Item { title, key, mods, target: Target::Action(a) };
+    let act = |title: S, key: &'static str, mods: Mods, a: MenuAction| Entry::Item {
+        title,
+        key,
+        mods,
+        target: Target::Action(a),
+    };
     let sys = |title: S, key: &'static str, mods: Mods, selector: &'static str| Entry::Item {
         title,
         key,

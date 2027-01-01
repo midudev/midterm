@@ -369,7 +369,9 @@ impl App {
                     }
                     cmd
                 },
-                None => n.claude.as_deref().filter(|id| restore::valid_id(id)).map(|id| format!(" claude --resume {id}")),
+                None => {
+                    n.claude.as_deref().filter(|id| restore::valid_id(id)).map(|id| format!(" claude --resume {id}"))
+                },
             };
             let banner = (!screen.is_empty()).then(|| restore::add_banner(&mut screen, &mut blocks, &text));
             gifts.push(Some(Restored { screen, blocks, run, banner }));

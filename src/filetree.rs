@@ -270,7 +270,8 @@ fn refresh(gen: u64, root: PathBuf, dirs: Vec<PathBuf>) -> Snapshot {
     let git = is_repo(&root)
         .then(|| {
             // Sin entrar en los submódulos: cada uno trae su configuración.
-            let args = ["-c", "core.quotepath=off", "status", "--porcelain=v1", "-z", "--branch", "--ignore-submodules=dirty"];
+            let args =
+                ["-c", "core.quotepath=off", "status", "--porcelain=v1", "-z", "--branch", "--ignore-submodules=dirty"];
             let out = git(&root, &args, None)?;
             let mut g = parse_status(&out);
             // Lo ignorado, de entre lo que se ve.

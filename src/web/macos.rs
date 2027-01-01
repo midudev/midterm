@@ -380,10 +380,8 @@ fn on_event(id: usize, ev: ffi::web::Event) {
                 return;
             }
             if let Ok((level, token, text)) = serde_json::from_str::<(String, String, String)>(&body) {
-                let valid = s
-                    .as_ref()
-                    .and_then(|s| s.pick_token.borrow_mut().take())
-                    .is_some_and(|expected| expected == token);
+                let valid =
+                    s.as_ref().and_then(|s| s.pick_token.borrow_mut().take()).is_some_and(|expected| expected == token);
                 if !valid {
                     return;
                 }

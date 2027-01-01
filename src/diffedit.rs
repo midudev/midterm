@@ -1636,7 +1636,11 @@ mod tests {
         let mut disk = b"original".to_vec();
         let result = rewrite(&path, b"original", b"much longer text", |bytes| {
             disk = bytes[..bytes.len().min(8)].to_vec();
-            if bytes.len() > 8 { Err(full()) } else { Ok(()) }
+            if bytes.len() > 8 {
+                Err(full())
+            } else {
+                Ok(())
+            }
         });
         assert_eq!(result, Err(full().into()));
         assert_eq!(disk, b"original");

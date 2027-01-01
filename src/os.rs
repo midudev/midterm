@@ -38,9 +38,13 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
 /// Directorio ajeno al proyecto para las herramientas que no deben cargar su configuración.
 pub fn neutral_dir() -> std::path::PathBuf {
     #[cfg(unix)]
-    { "/".into() }
+    {
+        "/".into()
+    }
     #[cfg(windows)]
-    { platform::system32() }
+    {
+        platform::system32()
+    }
 }
 
 pub struct ChildGroup {

@@ -883,7 +883,12 @@ mod tests {
             ev,
             vec![
                 ScanEvent::PromptStart(1),
-                ScanEvent::CommandStart { id: 1, command: Some("ls -la; echo hi".into()), exact: false, at: command_at },
+                ScanEvent::CommandStart {
+                    id: 1,
+                    command: Some("ls -la; echo hi".into()),
+                    exact: false,
+                    at: command_at
+                },
                 ScanEvent::CommandEnd { id: 1, exit: Some(2) },
             ]
         );

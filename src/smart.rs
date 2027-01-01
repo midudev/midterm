@@ -115,9 +115,7 @@ pub fn group_agents(rows: &mut [AgentRow], usage: &crate::stats::WeekUsage) {
     if rows.len() < 2 {
         return;
     }
-    crate::sort::by_key(rows, |a| {
-        (std::cmp::Reverse(usage.agent(&a.project, a.status.agent)), a.status.state.rank())
-    });
+    crate::sort::by_key(rows, |a| (std::cmp::Reverse(usage.agent(&a.project, a.status.agent)), a.status.state.rank()));
     let mut groups: Vec<(String, u8)> = Vec::new();
     for a in rows.iter() {
         let rank = a.status.state.rank();
@@ -127,9 +125,7 @@ pub fn group_agents(rows: &mut [AgentRow], usage: &crate::stats::WeekUsage) {
         }
     }
     crate::sort::by_key(&mut groups, |(p, rank)| (std::cmp::Reverse(usage.project(p)), *rank));
-    crate::sort::by_key(rows, |a| {
-        (!a.project.is_empty(), groups.iter().position(|(p, _)| *p == a.project))
-    });
+    crate::sort::by_key(rows, |a| (!a.project.is_empty(), groups.iter().position(|(p, _)| *p == a.project)));
 }
 
 pub struct Data<'a> {
@@ -830,7 +826,12 @@ impl SmartPane {
                             let er = Rect::new(mx - edge / 2.0, my - edge / 2.0, edge, edge);
                             ctx.rounded(L_DECOR, er, edge / 2.0, row_bg.mix(theme.fg, 0.16));
                             if let Some(disc) = disc {
-                                ctx.rounded(L_DECOR, Rect::new(mx - cut / 2.0, my - cut / 2.0, cut, cut), cut / 2.0, disc);
+                                ctx.rounded(
+                                    L_DECOR,
+                                    Rect::new(mx - cut / 2.0, my - cut / 2.0, cut, cut),
+                                    cut / 2.0,
+                                    disc,
+                                );
                             }
                         }
                     }
@@ -839,7 +840,9 @@ impl SmartPane {
                             let c = if selected || hovered { theme.fg } else { theme.fg.mix(theme.muted, 0.35) };
                             crate::draw::draw_ring_spinner(ctx, L_DECOR, mx, my, size, data.spin, c);
                         },
-                        Some(c) => ctx.rounded(L_DECOR, Rect::new(mx - size / 2.0, my - size / 2.0, size, size), size / 2.0, c),
+                        Some(c) => {
+                            ctx.rounded(L_DECOR, Rect::new(mx - size / 2.0, my - size / 2.0, size, size), size / 2.0, c)
+                        },
                     }
                 },
                 None if !has_logo => {
@@ -1008,7 +1011,13 @@ impl SmartPane {
             let right_edge = r.x + r.w - pad;
             // Mientras se para, la fila se apaga y en lugar de los botones sale «Parando…».
             let stopping = data.stopping.contains(&p.port.pid);
-            let fade = if stopping { 0.5 } else if *is_web { 0.0 } else { 0.3 };
+            let fade = if stopping {
+                0.5
+            } else if *is_web {
+                0.0
+            } else {
+                0.3
+            };
             let faded = |c: Color| c.mix(theme.bg, fade);
 
             // Puerto.
@@ -1244,17 +1253,15 @@ pub struct BarState {
 }
 
 /// Dibuja los botones de arriba a la derecha.
-pub fn draw_bar_buttons(
-    ctx: &mut Ctx,
-    [agents, ports, procs]: [Rect; 3],
-    st: &BarState,
-    hover: [f32; 3],
-) {
+pub fn draw_bar_buttons(ctx: &mut Ctx, [agents, ports, procs]: [Rect; 3], st: &BarState, hover: [f32; 3]) {
     let theme = ctx.theme;
     let s = ctx.scale;
     let radius = (6.0 * s).round();
-    let buttons =
-        [(agents, Kind::Agents, st.agents_open), (ports, Kind::Ports, st.ports_open), (procs, Kind::Procs, st.procs_open)];
+    let buttons = [
+        (agents, Kind::Agents, st.agents_open),
+        (ports, Kind::Ports, st.ports_open),
+        (procs, Kind::Procs, st.procs_open),
+    ];
     for ((r, kind, open), over) in buttons.into_iter().zip(hover) {
         if r.w <= 0.0 {
             continue;
@@ -1310,7 +1317,8 @@ pub fn draw_bar_buttons(
                 // Alto a partir de la tinta de las cifras, para que el número respire igual con
                 // cualquier fuente.
                 let digit = ctx.renderer.glyph(ctx.fonts, '0', font::BADGE);
-                let (ink_top, ink_h) = digit.map_or((ctx.fonts.cell(font::BADGE).baseline, px * 0.35), |g| (g.top, g.h));
+                let (ink_top, ink_h) =
+                    digit.map_or((ctx.fonts.cell(font::BADGE).baseline, px * 0.35), |g| (g.top, g.h));
                 let h = (ink_h * 1.6).round();
                 let w = (ink_w + h * 0.75).max(h).round();
                 // Centrada en la esquina; la de «9+» puede asomar hasta media separación.
@@ -1653,11 +1661,8 @@ pub fn draw_notices(
         let extra_detail = if detail_box_h > 0.0 { section_gap + detail_box_h } else { 0.0 };
         let btn_row_gap = (6.0 * s).round();
         let has_always = n.permission && n.clipboard.is_some();
-        let extra_btns = if n.permission {
-            section_gap + btn_h + if has_always { btn_row_gap + btn_h } else { 0.0 }
-        } else {
-            0.0
-        };
+        let extra_btns =
+            if n.permission { section_gap + btn_h + if has_always { btn_row_gap + btn_h } else { 0.0 } } else { 0.0 };
         let h = base_h + extra_body + extra_detail + extra_btns;
         let y = n.settle(slot_y.round(), now).round();
         slot_y += h + gap;

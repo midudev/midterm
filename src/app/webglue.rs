@@ -226,7 +226,8 @@ impl App {
             return;
         }
         // No se puede pintar encima de una vista nativa: con algo que tapa la ventana, se esconden.
-        let covered = self.palette.is_some() || self.prefs.is_some() || self.remote.card.is_some() || self.diff_covers();
+        let covered =
+            self.palette.is_some() || self.prefs.is_some() || self.remote.card.is_some() || self.diff_covers();
         let visible: Vec<usize> = self
             .layout
             .panes
@@ -306,7 +307,8 @@ impl App {
                 v.place(&host, snap(b, scale));
                 // Cambiando de tamaño, que maquete ya al final (`WebView::fix_layout`).
                 let resized = |e: &Rect| (e.w - b.w).abs() >= 1.0 || (e.h - b.h).abs() >= 1.0;
-                let target = w.clip.and(w.layout_body).filter(resized).map(|e| [e.w, e.h].map(|v| (v as f64).round() / scale));
+                let target =
+                    w.clip.and(w.layout_body).filter(resized).map(|e| [e.w, e.h].map(|v| (v as f64).round() / scale));
                 v.fix_layout(target);
                 // En una transición, la página se recorta a lo que se ve del panel (`motion::jobs`)
                 // y se funde con él.
@@ -322,7 +324,10 @@ impl App {
         }
         // PiP de `agent-browser`: se coloca encima de los paneles y de cualquier otro `WebPane`.
         // Lo que asoma alrededor de la imagen de su visor es del color del terminal, como debajo.
-        let pip_bg = { let [r, g, b, _] = self.theme.bg.0; [r, g, b, 1.0] };
+        let pip_bg = {
+            let [r, g, b, _] = self.theme.bg.0;
+            [r, g, b, 1.0]
+        };
         for (id, pip) in self.web_pips.iter_mut() {
             if Some(*id) != active_pip {
                 if let Some(v) = pip.view.as_ref().filter(|v| v.in_host(&host)) {
@@ -961,7 +966,10 @@ impl App {
         if !on_page {
             self.set_cursor_icon(icon);
         }
-        if self.hovered_block.take().is_some() | self.hovered_link.take().is_some() | self.hovered_divider.take().is_some() {
+        if self.hovered_block.take().is_some()
+            | self.hovered_link.take().is_some()
+            | self.hovered_divider.take().is_some()
+        {
             self.redraw();
         }
         true
@@ -1117,7 +1125,8 @@ impl App {
                         // y cerrar el PiP abierto tras el margen de inactividad (solo si no está
                         // ampliado; si está ampliado, se cerrará al desexpandirlo).
                         self.web_auto.pip_dismissed.remove(&(owner, port.port));
-                        if let Some(pip) = self.web_pips.values_mut().find(|p| p.owner == owner && p.port == port.port) {
+                        if let Some(pip) = self.web_pips.values_mut().find(|p| p.owner == owner && p.port == port.port)
+                        {
                             pip.server_gone = false;
                             let since = *pip.idle_since.get_or_insert_with(Instant::now);
                             if !pip.expanded && !pip.interacting() && since.elapsed() >= PIP_IDLE_CLOSE {
@@ -1193,7 +1202,8 @@ fn save_cropped_pick(png: &[u8], p: &web::PickPayload) -> Option<PathBuf> {
             std::env::temp_dir()
         }
     };
-    let mut tmp = tempfile::Builder::new().prefix("midterm-pick-").suffix(".png").rand_bytes(8).tempfile_in(&dir).ok()?;
+    let mut tmp =
+        tempfile::Builder::new().prefix("midterm-pick-").suffix(".png").rand_bytes(8).tempfile_in(&dir).ok()?;
     tmp.write_all(png).ok()?;
     tmp.flush().ok()?;
     let (_, path) = tmp.keep().ok()?;

@@ -102,7 +102,21 @@ pub struct WebPane {
 
 impl WebPane {
     pub fn new(url: String) -> WebPane {
-        WebPane { url, view: None, failed: false, picking: false, edit: None, hits: Vec::new(), hover: None, body: Rect::default(), clip: None, alpha: 1.0, layout_to: None, layout_body: None, drawn: false }
+        WebPane {
+            url,
+            view: None,
+            failed: false,
+            picking: false,
+            edit: None,
+            hits: Vec::new(),
+            hover: None,
+            body: Rect::default(),
+            clip: None,
+            alpha: 1.0,
+            layout_to: None,
+            layout_body: None,
+            drawn: false,
+        }
     }
 
     pub fn info(&self) -> Info {
@@ -150,7 +164,9 @@ impl WebPane {
     pub fn key(&mut self, ev: &KeyEvent, mods: ModifiersState) -> Intent {
         let Some(e) = self.edit.as_mut() else {
             return match &ev.logical_key {
-                Key::Named(NamedKey::Enter) if self.view.as_ref().is_some_and(|v| v.error().is_some()) => Intent::Reload,
+                Key::Named(NamedKey::Enter) if self.view.as_ref().is_some_and(|v| v.error().is_some()) => {
+                    Intent::Reload
+                },
                 _ => Intent::None,
             };
         };
@@ -335,12 +351,8 @@ impl WebPane {
         // panel: mientras encoge (`motion::jobs`) la página ya tiene su tamaño final y no llega a
         // los bordes, y al abrirse `WKWebView` es transparente hasta pintar la primera página.
         if info.error.is_none() {
-            let c = self
-                .view
-                .as_ref()
-                .filter(|v| v.shown())
-                .and_then(|v| v.page_color())
-                .unwrap_or(crate::web::DEFAULT_BG);
+            let c =
+                self.view.as_ref().filter(|v| v.shown()).and_then(|v| v.page_color()).unwrap_or(crate::web::DEFAULT_BG);
             let b = self.body;
             let (right, bottom) = self.clip.map_or((0.0, 0.0), |c| (c.x + c.w, c.y + c.h));
             let fill = Rect::new(b.x, b.y, b.w.max(right - b.x), b.h.max(bottom - b.y));
@@ -363,9 +375,11 @@ impl WebPane {
         // Izquierda: atrás, adelante y recargar (detener mientras carga).
         let mut x = bar.x + (6.0 * s).round();
         let reload = if info.loading { Icon::Close } else { Icon::Reload };
-        for (hit, icon, on) in
-            [(Hit::Back, Icon::ArrowLeft, info.back), (Hit::Forward, Icon::ArrowRight, info.forward), (Hit::Reload, reload, true)]
-        {
+        for (hit, icon, on) in [
+            (Hit::Back, Icon::ArrowLeft, info.back),
+            (Hit::Forward, Icon::ArrowRight, info.forward),
+            (Hit::Reload, reload, true),
+        ] {
             let r = Rect::new(x, by, bs, bs);
             button(ctx, r, icon, on && self.hover == Some(hit), on, if icon == Icon::Close { 0.55 } else { 0.5 });
             self.hits.push((r, hit));
@@ -379,7 +393,14 @@ impl WebPane {
             if active {
                 ctx.rounded(L_PANE_UI, r, (5.0 * s).round(), theme.accent.alpha(0.24));
             }
-            button(ctx, r, icon, self.hover == Some(hit) || active, true, if icon == Icon::Close { 0.62 } else { 0.52 });
+            button(
+                ctx,
+                r,
+                icon,
+                self.hover == Some(hit) || active,
+                true,
+                if icon == Icon::Close { 0.62 } else { 0.52 },
+            );
             self.hits.push((r, hit));
             rx -= bs + gap;
         }

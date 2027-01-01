@@ -74,8 +74,11 @@ impl Quota {
     }
 
     fn from_used(used: f64, resets: Option<u64>, period: Period) -> Option<Self> {
-        (used.is_finite() && (0.0..=100.0).contains(&used))
-            .then(|| Self { left: (100.0 - used).round() as u8, resets, period })
+        (used.is_finite() && (0.0..=100.0).contains(&used)).then(|| Self {
+            left: (100.0 - used).round() as u8,
+            resets,
+            period,
+        })
     }
 
     fn weekly(used: f64, resets: Option<u64>) -> Option<Self> {
@@ -651,7 +654,11 @@ fn probe(agent: Agent, path: &Path, home: &Path) -> Reading {
         Agent::Copilot => copilot(path),
         Agent::Antigravity => antigravity(path, home),
         Agent::Gemini => {
-            if oauth(&file(home.join(".gemini/oauth_creds.json"))) { Reading::Fresh(None) } else { Reading::SignedOut }
+            if oauth(&file(home.join(".gemini/oauth_creds.json"))) {
+                Reading::Fresh(None)
+            } else {
+                Reading::SignedOut
+            }
         },
         Agent::Junie => junie(home),
         Agent::MiniMax => minimax(path, home),
@@ -664,7 +671,11 @@ fn probe(agent: Agent, path: &Path, home: &Path) -> Reading {
                     _ => false,
                 })
             });
-            if signed_in { Reading::Fresh(None) } else { Reading::SignedOut }
+            if signed_in {
+                Reading::Fresh(None)
+            } else {
+                Reading::SignedOut
+            }
         },
         Agent::Grok => {
             let auth =
@@ -703,18 +714,14 @@ fn probe(agent: Agent, path: &Path, home: &Path) -> Reading {
             let curl = PathBuf::from("/usr/bin/curl");
             #[cfg(windows)]
             let curl = platform::system32().join("curl.exe");
-            let quota = query(
-                &curl,
-                &["-q", "-fsS", "--max-time", "8", "-H", "@-", url],
-                move |mut input, output| {
-                    writeln!(input, "Authorization: Bearer {token}").ok()?;
-                    drop(input);
-                    let reply: Value = serde_json::from_reader(output.take(1024 * 1024)).ok()?;
-                    let week = &reply["usages"]["limit_7d"];
-                    let ratio = week["used_ratio"].as_f64().or_else(|| week["used_ratio"].as_str()?.parse().ok())?;
-                    Quota::weekly(ratio * 100.0, instant(&week["reset_time"]))
-                },
-            );
+            let quota = query(&curl, &["-q", "-fsS", "--max-time", "8", "-H", "@-", url], move |mut input, output| {
+                writeln!(input, "Authorization: Bearer {token}").ok()?;
+                drop(input);
+                let reply: Value = serde_json::from_reader(output.take(1024 * 1024)).ok()?;
+                let week = &reply["usages"]["limit_7d"];
+                let ratio = week["used_ratio"].as_f64().or_else(|| week["used_ratio"].as_str()?.parse().ok())?;
+                Quota::weekly(ratio * 100.0, instant(&week["reset_time"]))
+            });
             match quota {
                 Some(q) => Reading::Fresh(Some(q)),
                 None => Reading::QuotaUnknown,
@@ -1207,22 +1214,26 @@ mod tests {
         let now = 1_800_000_000;
         let claude_q = Quota::weekly(30.0, Some(now + DAY)).unwrap();
         let codex_q = Quota::weekly(60.0, Some(now + DAY)).unwrap();
-        let mut history = BTreeMap::from([
-            ("Claude".into(), vec![(now - 120, 30)]),
-            ("Codex".into(), vec![(now - 120, 60)]),
-        ]);
+        let mut history =
+            BTreeMap::from([("Claude".into(), vec![(now - 120, 30)]), ("Codex".into(), vec![(now - 120, 60)])]);
         let mut accounts = vec![
             Account { agent: Agent::Claude, quota: Some(claude_q), history: vec![(now - 120, 30)], credits: None },
             Account { agent: Agent::Codex, quota: Some(codex_q), history: vec![(now - 120, 60)], credits: None },
         ];
 
         // Transient timeout on auth keeps cached account + quota untouched without adding history.
-        assert_eq!(apply_reading(&mut accounts, &mut history, Agent::Claude, Reading::Inconclusive, now), (false, false));
+        assert_eq!(
+            apply_reading(&mut accounts, &mut history, Agent::Claude, Reading::Inconclusive, now),
+            (false, false)
+        );
         assert_eq!(accounts[0].quota, Some(claude_q));
         assert_eq!(history["Claude"], [(now - 120, 30)]);
 
         // Transient quota failure (signed in, rateLimits timed out) keeps valid cached quota + history.
-        assert_eq!(apply_reading(&mut accounts, &mut history, Agent::Codex, Reading::QuotaUnknown, now), (false, false));
+        assert_eq!(
+            apply_reading(&mut accounts, &mut history, Agent::Codex, Reading::QuotaUnknown, now),
+            (false, false)
+        );
         assert_eq!(accounts[1].quota, Some(codex_q));
         assert_eq!(history["Codex"], [(now - 120, 60)]);
 
@@ -1236,7 +1247,10 @@ mod tests {
         assert_eq!(accounts[1].history, [(now - 120, 60), (now, 65)]);
 
         // New agent arriving out of order is inserted in canonical provider order.
-        assert_eq!(apply_reading(&mut accounts, &mut history, Agent::Copilot, Reading::Fresh(None), now), (true, false));
+        assert_eq!(
+            apply_reading(&mut accounts, &mut history, Agent::Copilot, Reading::Fresh(None), now),
+            (true, false)
+        );
         assert_eq!(apply_reading(&mut accounts, &mut history, Agent::Grok, Reading::QuotaUnknown, now), (true, false));
         let order: Vec<_> = accounts.iter().map(|a| a.agent).collect();
         assert_eq!(order, [Agent::Claude, Agent::Codex, Agent::Grok, Agent::Copilot]);
@@ -1244,11 +1258,10 @@ mod tests {
         // Confirmed sign-out removes the account; confirmed unlimited/no-quota clears quota.
         assert_eq!(apply_reading(&mut accounts, &mut history, Agent::Claude, Reading::SignedOut, now), (true, false));
         assert_eq!(apply_reading(&mut accounts, &mut history, Agent::Codex, Reading::Fresh(None), now), (true, false));
-        assert_eq!(accounts.iter().map(|a| (a.agent, a.quota)).collect::<Vec<_>>(), [
-            (Agent::Codex, None),
-            (Agent::Grok, None),
-            (Agent::Copilot, None),
-        ]);
+        assert_eq!(
+            accounts.iter().map(|a| (a.agent, a.quota)).collect::<Vec<_>>(),
+            [(Agent::Codex, None), (Agent::Grok, None), (Agent::Copilot, None),]
+        );
     }
 
     #[test]
@@ -1326,7 +1339,8 @@ mod tests {
         let on = claude_credits(&other).unwrap();
         assert_eq!((on.balance, on.state()), (Some(1830), CreditsState::On));
         // Older replies: only `extra_usage`.
-        let legacy = json!({"extra_usage":{"is_enabled":true,"monthly_limit":null,"used_credits":27140.0,"currency":"USD"}});
+        let legacy =
+            json!({"extra_usage":{"is_enabled":true,"monthly_limit":null,"used_credits":27140.0,"currency":"USD"}});
         let legacy = claude_credits(&legacy).unwrap();
         assert_eq!((legacy.used, legacy.limit, legacy.exponent, legacy.state()), (27140, None, 2, CreditsState::On));
         let capped = json!({"extra_usage":{"is_enabled":false,"monthly_limit":5000,"used_credits":5000,"currency":"USD","spend_limit_reached":true}});
@@ -1392,7 +1406,12 @@ mod tests {
         #[cfg(windows)]
         let (sh, script) = (
             platform::system32().join(r"WindowsPowerShell\v1.0\powershell.exe"),
-            vec!["-NoProfile", "-NonInteractive", "-Command", r#"[Console]::WriteLine('{"status":"SUCCESS"}'); Start-Sleep 10"#],
+            vec![
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                r#"[Console]::WriteLine('{"status":"SUCCESS"}'); Start-Sleep 10"#,
+            ],
         );
         let start = Instant::now();
         let reply = json_command(&sh, &script, Duration::from_secs(5), Duration::ZERO);

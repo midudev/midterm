@@ -30,7 +30,9 @@ pub(super) fn kind_of(name: &str) -> Option<Kind> {
 fn enabled() -> bool {
     // Una invocación con --shell abre una sesión independiente de la habitual.
     #[cfg(windows)]
-    if crate::pane::windows::SHELL.get().is_some() { return false; }
+    if crate::pane::windows::SHELL.get().is_some() {
+        return false;
+    }
     std::env::var_os("MIDTERM_BENCH_SIZE").is_none() && restore::owned()
 }
 
@@ -260,7 +262,11 @@ impl App {
     }
 
     fn autosave(&mut self) {
-        if self.preserve_saved_session || !self.cfg.restore_session || self.gfx.is_none() && self.others.is_empty() || !enabled() {
+        if self.preserve_saved_session
+            || !self.cfg.restore_session
+            || self.gfx.is_none() && self.others.is_empty()
+            || !enabled()
+        {
             return;
         }
         let mut auto = std::mem::take(&mut self.autosave);
@@ -381,7 +387,9 @@ impl App {
                 } else if let Some(p) = self.panes.get(id) {
                     st.cwd = p.cwd().map(|c| c.to_string_lossy().into_owned());
                     #[cfg(windows)]
-                    { st.profile.clone_from(&p.profile); }
+                    {
+                        st.profile.clone_from(&p.profile);
+                    }
                     st.claude = restore::claude_session(&p.foreground_pids());
                     let resume = st.claude.is_some();
                     let shot = match shots {
@@ -453,7 +461,8 @@ impl App {
         let mut root = self.build_node(&mut t.nodes.iter(), &mut leaves)?;
         let mut floats = Vec::new();
         for f in &t.floats {
-            if let Some(Node::Leaf { id, .. }) = self.build_node(&mut std::slice::from_ref(&f.node).iter(), &mut leaves) {
+            if let Some(Node::Leaf { id, .. }) = self.build_node(&mut std::slice::from_ref(&f.node).iter(), &mut leaves)
+            {
                 floats.push(crate::layout::Float {
                     id,
                     size: (f.size[0].max(1.0), f.size[1].max(1.0)),
@@ -488,8 +497,11 @@ impl App {
                         .map_or(Dims { cols: 80, rows: 24 }, |(_, r)| self.dims_for(*r));
                     let cwd = n.cwd.as_ref().map(PathBuf::from);
                     #[cfg(windows)]
-                    let ok = match n.profile.as_deref().filter(|s| crate::pane::windows::restorable(s)
-                        && crate::pane::windows::resolve(s).is_ok()) {
+                    let ok = match n
+                        .profile
+                        .as_deref()
+                        .filter(|s| crate::pane::windows::restorable(s) && crate::pane::windows::resolve(s).is_ok())
+                    {
                         Some(shell) => self.spawn_profile(id, cwd, dims, Some(restored(n)), Some(shell.to_owned())),
                         None => self.spawn_pane_as(id, cwd, dims, Some(restored(n))),
                     };

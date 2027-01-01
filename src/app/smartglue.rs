@@ -906,15 +906,12 @@ impl App {
 
     /// ⌘J: al agente del último aviso o, si no hay, al que más te necesita y no estás viendo.
     pub(super) fn jump_to_agent(&mut self) {
-        let target = self
-            .notices
-            .iter()
-            .find(|n| n.news.is_none() && n.clipboard.is_none())
-            .map(|n| n.pane)
-            .or_else(|| {
+        let target =
+            self.notices.iter().find(|n| n.news.is_none() && n.clipboard.is_none()).map(|n| n.pane).or_else(|| {
                 let (rows, _) = self.agent_rows();
                 let pick = |f: &dyn Fn(&AgentRow) -> bool| rows.iter().find(|a| !a.here && f(a)).map(|a| a.pane);
-                pick(&|a| a.status.state == State::Waiting).or_else(|| pick(&|a| matches!(a.status.state, State::Done(_))))
+                pick(&|a| a.status.state == State::Waiting)
+                    .or_else(|| pick(&|a| matches!(a.status.state, State::Done(_))))
             });
         match target {
             Some(p) => self.go_to_pane(p),
@@ -924,7 +921,9 @@ impl App {
 
     /// ¿Hay un aviso activo esperando respuesta del panel `pane`?
     pub(super) fn has_waiting_notice(&self, pane: usize) -> bool {
-        self.notices.iter().any(|n| n.pane == pane && n.state == State::Waiting && n.news.is_none() && n.clipboard.is_none())
+        self.notices
+            .iter()
+            .any(|n| n.pane == pane && n.state == State::Waiting && n.news.is_none() && n.clipboard.is_none())
     }
 
     /// Actualiza los avisos en espera si el terminal ha seguido pintando tras `OSC 7501` (por
@@ -995,7 +994,10 @@ impl App {
         let (st, waiting, synced) = {
             let sh = p.shared.lock();
             let st = agentstatus::status(&sh, p.agent, Instant::now());
-            let waiting = st.as_ref().filter(|_| done.is_none()).map(|st| waiting_notice_content(st, &sh.term, p.agent.is_some()));
+            let waiting = st
+                .as_ref()
+                .filter(|_| done.is_none())
+                .map(|st| waiting_notice_content(st, &sh.term, p.agent.is_some()));
             (st, waiting, sh.last_output)
         };
         let Some(st) = st else { return };
@@ -1004,7 +1006,13 @@ impl App {
         let (state, text, detail, detail_mono, permission) = match (done, waiting) {
             (Some((ok, secs)), _) => {
                 let d = agentstatus::duration(Duration::from_secs_f32(secs.max(0.0)));
-                (State::Done(ok), i18n::tf(if ok { S::SmartDoneIn } else { S::SmartFailedIn }, &[&d]), None, false, false)
+                (
+                    State::Done(ok),
+                    i18n::tf(if ok { S::SmartDoneIn } else { S::SmartFailedIn }, &[&d]),
+                    None,
+                    false,
+                    false,
+                )
             },
             (None, Some(w)) => (State::Waiting, w.text, w.detail, w.detail_mono, w.permission),
             (None, None) => (State::Waiting, agentstatus::state_text(&st).to_string(), None, false, false),
@@ -1151,11 +1159,7 @@ pub(super) fn waiting_notice_content(
     w
 }
 
-fn compose_waiting_content(
-    kind: Option<&str>,
-    msg: Option<&str>,
-    screen: Option<&ScreenPrompt>,
-) -> WaitingContent {
+fn compose_waiting_content(kind: Option<&str>, msg: Option<&str>, screen: Option<&ScreenPrompt>) -> WaitingContent {
     if kind == Some("auth") {
         let detail = msg.and_then(agentstatus::clean_msg).map(str::to_owned);
         return WaitingContent {
@@ -1177,7 +1181,9 @@ fn compose_waiting_content(
         return WaitingContent { text: q, detail: opts, detail_mono: false, permission: false };
     }
 
-    if let Some(s) = screen.filter(|s| s.is_question && matches!(osc, OscWaiting::Permission { target: None, .. } | OscWaiting::None)) {
+    if let Some(s) = screen
+        .filter(|s| s.is_question && matches!(osc, OscWaiting::Permission { target: None, .. } | OscWaiting::None))
+    {
         let q = s.question.clone().unwrap_or_else(|| i18n::t(S::AgentNeedsAnswer).to_string());
         return WaitingContent { text: q, detail: s.options.clone(), detail_mono: false, permission: false };
     }
@@ -1344,10 +1350,7 @@ fn parse_osc_waiting<'a>(kind: Option<&'a str>, msg: Option<&'a str>) -> OscWait
     }
     if let Some(rest) = m.strip_prefix("allow network:").or_else(|| m.strip_prefix("Allow network:")) {
         let host = rest.trim();
-        return OscWaiting::Permission {
-            tool: Some("network"),
-            target: (!host.is_empty()).then_some(host),
-        };
+        return OscWaiting::Permission { tool: Some("network"), target: (!host.is_empty()).then_some(host) };
     }
     if let Some(rest) = m.strip_prefix("approve ").or_else(|| m.strip_prefix("Approve ")) {
         let rest = rest.trim();
@@ -1423,7 +1426,8 @@ fn parse_command_dialog(lines: &[String]) -> Option<ScreenPrompt> {
         let whole = !body.iter().any(|l| l.starts_with("[…") || l.starts_with('…') || l.contains("⌃a view all"));
         let (question, command, tool) = match body.iter().position(|l| l.starts_with("$ ")) {
             Some(i) => {
-                let about: Vec<&str> = body[..i].iter().map(String::as_str).filter(|l| *l != "Environment: local").collect();
+                let about: Vec<&str> =
+                    body[..i].iter().map(String::as_str).filter(|l| *l != "Environment: local").collect();
                 let about = about.join(" ");
                 let about = about.strip_prefix("Reason: ").unwrap_or(&about).to_owned();
                 let command = text(&body[i..]);
@@ -1468,10 +1472,7 @@ fn parse_waiting_screen(raw_lines: &[String]) -> Option<ScreenPrompt> {
         return None;
     }
     // El diálogo activo siempre va por debajo de los mensajes `⏺` y salidas `⎿` de la conversación.
-    let after_chat = clean
-        .iter()
-        .rposition(|l| l.starts_with('⏺') || l.starts_with('⎿'))
-        .map_or(0, |i| i + 1);
+    let after_chat = clean.iter().rposition(|l| l.starts_with('⏺') || l.starts_with('⎿')).map_or(0, |i| i + 1);
     let scope = &clean[after_chat.max(clean.len().saturating_sub(20))..];
     if scope.is_empty() {
         return None;
@@ -1485,7 +1486,12 @@ fn parse_waiting_screen(raw_lines: &[String]) -> Option<ScreenPrompt> {
         let has_cursor = starts_with_cursor(line);
         let yn = is_yes_no_choice(line);
         let num_first = is_choice_number(line, 1);
-        if num_first || (yn && (has_cursor || confirm_idx.is_some_and(|c| idx > c) || scope.get(idx + 1).is_some_and(|n| is_yes_no_choice(n)))) {
+        if num_first
+            || (yn
+                && (has_cursor
+                    || confirm_idx.is_some_and(|c| idx > c)
+                    || scope.get(idx + 1).is_some_and(|n| is_yes_no_choice(n))))
+        {
             choice_start = Some(idx);
             break;
         }
@@ -1634,12 +1640,8 @@ fn starts_with_cursor(l: &str) -> bool {
 }
 
 fn strip_choice_prefix(l: &str) -> &str {
-    let s = l
-        .strip_prefix('❯')
-        .or_else(|| l.strip_prefix('›'))
-        .or_else(|| l.strip_prefix('>'))
-        .unwrap_or(l)
-        .trim_start();
+    let s =
+        l.strip_prefix('❯').or_else(|| l.strip_prefix('›')).or_else(|| l.strip_prefix('>')).unwrap_or(l).trim_start();
     let bytes = s.as_bytes();
     if bytes.len() >= 3 && bytes[0].is_ascii_digit() && bytes[1] == b'.' && bytes[2] == b' ' {
         s[3..].trim_start()
@@ -1649,12 +1651,8 @@ fn strip_choice_prefix(l: &str) -> &str {
 }
 
 fn is_choice_number(l: &str, n: u8) -> bool {
-    let s = l
-        .strip_prefix('❯')
-        .or_else(|| l.strip_prefix('›'))
-        .or_else(|| l.strip_prefix('>'))
-        .unwrap_or(l)
-        .trim_start();
+    let s =
+        l.strip_prefix('❯').or_else(|| l.strip_prefix('›')).or_else(|| l.strip_prefix('>')).unwrap_or(l).trim_start();
     let want = (b'0' + n) as char;
     let mut chars = s.chars();
     chars.next() == Some(want) && chars.next() == Some('.') && chars.next() == Some(' ')
@@ -1730,9 +1728,7 @@ fn looks_like_wrapped_question_head(prev: &str, tail: &str) -> bool {
 
 fn is_dialog_footnote(l: &str) -> bool {
     let low = l.to_lowercase();
-    low.starts_with("command contains ")
-        || low.starts_with("don't ask again is ")
-        || low.starts_with("this command ")
+    low.starts_with("command contains ") || low.starts_with("don't ask again is ") || low.starts_with("this command ")
 }
 
 fn looks_like_code_or_cmd(l: &str) -> bool {
@@ -1750,9 +1746,7 @@ fn looks_like_code_or_cmd(l: &str) -> bool {
 }
 
 fn looks_like_prose_description(l: &str) -> bool {
-    !looks_like_code_or_cmd(l)
-        && l.contains(' ')
-        && l.chars().next().is_some_and(|c| c.is_uppercase() || c == '¿')
+    !looks_like_code_or_cmd(l) && l.contains(' ') && l.chars().next().is_some_and(|c| c.is_uppercase() || c == '¿')
 }
 
 fn collect_question_options(choices: &[&str]) -> Vec<String> {
@@ -1878,8 +1872,7 @@ mod permission_preview_tests {
         screen
     }
 
-    const CLAUDE_TOP: [&str; 4] =
-        ["⎿  $ echo one && echo par…", "Bash command", "Create a directory", "╌╌╌╌╌╌╌╌╌╌╌╌"];
+    const CLAUDE_TOP: [&str; 4] = ["⎿  $ echo one && echo par…", "Bash command", "Create a directory", "╌╌╌╌╌╌╌╌╌╌╌╌"];
 
     #[test]
     fn a_long_codex_command_is_shown_whole() {
@@ -1907,7 +1900,10 @@ mod permission_preview_tests {
         assert!(w.detail.unwrap().starts_with("echo line-0\n"));
         // Claude Code desplaza el cuadro: el principio ya no está en la pantalla.
         for above in [&[][..], &CLAUDE_TOP] {
-            let w = card(Some("permission prompt"), &claude(above, &["echo line-33", "touch TAILMARK"], &["↑ 21 more lines"]));
+            let w = card(
+                Some("permission prompt"),
+                &claude(above, &["echo line-33", "touch TAILMARK"], &["↑ 21 more lines"]),
+            );
             assert!(!w.permission, "{w:?}");
         }
         // Entero, sí.
@@ -1992,23 +1988,16 @@ mod permission_preview_tests {
 
     #[test]
     fn falls_back_to_nearest_action_line() {
-        let screen = parse_waiting_screen(&lines(&[
-            "npm run build -- --mode prod",
-            "Do you want to proceed?",
-            "1. Yes",
-        ]))
-        .unwrap();
+        let screen =
+            parse_waiting_screen(&lines(&["npm run build -- --mode prod", "Do you want to proceed?", "1. Yes"]))
+                .unwrap();
         assert_eq!(screen.command.as_deref(), Some("npm run build -- --mode prod"));
     }
 
     #[test]
     fn ignores_footer_when_dialog_not_drawn_yet() {
-        let raw = lines(&[
-            "⏺ Benchmarking opt-level 0 for app crate",
-            "✽ Wandering… (2m 50s)",
-            "❯",
-            "⏸ manual mode on ·…",
-        ]);
+        let raw =
+            lines(&["⏺ Benchmarking opt-level 0 for app crate", "✽ Wandering… (2m 50s)", "❯", "⏸ manual mode on ·…"]);
         assert!(parse_waiting_screen(&raw).is_none());
         let w = compose_waiting_content(
             Some("permission"),

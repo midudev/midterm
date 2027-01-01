@@ -5,10 +5,10 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-mod analysis;
 mod agents;
-mod anim;
 mod agentstatus;
+mod analysis;
+mod anim;
 mod app;
 mod appupdate;
 mod archive;
@@ -48,8 +48,8 @@ mod palette;
 mod pane;
 mod peek;
 mod ports;
-mod procs;
 mod prefs;
+mod procs;
 mod queue;
 mod quicklook;
 mod redact;
@@ -62,8 +62,8 @@ mod search;
 mod sidebar;
 mod smart;
 mod sort;
-mod stats;
 mod source;
+mod stats;
 mod syntax;
 mod tabmotion;
 mod techs;

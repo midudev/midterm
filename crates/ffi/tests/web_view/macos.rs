@@ -313,7 +313,10 @@ fn only_the_user_picks(s: &Stage) {
             }
         }, 20);
         </script>";
-    let picker = format!("const __MIDTERM_PICK_TOKEN = 'token';\nconst __MIDTERM_PICK_NOTE = 'note';\n{}", include_str!("../../../../src/web/picker.js"));
+    let picker = format!(
+        "const __MIDTERM_PICK_TOKEN = 'token';\nconst __MIDTERM_PICK_NOTE = 'note';\n{}",
+        include_str!("../../../../src/web/picker.js")
+    );
     let start = || {
         s.events.borrow_mut().clear();
         s.view.eval_isolated(vec![picker.clone()], |r| assert_eq!(r.as_deref(), Ok("ok")));
@@ -338,7 +341,10 @@ fn only_the_user_picks(s: &Stage) {
     assert!(pump_until(SOON, || !sent().is_empty()), "the user's selection was not sent");
     let picks = sent();
     assert_eq!(picks.len(), 1);
-    assert!(picks[0].contains("__midterm_pick\"") && picks[0].contains("#ok") && picks[0].contains("token"), "{picks:?}");
+    assert!(
+        picks[0].contains("__midterm_pick\"") && picks[0].contains("#ok") && picks[0].contains("token"),
+        "{picks:?}"
+    );
     assert!(picks[0].contains(r#"\"note\":\"hola\""#), "{picks:?}");
     assert_eq!(s.js("return keys"), "", "the page read the note");
 
@@ -363,7 +369,11 @@ fn a_crashing_page_is_left_alone(s: &Stage) {
     let pid = || unsafe {
         let view = (s.view.id() as *mut AnyObject).as_ref().unwrap();
         let known: bool = msg_send![view, respondsToSelector: sel!(_webProcessIdentifier)];
-        if known { msg_send![view, _webProcessIdentifier] } else { 0i32 }
+        if known {
+            msg_send![view, _webProcessIdentifier]
+        } else {
+            0i32
+        }
     };
     let ready = || !s.view.loading() && s.view.title().as_deref() == Some("crash");
     s.view.load("data:text/html,<title>crash</title>");

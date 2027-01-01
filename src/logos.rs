@@ -1,8 +1,8 @@
 //! Logos de los agentes y familias de modelos, respaldados por el rasterizador SVG de `midterm-icons`.
 
 use crate::agents::Agent;
-pub use midterm_icons::logos::{rasterize, svg, Logo};
 use midterm_icons::logos::*;
+pub use midterm_icons::logos::{rasterize, svg, Logo};
 
 pub fn of(agent: Agent) -> &'static Logo {
     match agent {
@@ -59,8 +59,10 @@ mod tests {
                     for &agent in batch {
                         let art = rasterize(of(agent), 24);
                         let ink = art.ink.as_ref().map_or(0, |v| v.iter().filter(|&&a| a > 128).count());
-                        let color =
-                            art.color.as_ref().map_or(0, |v| v.as_chunks::<4>().0.iter().filter(|px| px[3] > 128).count());
+                        let color = art
+                            .color
+                            .as_ref()
+                            .map_or(0, |v| v.as_chunks::<4>().0.iter().filter(|px| px[3] > 128).count());
                         let total = ink + color;
                         // Se ve, pero no es un cuadrado lleno (salvo los logos que lo son de por sí).
                         assert!(total > 32 && total < 24 * 24 - 32, "{agent:?}: {total}");

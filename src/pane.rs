@@ -64,7 +64,11 @@ pub enum UserEvent {
     /// Nuevo prompt (integración con la shell).
     Prompt(usize),
     /// Un comando ha terminado (o un turno de Claude Code).
-    CommandDone { pane: usize, exit: Option<i32>, secs: f32 },
+    CommandDone {
+        pane: usize,
+        exit: Option<i32>,
+        secs: f32,
+    },
     /// Ha cambiado la actividad de un panel (el indicador de su pestaña).
     Activity,
     /// Cambios de git cargados para el panel de cambios.
@@ -72,7 +76,11 @@ pub enum UserEvent {
     /// Se ha aceptado o descartado un fragmento (qué decir) o no se ha podido (por qué).
     HunkApplied(u64, Result<String, String>),
     /// Las ramas que no llegaron a tiempo para abrir el menú `id` con ellas.
-    Branches { pane: usize, id: u64, list: Result<Vec<crate::branches::Branch>, String> },
+    Branches {
+        pane: usize,
+        id: u64,
+        list: Result<Vec<crate::branches::Branch>, String>,
+    },
     /// Ficheros del proyecto leídos para la barra lateral (ver `crate::filetree`).
     Files(Box<crate::filetree::Loaded>),
     Analysis(u64, u64, Box<crate::analysis::Report>),
@@ -89,14 +97,25 @@ pub enum UserEvent {
     /// El agente del panel (OSC 7501) ha pasado a esperar al usuario: un permiso, una pregunta…
     AgentWaiting(usize),
     /// El agente del panel ha terminado un turno.
-    AgentDone { pane: usize, ok: bool, secs: f32 },
+    AgentDone {
+        pane: usize,
+        ok: bool,
+        secs: f32,
+    },
     /// Ficheros (o una carpeta) elegidos en el diálogo de macOS desde la pantalla de inicio.
     /// `pane`: su pantalla de inicio; sin ella, se abre una sesión nueva en la carpeta.
-    Picked { pane: Option<usize>, folder: bool, paths: Vec<std::path::PathBuf> },
+    Picked {
+        pane: Option<usize>,
+        folder: bool,
+        paths: Vec<std::path::PathBuf>,
+    },
     /// Algo ha pasado en el navegador del panel (ver `crate::web`).
     Web(usize, crate::web::Event),
     /// Captura recortada y contexto de «Apunta y pide» listos para inyectar en el agente.
-    WebPickReady { pane: usize, prompt: String },
+    WebPickReady {
+        pane: usize,
+        prompt: String,
+    },
     /// Puertos de los procesos que han lanzado los paneles (para abrir sus servidores solos).
     WebPorts(Vec<crate::ports::Port>),
     /// Algo del dictado por voz de la sesión `u64` (ver `crate::voice`).
@@ -1626,10 +1645,8 @@ pub fn process_cwd(pid: u32) -> Option<PathBuf> {
 /// animan mientras trabajan: «✳ Arreglar tests», «⠐ Arreglar tests», «◇  Ready».
 pub fn clean_title(t: &str) -> String {
     // Codex alterna estos dos prefijos mientras pregunta. El punto de espera ya lo indica.
-    let t = t
-        .strip_prefix("[ ! ] Action Required | ")
-        .or_else(|| t.strip_prefix("[ . ] Action Required | "))
-        .unwrap_or(t);
+    let t =
+        t.strip_prefix("[ ! ] Action Required | ").or_else(|| t.strip_prefix("[ . ] Action Required | ")).unwrap_or(t);
     t.trim_start_matches(|c: char| c.is_whitespace() || c.is_control() || (!c.is_ascii() && !c.is_alphanumeric()))
         .trim_end()
         .to_string()

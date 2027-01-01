@@ -37,14 +37,16 @@ use crate::themes;
 mod archiveglue;
 mod branchglue;
 mod diffglue;
+mod floatglue;
 mod homeglue;
+mod maxglue;
 mod mcpglue;
+mod motion;
 mod native;
 mod newsglue;
+mod procglue;
 mod remoteglue;
 mod reopenglue;
-mod voiceglue;
-mod procglue;
 mod sessionglue;
 mod sideglue;
 mod smartglue;
@@ -52,10 +54,8 @@ mod spaceglue;
 mod statsglue;
 mod treeglue;
 mod updateglue;
-mod floatglue;
-mod maxglue;
-mod motion;
 mod urlglue;
+mod voiceglue;
 mod webglue;
 mod windows;
 
@@ -442,10 +442,8 @@ fn label_parts(p: &Pane) -> (&str, Option<String>, Option<&str>, Option<String>)
         _ if integration => (None, None),
         _ => (None, title),
     };
-    let agent = app
-        .as_deref()
-        .map(crate::agentstatus::display_name)
-        .or_else(|| p.agent.map(crate::agentstatus::agent_name));
+    let agent =
+        app.as_deref().map(crate::agentstatus::display_name).or_else(|| p.agent.map(crate::agentstatus::agent_name));
     let path = if p.cwd_path.is_empty() { &p.shell_name } else { &p.cwd_path };
     // Claude Code tras `/goal` y Antigravity no ponen el resumen en el título: se usa el suyo.
     let cmd_line = cmd.as_deref().map(one_line).filter(|c| !c.is_empty());
@@ -728,8 +726,7 @@ impl App {
     /// El espacio activo solo tiene la pantalla de inicio (sin marcos de tarjeta alrededor).
     pub(super) fn active_is_home(&self) -> bool {
         self.tabs.get(self.active).is_some_and(|tab| {
-            tab.root.floats.is_empty()
-                && matches!(tab.root.tree, Node::Leaf { id, .. } if self.homes.contains_key(&id))
+            tab.root.floats.is_empty() && matches!(tab.root.tree, Node::Leaf { id, .. } if self.homes.contains_key(&id))
         })
     }
 
@@ -1276,9 +1273,10 @@ impl App {
             preview.split(cur, PREVIEW, horizontal);
             let mut rects = Vec::new();
             preview.layout(self.layout.content, &self.layout.sizes, &mut rects, &mut Vec::new());
-            rects.iter().find(|(id, _)| *id == PREVIEW).map(|(_, r)| {
-                self.dims_for(floatglue::FloatGeom::card(PREVIEW, *r, false, false, self.scale()).body)
-            })
+            rects
+                .iter()
+                .find(|(id, _)| *id == PREVIEW)
+                .map(|(_, r)| self.dims_for(floatglue::FloatGeom::card(PREVIEW, *r, false, false, self.scale()).body))
         } else {
             None
         }
@@ -1760,7 +1758,9 @@ impl App {
     }
 
     fn open_queue_composer(&mut self) {
-        let Some(id) = self.focused_id().filter(|id| self.panes.contains_key(id)).or_else(|| self.agent_pane_in_active_tab()) else {
+        let Some(id) =
+            self.focused_id().filter(|id| self.panes.contains_key(id)).or_else(|| self.agent_pane_in_active_tab())
+        else {
             return;
         };
         if self.queue.len(id) >= crate::queue::MAX_QUEUED {
@@ -1778,9 +1778,7 @@ impl App {
         tab.root.panes(&mut ids);
         ids.iter()
             .copied()
-            .find(|id| {
-                self.panes.get(id).is_some_and(|p| p.agent.is_some() || !p.shared.lock().program.is_empty())
-            })
+            .find(|id| self.panes.get(id).is_some_and(|p| p.agent.is_some() || !p.shared.lock().program.is_empty()))
             .or_else(|| ids.into_iter().find(|id| self.panes.contains_key(id)))
     }
 
@@ -1825,8 +1823,7 @@ impl App {
                 p.reply(f(c.to_rgb()));
             },
             TermEvent::TextAreaSizeRequest(f) => {
-                let (cw, ch) =
-                    self.gfx.as_ref().map(|g| (g.fonts.cell_w, g.fonts.cell_h)).unwrap_or((8.0, 16.0));
+                let (cw, ch) = self.gfx.as_ref().map(|g| (g.fonts.cell_w, g.fonts.cell_h)).unwrap_or((8.0, 16.0));
                 let ws = WindowSize {
                     num_lines: p.dims.rows as u16,
                     num_cols: p.dims.cols as u16,
@@ -2961,7 +2958,13 @@ impl App {
                 if let Some(t) = self.tabs.get(self.active) {
                     let mut ids = Vec::new();
                     t.root.panes(&mut ids);
-                    let target = if n == 9 { ids.last().copied() } else if n >= 1 { ids.get(n - 1).copied() } else { None };
+                    let target = if n == 9 {
+                        ids.last().copied()
+                    } else if n >= 1 {
+                        ids.get(n - 1).copied()
+                    } else {
+                        None
+                    };
                     if let Some(id) = target {
                         if t.root.float(id).is_some_and(|f| f.pill) {
                             if let Some(f) = self.tabs.get_mut(self.active).and_then(|t| t.root.float_mut(id)) {
@@ -3188,7 +3191,10 @@ impl App {
         if self.home_mouse_button(state, button) {
             return;
         }
-        if state == ElementState::Pressed && button == MouseButton::Left && self.queue.click(self.mouse.pos.0, self.mouse.pos.1) {
+        if state == ElementState::Pressed
+            && button == MouseButton::Left
+            && self.queue.click(self.mouse.pos.0, self.mouse.pos.1)
+        {
             self.redraw();
             return;
         }
@@ -3424,9 +3430,13 @@ impl App {
             let ready = p.shared.lock().ready();
             if ready {
                 #[cfg(unix)]
-                let Some(cmd) = crate::peek::cd_command(path, p.cwd().as_deref()) else { return };
+                let Some(cmd) = crate::peek::cd_command(path, p.cwd().as_deref()) else {
+                    return;
+                };
                 #[cfg(windows)]
-                let Some(cmd) = crate::pane::windows::cd_command(&p.shell_name, path, p.cwd().as_deref()) else { return };
+                let Some(cmd) = crate::pane::windows::cd_command(&p.shell_name, path, p.cwd().as_deref()) else {
+                    return;
+                };
                 p.shared.lock().term.scroll_display(Scroll::Bottom);
                 let mut bytes = input::clear_command(&p.shell_name).to_vec();
                 bytes.extend_from_slice(cmd.as_bytes());
@@ -3906,7 +3916,8 @@ impl App {
         }
         let over_path = (self.cmd_held() && self.peek.on(pid).is_some()) || self.clickable_path(pid, pt).is_some();
         // Como al pulsar: sin ⌘ ni un programa que use el ratón.
-        let chip = self.git_chip_hit(pid, rect, x, y).filter(|_| !self.cmd_held() && !mode.intersects(TermMode::MOUSE_MODE));
+        let chip =
+            self.git_chip_hit(pid, rect, x, y).filter(|_| !self.cmd_held() && !mode.intersects(TermMode::MOUSE_MODE));
         self.hovered_chip = chip.map(|c| (pid, c.link));
         // Direcciones web: sin ⌘ (con él, el enlace de siempre) ni un programa que use el ratón.
         self.url_hover = if self.cmd_held() || mode.intersects(TermMode::MOUSE_MODE) || self.hovered_chip.is_some() {
@@ -4037,8 +4048,8 @@ impl App {
         // Abriéndose o cerrándose, lo que se ve de ella (`motion::SideAnim`).
         let sliding = self.side_shown();
         let side_w = sliding.map_or_else(|| self.sidebar_width(), |s| s.0);
-        let agents_vis =
-            !diff_covers && self.smart_here(crate::smart::Kind::Agents).is_some_and(|id| !self.layout.folded.contains(&id));
+        let agents_vis = !diff_covers
+            && self.smart_here(crate::smart::Kind::Agents).is_some_and(|id| !self.layout.folded.contains(&id));
         // Datos de los paneles inteligentes (de todas las ventanas) y de los botones de la barra.
         // Solo se construye la lista completa de filas si se ve la barra lateral o el panel de agentes.
         let need_agents = side_w > 0.0 || agents_vis;
@@ -4116,7 +4127,8 @@ impl App {
         // su sitio; con «Reducir movimiento», tampoco sube al entrar.
         let toast_k = self.toast_presence(now);
         let leaving_home = self.home_leaving_alpha(now);
-        let leaving = self.toast.as_ref().is_some_and(|(_, _, until)| now + TOAST_OUT.mul_f32(crate::anim::slow()) >= *until);
+        let leaving =
+            self.toast.as_ref().is_some_and(|(_, _, until)| now + TOAST_OUT.mul_f32(crate::anim::slow()) >= *until);
         let toast_rise = if still || leaving { 0.0 } else { 1.0 - toast_k.unwrap_or(1.0) };
         let flash = self.flash_alpha();
         // Las páginas van encima de la ventana: los avisos y los toasts, a su izquierda.
@@ -4148,7 +4160,11 @@ impl App {
         // Cambiando de espacio, los flotantes del que se deja siguen tapando lo suyo de debajo
         // mientras se va (no lo del nuevo, con el que se funde).
         let left_floats: Vec<(usize, [f32; 4])> = match &self.space_anim {
-            Some(sa) => left_chrome.iter().filter(|c| sa.floats.iter().any(|g| g.id == c.id())).map(|c| (c.id(), c.frame())).collect(),
+            Some(sa) => left_chrome
+                .iter()
+                .filter(|c| sa.floats.iter().any(|g| g.id == c.id()))
+                .map(|c| (c.id(), c.frame()))
+                .collect(),
             None => Vec::new(),
         };
         let left_occluders: Vec<[f32; 4]> = left_floats.iter().map(|(_, f)| *f).collect();
@@ -4270,7 +4286,10 @@ impl App {
                         // La página (vista nativa) sigue al panel en las transiciones (`web_sync`).
                         wp.clip = job.clip;
                         wp.alpha = job.alpha;
-                        wp.layout_to = job.clip.and_then(|_| self.layout.rect_of(*pid)).filter(|_| !self.layout.folded.contains(pid));
+                        wp.layout_to = job
+                            .clip
+                            .and_then(|_| self.layout.rect_of(*pid))
+                            .filter(|_| !self.layout.folded.contains(pid));
                         wp.drawn = true;
                         wp.draw(&mut ctx, *rect, focused, &info);
                     }
@@ -4447,9 +4466,17 @@ impl App {
                 remote_on,
                 update_label.as_deref(),
             );
-            if let Some(n) =
-                draw::draw_tab_bar(&mut ctx, &bar, &space_infos, hover, spin, &mut self.space_marquees, &mut self.space_motion, still, now)
-            {
+            if let Some(n) = draw::draw_tab_bar(
+                &mut ctx,
+                &bar,
+                &space_infos,
+                hover,
+                spin,
+                &mut self.space_marquees,
+                &mut self.space_motion,
+                still,
+                now,
+            ) {
                 marquee_wake = Some(marquee_wake.map_or(n, |w: f32| w.min(n)));
             }
             let [a, p, q, st, rm, revoke, upd] = bar_glow;
@@ -4466,10 +4493,18 @@ impl App {
                 self.sidebar.sliding = sliding.map(|s| s.2);
                 self.sidebar.open_file = self.file_panel.as_ref().and_then(|v| v.file.as_ref()).map(|f| f.path.clone());
                 // Con todos los agentes: los que no pasan su filtro o su búsqueda los funde ella.
-                self.sidebar.draw(&mut ctx, r, traffic, &smart_data, &self.archive.entries, &self.account_usage.accounts, w);
-            } else if let Some(t) = toggle.or_else(|| {
-                toggle_badge.map(|_| crate::sidebar::toggle_rect(ctx.fonts, g.scale, traffic))
-            }) {
+                self.sidebar.draw(
+                    &mut ctx,
+                    r,
+                    traffic,
+                    &smart_data,
+                    &self.archive.entries,
+                    &self.account_usage.accounts,
+                    w,
+                );
+            } else if let Some(t) =
+                toggle.or_else(|| toggle_badge.map(|_| crate::sidebar::toggle_rect(ctx.fonts, g.scale, traffic)))
+            {
                 crate::sidebar::draw_toggle(&mut ctx, t, false, self.sidebar.toggle_hover, toggle_badge);
             }
             // Con el panel de cambios a pantalla completa no se ve ningún panel del terminal.
@@ -4510,9 +4545,11 @@ impl App {
             let area = Rect::new(0.0, bar.height, w, h - bar.height);
             branchglue::draw_branches(&mut ctx, &mut self.branches, pane, area);
             if !diff_covers && self.palette.is_none() && self.prefs.is_none() {
-                if let Some(pip_id) = self.tabs.get(self.active).and_then(|t| {
-                    self.web_pips.iter().find(|(_, p)| t.root.contains(p.owner)).map(|(id, _)| *id)
-                }) {
+                if let Some(pip_id) = self
+                    .tabs
+                    .get(self.active)
+                    .and_then(|t| self.web_pips.iter().find(|(_, p)| t.root.contains(p.owner)).map(|(id, _)| *id))
+                {
                     let glow = crate::webpip::BUTTONS.map(|b| (b, self.hovers.amount(HoverKey::Pip(b), now)));
                     if let Some(pip) = self.web_pips.get_mut(&pip_id) {
                         let pip_area = Rect::new(side_w, bar.height, (w - side_w).max(0.0), (h - bar.height).max(0.0));
@@ -4557,15 +4594,16 @@ impl App {
             }
             // Avisos de los agentes, bajo los botones (solo en la ventana enfocada).
             self.notices_drawn = if window_focused && self.palette.is_none() && self.prefs.is_none() {
-                let (right, top) = (web_free.unwrap_or(w) - (10.0 * g.scale).round(), bar.height + (10.0 * g.scale).round());
+                let (right, top) =
+                    (web_free.unwrap_or(w) - (10.0 * g.scale).round(), bar.height + (10.0 * g.scale).round());
                 crate::smart::draw_notices(&mut ctx, &mut self.notices, right, top, hover, now)
             } else {
                 Vec::new()
             };
             // Qué hace cada botón de la barra, con su atajo.
-            if let Some((x, y)) = hover.filter(|_| {
-                self.palette.is_none() && self.remote.card.is_none() && self.update.whats_new.is_none()
-            }) {
+            if let Some((x, y)) = hover
+                .filter(|_| self.palette.is_none() && self.remote.card.is_none() && self.update.whats_new.is_none())
+            {
                 let tips = [
                     (bar.new_space, i18n::t(S::ActNewSpace), "⌘T"),
                     (bar.agents, crate::smart::Kind::Agents.title(), "⇧⌘A"),
@@ -4581,7 +4619,9 @@ impl App {
                     crate::smart::draw_tooltip(&mut ctx, *r, label, keys, w);
                 } else if let Some(t) = toggle.filter(|t| t.contains(x, y)) {
                     crate::smart::draw_tooltip(&mut ctx, t, i18n::t(S::SideShow), "⇧⌘A", w);
-                } else if let Some((r, label)) = self.url_hover.as_ref().and_then(|u| u.tip()).filter(|(r, _)| r.contains(x, y)) {
+                } else if let Some((r, label)) =
+                    self.url_hover.as_ref().and_then(|u| u.tip()).filter(|(r, _)| r.contains(x, y))
+                {
                     // Los botones de una dirección web; si debajo no cabe, encima.
                     let tip_h = crate::smart::tooltip_height(ctx.fonts);
                     let anchor = if r.y + r.h + tip_h + 12.0 * ctx.scale > h {
@@ -4873,7 +4913,8 @@ impl ApplicationHandler<UserEvent> for App {
             },
             UserEvent::HomeModels(agent, list) => self.home_models_loaded(agent, list),
             UserEvent::AgentTopic(pid, id, title) => {
-                if self.panes.get_mut(&pid).is_some_and(|p| p.apply_agent_topic(&id, title)) && self.switch_to_pane(pid) {
+                if self.panes.get_mut(&pid).is_some_and(|p| p.apply_agent_topic(&id, title)) && self.switch_to_pane(pid)
+                {
                     self.redraw();
                 }
             },
@@ -5085,7 +5126,11 @@ impl ApplicationHandler<UserEvent> for App {
                     } else if let Some(s) = self.search.as_mut() {
                         s.query.push_str(&text);
                         self.update_search();
-                    } else if self.diff_text(&text) || self.sidebar_text(&text) || self.home_text(&text) || self.web_text(&text) {
+                    } else if self.diff_text(&text)
+                        || self.sidebar_text(&text)
+                        || self.home_text(&text)
+                        || self.web_text(&text)
+                    {
                         // El panel de cambios lo escribe si se está editando; si no, lo descarta.
                     } else {
                         self.write_focused(text.into_bytes());
@@ -5118,7 +5163,17 @@ impl ApplicationHandler<UserEvent> for App {
                 if self.active_reader_mut().is_some_and(|d| d.leave()) {
                     self.redraw();
                 }
-                if self.hovered_block.take().is_some() || divider || peek || fold || palette || search || over_bar || chip || pip || float {
+                if self.hovered_block.take().is_some()
+                    || divider
+                    || peek
+                    || fold
+                    || palette
+                    || search
+                    || over_bar
+                    || chip
+                    || pip
+                    || float
+                {
                     self.redraw();
                 }
             },
@@ -5259,7 +5314,8 @@ impl App {
             let now = Instant::now();
             // Sin animaciones, ni entra ni se va: solo hace falta un frame al quitarlo.
             let slow = if crate::anim::off() { 0.0 } else { crate::anim::slow() };
-            let (entered, leaves) = (*born + TOAST_IN.mul_f32(slow), until.checked_sub(TOAST_OUT.mul_f32(slow)).unwrap_or(*until));
+            let (entered, leaves) =
+                (*born + TOAST_IN.mul_f32(slow), until.checked_sub(TOAST_OUT.mul_f32(slow)).unwrap_or(*until));
             if now >= *until {
                 self.toast = None;
                 self.redraw();
@@ -5410,7 +5466,10 @@ mod tests {
         assert_eq!(compose_label("~/Dev", None, Some("midu@mac: ~/Dev"), None), "~/Dev");
         assert_eq!(compose_label("~/Dev", None, Some("vim notas.md"), None), "~/Dev · vim notas.md");
         // Un comando de varias líneas cabe en una.
-        assert_eq!(compose_label("~", Some("for f in *\ndo echo $f\ndone"), None, None), "~ · for f in * do echo $f done");
+        assert_eq!(
+            compose_label("~", Some("for f in *\ndo echo $f\ndone"), None, None),
+            "~ · for f in * do echo $f done"
+        );
     }
 }
 
@@ -5692,7 +5751,9 @@ impl App {
                     Some("cast") => {
                         use crate::keycast::Cast;
                         let cast = match (it.next(), it.next()) {
-                            (Some("text"), Some(t)) => Cast::Text([t].into_iter().chain(it).collect::<Vec<_>>().join(" ")),
+                            (Some("text"), Some(t)) => {
+                                Cast::Text([t].into_iter().chain(it).collect::<Vec<_>>().join(" "))
+                            },
                             (Some(k), None) => Cast::Keys(String::new(), k.into()),
                             (Some(m), Some(k)) => Cast::Keys(m.into(), k.into()),
                             _ => continue,
@@ -5707,9 +5768,15 @@ impl App {
                     // `shots PREFIJO N MS`: N capturas cada MS desde otro hilo (`PREFIJO_00.ppm`…), sin
                     // parar el bucle de eventos: para ver las transiciones tal como salen.
                     Some("shots") => {
-                        let (prefix, n, ms) = (it.next(), it.next().and_then(|v| v.parse::<usize>().ok()), it.next().and_then(|v| v.parse::<u64>().ok()));
+                        let (prefix, n, ms) = (
+                            it.next(),
+                            it.next().and_then(|v| v.parse::<usize>().ok()),
+                            it.next().and_then(|v| v.parse::<u64>().ok()),
+                        );
                         let number = self.gfx.as_ref().and_then(|g| bench::window_number(&g.window));
-                        if let (Some(prefix), Some(n), Some(ms), Some(number)) = (prefix.map(str::to_string), n, ms, number) {
+                        if let (Some(prefix), Some(n), Some(ms), Some(number)) =
+                            (prefix.map(str::to_string), n, ms, number)
+                        {
                             std::thread::spawn(move || {
                                 let start = Instant::now();
                                 for i in 0..n {

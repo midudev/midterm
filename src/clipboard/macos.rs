@@ -46,7 +46,11 @@ impl Clipboard {
                 return Paste::Text(text);
             }
             let has_image = pb.types().is_some_and(|t| t.iter().any(|t| IMAGES.contains(&t.to_string().as_str())));
-            if has_image { Paste::Image } else { Paste::Empty }
+            if has_image {
+                Paste::Image
+            } else {
+                Paste::Empty
+            }
         })
     }
 }
@@ -68,4 +72,3 @@ fn file_path(item: &NSPasteboardItem) -> Option<PathBuf> {
 fn file_paths(pb: &NSPasteboard) -> Vec<PathBuf> {
     pb.pasteboardItems().map(|items| items.iter().filter_map(|i| file_path(&i)).collect()).unwrap_or_default()
 }
-

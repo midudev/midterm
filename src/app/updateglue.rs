@@ -71,9 +71,7 @@ impl Default for UpdateState {
 impl UpdateState {
     /// ¿Puede descargarse e instalarse automáticamente desde la app?
     pub(super) fn can_auto_install(&self) -> bool {
-        self.blocker.is_none()
-            && self.target.is_some()
-            && self.release.as_ref().is_some_and(|r| r.package.is_some())
+        self.blocker.is_none() && self.target.is_some() && self.release.as_ref().is_some_and(|r| r.package.is_some())
     }
 
     /// ¿El botón acepta clic en el estado actual?
@@ -321,18 +319,19 @@ impl App {
         self.relayout();
         self.redraw_all();
         let proxy = self.proxy.clone();
-        let spawned = std::thread::Builder::new().name("update-download".into()).stack_size(1024 * 1024).spawn(move || {
-            let mut last_pct = None;
-            let result = appupdate::prepare(&release, &target, &mut |got, total| {
-                let Some(total) = total.filter(|&t| t > 0) else { return };
-                let pct = got.saturating_mul(100) / total;
-                if last_pct != Some(pct) {
-                    last_pct = Some(pct);
-                    let _ = proxy.send_event(UserEvent::AppUpdate(Event::Progress(got as f32 / total as f32)));
-                }
+        let spawned =
+            std::thread::Builder::new().name("update-download".into()).stack_size(1024 * 1024).spawn(move || {
+                let mut last_pct = None;
+                let result = appupdate::prepare(&release, &target, &mut |got, total| {
+                    let Some(total) = total.filter(|&t| t > 0) else { return };
+                    let pct = got.saturating_mul(100) / total;
+                    if last_pct != Some(pct) {
+                        last_pct = Some(pct);
+                        let _ = proxy.send_event(UserEvent::AppUpdate(Event::Progress(got as f32 / total as f32)));
+                    }
+                });
+                let _ = proxy.send_event(UserEvent::AppUpdate(Event::Prepared(result)));
             });
-            let _ = proxy.send_event(UserEvent::AppUpdate(Event::Prepared(result)));
-        });
         if let Err(e) = spawned {
             self.fail_app_update(e.to_string());
         }
@@ -371,11 +370,8 @@ impl App {
         let mut wake = None;
         if let Some(due) = self.update.next_check {
             if now >= due {
-                self.update.next_check = if self.cfg.check_updates && self.update.target.is_some() {
-                    Some(now + CHECK_EVERY)
-                } else {
-                    None
-                };
+                self.update.next_check =
+                    if self.cfg.check_updates && self.update.target.is_some() { Some(now + CHECK_EVERY) } else { None };
                 if self.cfg.check_updates {
                     self.check_app_updates(false);
                 }
@@ -445,7 +441,8 @@ impl App {
         };
         match mode {
             "download" => {
-                self.update.target = Some(Target { kind: InstallKind::LinuxPackage, path: PathBuf::from("/usr/bin/midterm") });
+                self.update.target =
+                    Some(Target { kind: InstallKind::LinuxPackage, path: PathBuf::from("/usr/bin/midterm") });
                 self.update.blocker = Some(S::UpdateBlockerSystemPkg);
                 self.update.release = Some(release);
                 self.update.phase = Phase::Available;
@@ -453,7 +450,8 @@ impl App {
                 self.update.whats_new = None;
             },
             "downloading" => {
-                self.update.target = Some(Target { kind: InstallKind::MacApp, path: PathBuf::from("/Applications/Midterm.app") });
+                self.update.target =
+                    Some(Target { kind: InstallKind::MacApp, path: PathBuf::from("/Applications/Midterm.app") });
                 self.update.blocker = None;
                 self.update.release = Some(release);
                 self.update.phase = Phase::Downloading(0.64);
@@ -477,7 +475,8 @@ impl App {
                 }
             },
             _ => {
-                self.update.target = Some(Target { kind: InstallKind::MacApp, path: PathBuf::from("/Applications/Midterm.app") });
+                self.update.target =
+                    Some(Target { kind: InstallKind::MacApp, path: PathBuf::from("/Applications/Midterm.app") });
                 self.update.blocker = None;
                 self.update.release = Some(release);
                 self.update.phase = Phase::Available;
@@ -509,8 +508,8 @@ pub(super) fn draw_bar_button(ctx: &mut Ctx, r: Rect, update: &UpdateState, over
 
     // Latido de entrada (3 pulsos en 3,6 s, como en Midulive).
     let (appear, glow) = if update.pulse_active(now) {
-        let t = now.saturating_duration_since(update.appeared.unwrap_or(now)).as_secs_f32()
-            / PULSE_DURATION.as_secs_f32();
+        let t =
+            now.saturating_duration_since(update.appeared.unwrap_or(now)).as_secs_f32() / PULSE_DURATION.as_secs_f32();
         let appear = (t * 8.0).min(1.0);
         let glow = (t * 3.0 * std::f32::consts::PI).sin().powi(2) * (1.0 - t);
         (appear, glow)
@@ -679,12 +678,7 @@ pub(super) fn draw_whats_new(ctx: &mut Ctx, card: &mut WhatsNewCard, win: (f32, 
             break;
         }
         body_h += row_h;
-        rows.push(Row {
-            version: change.version.to_string(),
-            installed: idx == 0,
-            date: change.date.clone(),
-            items,
-        });
+        rows.push(Row { version: change.version.to_string(), installed: idx == 0, date: change.date.clone(), items });
     }
 
     let head_h = line_h + small_lh + (14.0 * s).round();

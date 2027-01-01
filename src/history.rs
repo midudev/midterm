@@ -304,9 +304,8 @@ impl HistoryMenu {
                 .collect();
         } else {
             let n: Vec<char> = q.chars().map(lower).collect();
-            self.results = (0..self.entries.len())
-                .filter(|&i| find_ci_chars(&self.entries[i].cmd, &n).is_some())
-                .collect();
+            self.results =
+                (0..self.entries.len()).filter(|&i| find_ci_chars(&self.entries[i].cmd, &n).is_some()).collect();
         }
         self.selected = self.results.len().saturating_sub(1);
         self.view_end = self.results.len();
@@ -529,7 +528,14 @@ pub fn draw(
             crate::i18n::tf(crate::i18n::S::HistNoMatch, &[&menu.query])
         };
         let max = ((rw - 2.4 * cw) / cw).max(4.0) as usize;
-        ctx.text(L_UI, left, (list_y + (row_h - ch) / 2.0).round(), &truncate(&ctx.shown(&msg), max), theme.muted, font::REGULAR);
+        ctx.text(
+            L_UI,
+            left,
+            (list_y + (row_h - ch) / 2.0).round(),
+            &truncate(&ctx.shown(&msg), max),
+            theme.muted,
+            font::REGULAR,
+        );
     }
     let small = font::UI | font::SMALL;
     let small_dy = (ctx.fonts.baseline - ctx.fonts.cell(small).baseline).round();

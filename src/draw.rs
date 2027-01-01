@@ -159,7 +159,17 @@ impl Ctx<'_> {
     /// fuera, contra `r`. Cada desvanecido mide como mucho lo que queda escondido por su lado:
     /// así crece y se encoge con el desplazamiento en vez de aparecer de golpe.
     #[allow(clippy::too_many_arguments)]
-    pub fn text_slide(&mut self, layer: usize, l: f32, r: f32, y_top: f32, s: &str, color: Color, style: u8, shift: f32) {
+    pub fn text_slide(
+        &mut self,
+        layer: usize,
+        l: f32,
+        r: f32,
+        y_top: f32,
+        s: &str,
+        color: Color,
+        style: u8,
+        shift: f32,
+    ) {
         let s = self.shown(s);
         let s = s.as_ref();
         let w = self.text_width_in(s, style);
@@ -273,7 +283,11 @@ impl Ctx<'_> {
             total += self.key_width(m, k);
             n += 1;
         }
-        if n == 0 { 0.0 } else { total + (n - 1) as f32 * m.gap }
+        if n == 0 {
+            0.0
+        } else {
+            total + (n - 1) as f32 * m.gap
+        }
     }
 
     /// Ancho de un atajo dibujado con `keys`.
@@ -601,11 +615,7 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
     let alt = mode.contains(TermMode::ALT_SCREEN);
     let above_lines = if alt { 0 } else { history.saturating_sub(offset as usize) };
     let body_top = d.rect.y + ctx.scale.round().max(1.0);
-    let top_fade = if above_lines > 0 {
-        Some(top_scroll_fade_band(d.rect, body_top, oy, d.pad, ch))
-    } else {
-        None
-    };
+    let top_fade = if above_lines > 0 { Some(top_scroll_fade_band(d.rect, body_top, oy, d.pad, ch)) } else { None };
     // Modo directo: las celdas con secretos no se pintan; encima va una pastilla.
     let secrets = if ctx.redact { crate::redact::grid(term) } else { crate::redact::Mask::default() };
 
@@ -646,7 +656,8 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
     // izquierda: el espacio con que empieza cada chip queda fuera y el primer icono, en la
     // columna del cursor de la fila de abajo.
     // El primer prompt del panel aparece con un fundido rápido (icono, logos y texto).
-    let mut chips = if !alt && shared.integration { prompt_chips(term, offset, rows, cols, theme, colors) } else { vec![] };
+    let mut chips =
+        if !alt && shared.integration { prompt_chips(term, offset, rows, cols, theme, colors) } else { vec![] };
     for row in chips.chunk_by_mut(|a, b| a.row == b.row) {
         let line = &term.grid()[Line(row[0].row as i32 - offset)];
         let spans = chip_spans(line, row.iter().map(|c| (c.start, c.end, c.split, chip_kind(&c.link))), ctx.fonts);
@@ -1415,8 +1426,7 @@ fn chip_split<T>(term: &Term<T>, line: Line, start: usize, end: usize, link: &Hy
     // chip (zsh ya ha borrado el resto al repintar el prompt), es un trozo suelto.
     if end + 1 == cols && wraps(line) {
         let next = Line(line.0 + 1);
-        let other = next <= term.bottommost_line()
-            && chip_of(&grid[next][Column(0)]).is_some_and(|l| l != *link);
+        let other = next <= term.bottommost_line() && chip_of(&grid[next][Column(0)]).is_some_and(|l| l != *link);
         if !other {
             return true;
         }
@@ -1584,7 +1594,12 @@ pub fn draw_ring_spinner(ctx: &mut Ctx, layer: usize, cx: f32, cy: f32, size: f3
     let radius = (size - dot) / 2.0;
     let steps = RING_DOTS as u64 * SPINNER_STEPS_PER_DOT;
     let (x0, y0) = ((cx - size / 2.0).floor(), (cy - size / 2.0).floor());
-    ctx.frame.begin_sprite(layer, [x0, y0, size.ceil() + 1.0, size.ceil() + 1.0], SPINNER_STEP_MS, (step % steps) as usize);
+    ctx.frame.begin_sprite(
+        layer,
+        [x0, y0, size.ceil() + 1.0, size.ceil() + 1.0],
+        SPINNER_STEP_MS,
+        (step % steps) as usize,
+    );
     for step in 0..steps {
         ctx.frame.sprite_step();
         let head = (step / SPINNER_STEPS_PER_DOT) as usize;
@@ -1788,10 +1803,8 @@ pub fn tab_bar_layout(
     let ports = tool();
     let procs = tool();
     let stats = tool();
-    let update = update_label
-        .map(update_width)
-        .filter(|&uw| edge - (uw + gap) >= inset)
-        .map_or(Rect::default(), |uw| {
+    let update =
+        update_label.map(update_width).filter(|&uw| edge - (uw + gap) >= inset).map_or(Rect::default(), |uw| {
             edge -= gap + uw;
             Rect::new(edge, margin, uw, pill_h)
         });
@@ -1814,11 +1827,8 @@ pub fn tab_bar_layout(
         .iter()
         .map(|t| {
             let n = t.icons.len().min(MAX_SPACE_ICONS);
-            let icons_w = if n == 0 {
-                0.0
-            } else {
-                n as f32 * logo_px + (n - 1) as f32 * icon_gap + (7.0 * scale).round()
-            };
+            let icons_w =
+                if n == 0 { 0.0 } else { n as f32 * logo_px + (n - 1) as f32 * icon_gap + (7.0 * scale).round() };
             let text_w: f32 = t.label.chars().map(|c| fonts.advance(c, TAB_FONT)).sum();
             (2.0 * pad + icons_w + text_w + close_room).ceil().clamp(min_w, max_w)
         })
@@ -1855,11 +1865,8 @@ pub fn tab_bar_layout(
         hits.push(TabHit { index: i, rect, pill, close });
         x += tw + gap;
     }
-    let new_space = if x + pill_h <= strip_right + 1.0 {
-        Rect::new(x, margin, pill_h, pill_h)
-    } else {
-        Rect::default()
-    };
+    let new_space =
+        if x + pill_h <= strip_right + 1.0 { Rect::new(x, margin, pill_h, pill_h) } else { Rect::default() };
     TabBar { height, tabs: hits, gap, new_space, strip, agents, ports, procs, stats, remote, revoke, update }
 }
 
@@ -2312,7 +2319,10 @@ pub fn search_layout(fonts: &Fonts, scale: f32, pane: Rect) -> SearchLayout {
     let close = Rect::new(rect.x + rect.w - inset - side, rect.y + inset, side, side);
     let next = Rect::new(close.x - gap - side, close.y, side, side);
     let prev = Rect::new(next.x - gap - side, close.y, side, side);
-    SearchLayout { rect, buttons: [(SearchButton::Prev, prev), (SearchButton::Next, next), (SearchButton::Close, close)] }
+    SearchLayout {
+        rect,
+        buttons: [(SearchButton::Prev, prev), (SearchButton::Next, next), (SearchButton::Close, close)],
+    }
 }
 
 pub fn draw_search(ctx: &mut Ctx, lay: &SearchLayout, s: &Search) {
@@ -2456,14 +2466,7 @@ pub struct PaletteLayout {
 
 pub const PALETTE_ROWS: usize = 10;
 
-pub fn palette_layout(
-    fonts: &Fonts,
-    scale: f32,
-    win_w: f32,
-    top: f32,
-    pal: &Palette,
-    scroll: usize,
-) -> PaletteLayout {
+pub fn palette_layout(fonts: &Fonts, scale: f32, win_w: f32, top: f32, pal: &Palette, scroll: usize) -> PaletteLayout {
     let (cw, ch) = (fonts.cell_w, fonts.cell_h);
     let w = (cw * 72.0).min(win_w - 32.0 * scale).max(cw * 20.0);
     let x = ((win_w - w) / 2.0).round();
@@ -2575,7 +2578,14 @@ pub fn draw_palette(
     }
     for sec in &layout.sections {
         if sec.separator {
-            ctx.frame.rect(L_TOP, r.x + 8.0 * ctx.scale, sec.y - (3.0 * ctx.scale).round(), r.w - 16.0 * ctx.scale, sep, theme.border);
+            ctx.frame.rect(
+                L_TOP,
+                r.x + 8.0 * ctx.scale,
+                sec.y - (3.0 * ctx.scale).round(),
+                r.w - 16.0 * ctx.scale,
+                sep,
+                theme.border,
+            );
         }
         let sy = sec.y + ((sec.height - ui_sm.h) / 2.0).round();
         let sc = if sec.tasks { theme.accent } else { theme.muted };
@@ -2641,7 +2651,14 @@ pub fn draw_palette(
                 let hint_w = ctx.text_width_in(&hint_fit, UI_SM);
                 let label = ctx.fit(&task.name, (right - hint_w - 2.0 * cw - name_x).max(cw), UI);
                 ctx.text(L_TOP, name_x, ty, &label, theme.fg, UI);
-                ctx.text(L_TOP, (right - hint_w).round(), row.y + ((row.h - ui_sm.h) / 2.0).round(), &hint_fit, theme.muted, UI_SM);
+                ctx.text(
+                    L_TOP,
+                    (right - hint_w).round(),
+                    row.y + ((row.h - ui_sm.h) / 2.0).round(),
+                    &hint_fit,
+                    theme.muted,
+                    UI_SM,
+                );
             },
             Item::Action { .. } => {
                 let hint_w = ctx.keys_width(item.hint());
@@ -2841,27 +2858,31 @@ mod tests {
         let mut p: Processor<StdSyncHandler> = Processor::new();
         p.advance(&mut t, &out);
         with_fonts(2.0, |fonts| {
-        let (cw, ch) = (fonts.cell_w, fonts.cell_h);
-        let chips = line_chips(&t, Line(0));
-        let spans = chip_spans(&t.grid()[Line(0)], chips.iter().map(|c| (c.start, c.end, c.split, chip_kind(&c.link))), fonts);
-        // " ▢▢main " | " ±12 +1420 -642 " | " ▢▢ ": las cifras, más estrechas que sus celdas; los
-        // logos se corren lo que les sobra.
-        assert_eq!(chips.iter().map(|c| (c.start, c.end)).collect::<Vec<_>>(), [(0, 7), (8, 23), (24, 27)]);
-        let inset = (cw * CHIP_INSET).round();
-        assert_eq!(spans[0], ChipSpan { x: cw - inset, w: 6.0 * cw, shift: 0.0 });
-        assert!(spans[1].w < 14.0 * cw && spans[1].shift == 0.0);
-        assert_eq!(spans[2].shift, (14.0 * cw - spans[1].w).round());
+            let (cw, ch) = (fonts.cell_w, fonts.cell_h);
+            let chips = line_chips(&t, Line(0));
+            let spans = chip_spans(
+                &t.grid()[Line(0)],
+                chips.iter().map(|c| (c.start, c.end, c.split, chip_kind(&c.link))),
+                fonts,
+            );
+            // " ▢▢main " | " ±12 +1420 -642 " | " ▢▢ ": las cifras, más estrechas que sus celdas; los
+            // logos se corren lo que les sobra.
+            assert_eq!(chips.iter().map(|c| (c.start, c.end)).collect::<Vec<_>>(), [(0, 7), (8, 23), (24, 27)]);
+            let inset = (cw * CHIP_INSET).round();
+            assert_eq!(spans[0], ChipSpan { x: cw - inset, w: 6.0 * cw, shift: 0.0 });
+            assert!(spans[1].w < 14.0 * cw && spans[1].shift == 0.0);
+            assert_eq!(spans[2].shift, (14.0 * cw - spans[1].w).round());
 
-        let at = |x: f32| clickable_chip_at(&t, (0.0, 0.0), fonts, x, ch).map(|c| c.branch);
-        assert_eq!(at(spans[0].x + 3.0 * cw), Some(true));
-        assert_eq!(at(spans[1].x + spans[1].w / 2.0), Some(false));
-        // Donde estaban las últimas celdas de las cifras ahora van los logos: no abren nada.
-        assert_eq!(at(spans[2].x + cw), None);
-        assert_eq!(at(spans[1].x + spans[1].w + cw), None);
-        // Por encima y por debajo del fondo, tampoco.
-        let r = chip_hover_rect(spans[1].x, spans[1].w, 0.0, cw, ch);
-        assert!(clickable_chip_at(&t, (0.0, 0.0), fonts, spans[1].x, r.y - 1.0).is_none());
-        assert!(clickable_chip_at(&t, (0.0, 0.0), fonts, spans[1].x, r.y + r.h + 1.0).is_none());
+            let at = |x: f32| clickable_chip_at(&t, (0.0, 0.0), fonts, x, ch).map(|c| c.branch);
+            assert_eq!(at(spans[0].x + 3.0 * cw), Some(true));
+            assert_eq!(at(spans[1].x + spans[1].w / 2.0), Some(false));
+            // Donde estaban las últimas celdas de las cifras ahora van los logos: no abren nada.
+            assert_eq!(at(spans[2].x + cw), None);
+            assert_eq!(at(spans[1].x + spans[1].w + cw), None);
+            // Por encima y por debajo del fondo, tampoco.
+            let r = chip_hover_rect(spans[1].x, spans[1].w, 0.0, cw, ch);
+            assert!(clickable_chip_at(&t, (0.0, 0.0), fonts, spans[1].x, r.y - 1.0).is_none());
+            assert!(clickable_chip_at(&t, (0.0, 0.0), fonts, spans[1].x, r.y + r.h + 1.0).is_none());
         });
     }
 
@@ -2906,68 +2927,79 @@ mod tests {
     #[test]
     fn space_tab_bar_layout_fits_and_shrinks() {
         with_fonts(2.0, |fonts| {
-        let info = |label: &str, icons: Vec<SpaceIcon>, active: bool| TabInfo {
-            key: 0,
-            label: label.into(),
-            active,
-            activity: None,
-            status: Activity::Idle,
-            icons,
-        };
-        // Oculta herramientas y espacios en la pantalla inicial limpia.
-        let hidden = tab_bar_layout(fonts, 2.0, 1600.0, 200.0, &[info("midterm", vec![], true)], false, false, None);
-        assert!(hidden.tabs.is_empty() && hidden.new_space.w == 0.0 && hidden.strip.w == 0.0 && hidden.update.w == 0.0);
-        // Incluso en la pantalla inicial limpia, el botón de actualización se ve arriba a la derecha.
-        let hidden_upd =
-            tab_bar_layout(fonts, 2.0, 1600.0, 200.0, &[info("midterm", vec![], true)], false, false, Some("Update"));
-        assert!(hidden_upd.update.w > hidden_upd.update.h && hidden_upd.update.x + hidden_upd.update.w < 1600.0);
+            let info = |label: &str, icons: Vec<SpaceIcon>, active: bool| TabInfo {
+                key: 0,
+                label: label.into(),
+                active,
+                activity: None,
+                status: Activity::Idle,
+                icons,
+            };
+            // Oculta herramientas y espacios en la pantalla inicial limpia.
+            let hidden =
+                tab_bar_layout(fonts, 2.0, 1600.0, 200.0, &[info("midterm", vec![], true)], false, false, None);
+            assert!(
+                hidden.tabs.is_empty() && hidden.new_space.w == 0.0 && hidden.strip.w == 0.0 && hidden.update.w == 0.0
+            );
+            // Incluso en la pantalla inicial limpia, el botón de actualización se ve arriba a la derecha.
+            let hidden_upd = tab_bar_layout(
+                fonts,
+                2.0,
+                1600.0,
+                200.0,
+                &[info("midterm", vec![], true)],
+                false,
+                false,
+                Some("Update"),
+            );
+            assert!(hidden_upd.update.w > hidden_upd.update.h && hidden_upd.update.x + hidden_upd.update.w < 1600.0);
 
-        // Con un solo espacio, no enseña botón de cerrar y deja sitio libre para arrastrar.
-        let one = tab_bar_layout(
-            fonts,
-            2.0,
-            1800.0,
-            220.0,
-            &[info("midterm", vec![SpaceIcon::Agent(Agent::Claude), SpaceIcon::Icon(Icon::Terminal)], true)],
-            true,
-            false,
-            None,
-        );
-        assert_eq!(one.tabs.len(), 1);
-        assert_eq!(one.tabs[0].close.w, 0.0);
-        assert!(one.new_space.w > 0.0);
-        assert!(one.new_space.x > one.tabs[0].pill.x + one.tabs[0].pill.w);
-        assert_eq!(one.strip.x + one.strip.w, one.stats.x - 2.0 * one.gap);
-        assert!(one.new_space.x + one.new_space.w < one.stats.x);
+            // Con un solo espacio, no enseña botón de cerrar y deja sitio libre para arrastrar.
+            let one = tab_bar_layout(
+                fonts,
+                2.0,
+                1800.0,
+                220.0,
+                &[info("midterm", vec![SpaceIcon::Agent(Agent::Claude), SpaceIcon::Icon(Icon::Terminal)], true)],
+                true,
+                false,
+                None,
+            );
+            assert_eq!(one.tabs.len(), 1);
+            assert_eq!(one.tabs[0].close.w, 0.0);
+            assert!(one.new_space.w > 0.0);
+            assert!(one.new_space.x > one.tabs[0].pill.x + one.tabs[0].pill.w);
+            assert_eq!(one.strip.x + one.strip.w, one.stats.x - 2.0 * one.gap);
+            assert!(one.new_space.x + one.new_space.w < one.stats.x);
 
-        // Con varios espacios, todos tienen botón de cerrar y caben sin pisar los botones derechos.
-        let many: Vec<TabInfo> = (0..8)
-            .map(|i| {
-                info(
-                    &format!("proyecto-{i} · web"),
-                    vec![SpaceIcon::Agent(Agent::Claude), SpaceIcon::Agent(Agent::Codex)],
-                    i == 0,
-                )
-            })
-            .collect();
-        let bar = tab_bar_layout(fonts, 2.0, 1500.0, 220.0, &many, true, false, Some("Update"));
-        assert_eq!(bar.tabs.len(), 8);
-        assert!(bar.update.w > bar.update.h && bar.update.x + bar.update.w < bar.stats.x);
-        for hit in &bar.tabs {
-            assert!(hit.close.w > 0.0);
-            assert!(hit.pill.x + hit.pill.w < bar.update.x);
-        }
-        assert!(bar.new_space.x + bar.new_space.w <= bar.update.x);
+            // Con varios espacios, todos tienen botón de cerrar y caben sin pisar los botones derechos.
+            let many: Vec<TabInfo> = (0..8)
+                .map(|i| {
+                    info(
+                        &format!("proyecto-{i} · web"),
+                        vec![SpaceIcon::Agent(Agent::Claude), SpaceIcon::Agent(Agent::Codex)],
+                        i == 0,
+                    )
+                })
+                .collect();
+            let bar = tab_bar_layout(fonts, 2.0, 1500.0, 220.0, &many, true, false, Some("Update"));
+            assert_eq!(bar.tabs.len(), 8);
+            assert!(bar.update.w > bar.update.h && bar.update.x + bar.update.w < bar.stats.x);
+            for hit in &bar.tabs {
+                assert!(hit.close.w > 0.0);
+                assert!(hit.pill.x + hit.pill.w < bar.update.x);
+            }
+            assert!(bar.new_space.x + bar.new_space.w <= bar.update.x);
 
-        let mut mixed = many;
-        mixed[0] = info("x", vec![], false);
-        mixed[7] = info("last active project", vec![SpaceIcon::Agent(Agent::Codex)], true);
-        let bar = tab_bar_layout(fonts, 2.0, 1500.0, 220.0, &mixed, true, false, Some("Update"));
-        assert_eq!(bar.tabs.len(), mixed.len());
-        for tab in &bar.tabs {
-            assert!(tab.close.w > 0.0 && tab.close.x >= tab.pill.x);
-            assert!(tab.close.x + tab.close.w <= tab.pill.x + tab.pill.w);
-        }
+            let mut mixed = many;
+            mixed[0] = info("x", vec![], false);
+            mixed[7] = info("last active project", vec![SpaceIcon::Agent(Agent::Codex)], true);
+            let bar = tab_bar_layout(fonts, 2.0, 1500.0, 220.0, &mixed, true, false, Some("Update"));
+            assert_eq!(bar.tabs.len(), mixed.len());
+            for tab in &bar.tabs {
+                assert!(tab.close.w > 0.0 && tab.close.x >= tab.pill.x);
+                assert!(tab.close.x + tab.close.w <= tab.pill.x + tab.pill.w);
+            }
         });
     }
 
@@ -2975,22 +3007,22 @@ mod tests {
     fn revoke_stays_visible_and_separate_from_pairing_on_narrow_windows() {
         for scale in [1.0, 2.0] {
             with_fonts(scale, |fonts| {
-            for width in [360.0, 420.0, 540.0, 800.0, 1100.0] {
-                let inset = if width >= 800.0 { 260.0 } else { 110.0 } * scale;
-                let layout = |on| tab_bar_layout(fonts, scale, width * scale, inset, &[], true, on, None);
-                let bar = layout(true);
-                let off = layout(false);
-                assert_eq!(off.revoke.w, 0.0);
-                assert!(bar.revoke.w > bar.revoke.h && bar.revoke.x >= inset);
-                assert!(bar.revoke.x + bar.revoke.w < bar.remote.x);
-                assert!(bar.revoke.x + bar.revoke.w < off.remote.x);
-                for tool in [bar.new_space, bar.stats, bar.procs, bar.ports] {
-                    assert!(tool.x + tool.w <= bar.revoke.x);
+                for width in [360.0, 420.0, 540.0, 800.0, 1100.0] {
+                    let inset = if width >= 800.0 { 260.0 } else { 110.0 } * scale;
+                    let layout = |on| tab_bar_layout(fonts, scale, width * scale, inset, &[], true, on, None);
+                    let bar = layout(true);
+                    let off = layout(false);
+                    assert_eq!(off.revoke.w, 0.0);
+                    assert!(bar.revoke.w > bar.revoke.h && bar.revoke.x >= inset);
+                    assert!(bar.revoke.x + bar.revoke.w < bar.remote.x);
+                    assert!(bar.revoke.x + bar.revoke.w < off.remote.x);
+                    for tool in [bar.new_space, bar.stats, bar.procs, bar.ports] {
+                        assert!(tool.x + tool.w <= bar.revoke.x);
+                    }
+                    if width >= 800.0 {
+                        assert!(bar.remote.w > bar.remote.h);
+                    }
                 }
-                if width >= 800.0 {
-                    assert!(bar.remote.w > bar.remote.h);
-                }
-            }
             });
         }
     }

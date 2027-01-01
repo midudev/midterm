@@ -42,10 +42,7 @@ fn is_safe_url(target: &str) -> bool {
     let scheme_ok = ["http://", "https://", "mailto:"]
         .iter()
         .any(|s| target.len() > s.len() && target.as_bytes()[..s.len()].eq_ignore_ascii_case(s.as_bytes()));
-    scheme_ok
-        && target
-            .chars()
-            .all(|c| !c.is_whitespace() && !c.is_control() && !"\"'<>`{}|^\\,".contains(c))
+    scheme_ok && target.chars().all(|c| !c.is_whitespace() && !c.is_control() && !"\"'<>`{}|^\\,".contains(c))
 }
 
 pub fn open(target: &str) {

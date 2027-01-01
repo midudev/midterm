@@ -352,7 +352,17 @@ impl Strip {
     fn alpha(&self, x: f32) -> f32 {
         let (l, r) = (self.view.x, self.view.x + self.view.w);
         let (fl, fr) = (self.fade.min(self.scroll), self.fade.min(self.max - self.scroll));
-        let side = |d: f32, w: f32| if w < 0.5 { if d < 0.0 { 0.0 } else { 1.0 } } else { (d / w).clamp(0.0, 1.0) };
+        let side = |d: f32, w: f32| {
+            if w < 0.5 {
+                if d < 0.0 {
+                    0.0
+                } else {
+                    1.0
+                }
+            } else {
+                (d / w).clamp(0.0, 1.0)
+            }
+        };
         side(x - l, fl).min(side(r - x, fr))
     }
 }

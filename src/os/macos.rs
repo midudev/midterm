@@ -99,7 +99,8 @@ mod tests {
 
     #[test]
     fn only_a_lasting_path_is_registered_in_the_agents() {
-        let yes = ["/Applications/Midterm.app/Contents/MacOS/midterm", "/Volumes/Disco/Midterm.app/Contents/MacOS/midterm"];
+        let yes =
+            ["/Applications/Midterm.app/Contents/MacOS/midterm", "/Volumes/Disco/Midterm.app/Contents/MacOS/midterm"];
         let no = [
             "/Users/a/midterm/target/debug/midterm",
             "/private/var/folders/x/T/AppTranslocation/1F2E-3D/d/Midterm.app/Contents/MacOS/midterm",

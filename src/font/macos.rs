@@ -90,7 +90,15 @@ pub(super) mod system {
             let descent = (-b.origin.y).ceil() as i32;
             let top = (b.size.height + b.origin.y).ceil() as i32;
             let height = descent + top;
-            let empty = |buffer| RasterizedGlyph { character: c, width: 0, height: 0, top: 0, left: 0, advance: (0, 0), buffer };
+            let empty = |buffer| RasterizedGlyph {
+                character: c,
+                width: 0,
+                height: 0,
+                top: 0,
+                left: 0,
+                advance: (0, 0),
+                buffer,
+            };
             if width <= 0 || height <= 0 {
                 return Some(empty(BitmapBuffer::Rgb(Vec::new())));
             }
@@ -143,7 +151,6 @@ mod bundled {
         let dev = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/fonts"));
         [in_bundle, dev].into_iter().find(|d| d.is_dir())
     }
-
 
     pub fn register() {
         static ONCE: Once = Once::new();

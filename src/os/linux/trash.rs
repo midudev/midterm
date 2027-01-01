@@ -52,7 +52,11 @@ fn trash_in(path: &Path, home: &Path, uid: u32) -> io::Result<()> {
         let to = files.join(name);
         let moved = file.write_all(text.as_bytes()).and_then(|()| {
             // `rename` sustituiría a uno que se quedara sin su `.trashinfo`.
-            if to.symlink_metadata().is_ok() { Err(io::ErrorKind::AlreadyExists.into()) } else { std::fs::rename(&path, &to) }
+            if to.symlink_metadata().is_ok() {
+                Err(io::ErrorKind::AlreadyExists.into())
+            } else {
+                std::fs::rename(&path, &to)
+            }
         });
         match moved {
             Ok(()) => return Ok(()),

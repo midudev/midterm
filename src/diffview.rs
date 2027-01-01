@@ -829,7 +829,11 @@ impl DiffView {
         let scroll = self.scroll;
         let i = self.browse_key(ev, mods);
         self.keyed |= self.scroll != scroll;
-        if armed && i == Intent::None { Intent::Redraw } else { i }
+        if armed && i == Intent::None {
+            Intent::Redraw
+        } else {
+            i
+        }
     }
 
     fn browse_key(&mut self, ev: &KeyEvent, mods: ModifiersState) -> Intent {
@@ -2297,7 +2301,14 @@ impl DiffView {
                     let context = f.hunks.get(hunk as usize).map(|h| h.context.as_str()).unwrap_or("");
                     let used = label.chars().count() + 3;
                     if !context.is_empty() && max > used + 4 {
-                        ctx.text(L_TERM, x + 2.0 * cw, y, &truncate(&ctx.shown(context), max - used), pal.faint, font::REGULAR);
+                        ctx.text(
+                            L_TERM,
+                            x + 2.0 * cw,
+                            y,
+                            &truncate(&ctx.shown(context), max - used),
+                            pal.faint,
+                            font::REGULAR,
+                        );
                     }
                     if y + ch > body.y && y < bottom {
                         hits.push((clip(rect, body), Hit::Gap(fi, from)));

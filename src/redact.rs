@@ -151,7 +151,11 @@ pub fn mask_command(s: &str) -> Cow<'_, str> {
             changed = true;
         }
     }
-    if changed { Cow::Owned(chars.into_iter().collect()) } else { Cow::Borrowed(s) }
+    if changed {
+        Cow::Owned(chars.into_iter().collect())
+    } else {
+        Cow::Borrowed(s)
+    }
 }
 
 /// `i` cae en alguno de `ranges` (ordenados).
@@ -569,9 +573,34 @@ fn value_at(l: &[char], v: usize, mode: Mode) -> Option<Range<usize>> {
 /// shell, un tipo (`token: string`), `process.env.X`…
 fn looks_like_code(tok: &str, code: bool) -> bool {
     const WORDS: &[&str] = &[
-        "true", "false", "null", "none", "nil", "undefined", "string", "str", "&str", "number", "int",
-        "integer", "bool", "boolean", "any", "unknown", "void", "never", "object", "bytes", "secret",
-        "secretstr", "redacted", "hidden", "required", "optional", "string?", "string,",
+        "true",
+        "false",
+        "null",
+        "none",
+        "nil",
+        "undefined",
+        "string",
+        "str",
+        "&str",
+        "number",
+        "int",
+        "integer",
+        "bool",
+        "boolean",
+        "any",
+        "unknown",
+        "void",
+        "never",
+        "object",
+        "bytes",
+        "secret",
+        "secretstr",
+        "redacted",
+        "hidden",
+        "required",
+        "optional",
+        "string?",
+        "string,",
     ];
     let lower = tok.to_ascii_lowercase();
     if tok.contains('(') || tok.starts_with(['$', '{', '[', '<', '&', '*', '!', '%', '@', '?', '=']) {
@@ -599,7 +628,8 @@ fn words(name: &[char]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut cur = String::new();
     for (i, &c) in name.iter().enumerate() {
-        let camel = c.is_ascii_uppercase() && i > 0 && (name[i - 1].is_ascii_lowercase() || name[i - 1].is_ascii_digit());
+        let camel =
+            c.is_ascii_uppercase() && i > 0 && (name[i - 1].is_ascii_lowercase() || name[i - 1].is_ascii_digit());
         if c == '_' || c == '-' || c == '.' || camel {
             if !cur.is_empty() {
                 out.push(std::mem::take(&mut cur));
@@ -657,7 +687,8 @@ fn named_values(l: &[char], out: &mut Vec<Range<usize>>) {
     while i < l.len() {
         let c = l[i];
         let prev = if i > 0 { l[i - 1] } else { ' ' };
-        let glued = prev.is_ascii_alphanumeric() || prev == '_' || (prev == '-' && i > 1 && l[i - 2].is_ascii_alphanumeric());
+        let glued =
+            prev.is_ascii_alphanumeric() || prev == '_' || (prev == '-' && i > 1 && l[i - 2].is_ascii_alphanumeric());
         if !(c.is_ascii_alphabetic() || c == '_') || glued {
             i += 1;
             continue;
@@ -860,7 +891,9 @@ fn jwt(l: &[char], i: usize) -> Option<usize> {
     if !starts_with(l, i, "eyJ") {
         return None;
     }
-    let part = |from: usize| l[from.min(l.len())..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == '_' || **c == '-').count();
+    let part = |from: usize| {
+        l[from.min(l.len())..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == '_' || **c == '-').count()
+    };
     let a = part(i);
     let b0 = i + a + 1;
     if a < 10 || l.get(i + a) != Some(&'.') {
@@ -1038,11 +1071,15 @@ mod tests {
         assert_eq!(mask("export GITHUB_TOKEN=abc"), "export GITHUB_TOKEN=•••");
         assert_eq!(mask("git status"), "git status");
         assert!(matches!(mask("ls -la"), Cow::Borrowed(_)));
-        let cmd = "curl -H 'Authorization: Bearer sk-proj-abcDEF1234567890abcdef GHIJ0123klmnop' https://midu.dev/a1b2c3d4";
+        let cmd =
+            "curl -H 'Authorization: Bearer sk-proj-abcDEF1234567890abcdef GHIJ0123klmnop' https://midu.dev/a1b2c3d4";
         let got = mask_command(cmd);
         assert!(got.starts_with("curl -H 'Authorization: Bearer ••••") && !got.contains("GHIJ"), "{got}");
         assert!(got.ends_with(" https://midu.dev/a1b2c3d4"));
-        assert_eq!(mask_command("gh --token abc1234 --repo midudev/midterm2"), "gh --token ••••••• --repo midudev/midterm2");
+        assert_eq!(
+            mask_command("gh --token abc1234 --repo midudev/midterm2"),
+            "gh --token ••••••• --repo midudev/midterm2"
+        );
         assert_eq!(mask_command("git show 942d864a3f 1a2b3c4d5e"), "git show 942d864a3f 1a2b3c4d5e");
         let pem = "a\n-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\nñ";
         assert_eq!(mask(pem), "a\n-----BEGIN PRIVATE KEY-----\n••••\n-----END PRIVATE KEY-----\nñ");
@@ -1098,13 +1135,16 @@ mod tests {
     #[test]
     fn keys_split_by_the_app_are_hidden_whole() {
         // Una caja: el borde de la derecha dice dónde se ha partido.
-        let got = screen(40, &[
-            "╭────────────────────────────╮",
-            "│ usa sk-proj-abcDEF12345678 │",
-            "│ 90abcdefGHIJklmnopQRSTuvwx │",
-            "│ 12ab y sigue               │",
-            "╰────────────────────────────╯",
-        ]);
+        let got = screen(
+            40,
+            &[
+                "╭────────────────────────────╮",
+                "│ usa sk-proj-abcDEF12345678 │",
+                "│ 90abcdefGHIJklmnopQRSTuvwx │",
+                "│ 12ab y sigue               │",
+                "╰────────────────────────────╯",
+            ],
+        );
         assert_eq!(got[1], "│ usa •••••••••••••••••••••• │");
         assert_eq!(got[2], "│ •••••••••••••••••••••••••• │");
         assert_eq!(got[3], "│ •••• y sigue               │");
@@ -1135,7 +1175,13 @@ mod tests {
         let got = screen(80, &[&log, "  942d864a3f8e2b1c0d9e8f7a6b5c4d3e2f1a0b9c arreglo", "  src/redact.rs"]);
         assert_eq!(got[1..], ["  942d864a3f8e2b1c0d9e8f7a6b5c4d3e2f1a0b9c arreglo", "  src/redact.rs"]);
         // Acaba justo en el margen, pero debajo hay otro campo, comillas, un borde o una fila más larga.
-        for next in ["  PORT: 3000", "  HOST=localhost", "  \"id\": 7", "╰─────────────╯", "  una/ruta/bastante/mas/larga/que/la/de/arriba"] {
+        for next in [
+            "  PORT: 3000",
+            "  HOST=localhost",
+            "  \"id\": 7",
+            "╰─────────────╯",
+            "  una/ruta/bastante/mas/larga/que/la/de/arriba",
+        ] {
             let got = screen(48, &["", &format!("    {key}"), next]);
             assert_eq!(got[2], next);
         }

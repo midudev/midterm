@@ -181,7 +181,8 @@ mod tests {
             r#"{"timestamp":"2026-11-20T15:26:00.000Z","ordinal":40,"type":"compacted","payload":{"message":""}}"#,
         ]
         .join("\n");
-        let tasks = parse(Path::new("/s/rollout-2026-11-20T16-24-41-01a1.jsonl"), &mut Lines::from_bytes(log.as_bytes()));
+        let tasks =
+            parse(Path::new("/s/rollout-2026-11-20T16-24-41-01a1.jsonl"), &mut Lines::from_bytes(log.as_bytes()));
         let t = &tasks[0];
         assert_eq!((t.id.as_str(), t.cwd.as_str(), t.turns, t.compactions), ("01a1", "/Users/x/web", 1, 1));
         assert_eq!(t.models, ["gpt-6.2-astra"]);

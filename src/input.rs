@@ -194,7 +194,9 @@ pub fn paste_bytes(text: &str, mode: TermMode) -> Vec<u8> {
 /// Windows. Fin y Ctrl+Inicio borran también lo que queda a la derecha del cursor.
 pub fn clear_command(_shell: &str) -> &'static [u8] {
     #[cfg(windows)]
-    if matches!(_shell, "pwsh" | "powershell" | "cmd") { return b"\x1b[F\x1b[1;5H"; }
+    if matches!(_shell, "pwsh" | "powershell" | "cmd") {
+        return b"\x1b[F\x1b[1;5H";
+    }
     b"\x15"
 }
 

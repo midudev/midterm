@@ -222,6 +222,9 @@ mod tests {
         assert!(home.contains("/T/") || home.starts_with("/tmp") || home.contains("/tmp/"), "HOME de usar y tirar");
         let added = register(Path::new("/Applications/Midterm.app/Contents/MacOS/midterm"), || true);
         println!("{added:?}\n{}", std::fs::read_to_string(config::data_dir().join("mcp-agents.log")).unwrap());
-        assert!(register(Path::new("/Applications/Midterm.app/Contents/MacOS/midterm"), || true).is_empty(), "solo una vez");
+        assert!(
+            register(Path::new("/Applications/Midterm.app/Contents/MacOS/midterm"), || true).is_empty(),
+            "solo una vez"
+        );
     }
 }

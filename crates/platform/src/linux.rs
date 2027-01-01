@@ -32,10 +32,7 @@ fn safe_url(target: &str) -> bool {
     let scheme_ok = ["http://", "https://", "mailto:"]
         .iter()
         .any(|s| target.len() > s.len() && target.as_bytes()[..s.len()].eq_ignore_ascii_case(s.as_bytes()));
-    scheme_ok
-        && target
-            .chars()
-            .all(|c| !c.is_whitespace() && !c.is_control() && !"\"'<>`{}|^\\$;".contains(c))
+    scheme_ok && target.chars().all(|c| !c.is_whitespace() && !c.is_control() && !"\"'<>`{}|^\\$;".contains(c))
 }
 
 /// Dónde se abren las cosas.
@@ -63,8 +60,7 @@ pub fn in_path(program: &str) -> bool {
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&path).filter(|dir| dir.is_absolute()).any(|dir| {
-        std::fs::metadata(dir.join(program))
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        std::fs::metadata(dir.join(program)).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     })
 }
 
@@ -174,7 +170,10 @@ mod tests {
     #[test]
     fn opens_with_xdg_open_on_a_linux_desktop() {
         assert_eq!(parts(&open_cmd("https://midu.dev", Desktop::Linux).unwrap()), ["xdg-open", "https://midu.dev"]);
-        assert_eq!(parts(&open_text_cmd(Path::new("/home/a/c.toml"), Desktop::Linux).unwrap()), ["xdg-open", "/home/a/c.toml"]);
+        assert_eq!(
+            parts(&open_text_cmd(Path::new("/home/a/c.toml"), Desktop::Linux).unwrap()),
+            ["xdg-open", "/home/a/c.toml"]
+        );
         assert_eq!(parts(&reveal_cmd(Path::new("/home/a/c.toml"), Desktop::Linux).unwrap()), ["xdg-open", "/home/a"]);
         assert_eq!(parts(&reveal_cmd(Path::new("/"), Desktop::Linux).unwrap()), ["xdg-open", "/"]);
     }
@@ -185,7 +184,10 @@ mod tests {
         let url = "https://midu.dev/?a=1&b=2";
         assert_eq!(parts(&open_cmd(url, plain).unwrap()), ["explorer.exe", url]);
         assert_eq!(parts(&open_cmd(url, Desktop::Linux).unwrap()), ["xdg-open", url]);
-        assert_eq!(parts(&open_cmd("https://midu.dev/a,b", plain).unwrap()), ["explorer.exe", "https://midu.dev/a%2Cb"]);
+        assert_eq!(
+            parts(&open_cmd("https://midu.dev/a,b", plain).unwrap()),
+            ["explorer.exe", "https://midu.dev/a%2Cb"]
+        );
         assert_eq!(parts(&open_cmd("/mnt/c/Users/a/x.pdf", plain).unwrap()), ["explorer.exe", "C:\\Users\\a\\x.pdf"]);
         assert_eq!(parts(&open_text_cmd(Path::new("/mnt/d/c.toml"), plain).unwrap()), ["notepad.exe", "D:\\c.toml"]);
         assert_eq!(

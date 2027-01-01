@@ -224,8 +224,10 @@ impl App {
         if marks {
             p.shared.lock().veil = Some(Instant::now());
         }
-        let await_prompt = marks || (cfg!(windows) && self.cfg.shell_integration
-            && matches!(p.shell_name.as_str(), "pwsh" | "powershell" | "bash"));
+        let await_prompt = marks
+            || (cfg!(windows)
+                && self.cfg.shell_integration
+                && matches!(p.shell_name.as_str(), "pwsh" | "powershell" | "bash"));
         if !await_prompt || editing(p) {
             p.write(bytes);
         } else {
@@ -278,10 +280,7 @@ impl App {
             return;
         }
         let now = crate::restore::now_secs();
-        self.live_agent_projects
-            .entry(dir.to_path_buf())
-            .and_modify(|ts| *ts = (*ts).max(now))
-            .or_insert(now);
+        self.live_agent_projects.entry(dir.to_path_buf()).and_modify(|ts| *ts = (*ts).max(now)).or_insert(now);
         crate::home::remember_folder(dir);
     }
 

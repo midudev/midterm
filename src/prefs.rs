@@ -792,7 +792,15 @@ pub struct Prefs {
 impl Prefs {
     pub fn new() -> Prefs {
         let opened = std::time::Instant::now();
-        Prefs { selected: first_field(Field::Theme), scroll: 0, follow: true, picker: None, fonts: None, last: None, opened }
+        Prefs {
+            selected: first_field(Field::Theme),
+            scroll: 0,
+            follow: true,
+            picker: None,
+            fonts: None,
+            last: None,
+            opened,
+        }
     }
 
     pub fn picking(&self) -> bool {

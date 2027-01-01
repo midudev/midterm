@@ -250,9 +250,7 @@ pub(crate) fn git_bin() -> Option<&'static str> {
 
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let bin = git_bin().ok_or_else(|| t(if cfg!(target_os = "macos") { S::GitMissingMac } else { S::GitMissing }))?;
-    let out = crate::gitsafe::command(bin, dir, args)?
-        .output()
-        .map_err(|e| format!("git: {e}"))?;
+    let out = crate::gitsafe::command(bin, dir, args)?.output().map_err(|e| format!("git: {e}"))?;
     if !out.status.success() {
         let msg = String::from_utf8_lossy(&out.stderr);
         let msg = msg.lines().next().unwrap_or("").trim_start_matches("fatal: ").to_string();
@@ -1027,7 +1025,8 @@ fn discard_untracked(
         return Err("refusing to remove non-regular file".into());
     }
     let canon_root = root.canonicalize().map_err(|e| e.to_string())?;
-    let canon_parent = target.parent().ok_or_else(|| "invalid path".to_string())?.canonicalize().map_err(|e| e.to_string())?;
+    let canon_parent =
+        target.parent().ok_or_else(|| "invalid path".to_string())?.canonicalize().map_err(|e| e.to_string())?;
     if !canon_parent.starts_with(&canon_root) {
         return Err("path escapes repository root".into());
     }
@@ -1057,9 +1056,7 @@ pub fn apply_hunk(root: &Path, file: &FileDiff, hi: usize, stage: bool) -> Resul
     let patch = hunk_patch(file, hi).ok_or_else(|| "invalid hunk".to_string())?;
     let args = ["apply", "--unidiff-zero", if stage { "--cached" } else { "--reverse" }, "-"];
     let mut cmd = crate::gitsafe::command(bin, root, &args)?;
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     if let Some(mut stdin) = child.stdin.take() {
         stdin.write_all(patch.as_bytes()).map_err(|e| e.to_string())?;
@@ -1172,7 +1169,15 @@ deleted file mode 100644
         // Un nombre de fichero con salto de línea no genera parche inyectable.
         let mut crafted = FileDiff::new("a\n+++ b/other.txt".into(), Status::Modified);
         crafted.push_line(Kind::Add, 0, 1, "x");
-        crafted.hunks.push(Hunk { old_start: 0, old_len: 0, new_start: 1, new_len: 1, first: 0, end: 1, context: String::new() });
+        crafted.hunks.push(Hunk {
+            old_start: 0,
+            old_len: 0,
+            new_start: 1,
+            new_len: 1,
+            first: 0,
+            end: 1,
+            context: String::new(),
+        });
         assert!(hunk_patch(&crafted, 0).is_none());
         // Las claves PEM multilínea se redactan enteras en la vista de diff aunque el fichero no sea .pem.
         let mut pem = FileDiff::new("secrets.yaml".into(), Status::Modified);

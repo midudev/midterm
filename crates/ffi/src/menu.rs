@@ -12,9 +12,7 @@ use objc2_app_kit::{
     NSForegroundColorAttributeName, NSLinkAttributeName, NSMenu, NSMenuItem, NSMutableParagraphStyle,
     NSParagraphStyleAttributeName, NSTextAlignment,
 };
-use objc2_foundation::{
-    NSAttributedString, NSDictionary, NSMutableAttributedString, NSRange, NSString, NSURL,
-};
+use objc2_foundation::{NSAttributedString, NSDictionary, NSMutableAttributedString, NSRange, NSString, NSURL};
 
 type OnAction = Box<dyn Fn(isize) + Send + Sync>;
 
@@ -330,13 +328,8 @@ pub fn show_about(info: &AboutInfo<'_>) {
             NSAboutPanelOptionCredits,
             &copyright_key,
         ];
-        let vals: [&AnyObject; 5] = [
-            name.as_ref(),
-            version.as_ref(),
-            build.as_ref(),
-            credits.as_ref(),
-            copyright.as_ref(),
-        ];
+        let vals: [&AnyObject; 5] =
+            [name.as_ref(), version.as_ref(), build.as_ref(), credits.as_ref(), copyright.as_ref()];
         NSDictionary::from_slices(&keys, &vals)
     };
 

@@ -122,8 +122,8 @@ impl Launcher {
     /// La orden para la shell: el agente, sus opciones y el mensaje (si hay).
     fn command(&self, prompt: &str, full: bool, model: Option<&str>, shell: &str) -> String {
         #[cfg(windows)]
-        let through_ps = shell == "cmd" && [prompt, model.unwrap_or("")].iter()
-            .any(|s| crate::pane::windows::argument("cmd", s).is_none());
+        let through_ps = shell == "cmd"
+            && [prompt, model.unwrap_or("")].iter().any(|s| crate::pane::windows::argument("cmd", s).is_none());
         #[cfg(windows)]
         let quote_arg = |s: &str| {
             if through_ps {
@@ -1174,7 +1174,11 @@ impl Home {
                     self.save_prefs();
                 }
                 let a = self.current_agent();
-                if models::supports_cli_fetch(a) { Intent::LoadModels(a) } else { Intent::Redraw }
+                if models::supports_cli_fetch(a) {
+                    Intent::LoadModels(a)
+                } else {
+                    Intent::Redraw
+                }
             },
             Some(Menu::Model) => {
                 let bin = LAUNCHERS[self.agent].bin;
@@ -1258,7 +1262,11 @@ impl Home {
             Some(Hit::Model) => {
                 self.open_menu(Menu::Model);
                 let a = self.current_agent();
-                if models::supports_cli_fetch(a) { Intent::LoadModels(a) } else { Intent::Redraw }
+                if models::supports_cli_fetch(a) {
+                    Intent::LoadModels(a)
+                } else {
+                    Intent::Redraw
+                }
             },
             Some(Hit::Folder) => {
                 self.open_menu(Menu::Folder);
@@ -1321,7 +1329,13 @@ impl Home {
             }
             let step: isize = match delta {
                 MouseScrollDelta::LineDelta(_, dy) => {
-                    if dy > 0.0 { -1 } else if dy < 0.0 { 1 } else { 0 }
+                    if dy > 0.0 {
+                        -1
+                    } else if dy < 0.0 {
+                        1
+                    } else {
+                        0
+                    }
                 },
                 MouseScrollDelta::PixelDelta(p) => {
                     self.menu_wheel_acc -= p.y as f32;
@@ -1892,13 +1906,7 @@ impl Home {
             let color = if over || open { theme.fg } else { theme.muted };
             ctx.text(L_TERM, mr.x + cp, (cy + (ch - u) / 2.0).round(), &label, color, BODY);
             if let Some(g) = ctx.renderer.icon(Icon::ChevronDown, chev as u32) {
-                ctx.frame.glyph(
-                    L_TERM,
-                    &g,
-                    (mr.x + cp + lw + cgap).round(),
-                    (cy + (ch - chev) / 2.0).round(),
-                    color,
-                );
+                ctx.frame.glyph(L_TERM, &g, (mr.x + cp + lw + cgap).round(), (cy + (ch - chev) / 2.0).round(), color);
             }
             self.model_chip = mr;
             self.hits.push((mr, Hit::Model));
@@ -1926,11 +1934,13 @@ impl Home {
                     (Some(a), Icon::Bot, crate::agentstatus::agent_name(a), i == self.agent)
                 })
                 .collect(),
-            Menu::Model => std::iter::once((None, Icon::Bot, t(S::HomeModelDefault).to_string(), selected_model.is_none()))
-                .chain(self.current_model_list().iter().map(|opt| {
-                    (None, Icon::Bot, opt.label.clone(), selected_model.as_deref() == Some(opt.id.as_str()))
-                }))
-                .collect(),
+            Menu::Model => {
+                std::iter::once((None, Icon::Bot, t(S::HomeModelDefault).to_string(), selected_model.is_none()))
+                    .chain(self.current_model_list().iter().map(|opt| {
+                        (None, Icon::Bot, opt.label.clone(), selected_model.as_deref() == Some(opt.id.as_str()))
+                    }))
+                    .collect()
+            },
             Menu::Folder => self
                 .projects
                 .iter()
@@ -2002,7 +2012,8 @@ impl Home {
         let mut ry = r.y + pad;
         let end = (scroll + vis).min(n);
         for (i, (agent, ic, label, chosen)) in items.into_iter().enumerate().skip(scroll).take(end - scroll) {
-            let draw_sep_before = (m == Menu::Folder && i + 1 == n && n > 1) || (m == Menu::Model && scroll == 0 && i == 1);
+            let draw_sep_before =
+                (m == Menu::Folder && i + 1 == n && n > 1) || (m == Menu::Model && scroll == 0 && i == 1);
             if draw_sep_before {
                 ctx.frame.rect(
                     L_TOP,
@@ -2123,7 +2134,10 @@ mod tests {
         let gemini = LAUNCHERS.iter().find(|l| l.agent == Agent::Gemini).unwrap();
         assert_eq!(gemini.command("hola", false, None, "bash"), "gemini -i 'hola'");
         let junie = LAUNCHERS.iter().find(|l| l.agent == Agent::Junie).unwrap();
-        assert_eq!(junie.command("hola", false, Some("claude-opus-5-5"), "bash"), "junie --model='claude-opus-5-5' --prompt 'hola'");
+        assert_eq!(
+            junie.command("hola", false, Some("claude-opus-5-5"), "bash"),
+            "junie --model='claude-opus-5-5' --prompt 'hola'"
+        );
         let opencode = LAUNCHERS.iter().find(|l| l.agent == Agent::OpenCode).unwrap();
         assert_eq!(opencode.command("hola", false, Some("ignored"), "bash"), "opencode --prompt 'hola'");
     }
@@ -2174,7 +2188,8 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn shells_read_the_prompt_back_exactly() {
-        let prompts = [r"C:\temp\", r"a\' ; echo no", "it's \\\\ ok", "uno\n\tdos\\\n'tres' $(id)", "$HOME `id` !! *", ""];
+        let prompts =
+            [r"C:\temp\", r"a\' ; echo no", "it's \\\\ ok", "uno\n\tdos\\\n'tres' $(id)", "$HOME `id` !! *", ""];
         for shell in ["sh", "bash", "zsh", "fish"] {
             for prompt in prompts {
                 // `dash` no tiene `$'…'`, y de `sh` no se sabe cuál es.

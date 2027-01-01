@@ -312,7 +312,8 @@ fn copilot(path: &Path, rd: &mut Lines) -> Vec<Task> {
             Some("user.message") if !has(line, b"\"parentAgentTaskId\"") => {
                 b.task().turns += 1;
                 if first_prompt.is_none() {
-                    first_prompt = serde_json::from_slice::<CopilotLine<CopilotPrompt>>(line).ok().and_then(|l| l.data.content);
+                    first_prompt =
+                        serde_json::from_slice::<CopilotLine<CopilotPrompt>>(line).ok().and_then(|l| l.data.content);
                 }
             },
             Some("tool.execution_start") => b.tool(raw_str(line, b"\"toolName\":\"").unwrap_or("tool")),
@@ -445,10 +446,12 @@ pub fn antigravity_cwds(home: &Path, tasks: &mut [Task]) {
             continue;
         }
         let uri = format!("file:{}?mode=ro", db.display());
-        for row in sqlite(&uri, "select conversation_id as id, workspace_uris as w, title from conversation_summaries") {
+        for row in sqlite(&uri, "select conversation_id as id, workspace_uris as w, title from conversation_summaries")
+        {
             let Some(id) = row.get("id").and_then(Value::as_str) else { continue };
             if let Some(w) = row.get("w").and_then(Value::as_str) {
-                let first: Option<String> = serde_json::from_str::<Vec<String>>(w).ok().and_then(|v| v.into_iter().next());
+                let first: Option<String> =
+                    serde_json::from_str::<Vec<String>>(w).ok().and_then(|v| v.into_iter().next());
                 if let Some(dir) = first.as_deref().and_then(|u| u.strip_prefix("file://")) {
                     cwds.insert(id.to_string(), percent_decode(dir));
                 }
@@ -616,7 +619,13 @@ fn opencode(path: &Path, _rd: &mut Lines) -> Vec<Task> {
             "assistant" => {
                 let model = text(&r, "model");
                 let input = num(&r, "i") + num(&r, "cw");
-                b.add(t, if model.is_empty() { "opencode" } else { &model }, input, num(&r, "cr"), num(&r, "o") + num(&r, "r"));
+                b.add(
+                    t,
+                    if model.is_empty() { "opencode" } else { &model },
+                    input,
+                    num(&r, "cr"),
+                    num(&r, "o") + num(&r, "r"),
+                );
                 b.task().cost += r.get("cost").and_then(Value::as_f64).unwrap_or(0.0);
             },
             _ => {},
@@ -634,7 +643,10 @@ mod tests {
         let log = r#"{"timestamp":1794228201,"method":"_x.ai/session/update","params":{"sessionId":"g1","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":1000,"outputTokens":30,"cachedReadTokens":800,"modelCalls":2,"modelUsage":{"grok-4.7-build":{"inputTokens":1000,"outputTokens":30,"cachedReadTokens":800,"modelCalls":2}}}}}}"#;
         let tasks = grok(Path::new("/nada/g1/updates.jsonl"), &mut Lines::from_bytes(log.as_bytes()));
         let u = tasks[0].uses[0];
-        assert_eq!((tasks[0].models[0].as_str(), u.calls, u.input, u.cached, u.output), ("grok-4.7-build", 2, 200, 800, 30));
+        assert_eq!(
+            (tasks[0].models[0].as_str(), u.calls, u.input, u.cached, u.output),
+            ("grok-4.7-build", 2, 200, 800, 30)
+        );
     }
 
     #[test]
@@ -653,7 +665,10 @@ mod tests {
 }"#;
         let tasks = grok_build_usage(Path::new("/nada/db8ae45d"), usage.as_bytes());
         let t = &tasks[0];
-        assert_eq!((t.agent, t.id.as_str(), t.turns, t.models.as_slice()), (Agent::Grok, "db8ae45d", 2, &["grok-4.7".to_string()][..]));
+        assert_eq!(
+            (t.agent, t.id.as_str(), t.turns, t.models.as_slice()),
+            (Agent::Grok, "db8ae45d", 2, &["grok-4.7".to_string()][..])
+        );
         let (calls, input, cached, output) =
             t.uses.iter().fold((0, 0, 0, 0), |a, u| (a.0 + u.calls, a.1 + u.input, a.2 + u.cached, a.3 + u.output));
         assert_eq!((calls, input, cached, output), (3, 300, 1000, 50));
@@ -672,7 +687,10 @@ mod tests {
         .join("\n");
         let tasks = copilot(Path::new("/s/c1/events.jsonl"), &mut Lines::from_bytes(log.as_bytes()));
         let t = &tasks[0];
-        assert_eq!((t.id.as_str(), t.cwd.as_str(), t.turns, t.title.as_str()), ("c1", "/Users/x/.copilot/copilot-worktrees/web", 1, "hola"));
+        assert_eq!(
+            (t.id.as_str(), t.cwd.as_str(), t.turns, t.title.as_str()),
+            ("c1", "/Users/x/.copilot/copilot-worktrees/web", 1, "hola")
+        );
         let (calls, input, cached, output) =
             t.uses.iter().fold((0, 0, 0, 0), |a, u| (a.0 + u.calls, a.1 + u.input, a.2 + u.cached, a.3 + u.output));
         assert_eq!((calls, input, cached, output), (4, 200, 900, 11));
@@ -687,7 +705,10 @@ mod tests {
             r#"{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-10-26T15:26:00Z","input_tokens":100,"output_tokens":20,"cache_read_tokens":0}"#,
         ]
         .join("\n");
-        let tasks = antigravity(Path::new("/g/brain/a1/.system_generated/logs/transcript.jsonl"), &mut Lines::from_bytes(log.as_bytes()));
+        let tasks = antigravity(
+            Path::new("/g/brain/a1/.system_generated/logs/transcript.jsonl"),
+            &mut Lines::from_bytes(log.as_bytes()),
+        );
         let t = &tasks[0];
         assert_eq!((t.id.as_str(), t.turns, t.title.as_str()), ("a1", 1, "haz algo"));
         assert_eq!(t.models, ["gemini-4-neon-medium", "gemini"]);

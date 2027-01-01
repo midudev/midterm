@@ -49,7 +49,13 @@ impl SpaceAnim {
     /// los del viejo que aún existen (`exists`). Los que están en los dos (los fijados en todos
     /// los espacios) se quedan quietos; los de `fixed` (páginas web: vistas de AppKit, encima de
     /// todo, que se saldrían del escenario) solo se funden. Devuelve cuántos del viejo van delante.
-    fn shift(&self, to: &mut Vec<PaneJob>, shift: f32, fixed: &dyn Fn(usize) -> bool, exists: &dyn Fn(usize) -> bool) -> usize {
+    fn shift(
+        &self,
+        to: &mut Vec<PaneJob>,
+        shift: f32,
+        fixed: &dyn Fn(usize) -> bool,
+        exists: &dyn Fn(usize) -> bool,
+    ) -> usize {
         let t = self.progress();
         if t >= 1.0 {
             return 0;
@@ -352,7 +358,12 @@ impl App {
         // La pantalla de inicio que se va no tenía tarjeta (va a todo lo ancho, desde la barra):
         // la del terminal sale de una que llena ese sitio, con la cabecera justo debajo de la
         // barra (y no encima de ella, tapando la pestaña).
-        let homeless = self.home_leaving.as_ref().filter(|h| h.3).map(|h| h.0).filter(|id| !self.layout.cards.iter().any(|g| g.id == *id));
+        let homeless = self
+            .home_leaving
+            .as_ref()
+            .filter(|h| h.3)
+            .map(|h| h.0)
+            .filter(|id| !self.layout.cards.iter().any(|g| g.id == *id));
         if let (Some(id), Some(inset)) = (homeless, self.card_inset()) {
             for f in from.iter_mut().filter(|f| f.0 == id && !f.2) {
                 f.1 = inset.inner(f.1);
@@ -419,7 +430,9 @@ impl App {
                 };
                 jobs(&anim.from, &to, &self.pill_bodies(), t, &fit, self.card_inset())
             },
-            _ => to.into_iter().map(|(id, rect, folded)| PaneJob { id, rect, folded, clip: None, alpha: 1.0 }).collect(),
+            _ => {
+                to.into_iter().map(|(id, rect, folded)| PaneJob { id, rect, folded, clip: None, alpha: 1.0 }).collect()
+            },
         };
         // Los que se van al cerrarlos van delante (`jobs`).
         let leaving = out.iter().take_while(|j| self.layout.rect_of(j.id).is_none()).count();

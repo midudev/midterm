@@ -303,7 +303,15 @@ impl SmartPane {
             // Línea 2: la app o lo que ejecuta, y su carpeta. Si no cabe, se desvanece antes de
             // las columnas. La pestaña que lo lanzó no se nombra: se va a ella con la flecha.
             let detail = detail(p);
-            ctx.text_fade(L_TERM, tx, text_end.max(tx + cw), line2, &detail, faded(theme.muted), font::UI | font::SMALL);
+            ctx.text_fade(
+                L_TERM,
+                tx,
+                text_end.max(tx + cw),
+                line2,
+                &detail,
+                faded(theme.muted),
+                font::UI | font::SMALL,
+            );
         }
 
         self.draw_procs_head(

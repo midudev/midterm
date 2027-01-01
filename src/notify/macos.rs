@@ -54,7 +54,8 @@ pub fn send(pane: usize, title: &str, body: &str) {
         content.setBody(&NSString::from_str(body));
         content.setThreadIdentifier(&NSString::from_str(&format!("midterm.{pane}")));
         content.setSound(Some(&UNNotificationSound::defaultSound()));
-        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&NSString::from_str(&id), &content, None);
+        let request =
+            UNNotificationRequest::requestWithIdentifier_content_trigger(&NSString::from_str(&id), &content, None);
         center().addNotificationRequest_withCompletionHandler(&request, None);
     });
     let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());

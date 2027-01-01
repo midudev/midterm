@@ -80,7 +80,8 @@ pub fn recycle(path: &Path) -> std::io::Result<()> {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
     // git da las rutas con `/`, que aquí no valen. La lista acaba en dos ceros.
-    let path = OsString::from_wide(&path.as_os_str().encode_wide().map(|c| if c == 47 { 92 } else { c }).collect::<Vec<_>>());
+    let path =
+        OsString::from_wide(&path.as_os_str().encode_wide().map(|c| if c == 47 { 92 } else { c }).collect::<Vec<_>>());
     let mut from = wide(&path).ok_or(std::io::ErrorKind::InvalidInput)?;
     from.push(0);
     let flags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING;

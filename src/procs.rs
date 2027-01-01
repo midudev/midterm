@@ -136,12 +136,7 @@ fn cpu_percent(ns: u64, previous_ns: Option<u64>, elapsed_ns: Option<f64>) -> f3
 
 impl Sampler {
     fn new() -> Sampler {
-        Sampler {
-            fixed: HashMap::new(),
-            cpu_ns: HashMap::new(),
-            at: None,
-            ticks: None,
-        }
+        Sampler { fixed: HashMap::new(), cpu_ns: HashMap::new(), at: None, ticks: None }
     }
 
     fn sample(&mut self) -> Snapshot {
@@ -262,8 +257,7 @@ fn read_fixed(pid: u32, info: &ffi::proc::Info) -> Fixed {
 /// El nombre con que se lanzó (`argv[0]`): Claude Code se llama como su versión en el ejecutable
 /// y `pbi_name` se corta a 32 letras. Los shells de login empiezan por `-` (`-zsh`).
 fn display_name(args: &[String], path: &str, comm: &str) -> String {
-    let base =
-        |s: &str| crate::ports::program_name(s.trim_end_matches('/')).trim_start_matches('-').trim().to_string();
+    let base = |s: &str| crate::ports::program_name(s.trim_end_matches('/')).trim_start_matches('-').trim().to_string();
     args.first()
         .map(|a| base(a))
         .filter(|s| !s.is_empty())
@@ -323,9 +317,14 @@ mod tests {
     fn stops_a_child_and_notices() {
         #[cfg(windows)]
         let mut child = crate::os::command(platform::system32().join("ping.exe"))
-            .args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
         #[cfg(unix)]
-        let Ok(mut child) = std::process::Command::new("sleep").arg("30").spawn() else { return };
+        let Ok(mut child) = std::process::Command::new("sleep").arg("30").spawn() else {
+            return;
+        };
         let pid = child.id();
         let started = start_time(ffi::proc::info(pid as i32).unwrap().start_us);
         assert!(alive(pid, started));
@@ -339,7 +338,9 @@ mod tests {
         // Los procesos de consola no tienen ventana que atienda WM_CLOSE. Pasado el
         // plazo de cortesía, el panel fuerza su cierre.
         #[cfg(windows)]
-        if alive(pid, started) { assert!(stop(pid, started, true)); }
+        if alive(pid, started) {
+            assert!(stop(pid, started, true));
+        }
         // Hasta que el padre lo recoge es un zombi: ya no cuenta como vivo.
         let until = Instant::now() + Duration::from_secs(2);
         while alive(pid, started) && Instant::now() < until {

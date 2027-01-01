@@ -95,10 +95,7 @@ impl Peers {
     /// Solo se llama después de autenticar el mensaje con la clave del QR.
     pub fn check(&mut self, phone: &str, msg: &Value, now: i64) -> Check {
         let (Some(ts), Some(n)) = (msg["ts"].as_i64(), msg["n"].as_str()) else { return Check::Ignore };
-        if !self.connected.contains_key(phone)
-            || !token(n, 12)
-            || self.seen.contains_key(n)
-        {
+        if !self.connected.contains_key(phone) || !token(n, 12) || self.seen.contains_key(n) {
             return Check::Ignore;
         }
         if now.abs_diff(ts) > FRESH_MS {
@@ -267,9 +264,8 @@ mod tests {
         assert!(p.accept(ID, &hi, NOW));
         let mut id = Value::Null;
         p.replies(Some(ID), &mut json!({"t":"state"}), |_, m| id = m["session"].clone());
-        let cmd = |seq: u64| {
-            json!({"t":"text","ts":NOW,"n":format!("a{seq:011}"),"phone":ID,"session":id.clone(),"seq":seq})
-        };
+        let cmd =
+            |seq: u64| json!({"t":"text","ts":NOW,"n":format!("a{seq:011}"),"phone":ID,"session":id.clone(),"seq":seq});
         assert_eq!(p.check(ID, &cmd(1), NOW), Check::Accept);
         // Repetir uno no rompe nada: se ignora.
         assert_eq!(p.check(ID, &cmd(1), NOW), Check::Ignore);

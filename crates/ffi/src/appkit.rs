@@ -98,7 +98,8 @@ impl Awake {
         // devuelve un objeto autoliberado (o nil), que `Option<Retained<_>>` retiene.
         unsafe {
             let info: Retained<AnyObject> = msg_send![objc2::class!(NSProcessInfo), processInfo];
-            let token: Option<Retained<AnyObject>> = msg_send![&*info, beginActivityWithOptions: options, reason: &*reason];
+            let token: Option<Retained<AnyObject>> =
+                msg_send![&*info, beginActivityWithOptions: options, reason: &*reason];
             token.map(Awake)
         }
     }

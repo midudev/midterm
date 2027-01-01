@@ -34,9 +34,9 @@ pub struct Clipboard(Backend);
 fn has_exe(name: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
     let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path).filter(|d| d.is_absolute()).any(|d| {
-        std::fs::metadata(d.join(name)).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    })
+    std::env::split_paths(&path)
+        .filter(|d| d.is_absolute())
+        .any(|d| std::fs::metadata(d.join(name)).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
 }
 
 impl Clipboard {
@@ -98,11 +98,8 @@ impl Clipboard {
     pub fn set(&mut self, text: &str) {
         match &mut self.0 {
             Backend::WlClipboard => {
-                if let Ok(mut child) = Command::new("wl-copy")
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
+                if let Ok(mut child) =
+                    Command::new("wl-copy").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
                 {
                     // En otro hilo: con mucho texto, escribir espera a que `wl-copy` lo lea.
                     let text = text.to_string();

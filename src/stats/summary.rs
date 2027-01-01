@@ -278,7 +278,8 @@ pub fn model_label(raw: &str) -> String {
     let base = base.rsplit('/').next().unwrap_or(base);
     let Some(rest) = base.strip_prefix("claude-") else { return format!("{base}{extra}") };
     // Sin la fecha del final («-20250929»).
-    let parts: Vec<&str> = rest.split('-').filter(|p| !(p.len() == 8 && p.bytes().all(|b| b.is_ascii_digit()))).collect();
+    let parts: Vec<&str> =
+        rest.split('-').filter(|p| !(p.len() == 8 && p.bytes().all(|b| b.is_ascii_digit()))).collect();
     let words: Vec<String> = parts
         .iter()
         .filter(|p| !p.bytes().all(|b| b.is_ascii_digit()))
@@ -652,13 +653,8 @@ impl WeekUsage {
         let mut out = WeekUsage::default();
         let mut latest: HashMap<PathBuf, u64> = HashMap::new();
         for t in tasks {
-            let last = t
-                .spans
-                .iter()
-                .map(|s| s.1)
-                .chain(t.uses.iter().map(|u| u64::from(u.hour) * 3600))
-                .max()
-                .unwrap_or(0);
+            let last =
+                t.spans.iter().map(|s| s.1).chain(t.uses.iter().map(|u| u64::from(u.hour) * 3600)).max().unwrap_or(0);
             let raw = t.cwd.trim_end_matches('/');
             if last > 0 && raw.starts_with('/') {
                 let path = PathBuf::from(raw);

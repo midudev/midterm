@@ -254,14 +254,9 @@ impl Icon {
                 circle.push((21.0, 8.0));
                 lines(vec![circle, vec![(21.0, 3.0), (21.0, 8.0), (16.0, 8.0)]])
             },
-            Icon::Activity => lines(vec![vec![
-                (22.0, 12.0),
-                (18.0, 12.0),
-                (15.0, 21.0),
-                (9.0, 3.0),
-                (6.0, 12.0),
-                (2.0, 12.0),
-            ]]),
+            Icon::Activity => {
+                lines(vec![vec![(22.0, 12.0), (18.0, 12.0), (15.0, 21.0), (9.0, 3.0), (6.0, 12.0), (2.0, 12.0)]])
+            },
             Icon::Search => Shape { lines: vec![vec![(21.0, 21.0), (16.65, 16.65)]], rings: vec![((11.0, 11.0), 8.0)] },
             Icon::Terminal => lines(vec![
                 rounded_rect(3.0, 3.0, 18.0, 18.0, 2.0),
@@ -280,7 +275,9 @@ impl Icon {
                 let (sin, cos) = (PI / 4.0).sin_cos();
                 let p = p
                     .into_iter()
-                    .map(|(x, y)| (12.0 + (x - 12.0) * cos - (y - 12.0) * sin, 12.0 + (x - 12.0) * sin + (y - 12.0) * cos))
+                    .map(|(x, y)| {
+                        (12.0 + (x - 12.0) * cos - (y - 12.0) * sin, 12.0 + (x - 12.0) * sin + (y - 12.0) * cos)
+                    })
                     .collect();
                 lines(vec![p])
             },
@@ -334,7 +331,12 @@ impl Icon {
                 let mut axis = vec![(3.0, 3.0), (3.0, 19.0)];
                 arc(&mut axis, (5.0, 19.0), 2.0, 180.0, 90.0);
                 axis.push((21.0, 21.0));
-                lines(vec![axis, vec![(18.0, 17.0), (18.0, 9.0)], vec![(13.0, 17.0), (13.0, 5.0)], vec![(8.0, 17.0), (8.0, 14.0)]])
+                lines(vec![
+                    axis,
+                    vec![(18.0, 17.0), (18.0, 9.0)],
+                    vec![(13.0, 17.0), (13.0, 5.0)],
+                    vec![(8.0, 17.0), (8.0, 14.0)],
+                ])
             },
             Icon::Return => {
                 // Lucide `corner-down-left`: baja por la derecha, dobla y sale hacia la izquierda.
@@ -586,7 +588,8 @@ mod tests {
         });
         assert_eq!(Icon::for_key('A'), None);
         // Cada icono tiene su clave en la caché (antes, a partir del 32 se repetían).
-        let keys = [Icon::Folder, Icon::Check, Icon::PanelLeftClose, Icon::FolderPlus, Icon::SquarePen].map(|i| i.cache_key(40));
+        let keys = [Icon::Folder, Icon::Check, Icon::PanelLeftClose, Icon::FolderPlus, Icon::SquarePen]
+            .map(|i| i.cache_key(40));
         assert!(keys.iter().enumerate().all(|(i, k)| !keys[..i].contains(k)), "{keys:?}");
         // El centro de ⌘ es el hueco del cuadrado, no trazo.
         assert_eq!(rasterize(Icon::Command, 24)[12 * 24 + 12], 0);

@@ -551,7 +551,12 @@ fn load_justfile(cwd: &Path, shell: &str, out: &mut Vec<ProjectTask>) {
         if line.is_empty() || line.starts_with([' ', '\t', '#', '@', '[']) {
             continue;
         }
-        if line.starts_with("set ") || line.starts_with("export ") || line.starts_with("alias ") || line.starts_with("import ") || line.starts_with("mod ") {
+        if line.starts_with("set ")
+            || line.starts_with("export ")
+            || line.starts_with("alias ")
+            || line.starts_with("import ")
+            || line.starts_with("mod ")
+        {
             continue;
         }
         let Some((lhs, rhs)) = line.split_once(':') else { continue };
@@ -600,12 +605,7 @@ fn load_cargo_aliases(cwd: &Path, shell: &str, out: &mut Vec<ProjectTask>) {
                 },
                 _ => None,
             };
-            out.push(ProjectTask {
-                name: name.clone(),
-                runner: "cargo",
-                command: format!("cargo {arg}"),
-                detail,
-            });
+            out.push(ProjectTask { name: name.clone(), runner: "cargo", command: format!("cargo {arg}"), detail });
         }
     }
 }
@@ -722,13 +722,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(".cargo")).unwrap();
         std::fs::write(dir.join("pnpm-lock.yaml"), "").unwrap();
-        std::fs::write(
-            dir.join("package.json"),
-            r#"{"scripts":{"dev":"vite --port 3000","build:web":"vite build"}}"#,
-        )
-        .unwrap();
+        std::fs::write(dir.join("package.json"), r#"{"scripts":{"dev":"vite --port 3000","build:web":"vite build"}}"#)
+            .unwrap();
         std::fs::write(dir.join("Makefile"), ".PHONY: all\nbuild:\n\techo hi\nVAR := 1\n").unwrap();
-        std::fs::write(dir.join("justfile"), "set shell := [\"zsh\"]\n_priv:\n\techo x\ndeploy env:\n\techo y\n").unwrap();
+        std::fs::write(dir.join("justfile"), "set shell := [\"zsh\"]\n_priv:\n\techo x\ndeploy env:\n\techo y\n")
+            .unwrap();
         std::fs::write(dir.join(".cargo/config.toml"), "[alias]\nfast = \"run --profile dev-fast\"\n").unwrap();
 
         let tasks = load_project_tasks(&dir);

@@ -348,7 +348,12 @@ impl Flat {
             for d in row {
                 if !known || *d != last {
                     last = *d;
-                    out = [lut[0][last[0] as usize], lut[1][last[1] as usize], lut[2][last[2] as usize], lut[3][last[3] as usize]];
+                    out = [
+                        lut[0][last[0] as usize],
+                        lut[1][last[1] as usize],
+                        lut[2][last[2] as usize],
+                        lut[3][last[3] as usize],
+                    ];
                     known = true;
                 }
                 *d = out;
@@ -479,7 +484,15 @@ fn glyph(t: &mut Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, g: &[f3
     // Lo normal: un glifo sin girar ni desvanecer, en píxeles enteros y a su tamaño. Cada píxel
     // es un texel y se recorre por filas, sin cuentas por píxel (da lo mismo que el caso general).
     let whole = |v: f32| (v - v.round()).abs() < 1e-3;
-    if !rotated && a0 == a1 && x.fract() == 0.0 && y.fract() == 0.0 && whole(u0) && whole(v0) && whole(du - w) && whole(dv - h) {
+    if !rotated
+        && a0 == a1
+        && x.fract() == 0.0
+        && y.fract() == 0.0
+        && whole(u0)
+        && whole(v0)
+        && whole(du - w)
+        && whole(dv - h)
+    {
         let (tu, tv) = (u0.round() as isize - x as isize, v0.round() as isize - y as isize);
         let fits = |t: isize, lo: usize, hi: usize| lo as isize + t >= 0 && hi as isize + t <= size as isize;
         if fits(tu, x0, x1) && fits(tv, y0, y1) {
@@ -500,7 +513,15 @@ fn glyph(t: &mut Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, g: &[f3
                 if colored {
                     for (p, c) in dst.iter_mut().zip(atlas[row * 4..(row + n) * 4].as_chunks::<4>().0) {
                         if c[3] != 0 {
-                            blend(p, [UNORM[c[0] as usize] * a0, UNORM[c[1] as usize] * a0, UNORM[c[2] as usize] * a0, UNORM[c[3] as usize] * a0]);
+                            blend(
+                                p,
+                                [
+                                    UNORM[c[0] as usize] * a0,
+                                    UNORM[c[1] as usize] * a0,
+                                    UNORM[c[2] as usize] * a0,
+                                    UNORM[c[3] as usize] * a0,
+                                ],
+                            );
                         }
                     }
                 } else if cached {
@@ -530,7 +551,15 @@ fn glyph(t: &mut Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, g: &[f3
             if colored {
                 let c = &atlas[at * 4..at * 4 + 4];
                 if c[3] != 0 {
-                    blend(t.pixel(px, py), [UNORM[c[0] as usize] * alpha, UNORM[c[1] as usize] * alpha, UNORM[c[2] as usize] * alpha, UNORM[c[3] as usize] * alpha]);
+                    blend(
+                        t.pixel(px, py),
+                        [
+                            UNORM[c[0] as usize] * alpha,
+                            UNORM[c[1] as usize] * alpha,
+                            UNORM[c[2] as usize] * alpha,
+                            UNORM[c[3] as usize] * alpha,
+                        ],
+                    );
                 }
             } else {
                 let m = atlas[at];
@@ -545,7 +574,14 @@ fn glyph(t: &mut Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, g: &[f3
 
 /// La imagen `img` (RGBA premultiplicado) entre `uv`, estirada a `rect` y con opacidad `alpha`,
 /// en los píxeles `x0..x1`, `y0..y1`: con filtro bilineal, como el `sampler` del shader.
-fn image(t: &mut Target, [x0, y0, x1, y1]: [usize; 4], [x, y, w, h]: [f32; 4], img: (&[u8], usize, usize), uv: [f32; 4], alpha: f32) {
+fn image(
+    t: &mut Target,
+    [x0, y0, x1, y1]: [usize; 4],
+    [x, y, w, h]: [f32; 4],
+    img: (&[u8], usize, usize),
+    uv: [f32; 4],
+    alpha: f32,
+) {
     let (px, iw, ih) = img;
     if iw == 0 || ih == 0 || px.len() < iw * ih * 4 {
         return;
@@ -611,10 +647,10 @@ mod tests {
     fn rects_match_per_pixel_blending() {
         let (w, h) = (96, 64);
         let rects: [[f32; 9]; 6] = [
-            [3.0, 2.0, 80.0, 50.0, 0.1, 0.5, 0.9, 0.38, 0.0],  // translúcido grande: con tabla
-            [3.5, 2.25, 9.0, 7.0, 0.9, 0.2, 0.3, 0.6, 0.0],    // translúcido pequeño: sin tabla
-            [0.0, 0.0, 96.0, 64.0, 0.2, 0.3, 0.4, 1.0, 0.0],   // opaco
-            [4.0, 3.0, 70.0, 40.0, 0.7, 0.1, 0.2, 0.5, 9.0],   // redondeado translúcido
+            [3.0, 2.0, 80.0, 50.0, 0.1, 0.5, 0.9, 0.38, 0.0], // translúcido grande: con tabla
+            [3.5, 2.25, 9.0, 7.0, 0.9, 0.2, 0.3, 0.6, 0.0],   // translúcido pequeño: sin tabla
+            [0.0, 0.0, 96.0, 64.0, 0.2, 0.3, 0.4, 1.0, 0.0],  // opaco
+            [4.0, 3.0, 70.0, 40.0, 0.7, 0.1, 0.2, 0.5, 9.0],  // redondeado translúcido
             [10.5, 8.5, 60.0, 30.0, 0.3, 0.8, 0.1, 1.0, 15.0], // redondeado opaco (píldora)
             [-20.0, -10.0, 60.0, 40.0, 0.5, 0.5, 0.5, 0.25, 6.0], // recortado por el borde
         ];

@@ -15,5 +15,9 @@ const ANY_INPUT: u32 = u32::MAX;
 pub fn seconds() -> f64 {
     // SAFETY: función de C sin punteros; acepta cualquier estado y tipo de evento.
     let s = unsafe { CGEventSourceSecondsSinceLastEventType(COMBINED_SESSION, ANY_INPUT) };
-    if s.is_finite() { s.max(0.0) } else { 0.0 }
+    if s.is_finite() {
+        s.max(0.0)
+    } else {
+        0.0
+    }
 }

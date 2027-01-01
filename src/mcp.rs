@@ -803,9 +803,7 @@ fn read_line_bounded<R: BufRead>(reader: &mut R, limit: usize) -> std::io::Resul
     if buf.last() == Some(&b'\r') {
         buf.pop();
     }
-    String::from_utf8(buf)
-        .map(BoundedLine::Line)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    String::from_utf8(buf).map(BoundedLine::Line).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
 #[cfg(windows)]
@@ -1732,17 +1730,21 @@ mod tests {
         let (mut client, server) = Connection::pair().unwrap();
         let (events, received) = mpsc::channel();
         let handler = std::thread::spawn(move || {
-            serve_calls(server, || true, move |request, tool, _| {
-                if tool == "_browser_check" {
-                    let (_reply, rx) = request.channel()?;
-                    events.send("waiting").unwrap();
-                    let answer = rx.recv_timeout(Duration::from_secs(2)).expect("cancel did not wake the request");
-                    events.send("cancelled").unwrap();
-                    return answer.content();
-                }
-                events.send("unexpected action").unwrap();
-                Ok(vec![text("clicked")])
-            });
+            serve_calls(
+                server,
+                || true,
+                move |request, tool, _| {
+                    if tool == "_browser_check" {
+                        let (_reply, rx) = request.channel()?;
+                        events.send("waiting").unwrap();
+                        let answer = rx.recv_timeout(Duration::from_secs(2)).expect("cancel did not wake the request");
+                        events.send("cancelled").unwrap();
+                        return answer.content();
+                    }
+                    events.send("unexpected action").unwrap();
+                    Ok(vec![text("clicked")])
+                },
+            );
         });
         let call = json!({"jsonrpc":"2.0","id":"load","method":"tools/call","params":{
             "name":"browser_batch","arguments":{"steps":[{"tool":"wait","text":"Ready"},{"tool":"click","text":"Save"}]}

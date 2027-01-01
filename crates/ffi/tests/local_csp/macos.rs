@@ -86,11 +86,13 @@ pub fn main() {
                         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'self' 'unsafe-inline'; upgrade-insecure-requests\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     )
-                } else if first.contains("GET /strict ") || first.contains("GET /frame") || first.contains("GET /hop ") {
+                } else if first.contains("GET /strict ") || first.contains("GET /frame") || first.contains("GET /hop ")
+                {
                     // `/strict`: el título dice si ha llegado la cookie `SameSite=Strict`. `/frame`: una
                     // página con un iframe de origen opaco que se la lleva a `/strict` (`/framehop`, por
                     // una redirección).
-                    let strict = req.lines().any(|l| l.to_ascii_lowercase().starts_with("cookie:") && l.contains("strict=ok"));
+                    let strict =
+                        req.lines().any(|l| l.to_ascii_lowercase().starts_with("cookie:") && l.contains("strict=ok"));
                     let body = if first.contains("/frame") {
                         let to = if first.contains("/framehop ") { "hop" } else { "strict" };
                         format!("<title>FRAME</title><iframe sandbox='allow-scripts allow-top-navigation'

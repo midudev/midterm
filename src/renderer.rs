@@ -55,7 +55,11 @@ pub struct Layer {
 
 impl Default for Layer {
     fn default() -> Self {
-        Self { rects: Vec::new(), glyphs: Vec::new(), bounds: [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY] }
+        Self {
+            rects: Vec::new(),
+            glyphs: Vec::new(),
+            bounds: [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY],
+        }
     }
 }
 
@@ -241,12 +245,9 @@ impl Frame {
                 }
                 out.swap_remove(i);
                 let (y0, y1) = (p[1].max(o[1]), p[3].min(o[3]));
-                for q in [
-                    [p[0], p[1], p[2], o[1]],
-                    [p[0], o[3], p[2], p[3]],
-                    [p[0], y0, o[0], y1],
-                    [o[2], y0, p[2], y1],
-                ] {
+                for q in
+                    [[p[0], p[1], p[2], o[1]], [p[0], o[3], p[2], p[3]], [p[0], y0, o[0], y1], [o[2], y0, p[2], y1]]
+                {
                     if q[2] > q[0] && q[3] > q[1] {
                         out.push(q);
                     }
@@ -267,7 +268,11 @@ impl Frame {
         let mut pieces = std::mem::take(&mut self.pieces);
         self.visible(b, &mut pieces);
         // Partido por algo que lo tapa, el redondeo quedaría en los cortes: sin él.
-        let whole = pieces.len() == 1 && self.occluders.iter().all(|o| o[0] >= b[0] + b[2] || o[2] <= b[0] || o[1] >= b[1] + b[3] || o[3] <= b[1]);
+        let whole = pieces.len() == 1
+            && self
+                .occluders
+                .iter()
+                .all(|o| o[0] >= b[0] + b[2] || o[2] <= b[0] || o[1] >= b[1] + b[3] || o[3] <= b[1]);
         let l = &mut self.layers[layer];
         for p in &pieces {
             let (w, h) = (p[2] - p[0], p[3] - p[1]);
@@ -288,14 +293,17 @@ impl Frame {
         if !self.hidden_part([b[0], b[1], b[0] + b[2], b[1] + b[3]]) {
             let l = &mut self.layers[layer];
             l.grow(b[0], b[1], b[2], b[3]);
-            l.glyphs.extend_from_slice(&[b[0], b[1], b[2], b[3], uv[0], uv[1], uv[2], uv[3], rgb[0], rgb[1], rgb[2], a.0, kind, a.1]);
+            l.glyphs.extend_from_slice(&[
+                b[0], b[1], b[2], b[3], uv[0], uv[1], uv[2], uv[3], rgb[0], rgb[1], rgb[2], a.0, kind, a.1,
+            ]);
             return;
         }
         let mut pieces = std::mem::take(&mut self.pieces);
         self.visible(b, &mut pieces);
         let l = &mut self.layers[layer];
         for p in &pieces {
-            let cut = [(p[0] - b[0]) / b[2], (p[1] - b[1]) / b[3], (b[0] + b[2] - p[2]) / b[2], (b[1] + b[3] - p[3]) / b[3]];
+            let cut =
+                [(p[0] - b[0]) / b[2], (p[1] - b[1]) / b[3], (b[0] + b[2] - p[2]) / b[2], (b[1] + b[3] - p[3]) / b[3]];
             let (u0, u1) = trim(uv[0], uv[2], cut[0], cut[2]);
             let (v0, v1) = trim(uv[1], uv[3], cut[1], cut[3]);
             let (a0, a1) = trim(a.0, a.1, cut[0], cut[2]);
@@ -404,7 +412,15 @@ impl Frame {
     /// Glifo con la opacidad que da `fade` para cada x de la pantalla (0 a 1): se calcula en sus
     /// bordes izquierdo y derecho y la GPU la reparte entre ellos, así una letra puede quedar
     /// medio desvanecida (el título de una pestaña que no cabe).
-    pub fn glyph_fade(&mut self, layer: usize, g: &GlyphEntry, x: f32, baseline_y: f32, c: Color, fade: impl Fn(f32) -> f32) {
+    pub fn glyph_fade(
+        &mut self,
+        layer: usize,
+        g: &GlyphEntry,
+        x: f32,
+        baseline_y: f32,
+        c: Color,
+        fade: impl Fn(f32) -> f32,
+    ) {
         let gx = x + g.left;
         let gy = baseline_y - g.top;
         let kind = if g.color { 1.0 } else { 0.0 };
@@ -556,7 +572,11 @@ impl Atlas {
     }
 
     fn bpp(&self) -> usize {
-        if self.rgba { 4 } else { 1 }
+        if self.rgba {
+            4
+        } else {
+            1
+        }
     }
 
     /// Los bytes y el lado, para pintar por CPU.

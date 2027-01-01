@@ -70,9 +70,7 @@ impl Port {
     /// Es el panel de `agent-browser`: se abre como PiP y se cierra solo cuando deja de usarse.
     pub fn is_agent_browser(&self) -> bool {
         let has = |s: &str| s.to_ascii_lowercase().contains("agent-browser");
-        has(&self.process)
-            || has(&self.command)
-            || self.http.as_ref().and_then(|h| h.title.as_deref()).is_some_and(has)
+        has(&self.process) || has(&self.command) || self.http.as_ref().and_then(|h| h.title.as_deref()).is_some_and(has)
     }
 
     pub fn url(&self) -> String {
@@ -372,10 +370,11 @@ fn parse_sessions_response(buf: &[u8]) -> Option<bool> {
     if status != 200 {
         return None;
     }
-    let chunked = head
-        .lines()
-        .skip(1)
-        .any(|l| l.split_once(':').is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked")));
+    let chunked = head.lines().skip(1).any(|l| {
+        l.split_once(':').is_some_and(|(k, v)| {
+            k.trim().eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked")
+        })
+    });
     let decoded_bytes;
     let body_bytes: &[u8] = if chunked {
         decoded_bytes = decode_chunked(body)?;
@@ -626,7 +625,9 @@ pub fn command_label(args: &[String], name: &str) -> String {
     let base = program_name(first);
     let runtime = RUNTIMES.contains(&base) || base.starts_with("python");
     let script = args.get(1).is_some_and(|a| {
-        a.contains('/') || (cfg!(windows) && a.contains('\\')) || [".js", ".mjs", ".cjs", ".ts", ".py", ".rb", ".php"].iter().any(|e| a.ends_with(e))
+        a.contains('/')
+            || (cfg!(windows) && a.contains('\\'))
+            || [".js", ".mjs", ".cjs", ".ts", ".py", ".rb", ".php"].iter().any(|e| a.ends_with(e))
     });
     let rest: Vec<String> = if runtime && script {
         args[1..].iter().map(|a| short_arg(a)).collect()
@@ -646,8 +647,10 @@ pub fn program_name(path: &str) -> &str {
     #[cfg(windows)]
     {
         let base = path.rsplit(['/', '\\']).next().unwrap_or(path);
-        if base.get(base.len().saturating_sub(4)..).is_some_and(|ext|
-            [".exe", ".cmd", ".bat"].iter().any(|e| ext.eq_ignore_ascii_case(e))) {
+        if base
+            .get(base.len().saturating_sub(4)..)
+            .is_some_and(|ext| [".exe", ".cmd", ".bat"].iter().any(|e| ext.eq_ignore_ascii_case(e)))
+        {
             return &base[..base.len() - 4];
         }
         base
@@ -663,7 +666,9 @@ fn short_arg(a: &str) -> String {
     let a = if a.contains('\\') {
         normalized = a.replace('\\', "/");
         normalized.as_str()
-    } else { a };
+    } else {
+        a
+    };
     if !a.contains('/') {
         return a.to_string();
     }
@@ -874,7 +879,8 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn labels_use_windows_executable_and_script_names() {
-        let args = [r"C:\Program Files\nodejs\node.exe", r"C:\src\project\node_modules\vite\bin\vite.js", "--host"].map(String::from);
+        let args = [r"C:\Program Files\nodejs\node.exe", r"C:\src\project\node_modules\vite\bin\vite.js", "--host"]
+            .map(String::from);
         assert_eq!(command_label(&args, "node.exe"), "vite --host");
         assert_eq!(program_name(r"D:\Bun\bin\bun.EXE"), "bun");
     }
@@ -983,7 +989,10 @@ mod tests {
 
     #[test]
     fn agent_browser_sessions_parsing() {
-        assert_eq!(parse_sessions_response(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n[]"), Some(false));
+        assert_eq!(
+            parse_sessions_response(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n[]"),
+            Some(false)
+        );
         assert_eq!(
             parse_sessions_response(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n[{\"id\":\"default\"}]"),
             Some(true)

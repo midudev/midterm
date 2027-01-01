@@ -196,8 +196,14 @@ fn delegate() -> Option<Retained<AnyObject>> {
                             sel!(webView:didStartProvisionalNavigation:),
                             nav_started as extern "C-unwind" fn(_, _, _, _),
                         );
-                        b.add_method(sel!(webView:didCommitNavigation:), nav_committed as extern "C-unwind" fn(_, _, _, _));
-                        b.add_method(sel!(webView:didFinishNavigation:), nav_finished as extern "C-unwind" fn(_, _, _, _));
+                        b.add_method(
+                            sel!(webView:didCommitNavigation:),
+                            nav_committed as extern "C-unwind" fn(_, _, _, _),
+                        );
+                        b.add_method(
+                            sel!(webView:didFinishNavigation:),
+                            nav_finished as extern "C-unwind" fn(_, _, _, _),
+                        );
                         b.add_method(
                             sel!(webView:didFailNavigation:withError:),
                             nav_failed as extern "C-unwind" fn(_, _, _, _, _),
@@ -507,7 +513,13 @@ extern "C-unwind" fn nav_finished(_this: &AnyObject, _: Sel, view: *mut AnyObjec
     emit(view, Event::Changed);
 }
 
-extern "C-unwind" fn nav_failed(_this: &AnyObject, _: Sel, view: *mut AnyObject, _nav: *mut AnyObject, error: *mut AnyObject) {
+extern "C-unwind" fn nav_failed(
+    _this: &AnyObject,
+    _: Sel,
+    view: *mut AnyObject,
+    _nav: *mut AnyObject,
+    error: *mut AnyObject,
+) {
     // SAFETY: WebKit pasa un NSError vivo.
     let failed = unsafe {
         error.as_ref().map(|e| {
@@ -1549,18 +1561,13 @@ fn is_local_dev_host(host: &str) -> bool {
 fn cookie_matches(cookie_domain: &str, cookie_path: &str, host: &str, req_path: &str) -> bool {
     let d = cookie_domain.to_ascii_lowercase();
     let h = host.to_ascii_lowercase();
-    let domain_ok = if let Some(bare) = d.strip_prefix('.') {
-        h == bare || h.ends_with(&d)
-    } else {
-        h == d
-    };
+    let domain_ok = if let Some(bare) = d.strip_prefix('.') { h == bare || h.ends_with(&d) } else { h == d };
     if !domain_ok {
         return false;
     }
     let cp = if cookie_path.is_empty() { "/" } else { cookie_path };
     req_path == cp
-        || (req_path.starts_with(cp)
-            && (cp.ends_with('/') || req_path.as_bytes().get(cp.len()) == Some(&b'/')))
+        || (req_path.starts_with(cp) && (cp.ends_with('/') || req_path.as_bytes().get(cp.len()) == Some(&b'/')))
 }
 
 fn is_upgrade_insecure_directive(directive: &str) -> bool {
@@ -1602,10 +1609,7 @@ fn strip_meta_upgrade_insecure_requests(html: &str) -> Option<String> {
     let mut changed = false;
     let mut i = 0;
     while i + 6 < bytes.len() {
-        if bytes[i] == b'<'
-            && bytes[i + 1..i + 5].eq_ignore_ascii_case(b"meta")
-            && bytes[i + 5].is_ascii_whitespace()
-        {
+        if bytes[i] == b'<' && bytes[i + 1..i + 5].eq_ignore_ascii_case(b"meta") && bytes[i + 5].is_ascii_whitespace() {
             let tag_start = i;
             let mut j = i + 5;
             let mut quote: Option<u8> = None;
@@ -1742,7 +1746,8 @@ unsafe fn set_under_page(view: &AnyObject, rgb: [f64; 3]) {
     unsafe {
         if responds(view, sel!(setUnderPageBackgroundColor:)) {
             let [r, g, b] = rgb.map(|v| v.clamp(0.0, 1.0));
-            let color: *mut AnyObject = msg_send![class!(NSColor), colorWithSRGBRed: r, green: g, blue: b, alpha: 1.0f64];
+            let color: *mut AnyObject =
+                msg_send![class!(NSColor), colorWithSRGBRed: r, green: g, blue: b, alpha: 1.0f64];
             let _: () = msg_send![view, setUnderPageBackgroundColor: color];
         }
     }
@@ -1757,7 +1762,8 @@ unsafe fn set_background_color(view: &AnyObject, rgb: [f64; 3]) {
     unsafe {
         if responds(view, sel!(_setBackgroundColor:)) {
             let [r, g, b] = rgb.map(|v| v.clamp(0.0, 1.0));
-            let color: *mut AnyObject = msg_send![class!(NSColor), colorWithSRGBRed: r, green: g, blue: b, alpha: 1.0f64];
+            let color: *mut AnyObject =
+                msg_send![class!(NSColor), colorWithSRGBRed: r, green: g, blue: b, alpha: 1.0f64];
             let _: () = msg_send![view, _setBackgroundColor: color];
         }
     }
@@ -2344,7 +2350,12 @@ impl View {
 
     /// Como `snapshot`, de la parte `rect` de la vista (en puntos, desde arriba a la izquierda) y a
     /// `scale` de su tamaño (1: un píxel por píxel CSS).
-    pub fn snapshot_area(&self, rect: Option<[f64; 4]>, scale: f64, done: impl FnOnce(Result<Vec<u8>, String>) + 'static) {
+    pub fn snapshot_area(
+        &self,
+        rect: Option<[f64; 4]>,
+        scale: f64,
+        done: impl FnOnce(Result<Vec<u8>, String>) + 'static,
+    ) {
         let Some(cls) = AnyClass::get(c"WKSnapshotConfiguration") else {
             return done(Err("This WebKit cannot take snapshots.".into()));
         };
@@ -2474,11 +2485,8 @@ fn run_js(view: Retained<AnyObject>, mut bodies: VecDeque<String>, isolated: boo
     // SAFETY: vista viva, hilo principal; argumentos y marco nulos son el marco principal sin
     // argumentos. WebKit llama al bloque en el hilo principal.
     unsafe {
-        let world: *mut AnyObject = if isolated {
-            msg_send![world, defaultClientWorld]
-        } else {
-            msg_send![world, pageWorld]
-        };
+        let world: *mut AnyObject =
+            if isolated { msg_send![world, defaultClientWorld] } else { msg_send![world, pageWorld] };
         let src = NSString::from_str(&body);
         let none: *mut AnyObject = std::ptr::null_mut();
         let _: () = msg_send![
@@ -2553,7 +2561,8 @@ mod security_tests {
 
     #[test]
     fn host_checks_do_not_panic_on_multibyte_utf8() {
-        for host in ["éééééé", "éééééé.localhost", "ña.local", "ññ.test", "🚀.local", "aéaéaéaéaéa"] {
+        for host in ["éééééé", "éééééé.localhost", "ña.local", "ññ.test", "🚀.local", "aéaéaéaéaéa"]
+        {
             let _ = is_loopback_host(host);
             let _ = is_local_dev_host(host);
         }
@@ -2634,9 +2643,18 @@ mod tests {
         assert_ne!(command(view), command(wk().unwrap()));
         let delegate = super::delegate().expect("MidtermWebDelegate");
         assert!(delegate.class().instance_method(sel!(webView:didFinishNavigation:)).is_some());
-        assert!(delegate.class().instance_method(sel!(webView:decidePolicyForNavigationAction:decisionHandler:)).is_some());
-        assert!(delegate.class().instance_method(sel!(webView:decidePolicyForNavigationResponse:decisionHandler:)).is_some());
-        assert!(delegate.class().instance_method(sel!(webView:didReceiveAuthenticationChallenge:completionHandler:)).is_some());
+        assert!(delegate
+            .class()
+            .instance_method(sel!(webView:decidePolicyForNavigationAction:decisionHandler:))
+            .is_some());
+        assert!(delegate
+            .class()
+            .instance_method(sel!(webView:decidePolicyForNavigationResponse:decisionHandler:))
+            .is_some());
+        assert!(delegate
+            .class()
+            .instance_method(sel!(webView:didReceiveAuthenticationChallenge:completionHandler:))
+            .is_some());
     }
 
     #[test]
@@ -2665,7 +2683,8 @@ mod tests {
         assert_eq!(strip_upgrade_insecure_requests("upgrade-insecure-requests"), None);
         assert_eq!(strip_upgrade_insecure_requests("  Upgrade-Insecure-Requests ; "), None);
         assert_eq!(
-            strip_upgrade_insecure_requests("default-src 'self'; upgrade-insecure-requests; script-src 'self'").as_deref(),
+            strip_upgrade_insecure_requests("default-src 'self'; upgrade-insecure-requests; script-src 'self'")
+                .as_deref(),
             Some("default-src 'self'; script-src 'self'")
         );
         assert_eq!(
@@ -2673,7 +2692,8 @@ mod tests {
             Some("default-src 'self'")
         );
         assert_eq!(
-            strip_upgrade_insecure_requests("default-src 'self', script-src 'self'; upgrade-insecure-requests").as_deref(),
+            strip_upgrade_insecure_requests("default-src 'self', script-src 'self'; upgrade-insecure-requests")
+                .as_deref(),
             Some("default-src 'self', script-src 'self'")
         );
     }
@@ -2696,7 +2716,8 @@ mod tests {
         );
 
         // No toca texto del cuerpo ni otras etiquetas meta.
-        let body_text = r#"<meta name="description" content="upgrade-insecure-requests"><p>upgrade-insecure-requests</p>"#;
+        let body_text =
+            r#"<meta name="description" content="upgrade-insecure-requests"><p>upgrade-insecure-requests</p>"#;
         assert_eq!(strip_meta_upgrade_insecure_requests(body_text), None);
     }
 

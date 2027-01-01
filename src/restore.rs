@@ -451,12 +451,7 @@ pub fn snapshot(s: &Shared, resume: bool) -> Option<(Vec<u8>, Vec<BlockState>)> 
         end = top;
     }
     let screen = dump(&s.term, end);
-    let blocks = s
-        .blocks
-        .iter()
-        .filter(|b| Some(b.id) != skip && Some(b.id) != banner)
-        .map(block_state)
-        .collect();
+    let blocks = s.blocks.iter().filter(|b| Some(b.id) != skip && Some(b.id) != banner).map(block_state).collect();
     Some((screen, blocks))
 }
 

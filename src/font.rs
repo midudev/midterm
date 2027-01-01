@@ -72,7 +72,6 @@ pub struct Cell {
     pub baseline: f32,
 }
 
-
 pub struct Fonts {
     rasterizer: Rasterizer,
     size: Size,
@@ -219,7 +218,15 @@ impl Fonts {
     /// sistema, lo que mida cada carácter (puede no ser un número entero de píxeles).
     pub fn advance(&self, c: char, style: u8) -> f32 {
         if style & UI == 0 {
-            let cells = if c.is_ascii() { if c.is_ascii_control() { 0.0 } else { 1.0 } } else { c.width().unwrap_or(0) as f32 };
+            let cells = if c.is_ascii() {
+                if c.is_ascii_control() {
+                    0.0
+                } else {
+                    1.0
+                }
+            } else {
+                c.width().unwrap_or(0) as f32
+            };
             return cells * self.cell(style).w;
         }
         let face = ui_face(style);
@@ -270,7 +277,11 @@ fn ui_face(style: u8) -> usize {
     } else if style & COMPACT != 0 {
         5
     } else if style & SMALL != 0 {
-        if style & BOLD != 0 { 6 } else { 2 }
+        if style & BOLD != 0 {
+            6
+        } else {
+            2
+        }
     } else {
         (style & BOLD) as usize
     }
@@ -325,5 +336,4 @@ mod preload {
         let Ready(spec, fonts) = handle.join().ok()??;
         (spec.0.as_deref() == family && (spec.1, spec.2, spec.3) == (size_pt, scale, line_height)).then_some(fonts)
     }
-
 }

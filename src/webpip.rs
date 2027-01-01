@@ -520,7 +520,8 @@ impl WebPip {
         let head = opaque(theme.chrome.mix(theme.fg, if theme.dark { 0.03 } else { 0.035 }));
         let bg = opaque(theme.bg);
         ctx.rounded(L_TOP, rect, radius, edge);
-        let inner = Rect::new(rect.x + line, rect.y + line, (rect.w - 2.0 * line).max(0.0), (rect.h - 2.0 * line).max(0.0));
+        let inner =
+            Rect::new(rect.x + line, rect.y + line, (rect.w - 2.0 * line).max(0.0), (rect.h - 2.0 * line).max(0.0));
         ctx.rounded(L_TOP, inner, (radius - line).max(0.0), head);
         let hh = (HEADER_PT * s).round().min(rect.h);
         let bar = Rect::new(rect.x, rect.y, rect.w, hh);

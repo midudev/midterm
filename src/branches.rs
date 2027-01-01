@@ -196,7 +196,11 @@ impl BranchMenu {
 
     fn pick(&self, pos: usize) -> Intent {
         let Some(b) = self.results.get(pos).map(|&i| &self.branches[i]) else { return Intent::None };
-        if b.current { Intent::Close } else { Intent::Switch(b.clone()) }
+        if b.current {
+            Intent::Close
+        } else {
+            Intent::Switch(b.clone())
+        }
     }
 
     /// Teclas con el menú abierto: escribir filtra; ↑ ↓ eligen, ⏎ cambia de rama y esc cierra.

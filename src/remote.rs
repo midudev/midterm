@@ -399,7 +399,11 @@ fn access(saved: io::Result<Saved>, key: &Key) -> Access {
             #[cfg(windows)]
             let link = false;
             let passing = e.raw_os_error().is_some() && e.kind() != io::ErrorKind::PermissionDenied && !link;
-            if passing { Access::Unreadable(e.to_string()) } else { Access::BadFile }
+            if passing {
+                Access::Unreadable(e.to_string())
+            } else {
+                Access::BadFile
+            }
         },
     }
 }
@@ -956,7 +960,8 @@ mod tests {
             retry: Duration::from_millis(1),
         };
         let (views, peers) = (HashMap::new(), Peers::default());
-        let mut net = Net { link: Weak::new(), host, key, rx, wake: wake_rx, views, peers, unreadable: None, stop: false };
+        let mut net =
+            Net { link: Weak::new(), host, key, rx, wake: wake_rx, views, peers, unreadable: None, stop: false };
         let fail = || reads.lock().unwrap()[0] = Access::Unreadable("os error 24".into());
         fail();
         assert!(net.authorized() && events.lock().unwrap().is_empty());
