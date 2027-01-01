@@ -370,7 +370,11 @@ fn all_tools() -> Value {
     let clear = json!({ "type": "boolean", "description": "Clear after reading." });
     let changes = json!({ "type": "boolean", "description": "New since last matching read." });
     let ro = json!({ "readOnlyHint": true, "openWorldHint": false });
-    let acts = json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true });
+    // Cargar una página es añadir. Pulsar, escribir (`submit`) o enviar teclas puede borrar o
+    // comprar algo con las sesiones del usuario, y un script, cualquier cosa: los clientes deciden
+    // con esto si preguntan antes.
+    let loads = json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true });
+    let acts = json!({ "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true });
     json!([
         {
             "name": "list_panes",
@@ -405,7 +409,7 @@ fn all_tools() -> Value {
                     "pane": browser,
                 },
             },
-            "annotations": acts,
+            "annotations": loads,
         },
         {
             "name": "browser_snapshot",
@@ -497,6 +501,7 @@ fn all_tools() -> Value {
                     "pane": browser,
                 },
             },
+            // Solo mueve la vista: ni pulsa ni envía nada.
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false },
         },
         {
@@ -597,7 +602,7 @@ fn all_tools() -> Value {
                 },
                 "required": ["script"],
             },
-            "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false },
+            "annotations": acts,
         },
     ])
 }
@@ -1935,7 +1940,21 @@ mod tests {
                     _ => assert!(p["description"].as_str().is_some_and(|s| !s.is_empty()), "{name}.{k}"),
                 }
             }
-            assert!(t["annotations"]["readOnlyHint"].is_boolean(), "{name}");
+            // (solo lee, destructiva, mundo abierto). Codex pregunta antes de las que no solo leen
+            // si son lo segundo o lo tercero: que una nueva no se quede sin decidir.
+            let a = &t["annotations"];
+            let hints = ["readOnlyHint", "destructiveHint", "openWorldHint"].map(|k| a[k].as_bool());
+            let expected = match name {
+                "browser_navigate" => [Some(false), Some(false), Some(true)],
+                "browser_scroll" => [Some(false), Some(false), Some(false)],
+                "browser_click" | "browser_fill" | "browser_press" | "browser_batch" | "browser_eval" => {
+                    [Some(false), Some(true), Some(true)]
+                },
+                "list_panes" | "read_pane" | "browser_snapshot" | "browser_wait" | "browser_screenshot"
+                | "browser_console" | "browser_network" => [Some(true), None, Some(false)],
+                _ => panic!("{name}: no annotations decided"),
+            };
+            assert_eq!(hints, expected, "{name}");
         }
         // El modo compacto del esquema y los elementos por referencia.
         let snap = tools.iter().find(|t| t["name"] == "browser_snapshot").unwrap();
