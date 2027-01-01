@@ -39,7 +39,7 @@ pub fn show_about() {
         build,
         tagline: t(S::AboutTagline),
         links: &[("GitHub", REPO_URL), (t(S::AboutManual), t(S::ManualUrl)), (t(S::AboutIssues), ISSUES_URL)],
-        copyright: "© 2026 midudev",
+        copyright: "© 2027 midudev",
     };
     ffi::menu::show_about(&info);
 }
