@@ -222,6 +222,7 @@ strings! {
     // ── Click-to-Prompt (browser picker) ──
     WebPickActive => "Click an element or drag a box on the page (Esc to cancel)", "Haz clic en un elemento o dibuja una caja en la página (Esc para cancelar)";
     WebPickSent => "Selection sent to agent", "Selección enviada al agente";
+    WebPickQueued => "The agent is waiting for your answer: the selection is queued", "El agente espera tu respuesta: la selección queda en la cola";
     WebPickNoAgent => "No agent running in this tab to receive the selection", "No hay ningún agente en marcha en esta pestaña para recibir la selección";
 
     // ── Find in output ──

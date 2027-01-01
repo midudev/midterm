@@ -517,6 +517,18 @@ impl App {
     pub(super) fn web_pick_ready(&mut self, web_pane: usize, prompt: String) {
         self.switch_to_pane(web_pane);
         if let Some(target) = self.agent_in_active_tab() {
+            // Mientras espera una respuesta (un permiso), el Enter del final la daría por ti: el
+            // mensaje se queda en la cola y sale cuando acabe el turno.
+            let waiting = self.panes.get(&target).is_some_and(|p| {
+                crate::agentstatus::status(&p.shared.lock(), p.agent, Instant::now())
+                    .is_some_and(|st| st.state == crate::agentstatus::State::Waiting)
+            });
+            if waiting {
+                let queued = self.queue.push(target, prompt);
+                self.toast(i18n::t(if queued { S::WebPickQueued } else { S::QueueFull }));
+                self.redraw();
+                return;
+            }
             if self.send_prompt_to_pane(target, &prompt) {
                 self.focus_pane(target);
                 self.toast(i18n::t(S::WebPickSent));
