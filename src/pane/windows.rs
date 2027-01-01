@@ -270,6 +270,49 @@ mod tests {
         assert!(!restorable(r"C:\unknown.exe"));
     }
 
+    /// La CI prepara una distribución efímera. En una máquina personal se pide
+    /// explícitamente qué distribución usar y no se modifica su configuración.
+    #[test]
+    #[ignore = "requires MIDTERM_TEST_WSL_DISTRO"]
+    fn wsl_conpty() {
+        use std::io::{Read, Write};
+        let distro = std::env::var("MIDTERM_TEST_WSL_DISTRO").unwrap();
+        let shell = format!("wsl:{distro}");
+        let (exe, name) = resolve(&shell).unwrap();
+        let mut env = HashMap::new();
+        let args = args(&shell, &name, true, None, &mut env).unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let (pty, mut reader, mut writer) = ffi::win32::pty::spawn(&exe, &args, &cwd, &env, 100, 25).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut chunk = [0; 4096];
+            while let Ok(n) = reader.read(&mut chunk) {
+                if n == 0 || tx.send(chunk[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        let until = Instant::now() + Duration::from_secs(30);
+        let mut output = String::new();
+        let mut sent = false;
+        while let Ok(chunk) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            let chunk = String::from_utf8_lossy(&chunk);
+            if chunk.contains("\x1b[6n") {
+                let _ = writer.write_all(b"\x1b[1;1R");
+            }
+            output.push_str(&chunk);
+            if !sent && (output.contains("# ") || output.contains("$ ")) {
+                writer.write_all(b"printf 'midterm-wsl-%s\\n' $((6*7))\r").unwrap();
+                sent = true;
+            }
+            if output.contains("midterm-wsl-42") {
+                break;
+            }
+        }
+        drop(pty);
+        assert!(output.contains("midterm-wsl-42"), "{output:?}");
+    }
+
     fn interactive(shell: &str, command: &[u8]) {
         use std::io::{Read, Write};
         let (exe, name) = resolve(shell).unwrap();

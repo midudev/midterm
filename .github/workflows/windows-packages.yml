@@ -59,11 +59,45 @@ jobs:
       - name: Test native shells, IPC and renderer
         run: cargo test --workspace --locked --no-fail-fast -- --test-threads=1
 
+      - name: Open a real Linux shell through WSL and ConPTY
+        if: matrix.arch == 'x64'
+        timeout-minutes: 4
+        run: |
+          # Windows Server incluye WSL1. La distribución se crea solo en este runner.
+          $name = "MidtermCI-$env:GITHUB_RUN_ID"
+          $root = Join-Path $env:RUNNER_TEMP $name
+          $image = 'https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/alpine-minirootfs-3.25.1-x86_64.tar.gz'
+          Invoke-WebRequest $image -OutFile "$root.tar.gz"
+          if ((Get-FileHash "$root.tar.gz").Hash -ne 'b1382140c8e6c1b83d2aa7a1e2f1ea96d049110e9e75f79ea64af63ec0fa5a53') {
+            throw 'Unexpected Alpine image digest'
+          }
+          wsl.exe --import $name $root "$root.tar.gz" --version 1
+          if ($LASTEXITCODE) { throw 'WSL import failed' }
+          try {
+            $env:MIDTERM_TEST_WSL_DISTRO = $name
+            cargo test --locked --bin midterm pane::windows::tests::wsl_conpty -- --exact --ignored
+            if ($LASTEXITCODE) { throw 'WSL terminal failed' }
+          } finally {
+            wsl.exe --unregister $name
+          }
+
       - name: Build and verify the portable executable
         run: ./scripts/package-windows.ps1 -Arch ${{ matrix.arch }} -Step Build
 
       - name: Launch the production app with Direct3D 12 and CPU rendering
-        run: ./scripts/test-windows.ps1 -Arch ${{ matrix.arch }}
+        run: |
+          if ($env:GITHUB_REF -like 'refs/heads/windows/*') {
+            $env:MIDTERM_TEST_FRAMES = "$env:RUNNER_TEMP/frames"
+          }
+          ./scripts/test-windows.ps1 -Arch ${{ matrix.arch }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: startsWith(github.ref, 'refs/heads/windows/')
+        with:
+          name: frames-${{ matrix.arch }}
+          retention-days: 1
+          path: ${{ runner.temp }}/frames/*.ppm
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

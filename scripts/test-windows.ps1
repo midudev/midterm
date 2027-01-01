@@ -68,6 +68,10 @@ function Test-Window([string]$Mode, [string]$Shell) {
         if ($Mode -eq 'warp' -and ($log.Result -notmatch 'Direct3D 12 \(' -or $log.Result -match 'usando CPU')) {
             throw 'Unexpected renderer fallback'
         }
+        if ($env:MIDTERM_TEST_FRAMES) {
+            $out = New-Item -ItemType Directory -Force $env:MIDTERM_TEST_FRAMES
+            Copy-Item $shot "$out/$Arch-$Shell-$Mode.ppm"
+        }
         Write-Host "$Shell / $Mode rendered $pixels pixels"
     } finally {
         if (!$p.HasExited) { $p.Kill(); $p.WaitForExit() }
