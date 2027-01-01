@@ -15,6 +15,10 @@ doctest = false
 name = "local_csp"
 harness = false
 
+[[test]]
+name = "web_view"
+harness = false
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

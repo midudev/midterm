@@ -94,6 +94,8 @@ thread_local! {
     /// Lo que tapa cada vista desde encima (ver `View::set_holes`), en puntos de la vista que la
     /// contiene: ahí no se ve ni recibe el ratón.
     static HOLES: RefCell<HashMap<usize, Vec<NSRect>>> = RefCell::new(HashMap::new());
+    /// La vista a la que midterm está dando el foco ahora mismo (`View::focus`), o 0.
+    static FOCUSING: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Quién recibe lo que pasa en las vistas. Se llama en el hilo principal, mientras AppKit reparte
@@ -150,6 +152,7 @@ fn web_class() -> Option<&'static AnyClass> {
             b.add_method(sel!(mouseMoved:), mouse_moved as extern "C" fn(_, _, _));
             b.add_method(sel!(hitTest:), hit_test as extern "C" fn(_, _, _) -> _);
             b.add_method(sel!(becomeFirstResponder), become_first_responder as extern "C" fn(_, _) -> _);
+            b.add_method(sel!(midtermReturnFocus), return_focus as extern "C" fn(_, _));
         }
         Some(b.register())
     })
@@ -391,9 +394,48 @@ extern "C" fn hit_test(this: &AnyObject, _: Sel, p: NSPoint) -> *mut AnyObject {
     }
 }
 
+/// El botón del ratón que se está atendiendo se ha pulsado sobre la vista (y no sobre lo que la
+/// tapa).
+///
+/// # Safety
+/// Como `has_focus`.
+unsafe fn pressed_on(view: &AnyObject) -> bool {
+    // SAFETY: propiedades de NSApplication, NSEvent y NSView; `locationInWindow` vale para los
+    // eventos de ratón.
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let event: *mut AnyObject = app.as_ref().map_or(std::ptr::null_mut(), |a| msg_send![a, currentEvent]);
+        let Some(event) = event.as_ref() else { return false };
+        // NSEventTypeLeftMouseDown, RightMouseDown y OtherMouseDown.
+        let kind: usize = msg_send![event, type];
+        if !matches!(kind, 1 | 3 | 25) {
+            return false;
+        }
+        let (at, mine): (*mut AnyObject, *mut AnyObject) = (msg_send![event, window], msg_send![view, window]);
+        let Some(sup) = host(view).filter(|_| !at.is_null() && at == mine) else { return false };
+        let none: *mut AnyObject = std::ptr::null_mut();
+        let p: NSPoint = msg_send![event, locationInWindow];
+        let p: NSPoint = msg_send![sup, convertPoint: p, fromView: none];
+        let hit: *mut AnyObject = msg_send![view, hitTest: p];
+        !hit.is_null()
+    }
+}
+
+/// La página solo se queda con el teclado si se lo da midterm (`View::focus`) o con un clic en
+/// ella. WebKit también lo pide cuando un script llama a `focus()` o hay un `autofocus`, y lo que
+/// se estuviera escribiendo en el terminal acabaría en la página. `View::new` ya le dice que no lo
+/// haga; esto cubre las versiones de WebKit sin esa API y cualquier otro camino.
 extern "C" fn become_first_responder(this: &AnyObject, _: Sel) -> Bool {
+    let id = this as *const AnyObject as usize;
     // SAFETY: como `perform_key_equivalent`.
     let ok: Bool = unsafe {
+        if FOCUSING.get() != id && !pressed_on(this) {
+            // Si una vista lo rechaza, AppKit se lo deja a la ventana, y las teclas se perderían:
+            // se devuelve en cuanto acabe de repartirlo.
+            let (now, none): (f64, *mut AnyObject) = (0.0, std::ptr::null_mut());
+            let _: () = msg_send![this, performSelector: sel!(midtermReturnFocus), withObject: none, afterDelay: now];
+            return Bool::NO;
+        }
         let Some(sup) = wk() else { return Bool::NO };
         msg_send![super(this, sup), becomeFirstResponder]
     };
@@ -401,6 +443,22 @@ extern "C" fn become_first_responder(this: &AnyObject, _: Sel) -> Bool {
         emit(this, Event::Focused);
     }
     ok
+}
+
+/// Tras rechazar el foco (`become_first_responder`): si se lo ha quedado la ventana, se lo da a la
+/// vista de winit.
+extern "C" fn return_focus(this: &AnyObject, _: Sel) {
+    // SAFETY: como `perform_key_equivalent`.
+    unsafe {
+        let window: *mut AnyObject = msg_send![this, window];
+        let Some(w) = window.as_ref() else { return };
+        let fr: *mut AnyObject = msg_send![w, firstResponder];
+        if std::ptr::eq(fr, w) {
+            if let Some(h) = host(this) {
+                let _: bool = msg_send![w, makeFirstResponder: h];
+            }
+        }
+    }
 }
 
 // ───────────────────────── MidtermWebDelegate ─────────────────────────
@@ -1822,6 +1880,12 @@ impl View {
             if responds(&view, sel!(setInspectable:)) {
                 let _: () = msg_send![&*view, setInspectable: true];
             }
+            // Que un script no se lleve el teclado con `focus()` o `autofocus`: dentro de la página
+            // cambia el elemento activo, pero la vista no le pide el foco a la ventana. Es API
+            // privada; sin ella queda `become_first_responder`.
+            if responds(&view, sel!(_setShouldSuppressFirstResponderChanges:)) {
+                let _: () = msg_send![&*view, _setShouldSuppressFirstResponderChanges: true];
+            }
             set_draws_background(&view, false);
             set_background_color(&view, bg);
             set_under_page(&view, bg);
@@ -1964,8 +2028,10 @@ impl View {
         }
     }
 
-    /// Le da el foco del teclado.
+    /// Le da el foco del teclado. Solo así (o con un clic en ella) lo recibe la página: ver
+    /// `become_first_responder`.
     pub fn focus(&self) {
+        FOCUSING.set(self.id());
         // SAFETY: vista y ventana vivas, hilo principal.
         unsafe {
             let window: *mut AnyObject = msg_send![&*self.view, window];
@@ -1973,6 +2039,7 @@ impl View {
                 let _: bool = msg_send![w, makeFirstResponder: &*self.view];
             }
         }
+        FOCUSING.set(0);
     }
 
     /// Le da el foco a la vista que la contiene.

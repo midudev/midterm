@@ -1,0 +1,233 @@
+//! Prueba de extremo a extremo con `WKWebView` real en el hilo principal, dentro de una ventana
+//! fuera de la pantalla y con eventos de AppKit propios (no hacen falta permisos ni tocan el
+//! teclado o el ratón de verdad). Comprueba lo que una página no puede hacer por su cuenta y que
+//! el usuario sí puede.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use core_foundation::runloop::{kCFRunLoopDefaultMode, CFRunLoop};
+use ffi::web::{Event, View};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
+use objc2::{class, msg_send, sel};
+use objc2_app_kit::NSView;
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+
+const SIZE: NSSize = NSSize { width: 800.0, height: 600.0 };
+/// Lo que se espera a algo que tiene que pasar (el primero incluye arrancar WebKit).
+const SOON: Duration = Duration::from_secs(15);
+/// Lo que se espera a algo que no tiene que pasar.
+const QUIET: Duration = Duration::from_millis(600);
+
+fn pump_until(timeout: Duration, cond: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    // SAFETY: constante de CoreFoundation. Con harness = false estamos en el hilo principal.
+    let mode = unsafe { kCFRunLoopDefaultMode };
+    while !cond() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        CFRunLoop::run_in_mode(mode, remaining.min(Duration::from_millis(20)), true);
+    }
+    true
+}
+
+fn pump(time: Duration) {
+    pump_until(time, || false);
+}
+
+/// Una vista que acepta el foco, como la de winit: hace de terminal.
+fn host_class() -> &'static AnyClass {
+    extern "C" fn yes(_: &AnyObject, _: Sel) -> Bool {
+        Bool::YES
+    }
+    let mut b = ClassBuilder::new(c"MidtermTestHost", class!(NSView)).expect("class");
+    // SAFETY: la firma es la de `-(BOOL)acceptsFirstResponder`.
+    unsafe { b.add_method(sel!(acceptsFirstResponder), yes as extern "C" fn(_, _) -> _) };
+    b.register()
+}
+
+struct Stage {
+    app: Retained<AnyObject>,
+    window: Retained<AnyObject>,
+    host: Retained<NSView>,
+    view: View,
+    events: Rc<RefCell<Vec<Event>>>,
+}
+
+impl Stage {
+    fn new() -> Stage {
+        let events: Rc<RefCell<Vec<Event>>> = Rc::default();
+        let log = events.clone();
+        ffi::web::set_handler(move |_, ev| log.borrow_mut().push(ev));
+        let view = View::new([0.0, 0.0, 0.0], "", "midtermConsole").expect("main thread View");
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), SIZE);
+        // SAFETY: AppKit en el hilo principal con las firmas de su API pública.
+        let (app, window, host) = unsafe {
+            let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+            // NSApplicationActivationPolicyProhibited: ni Dock ni quitar el foco a nadie.
+            let _: Bool = msg_send![&*app, setActivationPolicy: 2isize];
+            let alloc: *mut AnyObject = msg_send![class!(NSWindow), alloc];
+            // Sin bordes (0) y NSBackingStoreBuffered (2).
+            let window: *mut AnyObject =
+                msg_send![alloc, initWithContentRect: frame, styleMask: 0usize, backing: 2usize, defer: false];
+            let window = Retained::from_raw(window).expect("window");
+            let _: () = msg_send![&*window, setReleasedWhenClosed: false];
+            let alloc: *mut AnyObject = msg_send![host_class(), alloc];
+            let host: *mut AnyObject = msg_send![alloc, initWithFrame: frame];
+            let host: Retained<NSView> = Retained::from_raw(host.cast()).expect("host");
+            let _: () = msg_send![&*window, setContentView: &*host];
+            let _: () = msg_send![&*window, setFrameOrigin: NSPoint::new(-6000.0, -6000.0)];
+            let none: *mut AnyObject = std::ptr::null_mut();
+            let _: () = msg_send![&*window, orderBack: none];
+            (app, window, host)
+        };
+        view.set_frame([0.0, 0.0, SIZE.width, SIZE.height]);
+        view.add_to(&host);
+        view.set_occlusion_detection(false);
+        let stage = Stage { app, window, host, view, events };
+        stage.focus_host();
+        stage
+    }
+
+    fn focus_host(&self) {
+        // SAFETY: ventana y vista vivas, hilo principal.
+        let ok: Bool = unsafe { msg_send![&*self.window, makeFirstResponder: &*self.host] };
+        assert!(ok.as_bool() && self.host_focused());
+    }
+
+    /// Las teclas van a la vista que hace de terminal.
+    fn host_focused(&self) -> bool {
+        // SAFETY: ventana viva, hilo principal; solo se compara el puntero.
+        let fr: *mut AnyObject = unsafe { msg_send![&*self.window, firstResponder] };
+        std::ptr::eq(fr.cast_const(), Retained::as_ptr(&self.host).cast())
+    }
+
+    fn page(&self, html: &str) {
+        self.view.load_html(html, "http://localhost:9/");
+        assert!(pump_until(SOON, || self.js("return document.readyState") == "complete" && !self.view.loading()));
+        self.events.borrow_mut().clear();
+    }
+
+    /// Ejecuta `body` en la página y devuelve su resultado.
+    fn js(&self, body: &str) -> String {
+        let out: Rc<RefCell<Option<Result<String, String>>>> = Rc::default();
+        let put = out.clone();
+        self.view.eval(vec![body.into()], move |r| *put.borrow_mut() = Some(r));
+        assert!(pump_until(SOON, || out.borrow().is_some()), "no answer to {body}");
+        let r = out.borrow_mut().take().unwrap();
+        r.unwrap_or_else(|e| panic!("{body}: {e}"))
+    }
+
+    /// Pasa un evento por la cola de la app, como los de verdad (`currentEvent` es él mientras se
+    /// reparte).
+    fn send(&self, event: &AnyObject) {
+        // SAFETY: NSApplication y NSEvent vivos, hilo principal.
+        unsafe {
+            let _: () = msg_send![&*self.app, postEvent: event, atStart: true];
+            let none: *mut AnyObject = std::ptr::null_mut();
+            let mode = NSString::from_str("kCFRunLoopDefaultMode");
+            let next: *mut AnyObject = msg_send![
+                &*self.app, nextEventMatchingMask: u64::MAX, untilDate: none, inMode: &*mode, dequeue: true
+            ];
+            let _: () = msg_send![&*self.app, sendEvent: next.as_ref().expect("event")];
+        }
+    }
+
+    fn number(&self) -> isize {
+        // SAFETY: ventana viva, hilo principal.
+        unsafe { msg_send![&*self.window, windowNumber] }
+    }
+
+    /// Un clic en (`x`, `y`), desde arriba a la izquierda.
+    fn click(&self, x: f64, y: f64) {
+        // NSEventTypeLeftMouseDown y LeftMouseUp.
+        for (kind, pressure) in [(1usize, 1.0f32), (2, 0.0)] {
+            let none: *mut AnyObject = std::ptr::null_mut();
+            // SAFETY: constructor público de NSEvent con sus tipos.
+            let ev: Option<Retained<AnyObject>> = unsafe {
+                msg_send![
+                    class!(NSEvent), mouseEventWithType: kind, location: NSPoint::new(x, SIZE.height - y),
+                    modifierFlags: 0usize, timestamp: 0.0f64, windowNumber: self.number(), context: none,
+                    eventNumber: 0isize, clickCount: 1isize, pressure: pressure
+                ]
+            };
+            self.send(&ev.expect("mouse event"));
+        }
+    }
+}
+
+pub fn main() {
+    let stage = Stage::new();
+    focus_stays_in_the_terminal(&stage);
+    agents_act_without_the_keyboard(&stage);
+    println!("web view: ok");
+}
+
+/// Ni `autofocus` ni `focus()` se llevan el teclado; midterm y un clic, sí.
+fn focus_stays_in_the_terminal(s: &Stage) {
+    let page = "<input id=a autofocus><input id=b style='position:fixed;left:0;top:100px;width:200px;height:40px'>
+        <script>setInterval(() => { for (const e of [a, b]) { e.blur(); e.focus(); } }, 50)</script>";
+    s.page(page);
+    pump(QUIET);
+    assert_eq!(s.js("return document.activeElement.id"), "b");
+    assert!(s.host_focused(), "the page took the keyboard");
+    assert!(!s.events.borrow().iter().any(|e| matches!(e, Event::Focused)));
+
+    // Sin la API privada de WebKit que lo evita, la vista lo rechaza y el foco vuelve al terminal.
+    let suppress = |on: bool| {
+        // SAFETY: `View::id` es la vista, viva; el selector se comprueba antes.
+        unsafe {
+            let view = (s.view.id() as *mut AnyObject).as_ref().unwrap();
+            let sel = sel!(_setShouldSuppressFirstResponderChanges:);
+            if msg_send![view, respondsToSelector: sel] {
+                let _: () = msg_send![view, _setShouldSuppressFirstResponderChanges: on];
+            }
+        }
+    };
+    suppress(false);
+    pump(QUIET);
+    s.js("for (const t of [1, 2]) clearInterval(t); a.focus(); b.focus()");
+    assert!(pump_until(SOON, || s.host_focused()), "a refused page left the window without a first responder");
+    assert!(!s.events.borrow().iter().any(|e| matches!(e, Event::Focused)));
+    suppress(true);
+
+    s.view.focus();
+    assert!(s.view.focused() && !s.host_focused());
+    s.view.focus_host();
+    assert!(s.host_focused());
+
+    s.click(100.0, 120.0);
+    assert!(pump_until(SOON, || s.view.focused()), "a click must give the page the keyboard");
+    assert!(s.events.borrow().iter().any(|e| matches!(e, Event::Focused)));
+    s.focus_host();
+}
+
+/// Las herramientas de los agentes siguen valiendo en una página sin el teclado: el elemento activo
+/// cambia y le llegan `focus` y `blur`, una vez cada uno.
+fn agents_act_without_the_keyboard(s: &Stage) {
+    let page = "<input id=a><div id=c contenteditable>old</div><button id=go>Go</button><script>
+        window.log = [];
+        for (const t of ['focus', 'blur']) addEventListener(t, (e) => log.push(t + ' ' + e.target.id), true);
+        go.onclick = () => log.push('click');
+        </script>";
+    let act = "const m = window.__tools ||= (TOOLS);
+        log.length = 0;
+        await m.fill({ selector: '#a', value: 'hola' });
+        await m.fill({ selector: '#c', value: 'nuevo' });
+        await m.click({ selector: '#go' });
+        return [a.value, c.textContent, document.activeElement.id, ...log].join()";
+    let act = act.replace("TOOLS", include_str!("../../../../src/app/mcppage.js"));
+    let expected = "hola,nuevo,go,focus a,blur a,focus c,blur c,focus go,click";
+    s.page(page);
+    assert_eq!(s.js(&act), expected);
+    assert!(s.host_focused(), "an agent's action took the keyboard");
+    // Con el teclado en la página, WebKit manda los suyos y no se repiten.
+    s.js("document.activeElement.blur()");
+    s.view.focus();
+    assert_eq!(s.js(&act), expected);
+    s.focus_host();
+}

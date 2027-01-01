@@ -674,11 +674,9 @@ impl WebView {
     /// su borde derecho, donde no se ve ni recibe el ratón. Para cuando un agente la usa
     /// (`drive`) y su panel no se ve: fuera de la ventana, WebKit no pinta, frena los
     /// temporizadores y `requestAnimationFrame`, y para los vídeos. Conserva su tamaño (el de la
-    /// ventana si nunca se ha puesto).
+    /// ventana si nunca se ha puesto). Nunca con el teclado: no se vería dónde se escribe.
     pub fn park(&self, host: &NSView) {
-        if self.shown.get() {
-            self.unfocus();
-        }
+        self.unfocus();
         let bounds = host.bounds();
         let [_, _, w, h] = self.frame.get();
         let (w, h) = if w >= 1.0 && h >= 1.0 { (w, h) } else { (bounds.size.width, bounds.size.height) };

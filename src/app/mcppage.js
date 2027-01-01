@@ -721,14 +721,33 @@
     return { x, y, by };
   };
 
+  // Da el foco a `to`, o se lo quita a quien lo tenga si es nulo. El teclado sigue en el terminal
+  // (ver `become_first_responder` en `ffi::web`), y a una página que no lo tiene WebKit solo le
+  // manda `focusin` y `focusout`: los `focus` y `blur` que falten se ponen aquí.
+  const moveTo = (to, options = { preventScroll: true }) => {
+    const old = deepActive(), from = old && old !== old.ownerDocument.body && old !== to ? old : null;
+    const got = new Set(), note = (e) => got.add(e.type);
+    from?.addEventListener('blur', note);
+    to?.addEventListener('focus', note);
+    if (to) to.focus(options);
+    else from?.blur?.();
+    from?.removeEventListener('blur', note);
+    to?.removeEventListener('focus', note);
+    const now = deepActive();
+    const fire = (el, type, other) => {
+      const relatedTarget = other && other.ownerDocument === el.ownerDocument ? other : null;
+      el.dispatchEvent(new (win(el).FocusEvent)(type, { composed: true, relatedTarget }));
+    };
+    if (from && from !== now && !got.has('blur')) fire(from, 'blur', to);
+    if (to && to === now && old !== to && !got.has('focus')) fire(to, 'focus', from);
+  };
+
   // Lo que hace el navegador al pulsar con el ratón: dar el foco a lo enfocable más cercano o
   // quitárselo a quien lo tenga.
   const focusFor = (el) => {
-    const doc = el.ownerDocument;
     const f = el.closest(FOCUSABLE);
-    if (f && !disabled(f)) { if (doc.activeElement !== f) f.focus({ preventScroll: true }); return; }
-    const a = doc.activeElement;
-    if (a && a !== doc.body && a.blur) a.blur();
+    if (!f || disabled(f)) moveTo(null);
+    else if (el.ownerDocument.activeElement !== f) moveTo(f);
   };
 
   const mouse = (el, x, y) => {
@@ -896,7 +915,7 @@
 
   const editText = (el, v, clear) => {
     const root = editRoot(el), doc = root.ownerDocument, sel = win(root).getSelection();
-    root.focus({ preventScroll: true });
+    moveTo(root);
     const range = doc.createRange();
     range.selectNodeContents(root);
     if (!clear) range.collapse(false);
@@ -939,7 +958,7 @@
     });
     if (!el.multiple && chosen.length !== 1) throw new Error(`${name} takes exactly one option.`);
     if (visible(el)) into(el);
-    el.focus({ preventScroll: true });
+    moveTo(el);
     if (el.multiple) {
       if (clear) for (const o of opts) o.selected = false;
       for (const o of chosen) o.selected = true;
@@ -989,7 +1008,7 @@
 
     const v = Array.isArray(raw) ? raw.join(', ') : String(raw ?? '');
     into(el);
-    el.focus({ preventScroll: true });
+    moveTo(el);
     if (el.isContentEditable) editText(el, v, a.clear !== false);
     else {
       const next = a.clear === false ? el.value + v : v;
@@ -1049,7 +1068,7 @@
     if (!list.length) return null;
     const i = list.indexOf(radio(el) ? groups.get(scope(el))?.get(el.name) || el : el);
     const next = list[i < 0 ? (dir > 0 ? 0 : list.length - 1) : (i + dir + list.length) % list.length];
-    next.focus();
+    moveTo(next, {});
     return next;
   };
 
@@ -1195,7 +1214,7 @@
       if (!visible(el)) throw retry(`${name} is hidden.`);
       if (deepActive() !== el) {
         into(el);
-        el.focus({ preventScroll: true });
+        moveTo(el);
       }
     } else {
       el = deepActive();
