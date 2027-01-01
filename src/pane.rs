@@ -100,6 +100,8 @@ pub enum UserEvent {
     McpConnected(Vec<crate::agents::Agent>),
     /// Agentes que han subido de versión, con sus novedades (ver `crate::updates`).
     AgentsUpdated(Vec<crate::updates::Updated>),
+    /// Actualizaciones de Midterm (ver `crate::appupdate`).
+    AppUpdate(crate::appupdate::Event),
     /// Uso de los agentes leído en otro hilo (ver `crate::stats`).
     Stats(Box<crate::stats::Data>),
     /// Uso de los últimos 7 días para ordenar las terminales de la barra lateral.

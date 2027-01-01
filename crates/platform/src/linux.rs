@@ -16,6 +16,11 @@ pub fn data_dir() -> PathBuf {
     xdg_dir(std::env::var_os("XDG_DATA_HOME"), ".local/share").join("midterm")
 }
 
+/// `$XDG_CACHE_HOME/midterm` (`~/.cache/midterm` si no está).
+pub fn cache_dir() -> PathBuf {
+    xdg_dir(std::env::var_os("XDG_CACHE_HOME"), ".cache").join("midterm")
+}
+
 /// Una carpeta XDG: la de la variable si es absoluta (la especificación manda ignorarla si no) o
 /// la de siempre en tu carpeta.
 fn xdg_dir(var: Option<std::ffi::OsString>, fallback: &str) -> PathBuf {

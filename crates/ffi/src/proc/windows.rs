@@ -354,6 +354,20 @@ pub fn background(cmd: &mut Command, nice: Option<i32>) {
     cmd.creation_flags(CREATE_NO_WINDOW | if nice.is_some() { BELOW_NORMAL_PRIORITY_CLASS } else { 0 });
 }
 
+/// Si sigue en marcha el proceso `pid`.
+pub fn is_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: handle de consulta que se cierra al soltar `OwnedHandle`.
+    let Some(handle) = owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) }) else {
+        return false;
+    };
+    let mut code = 0u32;
+    // SAFETY: `code` es una variable local donde escribe el sistema.
+    unsafe { GetExitCodeProcess(handle.as_raw_handle(), &mut code) != 0 && code == STILL_ACTIVE }
+}
+
 /// Trabajo privado para las consultas de agentes con plazo. No se toca el grupo de
 /// procesos de la terminal ni se matan procesos buscándolos por nombre.
 pub struct Job(OwnedHandle);

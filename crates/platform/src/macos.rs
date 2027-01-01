@@ -10,6 +10,11 @@ pub fn data_dir() -> PathBuf {
     home_dir().join("Library/Application Support/midterm")
 }
 
+/// `~/Library/Caches/midterm`.
+pub fn cache_dir() -> PathBuf {
+    home_dir().join("Library/Caches/midterm")
+}
+
 /// Abre una URL o un fichero con la app por defecto.
 pub fn open(target: &str) {
     let mut cmd = Command::new("open");

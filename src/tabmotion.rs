@@ -346,6 +346,7 @@ mod tests {
             stats: Rect::default(),
             remote: Rect::default(),
             revoke: Rect::default(),
+            update: Rect::default(),
         }
     }
 

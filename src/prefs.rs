@@ -36,6 +36,7 @@ pub enum Field {
     Notify,
     AgentNotify,
     UpdateAgents,
+    CheckUpdates,
     RestoreSession,
     StreamMode,
     StreamKeys,
@@ -61,6 +62,7 @@ enum Entry {
 const ENTRIES: &[Entry] = &[
     Entry::Section(S::SecGeneral),
     Entry::Field(Field::Language),
+    Entry::Field(Field::CheckUpdates),
     Entry::Section(S::SecAppearance),
     Entry::Field(Field::Theme),
     Entry::Field(Field::Font),
@@ -135,6 +137,7 @@ impl Field {
             | Field::FilePreview
             | Field::AgentNotify
             | Field::UpdateAgents
+            | Field::CheckUpdates
             | Field::RestoreSession
             | Field::StreamMode
             | Field::StreamKeys => Kind::Toggle,
@@ -166,6 +169,7 @@ impl Field {
             Field::Notify => S::FieldNotify,
             Field::AgentNotify => S::FieldAgentNotify,
             Field::UpdateAgents => S::FieldUpdateAgents,
+            Field::CheckUpdates => S::FieldCheckUpdates,
             Field::RestoreSession => S::FieldRestoreSession,
             Field::StreamMode => S::FieldStreamMode,
             Field::StreamKeys => S::FieldStreamKeys,
@@ -198,6 +202,7 @@ impl Field {
             Field::Notify => S::HelpNotify,
             Field::AgentNotify => S::HelpAgentNotify,
             Field::UpdateAgents => S::HelpUpdateAgents,
+            Field::CheckUpdates => S::HelpCheckUpdates,
             Field::RestoreSession => S::HelpRestoreSession,
             Field::StreamMode => S::HelpStreamMode,
             Field::StreamKeys => S::HelpStreamKeys,
@@ -255,6 +260,7 @@ fn toggle(cfg: &mut Config, f: Field) -> &mut bool {
         Field::FilePreview => &mut cfg.file_preview,
         Field::AgentNotify => &mut cfg.agent_notifications,
         Field::UpdateAgents => &mut cfg.update_agents,
+        Field::CheckUpdates => &mut cfg.check_updates,
         Field::RestoreSession => &mut cfg.restore_session,
         Field::StreamMode => &mut cfg.stream_mode,
         Field::StreamKeys => &mut cfg.stream_keys,
@@ -273,6 +279,7 @@ fn toggle_get(cfg: &Config, f: Field) -> bool {
         Field::FilePreview => cfg.file_preview,
         Field::AgentNotify => cfg.agent_notifications,
         Field::UpdateAgents => cfg.update_agents,
+        Field::CheckUpdates => cfg.check_updates,
         Field::RestoreSession => cfg.restore_session,
         Field::StreamMode => cfg.stream_mode,
         Field::StreamKeys => cfg.stream_keys,
@@ -374,6 +381,7 @@ fn value_label(cfg: &Config, f: Field) -> String {
         | Field::FilePreview
         | Field::AgentNotify
         | Field::UpdateAgents
+        | Field::CheckUpdates
         | Field::RestoreSession
         | Field::StreamMode
         | Field::StreamKeys
@@ -528,6 +536,7 @@ pub fn changed_keys(old: &Config, new: &Config) -> Vec<(&'static str, String)> {
         ("file_preview", old.file_preview, new.file_preview),
         ("agent_notifications", old.agent_notifications, new.agent_notifications),
         ("update_agents", old.update_agents, new.update_agents),
+        ("check_updates", old.check_updates, new.check_updates),
         ("restore_session", old.restore_session, new.restore_session),
         ("stream_mode", old.stream_mode, new.stream_mode),
         ("stream_keys", old.stream_keys, new.stream_keys),
@@ -1227,12 +1236,13 @@ mod tests {
         new.file_preview = false;
         new.agent_notifications = false;
         new.update_agents = false;
+        new.check_updates = false;
         new.restore_session = false;
         new.stream_mode = true;
         new.stream_keys = false;
         new.stream_font_size = 20.0;
         let keys = changed_keys(&base, &new);
-        assert_eq!(keys.len(), 25);
+        assert_eq!(keys.len(), 26);
         let mut text = config::DEFAULT_CONFIG.to_string();
         for (k, v) in &keys {
             text = set_root_key(&text, k, v);

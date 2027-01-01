@@ -16,6 +16,10 @@ pub fn data_dir() -> PathBuf {
     folder("LOCALAPPDATA").unwrap_or_else(|| home_dir().join("AppData/Local")).join("midterm")
 }
 
+pub fn cache_dir() -> PathBuf {
+    data_dir().join("Cache")
+}
+
 pub fn config_dir() -> PathBuf {
     folder("APPDATA").unwrap_or_else(|| home_dir().join("AppData/Roaming")).join("midterm")
 }

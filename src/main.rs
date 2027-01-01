@@ -10,6 +10,7 @@ mod agents;
 mod anim;
 mod agentstatus;
 mod app;
+mod appupdate;
 mod archive;
 mod blink;
 mod blocks;
@@ -105,6 +106,11 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("mcp") {
         std::process::exit(mcp::bridge());
     }
+    // `midterm --finish-update <pid> <kind> <staged> <target>`: termina una actualización al salir.
+    if std::env::args().any(|a| a == appupdate::FINISH_FLAG) {
+        let args: Vec<String> = std::env::args().collect();
+        std::process::exit(appupdate::finish(&args));
+    }
     // Viene del Info.plist (LSEnvironment): con ella, malloc devuelve al sistema la memoria que se
     // libera (scrollback que se vacía, pestañas cerradas, la vista de cambios), que en macOS 27 si
     // no se queda en el proceso. Ya la ha leído al arrancar: se quita para que no la hereden las
@@ -189,6 +195,7 @@ fn main() {
         mcpsetup::start(event_loop.create_proxy());
     }
     let mut app = app::App::new(event_loop.create_proxy(), cwd);
+    app.start_updates();
     updates::start(event_loop.create_proxy());
     if diff {
         app.start_with_diff();

@@ -25,6 +25,7 @@ pub const ISSUES_URL: &str = "https://github.com/midudev/midterm/issues";
 pub enum MenuAction {
     // App
     About = 1,
+    CheckForUpdates,
     Preferences,
     OpenConfig,
     ReloadConfig,
@@ -101,6 +102,7 @@ impl MenuAction {
         use MenuAction::*;
         const ALL: &[MenuAction] = &[
             About,
+            CheckForUpdates,
             Preferences,
             OpenConfig,
             ReloadConfig,
@@ -283,6 +285,7 @@ fn menus() -> Vec<Menu> {
             role: Role::Normal,
             items: vec![
                 act(S::MenuAbout, "", NONE, MenuAction::About),
+                act(S::MenuCheckUpdates, "", NONE, MenuAction::CheckForUpdates),
                 Entry::Separator,
                 act(S::MenuPreferences, ",", CMD, MenuAction::Preferences),
                 act(S::MenuOpenConfig, ",", CMD_ALT, MenuAction::OpenConfig),

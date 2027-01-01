@@ -115,6 +115,27 @@ pub fn login_shell() -> Option<String> {
     (!shell.is_null()).then(|| unsafe { CStr::from_ptr(shell) }.to_str().ok().map(str::to_string)).flatten()
 }
 
+/// Si sigue en marcha el proceso `pid` (también si es de otro usuario).
+#[cfg(unix)]
+pub fn is_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: la señal 0 no se envía: kill solo comprueba si el proceso existe.
+    let found = unsafe { libc::kill(pid, 0) } == 0;
+    found || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// Si el usuario puede escribir en `path` (crear, renombrar o borrar dentro si es una carpeta).
+#[cfg(unix)]
+pub fn is_writable(path: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return false };
+    // SAFETY: `path` es una cadena terminada en nulo que vive durante la llamada; `access` solo la lee.
+    unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
+}
+
 /// Pruebas comunes: cada sistema tiene que dar lo mismo de su propio proceso.
 #[cfg(test)]
 mod tests {
@@ -123,6 +144,8 @@ mod tests {
     #[test]
     fn reads_our_own_process() {
         let me = std::process::id();
+        assert!(is_alive(me));
+        assert!(!is_alive(0));
         #[cfg(unix)]
         let parent = std::os::unix::process::parent_id();
         assert!(all_pids().contains(&me));

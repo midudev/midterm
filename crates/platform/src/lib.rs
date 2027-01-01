@@ -75,5 +75,7 @@ mod tests {
     fn data_dir_is_ours() {
         let d = data_dir();
         assert!(d.is_absolute() && d.ends_with("midterm"));
+        let c = cache_dir();
+        assert!(c.is_absolute());
     }
 }

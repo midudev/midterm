@@ -796,6 +796,63 @@ strings! {
     RemoteQueued => "Queued: it goes out when the agent finishes ({} waiting)", "En cola: sale cuando el agente acabe ({} esperando)";
     RemoteQueueFull => "The queue is full", "La cola está llena";
     RemoteClosed => "That session is no longer open", "Esa sesión ya no está abierta";
+
+    // ── App updates ──
+    MenuCheckUpdates => "Check for Updates…", "Buscar actualizaciones…";
+    ActCheckUpdates => "Check for Midterm updates", "Buscar actualizaciones de Midterm";
+    FieldCheckUpdates => "Check for updates", "Buscar actualizaciones";
+    HelpCheckUpdates => "Checks GitHub on launch and every few hours for a new version of Midterm.",
+        "Busca en GitHub al abrir y cada pocas horas si hay una versión nueva de Midterm.";
+    UpdateButton => "Update", "Actualizar";
+    UpdateButtonDownload => "Download", "Descargar";
+    UpdateButtonRetry => "Retry", "Reintentar";
+    UpdateButtonRestarting => "Restarting…", "Reiniciando…";
+    UpdateHintAuto => "Downloads the new version and restarts Midterm.",
+        "Descarga la versión nueva y reinicia Midterm.";
+    UpdateHintDownloading => "Downloading Midterm {}…", "Descargando Midterm {}…";
+    UpdateHintManual => "Opens the download in your browser.",
+        "Abre la descarga en el navegador.";
+    UpdateHintFailed => "Couldn't update: {}", "No se pudo actualizar: {}";
+    UpdateMoreChanges => "and {} more changes", "y {} cambios más";
+    UpdateAvailableToast => "Midterm {} is available. Click “{}” at the top right.",
+        "Midterm {} está disponible. Pulsa «{}» arriba a la derecha.";
+    UpdateLatestToast => "You're on the latest version ({}).", "Tienes la última versión ({}).";
+    UpdateCheckFailedToast => "Couldn't check for updates: {}", "No se pudo buscar actualizaciones: {}";
+    UpdateFailedToast => "Couldn't update Midterm: {}", "No se pudo actualizar Midterm: {}";
+    UpdateOpenedDownloadToast => "Opened Midterm {} download in your browser.",
+        "Descarga de Midterm {} abierta en el navegador.";
+    UpdateBadResponse => "Unexpected response from GitHub", "Respuesta inesperada de GitHub";
+    UpdateNoAsset => "This release has no package for your system yet",
+        "Esta versión aún no trae paquete para tu sistema";
+    UpdateChecksumMismatch => "The download doesn't match its SHA-256 checksum",
+        "La descarga no coincide con su suma SHA-256";
+    UpdateExtractFailed => "Could not verify or unpack the new version",
+        "No se pudo verificar ni descomprimir la versión nueva";
+    UpdateWrongVersion => "Downloaded version is {}, expected {}",
+        "La versión descargada es {}, no {}";
+    UpdateRequiresMacOs => "Midterm {} requires macOS {} or later",
+        "Midterm {} necesita macOS {} o posterior";
+    UpdateInvalidSignature => "The downloaded app isn't signed by Midterm",
+        "La app descargada no está firmada por Midterm";
+    UpdateNotNotarized => "Apple hasn't notarized the downloaded app",
+        "Apple no ha notarizado la app descargada";
+    UpdateScheduleFailed => "Could not schedule the installation",
+        "No se pudo programar la instalación";
+    UpdateBlockerDev => "Midterm isn't running from an installed package.",
+        "Midterm no se está ejecutando desde su app instalada.";
+    UpdateBlockerTranslocation => "Move Midterm to the Applications folder to update it from the app.",
+        "Mueve Midterm a la carpeta Aplicaciones para poder actualizarla desde la app.";
+    UpdateBlockerPermission => "Your user doesn't have permission to replace Midterm in its folder.",
+        "Tu usuario no tiene permiso para cambiar Midterm en su carpeta.";
+    UpdateBlockerSystemPkg => "Midterm is managed by your system package manager.",
+        "Midterm está instalado desde el gestor de paquetes del sistema.";
+    WhatsNewTitle => "You're on Midterm {}", "Ya tienes Midterm {}";
+    WhatsNewLeadOne => "Here's what's new.", "Esto es lo que trae.";
+    WhatsNewLeadMany => "Here's what changed since {}.", "Esto es lo que ha cambiado desde la {}.";
+    WhatsNewInstalled => "Installed", "Instalada";
+    WhatsNewEmpty => "Internal improvements, nothing visible.", "Mejoras internas, sin cambios a la vista.";
+    WhatsNewNotes => "Notes on GitHub", "Notas en GitHub";
+    WhatsNewClose => "Got it", "Entendido";
 }
 
 #[cfg(test)]

@@ -356,6 +356,42 @@ fn sysctl_u64(name: &str) -> Option<u64> {
     sysctl_bytes(name).map(u64::from_ne_bytes)
 }
 
+/// Valor de texto de `sysctl` (`kern.osproductversion`…).
+pub fn sysctl_string(name: &str) -> Option<String> {
+    let name = CString::new(name).ok()?;
+    let mut size = 0usize;
+    // SAFETY: consulta del tamaño necesario con búfer nulo.
+    if unsafe { libc::sysctlbyname(name.as_ptr(), std::ptr::null_mut(), &mut size, std::ptr::null_mut(), 0) } != 0
+        || size == 0
+    {
+        return None;
+    }
+    let mut buf = vec![0u8; size];
+    // SAFETY: `buf` tiene `size` bytes escribibles.
+    if unsafe { libc::sysctlbyname(name.as_ptr(), buf.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) } != 0 {
+        return None;
+    }
+    buf.truncate(buf.iter().position(|&b| b == 0).unwrap_or(size.min(buf.len())));
+    String::from_utf8(buf).ok()
+}
+
+/// Intercambia de una vez lo que hay en `a` y en `b` (archivos o carpetas del mismo volumen):
+/// ninguna de las dos rutas llega a estar vacía, ni siquiera si el proceso muere a mitad.
+pub fn swap_paths(a: &std::path::Path, b: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |p: &std::path::Path| {
+        CString::new(p.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "ruta con byte nulo"))
+    };
+    let (a, b) = (c(a)?, c(b)?);
+    // SAFETY: cadenas terminadas en nulo que viven durante la llamada; RENAME_SWAP es válido.
+    if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
 /// `mach_timebase_info`: numerador y denominador para pasar ticks de `mach_absolute_time` (en
 /// los que van los tiempos de CPU de `proc_taskallinfo`) a nanosegundos.
 fn timebase() -> (u64, u64) {
@@ -507,5 +543,23 @@ mod tests {
     #[test]
     fn knows_the_temp_dir() {
         assert!(user_temp_dir().is_some_and(|d| d.is_dir()));
+    }
+
+    #[test]
+    fn swaps_directories_atomically_and_reads_os_version() {
+        assert!(sysctl_string("kern.osproductversion").is_some_and(|s| !s.is_empty()));
+        let dir = std::env::temp_dir().join(format!("midterm-swap-{}", std::process::id()));
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("v"), "1").unwrap();
+        std::fs::write(b.join("v"), "2").unwrap();
+        swap_paths(&a, &b).unwrap();
+        assert_eq!(std::fs::read_to_string(a.join("v")).unwrap(), "2");
+        assert_eq!(std::fs::read_to_string(b.join("v")).unwrap(), "1");
+        assert!(crate::proc::is_writable(&dir));
+        assert!(!crate::proc::is_writable(std::path::Path::new("/System")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

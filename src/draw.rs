@@ -1500,6 +1500,8 @@ pub struct TabBar {
     pub remote: Rect,
     /// Acceso directo para invalidar el QR sin tener que mostrarlo.
     pub revoke: Rect,
+    /// Botón de actualización de Midterm (aparece cuando hay una versión nueva disponible).
+    pub update: Rect,
 }
 
 #[derive(Clone)]
@@ -1692,6 +1694,7 @@ const MAX_SPACE_ICONS: usize = 4;
 /// Franja superior con las pestañas de Espacios a la izquierda (tras los botones de la ventana o
 /// la barra lateral) y, a la derecha, los accesos rápidos de uso, procesos, puertos y
 /// control remoto.
+#[allow(clippy::too_many_arguments)]
 pub fn tab_bar_layout(
     fonts: &Fonts,
     scale: f32,
@@ -1700,6 +1703,7 @@ pub fn tab_bar_layout(
     tabs: &[TabInfo],
     show_tools: bool,
     remote_on: bool,
+    update_label: Option<&str>,
 ) -> TabBar {
     let height = bar_height(fonts, scale);
     let margin = (4.0 * scale).round();
@@ -1707,7 +1711,19 @@ pub fn tab_bar_layout(
     let gap = (4.0 * scale).round();
     let right = (8.0 * scale).round();
     let agents = Rect::default();
+    let update_width = |label: &str| {
+        let style = font::UI | font::SMALL | font::BOLD;
+        let text_w: f32 = label.chars().map(|c| fonts.advance(c, style)).sum::<f32>().ceil();
+        let icon_px = (pill_h * 0.48).round();
+        let pad_x = (9.0 * scale).round();
+        let icon_gap = (5.0 * scale).round();
+        (2.0 * pad_x + icon_px + icon_gap + text_w).ceil()
+    };
     if !show_tools {
+        let update = update_label
+            .map(update_width)
+            .filter(|&uw| width - right - uw >= inset)
+            .map_or(Rect::default(), |uw| Rect::new(width - right - uw, margin, uw, pill_h));
         return TabBar {
             height,
             tabs: Vec::new(),
@@ -1720,6 +1736,7 @@ pub fn tab_bar_layout(
             stats: Rect::default(),
             remote: Rect::default(),
             revoke: Rect::default(),
+            update,
         };
     }
     // El botón de revocar se queda quieto aunque entren o salgan móviles. Nunca ocupa
@@ -1755,6 +1772,13 @@ pub fn tab_bar_layout(
     let ports = tool();
     let procs = tool();
     let stats = tool();
+    let update = update_label
+        .map(update_width)
+        .filter(|&uw| edge - (uw + gap) >= inset)
+        .map_or(Rect::default(), |uw| {
+            edge -= gap + uw;
+            Rect::new(edge, margin, uw, pill_h)
+        });
 
     let strip_right = (edge - 2.0 * gap).max(inset);
     let strip = Rect::new(inset, margin, strip_right - inset, pill_h);
@@ -1813,7 +1837,7 @@ pub fn tab_bar_layout(
     } else {
         Rect::default()
     };
-    TabBar { height, tabs: hits, gap, new_space, strip, agents, ports, procs, stats, remote, revoke }
+    TabBar { height, tabs: hits, gap, new_space, strip, agents, ports, procs, stats, remote, revoke, update }
 }
 
 /// Fuente de los títulos de los espacios, cabeceras de tarjetas y tiras plegadas: la del sistema.
@@ -2846,8 +2870,12 @@ mod tests {
             icons,
         };
         // Oculta herramientas y espacios en la pantalla inicial limpia.
-        let hidden = tab_bar_layout(&fonts, 2.0, 1600.0, 200.0, &[info("midterm", vec![], true)], false, false);
-        assert!(hidden.tabs.is_empty() && hidden.new_space.w == 0.0 && hidden.strip.w == 0.0);
+        let hidden = tab_bar_layout(&fonts, 2.0, 1600.0, 200.0, &[info("midterm", vec![], true)], false, false, None);
+        assert!(hidden.tabs.is_empty() && hidden.new_space.w == 0.0 && hidden.strip.w == 0.0 && hidden.update.w == 0.0);
+        // Incluso en la pantalla inicial limpia, el botón de actualización se ve arriba a la derecha.
+        let hidden_upd =
+            tab_bar_layout(&fonts, 2.0, 1600.0, 200.0, &[info("midterm", vec![], true)], false, false, Some("Update"));
+        assert!(hidden_upd.update.w > hidden_upd.update.h && hidden_upd.update.x + hidden_upd.update.w < 1600.0);
 
         // Con un solo espacio, no enseña botón de cerrar y deja sitio libre para arrastrar.
         let one = tab_bar_layout(
@@ -2858,6 +2886,7 @@ mod tests {
             &[info("midterm", vec![SpaceIcon::Agent(Agent::Claude), SpaceIcon::Icon(Icon::Terminal)], true)],
             true,
             false,
+            None,
         );
         assert_eq!(one.tabs.len(), 1);
         assert_eq!(one.tabs[0].close.w, 0.0);
@@ -2876,13 +2905,14 @@ mod tests {
                 )
             })
             .collect();
-        let bar = tab_bar_layout(&fonts, 2.0, 1500.0, 220.0, &many, true, false);
+        let bar = tab_bar_layout(&fonts, 2.0, 1500.0, 220.0, &many, true, false, Some("Update"));
         assert_eq!(bar.tabs.len(), 8);
+        assert!(bar.update.w > bar.update.h && bar.update.x + bar.update.w < bar.stats.x);
         for hit in &bar.tabs {
             assert!(hit.close.w > 0.0);
-            assert!(hit.pill.x + hit.pill.w < bar.stats.x);
+            assert!(hit.pill.x + hit.pill.w < bar.update.x);
         }
-        assert!(bar.new_space.x + bar.new_space.w <= bar.stats.x);
+        assert!(bar.new_space.x + bar.new_space.w <= bar.update.x);
     }
 
     #[test]
@@ -2891,7 +2921,7 @@ mod tests {
             let fonts = Fonts::new(None, 13.0, scale, 1.2).unwrap();
             for width in [360.0, 420.0, 540.0, 800.0, 1100.0] {
                 let inset = if width >= 800.0 { 260.0 } else { 110.0 } * scale;
-                let layout = |on| tab_bar_layout(&fonts, scale, width * scale, inset, &[], true, on);
+                let layout = |on| tab_bar_layout(&fonts, scale, width * scale, inset, &[], true, on, None);
                 let bar = layout(true);
                 let off = layout(false);
                 assert_eq!(off.revoke.w, 0.0);
