@@ -86,6 +86,8 @@ sudo apt install libx11-6 libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxkbcommon
 
 Si falta alguna, midterm no arranca y lo dice («Failed to load one of xlib's shared libraries»).
 
+Si ves cuadrados en lugar de caracteres chinos, japoneses, coreanos o emojis, instala fuentes que los incluyan y vuelve a abrir Midterm. En Debian, Ubuntu y WSL con estas distribuciones puedes usar `sudo apt install fonts-noto-cjk fonts-noto-color-emoji`.
+
 Al abrir la ventana, midterm busca una GPU con Vulkan mediante wgpu. Si solo encuentra un adaptador por software, faltan los controladores o falla el dispositivo, usa el renderizador por CPU (softbuffer). Vulkan es opcional, también en WSLg.
 
 - `MIDTERM_RENDER=auto` es el comportamiento predeterminado.

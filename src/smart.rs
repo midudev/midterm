@@ -1205,17 +1205,26 @@ pub(crate) fn draw_logo(ctx: &mut Ctx, agent: Option<Agent>, x: f32, y: f32, siz
 pub fn center_text(ctx: &mut Ctx, r: Rect, title: &str, sub: Option<&str>) {
     let theme = ctx.theme;
     let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
-    let max = (r.w - 4.0 * cw).max(4.0 * cw);
-    let lines = if sub.is_some() { 2.6 } else { 1.0 };
-    let mut y = (r.y + (r.h - lines * ch) / 2.0).round();
+    if r.w < cw || r.h < ch {
+        return;
+    }
+    let max = (r.w - 4.0 * cw).max(4.0 * cw).min(r.w);
+    // Los textos de ayuda de Agentes y Archivadas no caben en una línea
+    // en la barra lateral. Reservar solo las filas que caben entre cabecera y pie.
+    let small = font::UI | font::SMALL;
+    let offset = (1.6 * ch).round();
+    let room = ((r.h - offset) / ch).floor().clamp(0.0, 4.0) as usize;
+    let detail = sub.map_or_else(Vec::new, |s| wrap_fit(ctx, s, max, small, room));
+    let height = if detail.is_empty() { ch } else { offset + detail.len() as f32 * ch };
+    let mut y = (r.y + (r.h - height) / 2.0).round();
     let title = ctx.fit(title, max, font::UI);
     let x = (r.x + (r.w - ctx.text_width_in(&title, font::UI)) / 2.0).round();
     ctx.text(L_TERM, x, y, &title, theme.fg, font::UI);
-    if let Some(sub) = sub {
-        y += (1.6 * ch).round();
-        let sub = ctx.fit(sub, max, font::UI | font::SMALL);
-        let x = (r.x + (r.w - ctx.text_width_in(&sub, font::UI | font::SMALL)) / 2.0).round();
-        ctx.text(L_TERM, x, y, &sub, theme.muted, font::UI | font::SMALL);
+    y += offset;
+    for line in detail {
+        let x = (r.x + (r.w - ctx.text_width_in(&line, small)) / 2.0).round();
+        ctx.text(L_TERM, x, y, &line, theme.muted, small);
+        y += ch;
     }
 }
 

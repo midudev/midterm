@@ -729,6 +729,7 @@ sudo apt update &amp;&amp; sudo apt install midterm</code></pre>
 sudo apt install libwayland-client0 libwayland-cursor0 libxkbcommon0
 # X11
 sudo apt install libx11-6 libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxkbcommon-x11-0</code></pre>
+<p>If you see boxes instead of Chinese, Japanese or Korean characters or emoji, install fonts that include them, then reopen Midterm. On Debian and Ubuntu, including under WSL, you can use <code>sudo apt install fonts-noto-cjk fonts-noto-color-emoji</code>.</p>
 <p>Midterm tries hardware Vulkan through wgpu when opening a Linux window. Without a compatible GPU or driver, it uses the built-in CPU renderer. Set <code>MIDTERM_RENDER=cpu</code> to skip Vulkan or <code>MIDTERM_RENDER=gpu</code> to test Vulkan even with a software adapter.</p>
 </section>
 <section id="platform-differences" class="level3">
