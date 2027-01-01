@@ -794,6 +794,15 @@ mod tests {
     fn listeners_under_a_parent() {
         // Un hijo que escucha: se encuentra desde este proceso, con él como antecesor.
         use std::process::{Command, Stdio};
+        #[cfg(windows)]
+        let mut child = Command::new(platform::system32().join(r"WindowsPowerShell\v1.0\powershell.exe"))
+            .args(["-NoProfile", "-NonInteractive", "-Command",
+                "$s = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $s.Start(); [Console]::WriteLine($s.LocalEndpoint.Port); [Console]::In.ReadToEnd() | Out-Null"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        #[cfg(unix)]
         let mut child = Command::new("/usr/bin/python3")
             .args(["-c", "import socket,sys;s=socket.socket();s.bind(('127.0.0.1',0));s.listen();print(s.getsockname()[1],flush=True);sys.stdin.read()"])
             .stdin(Stdio::piped())

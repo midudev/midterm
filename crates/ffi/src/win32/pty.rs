@@ -151,6 +151,9 @@ fn start(
         }
         let mut info = STARTUPINFOEXW::default();
         info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        // Con los tres handles a NULL, la shell abre los canales de ConPTY incluso
+        // cuando midterm se lanza desde otro terminal con stdout redirigido.
+        info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         info.lpAttributeList = attrs;
         let mut child = PROCESS_INFORMATION::default();
         let ok = UpdateProcThreadAttribute(

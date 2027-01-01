@@ -270,7 +270,7 @@ fn run<T: Send + 'static>(
     command
         .args(args)
         .env("PATH", search)
-        .current_dir("/")
+        .current_dir(crate::os::neutral_dir())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -1229,14 +1229,20 @@ mod tests {
 
     #[test]
     fn a_json_answer_is_read_without_waiting_for_the_command_to_exit() {
-        let sh = Path::new("/bin/sh");
+        #[cfg(unix)]
+        let (sh, script, empty) = (PathBuf::from("/bin/sh"), vec!["-c", r#"printf '{"status":"SUCCESS"}\n'; sleep 10"#], vec!["-c", "exit 0"]);
+        #[cfg(windows)]
+        let (sh, script, empty) = (
+            platform::system32().join(r"WindowsPowerShell\v1.0\powershell.exe"),
+            vec!["-NoProfile", "-NonInteractive", "-Command", r#"[Console]::WriteLine('{"status":"SUCCESS"}'); Start-Sleep 10"#],
+            vec!["-NoProfile", "-NonInteractive", "-Command", "exit 0"],
+        );
         let start = Instant::now();
-        let script = r#"printf '{"status":"SUCCESS"}\n'; sleep 10"#;
-        let reply = json_command(sh, &["-c", script], Duration::from_secs(5), Duration::ZERO);
+        let reply = json_command(&sh, &script, Duration::from_secs(5), Duration::ZERO);
         assert_eq!(reply, Some(json!({"status":"SUCCESS"})));
         assert!(start.elapsed() < Duration::from_secs(5));
         // Exiting without an answer is no answer.
-        assert_eq!(json_command(sh, &["-c", "exit 0"], Duration::from_secs(5), Duration::ZERO), None);
+        assert_eq!(json_command(&sh, &empty, Duration::from_secs(5), Duration::ZERO), None);
     }
 
     #[test]

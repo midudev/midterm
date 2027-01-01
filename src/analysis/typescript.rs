@@ -43,7 +43,7 @@ impl Service {
             .filter_map(|p| outside(p.join(TYPESCRIPT)))
             .find(|p| p.is_file())?;
         let mut child = crate::os::command(node)
-            .current_dir("/")
+            .current_dir(crate::os::neutral_dir())
             .env_remove("NODE_OPTIONS")
             .env_remove("NODE_PATH")
             .args(["--max-old-space-size=256", "-e", include_str!("typescript.js")])

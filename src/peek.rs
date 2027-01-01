@@ -218,7 +218,17 @@ pub fn file_url(uri: &str) -> Option<(PathBuf, Option<usize>)> {
     {
         return None;
     }
-    let path = PathBuf::from(percent_decode(path)?);
+    let decoded = percent_decode(path)?;
+    #[cfg(windows)]
+    let path = {
+        // RFC 8089: file:///C:/Projects/foo.rs. Nunca consultar una UNC, un
+        // dispositivo o un flujo de datos alternativo al pasar por un OSC 8.
+        let local = decoded.strip_prefix('/')?;
+        if !local_drive_path(local) { return None; }
+        PathBuf::from(local)
+    };
+    #[cfg(unix)]
+    let path = PathBuf::from(decoded);
     if !path.is_absolute() {
         return None;
     }
@@ -333,7 +343,10 @@ fn candidate(chars: &[char], a: usize, b: usize, here: usize, cwd: &[PathBuf]) -
         }
     }
     // ruta:línea[:columna] (compiladores, grep -n, Claude Code).
-    let colon = s + chars[s..=e].iter().position(|&c| c == ':')?;
+    let drive = cfg!(windows) && s + 2 <= e && chars[s].is_ascii_alphabetic() && chars[s + 1] == ':'
+        && matches!(chars[s + 2], '/' | '\\');
+    let start = if drive { s + 2 } else { s };
+    let colon = start + chars[start..=e].iter().position(|&c| c == ':')?;
     let digits_end = |from: usize| (from..=e).find(|&j| !chars[j].is_ascii_digit()).unwrap_or(e + 1);
     let after = digits_end(colon + 1);
     if colon == s || after == colon + 1 {
@@ -354,12 +367,24 @@ fn candidate(chars: &[char], a: usize, b: usize, here: usize, cwd: &[PathBuf]) -
     Some((s, end, p, Some(n)))
 }
 
+#[cfg(windows)]
+fn local_drive_path(text: &str) -> bool {
+    matches!(text.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
+        && !text[2..].contains(':') && !text.contains(char::is_control)
+}
+
 /// La ruta, si lleva a algún sitio.
 fn resolve(text: &str, bases: &[PathBuf]) -> Option<PathBuf> {
     if text.is_empty() || text.len() > 1024 || text.contains("://") {
         return None;
     }
-    let exists = |p: PathBuf| std::fs::metadata(&p).is_ok().then_some(p);
+    let exists = |p: PathBuf| {
+        #[cfg(windows)]
+        if !local_drive_path(&p.to_string_lossy()) { return None; }
+        std::fs::metadata(&p).is_ok().then_some(p)
+    };
+    #[cfg(windows)]
+    if local_drive_path(text) { return exists(PathBuf::from(text)); }
     if text == "~" || text.starts_with("~/") || text.starts_with('/') {
         return exists(expand(text, None));
     }
@@ -723,6 +748,7 @@ fn tilde(p: &Path) -> String {
 
 /// `cd` a la carpeta `dir`, escrita como se escribiría a mano: relativa a `cwd` si está dentro,
 /// con `~` si está en la carpeta personal y entre comillas si hace falta. `None` si ya se está ahí.
+#[cfg(unix)]
 pub fn cd_command(dir: &Path, cwd: Option<&Path>) -> Option<String> {
     let dir = normalize(dir);
     let cwd = cwd.map(normalize);
@@ -747,6 +773,7 @@ pub fn cd_command(dir: &Path, cwd: Option<&Path>) -> Option<String> {
 }
 
 /// Entre comillas simples si lleva algo que la shell interpretaría.
+#[cfg(unix)]
 fn quote(s: &str) -> String {
     let safe = |c: char| c.is_alphanumeric() || "._-/+@%,:=".contains(c);
     if !s.is_empty() && s.chars().all(safe) {
@@ -1198,6 +1225,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn cd_command_writes_the_shortest_path() {
         let home = crate::config::home_dir();
         let cwd = home.join("Dev/midterm");
@@ -1241,7 +1269,10 @@ mod tests {
         // El destino local del OSC 8 manda aunque el texto diga otra cosa.
         let path = dir.join("Screen Studio Projects/main.TS");
         std::fs::write(&path, "let answer = 42;").unwrap();
-        let uri = format!("file://localhost{}#L42", path.to_string_lossy().replace(' ', "%20"));
+        let uri_path = path.to_string_lossy().replace(' ', "%20");
+        #[cfg(windows)]
+        let uri_path = format!("/{}", uri_path.replace('\\', "/"));
+        let uri = format!("file://localhost{uri_path}#L42");
         let osc = |uri: &str| term(&format!("\x1b]8;;{uri}\x07ver código\x1b]8;;\x07"), 30);
         let linked = at(&osc(&uri), 0, 4, &dir).unwrap();
         assert_eq!((linked.path, linked.line_no), (path, Some(42)));
@@ -1251,7 +1282,17 @@ mod tests {
         assert!(at(&osc(&uri.replace("%20", " ")), 0, 4, &dir).is_none(), "sin escapar no es una URL");
         assert_eq!(percent_decode("a%20b%C3%B1").as_deref(), Some("a bñ"));
         assert_eq!(file_url("smb://é/x"), None);
+        #[cfg(unix)]
         assert_eq!(file_url("FILE:///"), Some((PathBuf::from("/"), None)));
+        #[cfg(windows)]
+        {
+            assert_eq!(file_url("file:////remote.invalid/share"), None);
+            assert_eq!(file_url("file:///%5C%5Cremote.invalid/share"), None);
+            assert_eq!(file_url("file:///C:/x:ads"), None);
+            let line = format!("{}:32:5", dir.join("src/app.rs").display());
+            let hit = at(&term(&line, 200), 0, 3, &dir).unwrap();
+            assert_eq!((hit.path, hit.line_no), (dir.join("src/app.rs"), Some(32)));
+        }
         assert_eq!(percent_decode("a%2"), None);
 
         // Partida por el ajuste de línea.

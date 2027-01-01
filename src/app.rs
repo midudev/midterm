@@ -3223,7 +3223,10 @@ impl App {
                 s.integration && s.at_prompt && !s.term.mode().contains(TermMode::ALT_SCREEN)
             };
             if ready {
+                #[cfg(unix)]
                 let Some(cmd) = crate::peek::cd_command(path, p.cwd().as_deref()) else { return };
+                #[cfg(windows)]
+                let Some(cmd) = crate::pane::windows::cd_command(&p.shell_name, path, p.cwd().as_deref()) else { return };
                 p.shared.lock().term.scroll_display(Scroll::Bottom);
                 let mut bytes = vec![0x15];
                 bytes.extend_from_slice(cmd.as_bytes());

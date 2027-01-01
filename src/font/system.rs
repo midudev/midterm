@@ -14,6 +14,8 @@ pub struct Face {
     rasterizer: RefCell<Option<Rasterizer>>,
     key: Option<FontKey>,
     size: Size,
+    #[cfg(windows)]
+    advances: Option<ffi::win32::Advances>,
     pub cell: Cell,
     /// Avances precalculados para ASCII imprimible (-1.0 si no está en la fuente).
     pub ascii: [f32; 128],
@@ -31,6 +33,8 @@ impl Face {
             rasterizer: RefCell::new(rasterizer),
             key,
             size,
+            #[cfg(windows)]
+            advances: ffi::win32::Advances::new(FAMILY, emphasized, px),
             cell: Cell { w: (px * 0.6).round().max(1.0), h: (px * 1.2).round().max(1.0), baseline: px.round() },
             ascii: [-1.0; 128],
         };
@@ -53,6 +57,12 @@ impl Face {
         face
     }
 
+    #[cfg(windows)]
+    pub fn advance(&self, c: char) -> Option<f32> {
+        self.advances.as_ref()?.advance(c)
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn advance(&self, c: char) -> Option<f32> {
         if c == ' ' {
             // El espacio no tiene glifo que rasterizar: el avance lo da su caja vacía.

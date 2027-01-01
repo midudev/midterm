@@ -93,6 +93,53 @@ pub fn monospace_families() -> Vec<String> {
     }
 }
 
+/// crossfont 0.9 rasteriza en Windows, pero deja a cero el avance de cada glifo.
+/// DirectWrite lo da en unidades de diseño, también para los espacios en blanco.
+pub struct Advances {
+    face: IDWriteFontFace,
+    scale: f32,
+}
+
+impl Advances {
+    pub fn new(family: &str, bold: bool, px: f32) -> Option<Self> {
+        let name = wide(OsStr::new(family))?;
+        let weight = if bold { DWRITE_FONT_WEIGHT_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
+        // SAFETY: name termina en NUL y cada interfaz tiene su propia referencia COM.
+        unsafe {
+            let factory = DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED).ok()?;
+            let mut collection = None;
+            factory.GetSystemFontCollection(&mut collection, false).ok()?;
+            let collection = collection?;
+            let (mut index, mut exists) = (0, windows::core::BOOL::default());
+            collection.FindFamilyName(PCWSTR(name.as_ptr()), &mut index, &mut exists).ok()?;
+            if !exists.as_bool() {
+                return None;
+            }
+            let family = collection.GetFontFamily(index).ok()?;
+            let font =
+                family.GetFirstMatchingFont(weight, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL).ok()?;
+            let face = font.CreateFontFace().ok()?;
+            let mut metrics = DWRITE_FONT_METRICS::default();
+            face.GetMetrics(&mut metrics);
+            Some(Self { face, scale: px / f32::from(metrics.designUnitsPerEm.max(1)) })
+        }
+    }
+
+    pub fn advance(&self, c: char) -> Option<f32> {
+        let mut id = 0;
+        let mut metrics = DWRITE_GLYPH_METRICS::default();
+        // SAFETY: un único código Unicode y un elemento de salida en ambas llamadas.
+        unsafe {
+            self.face.GetGlyphIndices(&(c as u32), 1, &mut id).ok()?;
+            if id == 0 {
+                return None;
+            }
+            self.face.GetDesignGlyphMetrics(&id, 1, &mut metrics, false).ok()?;
+        }
+        Some(metrics.advanceWidth as f32 * self.scale)
+    }
+}
+
 pub fn pick(folder: bool, dir: Option<&Path>) -> Vec<PathBuf> {
     // SAFETY: se llama desde un hilo dedicado; las interfaces se sueltan antes del apartamento.
     unsafe {

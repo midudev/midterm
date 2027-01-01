@@ -303,10 +303,18 @@ mod tests {
 
     #[test]
     fn stops_a_child_and_notices() {
+        #[cfg(windows)]
+        let mut child = crate::os::command(platform::system32().join("ping.exe"))
+            .args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        #[cfg(unix)]
         let Ok(mut child) = std::process::Command::new("sleep").arg("30").spawn() else { return };
         let pid = child.id();
         assert!(alive(pid));
         assert!(stop(pid, false));
+        // Los procesos de consola no tienen ventana que atienda WM_CLOSE. Pasado el
+        // plazo de cortesía, el panel fuerza su cierre.
+        #[cfg(windows)]
+        if alive(pid) { assert!(stop(pid, true)); }
         // Hasta que el padre lo recoge es un zombi: ya no cuenta como vivo.
         let until = Instant::now() + Duration::from_secs(2);
         while alive(pid) && Instant::now() < until {

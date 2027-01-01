@@ -82,6 +82,55 @@ fn args(
     Ok(args)
 }
 
+/// Construye un solo argumento para el intérprete activo, incluso si contiene
+/// apóstrofos o saltos de línea. CMD expande % y ! dentro de comillas.
+pub fn argument(shell: &str, text: &str) -> Option<String> {
+    match shell {
+        "pwsh" | "powershell" => {
+            if text.contains(char::is_control) || text.contains(['‘', '’', '‚', '‛']) {
+                use base64::{engine::general_purpose::STANDARD, Engine};
+                let data = STANDARD.encode(text.as_bytes());
+                Some(format!("([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{data}')))"))
+            } else {
+                Some(format!("'{}'", text.replace('\'', "''")))
+            }
+        },
+        "cmd" if !text.contains(['%', '!', '"']) && !text.contains(char::is_control) => Some(format!("\"{text}\"")),
+        "bash" | "wsl" if !text.contains(char::is_control) => Some(crate::input::shell_quote(text)),
+        _ => None,
+    }
+}
+
+pub fn path_argument(shell: &str, path: &Path) -> Option<String> {
+    let path = path.to_str()?;
+    match shell {
+        "bash" => argument(shell, &path.replace('\\', "/")),
+        "wsl" => {
+            let path = path.replace('\\', "/");
+            if let [drive, b':', b'/', ..] = path.as_bytes() {
+                let drive = (*drive as char).to_ascii_lowercase();
+                return argument(shell, &format!("/mnt/{drive}/{}", &path[3..]));
+            }
+            argument(shell, &path)
+        },
+        _ => argument(shell, path),
+    }
+}
+
+pub fn cd_command(shell: &str, dir: &Path, cwd: Option<&Path>) -> Option<String> {
+    if Some(dir) == cwd {
+        return None;
+    }
+    let path = path_argument(shell, dir)?;
+    let command = match shell {
+        "pwsh" | "powershell" => "Set-Location -LiteralPath",
+        "cmd" => "cd /d",
+        "bash" | "wsl" => "cd --",
+        _ => return None,
+    };
+    Some(format!("{command} {path}"))
+}
+
 pub type Directory = Arc<Mutex<PathBuf>>;
 type Directories = HashMap<u32, Weak<Mutex<PathBuf>>>;
 
@@ -170,6 +219,19 @@ pub fn process_cwd(mut pid: u32) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn paths_match_the_selected_shell() {
+        let path = Path::new(r"D:\a & b\it's [local]");
+        assert_eq!(cd_command("pwsh", path, None).unwrap(), r"Set-Location -LiteralPath 'D:\a & b\it''s [local]'");
+        assert_eq!(cd_command("cmd", path, None).unwrap(), r#"cd /d "D:\a & b\it's [local]""#);
+        assert_eq!(cd_command("bash", path, None).unwrap(), r"cd -- 'D:/a & b/it'\''s [local]'");
+        assert_eq!(cd_command("wsl", path, None).unwrap(), r"cd -- '/mnt/d/a & b/it'\''s [local]'");
+        assert_eq!(cd_command("pwsh", path, Some(path)), None);
+        assert!(argument("cmd", "%path%").is_none());
+        assert!(argument("cmd", "\"& whoami").is_none());
+        assert!(!argument("powershell", "line1\nline2").unwrap().contains('\n'));
+    }
+
     #[test]
     fn wsl_selects_only_a_distribution() {
         let mut env = HashMap::from([("MIDTERM_KEY".into(), "private".into())]);
