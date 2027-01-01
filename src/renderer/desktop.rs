@@ -33,6 +33,8 @@ pub struct Renderer {
     glyphs: Glyphs,
     window: Arc<Window>,
     gpu: Option<Box<gpu::Gpu>>,
+    /// Fallos seguidos de la GPU, sin ningún frame en medio.
+    gpu_failures: u32,
     surface: Option<Shown>,
     expose_full: bool,
     exposed: bool,
@@ -117,7 +119,7 @@ impl Renderer {
             _ => gpu::Gpu::new(window, mode == "gpu").map(Box::new),
         };
         if mode == "gpu" && gpu.is_none() {
-            eprintln!("midterm: GPU no disponible, usando CPU");
+            elog!("midterm: GPU no disponible, usando CPU");
         }
         let surface = gpu.is_none().then(|| cpu_surface(window)).transpose()?;
         let expose_full = window.window_handle().is_ok_and(|h| {
@@ -132,6 +134,7 @@ impl Renderer {
             glyphs: Glyphs::new(),
             window: window.clone(),
             gpu,
+            gpu_failures: 0,
             surface,
             previous: Vec::new(),
             capture: continuous_capture.then(Vec::new),
@@ -198,16 +201,23 @@ impl Renderer {
             if let Some(shown) = gpu.draw(frame, &mut self.glyphs, self.image.as_ref(), target, self.capture.as_mut()) {
                 if shown {
                     self.size = (w, h);
+                    self.gpu_failures = 0;
                 }
                 return shown;
             }
-            // Soltar la GPU antes de conectar softbuffer a la ventana. Repetir el mismo
-            // frame por CPU y dejar de acumular las regiones pendientes de subir a la GPU.
-            eprintln!("midterm: fallo de la GPU, usando CPU");
+            // Soltar la GPU antes de conectar otra cosa a la ventana, y dejar de acumular las
+            // regiones pendientes de subir.
             self.gpu = None;
             self.glyphs.mask.dirty = None;
             self.glyphs.color.dirty = None;
             self.size = (0, 0);
+            self.gpu_failures += 1;
+            self.gpu = gpu::Gpu::recover(&self.window, self.gpu_failures).map(Box::new);
+            if self.gpu.is_some() {
+                elog!("midterm: fallo de la GPU, se vuelve a abrir");
+                return false;
+            }
+            elog!("midterm: fallo de la GPU, usando CPU");
         }
         if self.surface.is_none() {
             self.surface = cpu_surface(&self.window).ok();
@@ -283,7 +293,7 @@ impl Renderer {
                 .zip(buf.iter())
                 .filter(|(p, q)| u32::from_le_bytes(**p) & 0x00ff_ffff != **q)
                 .count();
-            eprintln!("verify: {diff} distintos (age={age}, {} baldosas)", repaint.changed);
+            elog!("verify: {diff} distintos (age={age}, {} baldosas)", repaint.changed);
         }
         if let Some(px) = &mut self.capture {
             px.clear();

@@ -129,6 +129,14 @@ impl Surface {
         }
     }
 
+    /// Retira el dispositivo, como al actualizar el controlador. Para las pruebas.
+    #[doc(hidden)]
+    pub fn remove_device(&self) -> Result<()> {
+        // SAFETY: dispositivo vivo; lo que haya en vuelo se descarta y su señal pasa a UINT64_MAX.
+        unsafe { self.shared.device.cast::<ID3D12Device5>()?.RemoveDevice() };
+        Ok(())
+    }
+
     pub fn name(&self) -> &str {
         &self.shared.name
     }

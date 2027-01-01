@@ -1091,7 +1091,7 @@ impl Renderer {
         for (i, (m, c)) in metal.as_chunks::<4>().0.iter().zip(self.cpu.shot.as_chunks::<4>().0).enumerate() {
             let d = m[0].abs_diff(c[2]).max(m[1].abs_diff(c[1])).max(m[2].abs_diff(c[0])).max(m[3].abs_diff(c[3]));
             if d > 0 && n < 4 {
-                eprintln!(
+                elog!(
                     "  ({}, {}): metal {:?}, cpu {:?}",
                     i % width as usize,
                     i / width as usize,
@@ -1103,7 +1103,7 @@ impl Renderer {
             max = max.max(d);
         }
         self.cpu.shot.clear();
-        eprintln!("check: {n} distintos, max {max}");
+        elog!("check: {n} distintos, max {max}");
     }
 
     /// Pruebas: el frame de las capturas, pintado por CPU.
@@ -1358,7 +1358,7 @@ fn verify(t: &soft::Target, scene: &soft::Scene, cursor: bool) {
     for (y, row) in full.chunks_exact(t.w * 4).enumerate() {
         n += row.as_chunks::<4>().0.iter().zip(t.row(y).as_chunks::<4>().0).filter(|(a, b)| a != b).count();
     }
-    eprintln!("verify: {n} distintos");
+    elog!("verify: {n} distintos");
 }
 
 /// Pasada que pinta en `target` desde `clear`.
@@ -1448,17 +1448,17 @@ mod bench {
     }
     pub fn note(what: &str) {
         if LEVEL.with(|l| *l) == 2 {
-            eprintln!("nota {what}");
+            elog!("nota {what}");
         }
     }
     pub fn metal_frame(took: Duration) {
         if LEVEL.with(|l| *l) == 2 {
-            eprintln!("metal_frame ms {:.3}", took.as_secs_f64() * 1e3);
+            elog!("metal_frame ms {:.3}", took.as_secs_f64() * 1e3);
         }
     }
     pub fn cpu_frame(took: Duration, bands: usize, buf: usize, bufs: usize) {
         if LEVEL.with(|l| *l) == 2 {
-            eprintln!("cpu_frame ms {:.3} bandas {bands} buf {buf}/{bufs}", took.as_secs_f64() * 1e3);
+            elog!("cpu_frame ms {:.3} bandas {bands} buf {buf}/{bufs}", took.as_secs_f64() * 1e3);
         }
     }
     pub fn drawable(wait: Duration, ok: bool, cpu: bool) {
@@ -1476,7 +1476,7 @@ mod bench {
             max = max.max(wait);
             sum += wait;
             if t.elapsed() >= Duration::from_secs(1) {
-                eprintln!(
+                elog!(
                     "frames {n} wait_max_ms {:.2} wait_sum_ms {:.1} none {none} dt_ms {:.0} cpu {}",
                     max.as_secs_f64() * 1e3,
                     sum.as_secs_f64() * 1e3,

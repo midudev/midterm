@@ -44,7 +44,10 @@ fn compile(entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {
         )
     };
     if let Some(message) = diagnostic {
-        eprintln!("midterm: HLSL: {}", String::from_utf8_lossy(bytes(&message)));
+        let _ = std::io::Write::write_fmt(
+            &mut std::io::stderr(),
+            format_args!("midterm: HLSL: {}\n", String::from_utf8_lossy(bytes(&message))),
+        );
     }
     result?;
     code.ok_or_else(|| E_FAIL.into())
@@ -181,7 +184,11 @@ impl Shared {
     pub fn get(software: bool) -> Result<Rc<Self>> {
         let slot = if software { &WARP } else { &HARDWARE };
         if let Some(shared) = slot.with_borrow(Weak::upgrade) {
-            return Ok(shared);
+            // Otra ventana puede sujetar todavía uno retirado (ver `Renderer::draw`).
+            // SAFETY: dispositivo vivo; solo consulta su estado.
+            if unsafe { shared.device.GetDeviceRemovedReason() }.is_ok() {
+                return Ok(shared);
+            }
         }
         // SAFETY: interfaces devueltas por DXGI. En modo normal no se elige un
         // adaptador emulado; WARP sirve para las pruebas sin una GPU física.

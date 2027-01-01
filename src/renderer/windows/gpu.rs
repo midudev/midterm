@@ -55,18 +55,33 @@ fn batches(frame: &Frame, cursor: bool) -> Vec<Batch<'_>> {
 }
 
 impl Gpu {
+    /// Otra superficie tras `failures` fallos seguidos (un controlador que se actualiza, una GPU que
+    /// se reinicia). La CPU no sirve: en una ventana que ya ha enseñado un frame de Direct3D, lo que
+    /// pinta GDI (softbuffer) no se ve. Primero la GPU, de nuevo, y si no la emulada (WARP): mientras
+    /// otra ventana no suelte el dispositivo perdido, Direct3D no da otro.
+    pub fn recover(window: &Arc<Window>, failures: u32) -> Option<Self> {
+        let surface = match failures {
+            1 => Surface::new(window.clone(), false).or_else(|_| Surface::new(window.clone(), true)),
+            2..=4 => Surface::new(window.clone(), true),
+            _ => return None,
+        };
+        let surface = surface.map_err(|e| elog!("midterm: Direct3D 12: {e}")).ok()?;
+        elog!("midterm: Direct3D 12 ({})", surface.name());
+        Some(Self { surface, image_key: None, initialized: false })
+    }
+
     pub fn new(window: &Arc<Window>, force: bool) -> Option<Self> {
         let warp = std::env::var("MIDTERM_RENDER").as_deref() == Ok("warp");
         let surface = Surface::new(window.clone(), warp)
             .or_else(|e| if force { Surface::new(window.clone(), true) } else { Err(e) })
             .map_err(|e| {
                 if force || warp {
-                    eprintln!("midterm: Direct3D 12: {e}");
+                    elog!("midterm: Direct3D 12: {e}");
                 }
             })
             .ok()?;
         if force || warp {
-            eprintln!("midterm: Direct3D 12 ({})", surface.name());
+            elog!("midterm: Direct3D 12 ({})", surface.name());
         }
         Some(Self { surface, image_key: None, initialized: false })
     }
@@ -92,7 +107,7 @@ impl Gpu {
             capture,
         );
         if let Err(e) = result {
-            eprintln!("midterm: Direct3D 12: {e}");
+            elog!("midterm: Direct3D 12: {e}");
             return None;
         }
         glyphs.mask.dirty.as_mut()?.clear();
@@ -106,17 +121,47 @@ impl Gpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Una sola prueba: winit solo deja crear un bucle de eventos por proceso, y Direct3D 12 tiene
+    /// un solo dispositivo por adaptador (retirarlo en una lo retira en las demás).
+    #[test]
+    #[allow(deprecated)] // En el test no arrancamos el bucle de eventos de la aplicación.
+    fn warp_draws_and_recovers() {
+        let events = EventLoop::builder().with_any_thread(true).build().unwrap();
+        let window = || Arc::new(events.create_window(Window::default_attributes().with_visible(false)).unwrap());
+        draws_and_reads_back_after_resize_and_incremental_uploads(window());
+        a_lost_device_is_replaced(window());
+    }
+
+    /// Sin dispositivo no se dibuja, y otra superficie en la misma ventana sí.
+    fn a_lost_device_is_replaced(window: Arc<Window>) {
+        let mut gpu = Gpu { surface: Surface::new(window.clone(), true).unwrap(), image_key: None, initialized: false };
+        let mut glyphs = Glyphs::new();
+        let mut frame = Frame::new();
+        frame.rect(L_UI, 0., 0., 10., 10., Color::rgb(255, 0, 0));
+        let draw = |gpu: &mut Gpu, glyphs: &mut Glyphs| {
+            let mut rgba = Vec::new();
+            let target = Target { width: 64, height: 16, clear: [0., 0., 0., 1.], cursor: false };
+            let shown = gpu.draw(&frame, glyphs, None, target, Some(&mut rgba));
+            shown.map(|_| rgba[..4].to_vec())
+        };
+        assert_eq!(draw(&mut gpu, &mut glyphs), Some(vec![255, 0, 0, 255]));
+        gpu.surface.remove_device().unwrap();
+        assert_eq!(draw(&mut gpu, &mut glyphs), None);
+        drop(gpu);
+        glyphs.mask.dirty = None;
+        glyphs.color.dirty = None;
+        let mut gpu = Gpu::recover(&window, 2).unwrap();
+        assert_eq!(draw(&mut gpu, &mut glyphs), Some(vec![255, 0, 0, 255]));
+        assert!(Gpu::recover(&window, 9).is_none());
+    }
     use crate::{
         config::Color,
         renderer::{GlyphEntry, L_UI},
     };
     use winit::{event_loop::EventLoop, platform::windows::EventLoopBuilderExtWindows};
 
-    #[test]
-    #[allow(deprecated)] // En el test no arrancamos el bucle de eventos de la aplicación.
-    fn warp_draws_and_reads_back_after_resize_and_incremental_uploads() {
-        let events = EventLoop::builder().with_any_thread(true).build().unwrap();
-        let window = Arc::new(events.create_window(Window::default_attributes().with_visible(false)).unwrap());
+    fn draws_and_reads_back_after_resize_and_incremental_uploads(window: Arc<Window>) {
         let surface = Surface::new(window, true).unwrap();
         let mut gpu = Gpu { surface, image_key: None, initialized: false };
         let mut glyphs = Glyphs::new();
