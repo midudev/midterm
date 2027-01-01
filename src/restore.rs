@@ -415,16 +415,23 @@ pub fn snapshot(s: &Shared, resume: bool) -> Option<(Vec<u8>, Vec<BlockState>)> 
         .blocks
         .iter()
         .filter(|b| Some(b.id) != skip && Some(b.id) != banner)
-        .map(|b| BlockState {
-            id: b.id,
-            command: b.command.clone(),
-            exact: b.exact,
-            exit: b.exit,
-            secs: b.duration().or_else(|| b.started.map(|s| s.elapsed())).map_or(0.0, |d| d.as_secs_f32()),
-            started: b.started.is_some(),
-        })
+        .map(block_state)
         .collect();
     Some((screen, blocks))
+}
+
+/// Lo que se guarda de un bloque. La orden que empezaba por espacio no va al historial de la
+/// shell, así que tampoco a un fichero de midterm.
+fn block_state(b: &BlockInfo) -> BlockState {
+    let command = b.command.clone().filter(|_| !b.private);
+    BlockState {
+        id: b.id,
+        exact: b.exact && command.is_some(),
+        command,
+        exit: b.exit,
+        secs: b.duration().or_else(|| b.started.map(|s| s.elapsed())).map_or(0.0, |d| d.as_secs_f32()),
+        started: b.started.is_some(),
+    }
 }
 
 /// Primera fila del bloque `id` (la de más arriba con su marca), buscando desde `from` hacia
@@ -755,6 +762,10 @@ mod tests {
         let info = block_info(&b, Instant::now());
         assert_eq!(info.duration().map(|d| d.as_secs()), Some(2));
         assert!(info.restored && info.exact && !info.running());
+        // Al volver a guardarlo no pierde la orden; una que empezaba por espacio no se guarda.
+        assert_eq!(block_state(&info), b);
+        let private = block_state(&BlockInfo { private: true, ..info });
+        assert_eq!(private, BlockState { command: None, exact: false, ..b });
         // Una sesión guardada antes de que las órdenes llegaran tal cual.
         let old: BlockState = toml::from_str("id = 7\ncommand = \"rm -rf a b\"\nsecs = 1.0\nstarted = true").unwrap();
         assert!(!block_info(&old, Instant::now()).exact);
