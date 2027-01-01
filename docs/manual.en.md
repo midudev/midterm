@@ -230,11 +230,19 @@ The editor suggests language keywords and names from the file. For editable file
 
 ### Remote control
 
-Use the phone button, the Midterm menu or the palette to display a QR code. If remote control is already on, click **Show QR**. Scan it with your phone to open the web app. On iPhone, choose Add to Home Screen for notifications. Keep your computer running. You can connect over cellular data or another network.
+Use the phone button, the Midterm menu or the palette to display a QR code. If remote control is already on, click **Show QR**. Scan it with your phone to open the web app. Keep your computer running. You can connect over cellular data or another network.
+
+On iPhone, notifications only work with the web app on the Home Screen. Tap **Prepare** in the Notifications card, then **Share › Add to Home Screen**. The icon keeps the access to your computer. If it opens unpaired, paste the link from **Copy link**.
+
+Remote control works with one copy of Midterm at a time. A second copy waits and takes over when the first one quits. If another computer uses the same link, the last one to connect gets the phones and the previous one tells you. To take them back, open the phone card.
 
 #### Approve tasks from your phone
 
-Sessions waiting for you appear first. Tap to approve or decline requests, read live output and history, send keys or type directly. Messages sent while an agent is working go into a queue. Fit to phone temporarily resizes the pane to your screen and restores it when you leave. After 45 seconds of desktop inactivity, the phone can notify you of completed turns or requests while the web app is in the background.
+Sessions waiting for you appear first. Tap to approve or decline requests, read live output and history, send keys or type directly. Messages sent while an agent is working go into a queue.
+
+Approve and Reject only appear when the card shows the whole command. If it is too long, the agent shortens it or Midterm does not recognize the question, open the session and answer there with the keys. Messages are not sent to an agent waiting for permission, because `⏎` would approve it: the text goes back to the field on your phone.
+
+Fit to phone temporarily resizes the pane to your screen and restores it when you leave. After 45 seconds of desktop inactivity, the phone can notify you of completed turns or requests while the web app is in the background.
 
 #### Revoke access from your computer
 
@@ -246,7 +254,7 @@ One click disconnects **all phones**, invalidates the QR code and link, and turn
 
 #### Encryption and unpairing
 
-**The QR code and link give full control of your terminals.** Keep them private. Stream mode hides the QR code and blocks copying the link. The web app removes the key from the address bar on startup. Messages use AES-256-GCM end-to-end encryption. While remote control is active, `caffeinate -i` prevents idle sleep on your Mac.
+**The QR code and link give full control of your terminals.** Keep them private. Stream mode hides the QR code and blocks copying the link. The web app removes the key from the address bar on startup. Messages use AES-256-GCM end-to-end encryption. The relay never receives the key, but it serves the web app that uses it: choose one you trust. If the clock on your phone is wrong, the web app uses the time of your computer. If a message goes missing on the way, the connection starts again. While remote control is active, `caffeinate -i` prevents idle sleep on your Mac.
 
 The browser stores a non-exportable key in IndexedDB when available. If storage is blocked, the pairing lasts for the current tab and push alerts are unavailable. The desktop stores the pairing in `remote.json` in its data directory on macOS and Linux, or in `remote.dat` protected by DPAPI on Windows. Set `MIDTERM_REMOTE_RELAY` to use your own trusted HTTPS relay.
 

@@ -314,11 +314,16 @@ Si encuentra Node y una instalación global de TypeScript o la que incluye VS Co
 
 1. Deja el equipo encendido. Puedes conectarte desde otra red sin abrir puertos.
 2. Pulsa el icono del móvil arriba a la derecha o elige **Control remoto** en la paleta. Si ya está activo, pulsa **Mostrar QR**.
-3. Escanea el código QR con la cámara del móvil. En iPhone, elige **Añadir a pantalla de inicio** para recibir avisos.
+3. Escanea el código QR con la cámara del móvil.
+4. En iPhone, los avisos solo llegan con la web en la pantalla de inicio. Pulsa **Preparar** en la tarjeta «Avisos» y luego **Compartir › Añadir a pantalla de inicio**. El icono guarda el acceso a tu equipo. Si se abre sin vincular, pega el enlace de **Copiar enlace**.
+
+El control remoto funciona con una sola copia de Midterm a la vez. Si abres otra, espera su turno y lo toma al cerrar la primera. Si otro equipo usa el mismo enlace, el último que se conecta se queda con los móviles y el anterior te avisa. Para recuperarlos, abre la tarjeta del móvil.
 
 #### Aprobar tareas desde el móvil
 
 En el móvil ves tus agentes y terminales, primero los que te necesitan, con Aprobar (`⏎`) y Rechazar (`esc`) a un toque; dentro de una sesión, la pantalla en vivo con su historial, teclas (`esc`, `tab`, flechas, `⌃C`…), un campo para escribir al agente (si está trabajando, el mensaje va a la cola) y un modo de tecleo directo.
+
+Aprobar y Rechazar solo aparecen cuando la tarjeta enseña la orden entera. Si es muy larga, el agente la recorta o Midterm no reconoce la pregunta, abre la sesión y responde ahí con las teclas. Mientras un agente espera un permiso no se le mandan mensajes, porque el `⏎` lo aprobaría: el texto vuelve al campo del móvil.
 
 «Ajustar al móvil» adapta el panel al ancho del teléfono mientras lo miras y lo devuelve al salir.
 
@@ -334,7 +339,9 @@ Un clic desconecta a **todos los móviles**, invalida el QR y el enlace, y desac
 
 #### Cifrado y desvinculación
 
-**El QR y el enlace dan control completo de tus terminales.** Mantenlos en privado. El modo directo oculta el QR y bloquea la copia del enlace. La web elimina la clave de la barra de direcciones al abrirse. Los mensajes viajan cifrados de punta a punta con AES-256-GCM.
+**El QR y el enlace dan control completo de tus terminales.** Mantenlos en privado. El modo directo oculta el QR y bloquea la copia del enlace. La web elimina la clave de la barra de direcciones al abrirse. Los mensajes viajan cifrados de punta a punta con AES-256-GCM. El relé no recibe la clave, pero sirve la web que la usa: elige uno de confianza.
+
+Si el reloj del móvil va mal, la web usa la hora del equipo. Si falta un mensaje por el camino, la conexión empieza de nuevo.
 
 Mientras esté activo, el Mac no se duerme solo (`caffeinate -i`).
 
