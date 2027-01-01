@@ -135,6 +135,12 @@ core-graphics = "0.24"
 [profile.test]
 debug = 0
 
+# El test del catálogo rasteriza todos los SVG. Optimizar solo este crate
+# reduce el trabajo por icono y conserva las comprobaciones de depuración.
+[profile.test.package.midterm-icons]
+opt-level = 1
+codegen-units = 128
+
 # ThinLTO paraleliza el enlace de las compilaciones locales optimizadas.
 [profile.release]
 opt-level = 3

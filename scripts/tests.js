@@ -1,5 +1,7 @@
 // bun scripts/tests.js [--verbose]
 import { $ } from "bun";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 
 process.chdir(import.meta.dir + "/..");
 const cargo = ["cargo", "test", "--workspace", "--locked", "--no-fail-fast"];
@@ -15,10 +17,11 @@ async function run(name, args) {
   if (!ok) process.exitCode = 1;
 }
 
-// En macOS WebKit necesita el hilo principal de su propio proceso. Mientras arranca,
-// Cargo puede ejecutar las pruebas unitarias. En Linux y Windows basta una sola pasada.
+// En la primera compilación un solo Cargo puede repartir todas las dependencias entre
+// los núcleos. Si ya hay artefactos, en macOS solapamos WebKit y las pruebas unitarias.
+const debug = join(Bun.env.CARGO_TARGET_DIR || "target", "debug");
 const rust =
-  process.platform === "darwin"
+  process.platform === "darwin" && existsSync(debug)
     ? [
         run("Integración y WebKit", [...cargo, "--test", "*"]),
         run("Pruebas unitarias de Rust", [...cargo, "--lib", "--bins"]),

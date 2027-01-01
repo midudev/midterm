@@ -31,7 +31,7 @@ Para probar la aplicación y sus clientes en paralelo, usa Bun 1.5.0 desde la ra
 bun scripts/tests.js
 ```
 
-El comando mide cada grupo y muestra el detalle de los fallos. Añade `--verbose` para ver también las pruebas que pasan. En macOS, WebKit se inicia en paralelo con las pruebas unitarias de Rust. Cargo comparte la compilación y puede hacer esperar a un grupo si ha cambiado el código.
+El comando mide cada grupo y muestra el detalle de los fallos. Añade `--verbose` para ver también las pruebas que pasan. La primera compilación usa un solo proceso de Cargo. Cuando ya existe el directorio `debug`, en macOS se inicia WebKit en paralelo con las pruebas unitarias de Rust.
 
 Para acotar una ejecución, usa `cargo test` para el paquete principal, `cargo test --workspace` para todos los crates y `bun test` para la web, el cliente remoto y MCP. Bun excluye las copias de `target/`, las herramientas descargadas del modelo y sus ejecuciones. Las pruebas de instalación, WSL, el vigilante y la evaluación del modelo se ejecutan por separado.
 
