@@ -47,13 +47,19 @@ fn keys(writes: bool) -> &'static str {
 /// qué filtros define.
 pub(crate) fn command(bin: &str, dir: &Path, args: &[&str]) -> Result<Command, String> {
     let mut cmd = base(bin, dir);
-    // Solo estas leen ficheros del disco, que es cuando actúan los filtros.
-    if args.iter().any(|a| matches!(*a, "status" | "diff" | "add" | "apply")) {
-        let writes = args.contains(&"apply") && !args.contains(&"--cached");
+    if let Some(writes) = filters_in(args) {
         disable(&mut cmd, &repo_filters(bin, dir, keys(writes))?);
     }
     cmd.args(args);
     Ok(cmd)
+}
+
+/// Si la orden lee ficheros del disco, que es cuando actúan los filtros: ¿los escribe también?
+fn filters_in(args: &[&str]) -> Option<bool> {
+    // Lo que va tras `--` son rutas: un fichero puede llamarse `apply`.
+    let args = args.split(|a| *a == "--").next().unwrap_or_default();
+    let reads = args.iter().any(|a| matches!(*a, "status" | "diff" | "add" | "apply"));
+    reads.then(|| args.contains(&"apply") && !args.contains(&"--cached"))
 }
 
 /// Ejecuta una orden de `command` que solo lee, con un plazo. Las que escriben (`add`, `apply`) no
@@ -273,6 +279,11 @@ pub(crate) mod tests {
         assert_eq!(parse_filters(lfs), ["filter.lfs"]);
         let apple = "unknown\tcredential.helper\nglobal\tfilter.lfs.smudge\n";
         assert!(parse_filters(apple).is_empty());
+        // Preparar un fichero que se llama `apply` no es escribir en la carpeta.
+        assert_eq!(filters_in(&["add", "--", "apply"]), Some(false));
+        assert_eq!(filters_in(&["apply", "--reverse", "-"]), Some(true));
+        assert_eq!(filters_in(&["apply", "--cached", "-"]), Some(false));
+        assert_eq!(filters_in(&["rev-parse", "--", "diff"]), None);
     }
 
     #[cfg(unix)]
