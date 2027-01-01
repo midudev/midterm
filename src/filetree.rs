@@ -10,7 +10,7 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Instant;
 
 use winit::event_loop::EventLoopProxy;
@@ -137,7 +137,7 @@ pub fn rel(root: &Path, path: &Path) -> Option<String> {
 // ───────────────────────── git ─────────────────────────
 
 fn git(root: &Path, args: &[&str], input: Option<&[u8]>) -> Option<Vec<u8>> {
-    let mut child = Command::new(crate::diff::git_bin()?)
+    let mut child = crate::os::command(crate::diff::git_bin()?)
         .arg("--no-optional-locks")
         .arg("-C")
         .arg(root)

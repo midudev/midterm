@@ -196,6 +196,12 @@ pub(crate) fn bin_dirs() -> Vec<PathBuf> {
     ] {
         dirs.push(home.join(d));
     }
+    #[cfg(windows)]
+    {
+        dirs.push(home.join("AppData/Roaming/npm"));
+        dirs.push(home.join("AppData/Local/pnpm"));
+        dirs.push(home.join("AppData/Local/Microsoft/WinGet/Links"));
+    }
     dirs.push("/opt/homebrew/bin".into());
     dirs.push("/usr/local/bin".into());
     if let Ok(rd) = std::fs::read_dir(home.join(".nvm/versions/node")) {
@@ -212,6 +218,17 @@ pub(crate) fn bin_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+pub(crate) fn find_bin(dirs: &[PathBuf], bin: &str) -> Option<PathBuf> {
+    dirs.iter().filter(|d| d.is_absolute()).find_map(|dir| {
+        let p = dir.join(bin);
+        #[cfg(windows)]
+        return ["exe", "cmd", "bat"].iter().map(|ext| p.with_extension(ext)).find(|p| p.is_file());
+        #[cfg(unix)]
+        is_exec(&p).then_some(p)
+    })
+}
+
+#[cfg(unix)]
 pub(crate) fn is_exec(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
@@ -533,7 +550,7 @@ impl Home {
     pub fn new(cwd: PathBuf) -> Home {
         let dirs = bin_dirs();
         let mut agents: Vec<usize> =
-            (0..LAUNCHERS.len()).filter(|&i| dirs.iter().any(|d| is_exec(&d.join(LAUNCHERS[i].bin)))).collect();
+            (0..LAUNCHERS.len()).filter(|&i| find_bin(&dirs, LAUNCHERS[i].bin).is_some()).collect();
         // Si no se encuentra ninguno (instalado en otro sitio), se ofrecen todos: la shell sabrá.
         if agents.is_empty() {
             agents = (0..LAUNCHERS.len()).collect();

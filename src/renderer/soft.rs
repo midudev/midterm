@@ -101,7 +101,7 @@ pub fn tiles_into(out: &mut Vec<u64>, frame: &Frame, w: usize, h: usize, seed: u
         for r in l.rects.as_chunks::<RECT_STRIDE>().0 {
             add(r);
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         for r in frame.sprite_rects_in(i, Sprites::Now) {
             add(r);
         }

@@ -12,9 +12,16 @@ use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config as TermConfig, TermMode};
-use alacritty_terminal::tty;
+#[cfg(unix)]
+use alacritty_terminal::tty::{self, Pty};
+#[cfg(windows)]
+pub mod windows;
 use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor, StdSyncHandler};
 use alacritty_terminal::Term;
+#[cfg(windows)]
+use windows::Pty;
+#[cfg(windows)]
+pub use windows::{default_shell, process_cwd};
 use winit::event_loop::EventLoopProxy;
 
 use crate::agents::{self, Agent};
@@ -23,7 +30,9 @@ use crate::scanner::{ProgramState, ScanEvent, Scanner, STATUS_REPLY, VERSION_REP
 
 mod codex;
 
+#[cfg(unix)]
 const ZSHENV: &str = include_str!("../assets/shell/zsh/.zshenv");
+#[cfg(unix)]
 const ZSH_INTEGRATION: &str = include_str!("../assets/shell/midterm.zsh");
 const BASH_INTEGRATION: &str = include_str!("../assets/shell/midterm.bash");
 const MAX_BLOCKS: usize = 2000;
@@ -83,7 +92,7 @@ pub enum UserEvent {
     /// Puertos de los procesos que han lanzado los paneles (para abrir sus servidores solos).
     WebPorts(Vec<crate::ports::Port>),
     /// Algo del dictado por voz de la sesión `u64` (ver `crate::voice`).
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(any(windows, target_os = "linux"), allow(dead_code))]
     Voice(u64, crate::voice::Event),
     /// Un agente llama a una herramienta de midterm (ver `crate::mcp`).
     Mcp(Box<crate::mcp::Call>),
@@ -100,7 +109,7 @@ pub enum UserEvent {
     /// Título resumido de una conversación de Antigravity leído en segundo plano (ver `crate::goal`).
     AgentTopic(usize, String, Option<String>),
     /// Elemento pulsado en la barra de menús de macOS (ver `crate::menu`).
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(any(windows, target_os = "linux"), allow(dead_code))]
     Menu(crate::menu::MenuAction),
     /// Algo del control remoto desde el móvil (ver `crate::remote`).
     Remote(Box<crate::remote::Pending>),
@@ -369,13 +378,16 @@ pub struct SpawnOptions {
     pub shell: Option<String>,
     pub integration: bool,
     /// Prompt propio de midterm (solo con la integración de zsh).
+    #[cfg(unix)]
     pub prompt: bool,
     /// Sugerencias del historial mientras escribes (solo con la integración de zsh).
+    #[cfg(unix)]
     pub autosuggest: bool,
     pub scrollback: usize,
     pub cursor: CursorShape,
     pub cursor_blink: bool,
     /// Tema oscuro activo al abrir el panel (el resaltado de zsh elige su verde con esto).
+    #[cfg(unix)]
     pub dark: bool,
     /// Lo que había en el terminal de la sesión anterior (ver `restore`).
     pub restore: Option<crate::restore::Restored>,
@@ -385,7 +397,7 @@ pub struct Pane {
     pub shared: Arc<FairMutex<Shared>>,
     tx: mpsc::Sender<Vec<u8>>,
     /// Se suelta en otro hilo (ver `Drop for Pane`): hasta entonces siempre está.
-    pty: Option<tty::Pty>,
+    pty: Option<Pty>,
     pub dirty: Arc<AtomicBool>,
     /// `Activity` del panel; la escribe el hilo lector.
     activity: Arc<AtomicU8>,
@@ -429,6 +441,7 @@ const MAX_TASKS: usize = 64;
 /// Lo que tiene la shell para acabar tras el SIGHUP (historial, `zshexit`…) antes del SIGKILL.
 pub const HANGUP_GRACE: Duration = Duration::from_secs(3);
 
+#[cfg(unix)]
 impl Drop for Pane {
     /// Soltar el PTY de alacritty manda SIGHUP a la shell y espera a que acabe. En el hilo
     /// principal, una shell lenta en salir congelaba la app al cerrar la pestaña, y una que no
@@ -459,6 +472,7 @@ impl Drop for Pane {
 }
 
 /// ¿Ha acabado el proceso hijo `pid`? Sin recogerlo (`WNOWAIT`): lo recoge `Pty` al soltarlo.
+#[cfg(unix)]
 fn exited(pid: rustix::process::Pid) -> bool {
     use rustix::process::{waitid, WaitId, WaitIdOptions};
     let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
@@ -530,9 +544,16 @@ impl Pane {
             focused: false,
         }));
 
+        #[cfg(windows)]
+        let shell = windows::SHELL.get().or(opts.shell.as_ref()).cloned().unwrap_or_else(default_shell);
+        #[cfg(unix)]
         let shell = opts.shell.clone().unwrap_or_else(default_shell);
+        #[cfg(unix)]
         let shell_name = shell.rsplit('/').next().unwrap_or("sh").to_string();
 
+        #[cfg(windows)]
+        let own_prompt = false;
+        #[cfg(unix)]
         let mut own_prompt = false;
         let mut env = HashMap::new();
         env.insert("TERM".into(), "xterm-256color".into());
@@ -563,49 +584,62 @@ impl Pane {
         // integración a mano; el script la guarda en una variable sin exportar y la quita.
         let mark_key = mark_key();
         env.insert("MIDTERM_KEY".into(), mark_key.clone());
-        let mut args = vec!["-l".to_string()];
-        if opts.integration && shell_name == "bash" && bash_is_modern(&shell) {
-            if let Some(script) = shell_integration_files().map(|f| f.bash) {
-                args = bash_integration(&script, opts.restore.as_ref().and_then(|r| r.run.as_deref()), &mut env);
-            }
-        }
-        if opts.integration && shell_name == "zsh" {
-            if let Some(ShellFiles { zdotdir, zsh: script, .. }) = shell_integration_files() {
-                if let Some(orig) = std::env::var_os("ZDOTDIR") {
-                    env.insert("MIDTERM_ORIG_ZDOTDIR".into(), orig.to_string_lossy().into_owned());
-                }
-                env.insert("ZDOTDIR".into(), zdotdir.to_string_lossy().into_owned());
-                env.insert("MIDTERM_SHELL_INTEGRATION".into(), script.to_string_lossy().into_owned());
-                if opts.prompt {
-                    env.insert("MIDTERM_PROMPT".into(), "1".into());
-                    own_prompt = true;
-                }
-                env.insert("MIDTERM_THEME".into(), if opts.dark { "dark" } else { "light" }.into());
-                if let Some(cmd) = opts.restore.as_ref().and_then(|r| r.run.as_deref()) {
-                    env.insert("MIDTERM_RUN".into(), cmd.into());
-                }
-                if opts.autosuggest {
-                    env.insert("MIDTERM_AUTOSUGGEST".into(), "1".into());
-                }
-            }
-        }
-
         let cwd = opts.cwd.filter(|p| p.is_dir()).or_else(|| Some(config::home_dir()));
-        let options = tty::Options {
-            shell: Some(tty::Shell::new(shell, args)),
-            working_directory: cwd,
-            env,
-            ..Default::default()
-        };
-        let pty = tty::new(&options, window_size(dims, cell), id as u64)?;
-        shared.lock().reserve_prompt = own_prompt && !restored;
+        #[cfg(unix)]
+        let (pty, reader, mut writer) = {
+            let mut args = vec!["-l".to_string()];
+            if opts.integration && shell_name == "bash" && bash_is_modern(&shell) {
+                if let Some(script) = shell_integration_files().map(|f| f.bash) {
+                    args = bash_integration(&script, opts.restore.as_ref().and_then(|r| r.run.as_deref()), &mut env);
+                }
+            }
+            if opts.integration && shell_name == "zsh" {
+                if let Some(ShellFiles { zdotdir, zsh: script, .. }) = shell_integration_files() {
+                    if let Some(orig) = std::env::var_os("ZDOTDIR") {
+                        env.insert("MIDTERM_ORIG_ZDOTDIR".into(), orig.to_string_lossy().into_owned());
+                    }
+                    env.insert("ZDOTDIR".into(), zdotdir.to_string_lossy().into_owned());
+                    env.insert("MIDTERM_SHELL_INTEGRATION".into(), script.to_string_lossy().into_owned());
+                    if opts.prompt {
+                        env.insert("MIDTERM_PROMPT".into(), "1".into());
+                        own_prompt = true;
+                    }
+                    env.insert("MIDTERM_THEME".into(), if opts.dark { "dark" } else { "light" }.into());
+                    if let Some(cmd) = opts.restore.as_ref().and_then(|r| r.run.as_deref()) {
+                        env.insert("MIDTERM_RUN".into(), cmd.into());
+                    }
+                    if opts.autosuggest {
+                        env.insert("MIDTERM_AUTOSUGGEST".into(), "1".into());
+                    }
+                }
+            }
 
-        // alacritty deja el fd en modo no bloqueante; nosotros usamos hilos bloqueantes.
-        if let Ok(flags) = rustix::fs::fcntl_getfl(pty.file()) {
-            let _ = rustix::fs::fcntl_setfl(pty.file(), flags - rustix::fs::OFlags::NONBLOCK);
-        }
-        let mut writer = pty.file().try_clone()?;
-        let reader = pty.file().try_clone()?;
+            let options = tty::Options {
+                shell: Some(tty::Shell::new(shell, args)),
+                working_directory: cwd,
+                env,
+                ..Default::default()
+            };
+            let pty = tty::new(&options, window_size(dims, cell), id as u64)?;
+
+            // alacritty deja el fd en modo no bloqueante; nosotros usamos hilos bloqueantes.
+            if let Ok(flags) = rustix::fs::fcntl_getfl(pty.file()) {
+                let _ = rustix::fs::fcntl_setfl(pty.file(), flags - rustix::fs::OFlags::NONBLOCK);
+            }
+            let writer = pty.file().try_clone()?;
+            let reader = pty.file().try_clone()?;
+            (pty, reader, writer)
+        };
+        #[cfg(windows)]
+        let (pty, reader, mut writer, shell_name) = Pty::spawn(
+            &shell,
+            cwd.as_deref().unwrap_or_else(|| Path::new(".")),
+            opts.integration,
+            opts.restore.as_ref().and_then(|r| r.run.as_deref()),
+            env,
+            window_size(dims, cell),
+        )?;
+        shared.lock().reserve_prompt = own_prompt && !restored;
         let dirty = Arc::new(AtomicBool::new(false));
         let activity = Arc::new(AtomicU8::new(Activity::Idle as u8));
         let reports = Arc::new(AtomicBool::new(false));
@@ -627,13 +661,26 @@ impl Pane {
             // Leer del PTY e interpretar van en hilos distintos: el kernel entrega la salida en
             // trozos de 1 KB, y con los dos pasos en serie cada trozo esperaba al anterior.
             let inbox = Arc::new(Inbox::default());
+            #[cfg(windows)]
+            let directory = pty.directory.clone();
             let feeder = inbox.clone();
             std::thread::Builder::new()
                 .name(format!("pty-read-{id}"))
                 .stack_size(64 * 1024)
                 .spawn(move || pty_reader(reader, &feeder))?;
             std::thread::Builder::new().name(format!("pty-parse-{id}")).stack_size(256 * 1024).spawn(move || {
-                reader_loop(id, (first_block, mark_key), &inbox, shared, dirty, activity, reply, proxy)
+                reader_loop(
+                    id,
+                    #[cfg(windows)]
+                    directory,
+                    (first_block, mark_key),
+                    &inbox,
+                    shared,
+                    dirty,
+                    activity,
+                    reply,
+                    proxy,
+                )
             })?;
         }
 
@@ -725,6 +772,13 @@ impl Pane {
     /// El programa está leyendo una contraseña: el terminal no hace eco y va por líneas
     /// (`sudo`, `ssh`, `read -s`). Los editores y la propia shell quitan el eco pero leen
     /// tecla a tecla.
+    #[cfg(windows)]
+    pub fn reading_secret(&self) -> bool {
+        // ConPTY no da el modo de eco. Ocultar las teclas fuera de un prompt conocido.
+        !self.shared.lock().at_prompt
+    }
+
+    #[cfg(unix)]
     pub fn reading_secret(&self) -> bool {
         use rustix::termios::LocalModes;
         rustix::termios::tcgetattr(self.pty().file())
@@ -823,23 +877,33 @@ impl Pane {
     }
 
     pub fn pid(&self) -> u32 {
-        self.pty().child().id()
+        #[cfg(unix)]
+        return self.pty().child().id();
+        #[cfg(windows)]
+        self.pty().pid()
     }
 
-    fn pty(&self) -> &tty::Pty {
+    fn pty(&self) -> &Pty {
         self.pty.as_ref().expect("el PTY solo se suelta en `drop`")
+    }
+
+    fn foreground(&self) -> Option<i32> {
+        #[cfg(unix)]
+        return agents::foreground_pgid(self.pty().file());
+        #[cfg(windows)]
+        self.pty().foreground()
     }
 
     /// ¿Hay algún proceso en primer plano distinto de la shell? Solo `tcgetpgrp`, sin enumerar PIDs.
     pub fn has_foreground_process(&self) -> bool {
         let shell = self.pid() as i32;
-        agents::foreground_pgid(self.pty().file()).is_some_and(|g| g != shell)
+        self.foreground().is_some_and(|g| g != shell)
     }
 
     /// Procesos del grupo en primer plano (lo que se ejecuta), si no es la shell.
     pub fn foreground_pids(&self) -> Vec<i32> {
         let shell = self.pid() as i32;
-        match agents::foreground_pgid(self.pty().file()) {
+        match self.foreground() {
             Some(g) if g != shell => agents::group(g),
             _ => Vec::new(),
         }
@@ -851,7 +915,7 @@ impl Pane {
     /// arrancado. Devuelve `true` si cambia el agente.
     pub fn refresh_agent(&mut self) -> bool {
         let shell = self.pid() as i32;
-        let pgid = agents::foreground_pgid(self.pty().file()).filter(|&g| g != shell);
+        let pgid = self.foreground().filter(|&g| g != shell);
         let now = Instant::now();
         let agent = match (pgid, self.probe.as_mut()) {
             (None, _) => {
@@ -1070,6 +1134,7 @@ fn mark_key() -> String {
 #[allow(clippy::too_many_arguments)]
 fn reader_loop(
     id: usize,
+    #[cfg(windows)] directory: windows::Directory,
     (first_block, mark_key): (u64, String),
     inbox: &Inbox,
     shared: Arc<FairMutex<Shared>>,
@@ -1175,6 +1240,10 @@ fn reader_loop(
             }
             for ev in events.drain(..) {
                 match ev {
+                    #[cfg(windows)]
+                    ScanEvent::Directory(path) => {
+                        *directory.lock().unwrap() = path;
+                    },
                     ScanEvent::PromptStart(bid) => {
                         s.integration = true;
                         s.at_prompt = true;
@@ -1348,6 +1417,7 @@ pub(crate) fn trim_top_blank_rows<T: EventListener>(term: &mut Term<T>) {
     term.grid_mut().cursor.point.line = Line(cursor.line.0 - n as i32);
 }
 
+#[cfg(unix)]
 pub fn default_shell() -> String {
     if let Ok(s) = std::env::var("SHELL") {
         if !s.is_empty() {
@@ -1386,7 +1456,9 @@ fn default_lang() -> &'static str {
 #[derive(Clone)]
 struct ShellFiles {
     /// El `ZDOTDIR` con el `.zshenv` que carga `zsh`.
+    #[cfg(unix)]
     zdotdir: PathBuf,
+    #[cfg(unix)]
     zsh: PathBuf,
     bash: PathBuf,
 }
@@ -1397,18 +1469,30 @@ fn shell_integration_files() -> Option<ShellFiles> {
     FILES
         .get_or_init(|| {
             let dir = config::data_dir().join("shell");
+            #[cfg(unix)]
             let zdotdir = dir.join("zsh");
+            #[cfg(unix)]
             std::fs::create_dir_all(&zdotdir).ok()?;
+            #[cfg(windows)]
+            std::fs::create_dir_all(&dir).ok()?;
             let write = |p: PathBuf, content: &str| -> Option<PathBuf> {
                 if std::fs::read_to_string(&p).ok().as_deref() != Some(content) {
                     std::fs::write(&p, content).ok()?;
                 }
                 Some(p)
             };
+            #[cfg(unix)]
             write(zdotdir.join(".zshenv"), ZSHENV)?;
+            #[cfg(unix)]
             let zsh = write(dir.join("midterm.zsh"), ZSH_INTEGRATION)?;
             let bash = write(dir.join("midterm.bash"), BASH_INTEGRATION)?;
-            Some(ShellFiles { zdotdir, zsh, bash })
+            Some(ShellFiles {
+                #[cfg(unix)]
+                zdotdir,
+                #[cfg(unix)]
+                zsh,
+                bash,
+            })
         })
         .clone()
 }
@@ -1416,6 +1500,7 @@ fn shell_integration_files() -> Option<ShellFiles> {
 /// ¿Es un bash 4.4 o posterior? Con uno anterior (el 3.2 de macOS) `--posix -l` lee tus ficheros
 /// de login antes que `ENV` y se queda en modo POSIX: se lanza sin integración. Se pregunta una
 /// vez por ruta.
+#[cfg(unix)]
 fn bash_is_modern(path: &str) -> bool {
     static SEEN: OnceLock<std::sync::Mutex<HashMap<String, bool>>> = OnceLock::new();
     let seen = SEEN.get_or_init(Default::default);
@@ -1473,7 +1558,7 @@ pub fn clean_title(t: &str) -> String {
         .to_string()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub fn process_cwd(pid: u32) -> Option<PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
 }
@@ -1494,14 +1579,16 @@ mod tests {
         assert_eq!(env.get("MIDTERM_RUN").map(String::as_str), Some("claude --resume 1"));
         // Sin HISTFILE propio, el de bash (en modo POSIX sería ~/.sh_history).
         if std::env::var_os("HISTFILE").is_none() {
-            assert!(env.get("HISTFILE").is_some_and(|h| h.ends_with("/.bash_history")));
+            assert!(env.get("HISTFILE").is_some_and(|h| Path::new(h).ends_with(".bash_history")));
             assert!(env.contains_key("MIDTERM_BASH_UNEXPORT_HISTFILE"));
         }
         assert!(BASH_INTEGRATION.contains("MIDTERM_BASH_INJECT") && BASH_INTEGRATION.contains("MIDTERM_RUN"));
         // El de macOS es el 3.2: se queda sin integración.
+        #[cfg(unix)]
         if std::path::Path::new("/bin/bash").exists() && cfg!(target_os = "macos") {
             assert!(!bash_is_modern("/bin/bash"));
         }
+        #[cfg(unix)]
         assert!(!bash_is_modern("/no/existe/bash"));
     }
 

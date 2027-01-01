@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -19,12 +20,18 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::*;
 
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::*;
+
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::*;
 
 /// Tu carpeta de usuario (`HOME`).
+#[cfg(unix)]
 pub fn home_dir() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
 }
@@ -46,9 +53,11 @@ fn launch(mut cmd: Command) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::time::{Duration, Instant};
 
     #[test]
+    #[cfg(unix)]
     fn spawn_reaped_leaves_no_zombie() {
         let pid = spawn_reaped(&mut Command::new("true")).unwrap();
         let until = Instant::now() + Duration::from_secs(5);

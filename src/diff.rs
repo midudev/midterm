@@ -6,7 +6,7 @@
 //! cambian dentro de cada pareja de líneas quitada/añadida.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::OnceLock;
 
 use crate::i18n::{t, tf, S};
@@ -182,6 +182,18 @@ fn tilde(p: &Path) -> String {
 
 /// El `git` a usar. Al abrir la app desde el Finder el PATH es el mínimo, así que se prueba
 /// también Homebrew. `/usr/bin/git` sin las Command Line Tools abriría su instalador.
+#[cfg(windows)]
+pub(crate) fn git_bin() -> Option<&'static str> {
+    static BIN: OnceLock<Option<String>> = OnceLock::new();
+    BIN.get_or_init(|| {
+        platform::which("git.exe")
+            .or_else(|| platform::git_bash()?.parent().map(|p| p.join("git.exe")).filter(|p| p.is_file()))
+            .and_then(|p| p.into_os_string().into_string().ok())
+    })
+    .as_deref()
+}
+
+#[cfg(unix)]
 pub(crate) fn git_bin() -> Option<&'static str> {
     static BIN: OnceLock<Option<&'static str>> = OnceLock::new();
     *BIN.get_or_init(|| {
@@ -190,7 +202,7 @@ pub(crate) fn git_bin() -> Option<&'static str> {
                 return Some(p);
             }
         }
-        let clt = Command::new("/usr/bin/xcode-select")
+        let clt = crate::os::command("/usr/bin/xcode-select")
             .arg("-p")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -202,7 +214,7 @@ pub(crate) fn git_bin() -> Option<&'static str> {
 
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let bin = git_bin().ok_or(t(S::GitMissing))?;
-    let out = Command::new(bin)
+    let out = crate::os::command(bin)
         .arg("--no-optional-locks")
         .arg("-C")
         .arg(dir)
@@ -962,7 +974,7 @@ pub fn apply_hunk(root: &Path, file: &FileDiff, hi: usize, stage: bool) -> Resul
         }
     }
     let patch = hunk_patch(file, hi).ok_or_else(|| "invalid hunk".to_string())?;
-    let mut cmd = Command::new("git");
+    let mut cmd = crate::os::command("git");
     cmd.current_dir(root)
         .args(["apply", "--unidiff-zero", if stage { "--cached" } else { "--reverse" }, "-"])
         .stdin(Stdio::piped())

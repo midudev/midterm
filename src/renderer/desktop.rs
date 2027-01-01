@@ -1,9 +1,11 @@
-//! Linux y WSLg: Vulkan con wgpu si hay aceleración, softbuffer por CPU en los demás casos.
+//! Vulkan en Linux y WSLg, Direct3D 12 en Windows. Los dos comparten la ruta de CPU.
 //! La ruta por CPU repinta solo las baldosas que cambian.
 //!
 //! Lo que en macOS anima Core Animation sin frames (el parpadeo del cursor, los indicadores de
 //! actividad) aquí pide un frame en cada cambio (`settle` y `trim`).
 
+#[cfg_attr(target_os = "linux", path = "linux/gpu.rs")]
+#[cfg_attr(windows, path = "windows/gpu.rs")]
 mod gpu;
 
 use std::num::NonZeroU32;
@@ -32,7 +34,7 @@ pub struct Renderer {
     window: Arc<Window>,
     gpu: Option<Box<gpu::Gpu>>,
     surface: Option<Shown>,
-    x11: bool,
+    expose_full: bool,
     exposed: bool,
     requested: std::cell::Cell<bool>,
     size: (usize, usize),
@@ -115,15 +117,15 @@ impl Renderer {
             _ => gpu::Gpu::new(window, mode == "gpu").map(Box::new),
         };
         if mode == "gpu" && gpu.is_none() {
-            eprintln!("midterm: Vulkan no disponible, usando CPU");
+            eprintln!("midterm: GPU no disponible, usando CPU");
         }
         let surface = gpu.is_none().then(|| cpu_surface(window)).transpose()?;
-        let x11 = window
-            .window_handle()
-            .is_ok_and(|h| matches!(h.as_raw(), RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)));
+        let expose_full = window.window_handle().is_ok_and(|h| {
+            matches!(h.as_raw(), RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_) | RawWindowHandle::Win32(_))
+        });
         let continuous_capture = std::env::var("MIDTERM_SCREENSHOT_NOW").is_ok();
         Ok(Renderer {
-            x11,
+            expose_full,
             exposed: false,
             requested: std::cell::Cell::new(false),
             continuous_capture,
@@ -147,7 +149,7 @@ impl Renderer {
     /// El frame ya viene en píxeles físicos: no hay nada que escalar.
     pub fn set_scale(&self, _scale: f64) {}
 
-    /// Las ventanas de Linux van siempre opacas (softbuffer no lleva transparencia).
+    /// Las ventanas de Linux y Windows van siempre opacas (softbuffer no lleva transparencia).
     pub fn set_opaque(&self, _opaque: bool) {}
 
     /// Guarda la imagen que dibuja `Frame::image` (RGBA premultiplicado, fila de arriba primero).
@@ -172,10 +174,10 @@ impl Renderer {
         }
     }
 
-    /// X11 puede perder el contenido de la ventana al taparla, aunque la memoria
+    /// X11 y Win32 pueden perder el contenido de la ventana al taparla, aunque la memoria
     /// compartida siga intacta. Al volver a verla se envía toda, sin volver a pintarla.
     pub fn expose(&mut self) {
-        self.exposed = self.x11;
+        self.exposed = self.expose_full;
     }
 
     /// Pinta el frame y lo enseña. False si no se pudo.
@@ -199,9 +201,9 @@ impl Renderer {
                 }
                 return shown;
             }
-            // Soltar Vulkan antes de conectar softbuffer a la ventana. Repetir el mismo
+            // Soltar la GPU antes de conectar softbuffer a la ventana. Repetir el mismo
             // frame por CPU y dejar de acumular las regiones pendientes de subir a la GPU.
-            eprintln!("midterm: fallo de Vulkan, usando CPU");
+            eprintln!("midterm: fallo de la GPU, usando CPU");
             self.gpu = None;
             self.glyphs.mask.dirty = None;
             self.glyphs.color.dirty = None;

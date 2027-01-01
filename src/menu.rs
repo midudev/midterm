@@ -6,10 +6,10 @@
 
 use crate::i18n::S;
 
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(target_os = "linux")]
-pub use linux::{install, rebuild, shortcut, show_about};
+#[cfg(any(windows, target_os = "linux"))]
+mod desktop;
+#[cfg(any(windows, target_os = "linux"))]
+pub use desktop::{install, rebuild, shortcut, show_about};
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -248,7 +248,7 @@ pub struct Menu {
 
 impl Menu {
     /// Las entradas con atajo, también las de los submenús: (tecla, modificadores, qué hace).
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     fn shortcuts(&self, out: &mut Vec<(&'static str, Mods, Target)>) {
         for e in &self.items {
             match e {

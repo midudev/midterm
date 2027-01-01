@@ -8,6 +8,11 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::Clipboard;
 
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::Clipboard;
+
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]

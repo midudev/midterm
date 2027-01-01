@@ -16,7 +16,7 @@
 //! micrófono en marcha.
 
 // En Linux no hay dictado ni navegador integrado (`linux.rs`, de relleno): sus tipos sobran.
-#![cfg_attr(target_os = "linux", allow(dead_code))]
+#![cfg_attr(any(windows, target_os = "linux"), allow(dead_code))]
 
 /// Trazas del dictado en el banco de pruebas (`MIDTERM_VOICE_LOG`); en la app, nada.
 macro_rules! vlog {
@@ -29,10 +29,10 @@ macro_rules! vlog {
 }
 pub(crate) use vlog;
 
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(target_os = "linux")]
-pub use linux::{open_url, Voice, AVAILABLE};
+#[cfg(any(windows, target_os = "linux"))]
+mod desktop;
+#[cfg(any(windows, target_os = "linux"))]
+pub use desktop::{open_url, Voice, AVAILABLE};
 
 #[cfg(target_os = "macos")]
 mod macos;

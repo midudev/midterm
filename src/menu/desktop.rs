@@ -1,4 +1,4 @@
-//! Linux: no hay una barra de menús común (GNOME no la tiene y cada escritorio la pone a su
+//! Linux y Windows: no hay una barra de menús común (GNOME no la tiene y cada escritorio la pone a su
 //! manera), así que de los menús quedan sus atajos de teclado, con Ctrl+Mayús donde macOS lleva
 //! ⌘ (ver `os::app_mods`), y el resto está en la paleta de órdenes.
 //!

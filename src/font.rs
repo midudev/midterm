@@ -15,12 +15,20 @@ mod linux;
 #[cfg(target_os = "linux")]
 use linux as sys;
 
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as sys;
+
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
 use macos as sys;
 
+#[cfg(target_os = "macos")]
 use sys::system;
+#[cfg(any(windows, target_os = "linux"))]
+mod system;
 
 pub const REGULAR: u8 = 0;
 pub const BOLD: u8 = 1;
@@ -278,6 +286,17 @@ pub use sys::{main_display_scale, monospace_families};
 
 /// Carga de las fuentes en otro hilo mientras AppKit arranca: son unos 45 ms que, hechos en el
 /// hilo principal, retrasan el primer frame.
+#[cfg(windows)]
+mod preload {
+    // Los objetos de DirectWrite de crossfont no son Send. El DPI lo da la
+    // ventana, así que las fuentes se crean en su hilo, una sola vez.
+    pub fn start(_spec: impl FnOnce() -> Option<(Option<String>, f32, f32, f32)> + Send + 'static) {}
+    pub fn take(_: Option<&str>, _: f32, _: f32, _: f32) -> Option<super::Fonts> {
+        None
+    }
+}
+
+#[cfg(unix)]
 mod preload {
     use std::sync::Mutex;
     use std::thread::JoinHandle;

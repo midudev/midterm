@@ -6,6 +6,11 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::pick;
 
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::pick;
+
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]

@@ -13,9 +13,8 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Write;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use winit::event_loop::EventLoopProxy;
@@ -114,7 +113,7 @@ fn register(exe: &Path) -> Vec<Agent> {
         if !needs(&done, a.bin, exe) {
             continue;
         }
-        let Some(bin) = dirs.iter().map(|d| d.join(a.bin)).find(|p| p.is_absolute() && crate::home::is_exec(p)) else {
+        let Some(bin) = crate::home::find_bin(&dirs, a.bin) else {
             continue;
         };
         if log.is_none() {
@@ -142,7 +141,7 @@ fn register(exe: &Path) -> Vec<Agent> {
 fn run(exe: &Path, args: &[&str], path: &std::ffi::OsStr, mut out: &File) -> bool {
     let _ = writeln!(out, "$ {} {}", exe.display(), args.join(" "));
     let (Ok(stdout), Ok(stderr)) = (out.try_clone(), out.try_clone()) else { return false };
-    let mut cmd = Command::new(exe);
+    let mut cmd = crate::os::command(exe);
     cmd.args(args)
         .current_dir(config::home_dir())
         .env("PATH", path)
@@ -150,11 +149,10 @@ fn run(exe: &Path, args: &[&str], path: &std::ffi::OsStr, mut out: &File) -> boo
         // Sin terminal ni entrada: ninguna puede pararse a preguntar.
         .stdin(Stdio::null())
         .stdout(stdout)
-        .stderr(stderr)
-        .process_group(0);
+        .stderr(stderr);
     // Prioridad de segundo plano de macOS (CPU, disco y red al mínimo).
     ffi::proc::background(&mut cmd, None);
-    let Ok(mut child) = cmd.spawn() else {
+    let Ok((mut child, group)) = crate::os::ChildGroup::spawn(&mut cmd) else {
         let _ = writeln!(out, "→ no se pudo lanzar\n");
         return false;
     };
@@ -171,8 +169,7 @@ fn run(exe: &Path, args: &[&str], path: &std::ffi::OsStr, mut out: &File) -> boo
     }
     // El hijo tiene su propio grupo y aún no se ha recogido, así que su ID no se ha podido
     // reutilizar.
-    let _ = rustix::process::kill_process_group(rustix::process::Pid::from_child(&child), rustix::process::Signal::KILL);
-    let _ = child.wait();
+    group.terminate(&mut child);
     let _ = writeln!(out, "→ cortada por tardar demasiado\n");
     false
 }

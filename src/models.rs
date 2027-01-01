@@ -8,7 +8,7 @@
 //!   instante) y se refrescan en segundo plano.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, SystemTime};
 
 use crate::agents::Agent;
@@ -80,12 +80,7 @@ pub fn fetch_cli_models(agent: Agent) -> Option<Vec<ModelOption>> {
         _ => return None,
     };
     let exe = find_bin(bin);
-    let out = Command::new(exe)
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+    let out = crate::os::command(exe).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -111,13 +106,7 @@ pub fn fetch_cli_models(agent: Agent) -> Option<Vec<ModelOption>> {
 }
 
 fn find_bin(bin: &str) -> PathBuf {
-    for dir in crate::home::bin_dirs() {
-        let p = dir.join(bin);
-        if crate::home::is_exec(&p) {
-            return p;
-        }
-    }
-    PathBuf::from(bin)
+    crate::home::find_bin(&crate::home::bin_dirs(), bin).unwrap_or_else(|| PathBuf::from(bin))
 }
 
 fn load_cache(agent: Agent) -> Vec<ModelOption> {

@@ -1,4 +1,4 @@
-//! Linux: no hay un reconocimiento de voz del sistema al que pedírselo, así que no se dicta. El
+//! Linux y Windows: no hay un reconocimiento de voz del sistema al que pedírselo, así que no se dicta. El
 //! botón del micrófono no sale (`AVAILABLE`); si se pide igual (un atajo), se dice que no hay.
 
 use std::sync::atomic::AtomicU32;

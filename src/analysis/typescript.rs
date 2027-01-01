@@ -2,7 +2,7 @@
 use super::{Job, Report};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -25,6 +25,9 @@ impl Service {
             .filter(|p| !p.starts_with(&root) && !p.components().any(|c| c.as_os_str() == "node_modules"))
             .collect();
         let outside = |p: PathBuf| p.canonicalize().ok().filter(|p| !p.starts_with(&root));
+        #[cfg(windows)]
+        let node = dirs.iter().filter_map(|p| outside(p.join("node.exe"))).find(|p| p.is_file())?;
+        #[cfg(unix)]
         let node = dirs.iter().filter_map(|p| outside(p.join("node"))).find(|p| crate::home::is_exec(p))?;
         const TYPESCRIPT: &str = "node_modules/typescript/lib/typescript.js";
         let paths = [
@@ -35,10 +38,11 @@ impl Service {
         let ts = dirs
             .iter()
             .filter_map(|dir| dir.parent().map(|p| p.join("lib")))
+            .chain(dirs.iter().cloned().filter(|_| cfg!(windows)))
             .chain(paths.map(PathBuf::from))
             .filter_map(|p| outside(p.join(TYPESCRIPT)))
             .find(|p| p.is_file())?;
-        let mut child = Command::new(node)
+        let mut child = crate::os::command(node)
             .current_dir("/")
             .env_remove("NODE_OPTIONS")
             .env_remove("NODE_PATH")

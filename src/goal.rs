@@ -151,8 +151,8 @@ pub fn read_antigravity(q: &AgyQuery) -> Option<String> {
     }
     let uri = format!("file:{}?mode=ro", q.db.display());
     let sql = format!("select title from conversation_summaries where conversation_id = '{}' limit 1", q.id);
-    let out = std::process::Command::new("/usr/bin/sqlite3")
-        .args(["-init", "/dev/null", "-readonly", "-json", &uri, &sql])
+    let out = crate::os::sqlite()
+        .args([&uri, &sql])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()
@@ -166,6 +166,20 @@ pub fn read_antigravity(q: &AgyQuery) -> Option<String> {
 
 /// Base `conversation_summaries.db` e id de la conversación que mantiene abierta alguno de estos
 /// procesos de Antigravity (su fichero `presence/<id>.lock`).
+#[cfg(windows)]
+fn antigravity_session(pids: &[i32]) -> Option<(PathBuf, String)> {
+    let root = crate::config::home_dir().join(".gemini");
+    ["antigravity-cli", "antigravity"].into_iter().find_map(|app| {
+        let presence = root.join(app).join("presence");
+        std::fs::read_dir(presence).ok()?.flatten().find_map(|entry| {
+            let path = entry.path();
+            let (db, id) = antigravity_lock(&path)?;
+            (db.is_file() && ffi::proc::file_in_use_by(&path, pids)).then_some((db, id))
+        })
+    })
+}
+
+#[cfg(unix)]
 fn antigravity_session(pids: &[i32]) -> Option<(PathBuf, String)> {
     pids.iter().find_map(|&pid| {
         ffi::proc::open_files(pid).into_iter().find_map(|path| {

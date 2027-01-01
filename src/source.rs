@@ -2,6 +2,7 @@
 
 use std::io::Read;
 use std::ops::Range;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -20,6 +21,9 @@ pub fn supported(path: &Path) -> bool {
 /// Lee en el hilo de carga. El límite también se aplica si el fichero crece durante la lectura.
 pub fn load(path: &Path, lang: &Lang) -> Result<Source, String> {
     const LIMIT: u64 = 32 << 20;
+    #[cfg(windows)]
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
     let file =
         std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path).map_err(|e| e.to_string())?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
@@ -44,6 +48,9 @@ pub fn load(path: &Path, lang: &Lang) -> Result<Source, String> {
 
 /// Se puede escribir (si no, el visor lo abre de solo lectura).
 pub fn writable(path: &Path) -> bool {
+    #[cfg(windows)]
+    return std::fs::OpenOptions::new().write(true).open(path).is_ok();
+    #[cfg(unix)]
     rustix::fs::access(path, rustix::fs::Access::WRITE_OK).is_ok()
 }
 

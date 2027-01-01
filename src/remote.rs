@@ -16,12 +16,17 @@ pub mod screen;
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
+#[cfg(windows)]
+use std::net::UdpSocket as Wake;
+#[cfg(unix)]
 use std::os::fd::AsFd;
-use std::os::unix::net::UnixStream;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream as Wake;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Weak};
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use serde_json::{json, Value};
 use winit::event_loop::EventLoopProxy;
@@ -59,13 +64,41 @@ pub struct Saved {
 }
 
 fn saved_path() -> PathBuf {
-    crate::config::data_dir().join("remote.json")
+    crate::config::data_dir().join(if cfg!(windows) { "remote.dat" } else { "remote.json" })
 }
 
 pub fn load() -> io::Result<Saved> {
     load_from(&saved_path())
 }
 
+#[cfg(windows)]
+fn load_from(path: &Path) -> io::Result<Saved> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const REPARSE_POINT: u32 = 0x400;
+    let file = match std::fs::OpenOptions::new().read(true).custom_flags(OPEN_REPARSE_POINT).open(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Saved::default()),
+        other => other?,
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.file_attributes() & REPARSE_POINT != 0 || meta.len() > 32768 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let mut bytes = Vec::new();
+    file.take(32768).read_to_end(&mut bytes)?;
+    Ok(serde_json::from_slice(&ffi::win32::remote::unprotect(&bytes)?)?)
+}
+
+#[cfg(windows)]
+fn wake_pair() -> io::Result<(Wake, Wake)> {
+    let sender = Wake::bind(("127.0.0.1", 0))?;
+    let receiver = Wake::bind(("127.0.0.1", 0))?;
+    receiver.connect(sender.local_addr()?)?;
+    sender.connect(receiver.local_addr()?)?;
+    Ok((sender, receiver))
+}
+
+#[cfg(unix)]
 fn load_from(path: &Path) -> io::Result<Saved> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)
@@ -89,12 +122,14 @@ pub fn save(s: &Saved) -> io::Result<()> {
 }
 
 fn save_to(path: &Path, s: &Saved) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
     let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    crate::os::private_dir().create(dir)?;
     // Fichero exclusivo 0600 en el mismo volumen. Nunca se trunca ni se sigue un temporal previo.
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    #[cfg(unix)]
     serde_json::to_writer_pretty(&mut tmp, s)?;
+    #[cfg(windows)]
+    tmp.write_all(&ffi::win32::remote::protect(&serde_json::to_vec(s)?)?)?;
     tmp.as_file().sync_all()?;
     tmp.persist(path)?;
     Ok(())
@@ -172,7 +207,7 @@ enum Cmd {
 pub struct Remote {
     _lifetime: Arc<()>,
     tx: mpsc::Sender<Cmd>,
-    wake: UnixStream,
+    wake: Wake,
     pub key: Key,
     pub relay: String,
     pub link: LinkState,
@@ -180,6 +215,7 @@ pub struct Remote {
     /// El estado de las sesiones que tienen los móviles (para no repetirlo).
     pub sent_state: String,
     /// `caffeinate`: el Mac no se duerme solo mientras esté activo.
+    #[cfg(target_os = "macos")]
     awake: Option<std::process::Child>,
 }
 
@@ -189,13 +225,17 @@ impl Remote {
             return None;
         }
         let (tx, rx) = mpsc::channel();
-        let (wake, wake_rx) = UnixStream::pair().ok()?;
+        #[cfg(unix)]
+        let (wake, wake_rx) = Wake::pair().ok()?;
+        #[cfg(windows)]
+        let (wake, wake_rx) = wake_pair().ok()?;
         wake.set_nonblocking(true).ok()?;
         wake_rx.set_nonblocking(true).ok()?;
         let (k, url) = (key.clone(), relay.clone());
         let lifetime = Arc::new(());
         let link = Arc::downgrade(&lifetime);
         std::thread::Builder::new().name("remote".into()).spawn(move || run(proxy, k, url, rx, wake_rx, link)).ok()?;
+        #[cfg(target_os = "macos")]
         let awake = std::process::Command::new("/usr/bin/caffeinate")
             .args(["-i", "-w", &std::process::id().to_string()])
             .stdin(std::process::Stdio::null())
@@ -212,13 +252,17 @@ impl Remote {
             link: LinkState::Connecting,
             phones: Vec::new(),
             sent_state: String::new(),
+            #[cfg(target_os = "macos")]
             awake,
         })
     }
 
     fn cmd(&self, c: Cmd) {
         if self.tx.send(c).is_ok() {
+            #[cfg(unix)]
             let _ = (&self.wake).write(&[1]);
+            #[cfg(windows)]
+            let _ = self.wake.send(&[1]);
         }
     }
 
@@ -253,6 +297,7 @@ impl Remote {
 impl Drop for Remote {
     fn drop(&mut self) {
         self.cmd(Cmd::Stop);
+        #[cfg(target_os = "macos")]
         if let Some(mut c) = self.awake.take() {
             let _ = c.kill();
             let _ = c.wait();
@@ -261,6 +306,12 @@ impl Drop for Remote {
 }
 
 /// El nombre del Mac («MacBook Pro de …»), para el móvil.
+#[cfg(not(target_os = "macos"))]
+pub fn computer_name() -> String {
+    crate::os::hostname()
+}
+
+#[cfg(target_os = "macos")]
 pub fn computer_name() -> String {
     std::process::Command::new("/usr/sbin/scutil")
         .args(["--get", "ComputerName"])
@@ -277,20 +328,13 @@ struct Net {
     proxy: EventLoopProxy<UserEvent>,
     key: Key,
     rx: mpsc::Receiver<Cmd>,
-    wake: UnixStream,
+    wake: Wake,
     views: HashMap<String, (Mirror, Instant)>,
     peers: Peers,
     stop: bool,
 }
 
-fn run(
-    proxy: EventLoopProxy<UserEvent>,
-    key: Key,
-    relay: String,
-    rx: mpsc::Receiver<Cmd>,
-    wake: UnixStream,
-    link: Weak<()>,
-) {
+fn run(proxy: EventLoopProxy<UserEvent>, key: Key, relay: String, rx: mpsc::Receiver<Cmd>, wake: Wake, link: Weak<()>) {
     let mut net = Net { link, proxy, key, rx, wake, views: HashMap::new(), peers: Peers::default(), stop: false };
     let room = net.key.room();
     let url = format!("{relay}/ws/{room}?role=host");
@@ -345,6 +389,14 @@ impl Net {
 
     /// Espera a que llegue algo del relé o de la App, como mucho `timeout`. Devuelve si el
     /// relé tiene algo que leer.
+    #[cfg(windows)]
+    fn wait(&self, ws: Option<&Ws>, timeout: Duration) -> (bool, bool) {
+        let ready = ffi::win32::remote::wait(&self.wake, ws.map(|s| (s.tcp(), s.wants_write())), timeout);
+        while self.wake.recv(&mut [0u8; 64]).is_ok() {}
+        ready
+    }
+
+    #[cfg(unix)]
     fn wait(&self, ws: Option<&Ws>, timeout: Duration) -> (bool, bool) {
         let ts = Timespec { tv_sec: timeout.as_secs() as i64, tv_nsec: timeout.subsec_nanos() as i64 };
         let mut wake_buf = [0u8; 64];
@@ -545,6 +597,25 @@ impl Net {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn private_windows_settings_and_wake() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("remote.dat");
+        let saved = Saved { on: true, key: Some("example".into()), relay: None };
+        assert!(!load_from(&file).unwrap().on);
+        save_to(&file, &saved).unwrap();
+        assert!(!std::fs::read(&file).unwrap().windows(7).any(|s| s == b"example"));
+        assert_eq!(load_from(&file).unwrap().key, saved.key);
+        std::fs::write(&file, b"{}").unwrap();
+        assert!(load_from(&file).is_err());
+        let (tx, rx) = wake_pair().unwrap();
+        tx.send(&[1]).unwrap();
+        let _ = ffi::win32::remote::wait(&rx, None, Duration::from_secs(2));
+        rx.set_nonblocking(true).unwrap();
+        assert_eq!(rx.recv(&mut [0u8; 1]).unwrap(), 1);
+    }
+
     #[test]
     fn pairing_link_carries_the_key_after_the_hash() {
         let k = Key::from_b64("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8").unwrap();
@@ -563,6 +634,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn private_atomic_settings_only() {
         use std::os::unix::fs::{symlink, PermissionsExt};
         let dir = tempfile::tempdir().unwrap();

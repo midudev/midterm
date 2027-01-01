@@ -568,8 +568,8 @@ fn junie(path: &Path, rd: &mut Lines) -> Vec<Task> {
 
 /// Lo que devuelve `sqlite3 -json` para la consulta, en solo lectura. Vacío si falla.
 fn sqlite(uri: &str, query: &str) -> Vec<HashMap<String, Value>> {
-    let out = std::process::Command::new("/usr/bin/sqlite3")
-        .args(["-init", "/dev/null", "-readonly", "-json", uri, query])
+    let out = crate::os::sqlite()
+        .args([uri, query])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output();

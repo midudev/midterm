@@ -367,7 +367,8 @@ impl App {
             if let Key::Character(k) = ev.key_without_modifiers().as_ref() {
                 let key = k.to_lowercase();
                 if matches!(key.as_str(), "z" | "y" | "/")
-                    || (cfg!(target_os = "linux") && matches!(key.as_str(), "s" | "a" | "c" | "x" | "v" | "f"))
+                    || (cfg!(any(windows, target_os = "linux"))
+                        && matches!(key.as_str(), "s" | "a" | "c" | "x" | "v" | "f"))
                 {
                     if key == "f" {
                         return self.page_find(None);

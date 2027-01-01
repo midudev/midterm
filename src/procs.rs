@@ -151,7 +151,7 @@ impl Sampler {
     /// leer puertos, `cwd`, huella física ni argumentos que se descartarían.
     fn warmup(&mut self) {
         let now = Instant::now();
-        let me = rustix::process::getuid().as_raw();
+        let me = ffi::proc::current_uid();
         let mut cpu_ns = HashMap::new();
         for pid in ffi::proc::all_pids() {
             let Some(task) = ffi::proc::task(pid as i32) else { continue };
@@ -168,7 +168,7 @@ impl Sampler {
     fn read(&mut self) -> Snapshot {
         let now = Instant::now();
         let elapsed = self.at.map(|t| now.duration_since(t).as_nanos() as f64).filter(|e| *e > 0.0);
-        let me = rustix::process::getuid().as_raw();
+        let me = ffi::proc::current_uid();
         let mut raw = Vec::new();
         for pid in ffi::proc::all_pids() {
             // En macOS falla con los procesos de otros usuarios.

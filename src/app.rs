@@ -72,7 +72,7 @@ struct Gfx {
 
 impl Gfx {
     fn request_redraw(&self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         self.renderer.expect_redraw();
         self.window.request_redraw();
     }
@@ -218,7 +218,7 @@ pub struct App {
     active: usize,
     next_id: usize,
     mods: ModifiersState,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     ctrl_shift: bool,
     lalt: bool,
     ralt: bool,
@@ -496,7 +496,7 @@ impl App {
             active: 0,
             next_id: 1,
             mods: ModifiersState::empty(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             ctrl_shift: false,
             lalt: false,
             ralt: false,
@@ -1139,11 +1139,14 @@ impl App {
             cwd,
             shell: self.cfg.shell.clone(),
             integration: self.cfg.shell_integration,
+            #[cfg(unix)]
             prompt: self.cfg.prompt != "shell",
+            #[cfg(unix)]
             autosuggest: self.cfg.autosuggest,
             scrollback: self.cfg.scrollback,
             cursor: cursor_shape(&self.cfg),
             cursor_blink: self.cfg.cursor_blink,
+            #[cfg(unix)]
             dark: self.theme.dark,
             restore,
         };
@@ -4757,7 +4760,7 @@ impl ApplicationHandler<UserEvent> for App {
         match event {
             WindowEvent::CloseRequested => self.close_window(),
             WindowEvent::RedrawRequested => {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(windows, target_os = "linux"))]
                 if let Some(g) = &mut self.gfx {
                     g.renderer.redraw_requested();
                 }
@@ -4794,7 +4797,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Occluded(o) => {
                 self.occluded = o && !bench::ignore_occlusion();
                 if !o {
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(windows, target_os = "linux"))]
                     if let Some(g) = &mut self.gfx {
                         g.renderer.expose();
                     }
@@ -4834,7 +4837,7 @@ impl ApplicationHandler<UserEvent> for App {
             },
             WindowEvent::ModifiersChanged(m) => {
                 let had_cmd = self.cmd_held();
-                #[cfg(target_os = "linux")]
+                #[cfg(any(windows, target_os = "linux"))]
                 {
                     self.ctrl_shift = m.state() == (ModifiersState::CONTROL | ModifiersState::SHIFT);
                 }
@@ -4854,7 +4857,7 @@ impl ApplicationHandler<UserEvent> for App {
                 // En Linux los atajos de los menús llegan aquí (en macOS, a la barra de menús).
                 match crate::menu::shortcut(&event, self.mods) {
                     // Ctrl+Mayús+Z en el editor es rehacer. Super+Z sigue siendo deshacer.
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(windows, target_os = "linux"))]
                     Some(crate::menu::MenuAction::Undo)
                         if self.ctrl_shift && self.active_reader().is_some_and(|d| d.focused && d.editing()) =>
                     {
@@ -5490,7 +5493,7 @@ impl App {
                     Some("pixels") => {
                         if let Some(path) = it.next().map(str::to_string) {
                             self.occluded = false;
-                            #[cfg(target_os = "linux")]
+                            #[cfg(any(windows, target_os = "linux"))]
                             if let Some(g) = &mut self.gfx {
                                 g.renderer.request_capture();
                             }

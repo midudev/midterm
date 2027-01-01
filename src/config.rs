@@ -180,6 +180,9 @@ pub fn config_dir() -> PathBuf {
     if let Some(x) = std::env::var_os("XDG_CONFIG_HOME") {
         return PathBuf::from(x).join("midterm");
     }
+    #[cfg(windows)]
+    return platform::config_dir();
+    #[cfg(unix)]
     home_dir().join(".config").join("midterm")
 }
 

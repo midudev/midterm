@@ -770,6 +770,7 @@ pub fn reveal(path: &Path, open: bool) {
 /// guion que el sistema pasa al Terminal (`.command`, `.tool`, `.terminal`), un ejecutable (el
 /// Finder lo abre en el Terminal) o una referencia que abre otra cosa (`.webloc`, `.desktop`…).
 pub fn launches(path: &Path) -> bool {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     const EXT: [&str; 18] = [
         "app",
@@ -792,9 +793,43 @@ pub fn launches(path: &Path) -> bool {
         "appimage",
     ];
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    #[cfg(windows)]
+    if matches!(
+        ext.as_deref(),
+        Some(
+            "exe"
+                | "cmd"
+                | "bat"
+                | "com"
+                | "ps1"
+                | "vbs"
+                | "vbe"
+                | "msi"
+                | "msp"
+                | "msix"
+                | "lnk"
+                | "url"
+                | "hta"
+                | "js"
+                | "jse"
+                | "wsf"
+                | "wsh"
+                | "scr"
+                | "pif"
+                | "cpl"
+                | "reg"
+                | "msc"
+                | "scf"
+        )
+    ) {
+        return true;
+    }
     if ext.is_some_and(|e| EXT.contains(&e.as_str())) {
         return true;
     }
+    #[cfg(windows)]
+    return false;
+    #[cfg(unix)]
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
@@ -1132,12 +1167,14 @@ mod tests {
 
     #[test]
     fn what_would_run_is_only_shown() {
+        #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("midterm-launches-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (doc, script) = (dir.join("notes.txt"), dir.join("build"));
+        let (doc, script) = (dir.join("notes.txt"), dir.join(if cfg!(windows) { "build.cmd" } else { "build" }));
         std::fs::write(&doc, "x").unwrap();
         std::fs::write(&script, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(!launches(&doc) && !launches(&dir));
         assert!(launches(&script));

@@ -1,7 +1,7 @@
 //! Lo que se pinta: un `Frame` con rectángulos y glifos instanciados, en capas, y la caché de
 //! glifos (`Glyphs`) con sus atlas. Cada sistema lo enseña a su manera (`Renderer`): macOS con
-//! Metal y Core Animation (`macos.rs`), Linux por CPU con softbuffer (`linux.rs`). El pintado
-//! por CPU (`soft`) es el mismo en los dos.
+//! Metal y Core Animation (`macos.rs`), Linux con Vulkan y Windows con Direct3D 12.
+//! El pintado por CPU (`soft`) es el mismo en los tres.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -16,10 +16,10 @@ use crate::icons::Icon;
 
 mod soft;
 
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(target_os = "linux")]
-pub use linux::Renderer;
+#[cfg(any(windows, target_os = "linux"))]
+mod desktop;
+#[cfg(any(windows, target_os = "linux"))]
+pub use desktop::Renderer;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -107,7 +107,7 @@ fn trim(a: f32, b: f32, cut0: f32, cut1: f32) -> (f32, f32) {
 struct Sprite {
     layer: usize,
     /// Zona que ocupa la capa de Core Animation.
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     rect: [f32; 4],
     /// Sus pasos en `Frame::sprite_steps`.
     steps: std::ops::Range<usize>,
@@ -528,7 +528,7 @@ impl Hasher for GlyphHasher {
 /// puede darlos por subpíxel (pantallas LCD), y entonces el mayor engorda el trazo: la media.
 #[inline(always)]
 fn coverage(px: &[u8]) -> u8 {
-    if cfg!(target_os = "linux") {
+    if cfg!(any(windows, target_os = "linux")) {
         ((px[0] as u16 + px[1] as u16 + px[2] as u16) / 3) as u8
     } else {
         px[0].max(px[1]).max(px[2])

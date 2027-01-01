@@ -14,12 +14,17 @@
 //! Este módulo es el protocolo (JSON-RPC por líneas) y el socket; lo que hace cada herramienta
 //! lo decide la App en el hilo principal (`app/mcpglue.rs`), que contesta por `Reply`.
 
+#[cfg(windows)]
+use ffi::win32::ipc::{self, Pipe as Connection};
 use std::collections::{HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, BufWriter, Write};
+#[cfg(unix)]
 use std::os::fd::AsFd;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener, UnixStream as Connection};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock, Weak};
@@ -652,8 +657,33 @@ fn parse_error() -> Value {
 
 // ───────────────────────── El socket (dentro de midterm) ─────────────────────────
 
+#[cfg(windows)]
+pub fn start(proxy: EventLoopProxy<UserEvent>) {
+    let Ok(mut listener) = ipc::Listener::bind() else { return };
+    if std::thread::Builder::new()
+        .name("mcp".into())
+        .spawn(move || {
+            while let Ok(stream) = listener.accept() {
+                let proxy = proxy.clone();
+                let _ = std::thread::Builder::new().name("mcp-conn".into()).spawn(move || serve(stream, proxy));
+            }
+        })
+        .is_ok()
+    {
+        let _ = SOCKET.set(ipc::address(std::process::id()));
+    }
+}
+
+#[cfg(windows)]
+fn find_socket() -> Option<Connection> {
+    // No se abre una ruta arbitraria de MIDTERM_SOCKET. Solo canales del usuario
+    // creados por un antecesor, comprobando también su pid en el kernel.
+    ancestors(std::process::id()).into_iter().skip(1).find_map(|pid| Connection::connect(pid).ok())
+}
+
 /// Abre el socket y atiende a los agentes en otros hilos. Sin socket (no se puede crear), los
 /// paneles no llevan `MIDTERM_SOCKET` y el resto sigue igual.
+#[cfg(unix)]
 pub fn start(proxy: EventLoopProxy<UserEvent>) {
     let dir = temp_dir();
     clean_stale(&dir);
@@ -676,20 +706,23 @@ pub fn start(proxy: EventLoopProxy<UserEvent>) {
 
 /// La carpeta temporal de tu usuario (la de `TMPDIR`), preguntada al sistema: así la app y el
 /// puente dan con la misma aunque a uno le falte la variable.
+#[cfg(unix)]
 fn temp_dir() -> PathBuf {
     ffi::proc::user_temp_dir().unwrap_or_else(std::env::temp_dir)
 }
 
+#[cfg(unix)]
 fn socket_of(dir: &Path, pid: u32) -> PathBuf {
     dir.join(format!("midterm-{pid}.sock"))
 }
 
 /// El socket de la midterm en la que corre este proceso: el de `MIDTERM_SOCKET` o, si el agente
 /// no ha pasado la variable, el de su antecesor que sea midterm.
-fn find_socket() -> Option<UnixStream> {
+#[cfg(unix)]
+fn find_socket() -> Option<Connection> {
     // Solo un socket de tu usuario: sin `XDG_RUNTIME_DIR`, en Linux la carpeta es `/tmp`, y otro
     // usuario podría dejar ahí un `midterm-<pid>.sock` y hacerse pasar por midterm ante el agente.
-    let connect = |p: &Path| UnixStream::connect(p).ok().filter(|s| peer(s).is_some());
+    let connect = |p: &Path| Connection::connect(p).ok().filter(|s| peer(s).is_some());
     if let Some(s) = std::env::var_os(ENV).and_then(|p| connect(Path::new(&p))) {
         return Some(s);
     }
@@ -699,12 +732,14 @@ fn find_socket() -> Option<UnixStream> {
 
 /// Borra el socket (al salir).
 pub fn cleanup() {
+    #[cfg(unix)]
     if let Some(p) = socket_path() {
         let _ = std::fs::remove_file(p);
     }
 }
 
 /// Sockets de midterms que ya no existen (se cerraron sin `cleanup`: un fallo, `kill`).
+#[cfg(unix)]
 fn clean_stale(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
@@ -733,19 +768,23 @@ fn write_message(out: &Mutex<BufWriter<impl Write>>, msg: &Value) {
 
 /// Atiende una conexión (un agente) hasta que la cierra. Cada herramienta va en su hilo: los
 /// agentes piden varias a la vez y una captura no tiene por qué esperar a otra.
-fn serve(stream: UnixStream, proxy: EventLoopProxy<UserEvent>) {
+fn serve(stream: Connection, proxy: EventLoopProxy<UserEvent>) {
     let Some(pid) = peer(&stream) else { return };
     static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
     let client = Arc::new(Client::new(NEXT_CLIENT.fetch_add(1, Ordering::Relaxed), ancestors(pid)));
     serve_calls(stream, move |request, tool, args| dispatch(&proxy, &client, request, tool, args));
 }
 
-fn serve_calls(stream: UnixStream, dispatch: impl Fn(&Arc<Request>, &str, Value) -> Outcome + Clone + Send + 'static) {
+fn serve_calls(stream: Connection, dispatch: impl Fn(&Arc<Request>, &str, Value) -> Outcome + Clone + Send + 'static) {
     let Ok(read) = stream.try_clone() else { return };
     let out = Arc::new(Mutex::new(BufWriter::with_capacity(16 * 1024, stream)));
     let active = Arc::new(Mutex::new(HashMap::<Value, Arc<Request>>::new()));
     for line in BufReader::new(read).lines() {
         let Ok(line) = line else { break };
+        #[cfg(windows)]
+        if line == "\0" {
+            break;
+        }
         if line.trim().is_empty() {
             continue;
         }
@@ -1288,7 +1327,13 @@ fn navigate_report(pane: u64, state: &Value, busy: bool) -> String {
 }
 
 /// El pid de quien se conecta, si es de tu usuario.
-fn peer(s: &UnixStream) -> Option<u32> {
+#[cfg(windows)]
+fn peer(s: &Connection) -> Option<u32> {
+    s.peer()
+}
+
+#[cfg(unix)]
+fn peer(s: &Connection) -> Option<u32> {
     let (uid, pid) = ffi::proc::peer(s.as_fd())?;
     (uid == rustix::process::getuid().as_raw()).then_some(pid)
 }
@@ -1342,6 +1387,9 @@ pub fn bridge() -> i32 {
     let Ok(mut to_sock) = sock.try_clone() else { return 1 };
     std::thread::spawn(move || {
         let _ = std::io::copy(&mut std::io::stdin().lock(), &mut to_sock);
+        #[cfg(windows)]
+        let _ = to_sock.finish();
+        #[cfg(unix)]
         let _ = to_sock.shutdown(std::net::Shutdown::Write);
     });
     // Reenvía las capturas por trozos, sin esperar a tener una línea de varios MB en memoria.
@@ -1465,7 +1513,13 @@ mod tests {
 
     #[test]
     fn cancellation_wakes_the_current_step_and_does_not_run_the_rest() {
-        let (mut client, server) = UnixStream::pair().unwrap();
+        #[cfg(windows)]
+        let (mut client, server) = {
+            let mut listener = ipc::Listener::bind().unwrap();
+            (Connection::connect(std::process::id()).unwrap(), listener.accept().unwrap())
+        };
+        #[cfg(unix)]
+        let (mut client, server) = Connection::pair().unwrap();
         let (events, received) = mpsc::channel();
         let handler = std::thread::spawn(move || {
             serve_calls(server, move |request, tool, _| {
@@ -1490,7 +1544,11 @@ mod tests {
         assert_eq!(received.recv_timeout(Duration::from_secs(2)).unwrap(), "cancelled");
         let ping = json!({"jsonrpc":"2.0","id":9,"method":"ping"});
         writeln!(client, "{ping}").unwrap();
+        #[cfg(windows)]
+        client.finish().unwrap();
+        #[cfg(unix)]
         client.shutdown(std::net::Shutdown::Write).unwrap();
+        #[cfg(unix)]
         client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let responses = BufReader::new(client).lines().collect::<Result<Vec<_>, _>>().unwrap();
         assert_eq!(responses.len(), 1);
@@ -1916,6 +1974,9 @@ mod tests {
         let chain = ancestors(me);
         assert_eq!(chain[0], me);
         // SAFETY: getppid no falla.
+        #[cfg(unix)]
         assert_eq!(chain.get(1).copied(), Some(std::os::unix::process::parent_id()));
+        #[cfg(windows)]
+        assert_eq!(chain.get(1).copied(), parent(me));
     }
 }

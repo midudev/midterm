@@ -5,8 +5,20 @@
 //! en Linux, `/proc`. Una función nueva se añade en todas las versiones con la misma firma (lo
 //! que solo tenga sentido en un sistema, como `coalition` en macOS, se queda en el suyo).
 
+#[cfg(unix)]
 use std::ffi::CStr;
 use std::net::IpAddr;
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::*;
+
+#[cfg(unix)]
+pub fn current_uid() -> u32 {
+    // SAFETY: sin argumentos.
+    unsafe { libc::getuid() }
+}
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -87,6 +99,7 @@ pub enum Pressure {
 }
 
 /// La shell de tu usuario según el directorio de usuarios (`getpwuid`).
+#[cfg(unix)]
 pub fn login_shell() -> Option<String> {
     let mut pw = std::mem::MaybeUninit::<libc::passwd>::zeroed();
     let mut buf = vec![0 as libc::c_char; 16 * 1024];
@@ -110,11 +123,13 @@ mod tests {
     #[test]
     fn reads_our_own_process() {
         let me = std::process::id();
+        #[cfg(unix)]
         let parent = std::os::unix::process::parent_id();
         assert!(all_pids().contains(&me));
         let info = info(me as i32).unwrap();
+        #[cfg(unix)]
         assert_eq!(info.ppid, parent);
-        assert_eq!(info.uid, my_uid());
+        assert_eq!(info.uid, current_uid());
         assert!(!info.zombie && !info.stopped && !info.name.is_empty());
         let now_us = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros() as u64;
         assert!(info.start_us > 0 && info.start_us <= now_us + 1_000_000, "{} vs {now_us}", info.start_us);
@@ -122,34 +137,36 @@ mod tests {
         assert_eq!(task.info, info);
         assert!(task.resident > 0);
         assert!(footprint(me as i32).unwrap() > 0);
+        #[cfg(unix)]
         assert_eq!(cwd(me as i32), std::env::current_dir().ok());
-        assert!(path(me as i32).is_some_and(|p| p.starts_with('/')));
+        assert!(path(me as i32).is_some_and(|p| std::path::Path::new(&p).is_absolute()));
         let args = args(me as i32).unwrap();
-        assert!(args.exec.starts_with('/') && !args.argv.is_empty());
-        assert!(children(parent).contains(&me));
-        // SAFETY: sin argumentos.
-        let pgid = unsafe { libc::getpgrp() };
-        assert!(group(pgid).contains(&(me as i32)));
+        assert!(std::path::Path::new(&args.exec).is_absolute() && !args.argv.is_empty());
+        assert!(children(info.ppid).contains(&me));
+        #[cfg(unix)]
+        {
+            // SAFETY: sin argumentos.
+            let pgid = unsafe { libc::getpgrp() };
+            assert!(group(pgid).contains(&(me as i32)));
+        }
         assert!(cpu_times().is_some_and(|c| c.busy + c.idle > 0));
         assert!(memory().is_some_and(|m| m.total > 0 && m.used <= m.total));
         let _ = pressure();
+        #[cfg(unix)]
         assert!(login_shell().is_some_and(|s| s.starts_with('/')));
     }
 
-    fn my_uid() -> u32 {
-        // SAFETY: sin argumentos.
-        unsafe { libc::getuid() }
-    }
-
     #[test]
+    #[cfg(unix)]
     fn knows_who_is_on_the_other_side_of_a_socket() {
         use std::os::fd::AsFd;
         let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
         let me = std::process::id();
-        assert_eq!(peer(a.as_fd()), Some((my_uid(), me)));
+        assert_eq!(peer(a.as_fd()), Some((current_uid(), me)));
     }
 
     #[test]
+    #[cfg(unix)]
     fn lists_our_own_open_files() {
         let path = std::env::temp_dir().join(format!("midterm-ffi-open-{}.tmp", std::process::id()));
         let _f = std::fs::File::create(&path).unwrap();
@@ -171,7 +188,12 @@ mod tests {
 
     #[test]
     fn background_children_still_run() {
+        #[cfg(unix)]
         let mut cmd = std::process::Command::new("true");
+        #[cfg(windows)]
+        let mut cmd = std::process::Command::new("cmd.exe");
+        #[cfg(windows)]
+        cmd.args(["/d", "/c", "exit 0"]);
         background(&mut cmd, Some(10));
         let status = cmd.status().unwrap();
         assert!(status.success(), "{status:?}");

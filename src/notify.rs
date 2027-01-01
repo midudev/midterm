@@ -9,6 +9,11 @@ mod linux;
 #[cfg(target_os = "linux")]
 use linux as sys;
 
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as sys;
+
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]

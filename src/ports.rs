@@ -172,7 +172,7 @@ pub fn scan(cache: &mut HashMap<(u32, u16), Option<Http>>) -> Vec<Port> {
 
 fn listeners() -> Vec<Port> {
     let procs = os::processes();
-    let me = rustix::process::getuid().as_raw();
+    let me = ffi::proc::current_uid();
     let parent: HashMap<u32, u32> = procs.iter().map(|p| (p.pid, p.ppid)).collect();
     let mut out: Vec<Port> = Vec::new();
     for p in procs.iter().filter(|p| p.uid == me && p.pid != 0) {
@@ -411,6 +411,10 @@ fn decode_chunked(mut s: &str) -> Option<String> {
 
 /// Para un proceso con SIGTERM (como `kill`).
 /// Pide al proceso que termine (`SIGTERM`) o, con `force`, lo mata (`SIGKILL`).
+#[cfg(windows)]
+pub use ffi::proc::stop;
+
+#[cfg(unix)]
 pub fn stop(pid: u32, force: bool) -> bool {
     use rustix::process::{kill_process, Pid, Signal};
     let sig = if force { Signal::KILL } else { Signal::TERM };
@@ -448,6 +452,9 @@ pub fn system_binary(path: &str) -> bool {
 }
 
 fn is_system(path: &str) -> bool {
+    #[cfg(windows)]
+    return std::path::Path::new(path).starts_with(platform::system32());
+    #[cfg(unix)]
     ["/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/", "/Library/Apple/"].iter().any(|p| path.starts_with(p))
 }
 
@@ -744,6 +751,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn stop_releases_the_port_even_as_a_zombie() {
         // La shell hereda el socket en stderr y confirma SIGTERM por stdout. El segundo
         // read la mantiene viva si la señal interrumpe el primero; ambos acaban al cerrar stdin.
@@ -893,7 +901,11 @@ mod tests {
 
     #[test]
     fn system_and_probe_lists() {
+        #[cfg(windows)]
+        assert!(is_system(&platform::system32().join("cmd.exe").to_string_lossy()));
+        #[cfg(unix)]
         assert!(is_system("/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter"));
+        #[cfg(unix)]
         assert!(is_system("/usr/libexec/rapportd"));
         assert!(!is_system("/opt/homebrew/bin/node"));
         assert!(!probe_allowed(6379) && !probe_allowed(5432) && probe_allowed(3000) && probe_allowed(5173));

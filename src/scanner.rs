@@ -48,6 +48,8 @@ pub fn parse_mark(uri: &str) -> Option<(u64, Option<&str>)> {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScanEvent {
+    #[cfg(windows)]
+    Directory(std::path::PathBuf),
     PromptStart(u64),
     // `133;B`: aquí empieza lo que escribe el usuario. `at` es la posición en `out` en ese momento,
     // para leer el cursor justo ahí aunque en el mismo trozo venga más salida.
@@ -416,6 +418,19 @@ impl Scanner {
                 self.next_id += 1;
                 self.current = id;
                 self.open_mark(out);
+                #[cfg(windows)]
+                if let Some((key, path)) = args
+                    .strip_prefix(b"k=")
+                    .and_then(|s| std::str::from_utf8(s).ok())
+                    .and_then(|s| s.split_once(";cwd="))
+                {
+                    if self.key.as_deref() == Some(key.as_bytes())
+                        && std::path::Path::new(path).is_absolute()
+                        && !path.contains(char::is_control)
+                    {
+                        events.push(ScanEvent::Directory(path.into()));
+                    }
+                }
                 events.push(ScanEvent::PromptStart(id));
             },
             // Solo dentro de un prompt marcado: la marca sigue abierta para el comando que se escriba.

@@ -15,6 +15,9 @@
 pub mod alloc;
 pub mod proc;
 
+#[cfg(windows)]
+pub mod win32;
+
 // Solo en Linux: lo que en macOS da AppKit.
 #[cfg(target_os = "linux")]
 pub mod clipboard;

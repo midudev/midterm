@@ -1181,6 +1181,7 @@ dependencies = [
  "tree-sitter-typescript",
  "unicode-width",
  "wgpu",
+ "windows",
  "winit",
 ]
 
@@ -1202,6 +1203,8 @@ dependencies = [
  "objc2-user-notifications 0.3.2",
  "raw-window-handle",
  "rustix 1.1.6",
+ "windows",
+ "windows-sys 0.61.2",
  "yeslogic-fontconfig-sys",
 ]
 

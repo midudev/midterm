@@ -1,4 +1,4 @@
-//! Linux: la ventana con las decoraciones del escritorio (en Wayland sin ellas, las que dibuja
+//! Linux y Windows: la ventana con las decoraciones del escritorio (en Wayland sin ellas, las que dibuja
 //! winit). No hay botones que colocar ni animaciones que quitar.
 
 use winit::window::{Window, WindowAttributes};
@@ -6,13 +6,22 @@ use winit::window::{Window, WindowAttributes};
 use crate::config::Config;
 
 /// El nombre con el que el escritorio agrupa las ventanas y busca su icono (`midterm.desktop`).
+#[cfg(target_os = "linux")]
 const APP_ID: &str = "midterm";
 
+#[cfg(target_os = "linux")]
 pub fn window_attrs(attrs: WindowAttributes, _cfg: &Config) -> WindowAttributes {
     use winit::platform::wayland::WindowAttributesExtWayland;
     use winit::platform::x11::WindowAttributesExtX11;
     let attrs = WindowAttributesExtWayland::with_name(attrs, APP_ID, "");
     WindowAttributesExtX11::with_name(attrs, APP_ID, APP_ID)
+}
+
+#[cfg(windows)]
+pub fn window_attrs(attrs: WindowAttributes, _cfg: &Config) -> WindowAttributes {
+    use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
+    let icon = winit::window::Icon::from_resource(1, None).ok();
+    attrs.with_class_name("Midterm").with_taskbar_icon(icon.clone()).with_window_icon(icon)
 }
 
 pub fn apply_config(_window: &Window, _cfg: &Config) {}
@@ -47,23 +56,23 @@ pub fn window_number(_window: &Window) -> Option<isize> {
 
 #[cfg(feature = "bench")]
 pub fn shot(_number: isize) -> Result<(usize, usize, Vec<u8>), &'static str> {
-    Err("no disponible en Linux")
+    Err("no disponible en este sistema")
 }
 
 #[cfg(feature = "bench")]
 pub fn window_shot(_window: &Window, _path: &str) {
-    eprintln!("shot: no disponible en Linux (usa pixels)");
+    eprintln!("shot: no disponible en este sistema (usa pixels)");
 }
 
 /// Pruebas: las teclas se mandan desde fuera (`xdotool`, `wtype`).
 #[cfg(feature = "bench")]
 pub fn send_key(_window: &Window, _key: &str, _mods: &str) {
-    eprintln!("webkey: no disponible en Linux");
+    eprintln!("webkey: no disponible en este sistema");
 }
 
 #[cfg(feature = "bench")]
 pub fn send_click(_window: &Window, _x: f64, _y: f64) {
-    eprintln!("webclick: no disponible en Linux");
+    eprintln!("webclick: no disponible en este sistema");
 }
 
 #[cfg(feature = "bench")]

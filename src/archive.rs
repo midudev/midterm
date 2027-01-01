@@ -12,9 +12,7 @@
 //! Borrar es borrarlo de aquí: las conversaciones siguen en la carpeta de cada agente
 //! (`~/.claude/projects`, `~/.codex/sessions`).
 
-use std::fs::OpenOptions;
 use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -115,7 +113,7 @@ impl Archive {
 
     /// Archiva `e` con lo que se veía en su terminal. Devuelve su id.
     pub fn add(&mut self, mut e: Entry, screen: &[u8]) -> std::io::Result<u64> {
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.dir)?;
+        crate::os::private_dir().create(&self.dir)?;
         let mut list = match read_checked(&self.dir) {
             Some(list) => list,
             // De otra versión (o roto): se aparta en vez de pisarlo con solo esta entrada.
@@ -130,8 +128,7 @@ impl Archive {
         e.screen = None;
         if !screen.is_empty() {
             let name = format!("{}.ans", e.id);
-            let mut f =
-                OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(self.dir.join(&name))?;
+            let mut f = crate::os::private_file().create(true).truncate(true).open(self.dir.join(&name))?;
             f.write_all(screen)?;
             e.screen = Some(name);
         }
@@ -205,11 +202,11 @@ fn read_checked(dir: &Path) -> Option<Vec<Entry>> {
 
 /// Se escribe aparte y se cambia de una vez por el anterior.
 fn write(dir: &Path, entries: &[Entry]) -> std::io::Result<()> {
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    crate::os::private_dir().create(dir)?;
     let text =
         toml::to_string(&Stored { version: VERSION, entries: entries.to_vec() }).map_err(std::io::Error::other)?;
     let tmp = dir.join("archive.toml.new");
-    let mut f = OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(&tmp)?;
+    let mut f = crate::os::private_file().create(true).truncate(true).open(&tmp)?;
     f.write_all(text.as_bytes())?;
     drop(f);
     std::fs::rename(tmp, dir.join("archive.toml"))

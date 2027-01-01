@@ -118,7 +118,13 @@ _midterm_precmd_last() {
   [[ -n $_midterm_run ]] && _midterm_run_now
   PS1=${PS1%"$_midterm_b"}$_midterm_b
   _midterm_hc=$HISTCMD
-  builtin printf '\e]133;A\a'
+  if [[ -n ${MSYSTEM-} && -n $_midterm_k ]]; then
+    local dir
+    dir=$(builtin pwd -W 2>/dev/null) || dir=
+    builtin printf '\e]133;A;k=%s;cwd=%s\a' "$_midterm_k" "$dir"
+  else
+    builtin printf '\e]133;A\a'
+  fi
 }
 
 # Tras cargar tu configuración (temas, bash-it, starship...), una sola vez.

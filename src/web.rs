@@ -8,17 +8,17 @@
 //! (`console`), y se puede capturar (`snapshot`) y ejecutar JavaScript en ella (`eval`).
 
 // En Linux no hay dictado ni navegador integrado (`linux.rs`, de relleno): sus tipos sobran.
-#![cfg_attr(target_os = "linux", allow(dead_code))]
+#![cfg_attr(any(windows, target_os = "linux"), allow(dead_code))]
 
 use std::path::Path;
 use std::time::Instant;
 
 use serde::Deserialize;
 
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(target_os = "linux")]
-pub use linux::{host_view, set_notify, Awake, WebView, AVAILABLE};
+#[cfg(any(windows, target_os = "linux"))]
+mod desktop;
+#[cfg(any(windows, target_os = "linux"))]
+pub use desktop::{host_view, set_notify, Awake, WebView, AVAILABLE};
 
 #[cfg(target_os = "macos")]
 mod macos;

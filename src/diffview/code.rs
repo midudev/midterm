@@ -429,8 +429,18 @@ impl DiffView {
             end -= w + 2.0 * cw;
         }
         let items = [
-            (if cfg!(target_os = "linux") { "ctrl Z" } else { "⌘Z" }, S::DiffUndo, Hit::Undo, e.can_undo()),
-            (if cfg!(target_os = "linux") { "ctrl ⇧ Z" } else { "⇧⌘Z" }, S::DiffRedo, Hit::Redo, e.can_redo()),
+            (
+                if cfg!(any(windows, target_os = "linux")) { "ctrl Z" } else { "⌘Z" },
+                S::DiffUndo,
+                Hit::Undo,
+                e.can_undo(),
+            ),
+            (
+                if cfg!(any(windows, target_os = "linux")) { "ctrl ⇧ Z" } else { "⇧⌘Z" },
+                S::DiffRedo,
+                Hit::Redo,
+                e.can_redo(),
+            ),
             ("⌃space", S::CodeSuggest, Hit::Suggest, file.lang.code() && !ctx.redact),
             ("⌘S", S::DiffSave, Hit::Save, e.dirty()),
             ("⌘F", S::DiffFind, Hit::Search, true),

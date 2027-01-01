@@ -7,6 +7,7 @@
 
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+#[cfg(unix)]
 use std::os::fd::{AsFd, BorrowedFd};
 use std::time::Duration;
 
@@ -274,6 +275,12 @@ impl Ws {
         Ok(Ws { stream, rbuf: buf[end..].to_vec(), wbuf: Vec::new(), buffered: true, partial: None })
     }
 
+    #[cfg(windows)]
+    pub fn tcp(&self) -> &TcpStream {
+        self.stream.tcp()
+    }
+
+    #[cfg(unix)]
     pub fn fd(&self) -> BorrowedFd<'_> {
         self.stream.tcp().as_fd()
     }

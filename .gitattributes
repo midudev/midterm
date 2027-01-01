@@ -1,0 +1,8 @@
+# Los scripts que se incrustan en el ejecutable conservan LF también en Windows.
+* text=auto eol=lf
+*.ico binary
+*.png binary
+*.ttf binary
+*.otf binary
+*.woff2 binary
+*.icns binary

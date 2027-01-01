@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 # La más alta que piden las dependencias (alacritty_terminal → home).
 rust-version = "1.88"
-description = "Una terminal mínima, rápida y ligera para macOS y Linux (también WSL2)"
+description = "Una terminal mínima, rápida y ligera para macOS, Linux y Windows"
 license = "GPL-3.0-only"
 
 [workspace]
@@ -23,8 +23,6 @@ libc = "0.2"
 midterm-ffi = { path = "crates/ffi" }
 # Lo que cambia de un sistema a otro sin `unsafe` (abrir enlaces, carpetas, WSL): un fichero por sistema.
 midterm-platform = { path = "crates/platform" }
-# Llamadas al sistema (señales, terminal, descriptores) con tipos seguros. Ya viene con alacritty.
-rustix = { version = "1", features = ["process", "termios", "fs", "param", "event"] }
 memchr = "2"
 unicode-width = "0.2"
 # Análisis local de la sintaxis en el editor, también sin Node ni servidores de lenguaje.
@@ -49,16 +47,23 @@ qrcode = { version = "0.14", default-features = false }
 sha1 = "0.10"
 tempfile = "3"
 
-# Cada sistema compila solo lo suyo (ver `docs/linux.md`): lo de Apple no se compila en Linux, ni
-# lo de Linux en macOS.
+# Cada sistema compila solo lo suyo.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process", "termios", "fs", "param", "event"] }
+
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+# Vista segura de los píxeles de softbuffer como bytes BGRA. Ya viene con winit.
+bytemuck = "1"
+
+[target.'cfg(windows)'.dependencies]
+softbuffer = { version = "0.4", default-features = false }
+windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Foundation"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # Vulkan únicamente. Sin Metal, DX12, navegador ni compiladores de otros lenguajes.
 wgpu = { version = "30.0.2", default-features = false, features = ["std", "vulkan", "wgsl"] }
 pollster = "0.4"
-# Enseñar en la ventana (Wayland o X11, también WSLg) lo que pinta la CPU (`renderer/linux.rs`).
-# Las bibliotecas del sistema se cargan al arrancar (`dlopen`): el binario no depende de ellas.
-# Vista segura de los píxeles de softbuffer como bytes BGRA. Ya viene con winit.
-bytemuck = "1"
+# Wayland y X11 se cargan al arrancar (dlopen).
 softbuffer = { version = "0.4", default-features = false, features = ["wayland", "wayland-dlopen", "x11", "x11-dlopen"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

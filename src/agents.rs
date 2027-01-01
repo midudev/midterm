@@ -3,6 +3,7 @@
 //! si no es un agente (un `npx`, una tubería, un script que lo lanza…), el resto del grupo por
 //! orden de creación. De cada proceso cuentan su ejecutable y sus argumentos, no el título.
 
+#[cfg(unix)]
 use std::os::fd::AsFd;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -61,8 +62,11 @@ impl Agent {
     /// Agente de un ejecutable o script por su nombre (`claude`, `codex-aarch64-apple-darwin`,
     /// `/opt/homebrew/bin/gemini`…).
     fn from_program(path: &str) -> Option<Agent> {
-        let file = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
-        let name = [".js", ".mjs", ".cjs", ".py", ".sh"].iter().find_map(|e| file.strip_suffix(e)).unwrap_or(&file);
+        let file = path.rsplit(['/', '\\']).next().unwrap_or(path).to_ascii_lowercase();
+        let name = [".js", ".mjs", ".cjs", ".py", ".sh", ".exe", ".cmd", ".ps1", ".bat"]
+            .iter()
+            .find_map(|e| file.strip_suffix(e))
+            .unwrap_or(&file);
         Some(match name {
             "claude" => Agent::Claude,
             "codex" => Agent::Codex,
@@ -106,7 +110,8 @@ impl Agent {
 
 /// Programas que ejecutan el script que les sigue: con ellos manda el nombre del script.
 fn is_interpreter(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path);
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let name = name.strip_suffix(".exe").unwrap_or(name);
     matches!(name, "node" | "nodejs" | "bun" | "deno" | "ruby" | "perl" | "sh" | "bash" | "zsh" | "dash")
         || name.starts_with("python")
 }
@@ -122,7 +127,7 @@ fn agent_of(exec: &str, argv: &[String], real: &str) -> Option<Agent> {
         }
     }
     // Instaladores que guardan cada versión aparte: …/claude/versions/2.1.3.
-    let parts: Vec<&str> = real.split('/').collect();
+    let parts: Vec<&str> = real.split(['/', '\\']).collect();
     if let Some(i) = parts.iter().rposition(|&p| p == "versions").filter(|&i| i > 0) {
         names.push(parts[i - 1]);
     }
@@ -138,6 +143,7 @@ fn agent_of(exec: &str, argv: &[String], real: &str) -> Option<Agent> {
 }
 
 /// Grupo de procesos que tiene el terminal (`fd`: el lado maestro del PTY).
+#[cfg(unix)]
 pub fn foreground_pgid(fd: impl AsFd) -> Option<i32> {
     rustix::termios::tcgetpgrp(fd).ok().map(|p| p.as_raw_nonzero().get())
 }
@@ -237,13 +243,17 @@ mod tests {
         let me = std::process::id() as i32;
         let (exec, argv) = proc_args(me).unwrap();
         let real = proc_path(me).unwrap();
-        assert!(!argv.is_empty() && real.ends_with(exec.rsplit('/').next().unwrap()), "{exec} {real}");
+        assert!(!argv.is_empty() && real.ends_with(exec.rsplit(['/', '\\']).next().unwrap()), "{exec} {real}");
+        #[cfg(windows)]
+        let pgid = me;
+        #[cfg(unix)]
         let pgid = rustix::process::getpgrp().as_raw_nonzero().get();
         assert!(group(pgid).contains(&me));
     }
 
     /// De principio a fin, como en un panel: un zsh en un PTY lanza un "agente" en primer plano.
     #[test]
+    #[cfg(unix)]
     fn detects_the_foreground_agent_of_a_pty() {
         use alacritty_terminal::event::WindowSize;
         use alacritty_terminal::tty::{self, Shell};

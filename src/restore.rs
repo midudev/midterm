@@ -15,9 +15,7 @@
 //! terminal), solo legible por el usuario. Solo lo usa la primera midterm abierta: una segunda
 //! (`cargo run` desde otra) ni lo recupera ni lo pisa.
 
-use std::fs::OpenOptions;
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -196,15 +194,16 @@ pub fn owned() -> bool {
     static LOCK: OnceLock<Option<std::fs::File>> = OnceLock::new();
     LOCK.get_or_init(|| {
         let base = config::data_dir();
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&base).ok()?;
-        let f = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .mode(0o600)
-            .open(base.join("session.lock"))
-            .ok()?;
-        // `flock` exclusivo y sin esperar: lo suelta el sistema al acabar el proceso.
+        crate::os::private_dir().create(&base).ok()?;
+        let mut options = crate::os::private_file();
+        options.create(true).truncate(false);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(0);
+        }
+        let f = options.open(base.join("session.lock")).ok()?;
+        #[cfg(unix)]
         rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive).ok()?;
         Some(f)
     })
@@ -231,9 +230,9 @@ pub fn save(session: &Session, screens: &[(String, Vec<u8>)]) -> std::io::Result
     let base = config::data_dir();
     let (cur, tmp, old) = (dir(), base.join("session.new"), base.join("session.old"));
     let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&tmp)?;
+    crate::os::private_dir().create(&tmp)?;
     let write = |name: &str, bytes: &[u8]| -> std::io::Result<()> {
-        let mut f = OpenOptions::new().create_new(true).write(true).mode(0o600).open(tmp.join(name))?;
+        let mut f = crate::os::private_file().create_new(true).open(tmp.join(name))?;
         f.write_all(bytes)
     };
     for (name, bytes) in screens {
@@ -259,9 +258,9 @@ pub fn save_live(session: &Session, fresh: &[(String, Vec<u8>)]) -> std::io::Res
 }
 
 fn write_live(cur: &std::path::Path, session: &Session, fresh: &[(String, Vec<u8>)]) -> std::io::Result<()> {
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(cur)?;
+    crate::os::private_dir().create(cur)?;
     let write = |name: &str, bytes: &[u8]| -> std::io::Result<()> {
-        let mut f = OpenOptions::new().create_new(true).write(true).mode(0o600).open(cur.join(name))?;
+        let mut f = crate::os::private_file().create_new(true).open(cur.join(name))?;
         f.write_all(bytes)
     };
     for (name, bytes) in fresh {

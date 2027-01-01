@@ -14,9 +14,8 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Seek, Write};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
@@ -137,7 +136,7 @@ fn run(log: &Path, versions: &Path) -> Vec<Updated> {
     let installed: Vec<(&Updater, PathBuf)> = UPDATERS
         .iter()
         .filter_map(|u| {
-            let exe = dirs.iter().map(|d| d.join(u.bin)).find(|p| p.is_absolute() && crate::home::is_exec(p))?;
+            let exe = crate::home::find_bin(&dirs, u.bin)?;
             Some((u, exe))
         })
         .collect();
@@ -254,7 +253,7 @@ fn exec(exe: &Path, args: &[&str], path: &std::ffi::OsStr, out: &File, timeout: 
     let (Ok(stdout), Ok(stderr)) = (out.try_clone(), out.try_clone()) else {
         return "no se pudo abrir el registro".into();
     };
-    let mut cmd = Command::new(exe);
+    let mut cmd = crate::os::command(exe);
     cmd.args(args)
         .current_dir(config::home_dir())
         .env("PATH", path)
@@ -262,12 +261,11 @@ fn exec(exe: &Path, args: &[&str], path: &std::ffi::OsStr, out: &File, timeout: 
         .env("NO_COLOR", "1")
         .stdin(Stdio::null())
         .stdout(stdout)
-        .stderr(stderr)
-        .process_group(0);
+        .stderr(stderr);
     // Prioridad de segundo plano de macOS (CPU, disco y red al mínimo) y, por si lo que lance
     // no la hereda, también la de siempre.
     ffi::proc::background(&mut cmd, Some(10));
-    let Ok(mut child) = cmd.spawn() else { return "no se pudo lanzar".into() };
+    let Ok((mut child, group)) = crate::os::ChildGroup::spawn(&mut cmd) else { return "no se pudo lanzar".into() };
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         match child.try_wait() {
@@ -278,9 +276,7 @@ fn exec(exe: &Path, args: &[&str], path: &std::ffi::OsStr, out: &File, timeout: 
     }
     // El hijo tiene su propio grupo y aún no se ha recogido, así que su ID no se ha podido
     // reutilizar.
-    let _ =
-        rustix::process::kill_process_group(rustix::process::Pid::from_child(&child), rustix::process::Signal::KILL);
-    let _ = child.wait();
+    group.terminate(&mut child);
     "cortada por tardar demasiado".into()
 }
 
@@ -291,7 +287,11 @@ fn exec(exe: &Path, args: &[&str], path: &std::ffi::OsStr, out: &File, timeout: 
 fn release_notes(repo: &str, prefix: &str, from: &str, to: &str) -> (Vec<String>, Option<String>) {
     let fallback = format!("https://github.com/{repo}/releases");
     let url = format!("https://api.github.com/repos/{repo}/releases?per_page=30");
-    let reply = Command::new("/usr/bin/curl")
+    #[cfg(unix)]
+    let curl = "/usr/bin/curl";
+    #[cfg(windows)]
+    let curl = platform::system32().join("curl.exe");
+    let reply = crate::os::command(curl)
         .args(["-q", "-fsSL", "--max-time", "15", "-H", "Accept: application/vnd.github+json", &url])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -522,6 +522,7 @@ mod tests {
     /// Una ronda con un `claude` falso: la primera vez compara con lo de antes de actualizar, luego
     /// con la ronda anterior (también si se ha actualizado él solo entre medias).
     #[test]
+    #[cfg(unix)]
     fn notices_new_versions() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("midterm-round-{}", std::process::id()));

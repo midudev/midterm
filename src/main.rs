@@ -1,8 +1,9 @@
-//! midterm — una terminal mínima para macOS escrita en Rust.
+//! midterm — una terminal mínima para macOS, Linux y Windows escrita en Rust.
 
 // Lo que necesita C u Objective-C sin versión segura va en `crates/ffi`, detrás de funciones
 // seguras: aquí el compilador no deja escribir código inseguro.
 #![forbid(unsafe_code)]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod analysis;
 mod agents;
@@ -136,6 +137,15 @@ fn main() {
     while let Some(a) = args.next() {
         match a.as_str() {
             "--cwd" | "-d" | "--working-directory" => cwd = args.next().map(PathBuf::from),
+            #[cfg(windows)]
+            "--shell" => {
+                let Some(shell) = args.next() else { std::process::exit(2) };
+                if let Err(e) = pane::windows::resolve(&shell) {
+                    eprintln!("midterm: {e}");
+                    std::process::exit(2);
+                }
+                let _ = pane::windows::SHELL.set(shell);
+            },
             "--diff" => diff = true,
             "--agents" => panels.push(smart::Kind::Agents),
             "--ports" => panels.push(smart::Kind::Ports),

@@ -1,9 +1,8 @@
 //! Signed-in agent accounts, shared by every window. No prompts or conversation history are needed.
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -267,16 +266,15 @@ fn run<T: Send + 'static>(
     let dirs = path.parent().into_iter().map(Path::to_path_buf);
     let search = std::env::join_paths(dirs.chain(std::env::var_os("PATH").iter().flat_map(std::env::split_paths)))
         .unwrap_or_default();
-    let mut child = Command::new(path)
+    let mut command = crate::os::command(path);
+    command
         .args(args)
         .env("PATH", search)
         .current_dir("/")
-        .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    let (mut child, group) = crate::os::ChildGroup::spawn(&mut command).ok()?;
     let input = child.stdin.take()?;
     let output = BufReader::new(child.stdout.take()?);
     let (tx, rx) = mpsc::channel();
@@ -284,15 +282,15 @@ fn run<T: Send + 'static>(
         let _ = tx.send(read(input, output));
     });
     let Ok(result) = rx.recv_timeout(deadline) else {
-        reap(child, Duration::ZERO);
+        reap(child, group, Duration::ZERO);
         return None;
     };
-    std::thread::spawn(move || reap(child, grace));
+    std::thread::spawn(move || reap(child, group, grace));
     result
 }
 
 /// Waits up to `grace` for the child to exit, then kills its whole group.
-fn reap(mut child: Child, grace: Duration) {
+fn reap(mut child: Child, group: crate::os::ChildGroup, grace: Duration) {
     let until = Instant::now() + grace;
     loop {
         if child.try_wait().ok().flatten().is_some() {
@@ -304,8 +302,7 @@ fn reap(mut child: Child, grace: Duration) {
         std::thread::sleep(Duration::from_millis(20));
     }
     // This child owns its process group and has not been reaped, so its ID cannot be reused.
-    let _ = rustix::process::kill_process_group(rustix::process::Pid::from_child(&child), rustix::process::Signal::KILL);
-    let _ = child.wait();
+    group.terminate(&mut child);
 }
 
 fn text_command(path: &Path, args: &[&str]) -> Option<String> {
@@ -784,7 +781,7 @@ fn refresh_accounts(mut accounts: Vec<Account>, proxy: &EventLoopProxy<UserEvent
     let installed: Vec<(Agent, PathBuf)> = PROVIDERS
         .into_iter()
         .filter_map(|(agent, bin)| {
-            let path = dirs.iter().map(|d| d.join(bin)).find(|p| p.is_absolute() && crate::home::is_exec(p))?;
+            let path = crate::home::find_bin(&dirs, bin)?;
             Some((agent, path))
         })
         .collect();

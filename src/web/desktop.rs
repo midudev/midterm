@@ -1,4 +1,4 @@
-//! Linux: aún no hay navegador integrado (WebKitGTK no se deja poner dentro de una ventana de
+//! Linux y Windows: aún no hay navegador integrado (WebKitGTK no se deja poner dentro de una ventana de
 //! winit en Wayland). `WebView::new` no da ninguna vista y la App abre las páginas en el
 //! navegador del sistema; las herramientas de navegador de los agentes dicen que no hay.
 //!
