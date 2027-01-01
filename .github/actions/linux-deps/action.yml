@@ -1,5 +1,5 @@
 name: Native Linux dependencies
-description: Installs Debian packages from a cache of the .deb files
+description: Unpacks Debian packages from a cache of the .deb files
 inputs:
   packages:
     description: Package names
@@ -31,8 +31,10 @@ runs:
           sudo rm -rf ~/debs/partial ~/debs/lock
           sudo chown -R "$USER" ~/debs
         fi
-        # Sin esperar al disco en cada fichero ni regenerar el índice de las páginas de manual.
-        sudo rm -f /var/lib/man-db/auto-update
-        sudo dpkg --force-unsafe-io -i ~/debs/*.deb >/dev/null
+        # La máquina se tira al acabar: basta con extraerlos, sin reiniciar servicios ni índices.
+        for deb in ~/debs/*.deb; do
+          dpkg-deb --fsys-tarfile "$deb" | sudo tar -x -C / --keep-directory-symlink
+        done
+        sudo ldconfig
         # fontconfig se recompila si cambia la fecha de las bibliotecas del sistema.
         sudo find "/usr/lib/$(uname -m)-linux-gnu" -mmin -60 -exec touch -h -d 2020-01-01 {} +

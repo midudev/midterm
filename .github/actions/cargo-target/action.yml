@@ -22,7 +22,10 @@ runs:
       run: |
         # Sin la versión de los crates propios: subirla no cambia las dependencias.
         lock=$(awk '/^name = "midterm/ { getline; next } 1' Cargo.lock | cat - .cargo/config.toml | git hash-object --stdin)
-        all="$NAME-$(rustc -V | cut -d' ' -f2)-"
+        # El hash de la biblioteca estándar identifica al compilador sin tener que cargarlo.
+        sysroot=$(dirname "$(dirname "$(rustup which rustc)")")
+        rust=$(cd "$sysroot/lib/rustlib" && echo */lib/libstd-*.rlib | git hash-object --stdin)
+        all="$NAME-${rust:0:12}-"
         same="$all${lock:0:16}-"
         {
           echo "same=$same"

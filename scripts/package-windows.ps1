@@ -77,7 +77,9 @@ if ($Step -ne 'Build') {
     $compression = if ($CargoProfile -eq 'dev') { 'none' } else { 'high' }
     & $candle -nologo -arch $Arch "-dVersion=$numeric" "-dLicense=$temp/license.rtf" "-dExe=$base.exe" "-dCompression=$compression" -out "$temp/midterm.wixobj" assets/windows/midterm.wxs
     if ($LASTEXITCODE) { throw 'WiX compiler failed' }
-    & $light -nologo -ext WixUIExtension -cultures:en-us -spdb -out "$base.msi" "$temp/midterm.wixobj"
+    # Las reglas de Windows Installer (ICE) se comprueban en x64: el .wxs es el mismo.
+    $checks = @(if ($Arch -eq 'arm64') { '-sval' })
+    & $light @checks -nologo -ext WixUIExtension -cultures:en-us -spdb -out "$base.msi" "$temp/midterm.wixobj"
     if ($LASTEXITCODE) { throw 'WiX linker failed' }
     Get-FileHash "$base.exe", "$base.msi" -Algorithm SHA256
 }
