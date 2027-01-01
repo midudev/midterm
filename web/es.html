@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#040314">
   <title>midterm — Terminal nativa para programar con agentes de IA</title>
-  <meta name="description" content="Una terminal en Rust para macOS, Linux y WSL2. Sigue a tus agentes, revisa cambios y controla tus sesiones desde el móvil. Código abierto y sin telemetría.">
+  <meta name="description" content="Una terminal en Rust para macOS, Windows, Linux y WSL2. Sigue a tus agentes, revisa cambios y controla tus sesiones desde el móvil. Código abierto y sin telemetría.">
   <link rel="canonical" href="es.html">
   <meta property="og:type" content="website">
   <meta property="og:title" content="midterm — Terminal nativa para programar con agentes de IA">
-  <meta property="og:description" content="Una terminal en Rust para macOS, Linux y WSL2. Sigue a tus agentes, revisa cambios y controla tus sesiones desde el móvil. Código abierto y sin telemetría.">
+  <meta property="og:description" content="Una terminal en Rust para macOS, Windows, Linux y WSL2. Sigue a tus agentes, revisa cambios y controla tus sesiones desde el móvil. Código abierto y sin telemetría.">
   <meta name="twitter:card" content="summary">
   <link rel="alternate" hreflang="en" href="./">
   <link rel="alternate" hreflang="es" href="es.html">
@@ -46,12 +46,16 @@
       <div class="actions">
         <a href="#instalar" data-os="mac">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.2 0c.2 1.6-.5 3.2-1.4 4.2-1 1.1-2.4 1.9-3.9 1.8-.2-1.6.6-3 1.5-4A5.9 5.9 0 0 1 17.2 0ZM21 8.3a5.4 5.4 0 0 0-2.6 4.6c0 3.6 3.1 4.8 3.1 4.8-.3 1.1-1 2.5-1.8 3.6-1.1 1.6-2.1 2.7-3.6 2.7s-2.1-1-4-1-2.6 1-4 1c-1.5 0-2.6-1.4-3.6-2.8C2.4 18.1.9 12.6 3 9.1a5.8 5.8 0 0 1 5-3c1.6 0 3.1 1.1 4.1 1.1s2.8-1.3 4.7-1.2A5.8 5.8 0 0 1 21 8.3Z"/></svg>
-          Instalar en macOS
+          <span><span class="verb">Instalar en </span>macOS</span>
+        </a>
+        <a href="#instalar" data-os="windows">
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M1 1h8.5v8.5H1zM10.5 1H19v8.5h-8.5zM1 10.5h8.5V19H1zM10.5 10.5H19V19h-8.5z"/></svg>
+          <span><span class="verb">Instalar en </span>Windows</span>
         </a>
         <a href="#instalar" data-os="linux">
           <!-- Tux by Larry Ewing (lewing@isc.tamu.edu), made with GIMP. https://commons.wikimedia.org/wiki/File:Tux.png -->
           <img src="tux.png" alt="" width="24" height="28">
-          Linux / WSL
+          <span><span class="verb">Instalar en </span>Linux<span class="wsl"> / WSL</span></span>
         </a>
       </div>
       <a class="explore" href="#funciones" aria-label="Ver funciones"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v18M4 13l8 8 8-8" stroke="currentColor" fill="none" stroke-width="2"/></svg></a>
@@ -129,7 +133,7 @@
             <h2>Que lo pruebe el agente.</h2>
             <p>Con el servidor MCP integrado, el agente lee otros paneles y encuentra el servidor local.</p>
             <p>En macOS puede abrir WebKit, hacer clic, rellenar formularios y revisar la consola. Envía un elemento del DOM al prompt o sigue la sesión de agent-browser en una ventana flotante.</p>
-            <p>En Linux los enlaces se abren en tu navegador habitual.</p>
+            <p>En Windows y Linux los enlaces se abren en tu navegador habitual.</p>
             <figure class="browser"><img src="midterm.png" loading="lazy" decoding="async" alt="El panel WebKit muestra el gráfico de latencia P95 en localhost:5173."></figure>
           </article>
           <article id="actividad" data-name="Actividad">
@@ -177,12 +181,12 @@
     <section class="reference" aria-label="Más información">
       <details>
         <summary>Motor nativo y compatibilidad</summary>
-        <p>Rust y el núcleo de Alacritty. Metal y CPU en macOS, Vulkan o CPU en Linux. Incluye color de 24 bits, Unicode, emoji, IME, ratón, enlaces OSC 8, portapapeles OSC 52 y actualizaciones sincronizadas.</p>
-        <p>En Linux, Ctrl + Mayús sustituye a ⌘. Usa Ctrl + Mayús + Alt para ⇧⌘ y Ctrl + Alt para ⌥⌘. <a href="manual.es.html#linux">Consultar diferencias</a></p>
+        <p>Rust y el núcleo de Alacritty. Renderizado con Metal en macOS, Vulkan en Linux y Direct3D 12 en Windows. También funciona por CPU. Incluye color de 24 bits, Unicode, emoji, IME, ratón, enlaces OSC 8, portapapeles OSC 52 y actualizaciones sincronizadas.</p>
+        <p>En Windows y Linux, Ctrl + Mayús sustituye a ⌘. Usa Ctrl + Mayús + Alt para ⇧⌘ y Ctrl + Alt para ⌥⌘. <a href="manual.es.html#linux">Consultar diferencias</a></p>
       </details>
       <details>
         <summary>Todos los atajos y ajustes</summary>
-        <p>El <a href="manual.es.html">manual de Midterm</a> incluye la lista completa de atajos, la referencia de configuración y la integración con zsh, bash y fish.</p>
+        <p>El <a href="manual.es.html">manual de Midterm</a> incluye la lista completa de atajos, la referencia de configuración y la integración con PowerShell, zsh, bash y fish.</p>
       </details>
     </section>
     <section id="instalar">
@@ -191,15 +195,22 @@
       <div class="installer">
         <div class="systems" hidden>
           <button data-os="mac" aria-controls="mac">macOS</button>
+          <button data-os="windows" aria-controls="windows">Windows</button>
           <button data-os="linux" aria-controls="linux">Linux / WSL</button>
         </div>
-        <p>Para compilar esta versión necesitas acceso al <a href="https://github.com/midudev/midterm">repositorio privado</a>.</p>
+        <p>Para acceder a los archivos necesitas permiso en el <a href="https://github.com/midudev/midterm">repositorio privado</a>.</p>
         <div id="mac">
           <h3>macOS 27 o posterior</h3>
           <p>Necesitas <a href="https://rustup.rs/">Rust 1.88+</a> y las herramientas de línea de comandos de Xcode. Se instalará en Aplicaciones.</p>
           <pre><code>git clone https://github.com/midudev/midterm &amp;&amp;
 cd midterm &amp;&amp;
 ./scripts/install.sh</code></pre>
+        </div>
+        <div id="windows">
+          <h3>Windows 10 (1809 o posterior) y Windows 11</h3>
+          <p>En <a href="https://github.com/midudev/midterm/releases/latest">GitHub Releases</a>, elige x64 para Intel o AMD y ARM64 para Windows en ARM. Abre el MSI para instalar Midterm en tu cuenta o descarga el EXE portátil.</p>
+          <p>Abre PowerShell, CMD, Git Bash o WSL desde la paleta con Ctrl + Mayús + P. Midterm usa Direct3D 12 y puede funcionar por CPU.</p>
+          <p><a href="manual.es.html#windows">Configurar Windows y verificar la descarga ↗</a></p>
         </div>
         <div id="linux">
           <h3>Linux y WSL2 con WSLg</h3>

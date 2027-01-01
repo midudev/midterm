@@ -42,7 +42,7 @@ Tras `cd`/`pushd`, la primera carpeta existente que encaje (`cd sr` → `c/`, o 
 
 #### Abrir la paleta de comandos
 
-**Paleta** (`⌘P`): todas las acciones y búsqueda difusa en el historial de zsh; el comando elegido queda escrito sin ejecutarse.
+**Paleta** (`⌘P`). Busca acciones y comandos del historial de zsh o bash. En Windows, usa `Ctrl+Mayús+P` para buscar en el historial de PowerShell o Git Bash según la shell activa. El comando elegido queda escrito sin ejecutarse.
 
 ### Espacios y paneles
 
@@ -453,6 +453,32 @@ function __mt_post --on-event fish_postexec; printf '\e]133;D;%s\a' $status; end
 La orden de cada bloque va firmada con la clave que midterm da a cada panel en `MIDTERM_KEY` (`k=`): sin ella no entra en el historial de ↑ ni en «Repetir la última», para que lo que se muestra en el terminal (un `cat`, otra máquina por ssh) no pueda colar órdenes.
 
 En bash funciona todo menos los bloques.
+
+## Windows
+
+Midterm funciona en Windows 10 desde la versión 1809 y en Windows 11. En [GitHub Releases](https://github.com/midudev/midterm/releases/latest) elige **x64** para Intel o AMD y **ARM64** para Windows en ARM. El MSI instala Midterm en `%LOCALAPPDATA%\Programs\Midterm`, crea el acceso directo en Inicio y registra los avisos. El EXE portátil se abre directamente. Los dos guardan los datos en `%LOCALAPPDATA%\midterm` y los ajustes en `%APPDATA%\midterm\config.toml`.
+
+Los archivos de Windows no llevan firma Authenticode. Descarga `SHA256SUMS-windows` y `SHA256SUMS-windows.asc` de la misma versión. Importa la [clave pública](https://github.com/midudev/midterm/blob/main/assets/linux/midterm.asc) en GnuPG tras comprobar que su huella sea `D275 7C92 046F 49C9 C3C2 4C8A 718F 01D0 243D 776F`. Verifica la firma y compara la suma del archivo descargado con la de la lista firmada.
+
+```powershell
+gpg --verify .\SHA256SUMS-windows.asc .\SHA256SUMS-windows
+Get-FileHash .\Midterm-*-windows-x64.msi -Algorithm SHA256
+```
+
+### Elegir una shell
+
+Abre la paleta con `Ctrl+Mayús+P` y busca la shell. Por defecto se usa PowerShell 7 y, si falta, Windows PowerShell. Para cambiarlo, escribe `shell = "pwsh"`, `"powershell"`, `"cmd"`, `"git-bash"`, `"wsl"` o `"wsl:Ubuntu"` en `config.toml`. Git Bash requiere Git para Windows. WSL requiere una distribución instalada. PowerShell con PSReadLine y Git Bash admiten bloques de comandos. CMD y WSL abren una sesión básica.
+
+Usa `--shell` para abrir una sesión independiente que conserve intacta la sesión guardada.
+
+```powershell
+$midterm = "$env:LOCALAPPDATA\Programs\Midterm\midterm.exe"
+& $midterm --shell cmd --cwd "$env:USERPROFILE"
+& $midterm --shell git-bash
+& $midterm --shell wsl:Ubuntu
+```
+
+Los atajos son los mismos que en Linux. Midterm usa Direct3D 12 y pasa a CPU si no hay aceleración. Puedes forzar el modo CPU con `$env:MIDTERM_RENDER = 'cpu'` en PowerShell. Los enlaces se abren en el navegador habitual. El navegador integrado WebKit, el dictado y el desenfoque de fondo son exclusivos de macOS. Para trabajar con agentes y puertos de una distribución Linux, también puedes ejecutar Midterm para Linux en WSLg.
 
 ## Lo que no hace (a propósito)
 

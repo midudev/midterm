@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Set up midterm, organize panes and sessions, find keyboard shortcuts and configure shell integration on macOS, Linux or WSL2.">
+  <meta name="description" content="Set up midterm, organize panes and sessions, find keyboard shortcuts and configure shell integration on macOS, Windows, Linux or WSL2.">
   <link rel="canonical" href="manual.html">
   <meta property="og:type" content="article">
   <meta property="og:title" content="Midterm manual">
-  <meta property="og:description" content="Set up midterm, organize panes and sessions, find keyboard shortcuts and configure shell integration on macOS, Linux or WSL2.">
+  <meta property="og:description" content="Set up midterm, organize panes and sessions, find keyboard shortcuts and configure shell integration on macOS, Windows, Linux or WSL2.">
   <meta name="twitter:card" content="summary">
   <link rel="alternate" hreflang="en" href="manual.html">
   <link rel="alternate" hreflang="es" href="manual.es.html">
@@ -50,6 +50,10 @@
       <li><a href="#configuration" id="toc-configuration">Configuration</a></li>
       <li><a href="#shell-integration" id="toc-shell-integration">Shell integration</a></li>
       <li><a href="#by-design" id="toc-by-design">By design</a></li>
+      <li><a href="#windows" id="toc-windows">Windows</a>
+      <ul>
+      <li><a href="#choose-a-shell" id="toc-choose-a-shell">Choose a shell</a></li>
+      </ul></li>
       <li><a href="#linux" id="toc-linux">Linux</a>
       <ul>
       <li><a href="#building-from-source" id="toc-building-from-source">Building from source</a></li>
@@ -65,7 +69,7 @@
           <h1>Getting started<span aria-hidden="true">_</span></h1>
         </div>
         <h2>Try these shortcuts</h2>
-        <p class="platform">macOS · <a href="#linux-shortcuts">See Linux equivalents</a></p>
+        <p class="platform">macOS · <a href="#linux-shortcuts">See Linux and Windows shortcuts</a></p>
         <div class="examples">
           <details name="example" open>
             <summary><kbd>⌘ D</kbd>Open another pane</summary>
@@ -89,6 +93,7 @@
         <div class="quick">
           <a href="#shortcuts"><span aria-hidden="true">⌨</span>All shortcuts</a>
           <a href="#configuration"><span aria-hidden="true">⚙︎</span>Configuration</a>
+          <a href="#windows"><svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M1 1h8.5v8.5H1zM10.5 1H19v8.5h-8.5zM1 10.5h8.5V19H1zM10.5 10.5H19V19h-8.5z"/></svg>Windows</a>
           <a href="#linux"><img src="tux.png" width="21" height="25" alt="">Linux / WSL</a>
         </div>
       </section>
@@ -120,7 +125,7 @@
 <section id="open-the-command-palette" class="level4">
 <h4>Open the command palette</h4>
 <ul>
-<li><strong>Command palette</strong>. Press <code>⌘P</code> to search actions or your zsh history. Selecting a past command puts it at the prompt for you to review before running it.</li>
+<li><strong>Command palette</strong>. Press <code>⌘P</code> to search actions or your zsh or bash history. On Windows, <code>Ctrl+Shift+P</code> searches the history of the active PowerShell or Git Bash profile. Selecting a past command puts it at the prompt for you to review before running it.</li>
 </ul>
 </section>
 </section>
@@ -339,7 +344,7 @@
 <tbody>
 <tr>
 <td><code>⌘Z</code> / <code>⇧⌘Z</code> or <code>⌘Y</code></td>
-<td>Undo / redo. On Linux you can also use <code>Ctrl+Z</code> / <code>Ctrl+Shift+Z</code> or <code>Ctrl+Y</code>.</td>
+<td>Undo / redo. On Windows and Linux you can also use <code>Ctrl+Z</code> / <code>Ctrl+Shift+Z</code> or <code>Ctrl+Y</code>.</td>
 </tr>
 <tr>
 <td><code>Ctrl+Space</code> or <code>⌥Esc</code></td>
@@ -633,6 +638,24 @@ function __mt_post --on-event fish_postexec; printf &#39;\e]133;D;%s\a&#39; $sta
 <section id="by-design" class="level2">
 <h2>By design</h2>
 <p>Midterm leaves AI and accounts to your agents. It has no telemetry, font ligatures, Kitty graphics protocol or native macOS tabs.</p>
+</section>
+<section id="windows" class="level2">
+<h2>Windows</h2>
+<p>Midterm runs natively on Windows 10 version 1809 or later and Windows 11. Download the MSI installer or portable EXE from <a href="https://github.com/midudev/midterm/releases/latest">GitHub Releases</a>. Choose <strong>x64</strong> for Intel or AMD and <strong>ARM64</strong> for Windows on ARM.</p>
+<p>The MSI installs for your account under <code>%LOCALAPPDATA%\Programs\Midterm</code>, adds a Start menu shortcut and registers Windows notifications. Close Midterm before installing an update. The portable EXE runs directly. Both keep data in <code>%LOCALAPPDATA%\midterm</code> and settings in <code>%APPDATA%\midterm\config.toml</code>.</p>
+<p>The Windows files do not carry an Authenticode signature. To verify the download, get <code>SHA256SUMS-windows</code> and <code>SHA256SUMS-windows.asc</code> from the same release. With GnuPG, import the <a href="https://github.com/midudev/midterm/blob/main/assets/linux/midterm.asc">public key</a> after checking the fingerprint <code>D275 7C92 046F 49C9 C3C2 4C8A 718F 01D0 243D 776F</code>. Verify the signature and match the SHA-256 hash of your file to the signed entry.</p>
+<pre class="powershell"><code>gpg --verify .\SHA256SUMS-windows.asc .\SHA256SUMS-windows
+Get-FileHash .\Midterm-*-windows-x64.msi -Algorithm SHA256</code></pre>
+<section id="choose-a-shell" class="level3">
+<h3>Choose a shell</h3>
+<p>Press <code>Ctrl+Shift+P</code> and search for the shell. Midterm prefers PowerShell 7 and falls back to Windows PowerShell. To set the default in <code>config.toml</code>, use <code>shell = "pwsh"</code>, <code>"powershell"</code>, <code>"cmd"</code>, <code>"git-bash"</code>, <code>"wsl"</code> or <code>"wsl:Ubuntu"</code>. Git Bash requires Git for Windows. WSL requires a registered distribution. PowerShell with PSReadLine and Git Bash support command blocks. CMD and WSL open plain shell sessions.</p>
+<p>Use <code>--shell</code> for a separate session that leaves your saved workspace intact.</p>
+<pre class="powershell"><code>$midterm = &quot;$env:LOCALAPPDATA\Programs\Midterm\midterm.exe&quot;
+&amp; $midterm --shell cmd --cwd &quot;$env:USERPROFILE&quot;
+&amp; $midterm --shell git-bash
+&amp; $midterm --shell wsl:Ubuntu</code></pre>
+<p>The keyboard uses the <a href="#linux-shortcuts">Linux shortcuts</a>. Midterm uses Direct3D 12 and falls back to CPU rendering. Set <code>$env:MIDTERM_RENDER = 'cpu'</code> in PowerShell to force CPU mode. Links open in your default browser. WebKit panes, dictation and background blur are available on macOS. To work with agents and ports inside a Linux distribution, you can also run the <a href="#linux">Linux build under WSLg</a>.</p>
+</section>
 </section>
 <section id="linux" class="level2">
 <h2>Linux</h2>

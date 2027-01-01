@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Configura midterm, organiza paneles y sesiones, consulta los atajos de teclado e integra tu shell en macOS, Linux o WSL2.">
+  <meta name="description" content="Configura midterm, organiza paneles y sesiones, consulta los atajos de teclado e integra tu shell en macOS, Windows, Linux o WSL2.">
   <link rel="canonical" href="manual.es.html">
   <meta property="og:type" content="article">
   <meta property="og:title" content="Manual de midterm">
-  <meta property="og:description" content="Configura midterm, organiza paneles y sesiones, consulta los atajos de teclado e integra tu shell en macOS, Linux o WSL2.">
+  <meta property="og:description" content="Configura midterm, organiza paneles y sesiones, consulta los atajos de teclado e integra tu shell en macOS, Windows, Linux o WSL2.">
   <meta name="twitter:card" content="summary">
   <link rel="alternate" hreflang="en" href="manual.html">
   <link rel="alternate" hreflang="es" href="manual.es.html">
@@ -49,6 +49,10 @@
       <li><a href="#atajos" id="toc-atajos">Atajos</a></li>
       <li><a href="#configuración" id="toc-configuración">Configuración</a></li>
       <li><a href="#integración-con-la-shell" id="toc-integración-con-la-shell">Integración con la shell</a></li>
+      <li><a href="#windows" id="toc-windows">Windows</a>
+      <ul>
+      <li><a href="#elegir-una-shell" id="toc-elegir-una-shell">Elegir una shell</a></li>
+      </ul></li>
       <li><a href="#lo-que-no-hace-a-propósito" id="toc-lo-que-no-hace-a-propósito">Lo que no hace (a propósito)</a></li>
       <li><a href="#linux" id="toc-linux">Linux</a>
       <ul>
@@ -65,7 +69,7 @@
           <h1>Primeros pasos<span aria-hidden="true">_</span></h1>
         </div>
         <h2>Prueba estos atajos</h2>
-        <p class="platform">macOS · <a href="#atajos-de-linux">Ver equivalencias en Linux</a></p>
+        <p class="platform">macOS · <a href="#atajos-de-linux">Ver atajos de Linux y Windows</a></p>
         <div class="examples">
           <details name="example" open>
             <summary><kbd>⌘ D</kbd>Abrir otro panel</summary>
@@ -89,6 +93,7 @@
         <div class="quick">
           <a href="#atajos"><span aria-hidden="true">⌨</span>Todos los atajos</a>
           <a href="#configuración"><span aria-hidden="true">⚙︎</span>Configuración</a>
+          <a href="#windows"><svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M1 1h8.5v8.5H1zM10.5 1H19v8.5h-8.5zM1 10.5h8.5V19H1zM10.5 10.5H19V19h-8.5z"/></svg>Windows</a>
           <a href="#linux"><img src="tux.png" width="21" height="25" alt="">Linux / WSL</a>
         </div>
       </section>
@@ -126,7 +131,7 @@
 </section>
 <section id="abrir-la-paleta-de-comandos" class="level4">
 <h4>Abrir la paleta de comandos</h4>
-<p><strong>Paleta</strong> (<code>⌘P</code>): todas las acciones y búsqueda difusa en el historial de zsh; el comando elegido queda escrito sin ejecutarse.</p>
+<p><strong>Paleta</strong> (<code>⌘P</code>). Busca acciones y comandos del historial de zsh o bash. En Windows, usa <code>Ctrl+Mayús+P</code> para buscar en el historial de PowerShell o Git Bash según la shell activa. El comando elegido queda escrito sin ejecutarse.</p>
 </section>
 </section>
 <section id="espacios-y-paneles" class="level3">
@@ -678,6 +683,23 @@ function __mt_post --on-event fish_postexec; printf &#39;\e]133;D;%s\a&#39; $sta
 <p>La orden de cada bloque va firmada con la clave que midterm da a cada panel en <code>MIDTERM_KEY</code> (<code>k=</code>): sin ella no entra en el historial de ↑ ni en «Repetir la última», para que lo que se muestra en el terminal (un <code>cat</code>, otra máquina por ssh) no pueda colar órdenes.</p>
 <p>En bash funciona todo menos los bloques.</p>
 </section>
+<section id="windows" class="level2">
+<h2>Windows</h2>
+<p>Midterm funciona en Windows 10 desde la versión 1809 y en Windows 11. En <a href="https://github.com/midudev/midterm/releases/latest">GitHub Releases</a> elige <strong>x64</strong> para Intel o AMD y <strong>ARM64</strong> para Windows en ARM. El MSI instala Midterm en <code>%LOCALAPPDATA%\Programs\Midterm</code>, crea el acceso directo en Inicio y registra los avisos. El EXE portátil se abre directamente. Los dos guardan los datos en <code>%LOCALAPPDATA%\midterm</code> y los ajustes en <code>%APPDATA%\midterm\config.toml</code>.</p>
+<p>Los archivos de Windows no llevan firma Authenticode. Descarga <code>SHA256SUMS-windows</code> y <code>SHA256SUMS-windows.asc</code> de la misma versión. Importa la <a href="https://github.com/midudev/midterm/blob/main/assets/linux/midterm.asc">clave pública</a> en GnuPG tras comprobar que su huella sea <code>D275 7C92 046F 49C9 C3C2 4C8A 718F 01D0 243D 776F</code>. Verifica la firma y compara la suma del archivo descargado con la de la lista firmada.</p>
+<pre class="powershell"><code>gpg --verify .\SHA256SUMS-windows.asc .\SHA256SUMS-windows
+Get-FileHash .\Midterm-*-windows-x64.msi -Algorithm SHA256</code></pre>
+<section id="elegir-una-shell" class="level3">
+<h3>Elegir una shell</h3>
+<p>Abre la paleta con <code>Ctrl+Mayús+P</code> y busca la shell. Por defecto se usa PowerShell 7 y, si falta, Windows PowerShell. Para cambiarlo, escribe <code>shell = "pwsh"</code>, <code>"powershell"</code>, <code>"cmd"</code>, <code>"git-bash"</code>, <code>"wsl"</code> o <code>"wsl:Ubuntu"</code> en <code>config.toml</code>. Git Bash requiere Git para Windows. WSL requiere una distribución instalada. PowerShell con PSReadLine y Git Bash admiten bloques de comandos. CMD y WSL abren una sesión básica.</p>
+<p>Usa <code>--shell</code> para abrir una sesión independiente que conserve intacta la sesión guardada.</p>
+<pre class="powershell"><code>$midterm = &quot;$env:LOCALAPPDATA\Programs\Midterm\midterm.exe&quot;
+&amp; $midterm --shell cmd --cwd &quot;$env:USERPROFILE&quot;
+&amp; $midterm --shell git-bash
+&amp; $midterm --shell wsl:Ubuntu</code></pre>
+<p>Los atajos son los mismos que en Linux. Midterm usa Direct3D 12 y pasa a CPU si no hay aceleración. Puedes forzar el modo CPU con <code>$env:MIDTERM_RENDER = 'cpu'</code> en PowerShell. Los enlaces se abren en el navegador habitual. El navegador integrado WebKit, el dictado y el desenfoque de fondo son exclusivos de macOS. Para trabajar con agentes y puertos de una distribución Linux, también puedes ejecutar Midterm para Linux en WSLg.</p>
+</section>
+</section>
 <section id="lo-que-no-hace-a-propósito" class="level2">
 <h2>Lo que no hace (a propósito)</h2>
 <p>IA, cuentas, telemetría, ligaduras, protocolo gráfico de kitty y pestañas nativas de macOS (cada una sería otra ventana con su contexto GL: más RAM).</p>
@@ -821,7 +843,7 @@ sudo apt install libx11-6 libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxkbcommon
 </tr>
 </tbody>
 </table>
-<p>La traducción está en <code>os::app_mods</code> (los modificadores), <code>menu/linux.rs</code> (los atajos de los menús) y <code>os::key_caps</code> y <code>os::key_label</code>, que escriben los atajos de la interfaz («ctrl ⇧ T», «Ctrl+Shift+T»).</p>
+<p>La traducción está en <code>os::app_mods</code> (los modificadores), <code>menu/desktop.rs</code> (los atajos de los menús) y <code>os::key_caps</code> y <code>os::key_label</code>, que escriben los atajos de la interfaz («ctrl ⇧ T», «Ctrl+Shift+T»).</p>
 </section>
 </section>
     </main>

@@ -26,7 +26,7 @@ Click anywhere in the command to move the cursor. Use `⌥←` and `⌥→` to m
 
 #### Open the command palette
 
-- **Command palette**. Press `⌘P` to search actions or your zsh history. Selecting a past command puts it at the prompt for you to review before running it.
+- **Command palette**. Press `⌘P` to search actions or your zsh or bash history. On Windows, `Ctrl+Shift+P` searches the history of the active PowerShell or Git Bash profile. Selecting a past command puts it at the prompt for you to review before running it.
 
 ### Spaces and panes
 
@@ -202,7 +202,7 @@ Open a file from the tree to start typing. You can also click the shortcuts in t
 
 | Shortcut | Action |
 | --- | --- |
-| `⌘Z` / `⇧⌘Z` or `⌘Y` | Undo / redo. On Linux you can also use `Ctrl+Z` / `Ctrl+Shift+Z` or `Ctrl+Y`. |
+| `⌘Z` / `⇧⌘Z` or `⌘Y` | Undo / redo. On Windows and Linux you can also use `Ctrl+Z` / `Ctrl+Shift+Z` or `Ctrl+Y`. |
 | `Ctrl+Space` or `⌥Esc` | Request suggestions. They also appear as you type. Navigate with `↑↓`, accept with `Tab`, `↩` or a click, and dismiss with `Esc`. |
 | `F8` / `⇧F8` | Jump to the next / previous error. Click the error count or hover over a line to read a longer message. |
 | `⌘/` | Toggle line comments in languages that support them. |
@@ -362,6 +362,34 @@ Midterm signs each block’s command with the pane’s `MIDTERM_KEY`. Unsigned c
 ## By design
 
 Midterm leaves AI and accounts to your agents. It has no telemetry, font ligatures, Kitty graphics protocol or native macOS tabs.
+
+## Windows
+
+Midterm runs natively on Windows 10 version 1809 or later and Windows 11. Download the MSI installer or portable EXE from [GitHub Releases](https://github.com/midudev/midterm/releases/latest). Choose **x64** for Intel or AMD and **ARM64** for Windows on ARM.
+
+The MSI installs for your account under `%LOCALAPPDATA%\Programs\Midterm`, adds a Start menu shortcut and registers Windows notifications. Close Midterm before installing an update. The portable EXE runs directly. Both keep data in `%LOCALAPPDATA%\midterm` and settings in `%APPDATA%\midterm\config.toml`.
+
+The Windows files do not carry an Authenticode signature. To verify the download, get `SHA256SUMS-windows` and `SHA256SUMS-windows.asc` from the same release. With GnuPG, import the [public key](https://github.com/midudev/midterm/blob/main/assets/linux/midterm.asc) after checking the fingerprint `D275 7C92 046F 49C9 C3C2 4C8A 718F 01D0 243D 776F`. Verify the signature and match the SHA-256 hash of your file to the signed entry.
+
+```powershell
+gpg --verify .\SHA256SUMS-windows.asc .\SHA256SUMS-windows
+Get-FileHash .\Midterm-*-windows-x64.msi -Algorithm SHA256
+```
+
+### Choose a shell
+
+Press `Ctrl+Shift+P` and search for the shell. Midterm prefers PowerShell 7 and falls back to Windows PowerShell. To set the default in `config.toml`, use `shell = "pwsh"`, `"powershell"`, `"cmd"`, `"git-bash"`, `"wsl"` or `"wsl:Ubuntu"`. Git Bash requires Git for Windows. WSL requires a registered distribution. PowerShell with PSReadLine and Git Bash support command blocks. CMD and WSL open plain shell sessions.
+
+Use `--shell` for a separate session that leaves your saved workspace intact.
+
+```powershell
+$midterm = "$env:LOCALAPPDATA\Programs\Midterm\midterm.exe"
+& $midterm --shell cmd --cwd "$env:USERPROFILE"
+& $midterm --shell git-bash
+& $midterm --shell wsl:Ubuntu
+```
+
+The keyboard uses the [Linux shortcuts](#linux-shortcuts). Midterm uses Direct3D 12 and falls back to CPU rendering. Set `$env:MIDTERM_RENDER = 'cpu'` in PowerShell to force CPU mode. Links open in your default browser. WebKit panes, dictation and background blur are available on macOS. To work with agents and ports inside a Linux distribution, you can also run the [Linux build under WSLg](#linux).
 
 ## Linux
 

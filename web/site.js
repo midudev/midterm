@@ -140,15 +140,20 @@ function choose(os) {
     button.setAttribute('aria-pressed', String(selected))
     document.getElementById(button.dataset.os).hidden = !selected
   }
+  for (const link of document.querySelectorAll('.actions [data-os]')) {
+    if (link.dataset.os === os) link.setAttribute('aria-current', 'true')
+    else link.removeAttribute('aria-current')
+  }
   for (const key of document.querySelectorAll('[data-linux]')) {
     key.dataset.mac ??= key.textContent
-    key.textContent = key.dataset[os]
+    key.textContent = key.dataset[os] ?? key.dataset.linux
   }
 }
 document.querySelectorAll('[data-os]').forEach(button => {
   button.addEventListener('click', () => choose(button.dataset.os))
 })
-choose(/Linux|Windows/.test(navigator.platform) ? 'linux' : 'mac')
+const platform = navigator.userAgentData?.platform || navigator.platform
+choose(/^Win/.test(platform) ? 'windows' : /Linux/.test(platform) ? 'linux' : 'mac')
 
 const copy = document.documentElement.lang === 'es'
   ? { action: 'Copiar comandos', done: 'Copiado ✓', fallback: 'Texto seleccionado. Usa el atajo de copiar.' }

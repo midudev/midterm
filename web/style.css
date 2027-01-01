@@ -105,7 +105,11 @@ nav a:hover, footer a:hover, .tour-nav a:hover { color: var(--accent) }
   gap: 10px;
   transition: transform .2s, box-shadow .2s;
 }
-.actions a:first-child { background: var(--text); color: var(--night) }
+.actions .verb { display: none }
+.actions a[aria-current] { background: var(--text); color: var(--night) }
+@media (min-width: 701px) {
+  .actions a[aria-current] .verb { display: inline }
+}
 .actions a:hover { transform: translateY(-3px); box-shadow: 0 4px 26px #bea9ff66 }
 .explore { margin: 10px auto 34px; width: 44px; height: 44px; justify-content: center }
 .explore svg { width: 23px; filter: drop-shadow(0 1px 3px #201541); transition: transform .2s }
@@ -295,6 +299,8 @@ footer .brand { margin-right: auto }
   .hero h1 { width: min(79vw, 410px) }
   .hero > p { font-size: clamp(18px, 5vw, 23px); margin: 24px auto 34px }
   .actions { gap: 8px }
+  .actions .wsl { display: none }
+  .systems button { padding: 10px 12px }
   .actions a { font-size: 14px; padding: 0 13px; height: 46px; gap: 7px }
   .actions svg { width: 17px }
   .explore { margin: 44px auto }
@@ -316,10 +322,13 @@ footer .brand { margin-right: auto }
   .slides button { font-size: clamp(11px, 3.2vw, 13px) }
 }
 @media (max-width: 420px) {
+  .actions a { padding: 0 10px; gap: 6px }
+  .systems button { padding-inline: 8px; font-size: 14px }
   header nav a[href="#instalar"] { display: none }
 }
 @media (max-width: 360px) {
-  .actions a { font-size: 13px; padding: 0 10px }
+  .actions a { font-size: 13px; padding: 0 7px; gap: 4px }
+  .actions { gap: 5px }
   header nav { gap: 10px }
 }
 @media (prefers-reduced-motion: reduce) {
