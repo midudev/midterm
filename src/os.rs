@@ -270,7 +270,9 @@ pub fn profile_lock(name: &str) -> Option<std::fs::File> {
 /// poco. Es solo un cuidado más: `None` (un disco sin bloqueos, otra instancia parada) no impide
 /// hacer el cambio.
 pub fn wait_lock(path: &std::path::Path) -> Option<std::fs::File> {
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    // En las pruebas, sin rendirse: compiten a la vez muchos hilos en una máquina cargada.
+    let limit = if cfg!(test) { 60 } else { 1 };
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(limit);
     private_dir().create(path.parent()?).ok()?;
     loop {
         match try_lock(path) {

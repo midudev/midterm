@@ -17,13 +17,17 @@ const yaml = (path) => Bun.YAML.parse(readFileSync(join(root, path), "utf8"));
 const steps = (list = []) =>
   list.flatMap((s) => [s, ...steps(s?.parallel)]).filter((s) => s?.uses);
 
-/** Cuándo se ejecuta un paso que, en una etiqueta, no llega a restaurar la caché. */
-const SAFE = [
-  /^false$/,
-  /github\.ref_type != 'tag'/,
-  /^github\.ref == 'refs\/heads\/main'$/,
-  /^github\.event_name == 'pull_request'/,
-];
+/**
+ * Las condiciones con que un paso no llega a restaurar la caché en una etiqueta. Enteras: con un
+ * `||` detrás ya no lo aseguran, así que una nueva hay que mirarla y añadirla aquí.
+ */
+const SAFE = new Set([
+  "false",
+  "github.ref_type != 'tag'",
+  "github.ref == 'refs/heads/main'",
+  "github.ref != 'refs/heads/main' && github.ref_type != 'tag'",
+  "github.event_name == 'pull_request' && !startsWith(steps.restore.outputs.cache-matched-key, steps.key.outputs.same)",
+]);
 
 // Cualquier job de main puede escribir en la caché, y las pruebas de una etiqueta corren en la misma
 // ejecución que firma la release: con lo que saliera de ahí podrían cambiar sus artefactos.
@@ -50,9 +54,7 @@ test("a tag never restores a cache", () => {
       .map((s) => [path, String(s.if)]),
   );
   expect(caches.length).toBeGreaterThan(6);
-  expect(
-    caches.filter(([, when]) => !SAFE.some((ok) => ok.test(when))),
-  ).toEqual([]);
+  expect(caches.filter(([, when]) => !SAFE.has(when))).toEqual([]);
 });
 
 // `grep -F` busca cada línea del nombre por separado: una copiada de las sumas firmadas bastaría.
