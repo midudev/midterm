@@ -1,6 +1,6 @@
 cask "midterm" do
-  version "0.1.0"
-  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+  version "@VERSION@"
+  sha256 "@SHA256@"
 
   url "https://github.com/midudev/midterm/releases/download/v#{version}/Midterm-#{version}-macos-arm64.zip"
   name "Midterm"

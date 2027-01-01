@@ -10,13 +10,12 @@
 #   NO_BUILD=1 scripts/package-macos.sh   reutiliza target/Midterm.app si ya existe
 #   NO_NOTARIZE=1 scripts/package-macos.sh  empaqueta sin enviar a Apple (para pruebas)
 #
-# Firma y notarización: con un certificado «Developer ID Application» en el llavero y
-# credenciales de notarytool en el perfil MIDTERM_NOTARY_PROFILE (por defecto «midulive»,
-# guardado con `xcrun notarytool store-credentials`), la app se firma con hardened runtime,
-# se notariza y se grapa para abrir sin avisos en cualquier Mac. Si falta algo, se queda sin
-# notarizar y scripts/release.sh no la publica.
+# Solo NO_NOTARIZE=1 permite generar un paquete de prueba sin notarizar.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+source scripts/macos.sh
+die() { echo "Error: $*" >&2; exit 1; }
 
 [ "$(uname -s)" = Darwin ] || { echo "Error: esto es para macOS" >&2; exit 1; }
 [ "$(uname -m)" = arm64 ] || { echo "Error: midterm para macOS requiere Apple Silicon (arm64)" >&2; exit 1; }
@@ -27,60 +26,42 @@ APP="$DIST/Midterm.app"
 ZIP="$DIST/Midterm-$VERSION-macos-arm64.zip"
 NOTES="$DIST/release-notes.md"
 
-if [ -z "${NO_BUILD:-}" ] || [ ! -d target/Midterm.app ]; then
-  ./scripts/bundle.sh
+DEVID=$(signing_identity)
+if [ "${NO_NOTARIZE:-0}" != 1 ]; then
+  check_signing
 fi
 
 mkdir -p "$DIST"
-rm -rf "$APP" "$ZIP" "$ZIP.sha256"
-ditto target/Midterm.app "$APP"
-
-DEVID=$(security find-identity -v -p codesigning \
-  | sed -n 's/^ *[0-9]*) \([0-9A-F]\{40\}\) "Developer ID Application.*/\1/p' | head -1)
-PROFILE="${MIDTERM_NOTARY_PROFILE:-midulive}"
-
-if [ -z "${NO_NOTARIZE:-}" ] && [ -n "$DEVID" ] && xcrun notarytool history --keychain-profile "$PROFILE" >/dev/null 2>&1; then
-  codesign --force --deep --options runtime --timestamp \
-    --sign "$DEVID" --entitlements assets/entitlements.plist "$APP"
-  codesign --verify --strict --deep "$APP"
-
-  ditto -c -k --keepParent "$APP" "$ZIP"
-  ID=$(xcrun notarytool submit "$ZIP" --keychain-profile "$PROFILE" --output-format json \
-    | plutil -extract id raw -o - -)
-  echo "Notarizando ($ID)…"
-
-  # Apple tarda unos minutos; un corte puntual de red no pierde el envío.
-  attempt=1
-  while :; do
-    RESULT=$(xcrun notarytool wait "$ID" --keychain-profile "$PROFILE" --output-format json || true)
-    STATUS=$(echo "$RESULT" | plutil -extract status raw -o - - 2>/dev/null || true)
-    [ -z "$STATUS" ] || break
-    [ "$attempt" -lt 5 ] || { echo "Error: no se ha podido seguir la notarización $ID" >&2; exit 1; }
-    attempt=$((attempt + 1))
-    sleep 30
-  done
-
-  if [ "$STATUS" != Accepted ]; then
-    echo "Error: Apple no ha aceptado la notarización ($STATUS). Informe:" >&2
-    xcrun notarytool log "$ID" --keychain-profile "$PROFILE" >&2 || true
-    exit 1
-  fi
-
-  xcrun stapler staple "$APP"
-  xcrun stapler validate "$APP"
-  spctl --assess --type execute --verbose "$APP"
-  rm -f "$ZIP"
-elif [ -n "$DEVID" ]; then
-  codesign --force --deep --options runtime --timestamp \
-    --sign "$DEVID" --entitlements assets/entitlements.plist "$APP"
-  codesign --verify --strict --deep "$APP"
-  echo "Aviso: app firmada con Developer ID, pero sin notarizar." >&2
+if [ "${NO_BUILD:-0}" = 1 ]; then
+  [ -d target/Midterm.app ] || die "falta target/Midterm.app"
+  rm -rf "$APP"
+  ditto target/Midterm.app "$APP"
 else
-  echo "Aviso: sin Developer ID o sin perfil «$PROFILE» de notarytool la app no va notarizada." >&2
+  ./scripts/bundle.sh --dist
 fi
 
-ditto -c -k --keepParent "$APP" "$ZIP"
-(cd "$DIST" && shasum -a 256 "$(basename "$ZIP")" > "$(basename "$ZIP").sha256")
+BIN="$APP/Contents/MacOS/midterm"
+[ "$(lipo -archs "$BIN")" = arm64 ] || die "el binario no es arm64"
+[ "$("$BIN" --version)" = "midterm $VERSION" ] || die "la versión del binario no coincide con Cargo.toml"
+rm -f "$ZIP" "$ZIP.sha256" "$DIST/midterm.rb"
+if [ -n "$DEVID" ]; then
+  sign_bundle "$APP" "$DEVID" assets/entitlements.plist
+else
+  codesign --force --sign - --entitlements assets/entitlements.plist "$APP"
+  codesign --verify --strict --deep "$APP"
+fi
+
+if [ "${NO_NOTARIZE:-0}" != 1 ]; then
+  notarize_bundle "$APP"
+  verify_macos_app "$APP" "$VERSION"
+else
+  echo "Aviso: paquete de prueba sin notarizar." >&2
+fi
+
+zip_bundle "$APP" "$ZIP"
+if [ "${NO_NOTARIZE:-0}" != 1 ]; then
+  render_cask "$VERSION" "$(cut -d' ' -f1 "$ZIP.sha256")" > "$DIST/midterm.rb"
+fi
 
 # Notas: commits desde la etiqueta anterior, agrupados por tipo.
 PREVIOUS=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude "v$VERSION" HEAD 2>/dev/null || true)
@@ -88,27 +69,27 @@ RANGE=${PREVIOUS:+$PREVIOUS..}HEAD
 : > "$NOTES"
 section() {
   local lines
-  lines=$(git log --format=%s "$RANGE" | grep -E "^$1(\(|!?:)" | sed -E 's/^[a-z]+(\([^)]*\))?!?: /- /' || true)
+  lines=$(git log --format=%s "$RANGE" -- . ':(exclude)web/' | grep -E "^$1(\(|!?:)" | sed -E 's/^[a-z]+(\([^)]*\))?!?: /- /' || true)
   [ -n "$lines" ] && printf '## %s\n\n%s\n\n' "$2" "$lines" >> "$NOTES"
   return 0
 }
 section feat "New"
 section fix "Fixes"
 section perf "Performance"
-cat >> "$NOTES" <<'EOF'
+cat >> "$NOTES" <<EOF
 ## Install
 
 ### macOS
 
-```sh
+\`\`\`sh
 brew install --cask midudev/tap/midterm
-```
+\`\`\`
 
-Or unzip `Midterm-*-macos-arm64.zip` and move **Midterm.app** to `/Applications`. Requires macOS 27 or later on Apple Silicon.
+Or unzip \`Midterm-$VERSION-macos-arm64.zip\` and move **Midterm.app** to \`/Applications\`. Requires macOS 27 or later on Apple Silicon.
 
 ### Linux and WSL2
 
-Install from the signed `apt`, `dnf`, `zypper`, or `pacman` repositories at `pkg.midudev.com` (see [`docs/linux.md`](https://github.com/midudev/midterm/blob/main/docs/linux.md)), or download the `.deb`, `.rpm`, `.pkg.tar.zst`, `.AppImage`, or `.tar.gz` attached below.
+Install from the signed \`apt\`, \`dnf\`, \`zypper\`, or \`pacman\` repositories at \`pkg.midudev.com\` (see [\`docs/linux.md\`](https://github.com/midudev/midterm/blob/main/docs/linux.md)), or download the \`.deb\`, \`.rpm\`, \`.pkg.tar.zst\`, \`.AppImage\`, or \`.tar.gz\` attached below.
 EOF
 
 echo ""

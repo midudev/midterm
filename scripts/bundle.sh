@@ -3,14 +3,21 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+source scripts/macos.sh
+out=target
 case "$#:${1:-}" in
   0:) profile=release ;;
   1:--dev) profile=dev-fast ;;
-  *) echo "Uso: $0 [--dev]" >&2; exit 2 ;;
+  1:--dist) profile=production; out=target/dist ;;
+  *) echo "Uso: $0 [--dev | --dist]" >&2; exit 2 ;;
 esac
-cargo build --profile "$profile"
+if [ "$out" = target/dist ]; then
+  cargo build --locked --profile "$profile" --bin midterm
+else
+  cargo build --profile "$profile"
+fi
 
-APP="target/Midterm.app"
+APP="$out/Midterm.app"
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/fonts"
@@ -23,29 +30,40 @@ cp -R assets/*.lproj "$APP/Contents/Resources/"
 cp assets/fonts/*.ttf assets/fonts/LICENSE-Hack.md "$APP/Contents/Resources/fonts/"
 cp LICENSE "$APP/Contents/Resources/LICENSE"
 
-# Icono (.icns) a partir del PNG de 1024 px
-ICONSET="target/midterm.iconset"
-rm -rf "$ICONSET" && mkdir -p "$ICONSET"
-for s in 16 32 128 256 512; do
-  sips -z $s $s assets/icon-1024.png --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
-  sips -z $((s * 2)) $((s * 2)) assets/icon-1024.png --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
-done
-iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/midterm.icns"
-rm -rf "$ICONSET"
-
-# Firma con un certificado (no ad-hoc) para que macOS conserve los permisos
-# (TCC) entre compilaciones. Con firma ad-hoc el requisito designado es el hash
-# del binario, que cambia en cada build; con certificado depende solo del
-# bundle id y del certificado. Se puede forzar con MIDTERM_SIGN_IDENTITY.
-IDENTITY="${MIDTERM_SIGN_IDENTITY:-$(security find-identity -v -p codesigning \
-  | awk -F'"' '/Apple Development|Developer ID Application/ { print $2; exit }')}"
-if [ -n "$IDENTITY" ]; then
-  codesign --force --deep --sign "$IDENTITY" "$APP" >/dev/null
-else
-  echo "⚠ Sin certificado de firma: firma ad-hoc (los permisos se perderán en cada build)" >&2
-  codesign --force --deep --sign - "$APP" >/dev/null
+# Se comparten los tamaños entre perfiles. Solo se regenera al cambiar el PNG.
+# El directorio temporal permite dos builds simultáneas sin compartir el iconset.
+icon="target/midterm-$(shasum -a 256 assets/icon-1024.png | cut -d' ' -f1).icns"
+if [ ! -s "$icon" ]; then
+  (
+    tmp=$(mktemp -d target/icon.XXXXXX)
+    trap 'rm -rf "$tmp"' EXIT
+    setdir="$tmp/midterm.iconset"
+    mkdir "$setdir"
+    for s in 16 32 64 128 256 512 1024; do
+      sips -z "$s" "$s" assets/icon-1024.png --out "$tmp/$s.png" >/dev/null
+    done
+    for s in 16 32 128 256 512; do
+      cp "$tmp/$s.png" "$setdir/icon_${s}x${s}.png"
+      cp "$tmp/$((s * 2)).png" "$setdir/icon_${s}x${s}@2x.png"
+    done
+    iconutil -c icns "$setdir" -o "$tmp/midterm.icns"
+    mv "$tmp/midterm.icns" "$icon"
+  )
 fi
+cp "$icon" "$APP/Contents/Resources/midterm.icns"
 
-echo ""
+# package-macos.sh firma la copia de distribución con timestamp y hardened runtime.
+# El vigilante sigue montando su propia app en target/, sin pisar la release.
+[ "$out" = target ] || exit 0
+
+# Mantener la misma identidad que la release conserva los permisos entre compilaciones.
+IDENTITY="${MIDTERM_SIGN_IDENTITY:-$(signing_identity local)}"
+if [ -z "$IDENTITY" ]; then
+  echo "Aviso: firma ad-hoc, los permisos se perderán en cada build" >&2
+  IDENTITY=-
+fi
+# El vigilante conserva el Developer ID y evita la consulta de sellado de tiempo al guardar.
+set -- --force --sign "$IDENTITY" --entitlements assets/entitlements.plist
+if [ "$profile" = dev-fast ]; then set -- "$@" --timestamp=none; fi
+codesign "$@" "$APP"
 echo "✓ $APP"
-echo "  Instálala con:  cp -R $APP /Applications/"

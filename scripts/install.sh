@@ -112,5 +112,6 @@ case "${1:-}" in
     esac ;;
 esac
 
+[ "${1:-}" != --dist ] || { echo "Usa scripts/package-macos.sh para distribución" >&2; exit 2; }
 ./scripts/bundle.sh "$@"
 locked stage_and_install
