@@ -76,7 +76,7 @@ const openPopover = (rect, el) => {
   note.documentElement.style.cssText = 'height:100%;background:#141414;';
   note.body.style.cssText = 'margin:0;height:100%;font-family:-apple-system,BlinkMacSystemFont,sans-serif;';
   const inp = note.createElement('input');
-  inp.placeholder = 'Nota para el agente… (Enter enviar, Esc cancelar)';
+  inp.placeholder = __MIDTERM_PICK_NOTE;
   inp.style.cssText = 'width:100%;height:100%;box-sizing:border-box;font-family:inherit;background:#1f1f1f;color:#fff;border:1px solid #333;border-radius:5px;padding:6px 8px;font-size:12px;outline:none;';
   note.body.append(inp);
   inp.focus();

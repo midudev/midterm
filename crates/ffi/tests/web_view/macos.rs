@@ -313,7 +313,7 @@ fn only_the_user_picks(s: &Stage) {
             }
         }, 20);
         </script>";
-    let picker = format!("const __MIDTERM_PICK_TOKEN = 'token';\n{}", include_str!("../../../../src/web/picker.js"));
+    let picker = format!("const __MIDTERM_PICK_TOKEN = 'token';\nconst __MIDTERM_PICK_NOTE = 'note';\n{}", include_str!("../../../../src/web/picker.js"));
     let start = || {
         s.events.borrow_mut().clear();
         s.view.eval_isolated(vec![picker.clone()], |r| assert_eq!(r.as_deref(), Ok("ok")));

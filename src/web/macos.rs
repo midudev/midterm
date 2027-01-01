@@ -975,7 +975,9 @@ impl WebView {
         }
         let token: String = raw.iter().map(|b| format!("{b:02x}")).collect();
         *self.shared.pick_token.borrow_mut() = Some(token.clone());
-        let script = format!("const __MIDTERM_PICK_TOKEN = {token:?};\n{PICKER_START_JS}");
+        let note = serde_json::Value::from(crate::i18n::t(crate::i18n::S::WebPickNote));
+        let script =
+            format!("const __MIDTERM_PICK_TOKEN = {token:?};\nconst __MIDTERM_PICK_NOTE = {note};\n{PICKER_START_JS}");
         self.view.eval_isolated(vec![script], |_| {});
     }
 
