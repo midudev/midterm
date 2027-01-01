@@ -69,7 +69,8 @@ class Relay {
     const { stored } = this;
     this.ctx = {
       storage: {
-        get: async (key) => structuredClone(stored.get(key)),
+        get: async (key) =>
+          structuredClone(Array.isArray(key) ? new Map([...stored].filter(([k]) => key.includes(k))) : stored.get(key)),
         put: async (key, value) => {
           const entries = typeof key === 'string' ? { [key]: value } : key;
           for (const [k, v] of Object.entries(entries)) stored.set(k, structuredClone(v));
@@ -77,7 +78,6 @@ class Relay {
         },
         delete: async (key) => stored.delete(key),
         deleteAll: async () => stored.clear(),
-        list: async () => new Map([...stored].slice(0, 1)),
         getAlarm: async () => this.alarm ?? null,
         setAlarm: async (at) => {
           this.alarm = at;
@@ -201,6 +201,47 @@ test('starting a room over does not make its writes free', async () => {
   await relay.room.webSocketMessage(phone, sub());
   await relay.pending;
   expect(phone.code).toBe(1008);
+});
+
+test('what a connection still owes its network is charged once when it closes', async () => {
+  const relay = new Relay();
+  const host = await relay.join('host', { 'CF-Connecting-IP': '203.0.113.7' });
+  await relay.flood(host, 100);
+  expect(relay.traffic).toEqual([]);
+  await relay.wake();
+  host.readyState = 3;
+  await relay.room.webSocketError(host);
+  await relay.room.webSocketClose(host);
+  expect(relay.traffic).toEqual([{ key: '203.0.113.7', delta: 100 }]);
+});
+
+test('changing subscriptions does not count the same messages twice', async () => {
+  const relay = new Relay();
+  const host = await relay.join('host');
+  const phone = await relay.join('phone');
+  await relay.flood(host, 100);
+  await relay.room.webSocketMessage(phone, sub());
+  await relay.wake();
+  expect(relay.room.usage.messages).toBe(101);
+  for (let i = 1; i < 6; i++) await relay.room.webSocketMessage(phone, sub(i));
+  await relay.room.webSocketMessage(host, '{"t":"forget"}');
+  await relay.wake();
+  expect(relay.room.usage.messages).toBe(107);
+});
+
+test('revoking over and over writes nothing, and revoking something is charged', async () => {
+  const relay = new Relay();
+  const host = await relay.join('host');
+  const phone = await relay.join('phone');
+  for (let i = 0; i < 6; i++) await relay.room.webSocketMessage(phone, sub(i));
+  const charged = relay.traffic.length;
+  await relay.room.webSocketMessage(host, '{"t":"forget"}');
+  expect(relay.traffic).toHaveLength(charged + 1);
+  expect([...relay.stored.keys()]).toEqual(['usage']);
+  const { writes } = relay;
+  for (let i = 0; i < 20; i++) await relay.room.webSocketMessage(host, '{"t":"forget"}');
+  expect(relay.writes).toBe(writes);
+  expect(relay.traffic).toHaveLength(charged + 1);
 });
 
 test('a room that spends its day is closed until the next one', async () => {

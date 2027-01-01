@@ -2,9 +2,11 @@
 // allí fallan. Nada sale de esta máquina: las peticiones del Worker se quedan en `outbound`.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { join as path } from "node:path";
+import { fileURLToPath } from "node:url";
 import { b64url } from "../src/push.js";
 
-const src = new URL("../src/", import.meta.url).pathname;
+const src = fileURLToPath(new URL("../src/", import.meta.url));
 const { compatibility_date: compatibilityDate } = JSON.parse(
   readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8").replace(
     /^\s*\/\/.*$/gm,
@@ -24,8 +26,8 @@ test("a push leaves the relay when no phone is looking", async () => {
       modulesRoot: src,
       modules: ["index.js", "push.js", "policy.js"].map((f) => ({
         type: "ESModule",
-        path: src + f,
-        contents: readFileSync(src + f, "utf8"),
+        path: path(src, f),
+        contents: readFileSync(path(src, f), "utf8"),
       })),
       compatibilityDate,
       durableObjects: { ROOMS: { className: "Room", useSQLite: true } },
