@@ -1,0 +1,71 @@
+name: Reuse compiled code
+description: Restores a target folder and the file dates Cargo needs to trust it
+# Lo que se firma no usa esta caché: cualquier job de main puede escribir en ella (ver release-build).
+inputs:
+  name:
+    description: Name of the cache
+    required: true
+  path:
+    description: Folders to keep
+    required: true
+  incremental:
+    description: Save it on every push to main, with rustc's incremental data
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - id: key
+      shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+        INCREMENTAL: ${{ inputs.incremental }}
+      run: |
+        # Lo que obliga a recompilar las dependencias. La versión de los crates propios no cuenta.
+        lock=$({
+          awk '/^name = "midterm/ { getline; next } 1' Cargo.lock
+          cat .cargo/config.toml
+          sed -n '/^\[profile/,/^$/p' Cargo.toml
+          env | grep '^CARGO_PROFILE' | sort || true
+        } | git hash-object --stdin)
+        # El hash de la biblioteca estándar identifica al compilador sin tener que cargarlo.
+        sysroot=$(dirname "$(dirname "$(rustup which rustc)")")
+        rust=$(cd "$sysroot/lib/rustlib" && echo */lib/libstd-*.rlib | git hash-object --stdin)
+        all="$NAME-${rust:0:12}-"
+        same="$all${lock:0:16}-"
+        {
+          echo "same=$same"
+          # main empieza de cero cuando cambian las dependencias, para no arrastrar las viejas.
+          if [ "$GITHUB_REF" = refs/heads/main ]; then echo "others="; else echo "others=$all"; fi
+          if [ "$INCREMENTAL" = true ]; then echo "key=$same$GITHUB_SHA"; else echo "key=${same}all"; fi
+        } >>"$GITHUB_OUTPUT"
+
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: github.ref == 'refs/heads/main'
+      with:
+        path: |
+          target/ci-files
+          ${{ inputs.path }}
+        key: ${{ steps.key.outputs.key }}
+        restore-keys: ${{ steps.key.outputs.same }}
+    - id: restore
+      if: github.ref != 'refs/heads/main'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          target/ci-files
+          ${{ inputs.path }}
+        key: ${{ steps.key.outputs.key }}
+        restore-keys: |
+          ${{ steps.key.outputs.same }}
+          ${{ steps.key.outputs.others }}
+    # Un PR solo guarda su caché si cambia las dependencias: main aún no las tiene compiladas.
+    - if: github.event_name == 'pull_request' && !startsWith(steps.restore.outputs.cache-matched-key, steps.key.outputs.same)
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          target/ci-files
+          ${{ inputs.path }}
+        key: ${{ steps.key.outputs.same }}pr
+
+    - shell: bash
+      run: scripts/ci-dates.sh

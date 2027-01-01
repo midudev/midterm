@@ -4,7 +4,7 @@
            Version="$(var.Version)" UpgradeCode="DDFEBD06-88F6-4BA2-829D-F71DF52B8592">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" InstallPrivileges="limited"/>
     <MajorUpgrade DowngradeErrorMessage="A newer version of Midterm is already installed."/>
-    <MediaTemplate EmbedCab="yes" CompressionLevel="high"/>
+    <MediaTemplate EmbedCab="yes" CompressionLevel="$(var.Compression)"/>
     <Property Id="NTBUILD" Secure="yes">
       <RegistrySearch Id="CurrentBuild" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
                       Name="CurrentBuildNumber" Type="raw" Win64="yes"/>

@@ -1,0 +1,40 @@
+name: Native Linux dependencies
+description: Unpacks Debian packages from a cache of the .deb files
+inputs:
+  packages:
+    description: Package names
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: key
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: echo "key=debs-$(uname -m)-$ImageVersion-$(git hash-object --stdin <<<"$PACKAGES")" >>"$GITHUB_OUTPUT"
+    - id: debs
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/debs
+        key: ${{ steps.key.outputs.key }}
+    - shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+        HIT: ${{ steps.debs.outputs.cache-hit }}
+      run: |
+        if [ "$HIT" != true ]; then
+          mkdir -p ~/debs/partial
+          sudo apt-get update -qq
+          # shellcheck disable=SC2086
+          sudo apt-get install -y -qq --download-only --no-upgrade --no-install-recommends \
+            -o Dir::Cache::archives="$HOME/debs" $PACKAGES
+          sudo rm -rf ~/debs/partial ~/debs/lock
+          sudo chown -R "$USER" ~/debs
+        fi
+        # La máquina se tira al acabar: basta con extraerlos, sin reiniciar servicios ni índices.
+        for deb in ~/debs/*.deb; do
+          dpkg-deb --fsys-tarfile "$deb" | sudo tar -x -C / --keep-directory-symlink
+        done
+        sudo ldconfig
+        # fontconfig se recompila si cambia la fecha de las bibliotecas del sistema.
+        sudo find "/usr/lib/$(uname -m)-linux-gnu" -mmin -60 -exec touch -h -d 2020-01-01 {} +
