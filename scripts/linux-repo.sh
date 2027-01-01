@@ -53,9 +53,16 @@ checksums() {
 # Los paquetes de un directorio (de forma recursiva, delimitados por NUL).
 packages() { find "$1" -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.pkg.tar.zst' \) -print0; }
 
-# Que cada paquete de REPO (y ningún subdirectorio/symlink inesperado) esté en unas sumas
-# firmadas de REPO/sums: uno colado en el bucket (con su token, sin la clave de firma) no llega
-# a los índices firmados, aunque se esconda en un subdirectorio de pool/ o rpm/.
+# Lo que hay donde van los paquetes (por NUL), quitando los índices, que `update` rehace.
+pool_files() {
+  find "$1" -type f ! -path '*/repodata/*' \
+    ! -name midterm.db ! -name midterm.db.sig ! -name midterm.files ! -name midterm.files.sig -print0
+}
+
+# Que todo lo que hay donde van los paquetes de REPO (y ningún subdirectorio/symlink inesperado)
+# esté en unas sumas firmadas de REPO/sums: uno colado en el bucket (con su token, sin la clave de
+# firma) no llega a los índices firmados, aunque se esconda en un subdirectorio de pool/ o rpm/.
+# Se mira todo y no solo .deb, .rpm y .pkg.tar.zst: apt-ftparchive indexa también .udeb y .ddeb.
 verify() {
   local repo=$1 f sum known dir a
   known=$(mktemp)
@@ -66,7 +73,7 @@ verify() {
       { echo "Las sumas $f no tienen una firma válida" >&2; rm -f "$known"; exit 1; }
     cat -- "$f" >>"$known"
   done
-  # Comprobar recursivamente cualquier paquete o enlace simbólico bajo deb/pool, rpm/ y arch/.
+  # Comprobar recursivamente cualquier fichero o enlace simbólico bajo deb/pool, rpm/ y arch/.
   for dir in "$repo/deb/pool" "$repo/rpm/x86_64" "$repo/rpm/aarch64" "$repo/arch/x86_64" "$repo/arch/aarch64"; do
     [ -d "$dir" ] || continue
     if [ -n "$(find "$dir" -type l -print -quit 2>/dev/null)" ]; then
@@ -78,7 +85,7 @@ verify() {
       sum=$(sha256sum -- "$f" | cut -d' ' -f1)
       grep -qxF "$sum  ${f##*/}" "$known" ||
         { echo "$f no está en ninguna suma firmada" >&2; rm -f "$known"; exit 1; }
-    done < <(packages "$dir")
+    done < <(pool_files "$dir")
   done
   # No permitir subdirectorios inesperados en deb/pool/main, rpm/<arch> (salvo repodata) ni arch/<arch>.
   if [ -d "$repo/deb/pool" ] && [ -n "$(find "$repo/deb/pool" -mindepth 1 -type d ! -path "$repo/deb/pool/main" -print -quit 2>/dev/null)" ]; then
@@ -162,7 +169,11 @@ update() {
   # cuadre con su InRelease mientras se sube), y el Release firmado de las dos formas.
   (
     cd "$repo/deb"
-    rm -f dists/stable/Release dists/stable/InRelease dists/stable/Release.gpg
+    # De los índices de antes solo quedan las copias por su suma: un Packages.xz colado en el bucket
+    # acabaría en el Release firmado.
+    if [ -d dists ]; then
+      find dists ! -type d ! -regex '.*/by-hash/[A-Za-z0-9]*/[0-9a-f]*' -delete
+    fi
     for a in amd64 arm64; do
       mkdir -p "dists/stable/main/binary-$a"
       apt-ftparchive --arch "$a" packages pool >"dists/stable/main/binary-$a/Packages"
