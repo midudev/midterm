@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 export LC_ALL=C
 mkdir -p target
 list=target/ci-files
-git -c core.quotePath=false ls-files -s -- src crates assets Cargo.toml Cargo.lock | sort >"$list.new"
+git -c core.quotePath=false ls-files -s -- src crates assets LICENSE Cargo.toml Cargo.lock | sort >"$list.new"
 if [ -f "$list" ]; then
   comm -12 "$list" "$list.new" | cut -f2- | tr '\n' '\0' | xargs -0 touch -t 202001010000
   echo "Changed since the cached build: $(comm -13 "$list" "$list.new" | wc -l | tr -d ' ') files"

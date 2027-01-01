@@ -1,18 +1,22 @@
-# Los avisos de seguridad llegan en cuanto se publican; lo demás, agrupado una vez al mes.
+# Los avisos de seguridad llegan en cuanto se publican; lo demás, agrupado una vez al mes y con una
+# semana de margen: una versión maliciosa suele retirarse en unos días.
 version: 2
 updates:
   - package-ecosystem: cargo
     directory: /
     schedule: { interval: monthly }
+    cooldown: { default-days: 7 }
     groups:
       cargo: { patterns: ["*"] }
   - package-ecosystem: bun
     directories: [/remote, /scripts/mcp]
     schedule: { interval: monthly }
+    cooldown: { default-days: 7 }
     groups:
       bun: { patterns: ["*"] }
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: monthly }
+    cooldown: { default-days: 7 }
     groups:
       actions: { patterns: ["*"] }
