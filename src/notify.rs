@@ -1,6 +1,6 @@
 //! Avisos del sistema: un agente te necesita o ha terminado mientras usas otra app. Pulsar el
 //! aviso trae Midterm al frente con el panel de ese agente. Cada sistema los manda a su manera
-//! (`macos.rs`, `linux.rs`), con las mismas funciones.
+//! (`macos.rs`, `linux.rs`, `windows.rs`), con las mismas funciones.
 
 use std::sync::OnceLock;
 

@@ -121,7 +121,7 @@ La tecla Super la usa el escritorio (y en WSL es de Windows), así que Ctrl+May�
 | ⌃⌘ | Ctrl+Alt; pantalla completa es F11 | Ctrl+Alt+0, igualar paneles |
 | ⌘+clic | Ctrl+Mayús+clic | Abrir un enlace |
 
-La traducción está en `os::app_mods` (los modificadores), `menu/linux.rs` (los atajos de los menús) y `os::key_caps` y `os::key_label`, que escriben los atajos de la interfaz («ctrl ⇧ T», «Ctrl+Shift+T»).
+La traducción está en `os::app_mods` (los modificadores), `menu/desktop.rs` (los atajos de los menús) y `os::key_caps` y `os::key_label`, que escriben los atajos de la interfaz («ctrl ⇧ T», «Ctrl+Shift+T»).
 
 ## Dónde va cada cosa
 
@@ -134,6 +134,11 @@ mod linux;
 #[cfg(target_os = "linux")]
 use linux as sys;
 
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as sys;
+
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -142,13 +147,13 @@ use macos as sys;
 
 | Qué | Dónde |
 |---|---|
-| Código con `unsafe` | `crates/ffi`. Los módulos solo de Apple llevan `#[cfg(target_os = "macos")]` en `lib.rs` y los solo de Linux (`clipboard`, `font`), `#[cfg(target_os = "linux")]`. Los comunes (`proc`) tienen la interfaz en `proc.rs` y una versión por sistema en `proc/macos.rs` y `proc/linux.rs` |
+| Código con `unsafe` | `crates/ffi`. Los módulos solo de Apple llevan `#[cfg(target_os = "macos")]` en `lib.rs` y los solo de Linux (`clipboard`, `font`), `#[cfg(target_os = "linux")]`. Los comunes (`proc`) tienen la interfaz en `proc.rs` y una versión por sistema en `proc/macos.rs`, `proc/linux.rs` y `proc/windows.rs` |
 | Código de un sistema sin `unsafe` | `crates/platform` (abrir enlaces y carpetas, WSL) y, en la app, `src/os/` (idioma, «reducir movimiento», modificadores, tiempo sin usar, al salir) |
 | Ventana | `src/app/native/`: cómo se crea, ampliar, la barra de título |
-| Pintar | `src/renderer.rs` (el frame y la caché de glifos), `renderer/soft.rs` (el pintado por CPU, común) y `renderer/macos.rs` y `renderer/linux.rs` |
-| Fuentes | `src/font.rs` y `font/macos.rs` (CoreText) y `font/linux.rs` (fontconfig) |
+| Pintar | `src/renderer.rs` (el frame y la caché de glifos), `renderer/soft.rs` (el pintado por CPU, común) y `renderer/macos.rs` y `renderer/desktop.rs` (Linux y Windows) |
+| Fuentes | `src/font.rs` y `font/macos.rs` (CoreText), `font/linux.rs` (fontconfig) y `font/windows.rs` (DirectWrite) |
 | Menús | `src/menu.rs` (la lista, común) y `menu/macos.rs` (la barra de AppKit) y `menu/linux.rs` (los atajos) |
-| Avisos, portapapeles, diálogos, navegador, voz | `src/notify/`, `src/clipboard/`, `src/dialog/`, `src/web/`, `src/voice/`. En Linux, `web/linux.rs` y `voice/linux.rs` son de relleno: dicen que no hay (`AVAILABLE = false`) |
+| Avisos, portapapeles, diálogos, navegador, voz | `src/notify/`, `src/clipboard/`, `src/dialog/`, `src/web/`, `src/voice/`. En Linux, `web/desktop.rs` y `voice/desktop.rs` son de relleno: dicen que no hay (`AVAILABLE = false`) |
 | Dependencias de un solo sistema | `[target.'cfg(target_os = "…")'.dependencies]` en cada `Cargo.toml` |
 
 Una función nueva va con la misma firma en todos los sistemas. Si solo tiene sentido en uno, en el otro hace lo razonable (nada, o lo más parecido) en vez de llevar `cfg` a quien la llama.
@@ -173,7 +178,7 @@ Para ver la app sin pantalla, en la máquina: `xvfb weston xdotool xclip fonts-d
 
 ### WSL2
 
-Sin Windows no hay WSL de verdad, y en un Mac tampoco se consigue: WSL2 necesita Hyper-V dentro de la máquina virtual (virtualización anidada). Parallels no la ofrece en Apple silicon, y la de QEMU con HVF (M3 o posterior) es experimental. Probado en diciembre de 2026 con QEMU 11.1: Windows 11 ARM se instala, pero con la virtualización anidada el firmware se queda esperando (se salta con `-boot menu=on,splash-time=0`) y luego Hyper-V se cuelga al arrancar. Hace falta un PC con Windows o una máquina en la nube con virtualización anidada; los runners `windows-2025` de GitHub Actions la tienen y traen WSL2 (con [Vampire/setup-wsl](https://github.com/marketplace/actions/setup-wsl) y `wsl-version: 2`). Mientras, `scripts/test-wsl.sh` lo imita en la máquina de OrbStack (mejor la x86_64), en un espacio de montajes propio:
+El [flujo de Windows](../.github/workflows/windows-packages.yml) prueba la conexión del ejecutable nativo con shells de WSL 1 y 2 en x64. Para probar además la interfaz gráfica del ejecutable de Linux con WSLg en un Mac, WSL2 necesita Hyper-V dentro de la máquina virtual (virtualización anidada). Parallels no la ofrece en Apple silicon, y la de QEMU con HVF (M3 o posterior) es experimental. Probado en diciembre de 2026 con QEMU 11.1: Windows 11 ARM se instala, pero con la virtualización anidada el firmware se queda esperando (se salta con `-boot menu=on,splash-time=0`) y luego Hyper-V se cuelga al arrancar. Hace falta un PC con Windows o una máquina en la nube con virtualización anidada; los runners `windows-2025` de GitHub Actions la tienen y traen WSL2 (con [Vampire/setup-wsl](https://github.com/marketplace/actions/setup-wsl) y `wsl-version: 2`). Para probar la integración gráfica en OrbStack, `scripts/test-wsl.sh` simula WSLg con espacios de red y montajes propios. Así aísla los sockets de X11 del resto de la máquina.
 
 - El núcleo dice `…-microsoft-standard-WSL2`.
 - WSLg: weston, el mismo compositor que usa WSLg, con XWayland, `WAYLAND_DISPLAY=wayland-0`, `DISPLAY=:0` y sin D-Bus. El teclado llega por xdotool, como en WSLg llega de Windows.
@@ -216,11 +221,11 @@ Con `--platform linux/amd64` salen los de x86_64 (con Rosetta, unas dos veces m�
 
 ### Publicar una versión
 
-Para publicar macOS y Linux juntos usa [el script de release](desarrollo.md#publicar-una-versión). Con `./scripts/release.sh X.Y.Z` se ejecutan estos pasos.
+Para publicar macOS, Linux y Windows juntos usa [el script de release](desarrollo.md#publicar-una-versión). Con `./scripts/release.sh X.Y.Z` se ejecutan estos pasos.
 
 1. El script sube la etiqueta `vX.Y.Z` junto con el commit que actualiza la versión.
 2. `.github/workflows/linux-packages.yml` compila en x86_64 y arm64 (runners `ubuntu-24.04` y `ubuntu-24.04-arm`, dentro de `ubuntu:22.04`), firma los `.rpm` y los de Arch, y los deja con un `SHA256SUMS` común y firmado (`SHA256SUMS.asc`) en la release de la etiqueta, que crea como borrador con las notas sacadas de los commits. Si la etiqueta no coincide con `Cargo.toml`, falla antes de compilar.
-3. El script espera los paquetes y publica la release. Entonces `.github/workflows/linux-repo.yml` sube los paquetes a los repositorios y desde ese momento les llegan a todos con su gestor. Antes comprueba la firma de `SHA256SUMS` y que cada paquete del bucket esté en unas sumas firmadas (`sums/` en el bucket): uno colado con el token de R2, sin la clave, no llega a los índices. Las marcadas como prerelease no se suben.
+3. El script espera a que se adjunten los paquetes de Linux y [Windows](windows.md) y publica la release. Entonces `.github/workflows/linux-repo.yml` sube los paquetes a los repositorios y desde ese momento les llegan a todos con su gestor. Antes comprueba la firma de `SHA256SUMS` y que cada paquete del bucket esté en unas sumas firmadas (`sums/` en el bucket): uno colado con el token de R2, sin la clave, no llega a los índices. Las marcadas como prerelease no se suben.
 
 Si la release ya existe (por ejemplo, con la app de macOS), le añade los ficheros sin tocar lo demás. `linux-packages.yml` lanzado a mano (Actions → Run workflow) solo deja los paquetes como artefactos, sin firmar ni release; `linux-repo.yml` a mano, con una etiqueta, vuelve a subir los paquetes de esa release y rehace los índices (lanzado desde esa etiqueta en *Use workflow from*: el entorno `release` no deja entrar a las ramas).
 

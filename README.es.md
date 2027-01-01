@@ -23,7 +23,7 @@
 
 ---
 
-**midterm** es una terminal nativa escrita en Rust sobre el núcleo de Alacritty — pintada con Metal en macOS y con Vulkan o CPU en Linux y WSL2. Reúne tus agentes de programación, bloques de comandos, diffs de git, servidores locales y un navegador integrado en un solo espacio limpio y pensado para el teclado.
+**midterm** es una terminal nativa escrita en Rust sobre el núcleo de Alacritty — con Metal en macOS, Vulkan en Linux y WSL2, y Direct3D 12 en Windows. Reúne tus agentes de programación, bloques de comandos, diffs de git, servidores locales y un navegador integrado en un solo espacio limpio y pensado para el teclado.
 
 ## Por qué midterm
 
@@ -56,21 +56,22 @@
 
 ### Ingeniería nativa
 
-- **Rust + Metal / Vulkan + núcleo de Alacritty.** Sin Electron, sin cuenta y sin telemetría. **0 % de CPU en reposo**, **~3 MB** de memoria propia, binario de release de **~3,9 MB** en macOS.
+- **Rust + Metal / Vulkan / Direct3D 12 + núcleo de Alacritty.** Sin Electron, sin cuenta y sin telemetría. **0 % de CPU en reposo**, **~3 MB** de memoria propia, descarga de **~3,8 MB** en ZIP para macOS.
 
 ## Compatibilidad por sistema
 
-| Capacidad | macOS (27+) | Linux (Wayland / X11) y WSL2 |
-| --- | :---: | :---: |
-| Terminal, bloques, prompt propio (zsh), integración con bash y fish | Sí | Sí |
-| Espacios, tarjetas flotantes, barra de agentes, estadísticas y paneles inteligentes | Sí | Sí |
-| Panel de cambios (git diff), Quick Peek, modo directo y control remoto | Sí | Sí |
-| Herramientas MCP de paneles (`list_panes`, `read_pane`) | Sí | Sí |
-| Renderizado nativo | Metal + CPU | Vulkan (`wgpu`) o CPU (`softbuffer`) |
-| Navegador WebKit integrado y herramientas MCP `browser_*` | Sí | — *(abre el navegador del sistema)* |
-| Dictado por voz y desenfoque del fondo | Sí | — |
+| Capacidad | macOS (27+) | Linux (Wayland / X11) y WSL2 | Windows |
+| --- | :---: | :---: | :---: |
+| Terminal | Sí | Sí | ConPTY |
+| Bloques de comandos | zsh y bash | zsh y bash | PowerShell y Git Bash |
+| Espacios, tarjetas flotantes, barra de agentes, estadísticas y paneles inteligentes | Sí | Sí | Sí |
+| Panel de cambios (git diff), Quick Peek, modo directo y control remoto | Sí | Sí | Sí |
+| Herramientas MCP de paneles (`list_panes`, `read_pane`) | Sí | Sí | Sí |
+| Renderizado | Metal o CPU | Vulkan (`wgpu`) o CPU | Direct3D 12 o CPU |
+| Navegador | WebKit y MCP `browser_*` | Del sistema | Del sistema |
+| Dictado por voz y desenfoque del fondo | Sí | — | — |
 
-Consulta [`docs/linux.md`](docs/linux.md) para los atajos de Linux (`Ctrl+Mayús` hace de `⌘`) y todos los detalles.
+El prompt propio de Midterm y las sugerencias del historial requieren zsh. Consulta los detalles de [Linux y WSL](docs/linux.md) y [Windows](docs/windows.md).
 
 ## Instalar
 
@@ -84,6 +85,12 @@ git clone https://github.com/midudev/midterm && cd midterm
 ```
 
 Se instala en `/Applications/Midterm.app`. Para actualizarla más adelante, ejecuta `git pull && ./scripts/install.sh`.
+
+### Windows
+
+Funciona en **Windows 10 (1809 o posterior) y Windows 11**. Descarga el instalador `.msi` o el ejecutable portátil `.exe` de [GitHub Releases](https://github.com/midudev/midterm/releases/latest). Elige **x64** para Intel o AMD y **ARM64** para Windows en ARM. Las [sumas SHA-256 llevan firma OpenPGP](docs/windows.md#comprobar-la-descarga). Los binarios no llevan firma Authenticode.
+
+Pulsa `Ctrl+Mayús+P` y elige PowerShell, CMD, Git Bash o WSL. Para cambiar el perfil por defecto, añade por ejemplo `shell = "git-bash"` a `%APPDATA%\midterm\config.toml`. Puedes usar Midterm sin instalar WSL.
 
 ### Linux y WSL2
 
@@ -155,7 +162,7 @@ También tienes paquetes sueltos `.deb`, `.rpm`, `.pkg.tar.zst`, `AppImage` y `.
 
 ## Atajos esenciales
 
-> En Linux y WSL, `Ctrl+Mayús` sustituye a `⌘`, `Ctrl+Mayús+Alt` a `⇧⌘` y `Ctrl+Alt` a `⌥⌘` / `⌃⌘`.
+> En Windows, Linux y WSL, `Ctrl+Mayús` sustituye a `⌘`, `Ctrl+Mayús+Alt` a `⇧⌘` y `Ctrl+Alt` a `⌥⌘` / `⌃⌘`.
 
 | Atajo | Acción |
 | --- | --- |
@@ -192,6 +199,7 @@ Consulta el [Manual](docs/manual.md) para ver todas las opciones, temas e integr
 ## Documentación
 
 - [Manual](docs/manual.md) — todas las funciones, atajos, integración con la shell y referencia de `config.toml`
+- [Windows](docs/windows.md) — perfiles de terminal, instalador, versión portátil y pruebas
 - [Linux y WSL](docs/linux.md) — repositorios firmados, paquetes sueltos, atajos en Linux, diferencias y pruebas en WSL2
 - [Desarrollo](docs/desarrollo.md) — compilar, probar, script de vigilancia y cómo está hecha por dentro
 - [Relé de control remoto](remote/README.md) — protocolo de cifrado de punta a punta y cómo desplegar tu propio Worker

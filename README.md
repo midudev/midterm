@@ -23,7 +23,7 @@
 
 ---
 
-**midterm** is a native terminal emulator written in Rust on top of the Alacritty core — rendered with Metal on macOS and Vulkan or CPU rendering on Linux and WSL2. It keeps your AI coding agents, terminal blocks, git diffs, local dev servers, and live browser preview together in one calm, keyboard-first workspace.
+**midterm** is a native terminal emulator written in Rust on top of the Alacritty core — rendered with Metal on macOS, Vulkan on Linux and WSL2, and Direct3D 12 on Windows. It keeps your AI coding agents, terminal blocks, git diffs, local dev servers, and live browser preview together in one calm, keyboard-first workspace.
 
 ## Why midterm
 
@@ -56,21 +56,22 @@
 
 ### Native engineering
 
-- **Rust + Metal / Vulkan + Alacritty core.** No Electron, no account, no telemetry. **0% idle CPU**, **~3 MB** own heap memory, **~3.9 MB** release binary on macOS.
+- **Rust + Metal / Vulkan / Direct3D 12 + Alacritty core.** No Electron, no account, no telemetry. **0% idle CPU**, **~3 MB** own heap memory, **~3.8 MB** ZIP download on macOS.
 
 ## Platform support
 
-| Capability | macOS (27+) | Linux (Wayland / X11) & WSL2 |
-| --- | :---: | :---: |
-| Terminal, blocks, custom prompt (zsh), bash & fish integration | Yes | Yes |
-| Spaces, floating cards, Agents sidebar, usage stats, Smart panels | Yes | Yes |
-| Git diff panel, Quick Peek, Stream mode, Remote control | Yes | Yes |
-| MCP pane tools (`list_panes`, `read_pane`) | Yes | Yes |
-| Native renderer | Metal + CPU | Vulkan (`wgpu`) or CPU (`softbuffer`) |
-| Built-in WebKit browser & MCP `browser_*` tools | Yes | — *(opens system browser)* |
-| Voice dictation & background blur | Yes | — |
+| Capability | macOS (27+) | Linux (Wayland / X11) & WSL2 | Windows |
+| --- | :---: | :---: | :---: |
+| Terminal | Yes | Yes | ConPTY |
+| Command blocks | zsh and bash | zsh and bash | PowerShell and Git Bash |
+| Spaces, floating cards, Agents sidebar, usage stats, Smart panels | Yes | Yes | Yes |
+| Git diff panel, Quick Peek, Stream mode, Remote control | Yes | Yes | Yes |
+| MCP pane tools (`list_panes`, `read_pane`) | Yes | Yes | Yes |
+| Renderer | Metal or CPU | Vulkan (`wgpu`) or CPU | Direct3D 12 or CPU |
+| Browser | WebKit and MCP `browser_*` | System browser | System browser |
+| Voice dictation and background blur | Yes | — | — |
 
-See [`docs/linux.md`](docs/linux.md) for Linux-specific shortcuts (`Ctrl+Shift` maps to `⌘`) and full details.
+The custom prompt and history suggestions require zsh. See the [Linux and WSL](docs/linux.md) and [Windows](docs/windows.md) guides for platform details.
 
 ## Install
 
@@ -84,6 +85,12 @@ git clone https://github.com/midudev/midterm && cd midterm
 ```
 
 Installs to `/Applications/Midterm.app`. To update later, run `git pull && ./scripts/install.sh`.
+
+### Windows
+
+Requires **Windows 10 (1809 or later) or Windows 11**. Download the `.msi` installer or portable `.exe` from [GitHub Releases](https://github.com/midudev/midterm/releases/latest). Choose **x64** for Intel or AMD and **ARM64** for Windows on ARM. The [SHA-256 checksums have an OpenPGP signature](docs/manual.en.md#windows). The binaries do not carry an Authenticode signature.
+
+Press `Ctrl+Shift+P` to open PowerShell, CMD, Git Bash or WSL. To change the default shell, set `shell = "git-bash"` or another [profile](docs/manual.en.md#windows) in `%APPDATA%\midterm\config.toml`. WSL is optional.
 
 ### Linux & WSL2
 
@@ -155,7 +162,7 @@ Standalone `.deb`, `.rpm`, `.pkg.tar.zst`, `AppImage`, and `.tar.gz` archives (w
 
 ## Essential shortcuts
 
-> On Linux and WSL, `Ctrl+Shift` replaces `⌘`, `Ctrl+Shift+Alt` replaces `⇧⌘`, and `Ctrl+Alt` replaces `⌥⌘` / `⌃⌘`.
+> On Windows, Linux and WSL, `Ctrl+Shift` replaces `⌘`, `Ctrl+Shift+Alt` replaces `⇧⌘`, and `Ctrl+Alt` replaces `⌥⌘` / `⌃⌘`.
 
 | Shortcut | Action |
 | --- | --- |
@@ -192,6 +199,7 @@ See the [Manual](docs/manual.md) for every available setting, theme, and shell i
 ## Documentation
 
 - [Manual](docs/manual.md) — full feature guide, all shortcuts, shell integration, and `config.toml` reference *(in Spanish)*
+- [Windows](docs/manual.en.md#windows) — shell profiles, installer, portable executable and verification
 - [Linux & WSL](docs/linux.md) — signed repos, standalone packages, Linux shortcuts, platform differences, and WSL2 testing *(in Spanish)*
 - [Development](docs/desarrollo.md) — building, testing, live watch script, and internal architecture *(in Spanish)*
 - [Remote Control Relay](remote/README.md) — end-to-end encryption protocol and self-hosting the Cloudflare Worker *(in Spanish)*

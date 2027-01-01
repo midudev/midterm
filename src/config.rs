@@ -190,8 +190,8 @@ pub fn config_path() -> PathBuf {
     config_dir().join("config.toml")
 }
 
-/// Dónde guarda midterm sus datos: `~/Library/Application Support/midterm` en macOS y
-/// `~/.local/share/midterm` (XDG) en Linux.
+/// Datos de Midterm en `~/Library/Application Support/midterm` en macOS,
+/// `~/.local/share/midterm` (XDG) en Linux y `%LOCALAPPDATA%\midterm` en Windows.
 pub fn data_dir() -> PathBuf {
     platform::data_dir()
 }
