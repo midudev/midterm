@@ -358,15 +358,27 @@ mod tests {
 
     #[test]
     fn a_child_shows_up_with_its_arguments() {
-        let mut child = Command::new("sleep").arg("5").spawn().unwrap();
+        use std::io::{Read, Write};
+        use std::process::Stdio;
+
+        // El PID ya existe durante exec, cuando /proc/<pid>/cmdline aún puede estar vacío.
+        // Esperar una respuesta del programa antes de leerlo y mantenerlo vivo hasta cerrar stdin.
+        let mut child =
+            Command::new("/bin/cat").arg0("cat").arg("-").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        child.stdin.as_mut().unwrap().write_all(b"ok\n").unwrap();
+        let mut ready = [0; 3];
+        child.stdout.as_mut().unwrap().read_exact(&mut ready).unwrap();
+        assert_eq!(&ready, b"ok\n");
         let pid = child.id();
         let me = std::process::id();
-        assert!(children(me).contains(&pid));
-        let a = args(pid as i32).unwrap();
-        assert_eq!(a.argv, vec!["sleep".to_string(), "5".to_string()]);
-        assert!(a.exec.ends_with("/sleep"));
-        assert_eq!(info(pid as i32).unwrap().ppid, me);
-        child.kill().unwrap();
-        child.wait().unwrap();
+        let found = children(me).contains(&pid);
+        let a = args(pid as i32);
+        let parent = info(pid as i32).map(|i| i.ppid);
+        assert!(child.wait().unwrap().success());
+        assert!(found);
+        let a = a.expect("argumentos de cat tras responder");
+        assert_eq!(a.argv, ["cat", "-"]);
+        assert_eq!(Path::new(&a.exec), std::fs::canonicalize("/bin/cat").unwrap());
+        assert_eq!(parent, Some(me));
     }
 }

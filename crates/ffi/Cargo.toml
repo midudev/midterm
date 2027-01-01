@@ -40,7 +40,7 @@ windows-sys = { version = "0.61", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["fs", "net", "param", "process"] }
 # El portapapeles de Wayland y X11 (`clipboard`), el mismo que usa Alacritty.
-copypasta = { version = "0.10", default-features = false, features = ["wayland", "x11"] }
+copypasta = { version = "0.10", default-features = false, features = ["wayland", "wayland-dlopen", "x11"] }
 raw-window-handle = "0.6"
 # Registrar las fuentes que viajan con la app (`font`). Ya viene con crossfont, en esta versión.
 yeslogic-fontconfig-sys = "6"
