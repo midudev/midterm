@@ -370,6 +370,8 @@ pub struct App {
     closed: reopenglue::Closed,
     /// Cola de prompts pendientes por panel (hasta 3 mensajes que se envían al terminar cada turno).
     queue: crate::queue::PromptQueue,
+    /// Panel en el que se ha frenado un mensaje por si el agente preguntaba algo (ver `prompt_agent`).
+    prompt_doubt: Option<(usize, Instant)>,
     /// Pantallas de inicio (ver `crate::home`), por el terminal que tapan, de todas las ventanas.
     homes: HashMap<usize, crate::home::Home>,
     /// Órdenes de agentes que esperan al primer prompt de su shell (ver `homeglue`).
@@ -614,6 +616,7 @@ impl App {
             archive: crate::archive::Archive::load(),
             closed: Default::default(),
             queue: crate::queue::PromptQueue::new(),
+            prompt_doubt: None,
         }
     }
 
@@ -1858,6 +1861,24 @@ impl App {
     /// su agente espera un permiso o una respuesta (`pane_waiting`): el Enter la contestaría.
     pub(super) fn send_prompt_to_pane(&self, pane: usize, text: &str) -> bool {
         self.panes.get(&pane).is_some_and(|p| p.send_prompt(text))
+    }
+
+    /// Manda al agente de un panel un mensaje escrito fuera de él (el móvil, la revisión de cambios, el
+    /// navegador), donde quizá no se ve que espera una respuesta. El error es el motivo, para mostrarlo.
+    pub(super) fn prompt_agent(&mut self, pane: usize, text: &str) -> Result<(), S> {
+        /// Lo que vale insistir tras el aviso de `asking`, que puede equivocarse.
+        const INSIST: Duration = Duration::from_secs(60);
+        let Some(p) = self.panes.get(&pane) else { return Err(S::DiffNoAgent) };
+        let insists = self.prompt_doubt.take().is_some_and(|(id, at)| id == pane && at.elapsed() < INSIST);
+        if !insists && p.may_be_asking() {
+            self.prompt_doubt = Some((pane, Instant::now()));
+            return Err(S::AgentMayAsk);
+        }
+        match p.send_prompt(text) {
+            true => Ok(()),
+            false if p.waiting() => Err(S::AgentAnswerFirst),
+            false => Err(S::DiffNoAgent),
+        }
     }
 
     /// El agente del panel espera al usuario. Para explicar por qué no se ha enviado un prompt.

@@ -900,6 +900,12 @@ impl Pane {
         self.shared.lock().blocked()
     }
 
+    /// Hay un agente que no cuenta su estado y en pantalla parece que pregunta algo (ver `asking`).
+    pub fn may_be_asking(&self) -> bool {
+        let s = self.shared.lock();
+        self.agent.is_some() && s.program.is_empty() && crate::asking::on_screen(&s.term)
+    }
+
     /// El panel gana o pierde el foco. Si el programa lo ha pedido (modo 1004) se le cuenta,
     /// como hacen otros terminales al cambiar de pestaña o de panel: Claude Code, sin foco,
     /// anima a medio ritmo, deja quieto el título y no prepara la sugerencia del siguiente prompt.

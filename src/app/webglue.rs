@@ -537,11 +537,15 @@ impl App {
                 self.redraw();
                 return;
             }
-            if self.send_prompt_to_pane(target, &prompt) {
-                self.focus_pane(target);
-                self.toast(i18n::t(S::WebPickSent));
-                self.redraw();
-                return;
+            match self.prompt_agent(target, &prompt) {
+                Ok(()) => {
+                    self.focus_pane(target);
+                    self.toast(i18n::t(S::WebPickSent));
+                    self.redraw();
+                    return;
+                },
+                Err(S::DiffNoAgent) => {},
+                Err(why) => return self.toast(i18n::t(why)),
             }
         }
         self.toast(i18n::t(S::WebPickNoAgent));

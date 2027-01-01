@@ -94,6 +94,7 @@ Los títulos de nivel 3 agrupan las funciones por tema y los de nivel 4 crean de
 | `app/webglue.rs` | El navegador dentro de la App: la página encima de cada panel tras cada frame, el foco, y los servidores de los terminales que se abren solos |
 | `procs.rs` | Tus procesos con `ffi::proc` (libproc en macOS, `/proc` en Linux, Win32 en Windows): CPU por diferencia entre lecturas, memoria, arranque, puertos, y la CPU y memoria de la máquina |
 | `aside.rs` | Preguntas al disco desde el hilo de la interfaz, con un plazo |
+| `asking.rs` | Si en pantalla parece haber una pregunta, para los agentes que no comunican su estado |
 | `rescue.rs` | Copias de lo editado que no se ha podido guardar (`recovered/`) |
 | `redact.rs` | Modo directo: encuentra los secretos de una línea, de un fichero o de la rejilla visible (juntando las filas partidas), sin expresiones regulares |
 | `keycast.rs` | Modo directo: el visor de las teclas pulsadas, con su fundido |

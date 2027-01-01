@@ -224,6 +224,7 @@ strings! {
     DiffTrashFailed => "Couldn't move {} to the Trash: {}", "No se ha podido llevar {} a la papelera: {}";
     DiffNoAgent => "No agent running in this tab to send the review to", "No hay ningún agente en marcha en esta pestaña al que enviar la revisión";
     AgentAnswerFirst => "Not sent: answer the agent's request first", "No se ha enviado: responde antes a lo que pide el agente";
+    AgentMayAsk => "Not sent: the agent seems to be asking something. If it isn't, send it again", "No se ha enviado: parece que el agente pregunta algo. Si no es así, vuelve a enviarlo";
 
     // ── Click-to-Prompt (browser picker) ──
     WebPickActive => "Click an element or drag a box on the page (Esc to cancel)", "Haz clic en un elemento o dibuja una caja en la página (Esc para cancelar)";

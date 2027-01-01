@@ -322,7 +322,9 @@ impl App {
                 let working = self.panes.get(&id).is_some_and(|p| {
                     p.may_have_agent()
                         && agentstatus::status(&p.shared.lock(), p.agent, Instant::now())
-                            .is_some_and(|st| st.state == State::Working)
+                            // La cola avanza cuando el agente dice que ha acabado: con uno que no lo
+                            // cuenta, el mensaje no saldría nunca. Casi todos tienen la suya.
+                            .is_some_and(|st| st.precise && st.state == State::Working)
                 });
                 if working {
                     // Como en el Mac: lo que se escribe mientras el agente trabaja, a la cola.
@@ -333,10 +335,10 @@ impl App {
                         self.remote_note(phone, &i18n::tf(S::RemoteQueued, &[&n]));
                         self.redraw_all();
                     }
-                } else if !self.send_prompt_to_pane(id, &text) && self.pane_waiting(id) {
+                } else if let Err(why @ (S::AgentAnswerFirst | S::AgentMayAsk)) = self.prompt_agent(id, &text) {
                     // Espera un permiso o una respuesta. A la cola no: solo avanza cuando acaba un
                     // turno, y al rechazar la petición el agente pasa a `idle` sin acabarlo.
-                    self.remote_unsent(phone, id, i18n::t(S::AgentAnswerFirst), &text);
+                    self.remote_unsent(phone, id, i18n::t(why), &text);
                 }
             },
             "answer" => {

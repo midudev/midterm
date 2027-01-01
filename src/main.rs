@@ -13,6 +13,7 @@ mod app;
 mod appupdate;
 mod archive;
 mod aside;
+mod asking;
 mod blink;
 mod blocks;
 mod boxdraw;

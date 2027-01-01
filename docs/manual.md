@@ -325,6 +325,8 @@ En el móvil ves tus agentes y terminales, primero los que te necesitan, con Apr
 
 Aprobar y Rechazar solo aparecen cuando la tarjeta enseña la orden entera. Si es muy larga, el agente la recorta o Midterm no reconoce la pregunta, abre la sesión y responde ahí con las teclas. Mientras un agente espera un permiso no se le mandan mensajes, porque el `⏎` lo aprobaría: el texto vuelve al campo del móvil.
 
+Con los agentes que no comunican su estado (opencode, Kimi, Gemini CLI…), Midterm mira si en pantalla parece haber una pregunta. Si la hay, tampoco manda el mensaje y te avisa; como puede equivocarse, al enviarlo otra vez antes de un minuto sale igualmente. Con ellos no se usa la cola: el mensaje se envía aunque estén trabajando.
+
 «Ajustar al móvil» adapta el panel al ancho del teléfono mientras lo miras y lo devuelve al salir.
 
 Si un agente te necesita o termina y llevas 45 s sin actividad, llega un aviso al móvil (no si tienes la web delante).

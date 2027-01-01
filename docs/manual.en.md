@@ -242,6 +242,8 @@ Sessions waiting for you appear first. Tap to approve or decline requests, read 
 
 Approve and Reject only appear when the card shows the whole command. If it is too long, the agent shortens it or Midterm does not recognize the question, open the session and answer there with the keys. Messages are not sent to an agent waiting for permission, because `⏎` would approve it: the text goes back to the field on your phone.
 
+For agents that do not report their status (opencode, Kimi, Gemini CLI…), Midterm checks whether the screen seems to show a question. If so, it holds the message back and tells you. That check can be wrong, so sending again within a minute goes through. These agents do not use the queue: messages are sent even while they are working.
+
 Fit to phone temporarily resizes the pane to your screen and restores it when you leave. After 45 seconds of desktop inactivity, the phone can notify you of completed turns or requests while the web app is in the background.
 
 #### Revoke access from your computer

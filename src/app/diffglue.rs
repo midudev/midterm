@@ -370,14 +370,13 @@ impl App {
             },
             Intent::SendReview(prompt, count) => {
                 if let Some(pane) = self.agent_in_active_tab() {
-                    if self.send_prompt_to_pane(pane, &prompt) {
-                        self.toast(crate::i18n::tf(crate::i18n::S::DiffReviewSent, &[&count]));
-                        self.redraw();
-                        return;
-                    }
-                    if self.pane_waiting(pane) {
-                        return self.toast(crate::i18n::t(crate::i18n::S::AgentAnswerFirst));
-                    }
+                    return match self.prompt_agent(pane, &prompt) {
+                        Ok(()) => {
+                            self.toast(crate::i18n::tf(crate::i18n::S::DiffReviewSent, &[&count]));
+                            self.redraw();
+                        },
+                        Err(why) => self.toast(crate::i18n::t(why)),
+                    };
                 }
                 self.toast(crate::i18n::t(crate::i18n::S::DiffNoAgent));
             },
