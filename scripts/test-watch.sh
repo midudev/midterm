@@ -5,6 +5,11 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 pid=
 cleanup() {
+  local result=$?
+  if [ "$result" -ne 0 ] && [ -f "$tmp/calls" ]; then
+    echo "Llamadas recibidas por el vigilante:" >&2
+    cat "$tmp/calls" >&2
+  fi
   if [ -n "$pid" ]; then
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
@@ -12,24 +17,26 @@ cleanup() {
   rm -rf "$tmp"
 }
 trap cleanup EXIT
-mkdir -p target
-watcher=target/midterm-watch
-if [ ! -x "$watcher" ] || [ scripts/watch.swift -nt "$watcher" ]; then
-  swiftc scripts/watch.swift -o "$watcher"
-fi
-cp "$watcher" "$tmp/watch"
-cd "$tmp"
-mkdir -p scripts src/nested target
-cat >scripts/watch.sh <<'EOF'
+# Preparar el árbol antes de compilar para separar los eventos de creación de directorios
+# de los cambios bajo prueba. En macOS 26 pueden llegar en el primer lote de FSEvents.
+mkdir -p "$tmp/scripts" "$tmp/src/nested" "$tmp/target"
+touch "$tmp/src/.DS_Store"
+cat >"$tmp/scripts/watch.sh" <<'EOF'
 echo "$1" >>calls
 if [ "$1" = --build ]; then
   while [ -d scripts ] && [ ! -f done ]; do sleep 0.02; done
 fi
 EOF
+swiftc scripts/watch.swift -o "$tmp/watch"
+cd "$tmp"
 
 wait_for() {
   for ((i=0; i<500; i++)); do
-    if [ -f calls ] && [ "$(wc -l <calls)" -ge "$1" ]; then return; fi
+    if [ -f calls ] && [ "$(wc -l <calls)" -ge "$1" ]; then return 0; fi
+    if ! kill -0 "$pid" 2>/dev/null; then
+      echo "El vigilante terminó antes de la llamada $1" >&2
+      exit 1
+    fi
     sleep 0.02
   done
   echo "El vigilante no llegó a la llamada $1" >&2
@@ -40,8 +47,8 @@ wait_for() {
 pid=$!
 wait_for 1
 touch target/output src/.DS_Store
-sleep 0.25
-[ "$(cat calls)" = --initial ]
+sleep 0.4
+diff -u <(echo --initial) calls
 
 # Varios guardados atómicos y otros cambios mientras sigue la primera compilación.
 for i in 1 2 3 4 5; do
