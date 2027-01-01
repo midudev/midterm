@@ -86,6 +86,23 @@ pub fn main() {
                         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'self' 'unsafe-inline'; upgrade-insecure-requests\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     )
+                } else if first.contains("GET /strict ") || first.contains("GET /frame") || first.contains("GET /hop ") {
+                    // `/strict`: el título dice si ha llegado la cookie `SameSite=Strict`. `/frame`: una
+                    // página con un iframe de origen opaco que se la lleva a `/strict` (`/framehop`, por
+                    // una redirección).
+                    let strict = req.lines().any(|l| l.to_ascii_lowercase().starts_with("cookie:") && l.contains("strict=ok"));
+                    let body = if first.contains("/frame") {
+                        let to = if first.contains("/framehop ") { "hop" } else { "strict" };
+                        format!("<title>FRAME</title><iframe sandbox='allow-scripts allow-top-navigation'
+                            srcdoc=\"<script>setTimeout(() => {{ top.location = 'http://localhost:{port}/{to}' }}, 300)</script>\"></iframe>")
+                    } else {
+                        format!("<title>STRICT_{}</title>", if strict { "YES" } else { "NO" })
+                    };
+                    let status = if first.contains("/hop ") { "302 Found\r\nLocation: /strict" } else { "200 OK" };
+                    format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'self' 'unsafe-inline'; upgrade-insecure-requests\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
                 } else if first.contains("GET /ua ") {
                     // El título es el User-Agent que ha llegado al servidor.
                     let ua = req.lines().find_map(|l| l.strip_prefix("User-Agent: ")).unwrap_or("");
@@ -104,7 +121,7 @@ pub fn main() {
                 } else {
                     let body = "<!doctype html><html><head><title>NO_JS</title></head><body><script src=\"/app.js\"></script></body></html>";
                     format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'self'; upgrade-insecure-requests; script-src 'self'\r\nSet-Cookie: sid=ok; Path=/; HttpOnly\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'self'; upgrade-insecure-requests; script-src 'self'\r\nSet-Cookie: sid=ok; Path=/; HttpOnly\r\nSet-Cookie: strict=ok; Path=/; SameSite=Strict\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     )
                 };
@@ -173,6 +190,28 @@ pub fn main() {
         "expected JS_OK_/ip, got {:?}",
         view.title()
     );
+
+    // Las cookies `SameSite=Strict` van si lo pide midterm, aunque haya otra web abierta o el servidor
+    // redirija, pero no si viene de otro sitio: tampoco de un iframe de origen opaco (sin host).
+    let titled = |what: &str, title: &str| {
+        let ok = pump_until(Duration::from_secs(5), || view.title().as_deref() == Some(title));
+        assert!(ok, "{what}: expected {title}, got {:?}", view.title());
+    };
+    let other_site = || {
+        view.load(&format!("http://127.0.0.1:{port}/ip"));
+        titled("another site", "JS_OK_/ip");
+    };
+    view.load(&format!("http://localhost:{port}/strict"));
+    titled("midterm, from another site", "STRICT_YES");
+    other_site();
+    view.load(&format!("http://localhost:{port}/hop"));
+    titled("midterm, through a redirect", "STRICT_YES");
+    for (host, path) in [("127.0.0.1", "frame"), ("localhost", "frame"), ("localhost", "framehop")] {
+        other_site();
+        view.load(&format!("http://{host}:{port}/{path}"));
+        titled("the page with the frame", "FRAME");
+        titled(&format!("an opaque frame in {host}/{path}"), "STRICT_NO");
+    }
 
     // 5. Página sin upgrade-insecure-requests: olvida el origen y nunca hace doble petición.
     view.load(&format!("http://localhost:{port}/plain"));

@@ -82,6 +82,9 @@ struct NavState {
     crashes: VecDeque<Instant>,
     /// True si la última navegación principal procede de otro origen (para respetar `SameSite=Strict`).
     last_cross_site: bool,
+    /// El host de la última carga pedida por midterm (`View::load`), hasta que WebKit pregunta por
+    /// ella: como origen de esa navegación da la página que haya abierta.
+    asked_host: Option<String>,
 }
 
 thread_local! {
@@ -683,6 +686,40 @@ extern "C" fn decide_nav_action(
     }
 }
 
+/// Lo que se sabe de una navegación principal para saber de dónde viene.
+struct Hop<'a> {
+    /// La ha pedido midterm (la barra de direcciones, un agente) o es una recarga.
+    ours: bool,
+    /// Redirección del servidor: si ya venía de otro sitio y el host que redirige.
+    redirect: Option<(bool, Option<&'a str>)>,
+    /// El host de quien la pide: sin él, su origen es opaco (un iframe `sandbox` o `data:`).
+    source: Option<&'a str>,
+    target: Option<&'a str>,
+}
+
+/// La navegación viene de otro sitio: sin las cookies `SameSite=Strict` del de destino.
+fn comes_from_elsewhere(hop: &Hop) -> bool {
+    let Some(target) = hop.target else { return false };
+    let other = |host: Option<&str>| host.is_none_or(|h| !h.eq_ignore_ascii_case(target));
+    match hop.redirect {
+        Some((already, from)) => already || other(from),
+        None => !hop.ours && other(hop.source),
+    }
+}
+
+/// El host de una petición.
+///
+/// # Safety
+/// `req` es un NSURLRequest vivo.
+unsafe fn request_host(req: &AnyObject) -> Option<String> {
+    // SAFETY: métodos de NSURLRequest y NSURL.
+    unsafe {
+        let url: *mut AnyObject = msg_send![req, URL];
+        let host: *mut NSString = url.as_ref().map_or(std::ptr::null_mut(), |u| msg_send![u, host]);
+        host.as_ref().map(|h| h.to_string().to_ascii_lowercase())
+    }
+}
+
 /// Registra la última petición principal y decide si conviene anticiparse (petición única)
 /// porque el origen local ya está en `UIR_ORIGINS`.
 ///
@@ -701,6 +738,7 @@ unsafe fn handle_nav_action(view: &AnyObject, action: &AnyObject) -> Option<Reta
         }
         let req: *mut AnyObject = msg_send![action, request];
         let retained = Retained::retain(req);
+        let redirect = responds(action, sel!(_isRedirect)) && msg_send![action, _isRedirect];
         let source_host = {
             let src: *mut AnyObject = msg_send![action, sourceFrame];
             src.as_ref().and_then(|sf| {
@@ -709,29 +747,41 @@ unsafe fn handle_nav_action(view: &AnyObject, action: &AnyObject) -> Option<Reta
                 h.as_ref().map(|s| s.to_string()).filter(|s| !s.is_empty())
             })
         };
-        let target_host = req.as_ref().and_then(|r| {
+        let target = req.as_ref().and_then(|r| {
             let u: *mut AnyObject = msg_send![r, URL];
-            let h: *mut NSString = u.as_ref().map_or(std::ptr::null_mut(), |u| msg_send![u, host]);
-            h.as_ref().map(|s| s.to_string())
+            u.as_ref().and_then(|u| url_string(u))
         });
-        let cross_site = match (source_host.as_deref(), target_host.as_deref()) {
-            (Some(sh), Some(th)) => !sh.eq_ignore_ascii_case(th),
-            _ => false,
-        };
+        // WKNavigationTypeBackForward = 2: dejar el historial / bfcache nativo.
+        let nav_type: isize = msg_send![action, navigationType];
         let id = view as *const AnyObject as usize;
         cancel_rewrite(id);
         let bypass = NAV.with(|nav| {
             let mut map = nav.borrow_mut();
             let st = map.entry(id).or_default();
+            let bypass = st.bypass_once.take();
+            let target_host = req.as_ref().and_then(|r| request_host(r));
+            let asked = target_host.is_some() && st.asked_host == target_host;
+            if asked {
+                st.asked_host = None;
+            }
+            // La misma navegación, que se le devuelve a WebKit: viene de donde viniera.
+            let same = bypass.is_some() && bypass == target;
+            if !same {
+                let previous = st.last_request.as_ref().and_then(|r| request_host(r));
+                st.last_cross_site = comes_from_elsewhere(&Hop {
+                    // WKNavigationTypeReload = 3.
+                    ours: asked || nav_type == 3,
+                    redirect: redirect.then_some((st.last_cross_site, previous.as_deref())),
+                    source: source_host.as_deref(),
+                    target: target_host.as_deref(),
+                });
+            }
             st.last_request = retained;
-            st.last_cross_site = cross_site;
-            st.bypass_once.take()
+            bypass
         });
         if !responds(view, sel!(loadSimulatedRequest:response:responseData:)) {
             return None;
         }
-        // WKNavigationTypeBackForward = 2: dejar el historial / bfcache nativo.
-        let nav_type: isize = msg_send![action, navigationType];
         if nav_type == 2 {
             return None;
         }
@@ -2103,6 +2153,7 @@ impl View {
             let Some(u) = u.as_ref() else { return };
             let req: *mut AnyObject = msg_send![class!(NSURLRequest), requestWithURL: u];
             let Some(req) = req.as_ref() else { return };
+            NAV.with(|nav| nav.borrow_mut().entry(self.id()).or_default().asked_host = request_host(req));
             let _: *mut AnyObject = msg_send![&*self.view, loadRequest: req];
         }
     }
@@ -2506,6 +2557,22 @@ mod security_tests {
         assert!(is_loopback_host("é.localhost"));
         assert!(is_local_dev_host("é.local"));
         assert!(is_local_dev_host("é.test"));
+    }
+
+    #[test]
+    fn same_site_cookies_need_a_known_source() {
+        let hop = |ours, redirect, source, target| comes_from_elsewhere(&Hop { ours, redirect, source, target });
+        let local = Some("localhost");
+        // Una página, un iframe de origen opaco y midterm (con cualquier página abierta).
+        assert!(!hop(false, None, Some("LOCALHOST"), local));
+        assert!(hop(false, None, Some("evil.example"), local));
+        assert!(hop(false, None, None, local));
+        assert!(!hop(true, None, Some("evil.example"), local) && !hop(true, None, None, local));
+        // Redirecciones: vale si no ha salido de su sitio en ningún momento.
+        assert!(!hop(false, Some((false, local)), None, local));
+        assert!(hop(false, Some((true, local)), local, local));
+        assert!(hop(false, Some((false, Some("evil.example"))), local, local));
+        assert!(!hop(false, None, None, None));
     }
 
     #[test]
