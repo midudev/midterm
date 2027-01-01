@@ -87,7 +87,7 @@ const ES = {
   ago: (s) => fmtDur(s),
   bg: (n) => (n === 1 ? '1 subagente' : `${n} subagentes`),
   queued: (n) => (n === 1 ? '1 en cola' : `${n} en cola`),
-  linked: 'Cifrado de punta a punta: el relé no puede leer nada',
+  linked: 'Mensajes cifrados de punta a punta: el relé no recibe la clave',
 };
 
 const EN = {
@@ -157,7 +157,7 @@ const EN = {
   ago: (s) => fmtDur(s),
   bg: (n) => (n === 1 ? '1 subagent' : `${n} subagents`),
   queued: (n) => `${n} queued`,
-  linked: 'End-to-end encrypted: the relay can’t read anything',
+  linked: 'End-to-end encrypted messages: the relay never receives the key',
 };
 
 const L = (navigator.language || 'en').toLowerCase().startsWith('es') ? ES : EN;
