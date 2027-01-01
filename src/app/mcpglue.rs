@@ -586,11 +586,14 @@ fn action_text(json: &str, meta: &mut Value, refs: &std::cell::Cell<u64>) -> Res
     Ok(v["text"].as_str().unwrap_or("").to_string())
 }
 
+/// Lo que se enseña de un error de la página, que lo escribe ella.
+const ERROR_MAX: usize = 1_000;
+
 /// El texto de una llamada de `page_body`, o lo que ha lanzado.
 fn page_result(r: Result<String, String>) -> Result<String, String> {
-    let t = r?;
+    let t = r.map_err(|e| mcp::clip(&e, ERROR_MAX))?;
     match t.strip_prefix(EVAL_THREW) {
-        Some(e) => Err(e.to_string()),
+        Some(e) => Err(mcp::clip(e, ERROR_MAX)),
         None => Ok(t),
     }
 }
@@ -916,9 +919,9 @@ const EVAL_THREW: &str = "\u{1}";
 
 /// Lo que devuelve `browser_eval`, con pistas para lo que suele confundir.
 fn eval_result(script: &str, r: Result<String, String>, max: usize) -> Outcome {
-    let text = r.map_err(|e| match e.contains("SyntaxError") {
-        true => format!("{e} (the script is not valid JavaScript)"),
-        false => e,
+    let text = r.map_err(|e| match (mcp::clip(&e, max), e.contains("SyntaxError")) {
+        (e, true) => format!("{e} (the script is not valid JavaScript)"),
+        (e, false) => e,
     })?;
     if let Some(e) = text.strip_prefix(EVAL_THREW) {
         return Err(mcp::clip(e, max));

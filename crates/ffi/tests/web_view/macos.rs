@@ -313,6 +313,11 @@ fn looking_is_not_a_gesture(s: &Stage) {
     assert_eq!(s.run(look, true).unwrap(), "1");
     assert!(pump_until(SOON, || opened() > 0));
     assert!(s.run("return 'a'.repeat(2000001)", false).is_err());
+    // Una lista ocupa poco y su descripción, mucho. Y una excepción lleva el texto que quiera.
+    assert!(s.run("return Array(1000).fill('a'.repeat(100000))", false).is_err());
+    assert!(s.run("return { a: 1 }", false).is_err());
+    assert!(s.run("throw new Error('a'.repeat(1e7))", false).unwrap_err().len() <= 10_000);
+    assert_eq!(s.run("return 1.5", false).unwrap(), "1.5");
     assert_eq!(s.run("return 'a'.repeat(2000000)", false).unwrap().len(), 2_000_000);
 }
 

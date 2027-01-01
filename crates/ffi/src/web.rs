@@ -25,7 +25,7 @@ use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, AnyProtocol, Bool, ClassBuilder, Sel};
 use objc2::{class, msg_send, sel, MainThreadMarker};
 use objc2_app_kit::NSView;
-use objc2_foundation::{NSPoint, NSProcessInfo, NSRect, NSSize, NSString};
+use objc2_foundation::{NSPoint, NSProcessInfo, NSRange, NSRect, NSSize, NSString};
 
 /// Lo que pasa en una vista.
 #[derive(Debug)]
@@ -627,7 +627,9 @@ extern "C-unwind" fn script_message(_this: &AnyObject, _: Sel, _ucc: *mut AnyObj
         let name: *mut NSString = msg_send![m, name];
         let is_picker = name.as_ref().is_some_and(|n| n.to_string() == PICKER_HANDLER);
         let body: *mut AnyObject = msg_send![m, body];
-        if let Some(body) = body.as_ref().and_then(|b| ns_string(b)) {
+        // El texto lo pone la página, que puede llamar por su cuenta a la consola.
+        if let Some(Ok(body)) = body.as_ref().filter(|b| b.downcast_ref::<NSString>().is_some()).map(|b| script_text(b))
+        {
             emit(view, if is_picker { Event::Picker(body) } else { Event::Console(body) });
         }
     }
@@ -2472,6 +2474,33 @@ type JsDone = Box<dyn FnOnce(Result<String, String>)>;
 /// midterm, si cambia `JSON.stringify`) y se convierte en el hilo de la ventana.
 const RESULT_MAX: usize = 2_000_000;
 
+/// Lo que se lee de una excepción de la página, que lleva el texto que ella quiera.
+const ERROR_MAX: usize = 10_000;
+
+/// Lo que devuelve un script, como texto. Una lista o un objeto no: su descripción puede ocupar
+/// mucho más que ellos (el mismo texto, repetido), y quien los quiere los pide en JSON.
+///
+/// # Safety
+/// `v` es un objeto vivo.
+unsafe fn script_text(v: &AnyObject) -> Result<String, String> {
+    if let Some(s) = v.downcast_ref::<NSString>() {
+        return if s.length() > RESULT_MAX {
+            Err("The page returned too much data.".into())
+        } else {
+            Ok(s.to_string())
+        };
+    }
+    // SAFETY: `isKindOfClass:` y `description` son de NSObject.
+    unsafe {
+        let simple = [class!(NSNumber), class!(NSNull), class!(NSDate)];
+        if !simple.iter().any(|&c| msg_send![v, isKindOfClass: c]) {
+            return Err("The script returned an object: use JSON.stringify.".into());
+        }
+        let d: *mut NSString = msg_send![v, description];
+        Ok(d.as_ref().map(|d| d.to_string()).unwrap_or_default())
+    }
+}
+
 /// Dónde se ejecuta un script (el mundo de la página o uno aislado) y si cuenta como un gesto.
 #[derive(Clone, Copy)]
 struct Run {
@@ -2501,13 +2530,7 @@ fn run_js(view: Retained<AnyObject>, mut bodies: VecDeque<String>, run: Run, don
                     }
                     Err(msg)
                 },
-                (None, Some(v)) if v.downcast_ref::<NSString>().is_some_and(|s| s.length() > RESULT_MAX) => {
-                    Err("The page returned too much data.".into())
-                },
-                (None, Some(v)) => Ok(ns_string(v).unwrap_or_else(|| {
-                    let d: *mut NSString = msg_send![v, description];
-                    d.as_ref().map(|d| d.to_string()).unwrap_or_default()
-                })),
+                (None, Some(v)) => script_text(v),
                 (None, None) => Ok("undefined".into()),
             }
         };
@@ -2645,18 +2668,25 @@ mod security_tests {
 /// # Safety
 /// `e` es un NSError vivo.
 unsafe fn error_text(e: &AnyObject) -> String {
+    let cut = |s: &NSString| {
+        let n = s.length().min(ERROR_MAX);
+        let mut units = vec![0u16; n];
+        // SAFETY: `n` unidades caben en `units` y están dentro del texto.
+        let _: () = unsafe { msg_send![s, getCharacters: units.as_mut_ptr(), range: NSRange::new(0, n)] };
+        String::from_utf16_lossy(&units)
+    };
     // SAFETY: métodos de NSError y NSDictionary.
     unsafe {
         let info: *mut AnyObject = msg_send![e, userInfo];
         if let Some(info) = info.as_ref() {
             let key = NSString::from_str("WKJavaScriptExceptionMessage");
             let m: *mut AnyObject = msg_send![info, objectForKey: &*key];
-            if let Some(m) = m.as_ref().and_then(|m| ns_string(m)) {
-                return m;
+            if let Some(m) = m.as_ref().and_then(|m| m.downcast_ref::<NSString>()) {
+                return cut(m);
             }
         }
         let d: *mut NSString = msg_send![e, localizedDescription];
-        d.as_ref().map(|d| d.to_string()).unwrap_or_else(|| "Unknown error.".into())
+        d.as_ref().map(cut).unwrap_or_else(|| "Unknown error.".into())
     }
 }
 
