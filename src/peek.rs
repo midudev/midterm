@@ -844,7 +844,9 @@ pub fn launches(path: &Path) -> bool {
 }
 
 fn launches_path(path: &Path, check_windows: bool) -> bool {
-    const EXT: [&str; 28] = [
+    // También los ejecutables y accesos directos de Windows: fuera de él los abren Wine, CrossOver
+    // o el navegador.
+    const EXT: [&str; 75] = [
         "app",
         "command",
         "tool",
@@ -873,18 +875,19 @@ fn launches_path(path: &Path, check_windows: bool) -> bool {
         "sh",
         "bash",
         "zsh",
-    ];
-    const WIN_EXT: [&str; 53] = [
+        "sparseimage",
+        "img",
+        "configprofile",
+        "wflow",
+        "term",
+        "afploc",
+        "ftploc",
+        "vncloc",
         "exe",
         "cmd",
         "bat",
-        "com",
-        "ps1",
-        "psm1",
-        "psd1",
         "vbs",
         "vbe",
-        "vb",
         "msi",
         "msp",
         "msix",
@@ -893,7 +896,6 @@ fn launches_path(path: &Path, check_windows: bool) -> bool {
         "lnk",
         "url",
         "hta",
-        "js",
         "jse",
         "wsf",
         "wsh",
@@ -906,11 +908,7 @@ fn launches_path(path: &Path, check_windows: bool) -> bool {
         "sct",
         "shb",
         "shs",
-        "chm",
         "diagcab",
-        "inf",
-        "vhd",
-        "vhdx",
         "rdp",
         "jnlp",
         "application",
@@ -922,9 +920,23 @@ fn launches_path(path: &Path, check_windows: bool) -> bool {
         "search-ms",
         "searchconnector-ms",
         "library-ms",
-        "theme",
         "themepack",
         "xll",
+    ];
+    // Lo que fuera de Windows es un documento o código corriente, y se abre con su editor. `com`,
+    // porque una carpeta se puede llamar como un dominio.
+    const WIN_EXT: [&str; 14] = [
+        "com",
+        "ps1",
+        "psm1",
+        "psd1",
+        "vb",
+        "js",
+        "inf",
+        "vhd",
+        "vhdx",
+        "chm",
+        "theme",
         "xlam",
         "docm",
         "xlsm",
@@ -1290,6 +1302,16 @@ mod tests {
         assert!(launches(&script));
         for name in ["Evil.APP", "run.command", "x.terminal", "a.webloc", "b.desktop", "x.dmg", "x.sh"] {
             assert!(launches(&dir.join(name)), "{name}");
+        }
+        // Lo de Windows también lanza algo en los demás (Wine, CrossOver, el navegador), y los
+        // enlaces del Finder abren una conexión. El código y las carpetas corrientes, no.
+        for name in ["setup.EXE", "x.msi", "x.bat", "x.lnk", "web.url", "x.jnlp", "x.rdp", "a.vncloc", "a.afploc", "a.term"] {
+            for windows in [false, true] {
+                assert!(launches_path(Path::new(name), windows), "{name}");
+            }
+        }
+        for name in ["app.js", "midu.dev", "example.com", "Get-It.ps1", "form.vb", "ubuntu.theme", "Makefile", "a.exe.txt"] {
+            assert!(!launches_path(Path::new(name), false), "{name}");
         }
         // Un symlink con nombre inocente apuntando a una .app sigue bloqueado.
         #[cfg(unix)]
