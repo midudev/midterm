@@ -145,6 +145,8 @@ El [script de firma](../scripts/macos-sign.sh) es independiente de Cargo y del r
 
 Necesitas GnuPG con `gpg` y `gpgv`. La publicación ejecuta `cargo test --locked --workspace --no-fail-fast` antes de cambiar la versión. En cada solicitud de cambios, Linux ejecuta la suite, las pruebas de Bash y las de instalación en x86_64 y ARM64. Los paquetes portátiles se prueban una vez montados. Los flujos de Linux y Windows solo adjuntan binarios a borradores.
 
+Los flujos recompilan solo lo que ha cambiado: `main` guarda en la caché de Actions lo compilado, con los datos incrementales de `rustc`, y [`cargo-target`](../.github/actions/cargo-target/action.yml) lo recupera. Los paquetes de una etiqueta no usan esa caché, sino [lo que compiló la etiqueta anterior](../.github/actions/release-build/action.yml), que se guarda 90 días si el repositorio es público. Si sospechas de una caché, `gh cache delete --all` obliga a compilar todo de nuevo.
+
 Con una copia de los archivos de una versión firmada puedes verificar las dos arquitecturas de Linux y Windows sin red y sin importar claves a tu llavero. La prueba de preparación requiere que la versión de `Cargo.toml` coincida con la descarga. En macOS comprueba también el ZIP notarizado. En Linux prueba el AppImage y el contenido del tar de su arquitectura en una carpeta temporal.
 
 ```sh
