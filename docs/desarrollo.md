@@ -104,7 +104,15 @@ Para medir la memoria propia: `cargo run --profile production --features memstat
 
 ## Publicar una versión
 
-Antes de abrir el repositorio al público, revisa el historial y los archivos de las versiones anteriores. Comprueba los enlaces de descarga desde una sesión sin autenticar en cuanto se abra. Los instaladores de una etiqueta ya publicada siguen conteniendo el código de aquella etiqueta. Para distribuir cambios de `main` elige un número de versión nuevo.
+Antes de abrir el repositorio al público, revisa el historial y los archivos de las versiones anteriores, y deja GitHub preparado (*Settings*):
+
+- **Environments → release**: limita *Deployment branches and tags* a `v*`, exige un revisor e impide que los administradores se lo salten. Guarda ahí `PACKAGES_SIGNING_KEY` y los tres secretos de R2, y borra los del repositorio.
+- **Rules → Rulesets**: en `main`, sin borrar ni forzar y con las comprobaciones obligatorias. En las etiquetas `v*`, sin mover ni borrar.
+- **Actions → General**: permisos de solo lectura y aprobación de los flujos de colaboradores externos.
+- **Advanced Security**: avisos privados de vulnerabilidades, Dependabot, *secret scanning* y *push protection*.
+- **General → Releases**: versiones inmutables.
+
+Parte de estas opciones solo aparecen al hacerlo público si la cuenta es gratuita: actívalas justo después. Comprueba también los enlaces de descarga desde una sesión sin autenticar. Los instaladores de una etiqueta ya publicada siguen conteniendo el código de aquella etiqueta. Para distribuir cambios de `main` elige un número de versión nuevo.
 
 **Los paquetes de Linux se distribuyen en un dominio público.** Publicar una versión estable de GitHub activa la distribución en `pkg.midudev.com` incluso si el repositorio sigue siendo privado. Usa `--draft` para revisar los archivos en GitHub sin actualizar los repositorios de Linux.
 
