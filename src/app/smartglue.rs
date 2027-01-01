@@ -1124,7 +1124,18 @@ struct ScreenPrompt {
     command: Option<String>,
     options: Option<String>,
     is_question: bool,
+    /// `command` es lo que se va a ejecutar, entero: se ve desde el título del cuadro hasta las
+    /// opciones y el agente no lo ha recortado. Solo entonces se puede aprobar sin abrir el panel.
+    complete: bool,
 }
+
+/// El escáner corta aquí los textos de `OSC 7501` (`parse_status`) y luego les quita los espacios
+/// de los lados: uno de este tamaño, o uno menos, puede estar cortado.
+const OSC_TEXT_MAX: usize = 500;
+
+/// Lo más que se enseña de una orden con sus botones. Cabe de sobra en lo que devuelve el móvil
+/// al contestar (`seen`, 16 KB).
+const COMMAND_MAX: usize = 12 * 1024;
 
 /// `detected`: el panel tiene un agente reconocido por su proceso en primer plano. Si no, el
 /// `OSC 7501` lo puede haber impreso cualquiera (un `cat`, otra máquina por ssh) y el aviso no
@@ -1172,8 +1183,8 @@ fn compose_waiting_content(
     }
 
     match osc {
-        OscWaiting::Permission { tool, target } => {
-            let tool = tool.or_else(|| screen.and_then(|s| s.tool.as_deref()));
+        OscWaiting::Permission { tool: asked, target } => {
+            let tool = asked.or_else(|| screen.and_then(|s| s.tool.as_deref()));
             let ask = ask_for_tool(tool);
             let screen_q = screen.and_then(|s| s.question.as_deref()).filter(|q| {
                 // Evita repetir el propio comando si ya va en la caja inferior.
@@ -1184,11 +1195,25 @@ fn compose_waiting_content(
                 Some(desc) => format!("{ask} · {desc}"),
                 None => ask,
             };
-            let detail = target
-                .map(str::to_owned)
-                .or_else(|| screen.and_then(|s| s.command.clone()))
-                .filter(|d| !same_snippet(d, &text));
-            WaitingContent { text, detail, detail_mono: true, permission: true }
+            // Aprobar y Rechazar, solo con la orden entera a la vista. Una cortada, o cuyo
+            // principio ya no está en la pantalla, se contesta en el panel.
+            let cut = msg.is_some_and(|m| m.chars().count() + 1 >= OSC_TEXT_MAX || m.trim_end().ends_with('…'));
+            let seen = screen.filter(|s| s.complete).and_then(|s| s.command.clone());
+            let (detail, permission) = match (target, seen) {
+                (Some(t), _) if asked.is_some() && !cut => (Some(t.to_owned()), true),
+                (_, Some(command)) => (Some(command), true),
+                (Some(t), None) if cut => (Some(format!("{}…", t.trim_end_matches('…'))), false),
+                // Un texto libre no se sabe si es la orden: puede ser lo que hace la tarea
+                // principal mientras quien espera es un subagente.
+                (Some(t), None) => (Some(t.to_owned()), false),
+                // Sin orden que enseñar, vale si el agente dice qué pide («approve plan»).
+                (None, None) => {
+                    let named = asked.is_some_and(|t| !runs_commands(t));
+                    (screen.and_then(|s| s.command.clone()), named && !cut)
+                },
+            };
+            let detail = detail.filter(|d| !shown_in(d, &text));
+            WaitingContent { text, detail, detail_mono: true, permission }
         },
         OscWaiting::Other(m) => {
             let q = screen.and_then(|s| s.question.clone());
@@ -1220,7 +1245,7 @@ fn compose_waiting_content(
                         text,
                         detail: s.command.clone(),
                         detail_mono: true,
-                        permission: kind == Some("permission"),
+                        permission: kind == Some("permission") && s.complete,
                     };
                 }
                 if let Some(q) = &s.question {
@@ -1232,16 +1257,17 @@ fn compose_waiting_content(
                     };
                 }
             }
-            let permission = kind == Some("permission");
-            let text = if permission {
-                i18n::t(S::AgentNeedsPermission).to_string()
-            } else {
-                i18n::t(S::AgentNeedsAnswer).to_string()
-            };
-            WaitingContent { text, detail: None, detail_mono: false, permission }
+            // Aún no se sabe qué pide (el cuadro no se ha pintado o no lo reconocemos).
+            let text = if kind == Some("permission") { S::AgentNeedsPermission } else { S::AgentNeedsAnswer };
+            WaitingContent { text: i18n::t(text).to_string(), detail: None, detail_mono: false, permission: false }
         },
         OscWaiting::Question { .. } => unreachable!(),
     }
+}
+
+/// La herramienta ejecuta órdenes: sin ver la orden no hay nada que aprobar.
+fn runs_commands(tool: &str) -> bool {
+    matches!(tool.trim().to_ascii_lowercase().as_str(), "bash" | "sh" | "zsh" | "powershell" | "cmd" | "run")
 }
 
 fn ask_for_tool(tool: Option<&str>) -> String {
@@ -1249,7 +1275,7 @@ fn ask_for_tool(tool: Option<&str>) -> String {
         return i18n::t(S::AgentNeedsPermission).to_string();
     };
     match t.to_ascii_lowercase().as_str() {
-        "bash" | "sh" | "zsh" | "powershell" | "cmd" | "run" => i18n::t(S::NoticeAskBash).to_string(),
+        _ if runs_commands(t) => i18n::t(S::NoticeAskBash).to_string(),
         "edit" | "multiedit" | "notebookedit" => i18n::t(S::NoticeAskEdit).to_string(),
         "write" => i18n::t(S::NoticeAskWrite).to_string(),
         "read" => i18n::t(S::NoticeAskRead).to_string(),
@@ -1265,6 +1291,13 @@ fn same_snippet(a: &str, b: &str) -> bool {
     let na: String = a.split_whitespace().collect::<Vec<_>>().join(" ");
     let nb: String = b.split_whitespace().collect::<Vec<_>>().join(" ");
     !na.is_empty() && !nb.is_empty() && (na == nb || nb.starts_with(&na) || na.starts_with(&nb))
+}
+
+/// `detail` ya está entero en `text` y no hace falta repetirlo. Al revés no vale: con una
+/// descripción que es el principio de la orden («echo ok?»), se perdería el resto.
+fn shown_in(detail: &str, text: &str) -> bool {
+    let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    words(text).starts_with(&words(detail))
 }
 
 fn parse_osc_waiting<'a>(kind: Option<&'a str>, msg: Option<&'a str>) -> OscWaiting<'a> {
@@ -1347,7 +1380,7 @@ fn split_question_options(s: &str) -> Option<(&str, &str)> {
     (!q.is_empty() && opts.contains(" · ")).then_some((q, opts))
 }
 
-fn extract_waiting_screen(term: &alacritty_terminal::Term<crate::pane::EventProxy>) -> Option<ScreenPrompt> {
+fn extract_waiting_screen<T>(term: &alacritty_terminal::Term<T>) -> Option<ScreenPrompt> {
     use alacritty_terminal::grid::Dimensions;
     use alacritty_terminal::index::{Column, Line, Point};
     let grid = term.grid();
@@ -1368,10 +1401,68 @@ fn extract_waiting_screen(term: &alacritty_terminal::Term<crate::pane::EventProx
     parse_waiting_screen(&lines)
 }
 
+/// La orden de un cuadro de permiso que conocemos (Codex y Claude Code), tal como está en la
+/// pantalla. Lo que va entre el título y las opciones se coge entero, sin descartar líneas que
+/// parezcan del programa: una orden puede llevar un `# esc to cancel`. Ante la duda (un título
+/// repetido, unas opciones escritas dentro de la orden) se coge el trozo más largo.
+fn parse_command_dialog(lines: &[String]) -> Option<ScreenPrompt> {
+    let choice = lines.iter().rposition(|l| is_choice_number(l, 1) && is_yes_no_choice(l))?;
+    let above = &lines[..choice];
+    let text = |l: &[String]| l.join("\n");
+    let fits = |command: &str| !command.trim().is_empty() && command.len() <= COMMAND_MAX;
+
+    // Codex: la pregunta arriba (en dos líneas si el panel es estrecho), el entorno, el motivo y
+    // la orden tras `$`. Si no le cabe, la recorta: «[… 52 lines] ⌃a view all».
+    let title = above.iter().enumerate().find_map(|(i, l)| {
+        let asks = l.to_lowercase().starts_with("would you like to ");
+        let rows = [l, above.get(i + 1)?].iter().position(|l| l.ends_with('?'))? + 1;
+        (asks && i + rows < choice).then_some((i, i + rows))
+    });
+    if let Some((start, end)) = title {
+        let body = &above[end..];
+        let whole = !body.iter().any(|l| l.starts_with("[…") || l.starts_with('…') || l.contains("⌃a view all"));
+        let (question, command, tool) = match body.iter().position(|l| l.starts_with("$ ")) {
+            Some(i) => {
+                let about: Vec<&str> = body[..i].iter().map(String::as_str).filter(|l| *l != "Environment: local").collect();
+                let about = about.join(" ");
+                let about = about.strip_prefix("Reason: ").unwrap_or(&about).to_owned();
+                let command = text(&body[i..]);
+                ((!about.is_empty()).then_some(about), command[2..].to_owned(), Some("Bash".to_owned()))
+            },
+            None => (Some(above[start..end].join(" ")), text(body), None),
+        };
+        let complete = whole && fits(&command);
+        return Some(ScreenPrompt { tool, question, command: Some(command), complete, ..Default::default() });
+    }
+
+    // Claude Code: el título, la descripción y la orden entre dos líneas de guiones. Si el cuadro
+    // no cabe, lo desplaza y avisa debajo de las opciones: «↑ 21 more lines».
+    let rule = |l: &String| l.starts_with("╌╌╌╌");
+    let (first, last) = (above.iter().position(rule)?, above.iter().rposition(rule)?);
+    let (header, tool) = above[..first].iter().enumerate().find_map(|(i, l)| Some((i, match_dialog_header(l)?)))?;
+    if first == last {
+        return None;
+    }
+    let scrolled = lines[choice..].iter().any(|l| l.starts_with(['↑', '↓']) && l.contains(" more line"));
+    let about = above[header + 1..first].join(" ");
+    let command = text(&above[first + 1..last]);
+    Some(ScreenPrompt {
+        tool: Some(tool.to_owned()),
+        question: (!about.is_empty()).then_some(about),
+        complete: !scrolled && fits(&command),
+        command: Some(command),
+        ..Default::default()
+    })
+}
+
 /// Analiza las líneas visibles del terminal buscando un cuadro de confirmación o pregunta activo.
 /// Descarta siempre barras de estado, pies de modo (`manual mode on`, `auto mode on`…) y atajos, y
-/// devuelve `None` si aún no se ha pintado ningún diálogo en la pantalla.
+/// devuelve `None` si aún no se ha pintado ningún diálogo en la pantalla. Fuera de los cuadros de
+/// `parse_command_dialog` no se sabe si la orden está entera (`complete`).
 fn parse_waiting_screen(raw_lines: &[String]) -> Option<ScreenPrompt> {
+    if let Some(dialog) = parse_command_dialog(raw_lines) {
+        return Some(dialog);
+    }
     let clean: Vec<&str> = raw_lines.iter().map(String::as_str).filter(|l| !is_tui_chrome(l)).collect();
     if clean.is_empty() {
         return None;
@@ -1446,7 +1537,7 @@ fn parse_waiting_screen(raw_lines: &[String]) -> Option<ScreenPrompt> {
             if is_question && question.is_none() {
                 question = Some(only.to_string());
             } else {
-                command = Some(only.chars().take(240).collect());
+                command = Some(clip_preview(only));
             }
         } else {
             // En `Bash command` / `Run command`, una línea suele ser la descripción en lenguaje
@@ -1463,8 +1554,7 @@ fn parse_waiting_screen(raw_lines: &[String]) -> Option<ScreenPrompt> {
                 }
             }
             if !cmd_parts.is_empty() {
-                let joined = cmd_parts.join(" ");
-                command = Some(joined.chars().take(240).collect());
+                command = Some(clip_preview(&cmd_parts.join(" ")));
             }
         }
     }
@@ -1475,7 +1565,16 @@ fn parse_waiting_screen(raw_lines: &[String]) -> Option<ScreenPrompt> {
         command,
         options: (!numbered_opts.is_empty() && is_question).then(|| numbered_opts.join(" · ")),
         is_question,
+        complete: false,
     })
+}
+
+/// El trozo de una orden que se enseña sin botones, con su «…» si está cortado.
+fn clip_preview(command: &str) -> String {
+    match command.char_indices().nth(240) {
+        Some((i, _)) => format!("{}…", &command[..i]),
+        None => command.to_owned(),
+    }
 }
 
 fn is_tui_chrome(l: &str) -> bool {
@@ -1731,10 +1830,150 @@ mod clipboard_tests {
 
 #[cfg(test)]
 mod permission_preview_tests {
-    use super::{compose_waiting_content, parse_waiting_screen};
+    use super::{ask_key, compose_waiting_content, parse_waiting_screen, WaitingContent, COMMAND_MAX};
 
     fn lines(src: &[&str]) -> Vec<String> {
         src.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    /// Lo que enseña el aviso con esas líneas en la pantalla y ese `msg` del agente.
+    fn card(msg: Option<&str>, screen: &[String]) -> WaitingContent {
+        compose_waiting_content(Some("permission"), msg, parse_waiting_screen(screen).as_ref())
+    }
+
+    /// El cuadro de Codex 0.180.0, que no manda la orden por `OSC 7501`.
+    fn codex(command: &[&str]) -> Vec<String> {
+        let mut screen = lines(&[
+            ">_ OpenAI Codex (v0.180.0)",
+            "/work/app",
+            "› please do it",
+            "▸ Running echo part-number-0 && echo part-number-1 &",
+            "Would you like to run the following command?",
+            "Environment: local",
+            "Reason: Create the directory?",
+        ]);
+        screen.extend(command.iter().map(|l| (*l).to_string()));
+        screen.extend(lines(&[
+            "› 1. Yes, proceed (y)",
+            "2. Yes, and don't ask again for commands that start with `echo` (p)",
+            "3. No, and tell Codex what to do differently (esc)",
+            "Press enter to confirm or esc to cancel",
+        ]));
+        screen
+    }
+
+    /// El de Claude Code 2.1.358, que con una orden compuesta solo manda «permission prompt».
+    fn claude(above: &[&str], command: &[&str], below: &[&str]) -> Vec<String> {
+        let mut screen = lines(above);
+        screen.extend(command.iter().map(|l| (*l).to_string()));
+        screen.extend(lines(&[
+            "╌╌╌╌╌╌╌╌╌╌╌╌",
+            "Do you want to proceed?",
+            "❯ 1. Yes",
+            "2. Yes, and switch to auto mode",
+            "3. No",
+        ]));
+        screen.extend(lines(below));
+        screen.push("tab to amend · esc to cancel".into());
+        screen
+    }
+
+    const CLAUDE_TOP: [&str; 4] =
+        ["⎿  $ echo one && echo par…", "Bash command", "Create a directory", "╌╌╌╌╌╌╌╌╌╌╌╌"];
+
+    #[test]
+    fn a_long_codex_command_is_shown_whole() {
+        let long: Vec<String> = (0..16).map(|i| format!("echo part-number-{i} && echo another-part-{i} &&")).collect();
+        let mut body = vec!["$ cd /work &&"];
+        body.extend(long.iter().map(String::as_str));
+        body.push("touch TAILMARK");
+        let w = card(None, &codex(&body));
+        assert!(w.permission);
+        assert_eq!(w.text, "Create the directory?");
+        let detail = w.detail.unwrap();
+        // Ni el rótulo de Codex por delante ni el final perdido.
+        assert!(detail.starts_with("cd /work &&\necho part-number-0 "), "{detail}");
+        assert!(detail.ends_with("\ntouch TAILMARK"), "{detail}");
+        // Dos órdenes que solo cambian al final son dos preguntas distintas.
+        *body.last_mut().unwrap() = "touch OTHER";
+        let other = card(None, &codex(&body));
+        assert_ne!(ask_key(&w.text, Some(&detail)), ask_key(&other.text, other.detail.as_deref()));
+    }
+
+    #[test]
+    fn a_command_cut_by_the_agent_cannot_be_approved() {
+        let w = card(None, &codex(&["$ echo line-0", "echo line-1", "[… 52 lines] ⌃a view all"]));
+        assert!(!w.permission);
+        assert!(w.detail.unwrap().starts_with("echo line-0\n"));
+        // Claude Code desplaza el cuadro: el principio ya no está en la pantalla.
+        for above in [&[][..], &CLAUDE_TOP] {
+            let w = card(Some("permission prompt"), &claude(above, &["echo line-33", "touch TAILMARK"], &["↑ 21 more lines"]));
+            assert!(!w.permission, "{w:?}");
+        }
+        // Entero, sí.
+        let w = card(Some("permission prompt"), &claude(&CLAUDE_TOP, &["cd a && echo b", "touch TAILMARK"], &[]));
+        assert!(w.permission);
+        assert!(w.text.ends_with("Create a directory"));
+        assert_eq!(w.detail.as_deref(), Some("cd a && echo b\ntouch TAILMARK"));
+        // Más de lo que se puede enseñar (y contestar) con los botones.
+        let huge = format!("$ echo {}", "a".repeat(COMMAND_MAX));
+        assert!(!card(None, &codex(&[&huge])).permission);
+    }
+
+    #[test]
+    fn no_line_of_the_command_is_hidden_as_program_chrome() {
+        let body = ["$ echo safe", "rm -rf build # esc to cancel", "{", "1. Yes", "echo end", "}"];
+        let w = card(None, &codex(&body));
+        assert!(w.permission);
+        assert_eq!(w.detail.unwrap(), body.join("\n")[2..]);
+        let body = ["echo safe", "this command ; rm -rf build", "week 60%; shift+tab"];
+        let w = card(Some("permission prompt"), &claude(&CLAUDE_TOP, &body, &[]));
+        assert_eq!(w.detail.unwrap(), body.join("\n"));
+    }
+
+    #[test]
+    fn the_codex_question_may_wrap_in_a_narrow_pane() {
+        let mut screen = codex(&["$ git fetch --all"]);
+        let title = screen.iter().position(|l| l.starts_with("Would you")).unwrap();
+        screen.splice(title..=title, lines(&["Would you like to run the following", "command?"]));
+        let w = card(None, &screen);
+        assert!(w.permission);
+        assert_eq!((w.text.as_str(), w.detail.as_deref()), ("Create the directory?", Some("git fetch --all")));
+    }
+
+    #[test]
+    fn a_message_cut_by_the_scanner_cannot_be_approved() {
+        let command = format!("echo {} && touch TAILMARK", "a ".repeat(300));
+        // Lo que llega de `parse_status`: 500 caracteres, sin el espacio del final.
+        let sent: String = format!("approve Bash: {command}").chars().take(500).collect();
+        for msg in [sent.trim_end(), "approve Bash: echo one && echo par…"] {
+            let w = card(Some(msg), &[]);
+            assert!(!w.permission);
+            assert!(w.detail.unwrap().ends_with('…'));
+        }
+        // Con el cuadro entero en la pantalla, la orden sale de ahí.
+        let w = card(Some(sent.trim_end()), &claude(&CLAUDE_TOP, &[&command], &[]));
+        assert!(w.permission);
+        assert_eq!(w.detail.as_deref(), Some(command.as_str()));
+    }
+
+    #[test]
+    fn nothing_to_approve_until_the_request_is_known() {
+        // El aviso llega antes que el cuadro, o el cuadro no es de los conocidos.
+        for msg in [None, Some("permission prompt"), Some("approve Bash"), Some("Running tests")] {
+            assert!(!card(msg, &[]).permission, "{msg:?}");
+            assert!(!card(msg, &lines(&["rm -rf build", "Allow this?", "1. Yes", "2. No"])).permission, "{msg:?}");
+        }
+        for msg in ["approve plan", "trust this folder", "allow network: example.com", "approve Edit: src/main.rs"] {
+            assert!(card(Some(msg), &[]).permission, "{msg}");
+        }
+    }
+
+    #[test]
+    fn a_description_never_replaces_the_command_it_starts() {
+        let top = ["Bash command", "echo ok?", "╌╌╌╌╌╌╌╌╌╌╌╌"];
+        let w = card(Some("permission prompt"), &claude(&top, &["echo ok? ; rm -rf build"], &[]));
+        assert_eq!(w.detail.as_deref(), Some("echo ok? ; rm -rf build"));
     }
 
     #[test]

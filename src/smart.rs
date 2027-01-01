@@ -1623,7 +1623,8 @@ pub fn draw_notices(
         let detail_lh = if n.detail_mono { mono_h } else { small_h };
         let detail_lines = n.detail.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(|d| {
             if n.detail_mono {
-                wrap_code(ctx, d, box_inner_w, detail_style, 2)
+                // Una orden de varias líneas, con sus saltos a la vista.
+                wrap_code(ctx, &d.replace('\n', " ⏎ "), box_inner_w, detail_style, 2)
             } else {
                 wrap_fit(ctx, d, box_inner_w, detail_style, 2)
             }
