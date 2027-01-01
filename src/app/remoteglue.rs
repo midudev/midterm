@@ -262,7 +262,7 @@ impl App {
         }
         match msg["t"].as_str().unwrap_or_default() {
             "hi" => {
-                let state = self.remote_state();
+                let (state, _) = self.remote_state();
                 let logos = self.remote_logos(true);
                 if let Some(r) = &self.remote.link {
                     r.send(Some(phone), state);
@@ -418,16 +418,15 @@ impl App {
             self.remote.fits.remove(&pane);
             self.remote_unview(&phone);
         }
-        let state = self.remote_state();
+        let (state, key) = self.remote_state();
         let logos = self.remote_logos(false);
-        let text = state.to_string();
         let Some(r) = self.remote.link.as_mut() else { return };
         if logos["svg"].as_object().is_some_and(|m| !m.is_empty()) {
             r.send(None, logos);
         }
-        if r.sent_state != text {
+        if r.sent_state != key {
             r.send(None, state);
-            r.sent_state = text;
+            r.sent_state = key;
         }
     }
 
@@ -445,10 +444,10 @@ impl App {
     }
 
     /// Lo que ve el móvil en la lista: los agentes (como en la barra lateral, con lo que te
-    /// piden) y las terminales.
-    fn remote_state(&self) -> Value {
-        let now = Instant::now();
+    /// piden) y las terminales. Con su firma (ver `timed_state`).
+    fn remote_state(&self) -> (Value, String) {
         let mut sessions = Vec::new();
+        let mut starts = Vec::new();
         let (rows, _) = self.agent_rows();
         let mut agent_panes = HashSet::new();
         for row in rows {
@@ -474,13 +473,13 @@ impl App {
                 "topic": row.topic,
                 "place": row.project,
                 "state": state,
-                "since": st.since.map(|t| now.saturating_duration_since(t).as_secs()),
                 "turn": turn.map(|d| d.as_secs()),
                 "msg": st.msg.as_deref().and_then(agentstatus::clean_msg),
                 "bg": st.background,
                 "ask": ask,
                 "queued": self.queue.len(row.pane),
             }));
+            starts.push(st.since);
         }
         for win in self.windows() {
             for tab in win.tabs {
@@ -494,11 +493,7 @@ impl App {
                         s.running().map(|b| (b.command.clone(), b.started))
                     };
                     let (state, cmd, since) = match running {
-                        Some((cmd, started)) => (
-                            "running",
-                            cmd.map(|c| one_line(&c)),
-                            started.map(|t| now.saturating_duration_since(t).as_secs()),
-                        ),
+                        Some((cmd, started)) => ("running", cmd.map(|c| one_line(&c)), started),
                         None => ("shell", None, None),
                     };
                     sessions.push(json!({
@@ -509,12 +504,13 @@ impl App {
                         "place": p.cwd_label,
                         "state": state,
                         "cmd": cmd,
-                        "since": since,
                     }));
+                    starts.push(since);
                 });
             }
         }
-        json!({ "t": "state", "mac": self.remote.mac, "theme": self.remote_theme(), "sessions": sessions })
+        let state = json!({ "t": "state", "mac": self.remote.mac, "theme": self.remote_theme(), "sessions": sessions });
+        timed_state(state, &starts, Instant::now())
     }
 
     fn remote_theme(&self) -> Value {
@@ -644,6 +640,18 @@ impl App {
             Button::Off => self.remote_revoke(false),
         }
     }
+}
+
+/// Pone en cada sesión los segundos que lleva (`since`) y devuelve además la firma del estado, para
+/// no mandarlo si no ha cambiado. En la firma va cuándo empezó y no cuánto lleva, que cambia cada
+/// segundo: el móvil ya lo cuenta solo. Repetir un comando sí es un cambio.
+fn timed_state(mut state: Value, starts: &[Option<Instant>], now: Instant) -> (Value, String) {
+    let key = format!("{state} {starts:?}");
+    let sessions = state["sessions"].as_array_mut().into_iter().flatten();
+    for (session, start) in sessions.zip(starts) {
+        session["since"] = start.map(|t| now.saturating_duration_since(t).as_secs()).into();
+    }
+    (state, key)
 }
 
 fn phone_name(name: &str) -> &str {
@@ -1048,6 +1056,25 @@ mod tests {
         assert_eq!(wheel_bytes(alt, -2, (0, 0)).unwrap(), b"\x1bOB\x1bOB");
         assert_eq!(wheel_bytes(TermMode::empty(), 3, (0, 0)), None);
         assert_eq!(wheel_bytes(sgr, 0, (0, 0)), None);
+    }
+
+    #[test]
+    fn the_state_is_only_sent_again_when_something_changes() {
+        let state = || json!({"sessions":[{"id":1,"state":"working"},{"id":2,"state":"shell"}]});
+        let start = Instant::now();
+        let at = |started, secs| timed_state(state(), &[Some(started), None], start + Duration::from_secs(secs));
+        let (first, key) = at(start, 5);
+        assert_eq!(first["sessions"][0]["since"], 5);
+        assert!(first["sessions"][1]["since"].is_null());
+        // Que pase el tiempo no es un cambio…
+        let (later, same) = at(start, 65);
+        assert_eq!(later["sessions"][0]["since"], 65);
+        assert_eq!(key, same);
+        // …pero empezar otra vez lo mismo sí, y también que cambie el estado.
+        assert_ne!(at(start + Duration::from_secs(60), 65).1, key);
+        let mut done = state();
+        done["sessions"][0]["state"] = "done".into();
+        assert_ne!(timed_state(done, &[Some(start), None], start).1, key);
     }
 
     #[test]
