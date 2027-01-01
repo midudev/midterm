@@ -471,19 +471,25 @@ pub fn antigravity_cwds(home: &Path, tasks: &mut [Task]) {
 }
 
 fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
+    // Byte a byte: tras un `%` suelto puede venir un carácter de varios.
+    let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    let mut b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
+    while let [first, rest @ ..] = b {
+        let escaped = match rest {
+            [hi, lo, ..] if *first == b'%' => hex(*hi).zip(hex(*lo)),
+            _ => None,
+        };
+        match escaped {
+            Some((hi, lo)) => {
+                out.push(hi << 4 | lo);
+                b = &rest[2..];
+            },
+            None => {
+                out.push(*first);
+                b = rest;
+            },
         }
-        out.push(b[i]);
-        i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
 }
@@ -693,5 +699,10 @@ mod tests {
     #[test]
     fn decodes_file_uris() {
         assert_eq!(percent_decode("/Users/x/M%C3%BAsica%20nueva"), "/Users/x/Música nueva");
+        // Un `%` que no es de una URL, también pegado a un carácter de varios bytes.
+        for odd in ["/tmp/%a日本", "/tmp/%日", "/tmp/100%", "/tmp/%4", "/tmp/%+1", "/tmp/%zz"] {
+            assert_eq!(percent_decode(odd), odd);
+        }
+        assert_eq!(percent_decode("%41%"), "A%");
     }
 }
