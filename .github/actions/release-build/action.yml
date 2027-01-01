@@ -52,4 +52,6 @@ runs:
           tar --zstd -xf target/release-build/target.tar.zst
           rm -r target/release-build
         fi
+        # En un contenedor la carpeta es de otro usuario y git no se fía de ella.
+        git config --global --add safe.directory "$GITHUB_WORKSPACE"
         scripts/ci-dates.sh
