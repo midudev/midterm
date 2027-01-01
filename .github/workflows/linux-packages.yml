@@ -85,7 +85,7 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
             build-essential pkg-config curl ca-certificates git file imagemagick \
             libfontconfig-dev libfreetype-dev libssl-dev libxkbcommon0 libxkbcommon-x11-0 \
-            libx11-xcb1 libxcursor1 libxrandr2 libxi6 fonts-dejavu-core xvfb xauth >/dev/null
+            libx11-xcb1 libxcursor1 libxrandr2 libxi6 fonts-dejavu-core xvfb xauth xdotool >/dev/null
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -119,6 +119,9 @@ jobs:
 
       - name: Replace and relaunch the tarball and AppImage in Xvfb
         run: scripts/test-update-linux.sh
+
+      - name: Approve just one clipboard request in Xvfb
+        run: scripts/test-clipboard-linux.sh
 
       - name: Check the minimum glibc on the built binary
         shell: bash
