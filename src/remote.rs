@@ -49,6 +49,16 @@ const TICK: Duration = Duration::from_secs(1);
 /// Latido con el relé, y lo que se espera sin noticias suyas antes de reconectar.
 const PING: Duration = Duration::from_secs(30);
 const DEAD: Duration = Duration::from_secs(75);
+/// Espera antes del primer reintento. Se dobla con cada fallo, hasta medio minuto.
+const RETRY: Duration = Duration::from_millis(500);
+/// Una conexión que dura menos cuenta como otro fallo. Si no, un relé que acepta y corta (o que
+/// limita) recibiría dos conexiones por segundo sin fin.
+const STABLE: Duration = Duration::from_secs(60);
+/// Cada cuánto mira si otra instancia ha soltado el control remoto. Al principio, más a menudo: con
+/// un código nuevo, el hilo anterior tarda un momento en irse.
+const LOCK_EVERY: Duration = Duration::from_secs(10);
+/// Código con que el relé cierra la conexión de un equipo cuando otro entra en su sala.
+const REPLACED: u16 = 4001;
 /// Un mensaje del móvil más viejo (o del futuro) que esto se descarta: así nadie puede
 /// repetir una orden que grabó.
 const FRESH_MS: u64 = 120_000;
@@ -168,6 +178,11 @@ pub enum LinkState {
     Connecting,
     Online,
     Failed(String),
+    /// Lo tiene otra instancia con este mismo perfil. En cuanto lo suelte, entra esta.
+    Busy,
+    /// Otro equipo ha entrado con esta clave. No se vuelve a intentar solo: los dos se echarían
+    /// uno al otro sin parar.
+    Replaced,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -245,7 +260,16 @@ impl Remote {
         let (k, url) = (key.clone(), relay.clone());
         let lifetime = Arc::new(());
         let link = Arc::downgrade(&lifetime);
-        std::thread::Builder::new().name("remote".into()).spawn(move || run(proxy, k, url, rx, wake_rx, link)).ok()?;
+        let host = Host {
+            notify: Box::new(move |event| {
+                let _ = proxy.send_event(UserEvent::Remote(Box::new(Pending { link: link.clone(), event })));
+            }),
+            authorized: Box::new(|key| load().is_ok_and(|s| s.on && s.key.as_deref() == Some(&key.b64()))),
+            lock: Box::new(|| crate::os::profile_lock("remote.lock")),
+            retry: RETRY,
+        };
+        let link = Arc::downgrade(&lifetime);
+        std::thread::Builder::new().name("remote".into()).spawn(move || run(host, k, url, rx, wake_rx, link)).ok()?;
         #[cfg(target_os = "macos")]
         let awake = std::process::Command::new("/usr/bin/caffeinate")
             .args(["-i", "-w", &std::process::id().to_string()])
@@ -303,16 +327,21 @@ impl Remote {
     pub fn url(&self) -> String {
         pair_url(&self.relay, &self.key)
     }
-}
 
-impl Drop for Remote {
-    fn drop(&mut self) {
-        self.cmd(Cmd::Stop);
+    /// Ya no hay conexión que mantener: el Mac puede volver a dormirse.
+    pub fn release_awake(&mut self) {
         #[cfg(target_os = "macos")]
         if let Some(mut c) = self.awake.take() {
             let _ = c.kill();
             let _ = c.wait();
         }
+    }
+}
+
+impl Drop for Remote {
+    fn drop(&mut self) {
+        self.cmd(Cmd::Stop);
+        self.release_awake();
     }
 }
 
@@ -334,9 +363,24 @@ pub fn computer_name() -> String {
         .unwrap_or_else(|| "Mac".into())
 }
 
+/// Lo que el hilo necesita de fuera (en las pruebas, otra cosa).
+struct Host {
+    notify: Box<dyn Fn(Event) + Send>,
+    /// ¿Sigue valiendo la clave? (`remote.json`)
+    authorized: Box<dyn Fn(&Key) -> bool + Send>,
+    /// Un solo control remoto por perfil: el relé admite un equipo por sala.
+    lock: Box<dyn Fn() -> Option<std::fs::File> + Send>,
+    retry: Duration,
+}
+
+/// Lo que se espera tras `failures` fallos seguidos.
+fn retry_after(first: Duration, failures: u32) -> Duration {
+    (first * (1 << failures.min(6))).min(first * 60)
+}
+
 struct Net {
     link: Weak<()>,
-    proxy: EventLoopProxy<UserEvent>,
+    host: Host,
     key: Key,
     rx: mpsc::Receiver<Cmd>,
     wake: Wake,
@@ -345,10 +389,12 @@ struct Net {
     stop: bool,
 }
 
-fn run(proxy: EventLoopProxy<UserEvent>, key: Key, relay: String, rx: mpsc::Receiver<Cmd>, wake: Wake, link: Weak<()>) {
-    let mut net = Net { link, proxy, key, rx, wake, views: HashMap::new(), peers: Peers::default(), stop: false };
+fn run(host: Host, key: Key, relay: String, rx: mpsc::Receiver<Cmd>, wake: Wake, link: Weak<()>) {
+    let mut net = Net { link, host, key, rx, wake, views: HashMap::new(), peers: Peers::default(), stop: false };
     let room = net.key.room();
     let url = format!("{relay}/ws/{room}?role=host");
+    // Hasta que termine el hilo.
+    let Some(_lock) = net.lock() else { return };
     let mut failures = 0u32;
     while !net.stop {
         if !net.authorized() {
@@ -357,13 +403,22 @@ fn run(proxy: EventLoopProxy<UserEvent>, key: Key, relay: String, rx: mpsc::Rece
         net.event(Event::Link(LinkState::Connecting));
         match Ws::connect(&url) {
             Ok(mut ws) => {
-                failures = 0;
+                let since = Instant::now();
                 net.event(Event::Link(LinkState::Online));
                 net.session(&mut ws);
                 ws.close();
                 net.views.clear();
                 net.peers.clear();
                 net.event(Event::Phones(Vec::new()));
+                if ws.closed_with() == Some(REPLACED) {
+                    net.event(Event::Link(LinkState::Replaced));
+                    break;
+                }
+                failures = if since.elapsed() >= STABLE { 0 } else { failures + 1 };
+                net.event(Event::Link(match ws.closed_with() {
+                    Some(code) => LinkState::Failed(code.to_string()),
+                    None => LinkState::Connecting,
+                }));
             },
             Err(e) => {
                 failures += 1;
@@ -373,20 +428,40 @@ fn run(proxy: EventLoopProxy<UserEvent>, key: Key, relay: String, rx: mpsc::Rece
         if net.stop {
             break;
         }
-        // Reintentos cada vez más espaciados (hasta medio minuto), atentos a la App.
-        let wait = Duration::from_millis((500u64 << failures.min(6)).min(30_000));
-        let until = Instant::now() + wait;
-        while !net.stop && Instant::now() < until {
-            net.wait(None, until - Instant::now());
-            net.commands(None);
-        }
+        net.pause(retry_after(net.host.retry, failures));
     }
 }
 
 impl Net {
+    /// Espera sin conexión, atento a lo que diga la App.
+    fn pause(&mut self, wait: Duration) {
+        let until = Instant::now() + wait;
+        while !self.stop && Instant::now() < until {
+            self.wait(None, until - Instant::now());
+            self.commands(None);
+        }
+    }
+
+    /// El turno de esta instancia, o `None` si se acaba antes de que llegue.
+    fn lock(&mut self) -> Option<std::fs::File> {
+        let mut tries = 0u32;
+        while !self.stop && self.authorized() {
+            if let Some(lock) = (self.host.lock)() {
+                return Some(lock);
+            }
+            tries += 1;
+            let settling = tries <= 20;
+            if tries == 20 {
+                self.event(Event::Link(LinkState::Busy));
+            }
+            self.pause(if settling { self.host.retry / 5 } else { LOCK_EVERY });
+        }
+        None
+    }
+
     /// Si otra ventana renueva el código, ninguna instancia debe reconectar con la clave anterior.
     fn authorized(&mut self) -> bool {
-        if load().is_ok_and(|s| s.on && s.key.as_deref() == Some(&self.key.b64())) {
+        if (self.host.authorized)(&self.key) {
             return true;
         }
         self.stop = true;
@@ -395,7 +470,7 @@ impl Net {
     }
 
     fn event(&self, e: Event) {
-        let _ = self.proxy.send_event(UserEvent::Remote(Box::new(Pending { link: self.link.clone(), event: e })));
+        (self.host.notify)(e);
     }
 
     /// Espera a que llegue algo del relé o de la App, como mucho `timeout`. Devuelve si el
@@ -652,6 +727,142 @@ impl Net {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    /// Un relé que acepta cada conexión y la cierra con `code`. Devuelve su dirección y cuántas
+    /// lleva.
+    fn closing_relay(code: u16) -> (String, Arc<AtomicUsize>) {
+        use base64::Engine;
+        use sha1::Digest;
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        std::thread::spawn(move || {
+            for mut stream in server.incoming().flatten() {
+                let (mut head, mut chunk) = (Vec::new(), [0u8; 1024]);
+                while !head.ends_with(b"\r\n\r\n") {
+                    let Ok(n @ 1..) = stream.read(&mut chunk) else { break };
+                    head.extend_from_slice(&chunk[..n]);
+                }
+                let head = String::from_utf8_lossy(&head).into_owned();
+                let Some(key) = head.lines().find_map(|l| l.strip_prefix("Sec-WebSocket-Key: ")) else { continue };
+                seen.fetch_add(1, Ordering::SeqCst);
+                let digest = sha1::Sha1::digest(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
+                let accept = base64::engine::general_purpose::STANDARD.encode(digest);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                );
+                let [hi, lo] = code.to_be_bytes();
+                let _ = stream.write_all(&[0x88, 2, hi, lo]);
+                let _ = stream.read(&mut chunk);
+            }
+        });
+        (url, count)
+    }
+
+    struct Running {
+        tx: mpsc::Sender<Cmd>,
+        wake: Wake,
+        links: Arc<Mutex<Vec<LinkState>>>,
+        thread: std::thread::JoinHandle<()>,
+    }
+
+    /// El hilo de verdad, con esperas cortas y el cerrojo en `lock`.
+    fn start(relay: &str, lock: &Path) -> Running {
+        let (tx, rx) = mpsc::channel();
+        #[cfg(unix)]
+        let (wake, wake_rx) = Wake::pair().unwrap();
+        #[cfg(windows)]
+        let (wake, wake_rx) = wake_pair().unwrap();
+        wake_rx.set_nonblocking(true).unwrap();
+        let links = Arc::new(Mutex::new(Vec::new()));
+        let (log, lock, relay) = (links.clone(), lock.to_owned(), relay.to_owned());
+        let host = Host {
+            notify: Box::new(move |e| {
+                if let Event::Link(state) = e {
+                    log.lock().unwrap().push(state);
+                }
+            }),
+            authorized: Box::new(|_| true),
+            lock: Box::new(move || crate::os::lock_file(&lock)),
+            retry: Duration::from_millis(20),
+        };
+        let key = Key::from_b64("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8").unwrap();
+        let thread = std::thread::spawn(move || {
+            let life = Arc::new(());
+            run(host, key, relay, rx, wake_rx, Arc::downgrade(&life));
+        });
+        Running { tx, wake, links, thread }
+    }
+
+    impl Running {
+        fn until(&self, state: &LinkState) {
+            let limit = Instant::now() + Duration::from_secs(10);
+            while !self.links.lock().unwrap().contains(state) {
+                assert!(Instant::now() < limit, "{:?}", self.links.lock().unwrap());
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        fn stop(self) {
+            let _ = self.tx.send(Cmd::Stop);
+            #[cfg(unix)]
+            let _ = (&self.wake).write(&[1]);
+            #[cfg(windows)]
+            let _ = self.wake.send(&[1]);
+            self.thread.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_host_replaced_by_another_computer_does_not_fight_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (relay, count) = closing_relay(REPLACED);
+        let host = start(&relay, &dir.path().join("remote.lock"));
+        // El hilo termina solo, tras una única conexión, y suelta el cerrojo.
+        host.thread.join().unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert_eq!(host.links.lock().unwrap().last(), Some(&LinkState::Replaced));
+        assert!(crate::os::lock_file(&dir.path().join("remote.lock")).is_some());
+    }
+
+    #[test]
+    fn a_relay_that_accepts_and_closes_is_retried_ever_more_slowly() {
+        let dir = tempfile::tempdir().unwrap();
+        let (relay, count) = closing_relay(1008);
+        let host = start(&relay, &dir.path().join("remote.lock"));
+        host.until(&LinkState::Failed("1008".into()));
+        // Con 20 ms de base las esperas son 40, 80, 160, 320, 640… A 20 ms fijos serían unas 40.
+        std::thread::sleep(Duration::from_millis(900));
+        let n = count.load(Ordering::SeqCst);
+        host.stop();
+        assert!((2..=6).contains(&n), "{n} conexiones");
+        assert_eq!(retry_after(RETRY, 1), Duration::from_secs(1));
+        assert_eq!(retry_after(RETRY, 50), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn a_second_instance_waits_its_turn_without_connecting() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("remote.lock");
+        let (relay, count) = closing_relay(REPLACED);
+        let first = crate::os::lock_file(&path).unwrap();
+        let host = start(&relay, &path);
+        host.until(&LinkState::Busy);
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        // Con el control remoto en otra instancia, apagarlo aquí sigue siendo inmediato.
+        host.stop();
+        drop(first);
+        // Libre (el hilo anterior acaba de irse): entra sin anunciar nada.
+        let host = start(&relay, &path);
+        host.until(&LinkState::Replaced);
+        assert!(!host.links.lock().unwrap().contains(&LinkState::Busy));
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
 
     #[cfg(windows)]
     #[test]

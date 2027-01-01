@@ -181,7 +181,7 @@ fn taken(e: &std::io::Error) -> bool {
     return e.kind() == std::io::ErrorKind::WouldBlock;
 }
 
-fn lock_file(path: &std::path::Path) -> Option<std::fs::File> {
+pub(crate) fn lock_file(path: &std::path::Path) -> Option<std::fs::File> {
     try_lock(path).ok()
 }
 

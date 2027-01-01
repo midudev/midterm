@@ -153,6 +153,7 @@ pub struct Ws {
     buffered: bool,
     /// Mensaje troceado a medio recibir: su tipo (1 texto, 2 binario) y lo que va llegando.
     partial: Option<(u8, Vec<u8>)>,
+    closed_with: Option<u16>,
 }
 
 /// Lo que hace falta de una URL `http(s)://` o `ws(s)://`.
@@ -226,6 +227,15 @@ fn valid_upgrade(head: &str, key: &str) -> bool {
     }
     let digest = sha1::Sha1::digest(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
     upgrade && connection && accept == Some(STANDARD.encode(digest).as_str())
+}
+
+/// Lo que ha contestado el relé en vez de abrir el WebSocket («HTTP 429» si limita).
+fn http_error(head: &[u8]) -> String {
+    let code = head.strip_prefix(b"HTTP/1.1 ").and_then(|h| std::str::from_utf8(h.get(..3)?).ok());
+    match code {
+        Some(code) if code != "101" && code.bytes().all(|b| b.is_ascii_digit()) => format!("HTTP {code}"),
+        _ => "WebSocket".into(),
+    }
 }
 
 impl Ws {
@@ -305,14 +315,14 @@ impl Ws {
             }
         };
         if end > MAX_HEADERS || !std::str::from_utf8(&buf[..end]).is_ok_and(|head| valid_upgrade(head, &key)) {
-            return Err(io::Error::other("WebSocket"));
+            return Err(io::Error::other(http_error(&buf[..end])));
         }
         stream.tcp().set_read_timeout(None)?;
         stream.tcp().set_write_timeout(None)?;
         stream.tcp().set_nonblocking(true)?;
         let rbuf = buf[end..].to_vec();
         let buffered = !rbuf.is_empty();
-        Ok(Ws { stream, rbuf, wbuf: Vec::new(), buffered, partial: None })
+        Ok(Ws { stream, rbuf, wbuf: Vec::new(), buffered, partial: None, closed_with: None })
     }
 
     #[cfg(windows)]
@@ -331,6 +341,11 @@ impl Ws {
 
     pub fn buffered(&self) -> bool {
         self.buffered
+    }
+
+    /// El código con que ha cerrado el servidor, si ha dicho alguno.
+    pub fn closed_with(&self) -> Option<u16> {
+        self.closed_with
     }
 
     pub fn send_text(&mut self, s: &str) -> io::Result<()> {
@@ -391,7 +406,10 @@ impl Ws {
         while let Some((fin, op, payload, consumed)) = parse_frame(&self.rbuf[offset..])? {
             offset += consumed;
             match op {
-                0x8 => return Err(io::ErrorKind::ConnectionAborted.into()),
+                0x8 => {
+                    self.closed_with = payload.first_chunk().map(|code| u16::from_be_bytes(*code));
+                    return Err(io::ErrorKind::ConnectionAborted.into());
+                },
                 0x9 => self.send_frame(0xA, &payload)?,
                 0xA => {},
                 0x0 => {

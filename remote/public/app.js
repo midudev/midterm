@@ -337,10 +337,10 @@ function connect(now) {
   S.hostOn = null;
   S.synced = false;
   let lastRx = Date.now();
+  let openedAt = null;
   ws.onopen = () => {
     if (S.ws !== ws) return;
-    S.retry = 0;
-    lastRx = Date.now();
+    openedAt = lastRx = Date.now();
     clearInterval(beat);
     beat = setInterval(() => {
       if (ws.readyState !== WebSocket.OPEN) return;
@@ -374,6 +374,9 @@ function connect(now) {
     S.relay = false;
     S.synced = false;
     setLink(navigator.onLine === false ? 'offline' : 'connecting');
+    // Solo una conexión que ha durado empieza la cuenta de cero: un relé que abre y corta no debe
+    // recibir varias por segundo.
+    if (openedAt && Date.now() - openedAt > 10_000) S.retry = 0;
     const wait = Math.min(8000, 400 * 2 ** S.retry++);
     retryTimer = setTimeout(connect, wait);
   };

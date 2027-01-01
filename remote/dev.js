@@ -1,5 +1,6 @@
 // Relé local para desarrollar sin desplegar: lo mismo que el Durable Object (src/index.js) salvo
-// los avisos push. `bun remote/dev.js` y en midterm `MIDTERM_REMOTE_RELAY=http://127.0.0.1:8787`.
+// los avisos push y los topes por IP y por día. `bun remote/dev.js` y en midterm
+// `MIDTERM_REMOTE_RELAY=http://127.0.0.1:8787`. Con `PORT=0`, un puerto libre.
 
 import { MAX_PHONES, ROOM, roleFor, withinBudget } from './src/policy.js';
 const ALL = '********';
@@ -20,7 +21,7 @@ const uniqueId = (r) => {
 };
 
 const server = Bun.serve({
-  port: Number(process.env.PORT) || 8787,
+  port: Number(process.env.PORT ?? 8787),
   hostname: '127.0.0.1',
   fetch(req, srv) {
     const url = new URL(req.url);
@@ -56,8 +57,11 @@ const server = Bun.serve({
     open(ws) {
       const r = roomOf(ws.data.room);
       if (ws.data.role === 'host') {
-        r.host?.close(4001, 'replaced');
+        // Primero el nuevo: `close` avisa al momento, y con el anterior aún puesto la sala se daba
+        // por vacía y se borraba con el nuevo dentro.
+        const old = r.host;
         r.host = ws;
+        old?.close(4001, 'replaced');
         ws.send(JSON.stringify({ t: 'phones', list: phones(r) }));
         for (const p of r.phones.values()) p.send(JSON.stringify({ t: 'host', on: true }));
       } else {

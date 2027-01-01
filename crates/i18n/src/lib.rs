@@ -826,6 +826,10 @@ strings! {
     RemoteMany => "{} connected", "{} conectados";
     RemoteDevice => "A device", "Un dispositivo";
     RemoteFailed => "Can't reach the relay: {}", "No se llega al relé: {}";
+    RemoteBusy => "On in another copy of Midterm", "Activo en otra copia de Midterm";
+    RemoteReplaced => "In use on another computer", "En uso en otro equipo";
+    RemoteReplacedToast => "Another computer is using this remote control. Open it here to take it back.",
+        "Otro equipo está usando este control remoto. Ábrelo aquí para recuperarlo.";
     RemoteShow => "Show QR", "Mostrar QR";
     RemoteCopy => "Copy link", "Copiar enlace";
     RemoteCopied => "Link copied: paste it on your phone", "Enlace copiado: pégalo en el móvil";

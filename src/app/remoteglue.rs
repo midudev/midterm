@@ -110,6 +110,7 @@ impl App {
             return;
         }
         let mut pairing = false;
+        self.remote_retake();
         if self.remote.link.is_none() {
             if self.cfg.stream_mode {
                 return self.toast(i18n::t(S::RemotePrivate));
@@ -134,6 +135,15 @@ impl App {
         self.remote.card = Some(Card::new(pairing.then(|| r.url()).as_deref()));
         self.set_cursor_icon(CursorIcon::Default);
         self.redraw_all();
+    }
+
+    /// Otro equipo se quedó con la sala: se vuelve a entrar porque lo pide el usuario, con lo que
+    /// haya ahora en `remote.json`.
+    fn remote_retake(&mut self) {
+        if self.remote.link.as_ref().is_some_and(|r| r.link == LinkState::Replaced) {
+            self.remote.link = None;
+            self.remote_boot();
+        }
     }
 
     fn remote_disconnect(&mut self) {
@@ -177,11 +187,17 @@ impl App {
         match ev {
             Event::Revoked => self.remote_disconnect(),
             Event::Link(state) => {
+                let replaced = state == LinkState::Replaced;
                 if let Some(r) = self.remote.link.as_mut() {
                     r.link = state;
+                    if replaced {
+                        r.release_awake();
+                    }
                 }
                 if self.remote.card.is_some() {
                     self.redraw_all();
+                } else if replaced {
+                    self.toast(i18n::t(S::RemoteReplacedToast));
                 }
             },
             Event::Phones(list) => {
@@ -608,6 +624,7 @@ impl App {
                 if self.cfg.stream_mode {
                     return self.toast(i18n::t(S::RemotePrivate));
                 }
+                self.remote_retake();
                 let (Some(r), Some(card)) = (&self.remote.link, &mut self.remote.card) else { return };
                 if b == Button::ShowCode {
                     let opened = card.opened;
@@ -772,6 +789,8 @@ pub(super) fn draw_card(
         },
         Some((LinkState::Online, _)) => (theme.accent, i18n::t(S::RemoteReady).to_string()),
         Some((LinkState::Failed(e), _)) => (theme.error, i18n::tf(S::RemoteFailed, &[&e])),
+        Some((LinkState::Busy, _)) => (theme.muted, i18n::t(S::RemoteBusy).to_string()),
+        Some((LinkState::Replaced, _)) => (theme.error, i18n::t(S::RemoteReplaced).to_string()),
         _ => (theme.muted, i18n::t(S::RemoteConnecting).to_string()),
     };
     let d = (8.0 * s).round();
