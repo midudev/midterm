@@ -69,6 +69,33 @@ pub fn locale() -> Option<String> {
     (len > 1).then(|| String::from_utf16_lossy(&buf[..len as usize - 1]).replace('-', "_"))
 }
 
+/// Lleva un fichero a la papelera de reciclaje. Si ahí no cabe o el disco no tiene, Windows
+/// pregunta antes de borrarlo del todo (`FOF_WANTNUKEWARNING`); al decir que no, da error.
+pub fn recycle(path: &Path) -> std::io::Result<()> {
+    use windows_sys::Win32::UI::Shell::{
+        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE,
+        SHFILEOPSTRUCTW,
+    };
+    if !path.is_absolute() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    // git da las rutas con `/`, que aquí no valen. La lista acaba en dos ceros.
+    let path = OsString::from_wide(&path.as_os_str().encode_wide().map(|c| if c == 47 { 92 } else { c }).collect::<Vec<_>>());
+    let mut from = wide(&path).ok_or(std::io::ErrorKind::InvalidInput)?;
+    from.push(0);
+    let flags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING;
+    let mut op = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: from.as_ptr(), fFlags: flags as u16, ..Default::default() };
+    // SAFETY: `from` termina en dos ceros y, como `op`, vive durante toda la llamada.
+    let code = unsafe { SHFileOperationW(&mut op) };
+    if code != 0 {
+        return Err(std::io::Error::other(format!("SHFileOperation: {code:#x}")));
+    }
+    if op.fAnyOperationsAborted != 0 {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
+    Ok(())
+}
+
 pub fn reduce_motion() -> bool {
     let mut animated = 1i32;
     // SAFETY: SPI_GETCLIENTAREAANIMATION recibe un puntero a un BOOL.

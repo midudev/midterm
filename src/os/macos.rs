@@ -24,6 +24,15 @@ pub fn close_leftovers(grace: Duration, spare: Option<u32>) {
     coalition::close(grace, spare);
 }
 
+/// A la papelera del Finder. Nunca lo borra: si no puede (un disco sin papelera), el fichero se
+/// queda donde está.
+pub fn trash(path: &std::path::Path) -> Result<(), String> {
+    use objc2_foundation::{NSFileManager, NSURL};
+    let url = NSURL::from_file_path(path).ok_or("path")?;
+    let trashed = NSFileManager::defaultManager().trashItemAtURL_resultingItemURL_error(&url, None);
+    trashed.map_err(|e| e.localizedDescription().to_string())
+}
+
 /// «Reducir movimiento» en Ajustes del Sistema › Accesibilidad › Pantalla.
 pub fn reduce_motion() -> bool {
     objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()

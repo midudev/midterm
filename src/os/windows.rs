@@ -15,6 +15,11 @@ pub fn close_leftovers(grace: Duration, _spare: Option<u32>) {
     ffi::win32::pty::wait_for_shutdown(grace);
 }
 
+/// A la papelera de reciclaje. Nunca lo borra sin que lo confirmes en el aviso de Windows.
+pub fn trash(path: &std::path::Path) -> Result<(), String> {
+    ffi::win32::recycle(path).map_err(|e| e.to_string())
+}
+
 /// El descriptor del temporal ya está cerrado. Windows aún puede bloquear el
 /// destino un instante si dos procesos sustituyen la misma caché a la vez.
 pub(super) fn persist_cache(mut tmp: tempfile::TempPath, path: &std::path::Path) -> std::io::Result<()> {

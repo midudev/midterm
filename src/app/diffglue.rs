@@ -353,19 +353,17 @@ impl App {
                 let res = self.diff.as_ref().and_then(|d| {
                     let set = d.set.as_ref()?;
                     let f = set.files.get(file)?;
-                    Some(crate::diff::apply_hunk(&set.root, f, hunk, stage))
+                    let done = match (stage, f.status) {
+                        (true, _) => i18n::t(S::DiffHunkStaged).into(),
+                        (false, crate::diff::Status::Untracked) => i18n::tf(S::DiffTrashed, &[&f.path]),
+                        (false, _) => i18n::t(S::DiffHunkDiscarded).into(),
+                    };
+                    Some(crate::diff::apply_hunk(&set.root, f, hunk, stage).map(|()| done))
                 });
-                match res {
-                    Some(Ok(())) => {
-                        self.toast(crate::i18n::t(if stage {
-                            crate::i18n::S::DiffHunkStaged
-                        } else {
-                            crate::i18n::S::DiffHunkDiscarded
-                        }));
-                        self.reload_diff();
-                    },
-                    Some(Err(e)) => self.toast(e),
-                    None => {},
+                if let Some(res) = res {
+                    self.toast(res.unwrap_or_else(|e| e));
+                    // Si no se ha podido, lo normal es que en disco haya ya otra cosa.
+                    self.reload_diff();
                 }
             },
             Intent::Unfocus => {

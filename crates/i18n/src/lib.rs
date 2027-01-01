@@ -220,6 +220,8 @@ strings! {
     DiffDiscardAgain => "again to discard this hunk for good", "otra vez para descartar este hunk del todo";
     DiffTrashAgain => "again to move this file to the Trash", "otra vez para llevar este fichero a la papelera";
     DiffKeep => "keep it", "dejarlo";
+    DiffTrashed => "{} moved to the Trash", "{} está en la papelera";
+    DiffTrashFailed => "Couldn't move {} to the Trash: {}", "No se ha podido llevar {} a la papelera: {}";
     DiffNoAgent => "No agent running in this tab to send the review to", "No hay ningún agente en marcha en esta pestaña al que enviar la revisión";
 
     // ── Click-to-Prompt (browser picker) ──

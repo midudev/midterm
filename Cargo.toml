@@ -76,7 +76,7 @@ objc2 = "0.6"
 # Bloques de Objective-C: la respuesta del diálogo para elegir ficheros (`NSOpenPanel`).
 block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
-    "std", "NSArray", "NSBundle", "NSError", "NSProcessInfo", "NSString", "NSURL", "NSUserDefaults", "NSValue",
+    "std", "NSArray", "NSBundle", "NSError", "NSFileManager", "NSProcessInfo", "NSString", "NSURL", "NSUserDefaults", "NSValue",
     "objc2-core-foundation",
 ] }
 # AppKit con tipos: los mensajes van comprobados al compilar y la mayoría son seguros.

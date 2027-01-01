@@ -1,6 +1,8 @@
 //! Linux (y WSL): sin un sitio único donde preguntar, se mira lo que suele haber (GNOME,
 //! `/etc/default/locale`, `/proc`) y, si no está, lo de siempre.
 
+mod trash;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -16,6 +18,11 @@ pub fn event_loop(_builder: &mut EventLoopBuilder<UserEvent>, _background: bool)
 /// Al salir no queda nada que cerrar: cerrar cada terminal manda SIGHUP a sus procesos, y lo
 /// que se separa de ella (`nohup`, `setsid`) es del sistema, no de midterm.
 pub fn close_leftovers(_grace: Duration, _spare: Option<u32>) {}
+
+/// A la papelera del escritorio. Nunca lo borra: si no puede, el fichero se queda donde está.
+pub fn trash(path: &std::path::Path) -> Result<(), String> {
+    trash::trash(path).map_err(|e| e.to_string())
+}
 
 /// GNOME con las animaciones apagadas (Accesibilidad › Reducir animación). Se pregunta una vez:
 /// lanza `gsettings`, que puede no estar (WSL, otros escritorios), y entonces no.

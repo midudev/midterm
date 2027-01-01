@@ -1013,6 +1013,30 @@ pub fn hunk_patch(file: &FileDiff, hi: usize) -> Option<String> {
     Some(out)
 }
 
+/// Git no guarda nada de un fichero sin seguimiento: descartarlo es perderlo. Por eso va a la
+/// papelera (`trash`), y solo si sigue siendo el que se está viendo.
+fn discard_untracked(
+    root: &Path,
+    file: &FileDiff,
+    trash: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let target = root.join(&file.path);
+    let meta = std::fs::symlink_metadata(&target).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("refusing to remove non-regular file".into());
+    }
+    let canon_root = root.canonicalize().map_err(|e| e.to_string())?;
+    let canon_parent = target.parent().ok_or_else(|| "invalid path".to_string())?.canonicalize().map_err(|e| e.to_string())?;
+    if !canon_parent.starts_with(&canon_root) {
+        return Err("path escapes repository root".into());
+    }
+    let shown = file.source.as_ref().map(Source::text);
+    if shown.is_none() || read_text(&target).ok().as_deref() != shown {
+        return Err(tf(S::DiffStale, &[&file.path]));
+    }
+    trash(&target).map_err(|e| tf(S::DiffTrashFailed, &[&file.path, &e]))
+}
+
 /// Acepta (`stage = true`, `git apply --cached`) o descarta (`stage = false`, `git apply --reverse`)
 /// un único hunk del diff.
 pub fn apply_hunk(root: &Path, file: &FileDiff, hi: usize, stage: bool) -> Result<(), String> {
@@ -1026,19 +1050,8 @@ pub fn apply_hunk(root: &Path, file: &FileDiff, hi: usize, stage: bool) -> Resul
         if stage {
             git(root, &["add", "--", &file.path])?;
             return Ok(());
-        } else {
-            let target = root.join(&file.path);
-            let meta = std::fs::symlink_metadata(&target).map_err(|e| e.to_string())?;
-            if meta.file_type().is_symlink() || !meta.is_file() {
-                return Err("refusing to remove non-regular file".into());
-            }
-            let canon_root = root.canonicalize().map_err(|e| e.to_string())?;
-            let canon_parent = target.parent().ok_or_else(|| "invalid path".to_string())?.canonicalize().map_err(|e| e.to_string())?;
-            if !canon_parent.starts_with(&canon_root) {
-                return Err("path escapes repository root".into());
-            }
-            return std::fs::remove_file(&target).map_err(|e| e.to_string());
         }
+        return discard_untracked(root, file, crate::os::trash);
     }
     let patch = hunk_patch(file, hi).ok_or_else(|| "invalid hunk".to_string())?;
     let args = ["apply", "--unidiff-zero", if stage { "--cached" } else { "--reverse" }, "-"];
@@ -1081,6 +1094,27 @@ mod tests {
         let changes = load(1, &dir);
         assert!(changes.error.is_none(), "{:?}", changes.error);
         assert!(changes.files.iter().any(|f| f.path == name && f.status == Status::Untracked && f.added == 1));
+    }
+
+    #[test]
+    fn untracked_files_go_to_the_trash_only_if_they_are_the_ones_shown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("nota.txt");
+        std::fs::write(&path, "uno\n").unwrap();
+        let file = untracked_file(tmp.path(), "nota.txt".into());
+        let bin = tempfile::tempdir().unwrap();
+        let trash = |p: &Path| std::fs::rename(p, bin.path().join("nota.txt")).map_err(|e| e.to_string());
+        // Ha cambiado desde que se leyó: lo que se ve no es lo que se perdería.
+        std::fs::write(&path, "uno\ndos\n").unwrap();
+        assert!(discard_untracked(tmp.path(), &file, trash).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "uno\ndos\n");
+        std::fs::write(&path, "uno\n").unwrap();
+        // Sin papelera no se borra.
+        assert!(discard_untracked(tmp.path(), &file, |_| Err("no".into())).unwrap_err().contains("nota.txt"));
+        assert!(path.exists());
+        discard_untracked(tmp.path(), &file, trash).unwrap();
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_to_string(bin.path().join("nota.txt")).unwrap(), "uno\n");
     }
 
     const SAMPLE: &str = "diff --git a/src/a.ts b/src/a.ts
