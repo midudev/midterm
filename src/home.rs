@@ -395,7 +395,7 @@ pub fn remember_folder(dir: &Path) {
 /// Si el texto lleva un salto de línea o no cabe en una línea, ¿por dónde se parte? Devuelve el
 /// principio y el fin (sin el salto) de cada línea. Se parte por el último espacio que quepa; una
 /// palabra más larga que la línea, por donde llegue.
-fn wrap(fonts: &Fonts, s: &str, width: f32, style: u8) -> Vec<(usize, usize)> {
+pub fn wrap(fonts: &Fonts, s: &str, width: f32, style: u8) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut para = 0;
     loop {

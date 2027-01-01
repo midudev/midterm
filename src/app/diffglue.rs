@@ -13,6 +13,14 @@ pub(super) fn next_gen() -> u64 {
     GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Lo que dice al arrancar si la vez anterior dejó copias (también si se cerró de golpe al guardar).
+pub(super) fn rescued_notice() -> Option<String> {
+    let copies = crate::rescue::unseen();
+    let names = copies.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy()).collect::<Vec<_>>();
+    let dir = crate::diff::tilde(&crate::rescue::dir());
+    (!names.is_empty()).then(|| i18n::tf(S::DiffRescued, &[&names.join(", "), &dir]))
+}
+
 impl App {
     pub(super) fn active_reader(&self) -> Option<&DiffView> {
         self.file_panel.as_ref().or(self.diff.as_ref())
@@ -305,17 +313,6 @@ impl App {
         if let Some(id) = current {
             self.switch_to(id);
         }
-    }
-
-    /// Las copias que dejó la vez anterior (también si se cerró de golpe al guardar).
-    pub(super) fn announce_rescued(&mut self) {
-        let copies = crate::rescue::unseen();
-        if copies.is_empty() {
-            return;
-        }
-        let names = copies.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy()).collect::<Vec<_>>();
-        let dir = crate::diff::tilde(&crate::rescue::dir());
-        self.toast(i18n::tf(S::DiffRescued, &[&names.join(", "), &dir]));
     }
 
     /// ⌘F, ⌘G y ⌘⇧G con el visor de ficheros enfocado: su buscador (`step`: siguiente o

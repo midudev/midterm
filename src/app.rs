@@ -189,8 +189,9 @@ enum HoverKey {
     /// Uno del visor de `agent-browser`.
     Pip(crate::webpip::Hit),
 }
-/// Lo que se ve el aviso breve de abajo, y lo que tarda en entrar y en irse.
+/// Lo que se ve el aviso breve de abajo (ver `toast_time`), y lo que tarda en entrar y en irse.
 const TOAST_FOR: Duration = Duration::from_millis(1800);
+const TOAST_MAX: Duration = Duration::from_secs(10);
 const TOAST_IN: Duration = Duration::from_millis(180);
 const TOAST_OUT: Duration = Duration::from_millis(240);
 
@@ -390,6 +391,13 @@ pub struct App {
 }
 
 /// La misma rejilla al crear el PTY y al redimensionarlo.
+/// Lo que se ve un aviso: los cortos, `TOAST_FOR`; los largos (una ruta, un error), lo que se tarda en
+/// leerlos.
+fn toast_time(text: &str) -> Duration {
+    let extra = text.chars().count().saturating_sub(40) as u32;
+    (TOAST_FOR + Duration::from_millis(50) * extra).min(TOAST_MAX)
+}
+
 fn grid_dims(rect: Rect, pad: f32, cell: (f32, f32)) -> Dims {
     let cols = ((rect.w - 2.0 * pad) / cell.0).floor().max(2.0) as usize;
     let rows = ((rect.h - 2.0 * pad) / cell.1).floor().max(1.0) as usize;
@@ -695,7 +703,9 @@ impl App {
         // Si ya se ve uno, el nuevo ocupa su sitio sin volver a entrar.
         let shown = self.toast_presence(now).is_some_and(|k| k > 0.5);
         let born = if shown { now.checked_sub(TOAST_IN).unwrap_or(now) } else { now };
-        self.toast = Some((text.into(), born, now + TOAST_FOR));
+        let text = text.into();
+        let until = now + toast_time(&text);
+        self.toast = Some((text, born, until));
         self.redraw();
     }
 
@@ -856,7 +866,6 @@ impl App {
     /// Arranca las comprobaciones de versiones de Midterm y de los agentes.
     pub fn start_updates(&mut self) {
         self.start_app_updates();
-        self.announce_rescued();
         crate::updates::start(self.proxy.clone(), self.cfg.update_agents);
     }
 
@@ -4719,8 +4728,10 @@ impl ApplicationHandler<UserEvent> for App {
                 self.smart_shortcut(kind);
             }
         }
-        if let Some(e) = self.startup_error.take() {
-            self.toast(e);
+        // Con la ventana ya abierta, para que dé tiempo a leerlos.
+        let notices: Vec<String> = self.startup_error.take().into_iter().chain(diffglue::rescued_notice()).collect();
+        if !notices.is_empty() {
+            self.toast(notices.join("\n"));
         }
     }
 
@@ -5366,7 +5377,14 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::compose_label;
+    use super::{compose_label, toast_time, TOAST_FOR, TOAST_MAX};
+
+    #[test]
+    fn long_notices_stay_until_they_can_be_read() {
+        assert_eq!(toast_time("Hunk descartado"), TOAST_FOR);
+        assert!(toast_time(&"a".repeat(140)) > TOAST_FOR * 3);
+        assert_eq!(toast_time(&"a".repeat(5000)), TOAST_MAX);
+    }
 
     #[test]
     fn tab_label_is_path_command_and_agent_topic() {

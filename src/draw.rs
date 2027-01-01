@@ -2671,11 +2671,17 @@ pub fn draw_toast(ctx: &mut Ctx, text: &str, win: (f32, f32), k: f32, rise: f32)
     let pad = (2.0 * cw).round();
     // Con la fuente del sistema, como los avisos de los agentes.
     let ui = ctx.fonts.cell(font::UI);
-    let w = (ctx.text_width_in(text, font::UI) + 2.0 * pad).round();
-    let h = (ch * 2.2).round();
+    // Lo que no cabe en una línea (una ruta larga, un error) sigue en la siguiente.
+    let lines = crate::home::wrap(ctx.fonts, text, (win.0 - 4.0 * pad).max(8.0 * cw), font::UI);
+    let lines: Vec<&str> = lines.into_iter().map(|(a, b)| text[a..b].trim_end()).collect();
+    let text_w = lines.iter().map(|l| ctx.text_width_in(l, font::UI)).fold(0.0, f32::max);
+    let w = (text_w + 2.0 * pad).round();
+    let line_h = (ch * 2.2).round();
+    let step = (ui.h * 1.25).round();
+    let h = line_h + step * (lines.len() - 1) as f32;
     let dy = (rise * 10.0 * s).round();
     let r = Rect::new(((win.0 - w) / 2.0).round(), (win.1 - h - 20.0 * s).round() + dy, w, h);
-    let radius = (h / 2.0).round();
+    let radius = (line_h / 2.0).round();
     // Como los avisos de los agentes: fondo apenas levantado y un borde fino. En claro, invertido.
     if theme.dark {
         let line = s.round().max(1.0);
@@ -2684,7 +2690,10 @@ pub fn draw_toast(ctx: &mut Ctx, text: &str, win: (f32, f32), k: f32, rise: f32)
     }
     ctx.rounded(L_TOP, r, radius, Color::hex(if theme.dark { "#161616" } else { "#171717" }).unwrap());
     let tc = if theme.dark { theme.fg } else { Color::hex("#ffffff").unwrap() };
-    ctx.text(L_TOP, r.x + pad, (r.y + (h - ui.h) / 2.0).round(), text, tc, font::UI);
+    for (i, line) in lines.into_iter().enumerate() {
+        let y = (r.y + (line_h - ui.h) / 2.0).round() + step * i as f32;
+        ctx.text(L_TOP, r.x + pad, y, line, tc, font::UI);
+    }
     if k < 1.0 {
         ctx.frame.fade_since(mark, k.max(0.0));
     }
