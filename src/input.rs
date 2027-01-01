@@ -170,16 +170,23 @@ fn named_key(k: NamedKey, m: KeyMods, mode: TermMode) -> Option<Vec<u8>> {
     })
 }
 
+/// Lo que se puede mandar al PTY de un texto que no se ha tecleado (pegado, soltado, un prompt):
+/// sin caracteres de control, salvo saltos de línea (siempre «\n») y tabuladores. Un ESC cerraría
+/// el pegado antes de tiempo («\e[201~») y un ^C lo corta aunque vaya entre sus marcas (el terminal
+/// lo convierte en SIGINT antes de que la shell lo lea): en los dos casos, lo que sigue llegaría
+/// como tecleado, con su Enter.
+pub fn plain_text(text: &str) -> String {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
+}
+
 /// Pegado: con "bracketed paste" si la aplicación lo pide.
 pub fn paste_bytes(text: &str, mode: TermMode) -> Vec<u8> {
+    let text = plain_text(text);
     if mode.contains(TermMode::BRACKETED_PASTE) {
-        let clean: String = text.chars().filter(|c| *c != '\x1b').collect();
-        let mut v = b"\x1b[200~".to_vec();
-        v.extend_from_slice(clean.as_bytes());
-        v.extend_from_slice(b"\x1b[201~");
-        v
+        [b"\x1b[200~", text.as_bytes(), b"\x1b[201~"].concat()
     } else {
-        text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
+        text.replace('\n', "\r").into_bytes()
     }
 }
 
@@ -263,6 +270,10 @@ mod tests {
     fn paste() {
         assert_eq!(paste_bytes("a\nb", TermMode::empty()), b"a\rb");
         assert_eq!(paste_bytes("x\x1by", TermMode::BRACKETED_PASTE), b"\x1b[200~xy\x1b[201~");
+        // Un ^C cortaría el pegado y lo de detrás se ejecutaría. Ni C0, ni DEL, ni C1.
+        let evil = "a\x03b\x1b[201~\x00\x04\x15\x7f\u{9b}201~\tc\r\nd\re";
+        assert_eq!(paste_bytes(evil, TermMode::BRACKETED_PASTE), b"\x1b[200~ab[201~201~\tc\nd\ne\x1b[201~");
+        assert_eq!(paste_bytes(evil, TermMode::empty()), b"ab[201~201~\tc\rd\re");
         // Pegado vacío: Claude Code lo toma como «hay una imagen en el portapapeles».
         assert_eq!(paste_bytes("", TermMode::BRACKETED_PASTE), b"\x1b[200~\x1b[201~");
         let paths = ["/tmp/ok.png".into(), "/tmp/Captura ñ.png".into(), "/tmp/evil\r\nid".into()];
