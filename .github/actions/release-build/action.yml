@@ -1,0 +1,52 @@
+name: Reuse the previous release build
+description: Restores the target folder that the last successful tag run of this workflow saved
+# Una etiqueta no usa la caché normal: cualquier job de main puede escribir en ella. Aquí solo
+# entra lo que compiló otra etiqueta v*, que crea únicamente el administrador del repositorio.
+# Cargo recompila lo que haya cambiado. Sin nada que reutilizar se compila todo.
+inputs:
+  workflow:
+    description: File name of the workflow
+    required: true
+  name:
+    description: Name of the artifact
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: previous
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        WORKFLOW: ${{ inputs.workflow }}
+        NAME: ${{ inputs.name }}
+      run: |
+        api() { curl -fsS --retry 3 --max-time 20 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/$1"; }
+        # El nombre del artefacto no demuestra nada: se mira qué ejecución lo subió.
+        for run in $(api "artifacts?name=$NAME&per_page=100" | jq -r '[.artifacts[]
+            | select((.expired | not) and .size_in_bytes < 600000000 and (.workflow_run.head_branch | startswith("v")))
+            | .workflow_run.id][:5][]' | tr -d '\r'); do
+          if api "runs/$run" | jq -e --arg path ".github/workflows/$WORKFLOW" \
+              '.event == "push" and .conclusion == "success" and (.path | split("@")[0]) == $path and (.head_branch | startswith("v"))' >/dev/null; then
+            echo "Reusing the build of run $run"
+            echo "run=$run" >>"$GITHUB_OUTPUT"
+            break
+          fi
+        done
+      continue-on-error: true
+
+    - id: download
+      if: steps.previous.outputs.run != ''
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}
+        run-id: ${{ steps.previous.outputs.run }}
+        github-token: ${{ github.token }}
+        path: target/release-build
+
+    - if: steps.download.outcome == 'success'
+      shell: bash
+      run: |
+        tar --zstd -xf target/release-build/target.tar.zst
+        rm -r target/release-build
+        scripts/ci-dates.sh

@@ -24,7 +24,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: never
-  CARGO_INCREMENTAL: "0"
   # Con qué se compila lo que se distribuye. Al subir rustup, también sus sumas (más abajo), que
   # están en https://static.rust-lang.org/rustup/archive/<versión>/<destino>/rustup-init.sha256.
   RUST_VERSION: "1.101.0"
@@ -49,33 +48,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Refresh package indexes and identify the Rust toolchain
-        id: rust
-        run: |
-          sudo apt-get update -qq &
-          apt=$!
-          version=$(rustc -V | cut -d' ' -f2)
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          wait "$apt"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/cache
-            ~/.cargo/registry/index
-            target/debug
-          key: linux-test-${{ matrix.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', '.cargo/config.toml') }}
-          restore-keys: linux-test-${{ matrix.arch }}-${{ steps.rust.outputs.version }}-
-      - name: Install native dependencies
-        run: |
-          sudo apt-get install -y --no-upgrade --no-install-recommends lld libfontconfig-dev libfreetype-dev libssl-dev \
-            libxkbcommon-dev libxkbcommon-x11-0 fonts-dejavu-core gpgv sqlite3 zsh
+      - parallel:
+          - uses: ./.github/actions/linux-deps
+            with:
+              packages: >-
+                lld libfontconfig-dev libfreetype-dev libssl-dev libxkbcommon-dev libxkbcommon-x11-0
+                fonts-dejavu-core gpgv sqlite3 zsh
+          - uses: ./.github/actions/cargo-fetch
+          - uses: ./.github/actions/cargo-target
+            with:
+              name: linux-test-${{ matrix.arch }}
+              path: target/debug
       - name: Test workspace and shell integration
         env:
           CARGO_BUILD_RUSTFLAGS: "-C llvm-args=-inline-threshold=100 -C link-arg=-fuse-ld=lld"
         run: |
-          cargo test --workspace --locked --no-fail-fast
-          python3 scripts/test-bash.py
-          scripts/test-install-linux.sh
+          cargo test --workspace --locked --no-run
+          python3 scripts/test-bash.py &
+          bash=$!
+          scripts/test-install-linux.sh &
+          install=$!
+          status=0
+          cargo test --workspace --locked --no-fail-fast || status=$?
+          wait "$bash" || status=$?
+          wait "$install" || status=$?
+          exit "$status"
 
   # A la vez que las pruebas: lo que no se adjunta hasta que pasan las dos cosas es la release.
   build:
@@ -93,13 +90,16 @@ jobs:
             rustup: 62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
     container: ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
     steps:
       - name: Install build dependencies
         run: |
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            build-essential pkg-config curl ca-certificates git file imagemagick \
+            build-essential pkg-config curl ca-certificates git file jq zstd imagemagick \
             libfontconfig-dev libfreetype-dev libssl-dev libxkbcommon0 libxkbcommon-x11-0 \
             libx11-xcb1 libxcursor1 libxrandr2 libxi6 fonts-dejavu-core xvfb xauth xdotool >/dev/null
 
@@ -119,8 +119,8 @@ jobs:
           /tmp/rustup-init -y --profile minimal --default-toolchain "$RUST_VERSION"
           echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
 
-      # Lo que se firma se compila desde cero: cualquier job de main puede escribir en la caché, y
-      # Cargo no vuelve a comprobar los paquetes que salen de ella.
+      # Lo que se firma no usa esta caché: cualquier job de main puede escribir en ella, y Cargo no
+      # vuelve a comprobar los paquetes que salen de ahí.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.ref_type != 'tag'
         with:
@@ -130,6 +130,12 @@ jobs:
             target/production
             target/package-tools
           key: linux-build-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', '.cargo/config.toml') }}
+
+      - uses: ./.github/actions/release-build
+        if: github.ref_type == 'tag'
+        with:
+          workflow: linux-packages.yml
+          name: release-build-linux-${{ matrix.arch }}
 
       - name: Check that the tag matches Cargo.toml
         if: startsWith(github.ref, 'refs/tags/v')
@@ -163,6 +169,20 @@ jobs:
           name: midterm-linux-${{ matrix.arch }}
           path: target/dist/*
           if-no-files-found: error
+
+      # Solo en público: en un repositorio privado llenaría la cuota de artefactos.
+      - name: Keep this build for the next release
+        if: github.ref_type == 'tag' && !github.event.repository.private
+        shell: bash
+        run: tar --zstd -cf target.tar.zst target/ci-files target/production
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref_type == 'tag' && !github.event.repository.private
+        continue-on-error: true
+        with:
+          name: release-build-linux-${{ matrix.arch }}
+          retention-days: 90
+          compression-level: 0
+          path: target.tar.zst
 
   release:
     name: Sign and attach to the release

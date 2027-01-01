@@ -1,0 +1,36 @@
+name: Native Linux dependencies
+description: Installs Debian packages from a cache of the .deb files
+inputs:
+  packages:
+    description: Package names
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: key
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: echo "key=debs-$(uname -m)-$ImageVersion-$(git hash-object --stdin <<<"$PACKAGES")" >>"$GITHUB_OUTPUT"
+    - id: debs
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/debs
+        key: ${{ steps.key.outputs.key }}
+    - shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+        HIT: ${{ steps.debs.outputs.cache-hit }}
+      run: |
+        if [ "$HIT" != true ]; then
+          mkdir -p ~/debs/partial
+          sudo apt-get update -qq
+          # shellcheck disable=SC2086
+          sudo apt-get install -y -qq --download-only --no-upgrade --no-install-recommends \
+            -o Dir::Cache::archives="$HOME/debs" $PACKAGES
+          sudo rm -rf ~/debs/partial ~/debs/lock
+          sudo chown -R "$USER" ~/debs
+        fi
+        # Sin regenerar el índice de las páginas de manual, que tarda más que instalar.
+        sudo rm -f /var/lib/man-db/auto-update
+        sudo dpkg -i ~/debs/*.deb

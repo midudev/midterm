@@ -18,24 +18,23 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: never
-  CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
   # Con qué se compila lo que se distribuye (el mismo que en linux-packages.yml).
   RUST_VERSION: "1.101.0"
 
-# Las pruebas y el ejecutable van en máquinas distintas y a la vez. En un PR el ejecutable se
-# compila sin optimizar, con las dependencias ya compiladas para las pruebas. El de distribución,
-# con LTO completa, pasa las mismas comprobaciones en main y en cada etiqueta.
+# Cada parte en su máquina y a la vez. Las pruebas y la aplicación sin optimizar solo recompilan lo
+# que ha cambiado. El ejecutable que se distribuye, con LTO completa, pasa por lo mismo en main y en
+# cada etiqueta.
 jobs:
   test:
     name: Windows tests (${{ matrix.arch }})
     # release.sh sube main y la etiqueta a la vez. Solo la etiqueta genera los paquetes de la release.
     if: github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'chore(release)') || github.event_name != 'push'
-    strategy:
+    strategy: &machines
       fail-fast: false
       matrix:
-        include: &machines
+        include:
           - arch: x64
             runner: windows-2025
             target: x86_64-pc-windows-msvc
@@ -44,55 +43,118 @@ jobs:
             target: aarch64-pc-windows-msvc
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
-    env:
-      # Las mismas que en package-windows.ps1, para que los PR compartan las dependencias.
-      RUSTFLAGS: -C llvm-args=-inline-threshold=100 -C target-feature=+crt-static
-    defaults:
+    env: &rust
+      # El disco local del runner: desempaqueta las dependencias en 7 s, no en 30.
+      CARGO_HOME: D:\cargo
+    defaults: &pwsh
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      # actions/checkout tarda aquí 14 s, contando lo que limpia al acabar.
+      - &checkout
+        name: Check out
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git init -q
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" fetch -q --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
 
-      - uses: ./.github/actions/windows-rust
-        with:
-          target: ${{ matrix.target }}
-          folder: debug
+      - parallel:
+          - &fetch
+            uses: ./.github/actions/cargo-fetch
+            with:
+              target: ${{ matrix.target }}
+          - uses: ./.github/actions/cargo-target
+            with:
+              name: windows-test-${{ matrix.arch }}
+              path: target/debug
 
-      - name: Test native shells, IPC and renderer
-        run: cargo test --workspace --locked --no-fail-fast --target ${{ matrix.target }}
+      - name: Compile the tests
+        run: cargo test --workspace --locked --no-run
 
-      - name: Open a real Linux shell through WSL and ConPTY
-        if: matrix.arch == 'x64'
-        timeout-minutes: 6
-        run: ./scripts/test-windows-wsl.ps1
+      - parallel:
+          - name: Test native shells, IPC and renderer
+            run: cargo test --workspace --locked --no-fail-fast
+          - name: Open a real Linux shell through WSL and ConPTY
+            if: matrix.arch == 'x64'
+            timeout-minutes: 6
+            run: ./scripts/test-windows-wsl.ps1
 
-  build:
+  app:
     name: Windows ${{ matrix.arch }}
-    if: github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'chore(release)') || github.event_name != 'push'
-    strategy:
-      fail-fast: false
-      matrix:
-        include: *machines
+    if: github.ref_type != 'tag' && (github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'chore(release)') || github.event_name != 'push')
+    strategy: *machines
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: pwsh
+    timeout-minutes: 20
+    env: *rust
+    defaults: *pwsh
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: ./.github/actions/windows-rust
-        with:
-          target: ${{ matrix.target }}
-          folder: ${{ github.event_name == 'pull_request' && 'debug' || 'production' }}
-          save: ${{ github.event_name != 'pull_request' }}
+      - *checkout
+      - parallel:
+          - *fetch
+          - uses: ./.github/actions/cargo-target
+            with:
+              name: windows-app-${{ matrix.arch }}
+              path: |
+                target/debug
+                target/${{ matrix.target }}/debug
 
       - name: Build and verify the portable executable
-        run: ./scripts/package-windows.ps1 -Arch ${{ matrix.arch }} -Step Build -CargoProfile ${{ github.event_name == 'pull_request' && 'dev' || 'production' }}
+        run: ./scripts/package-windows.ps1 -Arch ${{ matrix.arch }} -Step Build -CargoProfile dev
+
+      - parallel:
+          - name: Launch the app with Direct3D 12 and CPU rendering
+            run: ./scripts/test-windows.ps1 -Arch ${{ matrix.arch }}
+          - name: Make the per-user MSI installer
+            run: ./scripts/package-windows.ps1 -Arch ${{ matrix.arch }} -Step Installer -CargoProfile dev
+
+      - name: Install and remove the MSI
+        run: ./scripts/test-windows.ps1 -Arch ${{ matrix.arch }} -Installer
+
+  package:
+    name: Windows package (${{ matrix.arch }})
+    if: github.event_name != 'pull_request' && (github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'chore(release)') || github.event_name != 'push')
+    strategy: *machines
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    env: *rust
+    defaults: *pwsh
+    steps:
+      - *checkout
+      - name: Install the Rust version of the releases
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        run: |
+          $toolchain = "$env:RUST_VERSION-${{ matrix.target }}"
+          rustup toolchain install $toolchain --profile minimal --no-self-update
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "RUSTUP_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+
+      - parallel:
+          - *fetch
+          # Lo que se firma no usa la caché: cualquier job de main puede escribir en ella.
+          - uses: ./.github/actions/cargo-target
+            if: github.ref_type != 'tag'
+            with:
+              name: windows-package-${{ matrix.arch }}
+              incremental: "false"
+              path: |
+                target/production
+                target/${{ matrix.target }}/production
+          - uses: ./.github/actions/release-build
+            if: github.ref_type == 'tag'
+            with:
+              workflow: windows-packages.yml
+              name: release-build-windows-${{ matrix.arch }}
+
+      - name: Build and verify the portable executable
+        run: ./scripts/package-windows.ps1 -Arch ${{ matrix.arch }} -Step Build
 
       - parallel:
           - name: Launch the app with Direct3D 12 and CPU rendering
@@ -101,7 +163,6 @@ jobs:
                 $env:MIDTERM_TEST_FRAMES = "$env:RUNNER_TEMP/frames"
               }
               ./scripts/test-windows.ps1 -Arch ${{ matrix.arch }}
-
           - name: Make the per-user MSI installer
             run: ./scripts/package-windows.ps1 -Arch ${{ matrix.arch }} -Step Installer
 
@@ -117,7 +178,6 @@ jobs:
           if-no-files-found: error
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name != 'pull_request'
         with:
           name: midterm-windows-${{ matrix.arch }}
           retention-days: 7
@@ -126,9 +186,23 @@ jobs:
             target/dist/*.msi
           if-no-files-found: error
 
+      # Solo en público: en un repositorio privado llenaría la cuota de artefactos.
+      - name: Keep this build for the next release
+        if: github.ref_type == 'tag' && !github.event.repository.private
+        shell: bash
+        run: tar --zstd -cf target.tar.zst target/ci-files target/production target/${{ matrix.target }}/production
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref_type == 'tag' && !github.event.repository.private
+        continue-on-error: true
+        with:
+          name: release-build-windows-${{ matrix.arch }}
+          retention-days: 90
+          compression-level: 0
+          path: target.tar.zst
+
   release:
     name: Sign checksums and attach Windows packages
-    needs: [test, build]
+    needs: [test, package]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 10

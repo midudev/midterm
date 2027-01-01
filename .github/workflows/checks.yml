@@ -21,24 +21,18 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Identify the Rust toolchain
-        id: rust
-        run: echo "version=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/cache
-            ~/.cargo/registry/index
-            target/debug
-          key: macos-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', '.cargo/config.toml') }}
-          restore-keys: macos-${{ runner.arch }}-${{ steps.rust.outputs.version }}-
-      - name: Check the formatting
-        run: cargo fmt --all --check
+      - parallel:
+          - uses: ./.github/actions/cargo-fetch
+          - uses: ./.github/actions/cargo-target
+            with:
+              name: macos-check
+              path: target/debug
+          - name: Check the formatting
+            run: cargo fmt --all --check
       - name: Check the workspace and test FSEvents on Apple Silicon
         run: |
           test "$(uname -m)" = arm64

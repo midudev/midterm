@@ -1,0 +1,24 @@
+name: Fetch the crates
+description: Downloads and unpacks the dependencies. Runs next to cargo-target
+inputs:
+  target:
+    description: Only the dependencies of this target triple
+    default: ""
+runs:
+  using: composite
+  steps:
+    - id: paths
+      shell: bash
+      run: echo "home=${CARGO_HOME:-$HOME/.cargo}" >>"$GITHUB_OUTPUT"
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: github.ref_type != 'tag'
+      with:
+        path: |
+          ${{ steps.paths.outputs.home }}/registry/cache
+          ${{ steps.paths.outputs.home }}/registry/index
+        key: crates-${{ runner.os }}-${{ inputs.target || runner.arch }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: crates-${{ runner.os }}-${{ inputs.target || runner.arch }}-
+    - shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: cargo fetch --locked ${TARGET:+--target "$TARGET"}
