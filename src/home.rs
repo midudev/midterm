@@ -1522,6 +1522,12 @@ impl Home {
             Some(p) => Some((self.cursor, self.cursor + p.len(), theme.fg)),
             None => self.dictated().map(|(a, b)| (a, b, theme.muted.alpha(0.7))),
         };
+        // Con el modo directo se tapa el mensaje entero, no cada línea: una clave partida por el
+        // ajuste no se reconocería. Tiene los mismos caracteres, pero no los mismos bytes.
+        let hidden = match ctx.shown(&shown) {
+            std::borrow::Cow::Owned(h) => Some(h),
+            std::borrow::Cow::Borrowed(_) => None,
+        };
         let mut lines = Vec::with_capacity(wrapped.len());
         let mut caret_at = None;
         for (i, &(a, b)) in wrapped.iter().enumerate() {
@@ -1541,7 +1547,14 @@ impl Home {
                         ctx.frame.rect(L_TERM, tx, y, w, h, faded(theme.selection, y + h / 2.0));
                     }
                 }
-                ctx.text_band(L_TERM, tx, ly + dy, &shown[a..b], theme.fg, style, band, fade);
+                let text = match &hidden {
+                    Some(h) => {
+                        let (skip, n) = (shown[..a].chars().count(), shown[a..b].chars().count());
+                        std::borrow::Cow::Owned(h.chars().skip(skip).take(n).collect())
+                    },
+                    None => std::borrow::Cow::Borrowed(&shown[a..b]),
+                };
+                ctx.text_band(L_TERM, tx, ly + dy, &text, theme.fg, style, band, fade);
                 // Lo que se compone, subrayado (y lo que se dicta, más suave, mientras se oye).
                 if let Some((ua, ub, ink)) = under {
                     let (pa, pb) = (ua.max(a), ub.min(b));

@@ -556,7 +556,8 @@ pub fn draw(
         // Alineado con la cabecera y el pie.
         let cx = left;
         let max = (((tx - cx) / cw).floor().max(0.0) as usize).saturating_sub(2).max(4);
-        command(ctx, cx, ty, &truncate(&entry.cmd, max), &menu.query);
+        let cmd = truncate(&ctx.shown(&entry.cmd), max);
+        command(ctx, cx, ty, &cmd, &menu.query);
     }
 
     // Barra de desplazamiento si no cabe todo.

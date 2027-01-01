@@ -1940,6 +1940,7 @@ fn news_lines(ctx: &Ctx, notes: &[String], width: f32, style: u8, max: usize) ->
 /// `s` partido por palabras en `max` líneas de `width` como mucho; lo que no cabe se recorta
 /// con «…» en la última.
 pub(crate) fn wrap_fit(ctx: &Ctx, s: &str, width: f32, style: u8, max: usize) -> Vec<String> {
+    let s = ctx.shown(s);
     let mut lines = Vec::new();
     let mut rest = s.trim();
     while !rest.is_empty() && lines.len() < max {
@@ -1976,6 +1977,7 @@ pub(crate) fn wrap_fit(ctx: &Ctx, s: &str, width: f32, style: u8, max: usize) ->
 /// Como `wrap_fit`, pensado para comandos y rutas: prefiere partir por espacios o tras `/` y, si
 /// una ruta larga no tiene puntos de corte y aún queda otra línea, parte al llenar el ancho.
 fn wrap_code(ctx: &Ctx, s: &str, width: f32, style: u8, max: usize) -> Vec<String> {
+    let s = ctx.shown_command(s);
     let mut lines = Vec::new();
     let mut rest = s.trim();
     while !rest.is_empty() && lines.len() < max {

@@ -88,8 +88,21 @@ impl Ctx<'_> {
         }
     }
 
+    /// Como `shown`, para la orden de un cuadro de permisos (ver `redact::mask_command`).
+    pub fn shown_command<'s>(&self, s: &'s str) -> std::borrow::Cow<'s, str> {
+        if self.redact {
+            crate::redact::mask_command(s)
+        } else {
+            std::borrow::Cow::Borrowed(s)
+        }
+    }
+
     /// `s` recortado con «…» para que no pase de `max` píxeles con la fuente de `style`.
+    /// Los secretos se tapan antes: de una clave recortada puede quedar un trozo que ya no se
+    /// reconoce.
     pub fn fit(&self, s: &str, max: f32, style: u8) -> String {
+        let s = self.shown(s);
+        let s = s.as_ref();
         if self.text_width_in(s, style) <= max {
             return s.to_string();
         }
@@ -110,6 +123,8 @@ impl Ctx<'_> {
 
     /// Como `fit`, pero se queda con el final: lo que se está escribiendo.
     pub fn fit_tail(&self, s: &str, max: f32, style: u8) -> String {
+        let s = self.shown(s);
+        let s = s.as_ref();
         if self.text_width_in(s, style) <= max {
             return s.to_string();
         }

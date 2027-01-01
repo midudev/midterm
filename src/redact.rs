@@ -66,35 +66,92 @@ pub fn find_lines(lines: &[&[char]], env: bool) -> Vec<Vec<Range<usize>>> {
     let assign: Vec<Option<usize>> = lines.iter().map(|l| assignment(l)).collect();
     let filler: Vec<bool> = lines.iter().map(|l| blank_or_comment(l)).collect();
     let mut scan = Scan::default();
-    (0..lines.len())
-        .map(|i| {
-            let value = assign[i].filter(|_| env || near_assignment(&assign, &filler, i));
-            find(lines[i], &mut scan, value)
-        })
-        .collect()
+    let mut out: Vec<Vec<Range<usize>>> = Vec::with_capacity(lines.len());
+    for (i, l) in lines.iter().enumerate() {
+        if !scan.pem && contains(l, "-----END") && contains(l, "PRIVATE KEY") {
+            headless_key(lines, &mut out);
+        }
+        let value = assign[i].filter(|_| env || near_assignment(&assign, &filler, i));
+        out.push(find(l, &mut scan, value));
+    }
+    out
 }
 
-/// `s` (una línea) con cada carácter de sus secretos cambiado por «•».
+/// El final de una clave privada sin su principio a la vista (`tail`, o ya se ha ido del historial):
+/// las filas de encima que son solo base64. `out` llega hasta la de encima del `-----END`.
+fn headless_key(lines: &[&[char]], out: &mut [Vec<Range<usize>>]) {
+    // La última fila de una clave lleva lo que sobra; las demás van llenas.
+    let mut min = 4;
+    for i in (0..out.len()).rev() {
+        let Some(r) = base64_row(lines[i]).filter(|r| r.len() >= min) else { break };
+        out[i] = vec![r];
+        min = 24;
+    }
+}
+
+/// Dónde está el base64 de una línea que no lleva nada más (quitando bordes y número de línea).
+fn base64_row(l: &[char]) -> Option<Range<usize>> {
+    let end = l.iter().rposition(|&c| !c.is_whitespace() && !border(c))? + 1;
+    let start = l[..end].iter().rposition(|&c| c.is_whitespace() || border(c)).map_or(0, |i| i + 1);
+    let all = l[start..end].iter().all(|&c| c.is_ascii_alphanumeric() || "+/=".contains(c));
+    (all && l[..start].iter().all(|&c| decoration(c))).then_some(start..end)
+}
+
+/// Tramos a tapar de un texto suelto de una línea.
+pub fn secrets(l: &[char]) -> Vec<Range<usize>> {
+    find(l, &mut Scan::default(), None)
+}
+
+/// `s` con cada carácter de sus secretos cambiado por «•».
 pub fn mask(s: &str) -> Cow<'_, str> {
     // Lo más corto que se tapa: un valor de una letra tras `token=`.
     if s.len() < 3 {
         return Cow::Borrowed(s);
     }
     let chars: Vec<char> = s.chars().collect();
-    let ranges = find(&chars, &mut Scan::default(), None);
-    if ranges.is_empty() {
+    let lines: Vec<&[char]> = chars.split(|&c| c == '\n').collect();
+    let found = if lines.len() == 1 { vec![secrets(&chars)] } else { find_lines(&lines, false) };
+    if found.iter().all(Vec::is_empty) {
         return Cow::Borrowed(s);
     }
     let mut out = String::with_capacity(s.len());
-    let mut ri = 0;
-    for (i, &c) in chars.iter().enumerate() {
-        while ri < ranges.len() && i >= ranges[ri].end {
-            ri += 1;
+    for (n, (l, ranges)) in lines.iter().zip(&found).enumerate() {
+        if n > 0 {
+            out.push('\n');
         }
-        let hidden = ri < ranges.len() && ranges[ri].contains(&i) && !c.is_whitespace();
-        out.push(if hidden { '•' } else { c });
+        out.extend(l.iter().enumerate().map(|(i, &c)| if hides(ranges, i) && !c.is_whitespace() { '•' } else { c }));
     }
     Cow::Owned(out)
+}
+
+/// Como `mask`, para la orden de un cuadro de permisos: se lee de la pantalla, donde la app la ha partido
+/// en filas que aquí van unidas con un espacio. Lo que sigue a una clave y parece el resto también
+/// se tapa.
+pub fn mask_command(s: &str) -> Cow<'_, str> {
+    let mut chars: Vec<char> = s.chars().collect();
+    let mut changed = false;
+    for r in secrets(&chars) {
+        let (mut end, mut rest) = (r.end, r.end);
+        while chars.get(rest) == Some(&' ') {
+            let word = chars[rest + 1..].iter().take_while(|c| c.is_ascii_graphic()).count();
+            let w = &chars[rest + 1..rest + 1 + word];
+            let key = word >= 8
+                && w[0] != '-'
+                && w.iter().all(|c| c.is_ascii_alphanumeric() || "_-+/=.'\"".contains(*c))
+                && w.iter().any(char::is_ascii_digit)
+                && w.iter().any(char::is_ascii_alphabetic);
+            if !key {
+                break;
+            }
+            rest += 1 + word;
+            end = rest;
+        }
+        for c in chars[r.start..end].iter_mut().filter(|c| !c.is_whitespace()) {
+            *c = '•';
+            changed = true;
+        }
+    }
+    if changed { Cow::Owned(chars.into_iter().collect()) } else { Cow::Borrowed(s) }
 }
 
 /// `i` cae en alguno de `ranges` (ordenados).
@@ -223,7 +280,132 @@ pub fn grid<T>(term: &Term<T>) -> Mask {
             }
         }
     }
+    hard_wraps(term, &mut mask, first, last);
     mask
+}
+
+/// Borde vertical con el que una app separa sus columnas.
+fn border(c: char) -> bool {
+    matches!(c, '│' | '┃' | '║' | '▏' | '▕' | '▌' | '▐' | '|')
+}
+
+/// Lo que puede quedar libre entre el final de una fila partida por la app y el borde de su caja, o
+/// el de la pantalla si no tiene (Claude Code deja un margen).
+const BOX_SLACK: usize = 2;
+const EDGE_SLACK: usize = 10;
+
+/// Texto de una fila entre dos bordes verticales: columnas `start..end`; `to`, la del borde de su derecha.
+#[derive(Clone, Copy)]
+struct Segment {
+    start: usize,
+    end: usize,
+    to: usize,
+    /// Llega al borde: la app puede haber partido ahí una palabra.
+    full: bool,
+    /// Es una sola palabra.
+    solid: bool,
+}
+
+/// Tapa lo que sigue en la fila de abajo de un secreto que ha partido la propia app: las cajas y
+/// los márgenes de Claude Code y las demás escriben cada fila por su cuenta, sin el ajuste de línea
+/// del terminal, y el resto de la clave se quedaba a la vista.
+///
+/// Junta cada trozo de fila que llega a su borde con la primera palabra del de debajo y busca en
+/// el conjunto. Por eso lo de debajo solo se tapa detrás de un secreto.
+fn hard_wraps<T>(term: &Term<T>, mask: &mut Mask, first: i32, last: i32) {
+    let grid = term.grid();
+    let (rows, cols) = (term.screen_lines(), term.columns());
+    let top = (first - WRAP_LIMIT).max(term.topmost_line().0);
+    let bottom = (last + WRAP_LIMIT).min(term.bottommost_line().0);
+    let at = |l: i32, c: usize| &grid[Line(l)][Column(c)];
+
+    let mut all: Vec<Segment> = Vec::new();
+    let mut index = vec![0];
+    for l in top..=bottom {
+        let row = &grid[Line(l)];
+        let (mut start, mut end, mut gaps) = (0, 0, false);
+        for c in 0..=cols {
+            let ch = if c < cols { row[Column(c)].c } else { '│' };
+            if border(ch) {
+                if end > 0 {
+                    // Las filas que parte el terminal ya se han leído enteras.
+                    let slack = if c < cols { BOX_SLACK } else { EDGE_SLACK };
+                    let wrapped = c == cols && row[Column(c - 1)].flags.contains(Flags::WRAPLINE);
+                    all.push(Segment { start, end, to: c, full: end + slack >= c && !wrapped, solid: !gaps });
+                }
+                (end, gaps) = (0, false);
+            } else if ch > ' ' {
+                if end == 0 {
+                    start = c;
+                } else if end < c {
+                    gaps = true;
+                }
+                end = c + 1;
+            }
+        }
+        index.push(all.len());
+    }
+    let row = |l: i32| &all[index[(l - top) as usize]..index[(l - top) as usize + 1]];
+    let below = |l: i32, to: usize| row(l).iter().find(|s| s.to == to).copied();
+
+    let mut text: Vec<char> = Vec::new();
+    let mut cells: Vec<(i32, usize)> = Vec::new();
+    for l in top..=last.min(bottom - 1) {
+        for seg in row(l).iter().filter(|s| s.full) {
+            // A mitad de un bloque de filas llenas ya se ha mirado desde la primera.
+            if seg.solid && l > top && below(l - 1, seg.to).is_some_and(|s| s.full && s.solid) {
+                continue;
+            }
+            text.clear();
+            cells.clear();
+            let (mut cur, mut line) = (*seg, l);
+            let mut to = cur.end;
+            loop {
+                for c in cur.start..to {
+                    let cell = at(line, c);
+                    if !cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                        text.push(cell.c);
+                        cells.push((line, c));
+                    }
+                }
+                // Las filas de en medio van llenas, hasta la misma columna que la primera.
+                let whole = line == l || (to == cur.end && cur.solid && cur.end == seg.end);
+                if !whole || line == bottom || line - l >= WRAP_LIMIT {
+                    break;
+                }
+                line += 1;
+                // Sin caja, el margen es de la app solo si también lo deja a la izquierda.
+                let Some(next) = below(line, seg.to)
+                    .filter(|n| n.end <= seg.end && (seg.to < cols || seg.end == cols || n.start >= 2))
+                else {
+                    break;
+                };
+                let Some(end) = continuation(|c| at(line, c).c, next) else { break };
+                (cur, to) = (next, end);
+            }
+            if line == l || cells.last().is_none_or(|(r, _)| *r < first) {
+                continue;
+            }
+            for (r, c) in secrets(&text).into_iter().flatten().map(|i| cells[i]) {
+                if (first..=last).contains(&r) {
+                    if mask.bits.is_empty() {
+                        mask.bits = vec![false; rows * cols];
+                    }
+                    mask.bits[(r - first) as usize * cols + c] = true;
+                }
+            }
+        }
+    }
+}
+
+/// Dónde acaba la primera palabra de `s` si puede ser el resto de una clave partida: ni otro campo
+/// (`PUERTO=3000`, `nombre: x`, `"clave": …`) ni dibujo.
+fn continuation(at: impl Fn(usize) -> char, s: Segment) -> Option<usize> {
+    let end = (s.start..s.end).find(|&c| !at(c).is_ascii_graphic()).unwrap_or(s.end);
+    let word: Vec<char> = (s.start..end).map(at).collect();
+    let quoted = word.first().is_none_or(|c| "\"'`([{<".contains(*c));
+    let field = word.last() == Some(&':') || assignment(&word).is_some_and(|v| v < word.len());
+    (!quoted && !field).then_some(end)
 }
 
 // ───────────────────────── Una línea ─────────────────────────
@@ -593,7 +775,21 @@ const TOKENS: &[(&str, usize, Set, bool)] = &[
     ("shpss_", 30, Set::Alnum, false),
     ("re_", 20, Set::Word, true),
     ("SG.", 30, Set::Dotted, false),
+    ("AGE-SECRET-KEY-", 30, Set::Upper, false),
+    ("xapp-", 10, Set::Word, false),
+    ("hvs.", 20, Set::Word, false),
+    ("hvb.", 20, Set::Word, false),
+    ("dckr_pat_", 20, Set::Word, false),
+    ("dckr_oat_", 20, Set::Word, false),
+    ("ya29.", 20, Set::Dotted, false),
+    ("GOCSPX-", 20, Set::Word, false),
+    ("dp.pt.", 30, Set::Alnum, false),
+    ("dp.st.", 30, Set::Dotted, false),
 ];
+
+/// Lo que tiene que verse de una clave recortada con «…» para darla por tal (y con alguna cifra o
+/// mayúscula: `npm_config…` no es una clave).
+const CUT: usize = 6;
 
 fn in_set(c: char, set: Set) -> bool {
     match set {
@@ -619,7 +815,10 @@ fn known_tokens(l: &[char], out: &mut Vec<Range<usize>>) {
         if i > 0 && (l[i - 1].is_ascii_alphanumeric() || l[i - 1] == '_') {
             continue;
         }
-        if !matches!(c, 's' | 'r' | 'w' | 'g' | 'x' | 'A' | 'n' | 'h' | 'l' | 'd' | 'p' | 'S' | 'e' | 'B' | 'b') {
+        if !matches!(
+            c,
+            's' | 'r' | 'w' | 'g' | 'x' | 'A' | 'n' | 'h' | 'l' | 'd' | 'p' | 'S' | 'e' | 'B' | 'b' | 'y' | 'G'
+        ) {
             continue;
         }
         if c == 'e' {
@@ -645,7 +844,10 @@ fn known_tokens(l: &[char], out: &mut Vec<Range<usize>>) {
             let b = i + prefix.len();
             let n = l[b..].iter().take_while(|c| in_set(**c, set)).count();
             let body = &l[b..b + n];
-            if n >= min && (!digit || body.iter().any(char::is_ascii_digit)) {
+            let cut = n >= CUT
+                && l.get(b + n) == Some(&'…')
+                && body.iter().any(|c| c.is_ascii_digit() || c.is_ascii_uppercase());
+            if (n >= min || cut) && (!digit || body.iter().any(char::is_ascii_digit)) {
                 out.push(i..b + n);
             }
             break;
@@ -734,6 +936,20 @@ mod tests {
         let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
         assert_eq!(hidden(&format!("token {jwt}")), vec![jwt]);
         assert_eq!(hidden("curl -H 'X: Bearer abcdefghijklmnop1234'"), vec!["abcdefghijklmnop1234"]);
+        for token in [
+            "AGE-SECRET-KEY-1QQPZRY9X8GF2TVDW0S3JN54KHCE6MUA7LQPZRY9X8GF2TVDW0S3J",
+            "xapp-1-A0123456789-1234567890123-abcdef0123456789",
+            "hvs.CAESIJ0123456789abcdefGHIJ_klm-nop",
+            "dckr_pat_0123456789abcdefGHIJ-_x",
+            "ya29.a0AfH6SMB0123456789-abc_def.ghi",
+            "GOCSPX-0123456789abcdefGHIJ-_xyzAB",
+            "dp.pt.0123456789abcdefghijABCDEFGHIJ0123456789",
+        ] {
+            assert_eq!(hidden(&format!("x {token}, y")), vec![token]);
+        }
+        // Recortada por quien la enseña.
+        assert_eq!(hidden("usa sk-proj-abcDEF1… para"), vec!["sk-proj-abcDEF1"]);
+        assert!(hidden("npm_config… re_exportado… hvs.… sk-learn…").is_empty());
     }
 
     #[test]
@@ -805,10 +1021,31 @@ mod tests {
     }
 
     #[test]
+    fn private_key_without_its_beginning() {
+        let row = "MIIEpAIBAAKCAQEA7bq1kz0T9w3v/n2m+Xc8dPqLrS5tUvWxYz0123456789abcd";
+        let text = format!("$ tail -4 clave.pem\n{row}\n│ 12 │ {row} │\nAb9=\n-----END RSA PRIVATE KEY-----\nlisto");
+        let got = hidden_lines(&text, false);
+        assert_eq!(got[1..4], [vec![row], vec![row], vec!["Ab9="]]);
+        assert!(got[0].is_empty() && got[4].is_empty() && got[5].is_empty());
+        // Un certificado no es secreto, y encima de un `END` suelto puede haber texto normal.
+        assert!(hidden_lines(&format!("{row}\n-----END CERTIFICATE-----"), false)[0].is_empty());
+        let text = "942d864a3f8e2b1c arreglo de la clave\nfalta la linea\n-----END PRIVATE KEY-----";
+        assert!(hidden_lines(text, false).iter().all(Vec::is_empty));
+    }
+
+    #[test]
     fn masks_strings() {
         assert_eq!(mask("export GITHUB_TOKEN=abc"), "export GITHUB_TOKEN=•••");
         assert_eq!(mask("git status"), "git status");
         assert!(matches!(mask("ls -la"), Cow::Borrowed(_)));
+        let cmd = "curl -H 'Authorization: Bearer sk-proj-abcDEF1234567890abcdef GHIJ0123klmnop' https://midu.dev/a1b2c3d4";
+        let got = mask_command(cmd);
+        assert!(got.starts_with("curl -H 'Authorization: Bearer ••••") && !got.contains("GHIJ"), "{got}");
+        assert!(got.ends_with(" https://midu.dev/a1b2c3d4"));
+        assert_eq!(mask_command("gh --token abc1234 --repo midudev/midterm2"), "gh --token ••••••• --repo midudev/midterm2");
+        assert_eq!(mask_command("git show 942d864a3f 1a2b3c4d5e"), "git show 942d864a3f 1a2b3c4d5e");
+        let pem = "a\n-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\nñ";
+        assert_eq!(mask(pem), "a\n-----BEGIN PRIVATE KEY-----\n••••\n-----END PRIVATE KEY-----\nñ");
     }
 
     #[test]
@@ -835,5 +1072,83 @@ mod tests {
         assert!(m.hides(1, 0) && m.hides(1, 18) && !m.hides(1, 19));
         assert!(!m.hides(2, 0));
         assert_eq!(m.runs(), vec![(0, 5, 19), (1, 0, 18)]);
+    }
+
+    /// La pantalla de `cols` columnas con `rows` escritas una a una (como una app a pantalla completa)
+    /// y lo que no tapa cambiado por «•».
+    fn screen(cols: usize, rows: &[&str]) -> Vec<String> {
+        use crate::pane::{term_config, Dims};
+        use alacritty_terminal::event::VoidListener;
+        use alacritty_terminal::vte::ansi::{CursorShape, Processor, StdSyncHandler};
+        let dims = Dims { cols, rows: rows.len() };
+        let mut t = Term::new(term_config(100, CursorShape::Block, false), &dims, VoidListener);
+        let mut p: Processor<StdSyncHandler> = Processor::new();
+        p.advance(&mut t, rows.join("\r\n").as_bytes());
+        let m = grid(&t);
+        (0..rows.len())
+            .map(|l| {
+                let row = &t.grid()[Line(l as i32)];
+                let cells = (0..cols).filter(|&c| !row[Column(c)].flags.contains(Flags::WIDE_CHAR_SPACER));
+                let s: String = cells.map(|c| if m.hides(l, c) { '•' } else { row[Column(c)].c }).collect();
+                s.trim_end().to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn keys_split_by_the_app_are_hidden_whole() {
+        // Una caja: el borde de la derecha dice dónde se ha partido.
+        let got = screen(40, &[
+            "╭────────────────────────────╮",
+            "│ usa sk-proj-abcDEF12345678 │",
+            "│ 90abcdefGHIJklmnopQRSTuvwx │",
+            "│ 12ab y sigue               │",
+            "╰────────────────────────────╯",
+        ]);
+        assert_eq!(got[1], "│ usa •••••••••••••••••••••• │");
+        assert_eq!(got[2], "│ •••••••••••••••••••••••••• │");
+        assert_eq!(got[3], "│ •••• y sigue               │");
+        assert_eq!(got[4], "╰────────────────────────────╯");
+
+        // El trozo de arriba es demasiado corto para reconocerlo solo.
+        let got = screen(40, &["│ la clave es ghp_0123 │", "│ 456789abcdefghijABCD │", "│ EFGHIJ0123           │"]);
+        assert_eq!(got, ["│ la clave es •••••••• │", "│ •••••••••••••••••••• │", "│ ••••••••••           │"]);
+
+        // Sin caja, con los márgenes de Claude Code, y por nombre en vez de por formato.
+        let got = screen(40, &["  ⎿  export DEPLOY_TOKEN=abcd1234ef", "     gh5678", "     listo"]);
+        assert_eq!(got, ["  ⎿  export DEPLOY_TOKEN=••••••••••", "     ••••••", "     listo"]);
+
+        // Dos columnas (tmux): cada una sigue en la suya.
+        let got = screen(44, &["hola        │ ghp_0123456789abcdefghijABCDEF", "adios mundo │ GHIJ0123 fin"]);
+        assert_eq!(got, ["hola        │ ••••••••••••••••••••••••••••••", "adios mundo │ •••••••• fin"]);
+
+        // La contraseña de una URL, con texto ancho delante.
+        let got = screen(30, &["│ 日本 postgres://midu:p4ss │", "│ w0rd@db.example.com/app   │"]);
+        assert!(got[1].starts_with("│ ••••@db.example.com"), "{got:?}");
+    }
+
+    #[test]
+    fn what_follows_a_key_is_not_hidden_without_a_split() {
+        let key = "ghp_0123456789abcdefghijABCDEFGHIJ0123";
+        // La clave acaba lejos del borde: lo de debajo es otra cosa.
+        let log = format!("  {key}");
+        let got = screen(80, &[&log, "  942d864a3f8e2b1c0d9e8f7a6b5c4d3e2f1a0b9c arreglo", "  src/redact.rs"]);
+        assert_eq!(got[1..], ["  942d864a3f8e2b1c0d9e8f7a6b5c4d3e2f1a0b9c arreglo", "  src/redact.rs"]);
+        // Acaba justo en el margen, pero debajo hay otro campo, comillas, un borde o una fila más larga.
+        for next in ["  PORT: 3000", "  HOST=localhost", "  \"id\": 7", "╰─────────────╯", "  una/ruta/bastante/mas/larga/que/la/de/arriba"] {
+            let got = screen(48, &["", &format!("    {key}"), next]);
+            assert_eq!(got[2], next);
+        }
+        // Salida normal: sin sangría, el margen no es de ninguna app.
+        let got = screen(44, &[key, "942d864a3f8e2b1c0d9e8f7a6b5c4d3e2f1a0b9c"]);
+        assert_eq!(got[1], "942d864a3f8e2b1c0d9e8f7a6b5c4d3e2f1a0b9c");
+        // Texto corrido, rutas y hashes que llegan al borde, sin ninguna clave.
+        let rows = [
+            "│ extraordinariamente/largo/ruta/a │",
+            "│ 942d864a3f8e2b1c0d9e8f7a6b5c4d3e │",
+            "│ 2f1a0b9cabcdefabcdef0123456789ab │",
+            "│ electroencefalografistas y mas   │",
+        ];
+        assert_eq!(screen(60, &rows), rows);
     }
 }

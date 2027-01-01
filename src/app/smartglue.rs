@@ -1048,17 +1048,15 @@ impl App {
             self.redraw_all();
         } else {
             if self.cfg.agent_notifications {
-                let body = match &detail {
+                let hide = self.cfg.stream_mode;
+                let shown = |s: String| if hide { crate::redact::mask(&s).into_owned() } else { s };
+                let (title, text) = (shown(title), shown(text));
+                let body = match detail {
+                    Some(d) if hide => format!("{text}\n{}", crate::redact::mask_command(&d)),
                     Some(d) => format!("{text}\n{d}"),
                     None => text,
                 };
-                if self.cfg.stream_mode {
-                    let title = crate::redact::mask(&title);
-                    let body = crate::redact::mask(&body);
-                    crate::notify::send(pane, &title, &body);
-                } else {
-                    crate::notify::send(pane, &title, &body);
-                }
+                crate::notify::send(pane, &title, &body);
             }
             if done.is_none() {
                 if let Some(g) = &self.gfx {
