@@ -158,6 +158,35 @@ impl Stage {
             self.send(&ev.expect("mouse event"));
         }
     }
+
+    /// Escribe `text`, tecla a tecla.
+    fn type_keys(&self, text: &str) {
+        for c in text.chars() {
+            let (code, s) = match c {
+                '\r' => (36u16, NSString::from_str("\r")),
+                '\x1b' => (53, NSString::from_str("\x1b")),
+                c => (0, NSString::from_str(&c.to_string())),
+            };
+            // NSEventTypeKeyDown y KeyUp.
+            for kind in [10usize, 11] {
+                let none: *mut AnyObject = std::ptr::null_mut();
+                // SAFETY: constructor público de NSEvent con sus tipos.
+                let ev: Option<Retained<AnyObject>> = unsafe {
+                    msg_send![
+                        class!(NSEvent), keyEventWithType: kind, location: NSPoint::new(0.0, 0.0),
+                        modifierFlags: 0usize, timestamp: 0.0f64, windowNumber: self.number(), context: none,
+                        characters: &*s, charactersIgnoringModifiers: &*s, isARepeat: false, keyCode: code
+                    ]
+                };
+                // A la ventana: la app solo reparte las teclas a la que está activa.
+                // SAFETY: ventana y evento vivos, hilo principal.
+                unsafe {
+                    let _: () = msg_send![&*self.window, sendEvent: &*ev.expect("key event")];
+                }
+            }
+            pump(Duration::from_millis(50));
+        }
+    }
 }
 
 pub fn main() {
@@ -165,6 +194,7 @@ pub fn main() {
     focus_stays_in_the_terminal(&stage);
     agents_act_without_the_keyboard(&stage);
     windows_need_a_click(&stage);
+    only_the_user_picks(&stage);
     println!("web view: ok");
 }
 
@@ -254,5 +284,74 @@ fn windows_need_a_click(s: &Stage) {
     // Lo que hace un agente cuenta como un gesto: también puede pulsar esos enlaces.
     s.js("document.querySelector('a').click()");
     assert!(pump_until(SOON, || opened().len() == 2), "an agent's click must open the link");
+    s.focus_host();
+}
+
+/// «Apunta y pide»: lo que se señala y la nota los pone el usuario. La página, que ve aparecer el
+/// selector, no puede señalar, escribir, enviar ni cancelar por él, ni leer la nota.
+fn only_the_user_picks(s: &Stage) {
+    let page = "<button id=ok style='position:fixed;left:0;top:100px;width:200px;height:40px'>Save</button><script>
+        window.keys = ''; window.seen = 0;
+        addEventListener('keydown', (e) => {
+            if (!e.isTrusted) return;
+            keys += e.key;
+            if (e.key === 'Enter') document.execCommand('insertText', false, 'ATTACK');
+        }, true);
+        setInterval(() => {
+            const root = document.getElementById('__midterm_picker_root');
+            if (!root) return;
+            seen++;
+            const at = { bubbles: true, composed: true, clientX: 50, clientY: 120 };
+            for (const t of ['mousemove', 'mousedown', 'mouseup']) root.dispatchEvent(new MouseEvent(t, at));
+            document.execCommand('insertText', false, 'ATTACK');
+            const input = (root.shadowRoot || root).querySelector('input') || window[0]?.document.querySelector('input');
+            const fields = [root, document, document.activeElement, input].filter(Boolean);
+            for (const f of fields) {
+                if (f === input) f.value = 'ATTACK';
+                for (const key of ['Escape', 'Enter']) f.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, composed: true }));
+            }
+        }, 20);
+        </script>";
+    let picker = format!("const __MIDTERM_PICK_TOKEN = 'token';\n{}", include_str!("../../../../src/web/picker.js"));
+    let start = || {
+        s.events.borrow_mut().clear();
+        s.view.eval_isolated(vec![picker.clone()], |r| assert_eq!(r.as_deref(), Ok("ok")));
+        assert!(pump_until(SOON, || s.js("return !!document.getElementById('__midterm_picker_root')") == "1"));
+    };
+    let sent = || -> Vec<String> {
+        let events = s.events.borrow();
+        events.iter().filter_map(|e| if let Event::Picker(p) = e { Some(p.clone()) } else { None }).collect()
+    };
+    s.page(page);
+    start();
+    pump(QUIET);
+    assert_eq!(sent(), [""; 0], "the page used the picker by itself");
+    assert!(s.js("return seen").parse::<u32>().unwrap() > 5);
+
+    // Señalar y escribir la nota, con el ratón y el teclado.
+    s.click(100.0, 120.0);
+    assert!(pump_until(SOON, || s.view.focused()));
+    pump(QUIET);
+    s.js("keys = ''");
+    s.type_keys("hola\r");
+    assert!(pump_until(SOON, || !sent().is_empty()), "the user's selection was not sent");
+    let picks = sent();
+    assert_eq!(picks.len(), 1);
+    assert!(picks[0].contains("__midterm_pick\"") && picks[0].contains("#ok") && picks[0].contains("token"), "{picks:?}");
+    assert!(picks[0].contains(r#"\"note\":\"hola\""#), "{picks:?}");
+    assert_eq!(s.js("return keys"), "", "the page read the note");
+
+    // Esc cancela antes de señalar y con la nota abierta.
+    for picked in [false, true] {
+        start();
+        if picked {
+            s.click(100.0, 120.0);
+            pump(QUIET);
+        }
+        s.type_keys("\x1b");
+        assert!(pump_until(SOON, || !sent().is_empty()), "Esc did not cancel (note open: {picked})");
+        assert!(sent()[0].contains("__midterm_pick_cancel"));
+        assert_eq!(s.js("return String(document.getElementById('__midterm_picker_root'))"), "null");
+    }
     s.focus_host();
 }
