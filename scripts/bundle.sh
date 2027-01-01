@@ -24,11 +24,11 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/fonts"
 cp -c "target/$profile/midterm" "$APP/Contents/MacOS/midterm" 2>/dev/null || cp "target/$profile/midterm" "$APP/Contents/MacOS/midterm"
 cp assets/Info.plist "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
-# Textos traducidos del Info.plist (los de los permisos del dictado por voz)
-cp -cR assets/*.lproj "$APP/Contents/Resources/" 2>/dev/null || cp -R assets/*.lproj "$APP/Contents/Resources/"
+# En assets/ una copia APFS con cp -c también notifica la clonación en el
+# fichero de origen y el vigilante volvería a compilar el bundle sin parar.
+cp -R assets/*.lproj "$APP/Contents/Resources/"
 # Fuente Hack y licencias: viajan dentro del bundle para cualquier Mac.
-cp -c assets/fonts/*.ttf assets/fonts/LICENSE-Hack.md "$APP/Contents/Resources/fonts/" 2>/dev/null ||
-  cp assets/fonts/*.ttf assets/fonts/LICENSE-Hack.md "$APP/Contents/Resources/fonts/"
+cp assets/fonts/*.ttf assets/fonts/LICENSE-Hack.md "$APP/Contents/Resources/fonts/"
 cp LICENSE "$APP/Contents/Resources/LICENSE"
 cp assets/file-icons/LICENSE "$APP/Contents/Resources/LICENSE-File-Icons.txt"
 

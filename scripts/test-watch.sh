@@ -19,8 +19,15 @@ cleanup() {
 trap cleanup EXIT
 # Preparar el árbol antes de compilar para separar los eventos de creación de directorios
 # de los cambios bajo prueba. En macOS 26 pueden llegar en el primer lote de FSEvents.
-mkdir -p "$tmp/scripts" "$tmp/src/nested" "$tmp/target"
+mkdir -p "$tmp/scripts" "$tmp/src/nested" "$tmp/target/production" "$tmp/bin"
 touch "$tmp/src/.DS_Store"
+# Ejercita la copia de recursos real sin compilar ni firmar la aplicación.
+cp -R assets Cargo.toml LICENSE "$tmp/"
+cp scripts/{bundle,macos,macos-sign}.sh "$tmp/scripts/"
+printf '#!/bin/sh\nexit 0\n' >"$tmp/bin/cargo"
+chmod +x "$tmp/bin/cargo"
+printf 'midterm' >"$tmp/target/production/midterm"
+printf 'icon' >"$tmp/target/midterm-$(shasum -a 256 assets/icon-1024.png | cut -d' ' -f1).icns"
 cat >"$tmp/scripts/watch.sh" <<'EOF'
 echo "$1" >>calls
 if [ "$1" = --build ]; then
@@ -43,9 +50,15 @@ wait_for() {
   exit 1
 }
 
-./watch src Cargo.toml &
+./watch src assets Cargo.toml &
 pid=$!
 wait_for 1
+# Clonar los recursos con cp -c también emite eventos en el origen en APFS.
+# Empaquetar sin editar nada no debe volver a invocar al vigilante.
+PATH="$PWD/bin:$PATH" scripts/bundle.sh --dist
+resources=target/dist/Midterm.app/Contents/Resources
+cmp assets/fonts/Hack-Regular.ttf "$resources/fonts/Hack-Regular.ttf"
+cmp assets/es.lproj/InfoPlist.strings "$resources/es.lproj/InfoPlist.strings"
 touch target/output src/.DS_Store
 sleep 0.4
 diff -u <(echo --initial) calls
@@ -63,4 +76,4 @@ touch "done"
 wait_for 3
 sleep 0.25
 diff -u <(printf '%s\n' --initial --build --build) calls
-echo "✓ El vigilante agrupa los guardados y conserva los cambios durante la compilación"
+echo "✓ El vigilante ignora el empaquetado, agrupa guardados y conserva los cambios durante la compilación"
