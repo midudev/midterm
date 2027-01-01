@@ -450,7 +450,7 @@ impl App {
                 v.eval(page_body(&format!("M.rect({a})")), move |r| {
                     let r = page_result(r).and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()));
                     if let Ok(v) = &r {
-                        refs.set(refs.get().max(v["n"].as_u64().unwrap_or(0)));
+                        advance_refs(&refs, v["n"].as_u64().unwrap_or(0));
                     }
                     reply.send(r.map(|v| vec![json!({"pane":id,"rect":v["rect"],"what":v["what"]})]));
                 });
@@ -560,13 +560,23 @@ fn action_body(call: &str) -> Vec<String> {
     )]
 }
 
+/// Lo más que avanza el contador de referencias con una respuesta (un esquema da una por control).
+const REFS_STEP: u64 = 1_000_000;
+
+/// La siguiente referencia libre, según la página. El número lo pone ella, y el contador sigue en
+/// las siguientes: cerca de 2^53 JavaScript ya no distingue un número del siguiente, y en otro
+/// sitio la referencia de un botón señalaría a otro. Nunca baja.
+fn advance_refs(refs: &std::cell::Cell<u64>, n: u64) {
+    refs.set(n.clamp(refs.get(), refs.get().saturating_add(REFS_STEP)));
+}
+
 /// El texto de `action_body`; apunta en `meta` si ha empezado a cargar otra página (`nav`: null
 /// si la página no lo sabe) y guarda la siguiente referencia libre (la acción puede dar una).
 fn action_text(json: &str, meta: &mut Value, refs: &std::cell::Cell<u64>) -> Result<String, String> {
     let v: Value = serde_json::from_str(json).map_err(|e| format!("Bad answer from the page: {e}"))?;
     meta["nav"] = v["nav"].clone();
     if let Some(n) = v["n"].as_u64() {
-        refs.set(refs.get().max(n));
+        advance_refs(refs, n);
     }
     Ok(v["text"].as_str().unwrap_or("").to_string())
 }
@@ -608,7 +618,7 @@ impl Snapshot {
 
 fn snapshot_parse(json: &str, refs: &std::cell::Cell<u64>) -> Result<Snapshot, String> {
     let s: Snapshot = serde_json::from_str(json).map_err(|e| format!("Bad outline from the page: {e}"))?;
-    refs.set(refs.get().max(s.n));
+    advance_refs(refs, s.n);
     Ok(s)
 }
 
@@ -1256,9 +1266,17 @@ mod tests {
         snapshot_parse(r#"{"text":"","n":3}"#, &refs).unwrap();
         assert_eq!(refs.get(), 11);
         assert!(snapshot_parse("not json", &refs).is_err());
+        // Una página no puede llevarlo a donde JavaScript deja de contar de uno en uno.
+        let poisoned = std::cell::Cell::new(10);
+        for _ in 0..1000 {
+            snapshot_parse(r#"{"text":"","n":9007199254740991}"#, &poisoned).unwrap();
+        }
+        assert!(poisoned.get() < (1 << 53) / 1_000_000, "{}", poisoned.get());
         let mut meta = json!({ "pane": 1 });
         assert_eq!(action_text(r#"{"text":"Clicked.","nav":true,"n":14}"#, &mut meta, &refs).unwrap(), "Clicked.");
         assert_eq!((meta["nav"].as_bool(), refs.get()), (Some(true), 14));
+        action_text(r#"{"text":"","n":18446744073709551615}"#, &mut meta, &poisoned).unwrap();
+        assert!(poisoned.get() < (1 << 53) / 1_000_000, "{}", poisoned.get());
         action_text(r#"{"text":"Clicked.","nav":null}"#, &mut meta, &refs).unwrap();
         assert!(meta["nav"].is_null());
         assert_eq!(snapshot_mode(&json!({ "interactive": true, "changes": true })), "diff");
