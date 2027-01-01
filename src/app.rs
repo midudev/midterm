@@ -2338,7 +2338,7 @@ impl App {
             tab.root.panes(&mut ids);
             ids.into_iter().find_map(|id| self.panes.get(&id).and_then(|p| p.cwd()))
         });
-        self.palette = Some(Palette::new(cwd.as_deref(), self.remote.link.is_some()));
+        self.palette = Some(Palette::new(cwd.as_deref(), self.remote.link.is_some(), self.focused_shell()));
         self.palette_scroll = 0;
         self.palette_hover = None;
         self.redraw();

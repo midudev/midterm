@@ -159,7 +159,7 @@ pub struct Palette {
 }
 
 impl Palette {
-    pub fn new(cwd: Option<&Path>, remote_on: bool) -> Palette {
+    pub fn new(cwd: Option<&Path>, remote_on: bool, shell: &str) -> Palette {
         let tasks = cwd.map(load_project_tasks).unwrap_or_default();
         let mut items: Vec<Item> = tasks.into_iter().map(Item::Task).collect();
         items.extend(
@@ -181,7 +181,7 @@ impl Palette {
             }
         }
         let default_count = items.len();
-        items.extend(load_history(3000).into_iter().map(Item::History));
+        items.extend(load_history(shell, 3000).into_iter().map(Item::History));
         let opened = std::time::Instant::now();
         let mut p = Palette { query: String::new(), items, default_count, results: Vec::new(), selected: 0, opened };
         p.refilter();
@@ -302,7 +302,8 @@ impl Fuzzy {
 }
 
 /// Lee el historial de zsh/bash (lo más reciente primero, sin duplicados).
-pub fn load_history(limit: usize) -> Vec<String> {
+#[cfg(unix)]
+fn load_history(_shell: &str, limit: usize) -> Vec<String> {
     let home = crate::config::home_dir();
     let mut candidates = Vec::new();
     if let Some(z) = std::env::var_os("ZDOTDIR") {
@@ -312,6 +313,51 @@ pub fn load_history(limit: usize) -> Vec<String> {
     candidates.push(home.join(".zhistory"));
     candidates.push(home.join(".bash_history"));
     candidates.iter().find_map(|p| recent_file(p, limit).ok()).unwrap_or_default()
+}
+
+/// No mezclar órdenes de PowerShell con las de Bash, CMD ni una distribución WSL.
+#[cfg(windows)]
+fn load_history(shell: &str, limit: usize) -> Vec<String> {
+    match shell {
+        "bash" => recent_file(&crate::config::home_dir().join(".bash_history"), limit).unwrap_or_default(),
+        "pwsh" | "powershell" => std::env::var_os("APPDATA")
+            .map(std::path::PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+            .and_then(|dir| {
+                let file = dir.join(r"Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt");
+                powershell_history(&file, limit).ok()
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(any(windows, test))]
+fn powershell_history(path: &Path, limit: usize) -> std::io::Result<Vec<String>> {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL: u64 = 512 * 1024;
+    let mut file = std::fs::File::open(path)?;
+    let offset = file.metadata()?.len().saturating_sub(TAIL);
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = Vec::new();
+    file.take(TAIL).read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    // PSReadLine termina con acento grave cada línea que continúa en la
+    // siguiente. Descarta la entrada completa si el corte cae en medio.
+    let mut skip = offset != 0;
+    let mut complete = Vec::new();
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        let continued = line.ends_with('`');
+        if !skip && !continued && !line.starts_with([' ', '#']) && !line.contains(char::is_control) {
+            let cmd = line.trim();
+            if !cmd.is_empty() && cmd.len() <= 500 {
+                complete.push(cmd);
+            }
+        }
+        skip = continued;
+    }
+    let mut seen = std::collections::HashSet::new();
+    Ok(complete.into_iter().rev().filter(|cmd| seen.insert(*cmd)).take(limit).map(str::to_owned).collect())
 }
 
 /// Prueba primero con el final. Un historial lleno de duplicados puede necesitar entradas mucho
@@ -562,6 +608,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn powershell_palette_excludes_multiline_private_and_control_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ConsoleHost_history.txt");
+        let text = concat!(
+            "\u{feff}Get-ChildItem C:\\\r\n",
+            "git status\r\nif ($true) {`\r\n  echo one`\r\n}\r\n",
+            " hidden\r\n# comment\r\nClear-Host\x1b[A\r\ngit status\r\necho unfinished`"
+        );
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(powershell_history(&path, 8).unwrap(), ["git status", r"Get-ChildItem C:\"]);
+        assert_eq!(powershell_history(&path, 1).unwrap(), ["git status"]);
+        let text = "a".repeat(530_000) + "`\r\ncontinuation\r\nGet-Date\r\n";
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(powershell_history(&path, 8).unwrap(), ["Get-Date"]);
+    }
+
+    #[test]
     fn newest_unique_complete_commands() {
         let text = concat!(
             ": 1:0;old\r\n# comment\nold\n",
@@ -609,7 +672,7 @@ mod tests {
     #[cfg(windows)]
     fn installed_windows_shells_are_searchable() {
         for (query, shell) in [("cmd", "cmd"), ("Windows PowerShell", "powershell")] {
-            let mut palette = Palette::new(None, false);
+            let mut palette = Palette::new(None, false, "");
             palette.query = query.to_string();
             palette.refilter();
             assert!(palette.results.iter().any(|&i| matches!(
@@ -621,7 +684,7 @@ mod tests {
     #[test]
     fn revoke_is_searchable_only_while_remote_control_is_on() {
         for on in [false, true] {
-            let mut palette = Palette::new(None, on);
+            let mut palette = Palette::new(None, on, "");
             assert!(palette.results.iter().all(|&i| matches!(palette.items[i], Item::Action { .. })));
             palette.query = t(S::ActRevokeRemote).to_string();
             palette.refilter();
@@ -654,7 +717,7 @@ mod tests {
         assert!(!tasks.iter().any(|t| t.name == "_priv"));
         assert!(tasks.iter().any(|t| t.name == "fast" && t.runner == "cargo" && t.command == "cargo fast"));
 
-        let mut pal = Palette::new(Some(&dir), false);
+        let mut pal = Palette::new(Some(&dir), false, "");
         // Sin filtro, las tareas aparecen primero.
         assert!(pal.item(0).unwrap().is_task());
         // Al filtrar, las tareas que coinciden siguen agrupadas arriba.
