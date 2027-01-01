@@ -391,12 +391,13 @@ function send(m) {
   if (!session || !key || ws?.readyState !== WebSocket.OPEN || !S.hostOn) return false;
   if (m.t !== 'hi' && (!S.synced || document.visibilityState !== 'visible')) return false;
   // El cifrado es asíncrono. Una tecla nunca adelanta al cambio de panel ni pasa a otra conexión.
-  const msg = session.message(m);
+  const live = () => S.session === session && ws.readyState === WebSocket.OPEN && S.key;
   session.outgoing = session.outgoing
     .then(async () => {
-      const data = await MTC.seal(key, 'p', msg);
-      if (S.session !== session || ws.readyState !== WebSocket.OPEN || !S.key) return false;
-      if (m.t !== 'hi' && document.visibilityState !== 'visible') return false;
+      if (!live() || (m.t !== 'hi' && document.visibilityState !== 'visible')) return false;
+      // Se numera aquí, cuando ya es seguro que sale: el equipo corta si falta un número.
+      const data = await MTC.seal(key, 'p', session.message(m));
+      if (!live()) return false;
       ws.send(data);
       return true;
     })
@@ -433,7 +434,7 @@ function setHost(on) {
   S.synced = false;
   S.session = S.hostOn ? new Session(S.myId) : null;
   if (S.hostOn) {
-    send({ t: 'hi', name: deviceName() });
+    send({ t: 'hi', name: deviceName(), strict: true });
   } else {
     // Al apagar o renovar el código, retirar también el contenido y los controles anteriores.
     S.sessions = [];
@@ -450,8 +451,17 @@ async function onHost(buf, session) {
   } catch {
     return;
   }
-  if (S.session !== session || !session.accept(m)) return;
+  if (S.session !== session) return;
+  if (!session.accept(m)) {
+    // Falta un mensaje del equipo: lo que se ve ya no es de fiar. Se empieza de nuevo.
+    if (session.broken) S.ws?.close();
+    return;
+  }
   switch (m.t) {
+    case 'resync':
+      // Al equipo le falta un mensaje de este móvil.
+      S.ws?.close();
+      break;
     case 'state':
       onState(m);
       break;

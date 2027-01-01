@@ -28,6 +28,18 @@ struct Session {
     id: String,
     received: u64,
     sent: u64,
+    /// El móvil numera al enviar y sin saltos: si falta un número, es que alguien se ha quedado
+    /// un mensaje por el camino. La web de antes podía saltarse alguno.
+    strict: bool,
+}
+
+/// Qué hacer con un mensaje que llega de un móvil.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Check {
+    Accept,
+    Ignore,
+    /// Falta un mensaje anterior: nada de lo que venga detrás en esta sesión vale.
+    Gap,
 }
 
 fn token(s: &str, len: usize) -> bool {
@@ -73,53 +85,68 @@ impl Peers {
         self.active.retain(|id, _| self.connected.contains_key(id));
     }
 
+    /// Se acabó la sesión de este móvil. Para seguir tiene que conectarse y saludar otra vez.
+    pub fn end(&mut self, id: &str) {
+        self.active.remove(id);
+    }
+
     /// Solo se llama después de autenticar el mensaje con la clave del QR.
-    pub fn accept(&mut self, phone: &str, msg: &Value, now: i64) -> bool {
-        let (Some(ts), Some(n)) = (msg["ts"].as_i64(), msg["n"].as_str()) else { return false };
+    pub fn check(&mut self, phone: &str, msg: &Value, now: i64) -> Check {
+        let (Some(ts), Some(n)) = (msg["ts"].as_i64(), msg["n"].as_str()) else { return Check::Ignore };
         if !self.connected.contains_key(phone)
             || !token(n, 12)
             || now.abs_diff(ts) > FRESH_MS
             || self.seen.contains_key(n)
         {
-            return false;
+            return Check::Ignore;
         }
         if now.abs_diff(self.last_cleanup) >= 1_000 {
             self.last_cleanup = now;
             self.seen.retain(|_, t| t.saturating_add_unsigned(FRESH_MS) >= now);
         }
         if self.seen.len() >= MAX_SEEN {
-            return false;
+            return Check::Ignore;
         }
         if msg["phone"].as_str() != Some(phone) {
-            return false;
+            return Check::Ignore;
         }
+        let mut check = Check::Accept;
         if msg["t"] == "hi" {
             if self.active.contains_key(phone) || msg.get("session").is_some() || msg.get("seq").is_some() {
-                return false;
+                return Check::Ignore;
             }
             let mut bytes = [0; 16];
             if getrandom::fill(&mut bytes).is_err() {
-                return false;
+                return Check::Ignore;
             }
-            let session = Session { hello: n.to_owned(), id: link::b64(&bytes), received: 0, sent: 0 };
+            let strict = msg["strict"] == true;
+            let session = Session { hello: n.to_owned(), id: link::b64(&bytes), received: 0, sent: 0, strict };
             let name = msg["name"]
                 .as_str()
                 .filter(|s| matches!(*s, "iPhone" | "iPad" | "Android" | "Navegador"))
                 .unwrap_or_default();
             self.active.insert(phone.to_owned(), Peer { session, name: name.to_owned() });
         } else {
-            if !self.visible(phone) {
-                return false;
+            let visible = self.visible(phone);
+            let Some(Peer { session, .. }) = self.active.get_mut(phone) else { return Check::Ignore };
+            let Some(seq) = msg["seq"].as_u64() else { return Check::Ignore };
+            if msg["session"].as_str() != Some(session.id.as_str()) || seq <= session.received {
+                return Check::Ignore;
             }
-            let Some(peer) = self.active.get_mut(phone) else { return false };
-            let Some(seq) = msg["seq"].as_u64() else { return false };
-            if msg["session"].as_str() != Some(peer.session.id.as_str()) || seq <= peer.session.received {
-                return false;
+            if session.strict && seq != session.received + 1 {
+                return Check::Gap;
             }
-            peer.session.received = seq;
+            // Con el móvil escondido no se obedece, pero el número queda gastado: no falta.
+            if !visible {
+                if !session.strict {
+                    return Check::Ignore;
+                }
+                check = Check::Ignore;
+            }
+            session.received = seq;
         }
         self.seen.insert(n.to_owned(), ts);
-        true
+        check
     }
 
     /// Las respuestas se vinculan al saludo original, también las de pantalla e historial.
@@ -149,6 +176,12 @@ mod tests {
 
     const ID: &str = "phone_01";
     const NOW: i64 = 1_000_000;
+
+    impl Peers {
+        fn accept(&mut self, phone: &str, msg: &Value, now: i64) -> bool {
+            self.check(phone, msg, now) == Check::Accept
+        }
+    }
 
     fn present(p: &mut Peers, visible: bool) {
         p.update(&json!([{"id":ID,"visible":visible,"name":"relay"}]));
@@ -218,6 +251,44 @@ mod tests {
         assert!(!p.accept(ID, &cmd, NOW));
         cmd["session"] = next.into();
         assert!(p.accept(ID, &cmd, NOW));
+    }
+
+    #[test]
+    fn a_missing_message_ends_the_session_of_a_phone_that_counts() {
+        let mut p = Peers::default();
+        present(&mut p, true);
+        let mut hi = hello("000000000001");
+        hi["strict"] = true.into();
+        assert!(p.accept(ID, &hi, NOW));
+        let mut id = Value::Null;
+        p.replies(Some(ID), &mut json!({"t":"state"}), |_, m| id = m["session"].clone());
+        let cmd = |seq: u64| {
+            json!({"t":"text","ts":NOW,"n":format!("a{seq:011}"),"phone":ID,"session":id.clone(),"seq":seq})
+        };
+        assert_eq!(p.check(ID, &cmd(1), NOW), Check::Accept);
+        // Repetir uno no rompe nada: se ignora.
+        assert_eq!(p.check(ID, &cmd(1), NOW), Check::Ignore);
+        // Escondido no se obedece, pero no cuenta como que falta.
+        present(&mut p, false);
+        assert_eq!(p.check(ID, &cmd(2), NOW), Check::Ignore);
+        present(&mut p, true);
+        assert_eq!(p.check(ID, &cmd(3), NOW), Check::Accept);
+        // El 4 no ha llegado.
+        assert_eq!(p.check(ID, &cmd(5), NOW), Check::Gap);
+        p.end(ID);
+        assert!(p.is_empty());
+        assert_eq!(p.check(ID, &cmd(6), NOW), Check::Ignore);
+    }
+
+    #[test]
+    fn a_phone_with_the_old_page_can_still_skip_numbers() {
+        let mut p = Peers::default();
+        let id = session(&mut p, "000000000001");
+        for (seq, ok) in [(1, true), (4, true), (3, false), (5, true)] {
+            let n = format!("{:012}", seq + 10);
+            let cmd = json!({"t":"text","ts":NOW,"n":n,"phone":ID,"session":id,"seq":seq});
+            assert_eq!(p.accept(ID, &cmd, NOW), ok, "{seq}");
+        }
     }
 
     #[test]

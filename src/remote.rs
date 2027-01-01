@@ -33,7 +33,7 @@ use winit::event_loop::EventLoopProxy;
 
 use crate::pane::UserEvent;
 use link::{Key, Msg, Ws, TO_HOST, TO_PHONE, TO_PUSH};
-use peers::Peers;
+use peers::{Check, Peers};
 use screen::Mirror;
 
 /// El relé por defecto (se cambia con `MIDTERM_REMOTE_RELAY` o `relay` en `remote.json`).
@@ -763,8 +763,17 @@ impl Net {
                 let phone = phone.to_owned();
                 let Some(plain) = self.key.open(TO_HOST, &data[8..]) else { return true };
                 let Ok(msg) = serde_json::from_slice::<Value>(&plain) else { return true };
-                if !self.peers.accept(&phone, &msg, jiff::Timestamp::now().as_millisecond()) {
-                    return true;
+                match self.peers.check(&phone, &msg, jiff::Timestamp::now().as_millisecond()) {
+                    Check::Accept => {},
+                    Check::Ignore => return true,
+                    Check::Gap => {
+                        // Obedecer a medias es peor: una orden sin la de antes puede ir a otro panel.
+                        let ok = self.send(ws, Some(&phone), json!({ "t": "resync" }));
+                        self.peers.end(&phone);
+                        self.views.remove(&phone);
+                        self.event(Event::Phones(self.peers.phones()));
+                        return ok;
+                    },
                 }
                 if msg["t"] == "hi" {
                     self.event(Event::Phones(self.peers.phones()));

@@ -52,6 +52,30 @@ test('each session binds both directions to the greeting and orders its messages
   expect(next.accept(reply)).toBe(false);
 });
 
+test('a message missing in the middle breaks the session', () => {
+  const s = new Session('phone_01');
+  const hi = s.message({ t: 'hi', strict: true });
+  expect(hi.strict).toBe(true);
+  expect(hi.seq).toBeUndefined();
+  const reply = (seq) => ({ t: 'screen', hello: hi.n, session: 'a'.repeat(22), seq });
+  expect(s.accept(reply(1))).toBe(true);
+  expect(s.accept(reply(2))).toBe(true);
+  // Uno repetido, o de otra sesión, no la rompe.
+  expect(s.accept(reply(2))).toBe(false);
+  expect(s.accept({ ...reply(9), session: 'b'.repeat(22) })).toBe(false);
+  expect(s.accept({ ...reply(9), hello: 'different' })).toBe(false);
+  expect(s.broken).toBe(false);
+  expect(s.accept(reply(4))).toBe(false);
+  expect(s.broken).toBe(true);
+  // Aunque aparezca luego el que faltaba.
+  expect(s.accept(reply(3))).toBe(false);
+  // También si falta el primero de todos.
+  const other = new Session('phone_01');
+  const again = other.message({ t: 'hi' });
+  expect(other.accept({ ...reply(2), hello: again.n })).toBe(false);
+  expect(other.broken).toBe(true);
+});
+
 test('the relay only upgrades the expected role, origin, method and room format', () => {
   const role = (query, source, method = 'GET') => {
     const url = new URL('/ws/' + room + '?' + query, origin);

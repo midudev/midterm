@@ -7,6 +7,7 @@ export class Session {
     this.received = 0;
     this.hello = null;
     this.id = null;
+    this.broken = false;
     this.outgoing = Promise.resolve();
   }
 
@@ -26,6 +27,11 @@ export class Session {
     if (m.hello !== this.hello || typeof m.session !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(m.session)) return false;
     if (!Number.isSafeInteger(m.seq) || m.seq <= this.received) return false;
     if (this.id && this.id !== m.session) return false;
+    // El equipo numera sin saltos: falta uno, y desde ahí no vale nada de esta sesión.
+    if (this.broken || m.seq !== this.received + 1) {
+      this.broken = true;
+      return false;
+    }
     this.id = m.session;
     this.received = m.seq;
     return true;
