@@ -23,7 +23,7 @@
 
 ---
 
-**midterm** es una terminal nativa escrita en Rust sobre el núcleo de Alacritty — pintada con Metal en macOS y con un renderizador por CPU basado en baldosas en Linux y WSL2. Reúne tus agentes de programación, bloques de comandos, diffs de git, servidores locales y un navegador integrado en un solo espacio limpio y pensado para el teclado.
+**midterm** es una terminal nativa escrita en Rust sobre el núcleo de Alacritty — pintada con Metal en macOS y con Vulkan o CPU en Linux y WSL2. Reúne tus agentes de programación, bloques de comandos, diffs de git, servidores locales y un navegador integrado en un solo espacio limpio y pensado para el teclado.
 
 ## Por qué midterm
 
@@ -56,7 +56,7 @@
 
 ### Ingeniería nativa
 
-- **Rust + Metal / softbuffer + núcleo de Alacritty.** Sin Electron, sin cuenta y sin telemetría. **0 % de CPU en reposo**, **~3 MB** de memoria propia, binario de release de **~3,9 MB** en macOS (**~6 MB** en Linux con soporte para Wayland, X11 y WSLg).
+- **Rust + Metal / Vulkan + núcleo de Alacritty.** Sin Electron, sin cuenta y sin telemetría. **0 % de CPU en reposo**, **~3 MB** de memoria propia, binario de release de **~3,9 MB** en macOS.
 
 ## Compatibilidad por sistema
 
@@ -66,7 +66,7 @@
 | Espacios, tarjetas flotantes, barra de agentes, estadísticas y paneles inteligentes | Sí | Sí |
 | Panel de cambios (git diff), Quick Peek, modo directo y control remoto | Sí | Sí |
 | Herramientas MCP de paneles (`list_panes`, `read_pane`) | Sí | Sí |
-| Renderizado nativo | Metal + CPU | CPU (`softbuffer`) |
+| Renderizado nativo | Metal + CPU | Vulkan (`wgpu`) o CPU (`softbuffer`) |
 | Navegador WebKit integrado y herramientas MCP `browser_*` | Sí | — *(abre el navegador del sistema)* |
 | Dictado por voz y desenfoque del fondo | Sí | — |
 

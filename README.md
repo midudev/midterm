@@ -23,7 +23,7 @@
 
 ---
 
-**midterm** is a native terminal emulator written in Rust on top of the Alacritty core — rendered with Metal on macOS and a tile-based CPU renderer on Linux and WSL2. It keeps your AI coding agents, terminal blocks, git diffs, local dev servers, and live browser preview together in one calm, keyboard-first workspace.
+**midterm** is a native terminal emulator written in Rust on top of the Alacritty core — rendered with Metal on macOS and Vulkan or CPU rendering on Linux and WSL2. It keeps your AI coding agents, terminal blocks, git diffs, local dev servers, and live browser preview together in one calm, keyboard-first workspace.
 
 ## Why midterm
 
@@ -56,7 +56,7 @@
 
 ### Native engineering
 
-- **Rust + Metal / softbuffer + Alacritty core.** No Electron, no account, no telemetry. **0% idle CPU**, **~3 MB** own heap memory, **~3.9 MB** release binary on macOS (**~6 MB** on Linux with Wayland, X11, and WSLg support).
+- **Rust + Metal / Vulkan + Alacritty core.** No Electron, no account, no telemetry. **0% idle CPU**, **~3 MB** own heap memory, **~3.9 MB** release binary on macOS.
 
 ## Platform support
 
@@ -66,7 +66,7 @@
 | Spaces, floating cards, Agents sidebar, usage stats, Smart panels | Yes | Yes |
 | Git diff panel, Quick Peek, Stream mode, Remote control | Yes | Yes |
 | MCP pane tools (`list_panes`, `read_pane`) | Yes | Yes |
-| Native renderer | Metal + CPU | CPU (`softbuffer`) |
+| Native renderer | Metal + CPU | Vulkan (`wgpu`) or CPU (`softbuffer`) |
 | Built-in WebKit browser & MCP `browser_*` tools | Yes | — *(opens system browser)* |
 | Voice dictation & background blur | Yes | — |
 

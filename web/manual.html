@@ -648,6 +648,7 @@ function __mt_post --on-event fish_postexec; printf &#39;\e]133;D;%s\a&#39; $sta
 sudo apt install libwayland-client0 libwayland-cursor0 libxkbcommon0
 # X11
 sudo apt install libx11-6 libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxkbcommon-x11-0</code></pre>
+<p>Midterm tries hardware Vulkan through wgpu when opening a Linux window. Without a compatible GPU or driver, it uses the built-in CPU renderer. Set <code>MIDTERM_RENDER=cpu</code> to skip Vulkan or <code>MIDTERM_RENDER=gpu</code> to test Vulkan even with a software adapter.</p>
 </section>
 <section id="platform-differences" class="level3">
 <h3>Platform differences</h3>
@@ -663,12 +664,12 @@ sudo apt install libx11-6 libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxkbcommon
 <tr>
 <td>Rendering</td>
 <td>Metal for bursts and CPU for single frames</td>
-<td>CPU rendering with softbuffer, updating changed tiles</td>
+<td>Vulkan (wgpu) or CPU (softbuffer), depending on the available hardware</td>
 </tr>
 <tr>
 <td>Cursor and activity</td>
 <td>Core Animation</td>
-<td>Only the affected area repaints. The cursor blinks without fading.</td>
+<td>The cursor blinks without fading. The CPU renderer repaints only the affected tiles.</td>
 </tr>
 <tr>
 <td>Menus</td>

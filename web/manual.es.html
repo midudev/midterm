@@ -695,6 +695,13 @@ function __mt_post --on-event fish_postexec; printf &#39;\e]133;D;%s\a&#39; $sta
 <pre class="sh"><code>sudo apt install libwayland-client0 libwayland-cursor0 libxkbcommon0                         # Wayland (WSLg)
 sudo apt install libx11-6 libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxkbcommon-x11-0        # X11</code></pre>
 <p>Si falta alguna, midterm no arranca y lo dice («Failed to load one of xlib's shared libraries»).</p>
+<p>Al abrir la ventana, midterm busca una GPU con Vulkan mediante wgpu. Si solo encuentra un adaptador por software, faltan los controladores o falla el dispositivo, usa el renderizador por CPU (softbuffer). Vulkan es opcional, también en WSLg.</p>
+<ul>
+<li><code>MIDTERM_RENDER=auto</code> es el comportamiento predeterminado.</li>
+<li><code>MIDTERM_RENDER=cpu</code> evita inicializar Vulkan.</li>
+<li><code>MIDTERM_RENDER=gpu</code> permite probar Vulkan incluso por software (por ejemplo, con Lavapipe). Muestra en stderr el adaptador elegido o avisa si pasa a CPU.</li>
+<li><code>MIDTERM_RENDER=verify</code> compara la actualización por baldosas de la CPU con un repintado completo.</li>
+</ul>
 </section>
 <section id="lo-que-cambia-en-linux" class="level3">
 <h3>Lo que cambia en Linux</h3>
@@ -710,12 +717,12 @@ sudo apt install libx11-6 libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxkbcommon
 <tr>
 <td>Pintar</td>
 <td>Metal para las ráfagas y CPU para los frames sueltos</td>
-<td>Todo por CPU (<code>renderer/soft.rs</code>), presentado con softbuffer y solo las baldosas que cambian. WSLg no tiene una GPU fiable, y una terminal cambia poco de un frame a otro</td>
+<td>Vulkan (wgpu) o CPU (softbuffer) según el equipo</td>
 </tr>
 <tr>
 <td>Parpadeo del cursor e indicadores de actividad</td>
 <td>Los anima Core Animation, sin frames</td>
-<td>Un frame por cambio, que repinta solo su zona. El cursor se enciende y apaga sin fundido</td>
+<td>Un frame por cambio. En CPU se repintan solo las baldosas afectadas. El cursor se enciende y apaga sin fundido</td>
 </tr>
 <tr>
 <td>Menús</td>
@@ -765,7 +772,7 @@ sudo apt install libx11-6 libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxkbcommon
 <tr>
 <td>Ventana translúcida</td>
 <td>Sí</td>
-<td>No (softbuffer no lleva transparencia)</td>
+<td>No</td>
 </tr>
 <tr>
 <td>Al salir</td>

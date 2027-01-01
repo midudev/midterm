@@ -84,12 +84,19 @@ sudo apt install libx11-6 libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxkbcommon
 
 Si falta alguna, midterm no arranca y lo dice («Failed to load one of xlib's shared libraries»).
 
+Al abrir la ventana, midterm busca una GPU con Vulkan mediante wgpu. Si solo encuentra un adaptador por software, faltan los controladores o falla el dispositivo, usa el renderizador por CPU (softbuffer). Vulkan es opcional, también en WSLg.
+
+- `MIDTERM_RENDER=auto` es el comportamiento predeterminado.
+- `MIDTERM_RENDER=cpu` evita inicializar Vulkan.
+- `MIDTERM_RENDER=gpu` permite probar Vulkan incluso por software (por ejemplo, con Lavapipe). Muestra en stderr el adaptador elegido o avisa si pasa a CPU.
+- `MIDTERM_RENDER=verify` compara la actualización por baldosas de la CPU con un repintado completo.
+
 ## Lo que cambia en Linux
 
 | Qué | macOS | Linux |
 |---|---|---|
-| Pintar | Metal para las ráfagas y CPU para los frames sueltos | Todo por CPU (`renderer/soft.rs`), presentado con softbuffer y solo las baldosas que cambian. WSLg no tiene una GPU fiable, y una terminal cambia poco de un frame a otro |
-| Parpadeo del cursor e indicadores de actividad | Los anima Core Animation, sin frames | Un frame por cambio, que repinta solo su zona. El cursor se enciende y apaga sin fundido |
+| Pintar | Metal para las ráfagas y CPU para los frames sueltos | Vulkan (wgpu) o CPU (softbuffer) según el equipo |
+| Parpadeo del cursor e indicadores de actividad | Los anima Core Animation, sin frames | Un frame por cambio. En CPU se repintan solo las baldosas afectadas. El cursor se enciende y apaga sin fundido |
 | Menús | Barra de menús | Sus atajos, con Ctrl+Mayús donde macOS lleva ⌘ (ver abajo). El resto está en la paleta (Ctrl+Mayús+P). «Acerca de» abre la página del proyecto |
 | Navegador integrado | WKWebView | No hay: los enlaces se abren en el navegador del sistema y las herramientas MCP `browser_*` no se ofrecen a los agentes |
 | Dictado por voz | SFSpeechRecognizer | No hay: el botón del micrófono no aparece |
@@ -99,7 +106,7 @@ Si falta alguna, midterm no arranca y lo dice («Failed to load one of xlib's sh
 | Tiempo sin usar el equipo (control remoto) | El de toda la sesión | El de midterm: no hay una forma común de saberlo en X11, Wayland y WSLg |
 | «Reducir movimiento» | Accesibilidad de macOS | `gsettings` de GNOME |
 | Idioma del sistema | `AppleLocale` | `LANG` de `/etc/default/locale` o `/etc/locale.conf` |
-| Ventana translúcida | Sí | No (softbuffer no lleva transparencia) |
+| Ventana translúcida | Sí | No |
 | Al salir | Cierra lo que quede de los paneles (`os/macos/coalition.rs`) | Nada: cerrar cada terminal manda SIGHUP a sus procesos |
 
 ### Atajos
@@ -146,7 +153,7 @@ use macos as sys;
 
 Una función nueva va con la misma firma en todos los sistemas. Si solo tiene sentido en uno, en el otro hace lo razonable (nada, o lo más parecido) en vez de llevar `cfg` a quien la llama.
 
-El peso: el binario de release de macOS tiene el mismo tamaño y las mismas dependencias que antes del port (3,9 MB). El de Linux pesa 6 MB: lleva el cliente de Wayland, el de X11 y las decoraciones de ventana de GNOME, que en Wayland dibuja la app.
+Las dependencias de wgpu y pollster se declaran solo para Linux. El código de Vulkan y los shaders WGSL están en `src/renderer/linux/`. macOS sigue usando Metal.
 
 ## Probarlo
 

@@ -387,12 +387,14 @@ sudo apt install libwayland-client0 libwayland-cursor0 libxkbcommon0
 sudo apt install libx11-6 libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxkbcommon-x11-0
 ```
 
+Midterm tries hardware Vulkan through wgpu when opening a Linux window. Without a compatible GPU or driver, it uses the built-in CPU renderer. Set `MIDTERM_RENDER=cpu` to skip Vulkan or `MIDTERM_RENDER=gpu` to test Vulkan even with a software adapter.
+
 ### Platform differences
 
 | Feature | macOS | Linux |
 |---|---|---|
-| Rendering | Metal for bursts and CPU for single frames | CPU rendering with softbuffer, updating changed tiles |
-| Cursor and activity | Core Animation | Only the affected area repaints. The cursor blinks without fading. |
+| Rendering | Metal for bursts and CPU for single frames | Vulkan (wgpu) or CPU (softbuffer), depending on the available hardware |
+| Cursor and activity | Core Animation | The cursor blinks without fading. The CPU renderer repaints only the affected tiles. |
 | Menus | System menu bar | Shortcuts and the command palette |
 | Browser | Built-in WebKit | System browser. Agents have no `browser_*` tools. |
 | Dictation | SFSpeechRecognizer | Unavailable |

@@ -49,7 +49,7 @@ Los títulos de nivel 3 agrupan las funciones por tema y los de nivel 4 crean de
 | `logos.rs` | Logos de los agentes: trazados SVG, relleno con antialiasing, degradados y desenfoque gaussiano |
 | `scanner.rs` | Intercepta OSC 133 y marca el prompt dentro de la propia rejilla; recoge el estado de Claude Code (OSC 7501) y el progreso (OSC 9;4); reconoce XTVERSION para contestarla |
 | `blocks.rs` | Reconstruye los bloques a partir de esas marcas y detecta enlaces |
-| `renderer.rs` | El frame (rectángulos y glifos instanciados, en capas) y la caché de glifos, con atlas que crecen bajo demanda. Lo pinta `renderer/soft.rs` por CPU y lo enseña `renderer/macos.rs` (Metal y Core Animation) o `renderer/linux.rs` (softbuffer) |
+| `renderer.rs` | El frame (rectángulos y glifos instanciados, en capas) y la caché de glifos, con atlas que crecen bajo demanda. macOS usa Metal y Core Animation. Linux usa Vulkan mediante wgpu (`renderer/linux/gpu.rs`) o softbuffer. Ambos comparten el renderizador por CPU (`renderer/soft.rs`) |
 | `font.rs` | Fuentes vía `crossfont` (CoreText en macOS, fontconfig y FreeType en Linux) y reserva automática para emoji y CJK |
 | `boxdraw.rs` | Caracteres de caja y bloque dibujados a mano |
 | `diff.rs` | Pide los cambios a `git` en paralelo, parsea el diff y calcula las palabras que cambian |
