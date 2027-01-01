@@ -11,9 +11,10 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::{Dimensions, Row};
 use alacritty_terminal::index::{Column, Line};
-use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::vte::ansi::Color;
 use alacritty_terminal::Term;
 
 /// Estado de una línea a la siguiente.
@@ -293,10 +294,13 @@ fn border(c: char) -> bool {
     matches!(c, '│' | '┃' | '║' | '▏' | '▕' | '▌' | '▐' | '|')
 }
 
-/// Lo que puede quedar libre entre el final de una fila partida por la app y el borde de su caja, o
-/// el de la pantalla si no tiene (Claude Code deja un margen).
+/// Lo que puede quedar libre entre el final de una fila partida por la app y el borde de su caja, el
+/// de su panel o el de la pantalla si no tiene (Claude Code deja un margen).
 const BOX_SLACK: usize = 2;
+const PANEL_SLACK: usize = 4;
 const EDGE_SLACK: usize = 10;
+/// Bordes de panel que se miran entre dos filas, contando los de la pantalla.
+const PANEL_EDGES: usize = 12;
 
 /// Texto de una fila entre dos bordes verticales: columnas `start..end`; `to`, la del borde de su derecha.
 #[derive(Clone, Copy)]
@@ -310,6 +314,15 @@ struct Segment {
     solid: bool,
 }
 
+/// El color que se ve detrás de una celda.
+fn back(cell: &Cell) -> Color {
+    if cell.flags.contains(Flags::INVERSE) {
+        cell.fg
+    } else {
+        cell.bg
+    }
+}
+
 /// Tapa lo que sigue en la fila de abajo de un secreto que ha partido la propia app: las cajas y
 /// los márgenes de Claude Code y las demás escriben cada fila por su cuenta, sin el ajuste de línea
 /// del terminal, y el resto de la clave se quedaba a la vista.
@@ -318,85 +331,144 @@ struct Segment {
 /// el conjunto. Por eso lo de debajo solo se tapa detrás de un secreto.
 fn hard_wraps<T>(term: &Term<T>, mask: &mut Mask, first: i32, last: i32) {
     let grid = term.grid();
-    let (rows, cols) = (term.screen_lines(), term.columns());
+    let cols = term.columns();
     let top = (first - WRAP_LIMIT).max(term.topmost_line().0);
     let bottom = (last + WRAP_LIMIT).min(term.bottommost_line().0);
-    let at = |l: i32, c: usize| &grid[Line(l)][Column(c)];
 
     let mut all: Vec<Segment> = Vec::new();
     let mut index = vec![0];
+    // Columnas en las que cambia el fondo: los bordes de un panel que no los dibuja.
+    let mut shades: Vec<usize> = Vec::new();
+    let mut shade_index = vec![0];
     for l in top..=bottom {
         let row = &grid[Line(l)];
-        let (mut start, mut end, mut gaps) = (0, 0, false);
-        for c in 0..=cols {
-            let ch = if c < cols { row[Column(c)].c } else { '│' };
-            if border(ch) {
-                if end > 0 {
-                    // Las filas que parte el terminal ya se han leído enteras.
-                    let slack = if c < cols { BOX_SLACK } else { EDGE_SLACK };
-                    let wrapped = c == cols && row[Column(c - 1)].flags.contains(Flags::WRAPLINE);
-                    all.push(Segment { start, end, to: c, full: end + slack >= c && !wrapped, solid: !gaps });
-                }
-                (end, gaps) = (0, false);
-            } else if ch > ' ' {
-                if end == 0 {
-                    start = c;
-                } else if end < c {
-                    gaps = true;
-                }
-                end = c + 1;
-            }
-        }
+        segments(row, 0..cols, EDGE_SLACK, |s| all.push(s));
         index.push(all.len());
+        shades.extend((1..cols).filter(|&c| back(&row[Column(c)]) != back(&row[Column(c - 1)])));
+        shade_index.push(shades.len());
     }
     let row = |l: i32| &all[index[(l - top) as usize]..index[(l - top) as usize + 1]];
     let below = |l: i32, to: usize| row(l).iter().find(|s| s.to == to).copied();
+    let shade = |l: i32| &shades[shade_index[(l - top) as usize]..shade_index[(l - top) as usize + 1]];
 
-    let mut text: Vec<char> = Vec::new();
-    let mut cells: Vec<(i32, usize)> = Vec::new();
+    let mut edges: Vec<usize> = Vec::new();
+    let mut wraps = Wraps { term, mask, first, last, bottom, text: Vec::new(), cells: Vec::new() };
     for l in top..=last.min(bottom - 1) {
         for seg in row(l).iter().filter(|s| s.full) {
             // A mitad de un bloque de filas llenas ya se ha mirado desde la primera.
             if seg.solid && l > top && below(l - 1, seg.to).is_some_and(|s| s.full && s.solid) {
                 continue;
             }
-            text.clear();
-            cells.clear();
-            let (mut cur, mut line) = (*seg, l);
-            let mut to = cur.end;
-            loop {
-                for c in cur.start..to {
-                    let cell = at(line, c);
-                    if !cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-                        text.push(cell.c);
-                        cells.push((line, c));
-                    }
-                }
-                // Las filas de en medio van llenas, hasta la misma columna que la primera.
-                let whole = line == l || (to == cur.end && cur.solid && cur.end == seg.end);
-                if !whole || line == bottom || line - l >= WRAP_LIMIT {
-                    break;
-                }
-                line += 1;
-                // Sin caja, el margen es de la app solo si también lo deja a la izquierda.
-                let Some(next) = below(line, seg.to)
-                    .filter(|n| n.end <= seg.end && (seg.to < cols || seg.end == cols || n.start >= 2))
-                else {
-                    break;
-                };
-                let Some(end) = continuation(|c| at(line, c).c, next) else { break };
-                (cur, to) = (next, end);
-            }
-            if line == l || cells.last().is_none_or(|(r, _)| *r < first) {
+            // Sin caja, el margen es de la app solo si también lo deja a la izquierda.
+            wraps.follow(*seg, l, |line| {
+                below(line, seg.to).filter(|n| seg.to < cols || seg.end == cols || n.start >= 2)
+            });
+        }
+        // Un panel sin bordes: el fondo cambia en las mismas columnas de las dos filas. Así, el de un
+        // trozo resaltado dentro del panel no cuenta, salvo que acabe igual en las dos: por eso se
+        // prueban todas las parejas. Con muchas columnas es una imagen.
+        edges.clear();
+        edges.push(0);
+        edges.extend(shade(l).iter().copied().filter(|c| shade(l + 1).binary_search(c).is_ok()));
+        edges.push(cols);
+        if edges.len() == 2 || edges.len() > PANEL_EDGES {
+            continue;
+        }
+        for (i, &to) in edges.iter().enumerate().skip(1) {
+            if (to.saturating_sub(PANEL_SLACK)..to).all(|c| grid[Line(l)][Column(c)].c <= ' ') {
                 continue;
             }
-            for (r, c) in secrets(&text).into_iter().flatten().map(|i| cells[i]) {
-                if (first..=last).contains(&r) {
-                    if mask.bits.is_empty() {
-                        mask.bits = vec![false; rows * cols];
+            for &from in edges[..i].iter().filter(|&&from| (from, to) != (0, cols)) {
+                let panel = |l: i32| {
+                    let mut found = None;
+                    if [from, to].iter().all(|c| *c == 0 || *c == cols || shade(l).binary_search(c).is_ok()) {
+                        segments(&grid[Line(l)], from..to, PANEL_SLACK, |s| found = Some(s));
                     }
-                    mask.bits[(r - first) as usize * cols + c] = true;
+                    found.filter(|s| s.to == to)
+                };
+                let Some(seg) = panel(l).filter(|s| s.full) else { continue };
+                if seg.solid && l > top && panel(l - 1).is_some_and(|s| s.full && s.solid) {
+                    continue;
                 }
+                wraps.follow(seg, l, panel);
+            }
+        }
+    }
+}
+
+/// Trozos de texto de las columnas `span` de una fila, entre sus bordes verticales.
+fn segments(row: &Row<Cell>, span: Range<usize>, slack: usize, mut found: impl FnMut(Segment)) {
+    let (mut start, mut end, mut gaps) = (0, 0, false);
+    for c in span.start..=span.end {
+        let ch = if c < span.end { row[Column(c)].c } else { '│' };
+        if border(ch) {
+            if end > 0 {
+                let slack = if c < span.end { BOX_SLACK } else { slack };
+                // Las filas que parte el terminal ya se han leído enteras.
+                let wrapped = c == row.len() && row[Column(c - 1)].flags.contains(Flags::WRAPLINE);
+                found(Segment { start, end, to: c, full: end + slack >= c && !wrapped, solid: !gaps });
+            }
+            (end, gaps) = (0, false);
+        } else if ch > ' ' {
+            if end == 0 {
+                start = c;
+            } else if end < c {
+                gaps = true;
+            }
+            end = c + 1;
+        }
+    }
+}
+
+/// Lo que comparten las búsquedas de `hard_wraps`; `text` y `cells` se reutilizan entre ellas.
+struct Wraps<'a, T> {
+    term: &'a Term<T>,
+    mask: &'a mut Mask,
+    first: i32,
+    last: i32,
+    bottom: i32,
+    text: Vec<char>,
+    cells: Vec<(i32, usize)>,
+}
+
+impl<T> Wraps<'_, T> {
+    /// Junta `seg`, de la fila `l`, con lo que le sigue en las de debajo (`below`) y tapa los
+    /// secretos del conjunto.
+    fn follow(&mut self, seg: Segment, l: i32, below: impl Fn(i32) -> Option<Segment>) {
+        let grid = self.term.grid();
+        let (rows, cols) = (self.term.screen_lines(), self.term.columns());
+        let at = |l: i32, c: usize| &grid[Line(l)][Column(c)];
+        self.text.clear();
+        self.cells.clear();
+        let (mut cur, mut line) = (seg, l);
+        let mut to = cur.end;
+        loop {
+            for c in cur.start..to {
+                let cell = at(line, c);
+                if !cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    self.text.push(cell.c);
+                    self.cells.push((line, c));
+                }
+            }
+            // Las filas de en medio van llenas, hasta la misma columna que la primera.
+            let whole = line == l || (to == cur.end && cur.solid && cur.end == seg.end);
+            if !whole || line == self.bottom || line - l >= WRAP_LIMIT {
+                break;
+            }
+            line += 1;
+            let Some(next) = below(line).filter(|n| n.end <= seg.end) else { break };
+            let Some(end) = continuation(|c| at(line, c).c, next) else { break };
+            (cur, to) = (next, end);
+        }
+        if line == l || self.cells.last().is_none_or(|(r, _)| *r < self.first) {
+            return;
+        }
+        for (r, c) in secrets(&self.text).into_iter().flatten().map(|i| self.cells[i]) {
+            if (self.first..=self.last).contains(&r) {
+                if self.mask.bits.is_empty() {
+                    self.mask.bits = vec![false; rows * cols];
+                }
+                self.mask.bits[(r - self.first) as usize * cols + c] = true;
             }
         }
     }
@@ -1165,6 +1237,32 @@ mod tests {
         // La contraseña de una URL, con texto ancho delante.
         let got = screen(30, &["│ 日本 postgres://midu:p4ss │", "│ w0rd@db.example.com/app   │"]);
         assert!(got[1].starts_with("│ ••••@db.example.com"), "{got:?}");
+    }
+
+    #[test]
+    fn keys_split_by_a_panel_without_borders_are_hidden_whole() {
+        // Un panel en medio de la pantalla, distinguido solo por el fondo; la clave, resaltada.
+        let (main, panel, code, off) = ("\x1b[49m", "\x1b[48;5;236m", "\x1b[48;5;52m", "\x1b[0m");
+        let got = screen(
+            60,
+            &[
+                &format!("fn main() {{    {panel}  usa {code}sk-proj-abcDEF12345678{panel}  {main}  git status"),
+                &format!("    hola();    {panel}  {code}90abcdefGHIJklmnopQRSTuvwx{panel}  {main}  limpio"),
+                &format!("}}              {panel}  {code}12ab{panel} y sigue                {main}{off}"),
+            ],
+        );
+        assert_eq!(got[0], "fn main() {      usa ••••••••••••••••••••••    git status");
+        assert_eq!(got[1], "    hola();      ••••••••••••••••••••••••••    limpio");
+        assert_eq!(got[2], "}                •••• y sigue");
+
+        // El mismo texto sin panel: son columnas sueltas, y solo se tapa lo que se reconoce solo.
+        let got = screen(60, &["a      usa sk-proj-abcDEF12345678", "b      90abcdefGHIJklmnopQRSTuvwx"]);
+        assert_eq!(got[1], "b      90abcdefGHIJklmnopQRSTuvwx");
+        // Dentro del panel, pero la clave acaba lejos de su borde.
+        let key = "ghp_0123456789abcdefghijABCDEFGHIJ0123";
+        let rows =
+            [format!("x {panel} {key}            {off}"), format!("y {panel} {:<50} {off}", "942d864a3f8e2b1c0d9e")];
+        assert_eq!(screen(60, &[&rows[0], &rows[1]])[1], "y  942d864a3f8e2b1c0d9e");
     }
 
     #[test]
