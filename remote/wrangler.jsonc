@@ -16,6 +16,11 @@
   "durable_objects": {
     "bindings": [{ "name": "ROOMS", "class_name": "Room" }]
   },
+  // Conexiones y tráfico por IP (ver «Límites» en README.md). El `namespace_id` es único en la cuenta.
+  "ratelimits": [
+    { "name": "CONNECTS", "namespace_id": "75011", "simple": { "limit": 60, "period": 60 } },
+    { "name": "TRAFFIC", "namespace_id": "75012", "simple": { "limit": 30000, "period": 60 } }
+  ],
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
   "observability": { "enabled": false }
 }

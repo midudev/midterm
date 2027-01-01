@@ -20,6 +20,43 @@ export function acceptsMessage(role, msg) {
   return role === 'host' ? bytes > 36 && bytes <= 8 * 1024 * 1024 : bytes > 28 && bytes <= 1024 * 1024 - 8;
 }
 
+export const DAY_MS = 86_400_000;
+
+// Lo más que puede gastar una sala en un día (UTC), para que nadie agote la cuota de quien aloja el
+// relé. Los mensajes son el coste (20 cuentan como una petición): tres móviles mirando a la vez un
+// panel que no para, a 20 imágenes por segundo las 24 horas, son 5,2 millones. Los bytes no se
+// pagan, y 64 GB son esas imágenes a 12 KB. Cada cambio de los avisos escribe hasta cuatro filas: un
+// móvil hace uno al activarlos y otro al quitarlos.
+export const DAY_LIMITS = { messages: 6_000_000, bytes: 64 * 1024 ** 3, changes: 40 };
+
+/** Lo gastado hoy: `usage` si es de hoy o una cuenta nueva. */
+export function today(usage, now = Date.now()) {
+  const day = Math.floor(now / DAY_MS);
+  return usage?.day === day ? usage : { day, messages: 0, bytes: 0, changes: 0 };
+}
+
+export const overToday = (usage) => usage.messages >= DAY_LIMITS.messages || usage.bytes >= DAY_LIMITS.bytes;
+
+/**
+ * A quién se le cuentan las conexiones y el tráfico: su IP o, en IPv6, su red /64 (cualquiera tiene
+ * 2^64 direcciones en la suya).
+ */
+export function clientKey(ip) {
+  if (!ip?.includes(':')) return ip || 'unknown';
+  const [head, tail] = ip.split('::').map((part) => (part ? part.split(':') : []));
+  const groups = tail ? [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill('0'), ...tail] : head;
+  return `${groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(':')}::/64`;
+}
+
+/** Pregunta a un límite de Cloudflare. Sin configurar o si falla, deja pasar: el relé sigue en pie. */
+export async function allowed(limiter, key, delta = 1) {
+  try {
+    return !limiter || (await limiter.limit({ key, delta })).success;
+  } catch {
+    return true;
+  }
+}
+
 // Por conexión y segundo. El límite de bytes impide llenar la cola con mensajes grandes.
 export function withinBudget(budget, role, msg, now = Date.now()) {
   if (!acceptsMessage(role, msg)) return false;

@@ -25,6 +25,15 @@ export default defineConfig({
 				exportName: "Room",
 			}),
 			ASSETS: bindings.assets(),
+			/** Conexiones y tráfico por IP (ver «Límites» en README.md). El número del espacio es único en la cuenta. */
+			CONNECTS: bindings.rateLimit({
+				namespace: "75011",
+				simple: { limit: 60, period: 60 },
+			}),
+			TRAFFIC: bindings.rateLimit({
+				namespace: "75012",
+				simple: { limit: 30_000, period: 60 },
+			}),
 		},
 		exports: {
 			Room: exports.durableObject({
