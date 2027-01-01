@@ -30,13 +30,18 @@ case "$1 $2" in
   'repo view') echo "${PRIVATE:-false}" ;;
   'repo clone') git clone -q "$sandbox/tap.git" "$4" ;;
   'api repos/midudev/homebrew-tap') echo true ;;
-  'run list') echo 42 ;;
-  'run watch') [ "$3" = 42 ]; touch watched ;;
+  'run list')
+    case "$4" in
+      linux-packages.yml) echo 42 ;;
+      windows-packages.yml) echo 43 ;;
+      *) exit 1 ;;
+    esac ;;
+  'run watch') touch "watched-$3" ;;
   'release create') touch draft ;;
   'release upload') test -s "$4" && test -s "$5" ;;
   'release view')
     if [ "${5:-}" = assets ]; then
-      cat linux
+      cat packages
     elif [ -f draft ]; then echo true
     elif [ -f published ]; then echo false
     else exit 1
@@ -113,19 +118,25 @@ FAIL_BUILD=1 expect_failure 9.9.9
 git diff --exit-code HEAD
 [ -z "$(git tag)" ]
 
-echo SHA256SUMS >linux
-echo SHA256SUMS.asc >>linux
+echo SHA256SUMS >packages
+echo SHA256SUMS.asc >>packages
 # Una subida incompleta no debe publicar aunque ya existan las sumas.
 NO_BUILD=1 NO_NOTARIZE=1 expect_failure "$VERSION"
-[ -e watched ] && [ -e draft ] && [ ! -e published ] || { cat log; exit 1; }
+[ -e watched-42 ] && [ -e watched-43 ] && [ -e draft ] && [ ! -e published ] || { cat log; exit 1; }
 expect_failure --tap "$VERSION"
 for arch in aarch64 x86_64; do
   deb=amd64
   [ "$arch" != aarch64 ] || deb=arm64
   printf '%s\n' "midterm_${VERSION}-1_$deb.deb" "midterm-$VERSION-1.$arch.rpm" \
     "midterm-$VERSION-1-$arch.pkg.tar.zst"{,.sig} "Midterm-$VERSION-$arch.AppImage" \
-    "midterm-$VERSION-linux-$arch.tar.gz" >>linux
+    "midterm-$VERSION-linux-$arch.tar.gz" >>packages
 done
+# Un instalador ausente también impide publicar.
+printf '%s\n' SHA256SUMS-windows{,.asc} "Midterm-$VERSION-windows-"{x64,arm64}.exe \
+  "Midterm-$VERSION-windows-x64.msi" >>packages
+expect_failure --publish "$VERSION"
+grep -q 'windows-arm64.msi' log
+echo "Midterm-$VERSION-windows-arm64.msi" >>packages
 cp "target/dist/$ZIP.sha256" saved
 echo bad >"target/dist/$ZIP.sha256"
 expect_failure --publish "$VERSION"

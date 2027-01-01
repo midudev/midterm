@@ -16,7 +16,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: never
-  CARGO_INCREMENTAL: 0
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
   build:
@@ -52,8 +53,113 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
             target/debug
-            target/production
+            target/${{ matrix.target }}/production
           key: windows-${{ matrix.target }}-${{ hashFiles('Cargo.lock', '.cargo/config.toml') }}-${{ github.ref_type }}
 
       - name: Test native shells, IPC and renderer
         run: cargo test --workspace --locked --no-fail-fast -- --test-threads=1
+
+      - name: Build and verify the portable executable
+        run: ./scripts/package-windows.ps1 -Arch ${{ matrix.arch }} -Step Build
+
+      - name: Launch the production app with Direct3D 12 and CPU rendering
+        run: ./scripts/test-windows.ps1 -Arch ${{ matrix.arch }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: portable-${{ matrix.arch }}
+          retention-days: 7
+          path: target/dist/*.exe
+          if-no-files-found: error
+
+  installers:
+    # Este runner incluye WiX 3.14. Los dos ejecutables se compilan en sus propias máquinas.
+    name: Make MSI installers and verify x64
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: portable-*
+          merge-multiple: true
+          path: target/dist
+
+      - name: Build per-user packages
+        run: |
+          ./scripts/package-windows.ps1 -Arch x64 -Step Installer
+          ./scripts/package-windows.ps1 -Arch arm64 -Step Installer
+          ./scripts/test-windows.ps1 -Arch x64 -Installer
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: midterm-windows
+          retention-days: 7
+          path: |
+            target/dist/*.exe
+            target/dist/*.msi
+          if-no-files-found: error
+
+  verify-arm:
+    name: Verify the ARM64 installer
+    needs: installers
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: midterm-windows
+          path: target/dist
+
+      - run: ./scripts/test-windows.ps1 -Arch arm64 -Installer
+
+  release:
+    name: Sign checksums and attach Windows packages
+    needs: verify-arm
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: midterm-windows
+          path: dist
+
+      - name: Sign SHA-256 checksums with the Midterm package key
+        env:
+          PACKAGES_SIGNING_KEY: ${{ secrets.PACKAGES_SIGNING_KEY }}
+        run: |
+          gpg --batch --quiet --import <<<"$PACKAGES_SIGNING_KEY"
+          scripts/linux-repo.sh checksums dist
+          cd dist
+          mv SHA256SUMS SHA256SUMS-windows
+          mv SHA256SUMS.asc SHA256SUMS-windows.asc
+          sha256sum --strict --check SHA256SUMS-windows
+          gpg --batch --verify SHA256SUMS-windows.asc SHA256SUMS-windows
+
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --draft --generate-notes --title "Midterm ${TAG#v}" ||
+              gh release view "$TAG" >/dev/null
+          fi
+          gh release upload "$TAG" dist/* --clobber

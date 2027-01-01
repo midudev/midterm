@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="Midterm" Manufacturer="midudev" Language="1033"
+           Version="$(var.Version)" UpgradeCode="DDFEBD06-88F6-4BA2-829D-F71DF52B8592">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" InstallPrivileges="limited"/>
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Midterm is already installed."/>
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high"/>
+    <Property Id="NTBUILD" Secure="yes">
+      <RegistrySearch Id="CurrentBuild" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+                      Name="CurrentBuildNumber" Type="raw" Win64="yes"/>
+    </Property>
+    <Condition Message="Midterm requires Windows 10 version 1809 or later.">
+      Installed OR (VersionNT64 AND NTBUILD &gt;= 17763)
+    </Condition>
+    <Icon Id="Midterm.ico" SourceFile="assets/windows/midterm.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="Midterm.ico"/>
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/midudev/midterm"/>
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.License)"/>
+    <UIRef Id="WixUI_Minimal"/>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="Programs" Name="Programs">
+          <Directory Id="INSTALLDIR" Name="Midterm">
+            <Component Id="Application" Guid="A0C7083B-1A53-4217-BC28-708495F95ED2" Win64="yes">
+              <File Id="Exe" Name="midterm.exe" Source="$(var.Exe)"/>
+              <File Id="License" Name="LICENSE.txt" Source="LICENSE"/>
+              <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\midterm.exe"
+                             Value="[#Exe]" Type="string" KeyPath="yes"/>
+              <RegistryKey Root="HKCU" Key="Software\Classes\AppUserModelId\dev.midu.midterm">
+                <RegistryValue Name="DisplayName" Value="Midterm" Type="string"/>
+                <RegistryValue Name="IconUri" Value="[#Exe]" Type="string"/>
+              </RegistryKey>
+              <RemoveFolder Id="RemoveMidterm" Directory="INSTALLDIR" On="uninstall"/>
+              <RemoveFolder Id="RemoveEmptyPrograms" Directory="Programs" On="uninstall"/>
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Component Id="StartMenu" Guid="D9F9F4EB-C283-4C0E-BA49-4A4DF5C6B083" Win64="yes">
+          <Shortcut Id="Shortcut" Name="Midterm" Target="[#Exe]" WorkingDirectory="PersonalFolder"
+                    Icon="Midterm.ico" Advertise="no">
+            <ShortcutProperty Key="System.AppUserModel.ID" Value="dev.midu.midterm"/>
+          </Shortcut>
+          <RegistryValue Root="HKCU" Key="Software\midudev\Midterm" Name="StartMenu"
+                         Type="integer" Value="1" KeyPath="yes"/>
+        </Component>
+      </Directory>
+      <Directory Id="PersonalFolder"/>
+    </Directory>
+    <Feature Id="Midterm" Level="1" Title="Midterm">
+      <ComponentRef Id="Application"/>
+      <ComponentRef Id="StartMenu"/>
+    </Feature>
+  </Product>
+</Wix>

@@ -1,0 +1,30 @@
+// Las macros de versión las fija package-windows.ps1 a partir de Cargo.toml.
+1 ICON "assets/windows/midterm.ico"
+1 24 "assets/windows/midterm.manifest"
+
+1 VERSIONINFO
+FILEVERSION FILE_VERSION
+PRODUCTVERSION FILE_VERSION
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "midudev"
+            VALUE "FileDescription", "Midterm"
+            VALUE "FileVersion", VERSION_STRING
+            VALUE "InternalName", "midterm"
+            VALUE "OriginalFilename", "midterm.exe"
+            VALUE "ProductName", "Midterm"
+            VALUE "ProductVersion", VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

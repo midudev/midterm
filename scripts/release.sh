@@ -9,8 +9,8 @@ die() { echo "Error: $*" >&2; exit 1; }
 usage() {
   cat <<'HELP'
 ./scripts/release.sh --dry-run       Firma, notariza y empaqueta en target/dist/
-./scripts/release.sh X.Y.Z           Publica macOS, Linux y Homebrew
-./scripts/release.sh --draft X.Y.Z   Deja la release en borrador mientras se compila Linux
+./scripts/release.sh X.Y.Z           Publica macOS, Linux, Windows y Homebrew
+./scripts/release.sh --draft X.Y.Z   Deja la release en borrador mientras se compilan Linux y Windows
 ./scripts/release.sh --publish X.Y.Z [--macos-only]   Publica el borrador y actualiza Homebrew
 ./scripts/release.sh --tap X.Y.Z     Regenera el cask desde la release publicada
 HELP
@@ -60,23 +60,23 @@ verify_download() (
   echo "${sum%% *}"
 )
 
-wait_for_linux() {
-  local run attempt
-  echo "Esperando a que GitHub Actions firme y adjunte los paquetes de Linux…"
+wait_for_packages() {
+  local workflow="$1-packages.yml" run attempt
+  echo "Esperando a que GitHub Actions adjunte los paquetes de $1…"
   # La ejecución puede tardar unos segundos en aparecer después del push.
   for attempt in {1..30}; do
-    run=$(gh run list --workflow linux-packages.yml --event push --commit "$release_commit" \
-      --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+    run=$(gh run list --workflow "$workflow" --event push --commit "$release_commit" \
+      --limit 10 --json databaseId,headBranch --jq "map(select(.headBranch == \"$tag\"))[0].databaseId // empty")
     if [ -n "$run" ]; then
       gh run watch "$run" --exit-status --interval 15
       return
     fi
     sleep 5
   done
-  die "no ha arrancado linux-packages.yml para $tag"
+  die "no ha arrancado $workflow para $tag"
 }
 
-check_linux_assets() {
+check_packages() {
   local assets arch deb name
   assets=$(gh release view "$tag" --json assets --jq '.assets[].name')
   for arch in x86_64 aarch64; do
@@ -87,6 +87,10 @@ check_linux_assets() {
       "Midterm-$version-$arch.AppImage" "midterm-$version-linux-$arch.tar.gz"; do
       grep -Fxq "$name" <<<"$assets" || die "falta $name en $tag"
     done
+  done
+  for name in SHA256SUMS-windows SHA256SUMS-windows.asc \
+    "Midterm-$version-windows-"{x64,arm64}.{exe,msi}; do
+    grep -Fxq "$name" <<<"$assets" || die "falta $name en $tag"
   done
 }
 
@@ -132,7 +136,7 @@ create_draft() {
   git push --quiet --atomic origin main "refs/tags/$tag"
   trap - EXIT INT TERM
 
-  # Linux puede haber creado ya el borrador de esta misma etiqueta.
+  # Linux o Windows pueden haber creado ya el borrador de esta misma etiqueta.
   if gh release view "$tag" >/dev/null 2>&1; then
     gh release edit "$tag" --notes-file "$dist/release-notes.md"
   else
@@ -153,13 +157,14 @@ fi
 if [ "$mode" = release ] || [ "$mode" = --draft ]; then
   create_draft
   [ "$mode" != --draft ] || exit 0
-  wait_for_linux
+  wait_for_packages linux
+  wait_for_packages windows
 fi
 
 draft=$(gh release view "$tag" --json isDraft --jq .isDraft)
 if [ "$draft" = true ]; then
   [ "$mode" != --tap ] || die "primero publica el borrador con ./scripts/release.sh --publish $version"
-  [ "$mode" = --macos-only ] || check_linux_assets
+  [ "$mode" = --macos-only ] || check_packages
 fi
 sha=$(verify_download)
 if [ "$draft" = true ]; then

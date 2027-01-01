@@ -87,6 +87,10 @@ brew install --cask midudev/tap/midterm
 
 Or unzip \`Midterm-$VERSION-macos-arm64.zip\` and move **Midterm.app** to \`/Applications\`. Requires macOS 27 or later on Apple Silicon.
 
+### Windows
+
+Choose the \`.msi\` installer or the portable \`.exe\` for **x64** or **ARM64**. Requires Windows 10 version 1809 or later. See [Windows setup](https://github.com/midudev/midterm/blob/main/docs/windows.md) for PowerShell, CMD, Git Bash, WSL and verification of the signed checksums. The Windows files do not carry an Authenticode signature.
+
 ### Linux and WSL2
 
 Install from the signed \`apt\`, \`dnf\`, \`zypper\`, or \`pacman\` repositories at \`pkg.midudev.com\` (see [\`docs/linux.md\`](https://github.com/midudev/midterm/blob/main/docs/linux.md)), or download the \`.deb\`, \`.rpm\`, \`.pkg.tar.zst\`, \`.AppImage\`, or \`.tar.gz\` attached below.
