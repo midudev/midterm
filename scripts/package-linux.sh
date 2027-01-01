@@ -161,6 +161,8 @@ for bin in "$WORK/check/$TARBALL/bin/midterm" "$DIST/Midterm-$VERSION-$ARCH.AppI
   grep -q -- '--cwd' "$WORK/check/help"
   timeout 60 "$bin" --licenses >"$WORK/check/licenses"
   grep -q 'Material Extensions' "$WORK/check/licenses"
+  grep -q 'LobeHub' "$WORK/check/licenses"
+  grep -q 'Lucide Icons and Contributors' "$WORK/check/licenses"
   grep -q 'alacritty_terminal v' "$WORK/check/licenses"
   grep -q 'SIL OPEN FONT LICENSE' "$WORK/check/licenses"
 done

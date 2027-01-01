@@ -203,6 +203,8 @@ fn main() {
                         "\nMaterial Icon Theme\n",
                         include_str!("../assets/file-icons/LICENSE"),
                         "\n",
+                        include_str!("../assets/LICENSE-Icons.txt"),
+                        "\n",
                         include_str!("../assets/THIRD-PARTY-NOTICES.txt"),
                     )
                     .as_bytes(),
