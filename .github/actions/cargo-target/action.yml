@@ -25,7 +25,7 @@ runs:
           awk '/^name = "midterm/ { getline; next } 1' Cargo.lock
           cat .cargo/config.toml
           sed -n '/^\[profile/,/^$/p' Cargo.toml
-          env | grep '^CARGO_PROFILE' | sort
+          env | grep '^CARGO_PROFILE' | sort || true
         } | git hash-object --stdin)
         # El hash de la biblioteca estándar identifica al compilador sin tener que cargarlo.
         sysroot=$(dirname "$(dirname "$(rustup which rustc)")")
