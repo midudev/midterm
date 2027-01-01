@@ -95,6 +95,8 @@ Para medir la memoria propia: `cargo run --profile production --features memstat
 
 Antes de abrir el repositorio al público, revisa el historial y los archivos de las versiones anteriores. Comprueba los enlaces de descarga desde una sesión sin autenticar en cuanto se abra. Los instaladores de una etiqueta ya publicada siguen conteniendo el código de aquella etiqueta. Para distribuir cambios de `main` elige un número de versión nuevo.
 
+**Los paquetes de Linux se distribuyen en un dominio público.** Publicar una versión estable de GitHub activa la distribución en `pkg.midudev.com` incluso si el repositorio sigue siendo privado. Usa `--draft` para revisar los archivos en GitHub sin actualizar los repositorios de Linux.
+
 Desde un Mac con Apple Silicon, macOS 27 y Xcode, usa la rama `main` al día y sin cambios pendientes. El primer comando prepara la versión actual y **envía el paquete a Apple**. El segundo ensaya la publicación con repositorios Git temporales. Solo el tercero publica en GitHub.
 
 ```sh
@@ -131,7 +133,7 @@ El script espera a [macOS y web](../.github/workflows/checks.yml), [Linux packag
 Antes de publicar se comprueban los paquetes Linux, los EXE y MSI de Windows de ambas arquitecturas y las sumas firmadas. El script vuelve a descargar el ZIP de macOS y verifica SHA-256, firma, equipo, identificador, versión, arquitectura y notarización. La publicación de una versión estable activa [Linux repositories](../.github/workflows/linux-repo.yml). Para repositorios públicos actualiza `Casks/midterm.rb` en `midudev/homebrew-tap` con la suma del ZIP descargado. Si el repositorio sigue privado, el cask queda en local hasta que Homebrew pueda descargarlo. Una versión con sufijo o un borrador marcado como preliminar se publica sin cambiar la última versión estable ni el cask.
 
 - `./scripts/release.sh --draft X.Y.Z` deja el borrador para revisión y arranca las compilaciones de Linux y Windows.
-- `./scripts/release.sh --publish X.Y.Z` publica el borrador cuando estén listos Linux y Windows. Añade `--macos-only` para omitir las comprobaciones de ambos.
+- `./scripts/release.sh --publish X.Y.Z` retoma el borrador y comprueba los tres flujos de la etiqueta remota antes de publicar, aunque `main` haya avanzado. Si falla alguno, corrígelo y vuelve a ejecutar las pruebas de la etiqueta. Con `--macos-only` se comprueban solo macOS y web.
 - `./scripts/release.sh --tap X.Y.Z` actualiza únicamente Homebrew desde una versión pública, por ejemplo tras abrir el repositorio o si falló la actualización del tap.
 
 El cliente móvil y su servidor se [despliegan por separado](../remote/README.md). Si hay cambios en `remote/`, ejecuta `bun install --frozen-lockfile`, `bun test` y `cf build` en esa carpeta. Tras desplegar el Worker, comprueba la vinculación por QR, el envío de texto y la desvinculación desde el teléfono.

@@ -185,7 +185,9 @@ if [ "$mode" != --draft ] && [ "$mode" != release ]; then
 fi
 if [ "$preview" = true ]; then
   [ "$mode" != --tap ] || die "Homebrew solo se actualiza con versiones estables"
-elif [ "$private" = false ] && [ "$mode" != --draft ]; then
+elif [ "$private" = true ]; then
+  echo "El repositorio es privado. Publicar una versión estable activa la distribución pública de Linux en pkg.midudev.com. Para revisarla antes, usa --draft." >&2
+elif [ "$mode" != --draft ]; then
   [ "$(gh api "repos/$TAP_REPO" --jq .permissions.push)" = true ] || die "gh no puede escribir en $TAP_REPO"
 fi
 
@@ -193,15 +195,24 @@ if [ "$mode" = release ] || [ "$mode" = --draft ]; then
   command -v gpg >/dev/null && command -v gpgv >/dev/null || die "instala GnuPG para verificar los paquetes"
   create_draft
   [ "$mode" != --draft ] || exit 0
-  wait_for_workflow checks.yml
-  wait_for_workflow linux-packages.yml
-  wait_for_workflow windows-packages.yml
 fi
 
 draft=$(gh release view "$tag" --json isDraft --jq .isDraft)
 if [ "$draft" = true ]; then
   [ "$mode" != --tap ] || die "primero publica el borrador con ./scripts/release.sh --publish $version"
-  [ "$mode" = --macos-only ] || check_packages
+  # Al retomar un borrador, main o la copia local pueden apuntar a otro commit.
+  # Usar el commit de la etiqueta remota, también si es una etiqueta anotada.
+  if [ "$mode" != release ]; then
+    release_commit=$(git ls-remote --exit-code --tags origin "refs/tags/$tag" "refs/tags/$tag^{}" |
+      awk 'NR == 1 || /\^\{\}$/ {sha = $1} END {print sha}') || die "no se pudo consultar la etiqueta $tag"
+    [ -n "$release_commit" ] || die "falta la etiqueta $tag"
+  fi
+  wait_for_workflow checks.yml
+  if [ "$mode" != --macos-only ]; then
+    wait_for_workflow linux-packages.yml
+    wait_for_workflow windows-packages.yml
+    check_packages
+  fi
 fi
 sha=$(verify_download)
 if [ "$preview" = true ]; then

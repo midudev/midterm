@@ -249,10 +249,10 @@ Están en el bucket R2 `midterm-packages` de la cuenta de Cloudflare de midudev,
 
 `scripts/linux-repo.sh update` rehace los índices a partir de la copia del bucket y deja las tres últimas versiones (`KEEP`), para poder volver a una anterior. El workflow baja el bucket, lo actualiza y lo sube en tres pasadas, para que nadie vea a medias un índice nuevo: primero los paquetes, luego los índices (con `Cache-Control: no-cache`, que la caché de Cloudflare no se los quede) y al final borra lo que sobra.
 
-Secretos del repositorio de GitHub:
+Secretos del entorno de GitHub `release` para firmar y publicar los paquetes
 
-- `PACKAGES_SIGNING_KEY`: la clave privada de `assets/linux/midterm.asc` (RSA 4096, solo para firmar, sin caducidad ni contraseña). Hay una copia, y su certificado de revocación, en el Llavero del Mac de midudev: `security find-generic-password -s midterm-packages-signing-key -w | base64 -d` (y `-s midterm-packages-revocation`). Si se pierde o se filtra, hay que hacer otra, cambiar `midterm.asc` y que todos vuelvan a importar la clave.
-- `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID` y `R2_SECRET_ACCESS_KEY`: un token de Cloudflare que solo puede leer y escribir objetos del bucket («midterm-packages (GitHub Actions: linux-repo.yml)»). La clave de acceso es el id del token, y la secreta, el SHA-256 de su valor.
+- `PACKAGES_SIGNING_KEY` contiene la clave privada correspondiente a [la clave pública de Midterm](../assets/linux/midterm.asc). Conserva una copia de seguridad y el certificado de revocación fuera del repositorio. Si se compromete, revoca la clave, publica la nueva huella y avisa a los usuarios para que actualicen sus gestores de paquetes.
+- `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID` y `R2_SECRET_ACCESS_KEY` dan acceso a R2. Limita la lectura y escritura de objetos al bucket de paquetes.
 
 Para probar los repositorios sin publicar nada: `linux-repo.sh sign` y `update` en un contenedor `ubuntu:24.04` con una clave importada (`BASE_URL` cambia la dirección que va en `midterm.repo`), y servir la carpeta con `python3 -m http.server` en una red de Docker. Así se probó instalar la 0.1.0 y actualizar a una 0.1.1 con apt (Ubuntu 24.04, Debian 12), dnf (Fedora 43), zypper (openSUSE Tumbleweed) y pacman (Arch).
 

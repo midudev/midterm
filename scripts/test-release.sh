@@ -31,6 +31,8 @@ case "$1 $2" in
   'repo clone') git clone -q "$sandbox/tap.git" "$4" ;;
   'api repos/midudev/homebrew-tap') [ "${NO_TAP:-0}" != 1 ] && echo true ;;
   'run list')
+    [ "$5 $6 $7" = '--event push --commit' ]
+    [ "$8" = "$(git --git-dir="$(git remote get-url origin)" rev-parse "refs/tags/v$VERSION^{commit}")" ]
     case "$4" in
       checks.yml) echo 41 ;;
       linux-packages.yml) echo 42 ;;
@@ -39,6 +41,7 @@ case "$1 $2" in
     esac ;;
   'run watch')
     touch "watched-$3"
+    echo "Viendo $3"
     [ "$3" != "${FAIL_RUN:-}" ] ;;
   'release create') touch draft ;;
   'release upload') test -f draft && test -s "$4" && test -s "$5" ;;
@@ -207,6 +210,21 @@ grep -q 'SHA-256 incorrecto' log
 mv saved "target/dist/$ZIP.sha256"
 MIDTERM_TEAM_ID=WRONG expect_failure --publish "$VERSION"
 [ -e draft ]
+# Retomar en otro commit no salta las pruebas de la etiqueta, aunque los paquetes sean válidos.
+for run in 41 42 43; do
+  FAIL_RUN=$run expect_failure --publish "$VERSION"
+  grep -q "Viendo $run" log
+  [ -e draft ] && [ ! -e published ]
+done
+FAIL_RUN=41 expect_failure --publish "$VERSION" --macos-only
+grep -q 'Viendo 41' log
+[ -e draft ] && [ ! -e published ]
+# El modo de emergencia debe poder terminar con Linux pendiente y sin los demás paquetes.
+mv packages pending
+PREVIEW=true FAIL_RUN=42 ./scripts/release.sh --publish "$VERSION" --macos-only
+[ -e published ] && [ ! -e draft ]
+mv pending packages
+mv published draft
 # Un borrador preliminar, incluso con etiqueta numérica, nunca debe actualizar el cask estable.
 PREVIEW=true NO_TAP=1 ./scripts/release.sh --publish "$VERSION"
 [ -e published ] && [ -z "$(git -C tap.git branch --list)" ]
@@ -215,7 +233,8 @@ grep -q 'versiones estables' log
 expect_failure --tap "$VERSION-rc.1"
 grep -q 'versiones estables' log
 mv published draft
-PRIVATE=true ./scripts/release.sh --publish "$VERSION"
+PRIVATE=true ./scripts/release.sh --publish "$VERSION" 2>private-log || { cat private-log; exit 1; }
+grep -q 'distribución pública de Linux en pkg.midudev.com' private-log
 [ -e published ]
 [ -z "$(git -C tap.git branch --list)" ]
 ./scripts/release.sh --tap "$VERSION"

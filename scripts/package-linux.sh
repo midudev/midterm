@@ -107,8 +107,19 @@ for pid in "${icon_pids[@]}"; do wait "$pid"; done
 # .deb, .rpm, Arch, AppImage y .tar.gz leen $STAGE y escriben salidas independientes: se generan a la vez.
 export VERSION NFPM_ARCH
 pkg_pids=()
+# nFPM adapta el sufijo de una preliminar en cada gestor (p. ej. 0.2.1~rc.1 en Debian).
+# Mantener esa versión dentro del paquete y el nombre de la etiqueta en las descargas y sumas.
 for packager in deb rpm archlinux; do
-  (cd "$WORK" && "$TOOLS/nfpm" package --config "$OLDPWD/assets/linux/nfpm.yaml" --packager "$packager" --target "$DIST/" >/dev/null) &
+  case "$packager" in
+    deb) file="midterm_${VERSION}-1_$NFPM_ARCH.deb" ;;
+    rpm) file="midterm-$VERSION-1.$ARCH.rpm" ;;
+    archlinux) file="midterm-$VERSION-1-$ARCH.pkg.tar.zst" ;;
+  esac
+  (
+    cd "$WORK"
+    "$TOOLS/nfpm" package --config "$OLDPWD/assets/linux/nfpm.yaml" --packager "$packager" --target "$DIST/$file" >/dev/null
+    test -s "$DIST/$file" || { echo "Falta $file" >&2; exit 1; }
+  ) &
   pkg_pids+=($!)
 done
 
