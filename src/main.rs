@@ -28,6 +28,7 @@ mod filetree;
 mod font;
 mod gitsafe;
 mod goal;
+mod guard;
 mod history;
 mod home;
 mod i18n;

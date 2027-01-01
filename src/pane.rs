@@ -26,6 +26,7 @@ use winit::event_loop::EventLoopProxy;
 
 use crate::agents::{self, Agent};
 use crate::config;
+use crate::guard;
 use crate::scanner::{ProgramState, ScanEvent, Scanner, STATUS_REPLY, VERSION_REPLY};
 
 mod codex;
@@ -526,7 +527,7 @@ fn pane_term<T: EventListener>(config: TermConfig, dims: &Dims, listener: T, scr
     let replay = TermConfig { osc52: Osc52::Disabled, ..config.clone() };
     let mut term = Term::new(replay, dims, listener);
     let mut parser: Processor<StdSyncHandler> = Processor::new();
-    parser.advance(&mut term, screen);
+    guard::advance(&mut parser, &mut term, screen);
     term.set_options(config);
     term
 }
@@ -1198,7 +1199,7 @@ fn reader_loop(
             Taken::Timeout if sync.is_none() => buf.clear(),
             Taken::Timeout => {
                 let mut s = shared.lock();
-                parser.stop_sync(&mut s.term);
+                guard::stop_sync(&mut parser, &mut s.term);
                 report_blur(&s, &mut focus_mode, &reply);
                 marks.output(&s.term, &s.above_hint, false, false);
                 drop(s);
@@ -1254,7 +1255,7 @@ fn reader_loop(
                 cuts.swap(0, 1);
             }
             for (at, wipe) in cuts.into_iter().flatten().filter(|(at, _)| *at <= out.len()) {
-                parser.advance(&mut s.term, &out[from..at]);
+                guard::advance(&mut parser, &mut s.term, &out[from..at]);
                 from = at;
                 if wipe {
                     wipe_all(&mut s.term);
@@ -1262,7 +1263,7 @@ fn reader_loop(
                     input_at = crate::history::input_offset(&s, bid);
                 }
             }
-            parser.advance(&mut s.term, &out[from..]);
+            guard::advance(&mut parser, &mut s.term, &out[from..]);
             buffered = parser.sync_timeout().sync_timeout().is_some();
             marks.output(&s.term, &s.above_hint, scanner.take_marked(), buffered);
             report_blur(&s, &mut focus_mode, &reply);

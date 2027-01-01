@@ -13,6 +13,7 @@ use crate::agents::Agent;
 use crate::blocks::{self, LinkHit};
 use crate::config::{Color, Theme};
 use crate::font::{self, Fonts};
+use crate::guard::MAX_ZEROWIDTH;
 use crate::icons::Icon;
 use crate::layout::Rect;
 use crate::palette::{Item, Palette};
@@ -841,7 +842,7 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
                 }
                 ctx.glyph(text, cell.c, style, x, y, fg);
                 if let Some(zw) = cell.zerowidth() {
-                    for &z in zw {
+                    for &z in zw.iter().take(MAX_ZEROWIDTH) {
                         ctx.glyph(text, z, style, x, y, fg);
                     }
                 }
@@ -1152,7 +1153,7 @@ fn draw_peek_rows<T>(
                 }
                 ctx.glyph(L_TERM, cell.c, style, x, y, fg);
                 if let Some(zw) = cell.zerowidth() {
-                    for &z in zw {
+                    for &z in zw.iter().take(MAX_ZEROWIDTH) {
                         ctx.glyph(L_TERM, z, style, x, y, fg);
                     }
                 }

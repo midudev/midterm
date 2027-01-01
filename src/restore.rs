@@ -623,7 +623,7 @@ pub fn dump<T: EventListener>(term: &Term<T>, end: i32) -> Vec<u8> {
             let ch = if cell.c < ' ' { ' ' } else { cell.c };
             let mut buf = [0u8; 4];
             out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
-            for z in cell.zerowidth().unwrap_or(&[]) {
+            for z in cell.zerowidth().unwrap_or(&[]).iter().take(crate::guard::MAX_ZEROWIDTH) {
                 out.extend_from_slice(z.encode_utf8(&mut buf).as_bytes());
             }
         }
