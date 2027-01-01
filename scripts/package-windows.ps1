@@ -74,7 +74,8 @@ if ($Step -ne 'Build') {
     $light = Join-Path (Split-Path $candle) 'light.exe'
     $license = (Get-Content LICENSE -Raw).Replace('\','\\').Replace('{','\{').Replace('}','\}') -replace '\r?\n', '\par '
     "{\rtf1\ansi\deff0{\fonttbl{\f0 Segoe UI;}}\f0\fs18 $license}" | Set-Content -Encoding ascii "$temp/license.rtf"
-    & $candle -nologo -arch $Arch "-dVersion=$numeric" "-dLicense=$temp/license.rtf" "-dExe=$base.exe" -out "$temp/midterm.wixobj" assets/windows/midterm.wxs
+    $compression = if ($CargoProfile -eq 'dev') { 'none' } else { 'high' }
+    & $candle -nologo -arch $Arch "-dVersion=$numeric" "-dLicense=$temp/license.rtf" "-dExe=$base.exe" "-dCompression=$compression" -out "$temp/midterm.wixobj" assets/windows/midterm.wxs
     if ($LASTEXITCODE) { throw 'WiX compiler failed' }
     & $light -nologo -ext WixUIExtension -cultures:en-us -spdb -out "$base.msi" "$temp/midterm.wixobj"
     if ($LASTEXITCODE) { throw 'WiX linker failed' }
