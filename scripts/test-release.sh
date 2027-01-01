@@ -14,6 +14,7 @@ export sandbox
 export PATH="$sandbox/bin:$PATH"
 export MIDTERM_TAP_REPO=midudev/homebrew-tap
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_TEMPLATE_DIR=
 export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.org
 export GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.org
 mkdir -p "$sandbox"/{bin,assets/homebrew,scripts,target/dist}
@@ -59,11 +60,13 @@ case "$1 $2" in
       cp "target/dist/$ZIP" "target/dist/$ZIP.sha256" "$5/"
     else
       dest=$5; shift 5
+      files=()
       while [ "$#" -gt 0 ]; do
         [ "$1" = --pattern ]
-        cp "fixtures/$2" "$dest/"
+        files+=("fixtures/$2")
         shift 2
       done
+      cp "${files[@]}" "$dest/"
     fi ;;
   'release edit')
     [ -f draft ]
@@ -189,36 +192,61 @@ git commit -qm "Test public key"
   done <../packages
   for pkg in *.pkg.tar.zst; do gpg --batch --detach-sign "$pkg"; done
   shasum -a 256 ./*.deb ./*.rpm ./*.zst* ./*.AppImage ./*.tar.gz | sed 's|  \./|  |' >SHA256SUMS
-  shasum -a 256 *.exe *.msi >SHA256SUMS-windows
+  shasum -a 256 -- *.exe *.msi >SHA256SUMS-windows
   for sums in SHA256SUMS SHA256SUMS-windows; do gpg --batch --armor --detach-sign "$sums"; done
 )
-msi="fixtures/Midterm-$VERSION-windows-arm64.msi"
-cp "$msi" saved
-echo bad >>"$msi"
-expect_failure --publish "$VERSION"
-grep -q 'SHA-256 incorrecto' log
-mv saved "$msi"
-cp fixtures/SHA256SUMS saved
-echo bad >>fixtures/SHA256SUMS
-expect_failure --publish "$VERSION"
-[ -e draft ] && [ ! -e published ]
-mv saved fixtures/SHA256SUMS
-cp "target/dist/$ZIP.sha256" saved
-echo bad >"target/dist/$ZIP.sha256"
-expect_failure --publish "$VERSION"
-grep -q 'SHA-256 incorrecto' log
-mv saved "target/dist/$ZIP.sha256"
-MIDTERM_TEAM_ID=WRONG expect_failure --publish "$VERSION"
-[ -e draft ]
-# Retomar en otro commit no salta las pruebas de la etiqueta, aunque los paquetes sean válidos.
-for run in 41 42 43; do
-  FAIL_RUN=$run expect_failure --publish "$VERSION"
-  grep -q "Viendo $run" log
+# Cada rechazo usa su propio borrador, paquetes y log. Solo se consulta el Git
+# del directorio padre, donde main ya no apunta al commit de la etiqueta.
+check_rejection() (
+  local dir="$sandbox/reject-$1" sums=fixtures/SHA256SUMS-windows
+  mkdir -p "$dir/target/dist"
+  cp -R scripts assets packages fixtures draft "$dir/"
+  cp "target/dist/$ZIP" "target/dist/$ZIP.sha256" "$dir/target/dist/"
+  cd "$dir"
+  case "$1" in
+    msi) echo bad >>"fixtures/Midterm-$VERSION-windows-arm64.msi" ;;
+    signature) echo bad >>fixtures/SHA256SUMS ;;
+    zip) echo bad >"target/dist/$ZIP.sha256" ;;
+    missing|duplicate)
+      # Manifiestos bien firmados pero incompletos o ambiguos.
+      if [ "$1" = missing ]; then
+        tail -n +2 "$sums" >changed
+      else
+        cat "$sums" "$sums" >changed
+      fi
+      mv changed "$sums"
+      gpg --batch --yes --armor --detach-sign "$sums" ;;
+    team) export MIDTERM_TEAM_ID=WRONG ;;
+    41|42|43) export FAIL_RUN=$1 ;;
+    mac) export FAIL_RUN=41 ;;
+    *) exit 1 ;;
+  esac
+  if [ "$1" = mac ]; then
+    expect_failure --publish "$VERSION" --macos-only
+  else
+    expect_failure --publish "$VERSION"
+  fi
+  case "$1" in
+    msi|zip|missing|duplicate) grep -q 'SHA-256 incorrecto' log ;;
+    41|42|43|mac) grep -q "Viendo $FAIL_RUN" log ;;
+  esac
   [ -e draft ] && [ ! -e published ]
+)
+scenarios=(msi signature zip missing duplicate team 41 42 43 mac)
+checks=()
+for scenario in "${scenarios[@]}"; do
+  check_rejection "$scenario" &
+  checks+=("$!")
 done
-FAIL_RUN=41 expect_failure --publish "$VERSION" --macos-only
-grep -q 'Viendo 41' log
-[ -e draft ] && [ ! -e published ]
+failed=0
+for i in "${!checks[@]}"; do
+  if ! wait "${checks[i]}"; then
+    failed=1
+    echo "Falló el caso ${scenarios[i]}" >&2
+    cat "reject-${scenarios[i]}/log" >&2 || true
+  fi
+done
+[ "$failed" = 0 ] || exit 1
 # El modo de emergencia debe poder terminar con Linux pendiente y sin los demás paquetes.
 mv packages pending
 PREVIEW=true FAIL_RUN=42 ./scripts/release.sh --publish "$VERSION" --macos-only
