@@ -72,5 +72,29 @@ pub fn key_label(keys: &str) -> std::borrow::Cow<'_, str> {
 /// instalada: la de dentro de un `.app`, no la de `target/` mientras se desarrolla.
 pub fn installed_exe() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
-    exe.to_str()?.contains(".app/Contents/MacOS/").then_some(exe)
+    installed_in(&exe).then_some(exe)
+}
+
+/// `exe` está dentro de una app, en un sitio que seguirá ahí. Una recién descargada y abierta sin
+/// moverla corre desde una copia de solo lectura (App Translocation) que desaparece al salir: los
+/// agentes se quedarían con un servidor que no existe. Al moverla a Aplicaciones se registra.
+fn installed_in(exe: &std::path::Path) -> bool {
+    exe.to_str().is_some_and(|p| p.contains(".app/Contents/MacOS/"))
+        && !exe.components().any(|c| c.as_os_str() == "AppTranslocation")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_lasting_path_is_registered_in_the_agents() {
+        let yes = ["/Applications/Midterm.app/Contents/MacOS/midterm", "/Volumes/Disco/Midterm.app/Contents/MacOS/midterm"];
+        let no = [
+            "/Users/a/midterm/target/debug/midterm",
+            "/private/var/folders/x/T/AppTranslocation/1F2E-3D/d/Midterm.app/Contents/MacOS/midterm",
+        ];
+        assert!(yes.iter().all(|p| installed_in(std::path::Path::new(p))));
+        assert!(!no.iter().any(|p| installed_in(std::path::Path::new(p))));
+    }
 }
