@@ -302,6 +302,8 @@ pub struct App {
     /// Barras de desplazamiento de los paneles visibles: paso dibujado en el último frame.
     scrollbar_drawn: Option<u64>,
     exit: bool,
+    /// Por qué no se salió la última vez que se pidió (algo editado que no se puede guardar).
+    exit_refused: Option<String>,
     /// Panel de cambios (git diff), si está abierto.
     diff: Option<crate::diffview::DiffView>,
     file_panel: Option<crate::diffview::DiffView>,
@@ -561,6 +563,7 @@ impl App {
             fade_drawn: None,
             scrollbar_drawn: None,
             exit: false,
+            exit_refused: None,
             diff: None,
             file_panel: None,
             peek: Default::default(),
@@ -853,6 +856,7 @@ impl App {
     /// Arranca las comprobaciones de versiones de Midterm y de los agentes.
     pub fn start_updates(&mut self) {
         self.start_app_updates();
+        self.announce_rescued();
         crate::updates::start(self.proxy.clone(), self.cfg.update_agents);
     }
 
@@ -5114,9 +5118,15 @@ impl ApplicationHandler<UserEvent> for App {
                     el.exit();
                     return;
                 },
+                // Ya se avisó de esto y se ha vuelto a pedir: `exiting` guarda una copia.
+                Err(message) if self.exit_refused.as_ref() == Some(&message) => {
+                    el.exit();
+                    return;
+                },
                 Err(message) => {
                     self.exit = false;
-                    self.toast(message);
+                    self.toast(i18n::tf(S::DiffQuitAgain, &[&message]));
+                    self.exit_refused = Some(message);
                 },
             }
         }
@@ -5164,9 +5174,7 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
-        if let Err(message) = self.diff_save_on_exit() {
-            eprintln!("midterm: {message}");
-        }
+        self.diff_rescue_on_exit();
         crate::mcp::cleanup();
         self.save_session();
         self.flush_closed();

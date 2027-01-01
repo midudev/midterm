@@ -202,6 +202,8 @@ Click a folder to change directory or, while a command runs, open it in Finder. 
 - Press `⌘F` to search. Navigate matches with `↩` and `⇧↩` or `⌘G` and `⌘⇧G`. Click the text to resume editing.
 - Press `⌘E` to expand or dock the viewer, `⌘R` to reload while preserving unsaved changes, `⌘S` to save or `Esc` to save and close.
 - Switching files, clicking the terminal or quitting also saves. If another program changed or deleted the file, Midterm keeps the editor open and warns you. Choose Save (`⌘S` on macOS, `Ctrl+S` on Linux and Windows) to overwrite that version or recreate the file. A further change triggers a new warning.
+- If something can’t be saved when you quit, Midterm stays open and says why. Quit again to leave anyway. Your edits are kept as a copy in the `recovered/` folder inside the data directory, and Midterm tells you the next time it opens. The same happens if the computer shuts down.
+- A symbolic link is edited at its target when that is in the same repository (or, outside one, in the same folder). Otherwise it opens read-only.
 - Use `⌘`-click to reveal a path in Finder or `⌘⌥`-click to open it with the default app. Clicks within your current command still move the cursor.
 
 #### Disable previews

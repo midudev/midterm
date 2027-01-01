@@ -286,6 +286,38 @@ impl App {
         Ok(())
     }
 
+    /// Ya no se puede cancelar la salida (se ha insistido, o se apaga el equipo): lo que no se
+    /// pueda guardar en su fichero queda en una copia, y se avisa al volver a abrir.
+    pub(super) fn diff_rescue_on_exit(&mut self) {
+        let current = self.cur_id();
+        for id in self.window_ids() {
+            self.switch_to(id);
+            for d in [&mut self.file_panel, &mut self.diff].into_iter().flatten() {
+                let Err(message) = d.stop_edit() else { continue };
+                eprintln!("midterm: {message}");
+                match d.rescue() {
+                    Some(Ok(copy)) => eprintln!("midterm: {}", copy.display()),
+                    Some(Err(e)) => eprintln!("midterm: {e}"),
+                    None => {},
+                }
+            }
+        }
+        if let Some(id) = current {
+            self.switch_to(id);
+        }
+    }
+
+    /// Las copias que dejó la vez anterior (también si se cerró de golpe al guardar).
+    pub(super) fn announce_rescued(&mut self) {
+        let copies = crate::rescue::unseen();
+        if copies.is_empty() {
+            return;
+        }
+        let names = copies.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy()).collect::<Vec<_>>();
+        let dir = crate::diff::tilde(&crate::rescue::dir());
+        self.toast(i18n::tf(S::DiffRescued, &[&names.join(", "), &dir]));
+    }
+
     /// ⌘F, ⌘G y ⌘⇧G con el visor de ficheros enfocado: su buscador (`step`: siguiente o
     /// anterior). false si no es para él.
     pub(super) fn page_find(&mut self, step: Option<i32>) -> bool {

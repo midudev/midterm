@@ -282,6 +282,8 @@ Sus atajos llevan `⌘`: `⌘F` busca (`⏎`/`⇧⏎` o `⌘G`/`⌘⇧G`; clic e
 
 También guarda al cambiar de fichero, hacer clic en el terminal o salir. Si otro programa cambió o borró el archivo, Midterm mantiene abierto el editor y avisa. Para sobrescribir esa versión o volver a crear el archivo, pulsa Guardar (`⌘S` en macOS, `Ctrl+S` en Linux y Windows). Si vuelve a cambiar, Midterm te avisará de nuevo.
 
+Si al salir queda algo que no se puede guardar, Midterm no se cierra y dice por qué. Vuelve a salir para irte de todos modos: lo editado queda en una copia en `recovered/`, dentro de la carpeta de datos, y al abrir te avisa. Lo mismo si se apaga el equipo. Un enlace simbólico se edita en su destino si está en el mismo repositorio (o, fuera de uno, en la misma carpeta); si no, es de solo lectura.
+
 Otros ficheros se abren con su app. En lo que escribes, el clic sigue moviendo el cursor. `⌘`+clic: en el Finder; `⌘⌥`+clic: con su app.
 
 #### Desactivar la vista previa

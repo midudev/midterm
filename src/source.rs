@@ -4,7 +4,7 @@ use std::io::Read;
 use std::ops::Range;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::i18n::{t, tf, S};
 use crate::syntax::{self, Lang};
@@ -46,8 +46,20 @@ pub fn load(path: &Path, lang: &Lang) -> Result<Source, String> {
     Ok(Source::new(text, lang))
 }
 
-/// Se puede escribir (si no, el visor lo abre de solo lectura).
-pub fn writable(path: &Path) -> bool {
+/// Dónde se guarda lo que se edite de `path`, o `None` si solo se puede leer. De un enlace, en su
+/// destino, pero solo dentro del mismo repositorio (o, fuera de uno, de su carpeta): un proyecto
+/// ajeno puede traer un enlace a cualquier fichero tuyo.
+pub fn edit_target(path: &Path) -> Option<PathBuf> {
+    if !path.symlink_metadata().ok()?.is_symlink() {
+        return writable(path).then(|| path.to_path_buf());
+    }
+    let target = path.canonicalize().ok()?;
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).canonicalize().ok()?;
+    let root = dir.ancestors().find(|d| d.join(".git").symlink_metadata().is_ok()).unwrap_or(&dir);
+    (target.starts_with(root) && writable(&target)).then_some(target)
+}
+
+fn writable(path: &Path) -> bool {
     #[cfg(windows)]
     return std::fs::OpenOptions::new().write(true).open(path).is_ok();
     #[cfg(unix)]

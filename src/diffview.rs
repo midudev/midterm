@@ -189,6 +189,8 @@ pub struct FilePage {
     icon: Option<crate::fileicons::Symbol>,
     focus: Option<usize>,
     content: Option<Result<crate::source::Source, String>>,
+    /// El fichero de disco en el que se guarda, si se puede editar (ver `source::edit_target`).
+    target: Option<PathBuf>,
     mask: Option<PageMask>,
 }
 
@@ -326,7 +328,7 @@ impl DiffView {
     pub fn for_source(pane: usize, path: PathBuf, focus: Option<usize>) -> Self {
         let lang = syntax::detect(&path.to_string_lossy());
         let icon = crate::fileicons::of(&path, false);
-        let file = FilePage { pane, path, lang, icon, focus, content: None, mask: None };
+        let file = FilePage { pane, path, lang, icon, focus, content: None, target: None, mask: None };
         Self { file: Some(file), ..Self::new() }
     }
 
@@ -344,11 +346,13 @@ impl DiffView {
         self.loading = false;
         file.mask = None;
         let dirty = self.edit.as_ref().is_some_and(Edit::dirty);
-        let writable = crate::source::writable(&file.path);
+        if !dirty {
+            file.target = crate::source::edit_target(&file.path);
+        }
         match &result {
             // Si no se ha podido leer, lo que no se ha guardado tampoco se pierde.
             _ if dirty => {},
-            Ok(src) if writable && src.text().len() <= EDIT_LIMIT => match self.edit.as_ref() {
+            Ok(src) if file.target.is_some() && src.text().len() <= EDIT_LIMIT => match self.edit.as_ref() {
                 Some(e) if e.base() == src.text() => {},
                 old => {
                     let mut e = Edit::plain(file.path.to_string_lossy().into_owned(), src);
@@ -1160,7 +1164,7 @@ impl DiffView {
     fn save(&mut self, mode: SaveMode) -> Result<bool, String> {
         let Some(e) = self.edit.as_mut() else { return Ok(false) };
         let result = match (&self.file, &self.set) {
-            (Some(file), _) => e.save_file(&file.path, mode),
+            (Some(file), _) => e.save_file(file.target.as_ref().unwrap_or(&file.path), mode),
             (None, Some(s)) => e.save(&s.root, mode),
             (None, None) => return Ok(false),
         };
@@ -1190,6 +1194,12 @@ impl DiffView {
         self.rebuild();
         self.clamp();
         Ok(saved)
+    }
+
+    /// Al salir sin haber podido guardar: una copia de lo editado en `rescue`.
+    pub fn rescue(&self) -> Option<std::io::Result<PathBuf>> {
+        let e = self.edit.as_ref().filter(|e| e.dirty())?;
+        Some(crate::rescue::keep(std::path::Path::new(&e.path), e.disk_text().as_bytes()))
     }
 
     /// Esc o clic fuera: guarda y deja de editar; si ha escrito, se vuelve a pedir el diff a git.
@@ -3315,6 +3325,61 @@ new file mode 100644
             .iter()
             .filter_map(|r| if let Row::Gap { from, to, .. } = r { Some((*from, *to)) } else { None })
             .collect()
+    }
+
+    /// El visor con `path` ya leído de disco.
+    fn open(path: &std::path::Path) -> DiffView {
+        let mut v = DiffView::for_source(0, path.to_path_buf(), None);
+        v.source_loaded(crate::source::load(path, &syntax::PLAIN));
+        v
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_is_saved_to_its_target_or_read_only() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let (repo, outside) = (tmp.path().join("repo"), tmp.path().join("outside.txt"));
+        std::fs::create_dir_all(repo.join("docs")).unwrap();
+        std::fs::create_dir(repo.join(".git")).unwrap();
+        std::fs::write(repo.join("AGENTS.md"), "original\n").unwrap();
+        std::fs::write(&outside, "original\n").unwrap();
+        // Dentro del repositorio, el cambio va al destino y el enlace sigue siéndolo.
+        let link = repo.join("docs/CLAUDE.md");
+        symlink("../AGENTS.md", &link).unwrap();
+        let mut v = open(&link);
+        v.edit.as_mut().unwrap().insert("new ");
+        assert_eq!(v.stop_edit(), Ok(true));
+        assert!(link.symlink_metadata().unwrap().is_symlink());
+        assert_eq!(std::fs::read_to_string(repo.join("AGENTS.md")).unwrap(), "new original\n");
+        // Uno que sale de él solo se puede leer: no queda nada sin guardar que impida cerrar.
+        let link = repo.join("README.md");
+        symlink(&outside, &link).unwrap();
+        let mut v = open(&link);
+        assert!(!v.editing() && matches!(v.file.as_ref().unwrap().content, Some(Ok(_))));
+        assert_eq!(v.stop_edit(), Ok(false));
+        // Fuera de un repositorio, el límite es su carpeta.
+        let link = tmp.path().join("link.txt");
+        symlink("outside.txt", &link).unwrap();
+        assert!(open(&link).editing());
+    }
+
+    #[test]
+    fn edits_that_cannot_be_saved_leave_a_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("rescue-me.txt");
+        std::fs::write(&path, "original\r\n").unwrap();
+        let mut v = open(&path);
+        assert!(v.rescue().is_none());
+        v.edit.as_mut().unwrap().insert("new ");
+        // Otro lo cambia: guardar solo no lo pisa, ni al salir.
+        std::fs::write(&path, "other\n").unwrap();
+        assert!(v.stop_edit().is_err());
+        let copy = v.rescue().unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "new original\r\n");
+        assert!(copy.to_str().unwrap().ends_with("-rescue-me.txt"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "other\n");
+        std::fs::remove_file(copy).unwrap();
     }
 
     #[test]

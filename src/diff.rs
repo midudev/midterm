@@ -194,7 +194,7 @@ pub struct DiffSet {
     pub omitted: usize,
 }
 
-fn tilde(p: &Path) -> String {
+pub(crate) fn tilde(p: &Path) -> String {
     let home = crate::config::home_dir();
     match p.strip_prefix(&home) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".into(),

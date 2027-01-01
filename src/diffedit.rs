@@ -982,7 +982,8 @@ impl Edit {
         rest.is_empty()
     }
 
-    fn disk_text(&self) -> String {
+    /// Lo editado, tal como se guardaría.
+    pub fn disk_text(&self) -> String {
         let mut s = String::with_capacity(self.lines.iter().map(|l| l.len() + 2).sum());
         for (i, line) in self.lines.iter().enumerate() {
             s.push_str(line);
