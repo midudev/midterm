@@ -229,12 +229,7 @@ fn load_versions(path: &Path) -> BTreeMap<String, String> {
 
 fn save_versions(path: &Path, known: &BTreeMap<String, String>) {
     if let Ok(json) = serde_json::to_vec_pretty(known) {
-        let Some(dir) = path.parent() else { return };
-        if let Ok(mut tmp) = tempfile::NamedTempFile::new_in(dir) {
-            if tmp.write_all(&json).is_ok() {
-                let _ = tmp.persist(path);
-            }
-        }
+        let _ = crate::os::write_private_cache(path, &json);
     }
 }
 

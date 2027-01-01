@@ -110,6 +110,10 @@ pub fn write_private_cache(path: &std::path::Path, data: &[u8]) -> std::io::Resu
     private_dir().create(dir)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(data)?;
+    persist_profile_file(tmp, path)
+}
+
+pub fn persist_profile_file(tmp: tempfile::NamedTempFile, path: &std::path::Path) -> std::io::Result<()> {
     #[cfg(windows)]
     windows::persist_cache(tmp.into_temp_path(), path)?;
     #[cfg(unix)]

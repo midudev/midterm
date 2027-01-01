@@ -690,43 +690,17 @@ fn save_to(path: &std::path::Path, changes: &[(&str, String)]) -> Result<(), Str
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(tf(S::SaveWriteFailed, &[&e])),
     };
-    let text = previous.as_deref().unwrap_or(config::DEFAULT_CONFIG);
+    let mut new = previous.clone().unwrap_or_else(config::default_text);
     // `IgnoredAny`: comprueba la sintaxis igual que leerlo a un `toml::Table`, sin construir el árbol
     // (y sin meter en el binario el código que lo construye).
-    if toml::from_str::<serde::de::IgnoredAny>(text).is_err() {
+    if toml::from_str::<serde::de::IgnoredAny>(&new).is_err() {
         return Err(t(S::SaveConfigBroken).into());
     }
-    let mut new = text.to_owned();
     for (k, v) in changes {
         new = set_root_key(&new, k, v);
     }
     toml::from_str::<Config>(&new).map_err(|e| tf(S::SaveFailed, &[&e.message()]))?;
-    replace_config(path, previous.as_deref(), &new).map_err(|e| tf(S::SaveWriteFailed, &[&e]))
-}
-
-/// Nunca exponer un TOML vacío mientras lo leen los agentes en segundo plano.
-/// Si el usuario enlaza sus dotfiles se sustituye el destino, no el enlace.
-fn replace_config(path: &std::path::Path, previous: Option<&str>, new: &str) -> std::io::Result<()> {
-    use std::io::{ErrorKind, Write};
-    let target = if previous.is_some() { path.canonicalize()? } else { path.to_owned() };
-    let dir = target.parent().ok_or(ErrorKind::InvalidInput)?;
-    crate::os::private_dir().create(dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    tmp.write_all(new.as_bytes())?;
-    if let Some(original) = previous {
-        let permissions = target.metadata()?.permissions();
-        if permissions.readonly() {
-            return Err(ErrorKind::PermissionDenied.into());
-        }
-        tmp.as_file().set_permissions(permissions)?;
-        if path.canonicalize()? != target || config::read_text(&target)? != original {
-            return Err(ErrorKind::WouldBlock.into());
-        }
-        tmp.persist(target)?;
-    } else {
-        tmp.persist_noclobber(target)?;
-    }
-    Ok(())
+    config::replace_text(path, previous.as_deref(), &new).map_err(|e| tf(S::SaveWriteFailed, &[&e]))
 }
 
 // ───────────────────────── Estado e interacción ─────────────────────────
@@ -1276,10 +1250,11 @@ mod tests {
         save_to(&path, &off).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!toml::from_str::<Config>(&text).unwrap().agent_quotas);
+        assert_eq!(text, set_root_key(&config::default_text(), "agent_quotas", "false"));
         let edited = "'agent_quotas' = true\nupdate_agents = false\nagent_tools = false\n";
         std::fs::write(&path, edited).unwrap();
-        assert!(replace_config(&path, Some(&text), "").is_err());
-        assert!(replace_config(&path, None, "").is_err());
+        assert!(config::replace_text(&path, Some(&text), "").is_err());
+        assert!(config::replace_text(&path, None, "").is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
         save_to(&path, &off).unwrap();
         let cfg: Config = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -1370,14 +1345,14 @@ mod tests {
         new.stream_font_size = 20.0;
         let keys = changed_keys(&base, &new);
         assert_eq!(keys.len(), 28);
-        let mut text = config::DEFAULT_CONFIG.to_string();
+        let mut text = config::default_text();
         for (k, v) in &keys {
             text = set_root_key(&text, k, v);
         }
         let parsed: Config = toml::from_str(&text).unwrap();
         assert!(changed_keys(&parsed, &new).is_empty(), "{text}");
         // Sin claves duplicadas ni líneas nuevas: todas existían (o estaban comentadas).
-        assert_eq!(text.lines().count(), config::DEFAULT_CONFIG.lines().count());
+        assert_eq!(text.lines().count(), config::default_text().lines().count());
     }
 
     #[test]

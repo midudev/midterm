@@ -140,7 +140,7 @@ impl Default for Config {
     }
 }
 
-pub const DEFAULT_CONFIG: &str = r##"# midterm — configuration
+const DEFAULT_CONFIG: &str = r##"# midterm — configuration
 # Reloads automatically when the window regains focus.
 
 language = "en"           # "en" (English) | "es" (Español)
@@ -152,32 +152,32 @@ scrollback = 5000         # the main memory cost: ~24 bytes per cell
 theme = "dark"            # "dark" | "light" (Vercel's Geist)
 option_as_alt = "none"    # "none" | "left" | "right" | "both"
 # shell = "/bin/zsh"
-shell_integration = true  # command blocks in zsh
-prompt = "midterm"        # "midterm": folder, git branch and changes | "shell": your own (starship, p10k…)
+shell_integration = true  # command blocks in zsh and bash
+prompt = "midterm"        # zsh: "midterm" for folder and git status, "shell" for your own prompt
 dim_inactive_panes = true
 copy_on_select = false
 clipboard_read = "ask"    # "ask" | "allow" | "deny": whether terminal programs can read your clipboard via OSC 52
-history_menu = true       # ↑ at the prompt opens the history menu (⌃P is still zsh's)
-autosuggest = true        # faded suggestion from your history as you type; ⇥ or → accepts it (new panes)
-file_preview = true       # hover a path to peek at it; click enters the folder or opens the file; ⌘-click shows it in Finder
+history_menu = true       # zsh: ↑ at the prompt opens the history menu
+autosuggest = true        # zsh: history suggestions in new panes, accept with Tab or →
+file_preview = true       # hover a path to preview it, click to enter the folder or open the file
 cursor_style = "block"    # "block" | "beam" | "underline"
 cursor_color = "theme"    # "theme": each theme's own | "#rrggbb" for every theme
 cursor_blink = true       # smooth fade; stops after 30 s idle, programs can ask for a steady one
 animations = true         # false: no transitions, fades, hover glow or sliding titles (spinners still spin); the cursor blinks without fading
 notify_after_secs = 10.0
-agent_notifications = true # macOS notification when an agent needs you or finishes (in-window while midterm is in front)
+agent_notifications = true # notify when an agent needs you or finishes (in-window while midterm is in front)
 agent_quotas = true       # show account quotas in the sidebar (agents may contact their providers)
 update_agents = true      # let installed agents run their own update commands in the background
 check_updates = true      # check GitHub on launch and every few hours for a new version of midterm
-agent_tools = true        # register Midterm with local agents via MCP and allow access to other panes and the built-in browser
+agent_tools = true        # register Midterm with local agents via MCP and allow access to other panes and, on macOS, the built-in browser
 restore_session = true    # on quit, keep windows, tabs, panes and their scrollback; Claude Code conversations resume
 background_opacity = 1.0  # 0.3–1.0; below 1 the window is translucent
-background_blur = false   # blurs what's behind the window (with opacity < 1)
-stream_mode = false       # for videos and streams: hides secrets (API keys, .env values, private keys), larger text, shows the keys you press
+background_blur = false   # macOS: blur behind the window (with opacity < 1)
+stream_mode = false       # mask recognized secret patterns, enlarge text and show keystrokes according to stream_keys
 stream_keys = true        # with stream_mode: show the keys you press at the bottom of the window
 stream_font_size = 18.0   # text size while stream_mode is on
-# Themes: "system" (follows macOS), "dark", "light", "dracula", "nord", "one-dark", "tokyo-night",
-#         "catppuccin-mocha", "catppuccin-latte", "gruvbox-dark", "gruvbox-light". ⌘, opens Preferences.
+# Themes: "system", "dark", "light", "dracula", "nord", "one-dark", "tokyo-night",
+#         "catppuccin-mocha", "catppuccin-latte", "gruvbox-dark", "gruvbox-light".
 
 # [colors]                # on top of the Geist theme; default «Vercel Dark»
 # background = "#000000"
@@ -187,6 +187,19 @@ stream_font_size = 18.0   # text size while stream_mode is on
 # palette = ["#1a1a1a", "#e5484d", "#63c174", "#f1a10d", "#52a9ff", "#bf7af0", "#0ac5b3", "#a0a0a0",
 #            "#8f8f8f", "#fe7573", "#83e293", "#ffc983", "#97c9fe", "#d7a4ff", "#4be6d3", "#ffffff"]
 "##;
+
+/// La primera edición desde Preferencias y la apertura manual crean la misma plantilla.
+pub fn default_text() -> String {
+    #[cfg(windows)]
+    return DEFAULT_CONFIG
+        .replace(
+            "# shell = \"/bin/zsh\"",
+            "# shell = \"pwsh\"  # powershell, cmd, git-bash, wsl, wsl:Ubuntu or an absolute .exe path",
+        )
+        .replace("command blocks in zsh and bash", "command blocks in PowerShell and Git Bash");
+    #[cfg(unix)]
+    DEFAULT_CONFIG.to_owned()
+}
 
 pub fn config_dir() -> PathBuf {
     if let Some(x) = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()) {
@@ -216,10 +229,11 @@ pub fn config_mtime() -> Option<SystemTime> {
     std::fs::metadata(config_path()).and_then(|m| m.modified()).ok()
 }
 
+const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
+
 /// El arranque y Preferencias leen el fichero en el hilo de la interfaz.
 pub fn read_text(path: &std::path::Path) -> std::io::Result<String> {
     use std::io::{ErrorKind, Read};
-    const LIMIT: u64 = 4 * 1024 * 1024;
     let mut options = std::fs::File::options();
     options.read(true);
     #[cfg(unix)]
@@ -227,17 +241,53 @@ pub fn read_text(path: &std::path::Path) -> std::io::Result<String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NONBLOCK);
     }
-    let f = options.open(path)?;
+    let f = match options.open(path) {
+        // Un enlace roto a los dotfiles no es un perfil nuevo. No restablecer permisos por defecto.
+        Err(e) if e.kind() == ErrorKind::NotFound && path.is_symlink() => {
+            return Err(std::io::Error::new(ErrorKind::InvalidData, "missing symlink target"));
+        },
+        other => other?,
+    };
     let meta = f.metadata()?;
-    if !meta.is_file() || meta.len() > LIMIT {
+    if !meta.is_file() || meta.len() > MAX_CONFIG_BYTES {
         return Err(ErrorKind::InvalidData.into());
     }
     let mut text = String::new();
-    f.take(LIMIT + 1).read_to_string(&mut text)?;
-    if text.len() as u64 > LIMIT {
+    f.take(MAX_CONFIG_BYTES + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > MAX_CONFIG_BYTES {
         return Err(ErrorKind::InvalidData.into());
     }
     Ok(text)
+}
+
+/// Nunca exponer un TOML vacío mientras lo leen los agentes en segundo plano.
+/// Si el usuario enlaza sus dotfiles se sustituye el destino, no el enlace.
+pub(crate) fn replace_text(path: &std::path::Path, previous: Option<&str>, new: &str) -> std::io::Result<()> {
+    use std::io::{ErrorKind, Write};
+    if new.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    let target = if previous.is_some() { path.canonicalize()? } else { path.to_owned() };
+    let dir = target.parent().ok_or(ErrorKind::InvalidInput)?;
+    crate::os::private_dir().create(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(new.as_bytes())?;
+    if let Some(original) = previous {
+        let permissions = target.metadata()?.permissions();
+        if permissions.readonly() {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        tmp.as_file().set_permissions(permissions)?;
+        #[cfg(windows)]
+        let tmp = tmp.into_temp_path();
+        if path.canonicalize()? != target || read_text(&target)? != original {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        tmp.persist(target)?;
+    } else {
+        tmp.into_temp_path().persist_noclobber(target)?;
+    }
+    Ok(())
 }
 
 /// Con 9 pt la primera columna queda bajo el icono de la cabecera.
@@ -283,19 +333,7 @@ impl Config {
     pub fn ensure_file() -> PathBuf {
         let path = config_path();
         if !path.exists() {
-            let _ = crate::os::private_dir().create(config_dir());
-            #[cfg(windows)]
-            let contents = DEFAULT_CONFIG
-                .replace("# shell = \"/bin/zsh\"", "# shell = \"pwsh\"  # powershell, cmd, git-bash, wsl, wsl:Ubuntu or an absolute .exe path")
-                .replace("command blocks in zsh", "command blocks in PowerShell and Git Bash")
-                .replace("⌘-click shows it in Finder", "Ctrl+Shift+click shows it in Explorer")
-                .replace("macOS notification", "Windows notification");
-            #[cfg(unix)]
-            let contents = DEFAULT_CONFIG;
-            if let Ok(mut file) = crate::os::private_file().create_new(true).open(&path) {
-                use std::io::Write;
-                let _ = file.write_all(contents.as_bytes());
-            }
+            let _ = replace_text(&path, None, &default_text());
         }
         path
     }
@@ -546,7 +584,10 @@ mod tests {
 
     #[test]
     fn default_config_parses() {
-        let cfg: Config = toml::from_str(DEFAULT_CONFIG).unwrap();
+        let text = default_text();
+        let cfg: Config = toml::from_str(&text).unwrap();
+        assert_eq!(text.contains("# shell = \"pwsh\""), cfg!(windows));
+        assert_eq!(text.contains("# shell = \"/bin/zsh\""), cfg!(unix));
         assert_eq!(cfg.font_size, 13.0);
         assert!(cfg.shell_integration);
         assert!(cfg.update_agents && cfg.agent_tools && cfg.agent_quotas && cfg.check_updates);
@@ -569,6 +610,33 @@ mod tests {
         assert!(err.is_none() && !cfg.agent_quotas && cfg.agent_tools && cfg.update_agents);
         let (cfg, err) = Config::from_file(Err(std::io::ErrorKind::NotFound.into()));
         assert!(err.is_none() && cfg.agent_tools && cfg.update_agents && cfg.check_updates);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn broken_dotfile_link_is_not_a_new_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("dotfile");
+        let path = dir.path().join("config.toml");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        let (cfg, err) = Config::from_file(read_text(&path));
+        assert!(err.is_some());
+        assert!(!cfg.agent_tools && !cfg.agent_quotas && !cfg.update_agents && !cfg.check_updates);
+        std::fs::write(&target, "update_agents = false\n").unwrap();
+        let (cfg, err) = Config::from_file(read_text(&path));
+        assert!(err.is_none());
+        assert!(cfg.agent_tools && !cfg.update_agents);
+    }
+
+    #[test]
+    fn refuses_writes_that_would_make_the_config_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let original = "update_agents = false\n";
+        replace_text(&path, None, original).unwrap();
+        let large = "#".repeat(MAX_CONFIG_BYTES as usize + 1);
+        assert!(replace_text(&path, Some(original), &large).is_err());
+        assert_eq!(read_text(&path).unwrap(), original);
     }
 
     #[test]

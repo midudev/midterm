@@ -131,8 +131,7 @@ fn save_to(path: &Path, s: &Saved) -> io::Result<()> {
     #[cfg(windows)]
     tmp.write_all(&ffi::win32::remote::protect(&serde_json::to_vec(s)?)?)?;
     tmp.as_file().sync_all()?;
-    tmp.persist(path)?;
-    Ok(())
+    crate::os::persist_profile_file(tmp, path)
 }
 
 pub fn relay_url(saved: &Saved) -> String {

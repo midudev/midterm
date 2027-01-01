@@ -144,15 +144,8 @@ fn register(exe: &Path, enabled: impl Fn() -> bool) -> Vec<Agent> {
         }
     }
     if !added.is_empty() {
-        if let Ok(json) = serde_json::to_string_pretty(&done) {
-            if let Some(dir) = state.parent() {
-                let _ = crate::os::private_dir().create(dir);
-                if let Ok(mut tmp) = tempfile::NamedTempFile::new_in(dir) {
-                    if tmp.write_all(json.as_bytes()).is_ok() {
-                        let _ = tmp.persist(&state);
-                    }
-                }
-            }
+        if let Ok(json) = serde_json::to_vec_pretty(&done) {
+            let _ = crate::os::write_private_cache(&state, &json);
         }
     }
     added
