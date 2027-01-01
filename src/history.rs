@@ -529,7 +529,7 @@ pub fn draw(
             crate::i18n::tf(crate::i18n::S::HistNoMatch, &[&menu.query])
         };
         let max = ((rw - 2.4 * cw) / cw).max(4.0) as usize;
-        ctx.text(L_UI, left, (list_y + (row_h - ch) / 2.0).round(), &truncate(&msg, max), theme.muted, font::REGULAR);
+        ctx.text(L_UI, left, (list_y + (row_h - ch) / 2.0).round(), &truncate(&ctx.shown(&msg), max), theme.muted, font::REGULAR);
     }
     let small = font::UI | font::SMALL;
     let small_dy = (ctx.fonts.baseline - ctx.fonts.cell(small).baseline).round();

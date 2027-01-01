@@ -2145,7 +2145,7 @@ impl DiffView {
                     let context = f.hunks.get(hunk as usize).map(|h| h.context.as_str()).unwrap_or("");
                     let used = label.chars().count() + 3;
                     if !context.is_empty() && max > used + 4 {
-                        ctx.text(L_TERM, x + 2.0 * cw, y, &truncate(context, max - used), pal.faint, font::REGULAR);
+                        ctx.text(L_TERM, x + 2.0 * cw, y, &truncate(&ctx.shown(context), max - used), pal.faint, font::REGULAR);
                     }
                     if y + ch > body.y && y < bottom {
                         hits.push((clip(rect, body), Hit::Gap(fi, from)));
@@ -2454,7 +2454,7 @@ impl DiffView {
                     ctx.frame.glyph(L_UI, &g, x, iy, dim(pal.add));
                     x += icon_px as f32 + (cw * 0.6).round();
                 }
-                let b = truncate(&set.branch, (room as usize / 2).max(6));
+                let b = truncate(&ctx.shown(&set.branch), (room as usize / 2).max(6));
                 x = ctx.text(L_UI, x, ty, &b, dim(pal.fg), font::BOLD);
                 x += cw * 1.5;
             }
