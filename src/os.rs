@@ -110,6 +110,9 @@ pub fn write_private_cache(path: &std::path::Path, data: &[u8]) -> std::io::Resu
     private_dir().create(dir)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(data)?;
+    #[cfg(windows)]
+    windows::persist_cache(tmp.into_temp_path(), path)?;
+    #[cfg(unix)]
     tmp.persist(path)?;
     Ok(())
 }
@@ -124,7 +127,11 @@ fn profile_caches_replace_whole_files_and_leave_unrelated_files_alone() {
     std::thread::scope(|s| {
         for value in [b"first".as_slice(), b"second"] {
             let path = &path;
-            s.spawn(move || write_private_cache(path, value).unwrap());
+            s.spawn(move || {
+                for _ in 0..8 {
+                    write_private_cache(path, value).unwrap();
+                }
+            });
         }
     });
     assert!(matches!(std::fs::read(&path).unwrap().as_slice(), b"first" | b"second"));

@@ -14,6 +14,38 @@ pub fn close_leftovers(grace: Duration) {
     ffi::win32::pty::wait_for_shutdown(grace);
 }
 
+/// El descriptor del temporal ya está cerrado. Windows aún puede bloquear el
+/// destino un instante si dos procesos sustituyen la misma caché a la vez.
+pub(super) fn persist_cache(mut tmp: tempfile::TempPath, path: &std::path::Path) -> std::io::Result<()> {
+    for delay in [1, 2, 4, 8, 16, 32] {
+        match tmp.persist(path) {
+            Ok(()) => return Ok(()),
+            // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
+            Err(e) if matches!(e.error.raw_os_error(), Some(5 | 32 | 33)) => {
+                tmp = e.path;
+                std::thread::sleep(Duration::from_millis(delay));
+            },
+            Err(e) => return Err(e.error),
+        }
+    }
+    tmp.persist(path).map_err(|e| e.error)
+}
+
+#[test]
+fn a_locked_cache_keeps_its_previous_contents() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("accounts.json");
+    super::write_private_cache(&path, b"old").unwrap();
+    let guard = std::fs::File::options().read(true).share_mode(0).open(&path).unwrap();
+    assert!(super::write_private_cache(&path, b"new").is_err());
+    drop(guard);
+    assert_eq!(std::fs::read(&path).unwrap(), b"old");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    super::write_private_cache(&path, b"new").unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), b"new");
+}
+
 pub use ffi::win32::{idle_seconds, locale, reduce_motion};
 pub fn touched() {}
 
