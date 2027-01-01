@@ -29,11 +29,11 @@ pub fn trash(path: &std::path::Path) -> Result<(), String> {
 pub fn reduce_motion() -> bool {
     static REDUCED: OnceLock<bool> = OnceLock::new();
     *REDUCED.get_or_init(|| {
-        let out = std::process::Command::new("gsettings")
-            .args(["get", "org.gnome.desktop.interface", "enable-animations"])
-            .stderr(std::process::Stdio::null())
-            .output();
-        out.is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "false")
+        let mut cmd = std::process::Command::new("gsettings");
+        cmd.args(["get", "org.gnome.desktop.interface", "enable-animations"]);
+        // Sin un D-Bus que conteste puede no acabar, y se pregunta antes del primer frame.
+        let out = platform::output_within(&mut cmd, Duration::from_secs(1));
+        out.is_some_and(|o| String::from_utf8_lossy(&o).trim() == "false")
     })
 }
 

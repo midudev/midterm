@@ -71,11 +71,9 @@ fn convert(path: &str, distro: Option<&str>) -> Option<String> {
 /// Sin el nombre de la distribución, se le pregunta a `wslpath` (devuelve `None` si falla).
 fn wslpath(path: &Path) -> Option<String> {
     // La ruta ya es absoluta. Algunas versiones de wslpath interpretan "--" como ruta.
-    let out = std::process::Command::new("wslpath").arg("-w").arg(path).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let s = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
+    let mut cmd = std::process::Command::new("wslpath");
+    let out = crate::output_within(cmd.arg("-w").arg(path), std::time::Duration::from_secs(2))?;
+    let s = String::from_utf8_lossy(&out).trim_end().to_string();
     (!s.is_empty() && !s.starts_with('/') && !s.contains(char::is_control)).then_some(s)
 }
 

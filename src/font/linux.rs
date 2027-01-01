@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Once, OnceLock};
+use std::time::Duration;
 
 use crossfont::Size;
 
@@ -39,11 +40,10 @@ pub fn monospace_families() -> Vec<String> {
     static FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
     FAMILIES
         .get_or_init(|| {
-            let out = std::process::Command::new("fc-list").args([":spacing=mono", "family"]).output();
-            let mut fams = match out {
-                Ok(o) if o.status.success() => parse_families(&String::from_utf8_lossy(&o.stdout)),
-                _ => Vec::new(),
-            };
+            // La primera vez tras instalar fuentes rehace su caché: puede tardar unos segundos.
+            let mut cmd = std::process::Command::new("fc-list");
+            let out = platform::output_within(cmd.args([":spacing=mono", "family"]), Duration::from_secs(10));
+            let mut fams = out.map_or_else(Vec::new, |o| parse_families(&String::from_utf8_lossy(&o)));
             if !fams.iter().any(|f| f == "Hack") && fonts_dir().is_some() {
                 fams.push("Hack".into());
             }

@@ -1556,21 +1556,24 @@ fn shell_integration_files() -> Option<ShellFiles> {
 /// vez por ruta.
 #[cfg(unix)]
 fn bash_is_modern(path: &str) -> bool {
+    /// Se pregunta al abrir el panel, en el hilo de la ventana.
+    const WAIT: Duration = Duration::from_secs(1);
     static SEEN: OnceLock<std::sync::Mutex<HashMap<String, bool>>> = OnceLock::new();
     let seen = SEEN.get_or_init(Default::default);
     if let Some(&ok) = seen.lock().unwrap().get(path) {
         return ok;
     }
-    let out = std::process::Command::new(path)
-        .args(["--norc", "--noprofile", "-c", "echo ${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output();
-    let ok = out.ok().is_some_and(|o| {
-        let v: Vec<u32> = String::from_utf8_lossy(&o.stdout).split_whitespace().filter_map(|n| n.parse().ok()).collect();
+    let start = Instant::now();
+    let mut cmd = std::process::Command::new(path);
+    cmd.args(["--norc", "--noprofile", "-c", "echo ${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"]);
+    let ok = platform::output_within(&mut cmd, WAIT).is_some_and(|o| {
+        let v: Vec<u32> = String::from_utf8_lossy(&o).split_whitespace().filter_map(|n| n.parse().ok()).collect();
         matches!(v[..], [major, minor] if (major, minor) >= (4, 4))
     });
-    seen.lock().unwrap().insert(path.to_string(), ok);
+    // Si no ha contestado a tiempo, se le vuelve a preguntar con el siguiente panel.
+    if ok || start.elapsed() < WAIT {
+        seen.lock().unwrap().insert(path.to_string(), ok);
+    }
     ok
 }
 
@@ -1623,6 +1626,29 @@ mod tests {
     use alacritty_terminal::event::VoidListener;
     use alacritty_terminal::index::{Column, Line, Point};
     use std::sync::mpsc;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bash_that_does_not_answer_is_asked_again_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bash");
+        // Lo escribe otro proceso: así ningún otro test hereda el fichero abierto para escribir.
+        let script = |body: &str| {
+            let mut sh = std::process::Command::new("sh");
+            sh.args(["-c", "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$0\" && chmod +x \"$0\""]).arg(&path).arg(body);
+            assert!(sh.status().unwrap().success());
+        };
+        let path = path.to_str().unwrap();
+        script("exec sleep 30");
+        let start = Instant::now();
+        assert!(!bash_is_modern(path));
+        assert!(start.elapsed() < Duration::from_secs(10));
+        script("echo 5 2");
+        assert!(bash_is_modern(path));
+        // Ya contestó: no se le vuelve a preguntar.
+        script("echo 3 2");
+        assert!(bash_is_modern(path));
+    }
 
     #[test]
     fn bash_loads_the_integration_through_env_in_posix_mode() {

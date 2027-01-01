@@ -42,6 +42,7 @@ windows-sys = { version = "0.61", features = [
 
 # Cada sistema compila solo lo suyo: lo de Apple no se descarga ni se compila en Linux, y al revés.
 [target.'cfg(target_os = "linux")'.dependencies]
+midterm-platform = { path = "../platform" }
 rustix = { version = "1", features = ["fs", "net", "param", "process"] }
 # El portapapeles de Wayland y X11 (`clipboard`), el mismo que usa Alacritty.
 copypasta = { version = "0.10", default-features = false, features = ["wayland", "wayland-dlopen", "x11"] }

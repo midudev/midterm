@@ -3,12 +3,13 @@
 //! `copypasta`, que usa el `wl_display` de winit y lo mantiene abierto mientras lo necesite. En
 //! X11, `x11-clipboard`.
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use copypasta::ClipboardProvider;
+use platform::output_within;
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 
 /// Lo más que espera pegar al programa dueño del portapapeles.
@@ -29,30 +30,6 @@ struct Board {
 }
 
 pub struct Clipboard(Backend);
-
-/// Lo que escribe `cmd`, si acaba bien antes de `wait` (pasado ese tiempo se mata). Se lee mientras
-/// corre: con más de 64 KiB, la tubería se llena y no acabaría nunca.
-fn output_within(cmd: &mut Command, wait: Duration) -> Option<Vec<u8>> {
-    let deadline = Instant::now() + wait;
-    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    let mut out = child.stdout.take()?;
-    let (tx, rx) = mpsc::channel();
-    let reader = std::thread::Builder::new().name("wl-paste".into()).stack_size(64 * 1024).spawn(move || {
-        let mut buf = Vec::new();
-        let _ = tx.send(out.read_to_end(&mut buf).ok().map(|_| buf));
-    });
-    let text = reader.ok().and_then(|_| rx.recv_timeout(wait).ok().flatten());
-    while text.is_some() && Instant::now() < deadline {
-        match child.try_wait() {
-            Ok(Some(status)) => return text.filter(|_| status.success()),
-            Ok(None) => std::thread::sleep(Duration::from_millis(1)),
-            Err(_) => break,
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    None
-}
 
 fn has_exe(name: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -149,32 +126,7 @@ impl Clipboard {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn sh(script: &str) -> Command {
-        let mut cmd = Command::new("sh");
-        cmd.args(["-c", script]);
-        cmd
-    }
-
-    #[test]
-    fn reads_more_than_a_pipe_holds() {
-        let start = Instant::now();
-        let out = output_within(&mut sh("head -c 3000000 /dev/zero"), Duration::from_secs(5)).unwrap();
-        assert_eq!(out.len(), 3_000_000);
-        assert!(start.elapsed() < Duration::from_secs(4));
-        assert_eq!(output_within(&mut sh("printf hola"), Duration::from_secs(5)).as_deref(), Some(&b"hola"[..]));
-        // Sin texto que pegar, `wl-paste` acaba con error.
-        assert_eq!(output_within(&mut sh("printf no; exit 1"), Duration::from_secs(5)), None);
-    }
-
-    #[test]
-    fn a_hung_program_is_killed_in_time() {
-        let start = Instant::now();
-        // Con la salida abierta y con ella cerrada.
-        assert_eq!(output_within(&mut sh("exec sleep 30"), Duration::from_millis(200)), None);
-        assert_eq!(output_within(&mut sh("exec sleep 30 >/dev/null"), Duration::from_millis(200)), None);
-        assert!(start.elapsed() < Duration::from_secs(5));
-    }
+    use std::time::Instant;
 
     /// Un portapapeles que no responde hasta que se le deja, y apunta en qué orden se suelta todo.
     struct Slow(mpsc::Receiver<()>, mpsc::Sender<&'static str>);
