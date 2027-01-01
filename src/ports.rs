@@ -785,8 +785,8 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn stop_releases_the_port_even_as_a_zombie() {
-        // La shell hereda el socket en stderr y confirma SIGTERM por stdout. El segundo
-        // read la mantiene viva si la señal interrumpe el primero; ambos acaban al cerrar stdin.
+        // La shell hereda el socket en stderr y confirma SIGTERM por stdout. La señal y
+        // el salto de línea pueden terminar dos lecturas distintas. La tercera la mantiene viva.
         use std::os::fd::OwnedFd;
         use std::process::{Command, Stdio};
         if !std::path::Path::new("/bin/bash").exists() {
@@ -797,7 +797,7 @@ mod tests {
         // sin los búferes de `print` de zsh ni la configuración de la shell del usuario.
         let mut child = Command::new("/bin/bash")
             .env_clear()
-            .args(["--noprofile", "--norc", "-c", "trap 'echo term' TERM; echo ok; read -r -t 5 || read -r -t 5"])
+            .args(["--noprofile", "--norc", "-c", "trap 'echo term' TERM; echo ok; for i in 1 2 3; do read -r -t 3; done"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(OwnedFd::from(listener))
@@ -810,6 +810,8 @@ mod tests {
         assert_eq!(&ready, b"ok\n");
         assert!(listens(pid));
         assert!(stop(pid, false));
+        // Algunas versiones de Bash aplazan el trap hasta que vuelve read.
+        child.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
         let mut ack = [0; 5];
         stdout.read_exact(&mut ack).unwrap();
         assert_eq!(&ack, b"term\n");
@@ -828,40 +830,33 @@ mod tests {
     fn listeners_under_a_parent() {
         // Un hijo que escucha: se encuentra desde este proceso, con él como antecesor.
         use std::process::{Command, Stdio};
-        #[cfg(windows)]
-        let (mut child, port) = {
-            let mut child = Command::new(platform::system32().join(r"WindowsPowerShell\v1.0\powershell.exe"))
-                .args(["-NoProfile", "-NonInteractive", "-Command",
-                    "$s = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $s.Start(); [Console]::WriteLine($s.LocalEndpoint.Port); [Console]::In.ReadToEnd() | Out-Null"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
-            let mut line = String::new();
-            std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut line).unwrap();
-            (child, line.trim().parse::<u16>().unwrap())
-        };
-        #[cfg(unix)]
-        let (mut child, port) = {
-            // Solo el hijo conserva el socket tras spawn. No hace falta arrancar Python.
+        // El propio binario de pruebas abre un puerto en otro proceso. El harness escribe
+        // en stdout, así que el hijo comunica el puerto por stderr y espera el cierre de stdin.
+        const CHILD: &str = "MIDTERM_TEST_PORT_CHILD";
+        if std::env::var_os(CHILD).is_some() {
             let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let port = socket.local_addr().unwrap().port();
-            let child = Command::new("/bin/sh")
-                .env_clear()
-                .args(["-c", "read -r line"])
-                .stdin(Stdio::piped())
-                .stderr(std::os::fd::OwnedFd::from(socket))
-                .spawn()
-                .unwrap();
-            (child, port)
-        };
+            eprintln!("{}", socket.local_addr().unwrap().port());
+            std::io::stdin().read_line(&mut String::new()).unwrap();
+            return;
+        }
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "ports::tests::listeners_under_a_parent", "--no-capture"])
+            .env(CHILD, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stderr.take().unwrap()), &mut line).unwrap();
+        let port = line.trim().parse::<u16>().expect("puerto del hijo");
         let me = std::process::id();
         let found = listeners_under(&[me]);
         let p = found.iter().find(|p| p.port == port).expect("child listener");
         assert_eq!(p.pid, child.id());
         assert_eq!(p.ancestors, vec![child.id(), me]);
         drop(child.stdin.take());
-        let _ = child.wait();
+        assert!(child.wait().unwrap().success());
     }
 
     #[test]

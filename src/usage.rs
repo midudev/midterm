@@ -1371,19 +1371,22 @@ mod tests {
     #[test]
     fn a_json_answer_is_read_without_waiting_for_the_command_to_exit() {
         #[cfg(unix)]
-        let (sh, script, empty) = (PathBuf::from("/bin/sh"), vec!["-c", r#"printf '{"status":"SUCCESS"}\n'; sleep 10"#], vec!["-c", "exit 0"]);
+        let (sh, script) = (PathBuf::from("/bin/sh"), vec!["-c", r#"printf '{"status":"SUCCESS"}\n'; sleep 10"#]);
         #[cfg(windows)]
-        let (sh, script, empty) = (
+        let (sh, script) = (
             platform::system32().join(r"WindowsPowerShell\v1.0\powershell.exe"),
             vec!["-NoProfile", "-NonInteractive", "-Command", r#"[Console]::WriteLine('{"status":"SUCCESS"}'); Start-Sleep 10"#],
-            vec!["-NoProfile", "-NonInteractive", "-Command", "exit 0"],
         );
         let start = Instant::now();
         let reply = json_command(&sh, &script, Duration::from_secs(5), Duration::ZERO);
         assert_eq!(reply, Some(json!({"status":"SUCCESS"})));
         assert!(start.elapsed() < Duration::from_secs(5));
         // Exiting without an answer is no answer.
-        assert_eq!(json_command(&sh, &empty, Duration::from_secs(5), Duration::ZERO), None);
+        #[cfg(unix)]
+        let (empty, args) = (PathBuf::from("/bin/sh"), vec!["-c", "exit 0"]);
+        #[cfg(windows)]
+        let (empty, args) = (platform::system32().join("cmd.exe"), vec!["/d", "/c", "exit 0"]);
+        assert_eq!(json_command(&empty, &args, Duration::from_secs(5), Duration::ZERO), None);
     }
 
     #[test]
