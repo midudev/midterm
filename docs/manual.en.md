@@ -193,7 +193,7 @@ Hover over an existing path in terminal output to preview it without moving focu
 
 #### Resolve file paths
 
-Relative paths resolve against the shell directory and directories passed to the command. Midterm recognizes home paths, quotes, surrounding punctuation, Git diff prefixes, wrapped paths and names with spaces in `ls` output.
+Relative paths resolve against the shell directory and directories passed to the command. Midterm recognizes home paths, quotes, surrounding punctuation, Git diff prefixes, `file://` URLs with a line (`#L42` or `:42`), wrapped paths and names with spaces in `ls` output.
 
 #### Open, edit and save a file
 

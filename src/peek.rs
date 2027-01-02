@@ -164,7 +164,9 @@ pub fn path_from_extract(ext: LineExtract, bases: &[PathBuf]) -> Option<PathHit>
     match ext {
         LineExtract::Link(hit) => Some(hit),
         LineExtract::Text { chars, at, i, a, b } => {
-            let (s, e, path, line_no) = candidate(&chars, a, b, i, bases).or_else(|| spaced(&chars, a, b, i, bases))?;
+            let (s, e, path, line_no) = written_url(&chars, a, b, i)
+                .or_else(|| candidate(&chars, a, b, i, bases))
+                .or_else(|| spaced(&chars, a, b, i, bases))?;
             let mut runs: Vec<Run> = Vec::new();
             for &(line, col, wide) in &at[s..=e] {
                 let end = col + wide as usize;
@@ -312,22 +314,74 @@ fn spaced(chars: &[char], a: usize, b: usize, here: usize, cwd: &[PathBuf]) -> O
 /// (first char, last underlined char, path, line)
 type Found = (usize, usize, PathBuf, Option<usize>);
 
-/// Path in `chars[a..=b]` stripped of surrounding quotes, brackets, trailing punctuation,
-/// and `:line:column`. `here` (the character under the pointer) must fall within it.
-fn candidate(chars: &[char], a: usize, b: usize, here: usize, cwd: &[PathBuf]) -> Option<Found> {
-    let (mut s, mut e) = (a, b);
-    while s < e && "\"'`(<[{".contains(chars[s]) {
-        s += 1;
+/// `file://` URL printed as plain text in `chars[a..=b]` (agents often write them without OSC 8),
+/// with its line from `#L42` or `:42[:7]`. It may be inside quotes, brackets, or a Markdown link
+/// (`[app](file:///…)`), and `here` must fall within it.
+fn written_url(chars: &[char], a: usize, b: usize, here: usize) -> Option<Found> {
+    const WRAPPERS: &str = "\"'`()<>[]{}";
+    const SCHEME: [char; 7] = ['f', 'i', 'l', 'e', ':', '/', '/'];
+    /// Paths can contain closing brackets (`app/(group)/page.tsx`), so the longest URL that
+    /// exists wins. Each attempt touches the disk.
+    const ATTEMPTS: usize = 8;
+
+    let s = (a..=here).rev().find(|&i| {
+        chars[i..=b].len() > SCHEME.len()
+            && chars[i..].iter().zip(SCHEME).all(|(c, k)| c.eq_ignore_ascii_case(&k))
+            && (i == a || !chars[i - 1].is_alphanumeric())
+    })?;
+    let mut e = trim_end(chars, s, b);
+    for _ in 0..ATTEMPTS {
+        if here > e || e - s >= 1024 {
+            return None;
+        }
+        // After `#` comes a line, not brackets: with one there, the text runs past the URL.
+        let url: String = chars[s..=e].iter().collect();
+        if url.split_once('#').is_none_or(|(_, anchor)| !anchor.contains(|c| WRAPPERS.contains(c))) {
+            if let Some((path, line)) = existing_url(&url) {
+                return Some((s, e, path, line));
+            }
+        }
+        let cut = (s + SCHEME.len()..=e).rev().find(|&i| WRAPPERS.contains(chars[i]))?;
+        e = trim_end(chars, s, cut - 1);
     }
+    None
+}
+
+/// What a `file://` URL points to, if it exists. Also accepts `:line[:column]` after the path.
+fn existing_url(url: &str) -> Option<(PathBuf, Option<usize>)> {
+    let exists = |url: &str| file_url(url).filter(|(p, _)| std::fs::metadata(p).is_ok());
+    let number = |s: &str| {
+        let (rest, n) = s.rsplit_once(':')?;
+        (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then(|| Some((rest.to_string(), n.parse().ok()?)))?
+    };
+    exists(url).or_else(|| {
+        let (rest, n) = number(url)?;
+        let (rest, line) = number(&rest).unwrap_or((rest, n));
+        exists(&rest).map(|(p, _)| (p, Some(line)))
+    })
+}
+
+/// Last character of `chars[s..=e]` once closing quotes, brackets, and punctuation are dropped.
+fn trim_end(chars: &[char], s: usize, mut e: usize) -> usize {
     while e > s {
         let c = chars[e];
         let dot = c == '.' && !matches!(chars[e - 1], '.' | '/');
-        if "\"'`)>]},;!?:".contains(c) || dot {
-            e -= 1;
-        } else {
+        if !"\"'`)>]},;!?:".contains(c) && !dot {
             break;
         }
+        e -= 1;
     }
+    e
+}
+
+/// Path in `chars[a..=b]` stripped of surrounding quotes, brackets, trailing punctuation,
+/// and `:line:column`. `here` (the character under the pointer) must fall within it.
+fn candidate(chars: &[char], a: usize, b: usize, here: usize, cwd: &[PathBuf]) -> Option<Found> {
+    let mut s = a;
+    while s < b && "\"'`(<[{".contains(chars[s]) {
+        s += 1;
+    }
+    let e = trim_end(chars, s, b);
     if here < s {
         return None;
     }
@@ -1343,6 +1397,49 @@ mod tests {
 
     fn at(t: &Term<VoidListener>, line: i32, col: usize, cwd: &Path) -> Option<PathHit> {
         path_at(t, Point::new(Line(line), Column(col)), &[cwd.to_path_buf()])
+    }
+
+    #[test]
+    fn file_urls_in_plain_text() {
+        let dir = std::env::temp_dir().join(format!("midterm-peek-url-{}", std::process::id()));
+        let group = dir.join("app/(shop)");
+        std::fs::create_dir_all(&group).unwrap();
+        let (page, notes) = (group.join("page.tsx"), dir.join("mis notas.md"));
+        std::fs::write(&page, "x").unwrap();
+        std::fs::write(&notes, "x").unwrap();
+        let url = |p: &Path| {
+            let p = p.to_string_lossy().replace('\\', "/").replace(' ', "%20");
+            format!("file://{}{p}", if p.starts_with('/') { "" } else { "/" })
+        };
+        let (page_url, notes_url) = (url(&page), url(&notes));
+        // Text, a piece of it to point at, and what it must open.
+        let found = |text: &str, on: &str| {
+            let col = text[..text.find(on).unwrap()].chars().count();
+            at(&term(text, 400), 0, col, &dir).map(|h| (h.path, h.line_no, h.runs))
+        };
+        let opens = |text: &str, on: &str| found(text, on).map(|(p, l, _)| (p, l));
+        assert_eq!(opens(&format!("lee {notes_url} ya"), "file"), Some((notes.clone(), None)));
+        assert_eq!(opens(&format!("{notes_url}#L10-L20."), "notas"), Some((notes.clone(), Some(10))));
+        assert_eq!(opens(&format!("{notes_url}:42:7:"), "notas"), Some((notes.clone(), Some(42))));
+        assert_eq!(opens(&format!("{notes_url}:42"), "notas"), Some((notes.clone(), Some(42))));
+        // Brackets of the path versus brackets around the URL.
+        let link = format!("([página]({page_url}#L3),[notas]({notes_url}))");
+        assert_eq!(opens(&link, "page.tsx"), Some((page.clone(), Some(3))));
+        assert_eq!(opens(&link, "notas.md"), Some((notes.clone(), None)));
+        assert_eq!(opens(&link, "página"), None);
+        // Only the URL is underlined.
+        let (.., runs) = found(&format!("<{notes_url}>"), "file").unwrap();
+        assert_eq!((runs[0].start, runs[0].end), (1, notes_url.chars().count()));
+        for bad in [
+            format!("{notes_url}x"),
+            notes_url.replace("file:", "profile:"),
+            notes_url.replace("file://", "file://remote.invalid"),
+            notes_url.replace("%20", "%2"),
+        ] {
+            assert_eq!(opens(&bad, "file"), None, "{bad}");
+        }
+        assert_eq!(opens("file://", "file"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

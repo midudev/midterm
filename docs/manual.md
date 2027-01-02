@@ -270,7 +270,7 @@ Escucha en un socket Unix de tu carpeta temporal, solo legible por tu usuario (`
 
 #### Resolver las rutas
 
-Las rutas relativas se buscan en la carpeta de la shell y en las que recibe el comando (tras `ls src`, `app.rs` es `src/app.rs`). Entiende `~/`, comillas, paréntesis y puntuación alrededor, `a/` y `b/` de `git diff`, rutas partidas por el ajuste de línea y nombres con espacios en las columnas de `ls`.
+Las rutas relativas se buscan en la carpeta de la shell y en las que recibe el comando (tras `ls src`, `app.rs` es `src/app.rs`). Entiende `~/`, comillas, paréntesis y puntuación alrededor, `a/` y `b/` de `git diff`, direcciones `file://` con su línea (`#L42` o `:42`), rutas partidas por el ajuste de línea y nombres con espacios en las columnas de `ls`.
 
 #### Abrir, editar y guardar un fichero
 
