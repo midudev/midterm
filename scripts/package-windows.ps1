@@ -63,7 +63,21 @@ if ($Step -ne 'Installer') {
     $folder = if ($CargoProfile -eq 'dev') { 'debug' } else { $CargoProfile }
     Copy-Item "target/$target/$folder/midterm.exe" "$base.exe" -Force
 }
+function Invoke-AuthenticodeSign([string]$Path) {
+    if (-not $env:MIDTERM_WIN_SIGN_CERT) { return }
+    $sdk = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots').KitsRoot10
+    $signtool = Get-ChildItem "$sdk/bin/10.*/x64/signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+    if (-not $signtool) { throw 'signtool.exe not found in Windows SDK' }
+    $ts = if ($env:MIDTERM_WIN_TIMESTAMP_URL) { $env:MIDTERM_WIN_TIMESTAMP_URL } else { 'http://timestamp.digicert.com' }
+    $sign = @('sign', '/fd', 'SHA256', '/tr', $ts, '/td', 'SHA256', '/f', $env:MIDTERM_WIN_SIGN_CERT)
+    if ($env:MIDTERM_WIN_SIGN_PASSWORD) { $sign += @('/p', $env:MIDTERM_WIN_SIGN_PASSWORD) }
+    $sign += $Path
+    & $signtool.FullName @sign
+    if ($LASTEXITCODE) { throw "Authenticode signing failed for $Path" }
+}
+
 Confirm-Architecture "$base.exe"
+Invoke-AuthenticodeSign "$base.exe"
 
 if ($Step -ne 'Build') {
     # GitHub Actions ARM64 images do not include WiX. These are the same binaries as on x64.
@@ -85,5 +99,6 @@ if ($Step -ne 'Build') {
     $checks = @(if ($Arch -eq 'arm64' -or $CargoProfile -ne 'dev') { '-sval' })
     & $light @checks -nologo -ext WixUIExtension -cultures:en-us -spdb -out "$base.msi" "$temp/midterm.wixobj"
     if ($LASTEXITCODE) { throw 'WiX linker failed' }
+    Invoke-AuthenticodeSign "$base.msi"
     Get-FileHash "$base.exe", "$base.msi" -Algorithm SHA256
 }
