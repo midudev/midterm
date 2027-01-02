@@ -21,7 +21,8 @@ BIN="$DEST/Contents/MacOS/midterm"
 BUILT="target/$NAME.app"
 PENDING_DIR="target/pending"
 PENDING="$PENDING_DIR/$NAME.app"
-WAITER_PID="$PENDING_DIR/waiter.pid"
+WAITER="dev.midu.midterm.install"  # launchd job that installs on quit
+DOMAIN="gui/$(id -u)"
 INSTALLED=0 OPEN=10 NOTHING=11  # return codes for install_pending
 
 # Is it open? Count the app itself, not `midterm mcp` processes launched by agents with the same binary.
@@ -68,18 +69,34 @@ stage_and_install() {
   start_waiter
 }
 
+waiting() { launchctl print "$DOMAIN/$WAITER" 2>/dev/null | grep -q 'state = running'; }
+
+# launchd runs the waiter, not this shell: on quit Midterm terminates everything launched from
+# it, `nohup` and `setsid` included (see src/os/macos/coalition.rs), right when the waiter needs
+# to stay alive. The job is not in ~/Library/LaunchAgents, so it does not come back after a reboot.
 start_waiter() {
-  if [ -f "$WAITER_PID" ] && kill -0 "$(cat "$WAITER_PID")" 2>/dev/null; then return 0; fi
-  # Run in its own session (setsid): quitting Midterm closes its terminals and whoever
-  # launched this, right when the waiter needs to stay alive.
-  nohup /usr/bin/python3 -I -c 'import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' \
-    "$SELF" --wait >>"$PENDING_DIR/wait.log" 2>&1 </dev/null &
-  echo $! >"$WAITER_PID"
+  if waiting; then return 0; fi
+  local plist="$PENDING_DIR/$WAITER.plist"
+  plutil -create xml1 "$plist"
+  plutil -insert Label -string "$WAITER" "$plist"
+  plutil -insert ProgramArguments -array "$plist"
+  plutil -insert ProgramArguments -string /bin/bash -append "$plist"
+  plutil -insert ProgramArguments -string "$SELF" -append "$plist"
+  plutil -insert ProgramArguments -string --wait -append "$plist"
+  plutil -insert RunAtLoad -bool true "$plist"
+  plutil -insert StandardOutPath -string "$PWD/$PENDING_DIR/wait.log" "$plist"
+  plutil -insert StandardErrorPath -string "$PWD/$PENDING_DIR/wait.log" "$plist"
+  launchctl bootout "$DOMAIN/$WAITER" 2>/dev/null || true
+  if launchctl bootstrap "$DOMAIN" "$plist"; then
+    sleep 0.5
+    # Without a pending build it already did its job: Midterm was closed in the meantime.
+    if waiting || [ ! -d "$PENDING" ]; then return 0; fi
+  fi
+  echo "✗ No se ha podido dejar la instalación en espera: cierra $NAME y ejecuta $SELF --pending" >&2
+  return 1
 }
 
 wait_and_install() {
-  echo $$ >"$WAITER_PID"
-  trap 'rm -f "$WAITER_PID"' EXIT
   local status
   while [ -d "$PENDING" ]; do
     if ! is_open; then
