@@ -197,13 +197,15 @@ function Test-PortableUpdate {
         if ((Test-Path "$stage\replacement.exe") -or (Test-Path "$root\midterm\Cache\update-failed.txt")) {
             throw 'The portable executable was not replaced'
         }
+        # Once is enough: the app keeps rewriting the file, and it is short while it does.
+        $drawn = $false
         $until = [DateTime]::UtcNow.AddSeconds(25)
         while ([DateTime]::UtcNow -lt $until) {
-            if ((Test-Path $shot) -and (Get-Item $shot).Length -gt 30000) { break }
+            if ((Test-Path $shot) -and (Get-Item $shot).Length -gt 30000) { $drawn = $true; break }
             Start-Sleep -Milliseconds 100
         }
         $app = Get-Process -Name $name -ErrorAction Stop
-        if ($app.Path -ne $exe -or !(Test-Path $shot) -or (Get-Item $shot).Length -le 30000) {
+        if ($app.Path -ne $exe -or !$drawn) {
             throw 'Updated app did not open a window'
         }
         # Get-Process needs the handle kept open to query the exit code.
