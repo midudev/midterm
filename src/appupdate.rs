@@ -1545,7 +1545,10 @@ mod tests {
     #[ignore = "MIDTERM_TEST_PACKAGES must point to a complete, signed release"]
     fn stages_real_release_packages_without_installing() {
         let dir = PathBuf::from(std::env::var_os("MIDTERM_TEST_PACKAGES").unwrap());
-        let version = Version::current();
+        // Only the executable knows the version: `Version::current()` is 0.0.0 here.
+        let toml = std::fs::read_to_string("Cargo.toml").unwrap();
+        let version = toml.lines().find_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"')).unwrap();
+        let version = Version::parse(version).unwrap();
         let scratch = tempfile::tempdir().unwrap();
         let read = |file: &str| std::fs::read(dir.join(file)).unwrap();
         let signed = |sums: &str, file: &str| {
