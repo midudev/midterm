@@ -622,7 +622,7 @@ fn handle(msg: &Value, inside: bool, call: impl FnOnce(&str, Value) -> Outcome) 
             let mut r = json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "midterm", "version": env!("MIDTERM_VERSION") },
+                "serverInfo": { "name": "midterm", "version": crate::version() },
             });
             if inside {
                 r["instructions"] = instructions().into();

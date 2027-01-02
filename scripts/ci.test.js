@@ -39,13 +39,13 @@ test("what is signed never comes from a cache", () => {
   expect(used.filter((action) => !SAFE.has(action))).toEqual([]);
 });
 
-// Lo que entra en una release sale de una rama que sube el mantenedor, y se firma en una etiqueta que
-// solo él puede crear. Un pull request no puede lanzar ninguno de los dos.
-test("only a release branch builds and only a tag signs", () => {
+// Lo que entra en una release sale de main y de una rama que sube el mantenedor, y se firma en una
+// etiqueta que solo él puede crear. Un pull request no puede lanzar ninguno de los dos.
+test("only main and a release branch build, and only a tag signs", () => {
   const packages = yaml(".github/workflows/packages.yml");
   const release = yaml(".github/workflows/release.yml");
   expect(packages.on).toEqual({
-    push: { branches: ["release/v*"] },
+    push: { branches: ["main", "release/v*"] },
     workflow_dispatch: null,
   });
   expect(release.on).toEqual({ push: { tags: ["v*"] } });

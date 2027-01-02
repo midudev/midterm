@@ -35,7 +35,7 @@ pub fn show_about() {
     let build = option_env!("MIDTERM_BUILD").unwrap_or("1");
     let info = ffi::menu::AboutInfo {
         name: "Midterm",
-        version: env!("MIDTERM_VERSION"),
+        version: crate::version(),
         build,
         tagline: t(S::AboutTagline),
         links: &[("GitHub", REPO_URL), (t(S::AboutManual), t(S::ManualUrl)), (t(S::AboutIssues), ISSUES_URL)],

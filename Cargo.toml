@@ -6,9 +6,18 @@ rust-version = "1.90"
 description = "Una terminal mínima, rápida y ligera para macOS, Linux y Windows"
 license = "GPL-3.0-only"
 
-# La de midterm. No va en [package] para poder reutilizar lo compilado entre versiones (ver build.rs).
+# La de midterm. No va en [package] para poder reutilizar lo compilado entre versiones (ver src/bin/midterm.rs).
 [package.metadata]
 version = "0.3.0"
+
+[lib]
+name = "midterm_app"
+doctest = false
+
+[[bin]]
+name = "midterm"
+path = "src/bin/midterm.rs"
+test = false
 
 [workspace]
 members = [

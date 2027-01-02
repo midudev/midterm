@@ -1,9 +1,8 @@
-name: Reuse the previous release build
-description: Restores what the last release compiled in packages.yml, and fetches the crates
+name: Reuse the build of main
+description: Restores what packages.yml last compiled in main, and fetches the crates
 # packages.yml no usa la caché normal: cualquier job de main puede escribir en ella. Aquí solo entra
-# lo que compiló ese mismo flujo para un commit que acabó en una etiqueta v*, que crea únicamente el
-# administrador del repositorio. Cargo recompila lo que haya cambiado. Sin nada que reutilizar se
-# compila todo. Lo guarda scripts/pack-release-build.sh.
+# lo que compiló ese mismo flujo en main, de donde salen también las releases. Cargo recompila lo que
+# haya cambiado. Sin nada que reutilizar se compila todo. Lo guarda scripts/pack-release-build.sh.
 inputs:
   name:
     description: Name of the artifacts
@@ -43,12 +42,12 @@ runs:
         }
         registry=
         # El último campo se queda con el retorno de carro que jq añade en Windows.
-        while read -r build size run sha tag _; do
-          # Los nombres no demuestran nada: se mira qué ejecución lo subió y que su commit sea el de
-          # la etiqueta. Con commits/$tag valdría también una rama que se llamara igual.
-          registry=$(api "git/ref/tags/$tag" "actions/runs/$run" \
+        while read -r build size run sha _; do
+          # Los nombres no demuestran nada: se mira qué ejecución lo subió y que su commit esté en main.
+          # Con `main` a secas valdría también una etiqueta que se llamara igual.
+          registry=$(api "compare/refs%2Fheads%2Fmain...$sha" "actions/runs/$run" \
             "actions/runs/$run/artifacts?name=$NAME.registry.tar.zst" |
-            jq -rs --arg sha "$sha" 'select(.[0].object.sha == $sha and .[1].head_sha == $sha
+            jq -rs --arg sha "$sha" 'select((.[0].status | IN("behind", "identical")) and .[1].head_sha == $sha
               and .[1].event == "push" and .[1].conclusion == "success"
               and (.[1].path | split("@")[0]) == ".github/workflows/packages.yml")
               | .[2].artifacts[0] | select(.) | "\(.id) \(.size_in_bytes) "') || true
@@ -56,13 +55,12 @@ runs:
         done < <(api "actions/artifacts?name=$NAME.target.tar.zst&per_page=100" | jq -r '[.artifacts[]
           | select((.expired | not) and .size_in_bytes < 600000000)
           | "\(.id) \(.size_in_bytes)" as $build | .workflow_run
-          | select(.head_branch | test("^release/v[0-9]+[.][0-9]+[.][0-9]+[0-9A-Za-z.-]*$"))
-          | "\($build) \(.id) \(.head_sha) \(.head_branch[8:]) "][:5][]')
+          | select(.head_branch == "main") | "\($build) \(.id) \(.head_sha) "][:5][]')
 
         # Los crates ya van desempaquetados: cargo solo descarga los que falten, al compilar.
         crates=false
         if [ -n "$registry" ]; then
-          echo "Reusing the build of $tag (run $run)"
+          echo "Reusing the build of ${sha:0:7} (run $run)"
           fetch "$build" "$size" . &
           target=$!
           home=$HOME/.cargo

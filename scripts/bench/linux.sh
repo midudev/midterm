@@ -13,7 +13,7 @@ cleanup() {
   if [ "$1" -eq 0 ]; then rm -rf "$tmp"; else echo "Registros en $tmp" >&2; fi
 }
 trap 'cleanup $?' EXIT
-export XDG_RUNTIME_DIR="$tmp" HOME="$tmp/home" BENCH_FLOOD="$root/src/main.rs"
+export XDG_RUNTIME_DIR="$tmp" HOME="$tmp/home" BENCH_FLOOD="$root/src/lib.rs"
 mkdir -p "$HOME/.config/midterm"
 printf 'shell = "%s/scripts/bench/shell.sh"\nshell_integration = false\nagent_tools = false\ncursor_blink = false\nrestore_session = false\n' "$root" > "$HOME/.config/midterm/config.toml"
 await_file() {

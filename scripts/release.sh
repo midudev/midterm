@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/macos.sh
 TAP_REPO=${MIDTERM_TAP_REPO:-midudev/homebrew-tap}
-POLL=${MIDTERM_POLL:-5}
+POLL=${MIDTERM_POLL:-3}
 
 die() { echo "Error: $*" >&2; exit 1; }
 usage() {
@@ -144,7 +144,8 @@ check_packages() (
 # Se arma antes de tocar la versión. Tras subir la etiqueta, el borrador se puede retomar
 # con --publish y ya no se reescribe el historial local.
 undo() {
-  [ -z "$tests" ] || kill "$tests" 2>/dev/null || true
+  # shellcheck disable=SC2046
+  kill $(jobs -p) 2>/dev/null || true
   if [ "$building" = true ]; then
     git push --quiet origin ":refs/heads/$branch" || echo "Borra la rama $branch de GitHub" >&2
   fi
@@ -169,7 +170,6 @@ create_draft() {
   base=$(git rev-parse HEAD)
   release_commit=
   building=false
-  tests=
   trap undo EXIT
   trap 'exit 130' INT TERM
   if [ "$version" != "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" ]; then
@@ -184,7 +184,7 @@ create_draft() {
   # etiqueta, que ya no se puede mover, solo se crea si sale bien todo.
   building=true
   git push --quiet --force origin "$release_commit:refs/heads/$branch"
-  local tests_log
+  local tests tests_log
   tests_log=$(mktemp)
   cargo test --locked --workspace --no-fail-fast >"$tests_log" 2>&1 &
   tests=$!
@@ -194,14 +194,18 @@ create_draft() {
     grep -E '^test .* FAILED$|panicked at|^error' "$tests_log" >&2 || tail -40 "$tests_log" >&2
     cargo test --locked --workspace --no-fail-fast
   fi
-  tests=
   rm -f "$tests_log"
   xcrun stapler validate "$dist/Midterm.app" >/dev/null
   [ "$(git rev-parse HEAD)" = "$release_commit" ] && [ -z "$(git status --porcelain)" ] ||
     die "ha cambiado el código durante la compilación"
-  local workflow workflows=(checks.yml)
+  local workflow workflows=(checks.yml) waits=()
   [ "$macos_only" = true ] || workflows+=(linux-checks.yml windows-checks.yml packages.yml)
-  for workflow in "${workflows[@]}"; do wait_for_workflow "$workflow" "$branch"; done
+  # A la vez: cuando el Mac acaba suelen estar todos, y preguntar por cada uno cuesta casi dos segundos.
+  for workflow in "${workflows[@]}"; do
+    wait_for_workflow "$workflow" "$branch" &
+    waits+=("$!")
+  done
+  for workflow in "${waits[@]}"; do wait "$workflow"; done
   git tag "$tag" "$release_commit"
   git push --quiet --atomic origin main "refs/tags/$tag" ":refs/heads/$branch"
   trap - EXIT INT TERM

@@ -77,7 +77,7 @@ impl Version {
     }
 
     pub fn current() -> Self {
-        Self::parse(env!("MIDTERM_VERSION")).expect("versión de Cargo.toml")
+        Self::parse(crate::version()).expect("versión de Cargo.toml")
     }
 }
 
@@ -1151,7 +1151,7 @@ fn http_get(
         let same_host = host.eq_ignore_ascii_case(&origin_host);
         let mut head = format!(
             "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Midterm/{}\r\nConnection: close\r\n",
-            env!("MIDTERM_VERSION")
+            crate::version()
         );
         for (name, value) in headers {
             if !same_host && name.eq_ignore_ascii_case("authorization") {
@@ -1415,7 +1415,7 @@ mod tests {
         for bad in ["", "1.2", "1.2.3.4", "a.b.c", "nightly", "01.2.3", "+1.2.3", "1.2.3-", "1.2.3-../x"] {
             assert!(Version::parse(bad).is_none(), "{bad}");
         }
-        assert_eq!(Version::current().to_string(), env!("MIDTERM_VERSION"));
+        assert_eq!(Version::current().to_string(), crate::version());
     }
 
     #[test]

@@ -368,7 +368,7 @@ fn codex(path: &Path) -> Reading {
         rpc(
             &mut input,
             &mut output,
-            json!({"id":0,"method":"initialize","params":{"clientInfo":{"name":"midterm","version":env!("MIDTERM_VERSION")}}}),
+            json!({"id":0,"method":"initialize","params":{"clientInfo":{"name":"midterm","version":crate::version()}}}),
         )?;
         writeln!(input, "{}", json!({"method":"initialized"})).ok()?;
         let auth = rpc(&mut input, &mut output, json!({"id":1,"method":"account/read","params":{}}))?;

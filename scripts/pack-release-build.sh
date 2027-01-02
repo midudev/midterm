@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 # Guarda lo que packages.yml acaba de compilar en target/NOMBRE.target.tar.zst, y los crates y su índice
-# en target/NOMBRE.registry.tar.zst, para la próxima release (.github/actions/release-build):
+# en target/NOMBRE.registry.tar.zst, para los siguientes (.github/actions/release-build):
 #
 #   scripts/pack-release-build.sh NOMBRE CARPETA…
-#
-# El crate midterm se queda fuera: cambia en cada release y se compila siempre.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 name=$1
@@ -14,7 +12,6 @@ if [ -n "${CARGO_HOME:-}" ]; then home=$(cygpath "$CARGO_HOME"); fi
 mkdir -p target/package-tools
 tar -C "$home" --zstd -cf "target/$name.registry.tar.zst" registry &
 registry=$!
-tar --exclude='*/build/midterm' --exclude='*/production/midterm*' \
-  --zstd -cf "target/$name.target.tar.zst" target/ci-files target/package-tools target/lto-cache "$@"
+tar --exclude='*/production/midterm*' --zstd -cf "target/$name.target.tar.zst" target/ci-files target/package-tools target/lto-cache "$@"
 wait "$registry"
 ls -l target/"$name".*

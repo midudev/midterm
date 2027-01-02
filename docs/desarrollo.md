@@ -22,9 +22,9 @@ O directamente `./scripts/install.sh`, que compila e instala (o actualiza) `/App
 
 `cargo fast` deja sin optimizar el crate principal. Conserva las dependencias optimizadas y la caché incremental entre ejecuciones. Para usar la terminal a diario, `dev-fast` también optimiza el código de la app. Cada perfil guarda su propia caché. Mantén el mismo perfil al editar para aprovecharla.
 
-Las compilaciones locales en `release` usan ThinLTO para paralelizar la optimización. El paquete de macOS usa `production`, con LTO completa (con unidades de código en paralelo en la fase previa). Los de Linux y Windows usan el mismo perfil con ThinLTO, hecha por `lld`, que guarda en `target/lto-cache` las dependencias ya optimizadas: de una release a otra solo se optimiza lo que cambia.
+Las compilaciones locales en `release` usan ThinLTO para paralelizar la optimización. El paquete de macOS usa `production`, con LTO completa (con unidades de código en paralelo en la fase previa). Los de Linux y Windows usan el mismo perfil con ThinLTO, hecha por `lld`, que guarda en `target/lto-cache` lo ya optimizado y solo repite lo que cambia.
 
-La versión está en `[package.metadata]` de `Cargo.toml` y el código la lee con `env!("MIDTERM_VERSION")`. Como versión del paquete cambiaría el identificador del crate y obligaría a compilarlo todo de nuevo en cada release. Por lo mismo, los crates de `crates/` no llevan versión.
+La versión está en `[package.metadata]` de `Cargo.toml`. La lee solo el ejecutable, [`src/bin/midterm.rs`](../src/bin/midterm.rs), y se la pasa a la biblioteca (`src/lib.rs`), donde está todo lo demás y se consulta con `crate::version()`. Así, una release compila un fichero de treinta líneas y enlaza. Si la versión estuviera en `[package]` o se leyera desde la biblioteca, habría que compilar el programa entero. Por lo mismo, los crates de `crates/` no llevan versión.
 
 Para probar la aplicación y sus clientes en paralelo, usa Bun 1.5.0 desde la raíz.
 
@@ -147,7 +147,13 @@ El [script de firma](../scripts/macos-sign.sh) es independiente de Cargo y del r
 
 Necesitas GnuPG con `gpg` y `gpgv`. La publicación ejecuta `cargo test --locked --workspace --no-fail-fast` antes de crear la etiqueta. En cada solicitud de cambios, Linux ejecuta la suite, las pruebas de Bash y las de instalación en x86_64 y ARM64. Los paquetes portátiles se prueban una vez montados. Los paquetes solo se adjuntan a borradores.
 
-Los flujos recompilan solo lo que ha cambiado: `main` guarda en la caché de Actions lo compilado, con los datos incrementales de `rustc`, y [`cargo-target`](../.github/actions/cargo-target/action.yml) lo recupera. Los paquetes que se distribuyen no usan esa caché, sino [lo que compiló la release anterior](../.github/actions/release-build/action.yml), que se guarda 90 días. Si sospechas de una caché, `gh cache delete --all` obliga a compilar todo de nuevo.
+Los flujos recompilan solo lo que ha cambiado: `main` guarda en la caché de Actions lo compilado, con los datos incrementales de `rustc`, y [`cargo-target`](../.github/actions/cargo-target/action.yml) lo recupera. Los paquetes que se distribuyen no usan esa caché, sino [lo que compiló el mismo flujo, Packages, en `main`](../.github/actions/release-build/action.yml), que se guarda 90 días. Para que una release tarde lo mínimo, sube antes `main` y espera a que acabe Packages: solo faltará compilar la versión. Si no, también se compila lo que haya cambiado, alrededor de un minuto más. Si sospechas de lo guardado, por ejemplo tras revertir una dependencia maliciosa, bórralo antes de la siguiente release y se compilará todo de nuevo:
+
+```sh
+gh cache delete --all
+gh api --paginate "repos/{owner}/{repo}/actions/artifacts?per_page=100" --jq '.artifacts[] | select(.name | startswith("release-build-")).id' |
+  xargs -I ID gh api -X DELETE "repos/{owner}/{repo}/actions/artifacts/ID"
+```
 
 Con una copia de los archivos de una versión firmada puedes verificar las dos arquitecturas de Linux y Windows sin red y sin importar claves a tu llavero. La prueba de preparación requiere que la versión de `Cargo.toml` coincida con la descarga. En macOS comprueba también el ZIP notarizado. En Linux prueba el AppImage y el contenido del tar de su arquitectura en una carpeta temporal.
 
@@ -158,7 +164,7 @@ MIDTERM_TEST_PACKAGES=/ruta/a/la/descarga cargo test --locked stages_real_releas
 
 Inicia sesión con `gh auth login` con acceso de escritura a Midterm y al tap. `release.sh X.Y.Z` actualiza la versión en `Cargo.toml` y el plist, crea el commit `chore(release): vX.Y.Z` y lo sube a una rama temporal, `release/vX.Y.Z`. GitHub compila y prueba ahí los paquetes de Linux y Windows mientras el Mac pasa las pruebas, compila, firma y notariza. Cuando todo ha salido bien, sube a la vez el commit a `main` y la etiqueta, borra la rama y adjunta el ZIP y su suma al borrador. Si algo falla antes, revierte el commit, borra la rama y el número de versión queda libre. Si una máquina de Actions deja de responder, corta la ejecución a los seis minutos y repite lo que faltaba.
 
-En la rama corren las pruebas de [macOS y web](../.github/workflows/checks.yml), [Linux](../.github/workflows/linux-checks.yml) y [Windows](../.github/workflows/windows-checks.yml), y [Packages](../.github/workflows/packages.yml), que compila, empaqueta y prueba lo que se distribuye, incluida la instalación y desinstalación del MSI. La etiqueta lanza [Release](../.github/workflows/release.yml), que no compila nada: comprueba que los cuatro flujos han pasado en ese mismo commit, firma los paquetes y los adjunta al borrador.
+En la rama corren las pruebas de [macOS y web](../.github/workflows/checks.yml), [Linux](../.github/workflows/linux-checks.yml) y [Windows](../.github/workflows/windows-checks.yml), y [Packages](../.github/workflows/packages.yml), que también corre en cada cambio de `main` y que compila, empaqueta y prueba lo que se distribuye, incluida la instalación y desinstalación del MSI. La etiqueta lanza [Release](../.github/workflows/release.yml), que no compila nada: comprueba que los cuatro flujos han pasado en ese mismo commit, firma los paquetes y los adjunta al borrador.
 
 Antes de publicar se comprueban los paquetes Linux, los EXE y MSI de Windows de ambas arquitecturas y las sumas firmadas. El script vuelve a descargar el ZIP de macOS y verifica SHA-256, firma, equipo, identificador, versión, arquitectura y notarización. La publicación de una versión estable activa [Linux repositories](../.github/workflows/linux-repo.yml). Para repositorios públicos actualiza `Casks/midterm.rb` en `midudev/homebrew-tap` con la suma del ZIP descargado. Si el repositorio sigue privado, el cask queda en local hasta que Homebrew pueda descargarlo. Una versión con sufijo o un borrador marcado como preliminar se publica sin cambiar la última versión estable ni el cask.
 

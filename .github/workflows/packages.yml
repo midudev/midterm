@@ -4,17 +4,19 @@
 # - En una rama release/vX.Y.Z, que sube scripts/release.sh antes de crear la etiqueta: los recoge
 #   release.yml, que los firma y los adjunta a la release. Así se compila mientras el Mac prueba y
 #   notariza, y un fallo no gasta la versión.
+# - En main, para dejar compilado el programa: una release solo cambia la versión, así que su rama
+#   compila src/bin/midterm.rs y enlaza.
 # - A mano (Actions → Packages → Run workflow): se quedan como artefactos del run.
 #
 # Nada de aquí restaura la caché de Actions: cualquier job de main puede escribir en ella, y lo que
-# saliera de ahí acabaría firmado (ver scripts/ci.test.js). Se reutiliza lo que compiló la última
-# release (ver release-build). Las pruebas van en otros flujos, con caché, porque un job puede
+# saliera de ahí acabaría firmado (ver scripts/ci.test.js). Se reutiliza lo que compiló este mismo
+# flujo en main (ver release-build). Las pruebas van en otros flujos, con caché, porque un job puede
 # cambiar los artefactos de su propia ejecución.
 name: Packages
 
 on:
   push:
-    branches: ["release/v*"]
+    branches: [main, "release/v*"]
   workflow_dispatch:
 
 permissions:
@@ -29,8 +31,8 @@ env:
   CARGO_TERM_COLOR: never
   # Con qué se compila lo que se distribuye.
   RUST_VERSION: "1.101.0"
-  # La hace lld (-C linker-plugin-lto), que guarda en target/lto-cache lo ya optimizado: de una release
-  # a otra solo se repite la de Midterm. Tarda la tercera parte que la completa, con el mismo caudal.
+  # La hace lld (-C linker-plugin-lto), que guarda en target/lto-cache lo ya optimizado y solo repite lo que
+  # cambia. Tarda la tercera parte que la completa, con el mismo caudal.
   CARGO_PROFILE_PRODUCTION_LTO: thin
 
 jobs:
@@ -92,7 +94,7 @@ jobs:
             run: |
               docker exec build cargo build --profile production --locked
               docker exec build install -D "target/$CARGO_BUILD_TARGET/production/midterm" target/production/midterm
-              # La escribe solo para root, y hay que guardarla para la próxima release.
+              # La escribe solo para root, y hay que guardarla.
               docker exec build chmod -R a+rX target/lto-cache
           - name: Install what packaging and its tests need
             run: |
@@ -114,10 +116,12 @@ jobs:
               echo "Highest required symbol version is $required"
               test -n "$required"
               test "$(printf '%s\n' "$required" GLIBC_2.35 | sort -Vu | tail -1)" = GLIBC_2.35
-          - name: Pack this build for the next release
+          - name: Pack this build for the next ones
+            if: github.ref == 'refs/heads/main'
             run: scripts/pack-release-build.sh release-build-linux-${{ matrix.arch }} target/production "target/$CARGO_BUILD_TARGET/production"
           # Si algo de este trabajo falla, release.yml no coge nada de él.
           - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            if: github.ref != 'refs/heads/main'
             with:
               name: midterm-linux-${{ matrix.arch }}
               retention-days: 7
@@ -126,12 +130,14 @@ jobs:
 
       - parallel:
           - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            if: github.ref == 'refs/heads/main'
             continue-on-error: true
             with:
               retention-days: 90
               archive: false
               path: target/release-build-linux-${{ matrix.arch }}.target.tar.zst
           - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            if: github.ref == 'refs/heads/main'
             continue-on-error: true
             with:
               retention-days: 90
@@ -198,7 +204,8 @@ jobs:
             run: ./scripts/test-windows.ps1 -Arch ${{ matrix.arch }}
           - name: Make the per-user MSI installer
             run: ./scripts/package-windows.ps1 -Arch ${{ matrix.arch }} -Step Installer
-          - name: Pack this build for the next release
+          - name: Pack this build for the next ones
+            if: github.ref == 'refs/heads/main'
             shell: bash
             run: >-
               scripts/pack-release-build.sh release-build-windows-${{ matrix.arch }}
@@ -209,6 +216,7 @@ jobs:
           - name: Install and remove the MSI
             run: ./scripts/test-windows.ps1 -Arch ${{ matrix.arch }} -Installer
           - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            if: github.ref != 'refs/heads/main'
             with:
               name: midterm-windows-${{ matrix.arch }}
               retention-days: 7
@@ -217,12 +225,14 @@ jobs:
                 target/dist/*.msi
               if-no-files-found: error
           - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            if: github.ref == 'refs/heads/main'
             continue-on-error: true
             with:
               retention-days: 90
               archive: false
               path: target/release-build-windows-${{ matrix.arch }}.target.tar.zst
           - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            if: github.ref == 'refs/heads/main'
             continue-on-error: true
             with:
               retention-days: 90
