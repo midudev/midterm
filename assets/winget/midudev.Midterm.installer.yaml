@@ -1,0 +1,16 @@
+PackageIdentifier: midudev.Midterm
+PackageVersion: @VERSION@
+InstallerType: wix
+Scope: user
+UpgradeBehavior: install
+Commands:
+  - midterm
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/midudev/midterm/releases/download/v@VERSION@/Midterm-@VERSION@-windows-x64.msi
+    InstallerSha256: @SHA256_X64@
+  - Architecture: arm64
+    InstallerUrl: https://github.com/midudev/midterm/releases/download/v@VERSION@/Midterm-@VERSION@-windows-arm64.msi
+    InstallerSha256: @SHA256_ARM64@
+ManifestType: installer
+ManifestVersion: 1.9.0

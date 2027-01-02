@@ -1,0 +1,36 @@
+{
+    "version": "@VERSION@",
+    "description": "Native terminal built for coding with AI agents",
+    "homepage": "https://github.com/midudev/midterm",
+    "license": "GPL-3.0-only",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/midudev/midterm/releases/download/v@VERSION@/Midterm-@VERSION@-windows-x64.exe#/midterm.exe",
+            "hash": "@SHA256_X64@"
+        },
+        "arm64": {
+            "url": "https://github.com/midudev/midterm/releases/download/v@VERSION@/Midterm-@VERSION@-windows-arm64.exe#/midterm.exe",
+            "hash": "@SHA256_ARM64@"
+        }
+    },
+    "bin": "midterm.exe",
+    "shortcuts": [
+        [
+            "midterm.exe",
+            "Midterm"
+        ]
+    ],
+    "checkver": {
+        "github": "https://github.com/midudev/midterm"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/midudev/midterm/releases/download/v$version/Midterm-$version-windows-x64.exe#/midterm.exe"
+            },
+            "arm64": {
+                "url": "https://github.com/midudev/midterm/releases/download/v$version/Midterm-$version-windows-arm64.exe#/midterm.exe"
+            }
+        }
+    }
+}

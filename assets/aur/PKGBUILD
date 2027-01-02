@@ -1,0 +1,32 @@
+# Maintainer: midudev <miduga@gmail.com>
+pkgname=midterm-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Native terminal built for coding with AI agents"
+arch=('x86_64' 'aarch64')
+url="https://github.com/midudev/midterm"
+license=('GPL-3.0-only')
+depends=('fontconfig' 'freetype2' 'openssl-3' 'libxkbcommon')
+optdepends=(
+  'wayland: native Wayland support'
+  'libx11: X11 support'
+  'wl-clipboard: Wayland image and file clipboard paste'
+  'xclip: X11 image and file clipboard paste'
+)
+provides=('midterm')
+conflicts=('midterm')
+source_x86_64=("https://github.com/midudev/midterm/releases/download/v${pkgver}/midterm-${pkgver}-linux-x86_64.tar.gz")
+source_aarch64=("https://github.com/midudev/midterm/releases/download/v${pkgver}/midterm-${pkgver}-linux-aarch64.tar.gz")
+sha256sums_x86_64=('@SHA256_X86_64@')
+sha256sums_aarch64=('@SHA256_AARCH64@')
+
+package() {
+  install -Dm755 "${srcdir}/bin/midterm" "${pkgdir}/usr/bin/midterm"
+  if [ -d "${srcdir}/share/midterm" ]; then
+    install -d "${pkgdir}/usr/share/midterm"
+    cp -r "${srcdir}/share/midterm/." "${pkgdir}/usr/share/midterm/"
+  fi
+  if [ -f "${srcdir}/share/licenses/midterm/LICENSE" ]; then
+    install -Dm644 "${srcdir}/share/licenses/midterm/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  fi
+}

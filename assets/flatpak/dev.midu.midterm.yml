@@ -1,0 +1,30 @@
+app-id: dev.midu.midterm
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: midterm
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.freedesktop.Flatpak
+  - --filesystem=home
+modules:
+  - name: midterm
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+    build-commands:
+      - cargo build --release --locked --bin midterm
+      - install -Dm755 target/release/midterm /app/bin/midterm
+      - install -d /app/share/midterm/fonts
+      - cp assets/fonts/*.ttf /app/share/midterm/fonts/
+      - install -Dm644 assets/icon-1024.png /app/share/icons/hicolor/512x512/apps/dev.midu.midterm.png
+    sources:
+      - type: dir
+        path: ../..

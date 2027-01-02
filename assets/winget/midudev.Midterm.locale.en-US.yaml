@@ -1,0 +1,16 @@
+PackageIdentifier: midudev.Midterm
+PackageVersion: @VERSION@
+PackageLocale: en-US
+Publisher: MIDUDEV
+PublisherUrl: https://github.com/midudev/midterm
+PackageName: Midterm
+PackageUrl: https://github.com/midudev/midterm
+License: GPL-3.0-only
+ShortDescription: Native terminal built for coding with AI agents.
+Tags:
+  - terminal
+  - ai
+  - agents
+  - rust
+ManifestType: defaultLocale
+ManifestVersion: 1.9.0
