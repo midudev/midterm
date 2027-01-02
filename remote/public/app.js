@@ -227,6 +227,9 @@ const S = {
   fit: prefs.get('mt.fit') !== '0',
   size: Math.max(9, Math.min(20, Number(prefs.get('mt.size')) || 13)),
   direct: false,
+  // Kind of session the draft was started for. If the agent exits before it is sent, the host
+  // returns it instead of letting the shell run it.
+  draftFor: null,
   retry: 0,
   synced: false,
   skew: 0, // see Session
@@ -972,6 +975,7 @@ function openSession(id, fromHistory = false) {
   if (sess) closeSession(true);
   S.view = id;
   S.direct = false;
+  S.draftFor = null;
   sess = el(`
     <div class="screen sess ahead">
       <div class="head sess-head">
@@ -1261,6 +1265,7 @@ function pressKey(key) {
 
 function setDirect(on) {
   S.direct = on;
+  S.draftFor = null;
   const field = sess.querySelector('.field');
   const ta = sess.querySelector('textarea');
   field.classList.toggle('direct', on);
@@ -1303,6 +1308,7 @@ function buildComposer() {
       if (ta.value) send({ t: 'text', pane: S.view, data: ta.value });
       ta.value = '';
     }
+    S.draftFor = ta.value ? (S.draftFor ?? byId(S.view)?.kind) : null;
     autosize(ta);
     syncSend();
   });
@@ -1334,8 +1340,10 @@ async function submit() {
   if (S.direct) return pressKey('enter');
   const text = ta.value.trim();
   if (!text) return pressKey('enter');
-  if (await send({ t: 'send', pane: S.view, text })) {
+  const agent = (S.draftFor ?? byId(S.view)?.kind) === 'agent';
+  if (await send({ t: 'send', pane: S.view, text, agent })) {
     ta.value = '';
+    S.draftFor = null;
     autosize(ta);
     syncSend();
     term?.stick();
@@ -1348,6 +1356,7 @@ function giveBack(text) {
   const ta = sess?.querySelector('textarea');
   if (!ta || S.direct || ta.value) return;
   ta.value = text;
+  S.draftFor = byId(S.view)?.kind;
   autosize(ta);
   syncSend();
 }

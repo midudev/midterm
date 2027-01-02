@@ -319,6 +319,14 @@ impl App {
                 if text.is_empty() || text.len() > 256 * 1024 {
                     return;
                 }
+                // Written for an agent that has exited since: the shell must not run it.
+                if msg["agent"] == true {
+                    self.refresh_agent(id);
+                    if self.panes.get(&id).is_some_and(Pane::agent_left) {
+                        self.remote_tick();
+                        return self.remote_unsent(phone, id, i18n::t(S::RemoteAgentLeft), &text);
+                    }
+                }
                 let working = self.panes.get(&id).is_some_and(|p| {
                     p.may_have_agent()
                         && agentstatus::status(&p.shared.lock(), p.agent, Instant::now())

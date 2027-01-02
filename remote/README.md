@@ -39,6 +39,8 @@ Equipo (midterm) ──wss──▶ Worker /ws/<sala> ──▶ Durable Object �
   contrario. Los frames de texto comunican presencia y avisos. Se admiten hasta ocho móviles
   por sala. Escribir requiere tener visible el panel elegido. Para aprobar o rechazar desde la
   lista, la pregunta y el detalle deben coincidir con la petición que sigue activa.
+- La web manda con cada mensaje si se escribió para un agente (`agent`). Si el agente ya no está, el
+  equipo lo devuelve en vez de dejar que la shell lo ejecute como una orden.
 - Los avisos Web Push usan VAPID por sala y cifrado RFC 8291 (en un registro ≤ 4096 bytes).
   El contenido viaja además cifrado con la clave del QR bajo el dominio `n`, con marca de
   tiempo e identificador aleatorio que el service worker valida contra repeticiones. Los de Midterm

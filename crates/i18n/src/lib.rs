@@ -857,6 +857,7 @@ strings! {
     RemoteQueued => "Queued: it goes out when the agent finishes ({} waiting)", "En cola: sale cuando el agente acabe ({} esperando)";
     RemoteQueueFull => "The queue is full", "La cola está llena";
     RemoteClosed => "That session is no longer open", "Esa sesión ya no está abierta";
+    RemoteAgentLeft => "Not sent: the agent is no longer running here", "No se ha enviado: el agente ya no está en este panel";
 
     // ── App updates ──
     MenuCheckUpdates => "Check for Updates…", "Buscar actualizaciones…";

@@ -523,6 +523,14 @@ fn deliver_prompt(
     sent
 }
 
+/// Whether what is written to a pane reaches an agent and not the shell. `agent`: one is detected or
+/// reported its state, which outlives it until the next prompt, or forever in a shell without
+/// integration. `foreground`: a program other than the shell owns the terminal, if the system can
+/// tell. `replaced`: the shell itself became the agent (`exec claude`), which keeps its pid.
+fn agent_reads(agent: bool, at_prompt: bool, foreground: Option<bool>, replaced: impl FnOnce() -> bool) -> bool {
+    agent && foreground.map_or(!at_prompt, |program| program || replaced())
+}
+
 /// Program tasks (`OSC 7501` with `id=`) tracked simultaneously; the oldest ones are dropped.
 const MAX_TASKS: usize = 64;
 
@@ -1006,6 +1014,19 @@ impl Pane {
     pub fn has_foreground_process(&self) -> bool {
         let shell = self.pid() as i32;
         self.foreground().is_some_and(|g| g != shell)
+    }
+
+    /// A prompt written for this pane's agent would no longer reach it: the shell would run the
+    /// prose as a command, backticks included. Asked when delivering the prompt, because what the
+    /// sender saw (on a phone) may be stale.
+    pub fn agent_left(&self) -> bool {
+        let (agent, at_prompt) = {
+            let s = self.shared.lock();
+            (crate::agentstatus::status(&s, self.agent, Instant::now()).is_some(), s.at_prompt)
+        };
+        // ConPTY has no foreground group and WSL hides its processes: trust the shell's marks.
+        let foreground = cfg!(unix).then(|| self.has_foreground_process());
+        !agent_reads(agent, at_prompt, foreground, || agents::detect(self.pid() as i32).is_some())
     }
 
     /// Processes in the foreground process group (what is running), if not the shell.
@@ -1976,6 +1997,21 @@ mod tests {
         assert_eq!(rx.recv_timeout(later * 10).unwrap(), b"\r");
         assert!(deliver_prompt("ls", false, to(&tx), blocked));
         assert_eq!(rx.recv().unwrap(), b"ls\r");
+    }
+
+    #[test]
+    fn a_prompt_for_an_agent_that_left_does_not_reach_the_shell() {
+        let (yes, no) = (|| true, || false);
+        // Running, with and without foreground groups (Windows), and after `exec claude`.
+        assert!(agent_reads(true, false, Some(true), no));
+        assert!(agent_reads(true, false, None, no));
+        assert!(agent_reads(true, false, Some(false), yes));
+        // It exited, but its last report is still there: the shell owns the terminal again.
+        assert!(!agent_reads(true, false, Some(false), no));
+        assert!(!agent_reads(true, true, None, no));
+        // Another program took its place.
+        assert!(!agent_reads(false, false, Some(true), no));
+        assert!(!agent_reads(false, false, None, yes));
     }
 
     #[test]
