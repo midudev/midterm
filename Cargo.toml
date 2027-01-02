@@ -8,7 +8,7 @@ license = "GPL-3.0-only"
 
 # Midterm's own version. Kept out of [package] so compiled artifacts can be reused across versions (see src/bin/midterm.rs).
 [package.metadata]
-version = "0.3.0"
+version = "0.4.0"
 
 [lib]
 name = "midterm_app"
