@@ -270,7 +270,7 @@ impl App {
         if !self.sidebar.focused {
             return false;
         }
-        if let Some(i) = self.sidebar.type_text(text) {
+        if let Some(i) = self.sidebar.type_text(&crate::input::one_line(text)) {
             self.sidebar_intent(i);
             self.redraw();
         }

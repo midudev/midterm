@@ -348,6 +348,21 @@ impl App {
         true
     }
 
+    /// Pasted text for the editor, its search box, or the comment being written. Returns false if
+    /// the panel has nothing to type in: `⌘C` there copies a path meant for the terminal.
+    pub(super) fn diff_paste(&mut self, text: &str) -> bool {
+        let Some(d) = self.active_reader_mut().filter(|d| d.focused) else { return false };
+        let i = if d.commenting() {
+            d.comment_text(&crate::input::one_line(text))
+        } else if d.editing() {
+            d.edit_cmd("v", false, Some(text.into())).unwrap_or(Intent::None)
+        } else {
+            return false;
+        };
+        self.diff_intent(i);
+        true
+    }
+
     pub(super) fn diff_intent(&mut self, i: Intent) {
         match i {
             Intent::None => {},

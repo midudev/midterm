@@ -1640,17 +1640,7 @@ impl App {
                     self.copy_block(true);
                 }
             },
-            MenuAction::Paste => {
-                if self.web_address_edit("v") {
-                } else if self.active_reader().is_some_and(|d| d.focused && d.editing()) {
-                    let text = self.clipboard.get();
-                    if let Some(i) = self.active_reader_mut().and_then(|d| d.edit_cmd("v", false, Some(text))) {
-                        self.diff_intent(i);
-                    }
-                } else {
-                    self.paste();
-                }
-            },
+            MenuAction::Paste => self.paste(),
             MenuAction::SelectAll => {
                 if let Some(id) = self.home_focused() {
                     if let Some(i) = self.homes.get_mut(&id).and_then(|h| h.menu_edit("a")) {
@@ -2186,39 +2176,35 @@ impl App {
     }
 
     fn paste(&mut self) {
-        if self.sidebar.focused {
-            if let clipboard::Paste::Text(t) = self.clipboard.paste() {
-                self.sidebar_text(&t);
-            }
-            return;
-        }
-        if self.home_focused().is_some() {
-            match self.clipboard.paste() {
-                clipboard::Paste::Text(t) => {
-                    self.home_text(&t);
-                },
-                clipboard::Paste::Files(paths) => {
-                    self.home_paths(&paths);
-                },
-                clipboard::Paste::Image | clipboard::Paste::Empty => {},
-            }
-            return;
-        }
-        let text = match self.clipboard.paste() {
-            clipboard::Paste::Text(t) => t,
-            clipboard::Paste::Files(paths) => {
-                let quoted = input::quote_paths(&paths, self.focused_shell());
-                if quoted.is_empty() {
-                    return;
-                }
-                quoted
-            },
+        let pasted = self.clipboard.paste();
+        self.paste_from(&pasted);
+    }
+
+    /// Pastes where typing would land, in the same order as `on_key`.
+    fn paste_from(&mut self, pasted: &clipboard::Paste) {
+        let text = match pasted {
+            clipboard::Paste::Text(t) => t.clone(),
+            clipboard::Paste::Files(paths) => input::quote_paths(paths, self.focused_shell()),
             // No text to paste: an empty paste signals Claude Code (and other terminal apps)
             // to read the image from the clipboard, matching iTerm2 and Ghostty.
             clipboard::Paste::Image => String::new(),
             clipboard::Paste::Empty => return,
         };
-        self.paste_text(&text);
+        if self.overlay_text(&text)
+            || self.diff_paste(&text)
+            || self.sidebar_text(&text)
+            || self.composer_text(&text)
+            || self.search_text(&text)
+            || self.web_text(text.trim())
+        {
+            return;
+        }
+        match pasted {
+            clipboard::Paste::Files(paths) if self.home_paths(paths) || text.is_empty() => {},
+            clipboard::Paste::Image if self.home_focused().is_some() => {},
+            _ if self.home_text(&text) => {},
+            _ => self.paste_text(&text),
+        }
     }
 
     /// Pastes text into the focused pane using bracketed paste if requested; empty text is
@@ -2913,23 +2899,46 @@ impl App {
         if self.cfg.show_keys() {
             self.cast_key(crate::keycast::Cast::Text(text.clone()));
         }
-        if let Some(p) = self.prefs.as_mut() {
-            if p.type_text(&text) {
-                self.redraw();
-            }
-        } else if let Some(pal) = self.palette.as_mut() {
-            pal.query.push_str(&text);
-            pal.refilter();
-            self.redraw();
-        } else if self.composer_text(&text) {
-        } else if let Some(s) = self.search.as_mut() {
-            s.query.push_str(&text);
-            self.update_search();
-        } else if self.diff_text(&text) || self.sidebar_text(&text) || self.home_text(&text) || self.web_text(&text) {
+        let consumed = self.overlay_text(&text)
             // The changes panel inserts it if editing; otherwise it discards it.
-        } else {
+            || self.diff_text(&text)
+            || self.sidebar_text(&text)
+            || self.composer_text(&text)
+            || self.search_text(&text)
+            || self.home_text(&text)
+            || self.web_text(&text);
+        if !consumed {
             self.write_focused(text.into_bytes());
         }
+    }
+
+    /// Composed or pasted text while something is open over the panes. Returns true if consumed:
+    /// without a field to type in, it is discarded instead of reaching the terminal underneath.
+    fn overlay_text(&mut self, text: &str) -> bool {
+        let text = &input::one_line(text);
+        if let Some(p) = self.prefs.as_mut() {
+            p.type_text(text);
+        } else if self.remote.card.is_some() || self.update.whats_new.is_some() {
+        } else if let Some(pal) = self.palette.as_mut() {
+            pal.query.push_str(text);
+            pal.refilter();
+            self.palette_scroll = 0;
+        } else if self.stats.is_some() && !self.sidebar.focused {
+        } else if let Some(m) = self.branches.as_mut() {
+            m.type_text(text);
+        } else {
+            return false;
+        }
+        self.redraw();
+        true
+    }
+
+    /// Composed or pasted text for the terminal search box. Returns true if it is open.
+    fn search_text(&mut self, text: &str) -> bool {
+        let Some(s) = self.search.as_mut() else { return false };
+        s.query.push_str(&input::one_line(text));
+        self.update_search();
+        true
     }
 
     fn cmd_shortcut(&mut self, ev: &KeyEvent) {
@@ -5812,7 +5821,7 @@ impl App {
                     },
                     Some("pastetext") => {
                         let t = it.collect::<Vec<_>>().join(" ").replace("\\n", "\n");
-                        self.paste_text(&t);
+                        self.paste_from(&clipboard::Paste::Text(t));
                     },
                     // New tab with the home screen, in DIR if provided.
                     Some("session") => self.new_home_tab(it.next().map(PathBuf::from)),

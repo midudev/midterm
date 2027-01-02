@@ -988,15 +988,11 @@ impl Prefs {
         *scroll = (*scroll as i64 - lines as i64).clamp(0, max) as usize;
     }
 
-    /// For IME: committed text while filtering a picker list.
-    pub fn type_text(&mut self, text: &str) -> bool {
-        match self.picker.as_mut() {
-            Some(p) => {
-                p.query.push_str(text);
-                p.refilter();
-                true
-            },
-            None => false,
+    /// Composed or pasted text: filters the open picker list, if any.
+    pub fn type_text(&mut self, text: &str) {
+        if let Some(p) = self.picker.as_mut() {
+            p.query.push_str(text);
+            p.refilter();
         }
     }
 }

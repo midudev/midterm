@@ -232,14 +232,17 @@ impl BranchMenu {
             },
             _ if mods.super_key() || mods.control_key() => return None,
             _ => match ev.text.as_deref() {
-                Some(s) if !s.is_empty() && !s.chars().any(char::is_control) => {
-                    self.query.push_str(s);
-                    self.refilter();
-                },
+                Some(s) if !s.is_empty() && !s.chars().any(char::is_control) => self.type_text(s),
                 _ => return Some(Intent::None),
             },
         }
         Some(Intent::Redraw)
+    }
+
+    /// Adds typed, composed, or pasted text to the filter.
+    pub fn type_text(&mut self, text: &str) {
+        self.query.push_str(text);
+        self.refilter();
     }
 
     pub fn contains(&self, x: f32, y: f32) -> bool {
@@ -486,8 +489,7 @@ mod tests {
         assert!(m.error.is_none() && m.query == "zzz" && m.results.is_empty());
         let mut m = BranchMenu::new(1, 1, Rect::default(), Ok(branches));
         assert_eq!(m.results.len(), 30);
-        m.query = "ture-2".into();
-        m.refilter();
+        m.type_text("ture-2");
         assert!(m.results.len() >= 10);
         assert_eq!(m.branches[m.results[0]].name, "feature-2");
         m.query.clear();

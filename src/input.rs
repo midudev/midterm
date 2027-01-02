@@ -239,6 +239,12 @@ pub fn command_bytes(shell: &str, cmd: &str, run: bool, mode: TermMode) -> Optio
     Some(bytes)
 }
 
+/// Composed or pasted text for a single-line field: outer line breaks are dropped and the rest,
+/// like any other control character, become spaces.
+pub fn one_line(text: &str) -> String {
+    text.trim_matches(['\r', '\n']).replace("\r\n", " ").replace(char::is_control, " ")
+}
+
 /// Escaped, space-separated paths (dropped files or files copied in Finder).
 /// Skips paths containing control characters to prevent command injection in PTYs without bracketed paste.
 pub fn quote_paths(paths: &[std::path::PathBuf], _shell: &str) -> String {
@@ -366,5 +372,12 @@ mod tests {
         assert_eq!(shell_quote("/tmp/a b"), "'/tmp/a b'");
         assert_eq!(shell_quote("/tmp/ok.txt"), "/tmp/ok.txt");
         assert_eq!(shell_quote(r"/tmp/a\"), r"'/tmp/a'\\''");
+    }
+
+    #[test]
+    fn text_for_a_single_line_field() {
+        assert_eq!(one_line("cargo test\n"), "cargo test");
+        assert_eq!(one_line("\r\none\r\ntwo\nthree\t4\x1b"), "one two three 4 ");
+        assert_eq!(one_line(" ñandú 👍 "), " ñandú 👍 ");
     }
 }
