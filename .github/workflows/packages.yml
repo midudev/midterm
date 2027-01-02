@@ -1,17 +1,17 @@
-# Lo que se distribuye en Linux (.deb, .rpm, Arch, AppImage y .tar.gz) y Windows (.exe y .msi), para
-# x86_64 y arm64, sin firmar.
+# Distributed packages for Linux (.deb, .rpm, Arch, AppImage, and .tar.gz) and Windows (.exe and
+# .msi), for x86_64 and arm64, unsigned.
 #
-# - En una rama release/vX.Y.Z, que sube scripts/release.sh antes de crear la etiqueta: los recoge
-#   release.yml, que los firma y los adjunta a la release. Así se compila mientras el Mac prueba y
-#   notariza, y un fallo no gasta la versión.
-# - En main, para dejar compilado el programa: una release solo cambia la versión, así que su rama
-#   compila src/bin/midterm.rs y enlaza.
-# - A mano (Actions → Packages → Run workflow): se quedan como artefactos del run.
+# - On a release/vX.Y.Z branch pushed by scripts/release.sh before creating the tag: picked up by
+#   release.yml, which signs and attaches them to the release. This builds while the Mac tests and
+#   notarizes, and a failure does not burn the version.
+# - On main, to keep the program prebuilt: a release only bumps the version, so its branch only
+#   compiles src/bin/midterm.rs and links.
+# - Manually (Actions → Packages → Run workflow): kept as workflow run artifacts.
 #
-# Nada de aquí restaura la caché de Actions: cualquier job de main puede escribir en ella, y lo que
-# saliera de ahí acabaría firmado (ver scripts/ci.test.js). Se reutiliza lo que compiló este mismo
-# flujo en main (ver release-build). Las pruebas van en otros flujos, con caché, porque un job puede
-# cambiar los artefactos de su propia ejecución.
+# Nothing here restores the Actions cache: any job on main can write to it, and anything pulled from
+# it would end up signed (see scripts/ci.test.js). Builds reuse what this same workflow compiled on
+# main (see release-build). Tests run in separate workflows, with cache, because a job can alter its
+# own run's artifacts.
 name: Packages
 
 on:
@@ -29,10 +29,10 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: never
-  # Con qué se compila lo que se distribuye.
+  # Rust version used to compile distributed builds.
   RUST_VERSION: "1.101.0"
-  # La hace lld (-C linker-plugin-lto), que guarda en target/lto-cache lo ya optimizado y solo repite lo que
-  # cambia. Tarda la tercera parte que la completa, con el mismo caudal.
+  # Performed by lld (-C linker-plugin-lto), which caches already-optimized modules in
+  # target/lto-cache and only re-optimizes what changed. A third of full LTO time, same throughput.
   CARGO_PROFILE_PRODUCTION_LTO: thin
 
 jobs:
@@ -49,8 +49,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
-      # glibc 2.35, la más antigua que se admite: así los binarios valen en las distribuciones
-      # posteriores. Ver scripts/package-linux.sh y docs/linux.md.
+      # glibc 2.35, the oldest supported version, so binaries run on newer distributions.
+      # See scripts/package-linux.sh and docs/linux.md.
       IMAGE: ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
       TOOLCHAIN: 1.101.0-${{ matrix.arch }}-unknown-linux-gnu
       CARGO_BUILD_TARGET: ${{ matrix.arch }}-unknown-linux-gnu
@@ -59,8 +59,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # El contenedor solo compila, empaqueta y prueba. Lo demás se baja fuera. Arranca antes que nada:
-      # con el disco ocupado tarda 16 s en vez de 3.
+      # The container only compiles, packages, and tests. Everything else is fetched outside. Starts
+      # first: under disk contention it takes 16 s instead of 3.
       - name: Start Ubuntu 22.04
         run: |
           mkdir -p ~/.cargo/registry ~/.rustup/toolchains
@@ -80,7 +80,7 @@ jobs:
             run: |
               docker exec build sh -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends \
                 build-essential pkg-config curl ca-certificates libfontconfig-dev libfreetype-dev libssl-dev >/dev/null'
-              # Con la fecha de hoy, cargo cree que han cambiado y recompila lo que las usa.
+              # With today's timestamps, cargo thinks they changed and recompiles dependents.
               docker exec build sh -c 'find /usr/lib/*-linux-gnu -exec touch -h -d 2020-01-01 {} +'
           - name: Install the Rust version of the releases
             run: rustup toolchain install "$TOOLCHAIN" --profile minimal --no-self-update
@@ -94,7 +94,7 @@ jobs:
             run: |
               docker exec build cargo build --profile production --locked
               docker exec build install -D "target/$CARGO_BUILD_TARGET/production/midterm" target/production/midterm
-              # La escribe solo para root, y hay que guardarla.
+              # Written readable only by root, and we need to archive it.
               docker exec build chmod -R a+rX target/lto-cache
           - name: Install what packaging and its tests need
             run: |
@@ -119,7 +119,7 @@ jobs:
           - name: Pack this build for the next ones
             if: github.ref == 'refs/heads/main'
             run: scripts/pack-release-build.sh release-build-linux-${{ matrix.arch }} target/production "target/$CARGO_BUILD_TARGET/production"
-          # Si algo de este trabajo falla, release.yml no coge nada de él.
+          # If anything in this job fails, release.yml will not pick up anything from it.
           - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
             if: github.ref != 'refs/heads/main'
             with:
@@ -159,13 +159,13 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
-      # El disco local del runner: desempaqueta las dependencias en 7 s, no en 30.
+      # Local runner disk: unpacks dependencies in 7 s instead of 30.
       CARGO_HOME: D:\cargo
     defaults:
       run:
         shell: pwsh
     steps:
-      # actions/checkout tarda aquí 14 s, contando lo que limpia al acabar.
+      # actions/checkout takes 14 s here, including post-job cleanup.
       - name: Check out
         shell: bash
         env:
@@ -181,7 +181,7 @@ jobs:
           - name: Install the Rust version of the releases
             run: |
               $toolchain = "$env:RUST_VERSION-${{ matrix.target }}"
-              # La imagen suele traer la última estable. Si es la misma, se ahorran 12 s.
+              # The image usually ships with the latest stable. If it matches, skip install (saves 12 s).
               $stable = "stable-${{ matrix.target }}"
               $manifest = "$(rustup show home)/toolchains/$stable/lib/rustlib/multirust-channel-manifest.toml"
               if ((Test-Path $manifest) -and (Select-String -Quiet -SimpleMatch "version = `"$env:RUST_VERSION (" $manifest)) {
@@ -211,7 +211,7 @@ jobs:
               scripts/pack-release-build.sh release-build-windows-${{ matrix.arch }}
               target/production target/${{ matrix.target }}/production
 
-      # Si algo de este trabajo falla, release.yml no coge nada de él.
+      # If anything in this job fails, release.yml will not pick up anything from it.
       - parallel:
           - name: Install and remove the MSI
             run: ./scripts/test-windows.ps1 -Arch ${{ matrix.arch }} -Installer

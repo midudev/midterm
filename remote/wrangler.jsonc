@@ -1,5 +1,5 @@
-// Relé del control remoto de midterm (ver README.md). `npx wrangler deploy` lo publica en
-// https://midterm-remote.<tu-subdominio>.workers.dev.
+// Relay for midterm remote control (see README.md). `npx wrangler deploy` publishes it at
+// https://midterm-remote.<your-subdomain>.workers.dev.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "midterm-remote",
@@ -9,14 +9,14 @@
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
-    // Solo las salas pasan por el Worker; la web se sirve directa (y sin gastar peticiones).
+    // Only room paths hit the Worker; the web app is served directly (without counting as Worker requests).
     "run_worker_first": ["/ws/*"],
     "not_found_handling": "single-page-application"
   },
   "durable_objects": {
     "bindings": [{ "name": "ROOMS", "class_name": "Room" }]
   },
-  // Conexiones y tráfico por IP (ver «Límites» en README.md). El `namespace_id` es único en la cuenta.
+  // Connections and traffic per IP (see "Limits" in README.md). `namespace_id` is unique per account.
   "ratelimits": [
     { "name": "CONNECTS", "namespace_id": "75011", "simple": { "limit": 60, "period": 60 } },
     { "name": "TRAFFIC", "namespace_id": "75012", "simple": { "limit": 30000, "period": 60 } }

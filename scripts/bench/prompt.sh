@@ -1,5 +1,5 @@
 #!/bin/bash
-# Prueba el prompt real en un tmux aislado. Git espera hasta que la prueba le deja seguir.
+# Tests the real prompt in an isolated tmux session. Git waits until the test lets it proceed.
 set -eu
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 fixture=$(mktemp -d /tmp/midterm-prompt.XXXXXX)
@@ -45,7 +45,7 @@ wait_for() {
 }
 run() { mux send-keys -l -- "$1" \; send-keys Enter; }
 
-# En una ventana estrecha solo caben la carpeta y la rama en la primera fila.
+# In a narrow window only the directory and branch fit on the first row.
 for width in 100 28; do
   touch "$fixture_home/hold"
   rm -f "$fixture_home/started"
@@ -56,7 +56,7 @@ for width in 100 28; do
   wait_for contains 'print -r -- abcd'
   before=$(cursor)
   [[ $before == '14 '* ]]
-  # El fichero hold sigue bloqueando Git hasta comprobar la edición.
+  # The hold file keeps blocking Git until the edit is verified.
   ! contains feature-async || exit 1
   rm "$fixture_home/hold"
   wait_for contains feature-async
@@ -69,11 +69,11 @@ for width in 100 28; do
   run X
   wait_for test -e "$fixture_home/started"
   screen | grep -qx 'abXcd'
-  # En el prompt siguiente se usa la caché y ya se pueden ocupar más filas.
+  # On the next prompt the cache is used and more rows can be occupied.
   mux send-keys C-l
   wait_for contains '±1'
   contains feature-async
-  # El descarte de una consulta de la carpeta anterior es independiente del ancho.
+  # Discarding a query from the previous directory is independent of width.
   if (( width == 100 )); then
     rm -f "$fixture_home/scanned-home"
     run 'cd ..'

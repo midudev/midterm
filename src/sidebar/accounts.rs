@@ -4,7 +4,7 @@ use crate::i18n::tf;
 use crate::usage::{Credits, CreditsState, Pace, Period, Quota, Sample};
 
 const SMALL: u8 = font::UI | font::SMALL;
-/// Alto de la gráfica de consumo de la tarjeta, en líneas de la interfaz.
+/// Height of the card's usage chart, in UI lines.
 const CHART: f32 = 3.4;
 const DAY: u64 = 24 * 60 * 60;
 
@@ -12,7 +12,7 @@ fn tint(theme: &crate::config::Theme, quota: Option<Quota>) -> Color {
     level(theme, quota.map(|w| w.left))
 }
 
-/// El color de lo que queda, en porcentaje: rojo hasta el 10 %, amarillo hasta el 25 %.
+/// Color for remaining quota percentage: red up to 10%, yellow up to 25%.
 fn level(theme: &crate::config::Theme, left: Option<u8>) -> Color {
     match left {
         None => theme.muted,
@@ -22,21 +22,20 @@ fn level(theme: &crate::config::Theme, left: Option<u8>) -> Color {
     }
 }
 
-/// Diferencia con UTC y día de la semana (0, el domingo) del instante `t` en hora local.
+/// UTC offset and day of week (0 = Sunday) for timestamp `t` in local time.
 fn local_day(t: u64) -> (i64, usize) {
     let Some(t) = crate::restore::local_date(t) else { return (0, 0) };
     (i64::from(t.offset().seconds()), t.weekday().to_sunday_zero_offset() as usize)
 }
 
-/// Las medianoches (hora local) entre `from` y `to`, con el día de la semana que empieza en
-/// cada una.
+/// Local-time midnights between `from` and `to`, paired with the weekday starting at each.
 fn midnights(from: u64, to: u64) -> Vec<(u64, usize)> {
     let mut out = Vec::new();
     let mut t = from;
     while out.len() < 40 {
         let offset = local_day(t).0;
         let next = t as i64 + DAY as i64 - (t as i64 + offset).rem_euclid(DAY as i64);
-        // Si entre medias cambia la hora (verano, invierno), la medianoche se mueve con ella.
+        // Adjust midnight if a DST transition occurs in between.
         let next = (next + offset - local_day(next as u64).0) as u64;
         if next <= t || next >= to {
             break;
@@ -47,8 +46,7 @@ fn midnights(from: u64, to: u64) -> Vec<(u64, usize)> {
     out
 }
 
-/// Cada columna de píxeles que cruza la polilínea `points` (de x creciente): su x y lo más
-/// alto y lo más bajo por donde pasa en ella.
+/// For each pixel column crossed by polyline `points` (increasing x): its x and vertical min/max.
 fn columns(points: &[(f32, f32)]) -> Vec<(f32, f32, f32)> {
     let Some(first) = points.first() else { return Vec::new() };
     let x0 = first.0.floor();
@@ -72,10 +70,10 @@ fn columns(points: &[(f32, f32)]) -> Vec<(f32, f32, f32)> {
     out
 }
 
-/// La gráfica del periodo en `plot`, de cuando empezó a cuando se renueva: lo gastado según las
-/// lecturas hasta `at` (línea y área, del color de su nivel) y, punteado, adónde lleva el ritmo
-/// medio. Si se acaba antes de renovarse, el tramo sin cuota queda en rojo. En los semanales,
-/// la inicial de cada día en `labels` (la y de su fila).
+/// Draws the period chart in `plot`, from start to reset: usage samples up to `at` (line and
+/// shaded area colored by remaining level) and a dotted projection of the average pace. If quota
+/// runs out before reset, the depleted span is shaded red. For weekly periods, draws each day's
+/// initial at y-coordinate `labels`.
 #[allow(clippy::too_many_arguments)]
 fn draw_chart(
     ctx: &mut Ctx,
@@ -100,7 +98,7 @@ fn draw_chart(
     let right = plot.x + plot.w;
     let weekly = quota.period == Period::Week;
 
-    // Una raya por día (en los mensuales, por semana) y, si se acaba antes, el tramo sin cuota.
+    // One grid line per day (per week for monthly) and, if depleted early, the empty span.
     let marks = midnights(start, end);
     for &(m, wday) in &marks {
         if weekly || wday == 1 {
@@ -111,7 +109,7 @@ fn draw_chart(
         let x = px(out).round();
         ctx.rect(L_TOP, Rect::new(x, plot.y, right - x, plot.h), theme.error.alpha(0.1));
     }
-    // El tope, a trazos, y la base.
+    // Dashed cap line and baseline.
     let dash = (3.0 * s).round();
     let mut x = plot.x;
     while x < right {
@@ -120,7 +118,7 @@ fn draw_chart(
     }
     ctx.frame.rect(L_TOP, plot.x, base - line, plot.w, line, theme.fg.alpha(0.12));
 
-    // Lo gastado: al empezar el periodo, nada; luego, cada lectura.
+    // Usage curve: starts at 0 at period start, followed by each sample.
     let used = 100 - quota.left;
     let mut points = vec![(px(start), base)];
     points.extend(history.iter().filter(|&&(t, _)| t > start && t <= at).map(|&(t, u)| (px(t), py(u))));
@@ -137,7 +135,7 @@ fn draw_chart(
         ctx.rounded(L_TOP, r, stroke / 2.0, color);
     }
 
-    // Adónde lleva el ritmo: puntos desde la última lectura.
+    // Projected pace: dotted line from the latest sample.
     let (ax, ay) = (px(at), py(used));
     let target = match pace {
         Some(Pace::Lasts(by_end)) => Some((px(end), py(by_end), theme.muted)),
@@ -169,7 +167,7 @@ fn draw_chart(
     if !weekly {
         return;
     }
-    // La inicial de cada día bajo su tramo (la de hoy, más clara); las que no caben, fuera.
+    // Day initials under each span (today brighter); omit any that don't fit.
     let letters: Vec<char> = t(S::UsageDays).chars().collect();
     let mut bounds = vec![(start, local_day(start).1)];
     bounds.extend(marks);
@@ -188,8 +186,8 @@ fn draw_chart(
     }
 }
 
-/// `minor` unidades de `currency` (céntimos con `exponent` 2) como escribe el dinero el idioma:
-/// `pattern` con `¤` en el sitio del símbolo y `point` como separador decimal.
+/// Formats `minor` units of `currency` (e.g. cents when `exponent` is 2) according to locale rules:
+/// `pattern` places the currency symbol at `¤` and uses `point` as the decimal separator.
 fn money_in(minor: u64, exponent: u8, currency: &str, pattern: &str, point: &str) -> String {
     let unit = 10u64.pow(exponent.into());
     let mut n = (minor / unit).to_string();
@@ -209,7 +207,7 @@ fn money(minor: u64, credits: &Credits) -> String {
     money_in(minor, credits.exponent, &credits.currency, t(S::UsageMoney), t(S::UsageDecimal))
 }
 
-/// Alto del apartado de los créditos de uso al pie de la tarjeta.
+/// Height of the usage credits section at the bottom of the card.
 fn credits_height(ctx: &Ctx, credits: &Credits) -> f32 {
     let u = ctx.fonts.cell(font::UI).h;
     let gap = (u * 0.45).round();
@@ -218,8 +216,8 @@ fn credits_height(ctx: &Ctx, credits: &Credits) -> f32 {
     gap + line + gap + u + gap + track + ctx.fonts.cell(SMALL).h
 }
 
-/// Los créditos de uso (lo que se paga aparte del plan) desde `y`: si pagan, cuánto se ha
-/// gastado del límite de este mes y, si se sabe, cuánto queda.
+/// Draws the usage credits section (pay-as-you-go beyond the plan) starting at `y`: status,
+/// spend against this month's limit, and remaining balance if known.
 fn draw_credits(ctx: &mut Ctx, credits: &Credits, x: f32, right: f32, y: f32, surface: Color) {
     let theme = ctx.theme;
     let s = ctx.scale;
@@ -259,7 +257,7 @@ fn draw_credits(ctx: &mut Ctx, credits: &Credits, x: f32, right: f32, y: f32, su
         Some(limit) => tf(S::UsageCreditsOf, &[&money(credits.used, credits), &money(limit, credits)]),
         None => tf(S::UsageCreditsNoLimit, &[&money(credits.used, credits)]),
     };
-    // Lo que queda: el saldo si el servicio lo da; sin saldo, nada.
+    // Remaining balance if reported by the service; omitted otherwise.
     let left = match (credits.balance, state) {
         (Some(balance), _) => Some(balance),
         (None, CreditsState::Empty) => Some(0),
@@ -274,8 +272,8 @@ fn draw_credits(ctx: &mut Ctx, credits: &Credits, x: f32, right: f32, y: f32, su
     ctx.text(L_TOP, x, ty, &spent, theme.muted, SMALL);
 }
 
-/// Primero las cuentas de los agentes abiertos y las que dicen cuánto les queda; el resto,
-/// detrás (se llega a ellas desplazando la fila).
+/// Orders accounts of open agents and those reporting quota first; the rest follow (reachable by
+/// scrolling the strip).
 fn rank(account: &Account, open: &[Agent]) -> u8 {
     match (open.contains(&account.agent), account.quota.is_some()) {
         (true, true) => 0,
@@ -285,27 +283,27 @@ fn rank(account: &Account, open: &[Agent]) -> u8 {
     }
 }
 
-/// La fila de cuentas: un hueco por agente, desplazable en horizontal si no caben todos.
+/// Account strip: one slot per agent, horizontally scrollable when they don't all fit.
 #[derive(Default)]
 pub(super) struct Strip {
-    /// Las cuentas, en el orden en que se dibujaron.
+    /// Accounts in the order they were drawn.
     order: Vec<Agent>,
-    /// Desplazamiento desde el principio de la fila, en píxeles.
+    /// Horizontal scroll offset from the start of the strip, in pixels.
     scroll: f32,
-    /// Lo que se puede desplazar como mucho (0 si caben todas).
+    /// Maximum scroll offset (0 when all accounts fit).
     max: f32,
-    /// De un hueco al siguiente.
+    /// Distance from one slot to the next.
     step: f32,
     slot: f32,
-    /// Ancho máximo de cada desvanecido de los bordes.
+    /// Maximum width of each edge fade gradient.
     fade: f32,
-    /// Lo que se ve de la fila.
+    /// Visible bounds of the strip.
     view: Rect,
 }
 
 impl Strip {
-    /// Rueda o gesto sobre la fila: la desplaza en horizontal, venga de lado o de arriba abajo.
-    /// `None` si el puntero no está encima; si no, si se ha movido.
+    /// Wheel or scroll gesture over the strip: scrolls horizontally from either horizontal or
+    /// vertical deltas. Returns `None` if pointer is outside, otherwise whether it moved.
     pub(super) fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32) -> Option<bool> {
         if !self.view.contains(x, y) {
             return None;
@@ -317,8 +315,8 @@ impl Strip {
         Some(moved)
     }
 
-    /// La cuenta que va tras `from` (antes, con `back`), dando la vuelta; desplaza la fila
-    /// para que se vea.
+    /// Returns the account after `from` (or before when `back` is true), wrapping around and
+    /// scrolling the strip to reveal it.
     pub(super) fn next(&mut self, from: Option<Agent>, back: bool) -> Option<Agent> {
         let n = self.order.len();
         let i = from.and_then(|a| self.order.iter().position(|&v| v == a));
@@ -333,22 +331,22 @@ impl Strip {
         Some(self.order[next])
     }
 
-    /// Desplaza lo justo para que se vea entera la cuenta de `agent`.
+    /// Scrolls just enough to bring `agent`'s slot fully into view.
     pub(super) fn show(&mut self, agent: Agent) {
         if let Some(i) = self.order.iter().position(|&v| v == agent) {
             self.reveal(i);
         }
     }
 
-    /// Desplaza lo justo para que el hueco `i` se vea entero, fuera de los desvanecidos.
+    /// Scrolls just enough so slot `i` is fully visible outside the edge fades.
     fn reveal(&mut self, i: usize) {
         let x = i as f32 * self.step;
         let lo = x + self.slot + self.fade - self.view.w;
         self.scroll = self.scroll.min(x - self.fade).max(lo).clamp(0.0, self.max);
     }
 
-    /// Opacidad en la x de la pantalla `x`: se desvanece hacia cada borde detrás del que quedan
-    /// cuentas, tanto más cuanto más queda escondido (como el título de una pestaña que no cabe).
+    /// Opacity at screen x-coordinate `x`: fades toward each edge that still has hidden accounts,
+    /// proportional to how much overflows (like a clipped tab title).
     fn alpha(&self, x: f32) -> f32 {
         let (l, r) = (self.view.x, self.view.x + self.view.w);
         let (fl, fr) = (self.fade.min(self.scroll), self.fade.min(self.max - self.scroll));
@@ -368,11 +366,10 @@ impl Strip {
 }
 
 impl Sidebar {
-    /// La fila de cuentas, encima del pie. Cada agente con sesión, con su logo como en las
-    /// pestañas y, si se sabe, un anillo en la esquina con lo que le queda esta semana (o este
-    /// mes, si su plan no tiene límite semanal); la tarjeta con el detalle sale al pasar por
-    /// encima o al elegirla con el tabulador. Las que no caben quedan detrás de un desplazamiento
-    /// horizontal, desvanecidas contra el borde.
+    /// Draws the account strip above the footer. Each signed-in agent shows its logo (matching tab
+    /// logos) and, when known, a corner ring for remaining weekly quota (or monthly if the plan has
+    /// no weekly cap); hovering or cycling with Tab opens the detail card. Overflowing accounts
+    /// scroll horizontally and fade against the edges.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_accounts(
         &mut self,
@@ -406,7 +403,7 @@ impl Sidebar {
         let (l, r) = (view.x, view.x + view.w);
         let logo = (14.0 * s).round();
         let y = (view.y + (view.h - slot) / 2.0).round();
-        // La cuenta bajo el ratón manda sobre la elegida con el teclado.
+        // Hovered account takes precedence over the keyboard-selected one.
         let hovered = match self.hover {
             Some(Hit::Account(a)) => Some(a),
             _ => None,
@@ -422,7 +419,7 @@ impl Sidebar {
             }
             let fade = |px: f32| strip.alpha(px);
             let mid = fade(x + slot / 2.0);
-            // Lo que se ve del hueco: el resto queda tras el borde.
+            // Visible slice of the slot: the rest is clipped behind the edge.
             let seen = Rect::new(x.max(l), y, (x + slot).min(r) - x.max(l), slot);
             let hit = Hit::Account(account.agent);
             let selected = self.account == Some(account.agent);
@@ -431,7 +428,7 @@ impl Sidebar {
             if lit {
                 ctx.rounded(L_PANE_UI, seen, (6.0 * s).round(), under.alpha(mid));
             }
-            // Como las pestañas de fondo: las cuentas que no se usan, apagadas.
+            // Like background tabs: unused accounts are dimmed.
             let used = rank(account, open) < 3;
             let (ink, own) = if lit || used { (theme.fg, 1.0) } else { (theme.muted, 0.8) };
             let lx = (x + (slot - logo) / 2.0).round();
@@ -444,9 +441,8 @@ impl Sidebar {
                 ctx.frame.glyph_fade(L_PANE_UI, &g, lx, ly, theme.fg.alpha(own), fade);
             }
             if let Some(quota) = account.quota {
-                // En la esquina de arriba a la derecha, un anillo con lo que queda: el arco, del
-                // color de su nivel, sobre la pista entera. Lo separa del logo un hueco del
-                // color de debajo, como la insignia de las pestañas.
+                // Top-right corner ring showing remaining quota: level-colored arc over the full
+                // track, separated from the logo by a background-colored cutout like tab badges.
                 let d = (10.0 * s).round();
                 let cut = d + 2.0 * (1.5 * s).round().max(1.0);
                 let (mx, my) = ((lx + logo).round(), ly.round());
@@ -469,7 +465,7 @@ impl Sidebar {
             self.account = None;
         }
         if let Some(account) = detail {
-            // La que sale solo por el ratón no recoge clics: desaparece en cuanto se va.
+            // Hover-only cards do not capture clicks: they dismiss as soon as the pointer leaves.
             let pinned = hovered != Some(account.agent);
             self.draw_account_detail(ctx, row, account, bg, pinned);
         }
@@ -488,7 +484,7 @@ impl Sidebar {
         let hero = font::UI | font::HERO;
         let big = ctx.fonts.cell(hero);
         let mut rows = if quota.is_some() { u + big.h + small + gap * 3.0 + 4.0 * s } else { 2.0 * u + gap };
-        // Debajo, la gráfica del periodo (si se sabe cuándo empezó) y adónde lleva el ritmo.
+        // Below: period chart (when start time is known) and projected pace.
         let chart = quota.filter(|q| q.start().is_some());
         let at = account.history.last().map_or_else(crate::restore::now_secs, |r| r.0);
         let pace = chart.and_then(|q| q.pace(at));
@@ -631,7 +627,7 @@ mod tests {
     fn the_strip_scrolls_sideways_within_its_bounds() {
         let mut s = strip(8);
         assert_eq!(s.wheel(500.0, 10.0, -40.0, 0.0), None);
-        // Un gesto vertical también la mueve; no pasa de los extremos.
+        // Vertical scroll also moves it; clamped to both ends.
         assert_eq!(s.wheel(10.0, 10.0, 0.0, -40.0), Some(true));
         assert_eq!(s.scroll, 40.0);
         assert_eq!(s.wheel(10.0, 10.0, -1000.0, 0.0), Some(true));

@@ -1,12 +1,12 @@
-//! Tema de un agente cuando no lo pone en el título de la pestaña:
+//! Topic of an agent when it does not set one in the tab title:
 //!
-//! - **Claude Code** empezado con `/goal`: Claude Code solo resume el tema de los mensajes
-//!   normales; con un comando se queda en «Claude Code». El objetivo está en su transcripción
-//!   (`~/.claude/projects/<carpeta>/<sesión>.jsonl`), como salida del comando:
+//! - **Claude Code** started with `/goal`: Claude Code only summarizes the topic of normal
+//!   messages; with a slash command it stays on "Claude Code". The goal is in its transcript
+//!   (`~/.claude/projects/<folder>/<session>.jsonl`), as command output:
 //!   `<local-command-stdout>Goal set: …</local-command-stdout>`.
-//! - **Antigravity** (`agy`): genera un título resumido para cada conversación y lo guarda en
-//!   `~/.gemini/antigravity*/conversation_summaries.db` (`title`). Cada proceso mantiene abierto
-//!   `presence/<id>.lock`, que dice qué conversación lleva esa pestaña.
+//! - **Antigravity** (`agy`): generates a short title for each conversation and stores it in
+//!   `~/.gemini/antigravity*/conversation_summaries.db` (`title`). Each process holds open
+//!   `presence/<id>.lock`, which identifies which conversation that tab is running.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -14,25 +14,25 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::restore;
 
-/// Cada cuánto se mira, como mucho: se pregunta con cada salida del panel.
+/// Maximum polling frequency: checked on each pane output.
 const EVERY: Duration = Duration::from_secs(2);
-/// Lo que se lee de una vez como mucho. La transcripción de una sesión larga ocupa megas y se lee
-/// en el hilo principal: el resto, en las siguientes veces.
+/// Maximum bytes read at once. A long session transcript is megabytes and is read on the main
+/// thread: the rest is read on subsequent ticks.
 const CHUNK: u64 = 4 << 20;
 
-/// El aviso es el texto entero de un mensaje (`"content":"…"` o `"text":"…"`): las comillas
-/// lo distinguen del mismo texto citado dentro de otro (en una herramienta, escapado: `\"`).
+/// The notice is the entire text of a message (`"content":"…"` or `"text":"…"`): the quotes
+/// distinguish it from the same text quoted inside another message (in a tool, escaped as `\"`).
 const START: &[u8] = b"\":\"<local-command-stdout>Goal set: ";
 const END: &[u8] = b"</local-command-stdout>\"";
 
-/// Largo máximo del tema, en caracteres (la pestaña lo recorta antes con «…»).
+/// Maximum topic length in characters (the tab truncates it earlier with "…").
 const MAX_CHARS: usize = 120;
 
-/// Marca (tamaño y fecha) de `conversation_summaries.db` y su `-wal` para no consultar SQLite
-/// cuando nada ha cambiado.
-type DbStamp = [(u64, u128); 2];
+/// Stamp (size and mtime) of `conversation_summaries.db` and its `-wal` to avoid querying SQLite
+/// when nothing has changed.
+pub(crate) type DbStamp = [(u64, u128); 2];
 
-/// Petición para leer en segundo plano el título de una conversación de Antigravity.
+/// Request to read an Antigravity conversation title in the background.
 pub struct AgyQuery {
     pub id: String,
     pub db: PathBuf,
@@ -44,42 +44,42 @@ struct AgyState {
     pending: bool,
 }
 
-/// Lo que se sabe del tema del agente de un panel (Claude Code `/goal` o resumen de Antigravity).
+/// Known topic of a pane's agent (Claude Code `/goal` or Antigravity summary).
 #[derive(Default)]
 pub struct GoalWatch {
-    /// Sesión de Claude Code (su id) y transcripción que se lee, y hasta dónde se ha leído.
+    /// Claude Code session (id), its transcript path, and how far it has been read.
     session: Option<(String, PathBuf, u64)>,
-    /// Conversación activa de Antigravity.
+    /// Active Antigravity conversation.
     agy: Option<AgyState>,
     goal: Option<String>,
     last: Option<Instant>,
 }
 
 impl GoalWatch {
-    /// El último tema conocido, ya en una línea.
+    /// Latest known topic, formatted as a single line.
     pub fn goal(&self) -> Option<&str> {
         self.goal.as_deref()
     }
 
-    /// ¿Toca volver a mirar? (ver `EVERY`).
+    /// Whether it is time to check again (see `EVERY`).
     pub fn due(&self) -> bool {
         self.last.is_none_or(|t| t.elapsed() >= EVERY)
     }
 
-    /// Ya no hay un agente seguido en el panel. Devuelve `true` si había tema.
+    /// No tracked agent remains in the pane. Returns `true` if there was a topic.
     pub fn forget(&mut self) -> bool {
         let had = self.goal.is_some();
         *self = GoalWatch { last: self.last, ..Default::default() };
         had
     }
 
-    /// Lee lo nuevo de la transcripción de la sesión de Claude Code de estos procesos (los del
-    /// primer plano del panel). Devuelve `true` si cambia el objetivo.
+    /// Reads new data from the Claude Code session transcript for these processes (the pane's
+    /// foreground processes). Returns `true` if the goal changed.
     pub fn refresh(&mut self, pids: &[i32]) -> bool {
         self.last = Some(Instant::now());
         self.agy = None;
         let Some((id, cwd)) = session(pids) else { return self.forget() };
-        // Otra sesión (`/clear`, `/resume`) o aún sin transcripción: se busca la suya.
+        // Different session (`/clear`, `/resume`) or no transcript yet: look up its transcript.
         if self.session.as_ref().is_none_or(|(s, _, _)| *s != id) {
             let before = self.goal.take();
             self.session = transcript(&id, cwd.as_deref()).map(|path| (id, path, 0));
@@ -99,9 +99,9 @@ impl GoalWatch {
         }
     }
 
-    /// Comprueba qué conversación lleva el proceso `agy` del panel. Devuelve si ha cambiado el
-    /// tema ya visible (al cambiar de conversación o cerrarla) y, si hace falta consultar SQLite,
-    /// la petición para lanzarla en otro hilo (`read_antigravity`).
+    /// Checks which conversation the pane's `agy` process is running. Returns whether the visible
+    /// topic changed (when switching or closing a conversation) and, if SQLite needs querying, the
+    /// request to dispatch on a background thread (`read_antigravity`).
     pub fn refresh_antigravity(&mut self, pids: &[i32]) -> (bool, Option<AgyQuery>) {
         self.last = Some(Instant::now());
         self.session = None;
@@ -126,8 +126,8 @@ impl GoalWatch {
         }
     }
 
-    /// Recibe el título leído en otro hilo para la conversación `id` de Antigravity.
-    /// Devuelve `true` si cambia el tema del panel.
+    /// Receives the title read on another thread for Antigravity conversation `id`.
+    /// Returns `true` if the pane topic changed.
     pub fn apply_antigravity(&mut self, id: &str, title: Option<String>) -> bool {
         let Some(st) = self.agy.as_mut().filter(|s| s.id == id) else {
             return false;
@@ -143,29 +143,24 @@ impl GoalWatch {
     }
 }
 
-/// Lee el título de la conversación en `conversation_summaries.db` (en solo lectura, viendo el
-/// `-wal`). Pensada para llamarse en segundo plano.
+/// Reads the conversation title from `conversation_summaries.db` (read-only, including the
+/// `-wal`). Intended to be called in the background.
 pub fn read_antigravity(q: &AgyQuery) -> Option<String> {
     if !restore::valid_id(&q.id) {
         return None;
     }
-    let uri = format!("file:{}?mode=ro", q.db.display());
     let sql = format!("select title from conversation_summaries where conversation_id = '{}' limit 1", q.id);
-    let out = crate::os::sqlite()
-        .args([&uri, &sql])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() || out.stdout.is_empty() {
-        return None;
-    }
-    let rows: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).ok()?;
+    let rows: Vec<serde_json::Value> = crate::os::sqlite_rows(&q.db, &sql)?;
     rows.first()?.get("title")?.as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string)
 }
 
-/// Base `conversation_summaries.db` e id de la conversación que mantiene abierta alguno de estos
-/// procesos de Antigravity (su fichero `presence/<id>.lock`).
+/// Antigravity conversation id held by any of these processes, for resuming it.
+pub fn antigravity_conversation(pids: &[i32]) -> Option<String> {
+    antigravity_session(pids).map(|(_, id)| id)
+}
+
+/// `conversation_summaries.db` path and conversation id held open by any of these Antigravity
+/// processes (their `presence/<id>.lock` file).
 #[cfg(windows)]
 fn antigravity_session(pids: &[i32]) -> Option<(PathBuf, String)> {
     let root = crate::config::home_dir().join(".gemini");
@@ -189,7 +184,7 @@ fn antigravity_session(pids: &[i32]) -> Option<(PathBuf, String)> {
     })
 }
 
-/// Si `path` es `<root>/presence/<id>.lock`, devuelve `(<root>/conversation_summaries.db, id)`.
+/// If `path` is `<root>/presence/<id>.lock`, returns `(<root>/conversation_summaries.db, id)`.
 fn antigravity_lock(path: &Path) -> Option<(PathBuf, String)> {
     let name = path.file_name()?.to_str()?;
     let id = name.strip_suffix(".lock")?;
@@ -206,8 +201,8 @@ fn antigravity_lock(path: &Path) -> Option<(PathBuf, String)> {
 
 fn file_stamp(path: &Path) -> (u64, u128) {
     let Ok(m) = std::fs::metadata(path) else { return (0, 0) };
-    // SQLite en Linux puede crear un WAL vacío al consultar en solo lectura.
-    // El primer byte escrito sí debe provocar una nueva consulta.
+    // SQLite on Linux may create an empty WAL on a read-only query.
+    // The first written byte must still trigger a new query.
     if m.len() == 0 {
         return (0, 0);
     }
@@ -215,13 +210,13 @@ fn file_stamp(path: &Path) -> (u64, u128) {
     (m.len(), t)
 }
 
-fn db_stamp(db: &Path) -> DbStamp {
+pub(crate) fn db_stamp(db: &Path) -> DbStamp {
     let mut wal = db.as_os_str().to_os_string();
     wal.push("-wal");
     [file_stamp(db), file_stamp(Path::new(&wal))]
 }
 
-/// Id y carpeta de la sesión de Claude Code que lleva alguno de estos procesos.
+/// Claude Code session id and working directory for any of these processes.
 fn session(pids: &[i32]) -> Option<(String, Option<String>)> {
     let dirs = restore::claude_dirs();
     pids.iter().find_map(|pid| {
@@ -233,8 +228,8 @@ fn session(pids: &[i32]) -> Option<(String, Option<String>)> {
     })
 }
 
-/// Transcripción de la sesión `id`: `projects/<carpeta>/<id>.jsonl`, donde la carpeta es la ruta
-/// donde arrancó con todo lo que no es letra o número cambiado por «-».
+/// Transcript for session `id`: `projects/<folder>/<id>.jsonl`, where the folder is the startup
+/// path with every non-alphanumeric character replaced by `-`.
 fn transcript(id: &str, cwd: Option<&str>) -> Option<PathBuf> {
     let name = format!("{id}.jsonl");
     restore::claude_dirs().into_iter().find_map(|d| {
@@ -242,11 +237,11 @@ fn transcript(id: &str, cwd: Option<&str>) -> Option<PathBuf> {
         if let Some(cwd) = cwd {
             let dir = projects.join(slug(cwd));
             if dir.is_dir() {
-                // La transcripción aparece con el primer mensaje.
+                // The transcript appears on the first message.
                 return Some(dir.join(&name)).filter(|p| p.is_file());
             }
         }
-        // Una ruta muy larga la acorta con un hash: se busca en todas.
+        // Very long paths are shortened with a hash: search all project directories.
         std::fs::read_dir(&projects).ok()?.flatten().map(|e| e.path().join(&name)).find(|p| p.is_file())
     })
 }
@@ -255,8 +250,8 @@ fn slug(cwd: &str) -> String {
     cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
-/// Lee `path` desde `from` (como mucho `CHUNK`): el último objetivo que aparece y hasta dónde se
-/// da por leído. Si el fichero ha encogido, es otro: se lee desde el principio.
+/// Reads `path` starting at `from` (at most `CHUNK`): returns the latest goal found and the new
+/// read offset. If the file shrank, it is a different file: read from the beginning.
 fn scan(path: &Path, from: u64) -> Option<(Option<String>, u64)> {
     let mut file = std::fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
@@ -271,15 +266,15 @@ fn scan(path: &Path, from: u64) -> Option<(Option<String>, u64)> {
     Some((goal, from + used as u64))
 }
 
-/// El último objetivo de `buf` y cuánto de `buf` se da por leído: un aviso cortado al final (se
-/// está escribiendo o cae entre dos lecturas) se vuelve a leer entero la próxima vez.
+/// Latest goal in `buf` and how much of `buf` is considered consumed: a truncated notice at the
+/// end (mid-write or split across reads) will be re-read in full next time.
 fn last_goal(buf: &[u8]) -> (Option<String>, usize) {
     let mut goal = None;
     let mut done = 0;
     for start in memchr::memmem::find_iter(buf, START) {
         let text = start + START.len();
         let Some(n) = memchr::memmem::find(&buf[text..], END) else { return (goal, start) };
-        // Va dentro de una cadena de JSON: con sus escapes (`\n`, `\"`…).
+        // Embedded inside a JSON string, with its escapes (`\n`, `\"`…).
         let raw = String::from_utf8_lossy(&buf[text..text + n]);
         goal = Some(serde_json::from_str::<String>(&format!("\"{raw}\"")).unwrap_or_else(|_| raw.into_owned()));
         done = text + n;
@@ -287,7 +282,7 @@ fn last_goal(buf: &[u8]) -> (Option<String>, usize) {
     (goal, buf.len().saturating_sub(START.len() - 1).max(done))
 }
 
-/// El objetivo en una línea, con mayúscula y no muy largo.
+/// Formats the goal as a single capitalized line within the max length.
 fn topic(goal: &str) -> Option<String> {
     let line = goal.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut chars = line.chars();
@@ -327,7 +322,7 @@ mod tests {
 
     #[test]
     fn a_quoted_goal_is_not_a_goal() {
-        // Lo mismo dentro de otro mensaje (lo que escribe o lee una herramienta).
+        // Same string nested inside another message (written or read by a tool).
         let quoted = serde_json::to_string(LINE).unwrap();
         assert_eq!(last_goal(quoted.as_bytes()).0, None);
     }
@@ -391,7 +386,7 @@ mod tests {
 
     #[test]
     fn reads_antigravity_summary_from_wal_db_and_applies_to_watch() {
-        // Viene con macOS; en Linux, solo si está instalado (sin él, no hay título).
+        // Bundled with macOS; on Linux, only if installed (without it, no title is available).
         if !std::path::Path::new("/usr/bin/sqlite3").exists() {
             return;
         }
@@ -421,16 +416,17 @@ mod tests {
         assert!(!changed);
         let q = q.expect("should detect active lock and request sqlite read");
         assert_eq!(q.id, id);
-        // Mientras la lectura está pendiente, no se lanza otra.
+        assert_eq!(antigravity_conversation(&[std::process::id() as i32]).as_deref(), Some(id));
+        // While a read is in flight, do not launch another.
         assert!(watch.refresh_antigravity(&[std::process::id() as i32]).1.is_none());
 
         let title = read_antigravity(&q);
         assert_eq!(title.as_deref(), Some("Resumen de prueba"));
-        // Ignora respuestas de otra conversación.
+        // Ignores responses for another conversation.
         assert!(!watch.apply_antigravity("other-id", title.clone()));
         assert!(watch.apply_antigravity(id, title));
         assert_eq!(watch.goal(), Some("Resumen de prueba"));
-        // Sin cambios en la base, no vuelve a consultar.
+        // Without changes in the database, do not query again.
         assert!(watch.refresh_antigravity(&[std::process::id() as i32]).1.is_none());
 
         drop(_held);

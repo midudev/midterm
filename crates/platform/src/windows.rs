@@ -1,4 +1,4 @@
-//! Rutas de Windows. Nunca pasar enlaces ni nombres de fichero por cmd.exe.
+//! Windows paths and launchers. Never pass links or filenames through cmd.exe.
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -46,8 +46,8 @@ fn is_safe_url(target: &str) -> bool {
 }
 
 pub fn open(target: &str) {
-    // El Explorador interpreta las opciones `/select,`, `/root,`… y divide por `,` incluso dentro
-    // de comillas. Nunca aceptamos `file://`, rutas UNC (`\\servidor\…`) ni comas.
+    // Explorer parses flags like `/select,`, `/root,`… and splits on `,` even inside quotes.
+    // Never accept `file://`, UNC paths (`\\server\…`), or commas.
     if (is_local_drive(target) && !target.contains(',')) || is_safe_url(target) {
         let mut cmd = explorer();
         cmd.arg(target);
@@ -85,8 +85,8 @@ pub fn reveal(path: &Path) {
     launch(cmd);
 }
 
-/// En Windows, CreateProcess busca en el directorio de trabajo antes de PATH. Una terminal
-/// puede arrancar en cualquier repositorio, así que resolvemos los programas explícitamente.
+/// On Windows, CreateProcess searches the working directory before PATH. A terminal can start
+/// in any repository, so resolve executables explicitly.
 pub fn which(name: &str) -> Option<PathBuf> {
     let path = Path::new(name);
     let resolve = |p: PathBuf| {

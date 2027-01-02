@@ -1,14 +1,14 @@
-//! Linux y Windows: no hay una barra de menús común (GNOME no la tiene y cada escritorio la pone a su
-//! manera), así que de los menús quedan sus atajos de teclado, con Ctrl+Mayús donde macOS lleva
-//! ⌘ (ver `os::app_mods`), y el resto está en la paleta de órdenes.
+//! Linux and Windows: there is no unified menu bar (GNOME has none and each desktop environment
+//! handles it differently), so menus are exposed via their keyboard shortcuts—using Ctrl+Shift
+//! where macOS uses ⌘ (see `os::app_mods`)—and everything else lives in the command palette.
 //!
-//! | macOS | Linux                             |
-//! |-------|-----------------------------------|
-//! | ⌘     | Ctrl+Mayús (o Super)              |
-//! | ⌘⇧    | Ctrl+Mayús+Alt                    |
-//! | ⌘⌥    | Ctrl+Alt                          |
-//! | ⌘⌃    | Ctrl+Alt (pantalla completa: F11) |
-//! | ⌃⇧    | Ctrl+Mayús                        |
+//! | macOS | Linux                      |
+//! |-------|----------------------------|
+//! | ⌘     | Ctrl+Shift (or Super)      |
+//! | ⌘⇧    | Ctrl+Shift+Alt             |
+//! | ⌘⌥    | Ctrl+Alt                   |
+//! | ⌘⌃    | Ctrl+Alt (fullscreen: F11) |
+//! | ⌃⇧    | Ctrl+Shift                 |
 
 use std::sync::OnceLock;
 
@@ -20,17 +20,17 @@ use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use super::{menus, MenuAction, Mods, Target, DOWN, REPO_URL, UP};
 use crate::pane::UserEvent;
 
-/// No hay barra de menús que instalar.
+/// No menu bar to install.
 pub fn install(_proxy: EventLoopProxy<UserEvent>) {}
 
 pub fn rebuild() {}
 
-/// «Acerca de»: la página del proyecto, con la versión y el manual.
+/// "About": opens the project page with the version and manual.
 pub fn show_about() {
     platform::open(REPO_URL);
 }
 
-/// Los atajos de los menús, con los modificadores como los ve la app (`os::app_mods`).
+/// Menu shortcuts with modifiers as seen by the app (`os::app_mods`).
 fn table() -> &'static [(&'static str, ModifiersState, MenuAction)] {
     static TABLE: OnceLock<Vec<(&'static str, ModifiersState, MenuAction)>> = OnceLock::new();
     TABLE.get_or_init(|| {
@@ -38,7 +38,7 @@ fn table() -> &'static [(&'static str, ModifiersState, MenuAction)] {
         for m in menus() {
             m.shortcuts(&mut all);
         }
-        // ⌘⌃ cae en Ctrl+Alt, como ⌘⌥: si coinciden, gana ⌘⌥.
+        // ⌘⌃ maps to Ctrl+Alt, same as ⌘⌥: if they collide, ⌘⌥ wins.
         crate::sort::by_key(&mut all, |(_, m, _)| m.cmd && m.ctrl);
         all.into_iter()
             .filter_map(|(key, mods, target)| {
@@ -46,7 +46,7 @@ fn table() -> &'static [(&'static str, ModifiersState, MenuAction)] {
                     Target::Action(a) | Target::Responder(_, a) => a,
                     Target::System(_) => return None,
                 };
-                // F11, como en las demás apps de Linux.
+                // F11, matching other Linux apps.
                 (action != MenuAction::ToggleFullscreen).then(|| (key, linux_mods(mods), action))
             })
             .collect()
@@ -59,7 +59,7 @@ fn linux_mods(m: Mods) -> ModifiersState {
         (true, true, ..) => M::SUPER | M::SHIFT,
         (true, false, true, _) | (true, false, _, true) => M::CONTROL | M::ALT,
         (true, ..) => M::SUPER,
-        // Ctrl+Mayús es ⌘ para la app.
+        // Ctrl+Shift acts as ⌘ for the app.
         (false, true, false, true) => M::SUPER,
         (false, shift, alt, ctrl) => {
             let mut out = M::empty();
@@ -71,8 +71,7 @@ fn linux_mods(m: Mods) -> ModifiersState {
     }
 }
 
-/// La acción de los menús que dispara esta tecla con estos modificadores (los de la app, ver
-/// `os::app_mods`), si hay una.
+/// Menu action triggered by this key and modifiers (app modifiers, see `os::app_mods`), if any.
 pub fn shortcut(event: &KeyEvent, mods: ModifiersState) -> Option<MenuAction> {
     if event.state != ElementState::Pressed {
         return None;
@@ -82,15 +81,15 @@ pub fn shortcut(event: &KeyEvent, mods: ModifiersState) -> Option<MenuAction> {
     }
     let find = |key: &str| table().iter().find(|(k, m, _)| *k == key && *m == mods).map(|(.., a)| *a);
     let found = key_name(&event.key_without_modifiers()).and_then(|k| find(&k));
-    // Con otra distribución (cirílico, griego…), la letra de la tecla en una QWERTY.
+    // On non-Latin layouts (Cyrillic, Greek…), fall back to the QWERTY key letter.
     found.or_else(|| physical_name(event.physical_key).and_then(find))
 }
 
-/// La tecla como en la tabla: el carácter en minúscula, o `UP`, `DOWN`, `"\t"`, `"\r"`.
+/// Key formatted as in the table: lowercase character, or `UP`, `DOWN`, `"\t"`, `"\r"`.
 fn key_name(key: &Key) -> Option<String> {
     Some(match key {
         Key::Character(s) => match s.as_str() {
-            // ⌘+ suele ser ⌘= sin la Mayús (inglés).
+            // ⌘+ is usually pressed as ⌘= without Shift (US layout).
             "=" => "+".to_string(),
             s => s.to_lowercase(),
         },
@@ -146,16 +145,16 @@ mod tests {
         assert_eq!(find("v", M::SUPER), Some(MenuAction::Paste));
         assert_eq!(find("t", M::SUPER | M::SHIFT), Some(MenuAction::NewSession));
         assert_eq!(find("d", M::CONTROL | M::ALT), Some(MenuAction::SplitRight));
-        // ⌘⌥F (flotar) y ⌘⌃F (pantalla completa, que es F11) caen en Ctrl+Alt+F.
+        // ⌘⌥F (float) and ⌘⌃F (fullscreen, which uses F11) both map to Ctrl+Alt+F.
         assert_eq!(find("f", M::CONTROL | M::ALT), Some(MenuAction::FloatPane));
         assert_eq!(find("0", M::CONTROL | M::ALT), Some(MenuAction::EqualizePanes));
-        // ⌃Tab y ⌃⇧Tab (Ctrl+Mayús es ⌘).
+        // ⌃Tab and ⌃⇧Tab (Ctrl+Shift is ⌘).
         assert_eq!(find("\t", M::CONTROL), Some(MenuAction::NextTab));
         assert_eq!(find("\t", M::SUPER), Some(MenuAction::PrevTab));
-        // Lo que es solo de macOS (ocultar, minimizar) no está.
+        // macOS-only actions (hide, minimize) are omitted.
         assert_eq!(find("h", M::SUPER), None);
         assert_eq!(find("m", M::SUPER), None);
-        // Ctrl solo sigue siendo del terminal.
+        // Plain Ctrl still belongs to the terminal.
         assert_eq!(find("c", M::CONTROL), None);
     }
 

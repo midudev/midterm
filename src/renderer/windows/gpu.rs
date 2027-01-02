@@ -1,4 +1,4 @@
-//! Rectángulos, glifos y sprites en Direct3D 12. Solo se suben las filas nuevas del atlas.
+//! Rectangles, glyphs, and sprites on Direct3D 12. Only new atlas rows are uploaded.
 use std::sync::Arc;
 
 use ffi::win32::d3d12::{Batch, Image, Surface};
@@ -23,7 +23,7 @@ fn atlas(src: &mut Atlas) -> Image<'_> {
     let size = src.size as usize;
     let used = src.used_rows();
     let rows = src.dirty.get_or_insert_with(|| vec![[0, 0, size, used]]);
-    // Atlas::insert añade glifos de izquierda a derecha. Unimos los de la misma fila.
+    // Atlas::insert appends glyphs left to right. Merge entries on the same row.
     rows.dedup_by(|next, prev| {
         if next[1] != prev[1] {
             return false;
@@ -55,15 +55,15 @@ fn batches(frame: &Frame, cursor: bool) -> Vec<Batch<'_>> {
 }
 
 impl Gpu {
-    /// En una ventana que ya ha enseñado un frame de Direct3D, lo que pinta GDI (softbuffer) no se
-    /// ve: no se puede seguir por CPU.
+    /// On a window that has already presented a Direct3D frame, GDI (softbuffer) output is
+    /// invisible: falling back to CPU is not possible.
     pub const KEEPS_WINDOW: bool = true;
 
-    /// Los fallos seguidos tras los que se deja de esperar a la GPU (unos 4 s, ver `gpu_delay`).
+    /// Consecutive failures after which we stop waiting for the GPU (~4 s, see `gpu_delay`).
     const TRIES: u32 = 5;
 
-    /// Otra superficie tras `failures` fallos seguidos (un controlador que se actualiza, una GPU que
-    /// se reinicia). La GPU puede tardar un poco en volver; si no, se sigue con la emulada (WARP).
+    /// Creates a new surface after `failures` consecutive failures (driver update, GPU reset).
+    /// The GPU may take a moment to return; otherwise fall back to software emulation (WARP).
     pub fn recover(window: &Arc<Window>, failures: u32) -> Option<Self> {
         let surface = Surface::new(window.clone(), failures > Self::TRIES);
         let surface = surface.map_err(|e| elog!("midterm: Direct3D 12: {e}")).ok()?;
@@ -123,10 +123,10 @@ impl Gpu {
 mod tests {
     use super::*;
 
-    /// Una sola prueba: winit solo deja crear un bucle de eventos por proceso, y Direct3D 12 tiene
-    /// un solo dispositivo por adaptador (retirarlo en una lo retira en las demás).
+    /// Single test: winit only allows one event loop per process, and Direct3D 12 has one
+    /// device per adapter (removing it in one window removes it in all others).
     #[test]
-    #[allow(deprecated)] // En el test no arrancamos el bucle de eventos de la aplicación.
+    #[allow(deprecated)] // The test does not run the application event loop.
     fn warp_draws_and_recovers() {
         let events = EventLoop::builder().with_any_thread(true).build().unwrap();
         let window = || Arc::new(events.create_window(Window::default_attributes().with_visible(false)).unwrap());
@@ -134,8 +134,8 @@ mod tests {
         a_lost_device_is_replaced(window(), window());
     }
 
-    /// Sin dispositivo no se dibuja, y otra superficie en la misma ventana sí, aunque haya más
-    /// ventanas con el perdido.
+    /// Without a device drawing fails, while a fresh surface on the same window succeeds even
+    /// if other windows still hold the lost device.
     fn a_lost_device_is_replaced(window: Arc<Window>, other: Arc<Window>) {
         let open = |w: &Arc<Window>| Gpu::recover(w, Gpu::TRIES + 1).unwrap();
         let (mut gpu, mut idle) = (open(&window), open(&other));
@@ -159,7 +159,7 @@ mod tests {
         glyphs.mask.dirty = None;
         glyphs.color.dirty = None;
         assert_eq!(draw(&mut open(&window), &mut glyphs), red);
-        // La otra ventana se entera al dibujar.
+        // The other window discovers the lost device on its next draw.
         assert_eq!(draw(&mut idle, &mut glyphs), None);
         drop(idle);
         glyphs.mask.dirty = None;

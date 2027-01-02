@@ -1,15 +1,14 @@
-//! La barra lateral de agentes dentro de la App (la vista está en `crate::sidebar`): su sitio en
-//! la ventana, el botón de plegarla, y repartirle el teclado y el ratón.
+//! Agent sidebar integration in App (view in `crate::sidebar`): layout in the window, toggle
+//! button, and keyboard/mouse routing.
 
 use super::*;
 use crate::sidebar::{self, Intent as SideIntent};
 use crate::smart;
 
 impl App {
-    /// Ancho de la barra lateral en la ventana actual (0 si está plegada). Si se le dio uno más
-    /// ancho que el de siempre, se estrecha con la ventana hasta ese; en una ventana más estrecha
-    /// no se pone, aunque esté abierta: no dejaría sitio al terminal. Arrastrando su borde, el
-    /// que lleve.
+    /// Sidebar width in the current window (0 when collapsed). If widened past the default, it
+    /// shrinks with the window down to the default; in an even narrower window it is hidden even
+    /// when open so the terminal keeps enough room. While dragging its edge, returns the live width.
     pub(super) fn sidebar_width(&self) -> f32 {
         let Some(g) = self.gfx.as_ref().filter(|_| self.sidebar.open) else { return 0.0 };
         if let Some(r) = self.sidebar.resize {
@@ -23,13 +22,13 @@ impl App {
         w
     }
 
-    /// Lo más ancha que puede ser la barra sin quitarle el sitio al terminal.
+    /// Maximum sidebar width that still leaves room for the terminal.
     fn sidebar_room(&self) -> f32 {
         self.gfx.as_ref().map_or(0.0, |g| (g.window.inner_size().width as f32 / 2.4).floor())
     }
 
-    /// El borde derecho de la barra abierta, si (`x`, `y`) cae lo bastante cerca para agarrarlo
-    /// (bajo la franja de las pestañas, que es de ellas y de mover la ventana).
+    /// Right edge of the open sidebar if (`x`, `y`) is close enough to grab (below the tab strip,
+    /// which handles tabs and window dragging).
     fn sidebar_edge_at(&self, x: f32, y: f32) -> Option<f32> {
         let g = self.gfx.as_ref()?;
         let side = self.sidebar_width();
@@ -38,10 +37,10 @@ impl App {
         (side > 0.0 && below_bar && (x - side).abs() <= tol).then_some(side)
     }
 
-    /// Suelta el borde de la barra, si se estaba arrastrando: con lo de dentro ya fundido, se
-    /// pliega (como con su botón); si no, se queda con el ancho nuevo. true si se arrastraba.
+    /// Release the sidebar resize edge if being dragged: if collapsed past the fade threshold, close
+    /// it (like its toggle button); otherwise keep the new width. Returns true if a drag was active.
     pub(super) fn sidebar_release(&mut self) -> bool {
-        // Una fila del árbol de ficheros pulsada: era un clic o se suelta donde se ha arrastrado.
+        // A held file-tree row: treat as a click or drop it where it was dragged.
         if self.sidebar.holding() {
             let inside = self.mouse.pos.0 < self.sidebar_width();
             let i = self.sidebar.release(inside);
@@ -55,7 +54,7 @@ impl App {
             return false;
         }
         let scale = self.gfx.as_ref().map_or(1.0, |g| g.scale);
-        // Por debajo del mínimo, completa el cierre o vuelve al mínimo desde el punto de suelta.
+        // Below the minimum width, finish closing or snap back to the minimum from the release point.
         self.animate_sidebar(|app| {
             if app.sidebar.end_resize(scale) {
                 app.sidebar.open = false;
@@ -70,16 +69,16 @@ impl App {
         true
     }
 
-    /// El botón de desplegar, con la barra plegada (abierta, lo pone ella). En la pantalla inicial
-    /// limpia solo sale al acercar el ratón arriba.
+    /// Expand button when the sidebar is collapsed (when open, the sidebar draws it). On a clean
+    /// start screen it only appears when the mouse approaches the top.
     pub(super) fn sidebar_toggle_rect(&self) -> Option<Rect> {
         let g = self.gfx.as_ref().filter(|_| self.sidebar_width() == 0.0 && self.show_top_tools())?;
         Some(sidebar::toggle_rect(&g.fonts, g.scale, self.bar_inset()))
     }
 
     pub(super) fn toggle_sidebar(&mut self) {
-        // Abierta pero sin sitio (ventana estrecha): el botón la enseña como plegada; pulsarlo no
-        // puede abrirla, así que la deja plegada de verdad.
+        // Open but no room (narrow window): the button shows it as collapsed; clicking cannot open it,
+        // so mark it truly closed.
         let shown = self.sidebar_width() > 0.0;
         self.animate_sidebar(|app| {
             app.sidebar.open = !shown;
@@ -90,13 +89,13 @@ impl App {
             app.sidebar.toggle_hover = false;
             app.relayout();
         });
-        // Abriéndola con los ficheros a la vista: los del panel activo de ahora.
+        // Opening with the file tree visible: sync to the currently active pane.
         self.files_sync(true);
         self.redraw();
     }
 
-    /// Filas de la lista que entran o salen al buscar o filtrar: un frame por paso mientras
-    /// dura, y cuándo toca el siguiente.
+    /// Tick sidebar usage refreshes, file-tree polling, and list filter animations; returns the next
+    /// wake deadline.
     pub(super) fn sidebar_wake(&mut self) -> Option<Instant> {
         let now = Instant::now();
         if self.occluded || self.sidebar_width() == 0.0 {
@@ -108,8 +107,8 @@ impl App {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
-        // Los ficheros que se ven se repasan de vez en cuando; con la ventana detrás (pero a la
-        // vista, en otra pantalla), más despacio. Al volver a ella se releen enseguida.
+        // Periodically refresh visible files; poll slower when unfocused (but still visible on another
+        // display). Focusing the window triggers an immediate refresh.
         let slow = if self.focused { Duration::ZERO } else { Duration::from_secs(9) };
         if let Some(due) = self.sidebar.files_due().map(|d| d + slow) {
             if now >= due {
@@ -136,7 +135,7 @@ impl App {
         None
     }
 
-    /// Al navegar o buscar en la barra, las pulsaciones dejan de editar el fichero.
+    /// Navigating or searching in the sidebar takes keyboard focus away from the file editor.
     fn focus_sidebar(&mut self) {
         self.sidebar.focused = true;
         if let Some(view) = self.file_panel.as_mut() {
@@ -144,7 +143,7 @@ impl App {
         }
     }
 
-    /// ⇧⌘F: el buscador de agentes, desplegando la barra si está plegada.
+    /// ⇧⌘F: focus the agent search box, expanding the sidebar if collapsed.
     pub(super) fn search_agents(&mut self) {
         if self.sidebar_width() == 0.0 {
             self.toggle_sidebar();
@@ -156,7 +155,7 @@ impl App {
         self.redraw();
     }
 
-    /// ⇧⌘A: la abre (con el foco); abierta, le da el foco; con el foco, la pliega.
+    /// ⇧⌘A: open and focus the sidebar; if open, focus it; if focused, collapse it.
     pub(super) fn sidebar_shortcut(&mut self) {
         if self.sidebar_width() == 0.0 {
             self.toggle_sidebar();
@@ -213,7 +212,7 @@ impl App {
                     self.sidebar.blur();
                     self.go_to_pane(pane);
                 },
-                // Esc, como al pulsarlo en el panel del agente.
+                // Send Esc, just like pressing it in the agent pane.
                 smart::Intent::Interrupt(pane) => {
                     if let Some(p) = self.panes.get(&pane) {
                         p.write(vec![0x1b]);
@@ -234,9 +233,9 @@ impl App {
         }
     }
 
-    // ───────────────────────── Teclado y ratón ─────────────────────────
+    // ───────────────────────── Keyboard and mouse ─────────────────────────
 
-    /// Teclas sin ⌘ con la barra enfocada. true si se las queda.
+    /// Non-⌘ keys while the sidebar is focused. Returns true if consumed.
     pub(super) fn sidebar_key(&mut self, ev: &KeyEvent) -> bool {
         if !self.sidebar.focused || self.cmd_held() {
             return false;
@@ -245,7 +244,7 @@ impl App {
             self.sidebar.blur();
             return false;
         }
-        // ⌃⇥ sigue cambiando de pestaña, y ⌥⇥ de ventana.
+        // ⌃⇥ still switches tabs, and ⌥⇥ switches windows.
         if (self.mods.control_key() || self.mods.alt_key()) && ev.logical_key == Key::Named(NamedKey::Tab) {
             return false;
         }
@@ -255,7 +254,7 @@ impl App {
         true
     }
 
-    /// Atajos con ⌘ de la barra enfocada (⌘⌫). true si se ha encargado.
+    /// ⌘ shortcuts while the sidebar is focused (⌘⌫). Returns true if handled.
     pub(super) fn sidebar_cmd(&mut self, ev: &KeyEvent) -> bool {
         if !self.sidebar.focused || self.mods.alt_key() || self.mods.control_key() || self.mods.shift_key() {
             return false;
@@ -265,8 +264,8 @@ impl App {
         true
     }
 
-    /// Texto (método de entrada, pegado) con la barra enfocada: va al buscador. true si era suyo
-    /// (con la barra enfocada no llega nunca al terminal).
+    /// Text input (IME, paste) while the sidebar is focused goes to the search box. Returns true
+    /// if consumed (never reaches the terminal while the sidebar has focus).
     pub(super) fn sidebar_text(&mut self, text: &str) -> bool {
         if !self.sidebar.focused {
             return false;
@@ -278,8 +277,8 @@ impl App {
         true
     }
 
-    /// Botón del ratón: en la barra, en su botón de desplegar o, fuera de ella, le quita el
-    /// foco. true si era para ella.
+    /// Mouse button handling: clicks on the sidebar or its toggle button, or blurs it if clicked
+    /// outside. Returns true if handled.
     pub(super) fn sidebar_mouse_button(&mut self, state: ElementState, button: MouseButton) -> bool {
         let (x, y) = self.mouse.pos;
         let pressed = state == ElementState::Pressed;
@@ -289,7 +288,7 @@ impl App {
             }
             return true;
         }
-        // Un arrastre del borde (o de una fila) que no recibió el soltar.
+        // Recover from a border or row drag whose release event was missed.
         if pressed {
             self.sidebar.cancel_hold();
             self.sidebar_release();
@@ -324,9 +323,9 @@ impl App {
         true
     }
 
-    /// Ratón encima de la barra o de su botón de desplegar. true si era para ellos.
+    /// Mouse hover over the sidebar or its toggle button. Returns true if handled.
     pub(super) fn sidebar_mouse_move(&mut self, x: f32, y: f32) -> bool {
-        // Arrastrando su borde: cambia de ancho con el terminal y las pestañas detrás.
+        // Dragging the edge: resize live alongside the terminal and tabs behind it.
         if self.sidebar.resize.is_some() {
             let (scale, room) = (self.gfx.as_ref().map_or(1.0, |g| g.scale), self.sidebar_room());
             if self.sidebar.drag_resize(x, scale, room) {
@@ -336,7 +335,7 @@ impl App {
             self.set_cursor_icon(CursorIcon::ColResize);
             return true;
         }
-        // Una fila del árbol de ficheros pulsada: puede empezar a arrastrarse, también fuera.
+        // Held file-tree row: may begin dragging, including outside the sidebar.
         if self.sidebar.holding() {
             let scale = self.gfx.as_ref().map_or(1.0, |g| g.scale);
             if self.sidebar.drag_move(x, y, scale) {
@@ -346,7 +345,7 @@ impl App {
             self.set_cursor_icon(icon);
             return true;
         }
-        // Una selección o un divisor que se arrastran siguen siendo suyos aunque pasen por encima.
+        // An active selection or divider drag stays owned even when passing over the sidebar.
         if self.mouse.left_down && (self.mouse.selecting.is_some() || self.mouse.divider.is_some()) {
             return false;
         }
@@ -386,7 +385,7 @@ impl App {
         true
     }
 
-    /// Rueda sobre la barra. true si era para ella.
+    /// Scroll wheel over the sidebar. Returns true if handled.
     pub(super) fn sidebar_scroll(&mut self, delta: MouseScrollDelta) -> bool {
         let (x, y) = self.mouse.pos;
         if x >= self.sidebar_width() {

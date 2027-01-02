@@ -1,5 +1,5 @@
-//! Vulkan mediante wgpu. Dispositivo y pipelines compartidos entre ventanas; las texturas
-//! y el buffer de instancias pertenecen a cada ventana. Solo las capturas esperan a la GPU.
+//! Vulkan via wgpu. Device and pipelines are shared across windows; textures
+//! and the instance buffer belong to each window. Only captures wait on the GPU.
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -50,7 +50,7 @@ impl Shared {
         }))
         .ok()?;
         let info = adapter.get_info();
-        // En una VM, pasar por Vulkan emulado cuesta más que pintar las baldosas directamente.
+        // In a VM, going through emulated Vulkan costs more than painting tiles directly.
         if !force && info.device_type == wgpu::DeviceType::Cpu {
             return None;
         }
@@ -155,8 +155,8 @@ impl Shared {
         })
     }
 
-    // Los glifos nuevos se añaden por filas. Agrupar las altas de una fila ahorra una
-    // asignación de staging y una copia de GPU por carácter, incluso al cambiar de fuente.
+    // New glyphs are added row by row. Merging additions in the same row saves a
+    // staging allocation and a GPU copy per character, even when switching fonts.
     fn atlas(&self, src: &mut Atlas, dst: &mut Option<wgpu::Texture>) -> bool {
         let new = dst.is_none() || src.dirty.is_none();
         let size = src.size as u32;
@@ -203,7 +203,7 @@ fn layout(stride: u32) -> wgpu::TexelCopyBufferLayout {
 }
 
 pub(super) struct Gpu {
-    /// Solo en Wayland: ver `new`.
+    /// Wayland only: see `new`.
     paced: Option<Arc<Window>>,
     surface: Surface,
     shared: Rc<Shared>,
@@ -218,7 +218,7 @@ pub(super) struct Gpu {
 }
 
 impl Gpu {
-    /// Tras un fallo se sigue por CPU: softbuffer vale en la misma ventana.
+    /// After a failure, fall back to CPU: softbuffer works on the same window.
     pub const KEEPS_WINDOW: bool = false;
 
     pub fn recover(_window: &Arc<Window>, _failures: u32) -> Option<Self> {
@@ -234,10 +234,10 @@ impl Gpu {
         let mut config = surface.get_default_config(&shared.adapter, 0, 0)?;
         config.format = shared.format;
         config.present_mode = wgpu::PresentMode::Fifo;
-        // En Wayland, una ventana que no se ve (minimizada, en otro escritorio) no recibe avisos del
-        // compositor, y con `Fifo` el segundo frame los espera sin plazo: se pararía la app entera,
-        // con sus sesiones. Con `Mailbox` no se espera, y el ritmo lo pone winit con esos mismos
-        // avisos (`pre_present_notify`). Todos los Vulkan de Wayland lo tienen.
+        // On Wayland, a hidden window (minimized, on another workspace) receives no compositor
+        // callbacks, and with `Fifo` the second frame waits indefinitely, stalling the whole app
+        // and its sessions. With `Mailbox` it never blocks, and winit paces frames with those same
+        // callbacks (`pre_present_notify`). All Wayland Vulkan drivers support it.
         let wayland = window.window_handle().is_ok_and(|h| matches!(h.as_raw(), RawWindowHandle::Wayland(_)));
         if wayland && caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
             config.present_mode = wgpu::PresentMode::Mailbox;
@@ -304,7 +304,7 @@ impl Gpu {
         Some(())
     }
 
-    // Un envío por frame. Copiamos los floats de Frame directamente al staging de wgpu.
+    // One submission per frame. Copy Frame floats directly into wgpu staging memory.
     fn upload(&mut self, frame: &Frame, cursor: bool) -> Option<Counts> {
         let counts = counts(frame, cursor);
         let size = counts.iter().map(|(r, g)| (r * RECT_STRIDE + g * GLYPH_STRIDE) * 4).sum::<usize>() as u64;
@@ -343,7 +343,7 @@ impl Gpu {
         Some(counts)
     }
 
-    /// Some(false) pide reintentar el frame. None abandona Vulkan y repite por CPU.
+    /// Some(false) asks to retry the frame. None abandons Vulkan and falls back to CPU.
     pub fn draw(
         &mut self,
         frame: &Frame,

@@ -1,18 +1,18 @@
-//! Herramientas de midterm para los agentes, por MCP (Model Context Protocol).
+//! Midterm tools for agents over MCP (Model Context Protocol).
 //!
-//! midterm escucha en un socket Unix propio (`midterm-<pid>.sock` en la carpeta temporal de tu
-//! usuario) y lo anuncia a cada panel en `MIDTERM_SOCKET`. Los agentes hablan MCP con programas
-//! que lanzan ellos (por su entrada y salida), así que `midterm mcp` es el puente: copia los
-//! mensajes entre el agente y el socket. Algunos agentes lanzan sus servidores con un entorno
-//! mínimo (sin `MIDTERM_SOCKET`): entonces el puente busca entre sus antecesores el proceso de
-//! midterm y su socket. Fuera de midterm contesta él mismo, sin herramientas, para que
-//! registrarlo en el agente no estorbe en otros terminales.
+//! Midterm listens on a private Unix socket (`midterm-<pid>.sock` in the user's temp directory)
+//! and advertises it to each pane via `MIDTERM_SOCKET`. Agents speak MCP over stdio to processes
+//! they spawn, so `midterm mcp` acts as a bridge: copying messages between the agent and the
+//! socket. Some agents spawn servers with a stripped environment (without `MIDTERM_SOCKET`), in
+//! which case the bridge walks its ancestor processes to find midterm and its socket. Outside
+//! midterm, the bridge responds directly with no tools so registering it in an agent does not
+//! break other terminals.
 //!
-//! Solo se aceptan procesos de tu usuario que desciendan de la shell de un panel: así además se
-//! sabe desde qué panel llama cada agente («el navegador de mi pestaña»).
+//! Only processes owned by the current user that descend from a pane's shell are accepted; this
+//! also identifies which pane each agent is calling from ("the browser in my tab").
 //!
-//! Este módulo es el protocolo (JSON-RPC por líneas) y el socket; lo que hace cada herramienta
-//! lo decide la App en el hilo principal (`app/mcpglue.rs`), que contesta por `Reply`.
+//! This module implements the line-delimited JSON-RPC protocol and socket; each tool's actual
+//! behavior is handled by `App` on the main thread (`app/mcpglue.rs`), replying via `Reply`.
 
 #[cfg(windows)]
 use ffi::win32::ipc::{self, Pipe as Connection};
@@ -36,54 +36,54 @@ use winit::event_loop::EventLoopProxy;
 
 use crate::pane::UserEvent;
 
-/// Variable con la ruta del socket, en el entorno de cada panel.
+/// Environment variable holding the socket path in each pane.
 pub const ENV: &str = "MIDTERM_SOCKET";
-/// Versiones del protocolo que entendemos (la última, si el cliente pide otra).
+/// Supported protocol versions (falls back to the latest if the client requests another).
 const PROTOCOLS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
-/// Lo más que espera una herramienta a la App (un `await` que no acaba, la App colgada…).
+/// Maximum time a tool waits for `App` (an `await` that never finishes, hung app, etc.).
 const WAIT: Duration = Duration::from_secs(60);
-/// Lo más que espera `browser_navigate` a que cargue la página (y una acción a la que provoca).
+/// Maximum time `browser_navigate` waits for a page load (or an action for a triggered load).
 const LOAD_WAIT: Duration = Duration::from_secs(15);
-/// Lo que se espera a ver empezar una carga pedida (o una que la página dice haber empezado).
+/// How long to wait to see a requested load start (or one the page reports having started).
 const START_WAIT: Duration = Duration::from_millis(300);
-/// Tras una acción de la que no se sabe si carga otra página: lo que se espera a verlo (y, como
-/// mucho, a que acaben las peticiones que ha empezado).
+/// After an action that may or may not trigger a navigation: how long to wait to see if it does
+/// (and at most until requests it started finish).
 const SETTLE: Duration = Duration::from_millis(120);
-/// Tras una que no ha empezado a cargar nada: un momento para los errores y peticiones que lance
-/// justo después. En pruebas con dobles en memoria no hace falta esperar.
+/// After an action that did not start a navigation: a brief window for immediate errors and
+/// requests. In tests with in-memory doubles, no wait is needed.
 const QUIET: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 30 });
-/// Cada cuánto se pregunta por el estado del navegador mientras se espera.
+/// How often to poll browser state while waiting.
 const POLL: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 25 });
-/// `browser_wait`: plazo por defecto y máximo (ms), y cada cuánto se comprueba como poco y como
-/// mucho (según lo que cueste: ver `check_interval`).
+/// `browser_wait`: default and maximum timeout (ms), and minimum/maximum polling interval
+/// (scaled by check cost: see `check_interval`).
 const WAIT_DEFAULT_MS: u64 = 5_000;
 const WAIT_MAX_MS: u64 = 30_000;
 const CHECK_MIN: Duration = Duration::from_millis(50);
 const CHECK_MAX: Duration = Duration::from_secs(1);
-/// Lo que se espera, como mucho, a las peticiones que lanza una acción (o una página nueva) antes
-/// de describir cómo ha quedado.
+/// Maximum time to wait for requests triggered by an action (or a new page) before summarizing
+/// the resulting state.
 const REQUEST_WAIT: Duration = Duration::from_millis(1500);
-/// Lo que espera una acción, por defecto, a que su elemento esté listo (ms).
+/// Default time an action waits for its target element to be ready (ms).
 const ACT_WAIT_MS: u64 = 3_000;
-/// Lo más que añade una acción de lo que se ve después: los controles de una página nueva o lo
-/// cambiado (caracteres).
+/// Maximum characters an action appends about what is visible afterward: controls on a new page
+/// or changes on the current one.
 pub const LIST_MAX: usize = 2_400;
 const DIFF_MAX: usize = 1_500;
 const ERROR_MAX: usize = 1_000;
-/// Límite común de las lecturas explícitas de texto (`max_chars`).
+/// Shared upper limit for explicit text reads (`max_chars`).
 pub const TEXT_MAX: usize = 60_000;
-/// Pasos de `browser_batch`.
+/// Maximum steps in `browser_batch`.
 const BATCH_MAX: usize = 20;
-/// Marca de los errores de la página que pueden arreglarse esperando (ver `app/mcppage.js`).
+/// Prefix marker for page errors that may resolve by waiting (see `app/mcppage.js`).
 const RETRY: &str = "\u{2}";
-/// Marca de los que ya no van a arreglarse: la página lleva un rato sin cambiar.
+/// Prefix marker for errors that will not resolve: the page has been idle for a while.
 const GAVE_UP: &str = "\u{3}";
 
 static SOCKET: OnceLock<PathBuf> = OnceLock::new();
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
-/// El permiso se comprueba por mensaje, también en las conexiones que estaban
-/// abiertas al desactivar MCP. Al volver a activarlo se reutiliza el listener.
+/// Permission is checked per message, including on connections already open when
+/// MCP is disabled. Re-enabling reuses the existing listener.
 pub fn set_enabled(enabled: bool, proxy: &EventLoopProxy<UserEvent>) {
     ENABLED.store(enabled, Ordering::Release);
     if enabled && SOCKET.get().is_none() {
@@ -95,19 +95,19 @@ fn enabled() -> bool {
     ENABLED.load(Ordering::Acquire)
 }
 
-/// La ruta del socket, si se ha podido abrir.
+/// The socket path, if it was created successfully.
 pub fn socket_path() -> Option<&'static Path> {
     SOCKET.get().filter(|_| enabled()).map(PathBuf::as_path)
 }
 
-/// Lo que devuelve una herramienta: su contenido (texto, imágenes) o un error para el agente.
+/// Tool execution result: content items (text, images) or an error message for the agent.
 pub type Outcome = Result<Vec<Value>, String>;
 
-/// Los agentes que comparten un navegador tienen referencias comunes y vistas previas independientes.
+/// Agents sharing a browser share element refs while keeping independent read cursors.
 pub struct Client {
     pub id: u64,
-    /// El proceso que llama y sus antecesores, del más cercano al más lejano: el panel cuya shell
-    /// esté entre ellos es el suyo.
+    /// Calling process and its ancestors, nearest to farthest: the pane whose shell appears in
+    /// this chain owns the caller.
     pub chain: Vec<u32>,
     reads: Mutex<VecDeque<(usize, Log, u64)>>,
     terminals: Mutex<VecDeque<(TerminalKey, TerminalRead)>>,
@@ -135,8 +135,8 @@ enum TerminalRead {
     Command(CommandMark),
 }
 
-/// Último comando visto. Compara la salida antes de acortarla: la nota de líneas omitidas
-/// avanza con el registro y no forma parte de lo que ha escrito el proceso.
+/// Last observed command. Compares output before truncation: the omitted-lines notice shifts
+/// with the scrollback and is not part of what the process wrote.
 #[derive(Clone, Copy)]
 pub struct CommandMark {
     pub id: u64,
@@ -162,8 +162,8 @@ impl CommandMark {
         self.status == other.status
     }
 
-    /// Si el proceso completó una línea a medias, se devuelve entera. Un redibujado,
-    /// el recorte del historial o un comando distinto invalidan la comparación.
+    /// If the process finished a partial line, the entire line is returned. A redraw,
+    /// scrollback trim, or different command invalidates the comparison.
     pub fn appended<'a>(&self, now: Self, output: &'a str) -> Option<&'a str> {
         if self.id != now.id || self.command != now.command || self.bytes > now.bytes {
             return None;
@@ -191,8 +191,8 @@ impl Client {
         Self { id, chain, reads: Mutex::default(), terminals: Mutex::default() }
     }
 
-    /// Una lectura filtrada no consume el historial completo ni el de otros agentes. Solo
-    /// guardamos contadores, nunca los mensajes, y olvidamos los paneles menos recientes.
+    /// A filtered read does not consume the full log or other agents' cursors. We only store
+    /// counters, never log entries, and evict the least recently accessed panes.
     pub fn previous_read(&self, pane: usize, log: Log, mark: u64) -> Option<u64> {
         let mut reads = self.reads.lock().ok()?;
         let i = reads.iter().position(|&(p, l, _)| p == pane && l == log);
@@ -217,8 +217,8 @@ impl Client {
         }
     }
 
-    /// Sin integración de shell solo hay líneas. El límite se aplica a la diferencia
-    /// para que un desplazamiento de la ventana no repita toda la salida.
+    /// Without shell integration only raw lines exist. Truncation applies to the diff so a
+    /// sliding window does not repeat the entire output.
     pub fn terminal_text(&self, key: TerminalKey, text: &str, changes: bool) -> String {
         let screen = matches!(key.1, TerminalView::Screen(_));
         let now: Arc<[u64]> =
@@ -231,14 +231,14 @@ impl Client {
         if screen || now.is_empty() || old.is_empty() {
             return tail(text, key.2);
         }
-        // Al pedir las últimas N líneas, la ventana avanza cada vez que llega una nueva.
+        // When requesting the last N lines, the window shifts forward as each new line arrives.
         let overlap = (1..=old.len().min(now.len() - 1)).rev().find(|&n| old.ends_with(&now[..n])).unwrap_or(0);
         let start = text.split_inclusive('\n').take(overlap).map(str::len).sum::<usize>();
         tail(&text[start..], key.2)
     }
 }
 
-/// Una llamada a una herramienta, para el hilo principal.
+/// A tool call dispatched to the main thread.
 pub struct Call {
     pub client: Arc<Client>,
     pub tool: String,
@@ -253,8 +253,8 @@ impl Call {
     }
 }
 
-/// Las capturas cruzan el canal como bytes. Codificarlas en base64 corresponde al hilo
-/// de la herramienta, fuera del hilo principal donde WebKit entrega la imagen.
+/// Screenshots cross the channel as raw bytes. Base64 encoding happens on the tool thread,
+/// off the main thread where WebKit delivers the image.
 enum Answer {
     Content(Outcome),
     Screenshot(Result<Vec<u8>, String>),
@@ -269,7 +269,7 @@ impl Answer {
     }
 }
 
-/// Por donde contesta la App, una vez (desde el hilo principal o desde un bloque de WebKit).
+/// One-shot reply channel from `App` (from the main thread or a WebKit callback).
 #[derive(Clone)]
 pub struct Reply(Arc<mpsc::Sender<Answer>>);
 
@@ -283,9 +283,9 @@ impl Reply {
     }
 }
 
-/// Una llamada MCP puede generar varios mensajes a la App (sondeos, reintentos, lotes).
-/// Cancelarla despierta al hilo que está esperando y evita enviar los siguientes. Una
-/// referencia débil deja que se cierre el canal si la vista descarta su callback.
+/// One MCP call can send multiple messages to `App` (polling, retries, batches). Cancelling it
+/// wakes the waiting thread and prevents subsequent messages. A weak reference lets the channel
+/// close if the view drops its callback.
 struct Request {
     waiting: Mutex<Option<Weak<mpsc::Sender<Answer>>>>,
 }
@@ -316,21 +316,21 @@ impl Request {
     }
 }
 
-/// Contenido de texto.
+/// Text content item.
 pub fn text(s: impl Into<String>) -> Value {
     let mut v = json!({ "type": "text" });
     v["text"] = Value::String(s.into());
     v
 }
 
-/// Una imagen PNG.
+/// A PNG image content item.
 fn png(data: &[u8]) -> Value {
     let mut v = json!({ "type": "image", "mimeType": "image/png" });
     v["data"] = Value::String(base64(data));
     v
 }
 
-// ───────────────────────── Herramientas ─────────────────────────
+// ───────────────────────── Tools ─────────────────────────
 
 const INSTRUCTIONS: &str = "Check UI in midterm's browser. pane ID defaults to your tab's browser or the only one. \
 Target by ref (@e3), text (label, exact first) or CSS selector. Refs expire on removal/navigation. \
@@ -347,7 +347,7 @@ fn instructions() -> &'static str {
     }
 }
 
-/// Las herramientas: sin navegador integrado, solo las de los paneles.
+/// Tool list: without an embedded browser, exposes only pane tools.
 fn tools() -> Value {
     let mut all = all_tools();
     if !crate::web::AVAILABLE {
@@ -360,8 +360,8 @@ fn tools() -> Value {
 
 fn all_tools() -> Value {
     let pane = json!({ "type": "integer", "description": "ID from list_panes." });
-    // Los argumentos comunes se explican una vez en INSTRUCTIONS. Los límites numéricos
-    // se publican en el propio esquema y coinciden con los que aplica el servidor.
+    // Common arguments are documented once in INSTRUCTIONS. Numeric limits are published
+    // directly in the schema and match what the server enforces.
     let browser = json!({ "type": "integer" });
     let target = json!({ "type": "string" });
     let ready = json!({ "type": "integer", "default": ACT_WAIT_MS });
@@ -370,9 +370,9 @@ fn all_tools() -> Value {
     let clear = json!({ "type": "boolean", "description": "Clear after reading." });
     let changes = json!({ "type": "boolean", "description": "New since last matching read." });
     let ro = json!({ "readOnlyHint": true, "openWorldHint": false });
-    // Cargar una página es añadir. Pulsar, escribir (`submit`) o enviar teclas puede borrar o
-    // comprar algo con las sesiones del usuario, y un script, cualquier cosa: los clientes deciden
-    // con esto si preguntan antes.
+    // Loading a page is non-destructive. Clicking, filling (`submit`), or pressing keys can delete
+    // or purchase things using the user's sessions, and scripts can do anything: clients use these
+    // hints to decide whether to ask for confirmation.
     let loads = json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true });
     let acts = json!({ "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true });
     json!([
@@ -501,7 +501,7 @@ fn all_tools() -> Value {
                     "pane": browser,
                 },
             },
-            // Solo mueve la vista: ni pulsa ni envía nada.
+            // Only moves the viewport: neither clicks nor submits anything.
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false },
         },
         {
@@ -609,8 +609,8 @@ fn all_tools() -> Value {
 
 // ───────────────────────── JSON-RPC ─────────────────────────
 
-/// Atiende un mensaje del cliente. `call` ejecuta una herramienta; `inside`: estamos dentro de
-/// midterm (fuera no hay herramientas). `None` si no lleva respuesta (notificaciones).
+/// Handles a client message. `call` executes a tool; `inside` indicates whether we are inside
+/// midterm (outside exposes no tools). Returns `None` for notifications with no reply.
 fn handle(msg: &Value, inside: bool, call: impl FnOnce(&str, Value) -> Outcome) -> Option<Value> {
     let id = msg.get("id").filter(|id| !id.is_null())?.clone();
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
@@ -645,13 +645,13 @@ fn handle(msg: &Value, inside: bool, call: impl FnOnce(&str, Value) -> Outcome) 
             } else if name.starts_with('_') {
                 Err("Unknown tool.".into())
             } else {
-                // Solo el lote puede omitir confirmaciones de pasos individuales.
+                // Only batches may suppress per-step confirmations.
                 if let Some(o) = args.as_object_mut() {
                     o.remove("_batch");
                 }
                 call(name, args)
             };
-            // Mueve el contenido al mensaje sin clonarlo en cada capa de JSON-RPC.
+            // Move content into the reply without cloning across JSON-RPC layers.
             let mut result = json!({ "isError": out.is_err() });
             result["content"] = Value::Array(out.unwrap_or_else(|e| vec![text(e)]));
             result
@@ -674,19 +674,19 @@ fn parse_error() -> Value {
     json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "Parse error" } })
 }
 
-// ───────────────────────── El socket (dentro de midterm) ─────────────────────────
+// ───────────────────────── Socket (inside midterm) ─────────────────────────
 
 const MAX_MCP_LINE: usize = 2 * 1024 * 1024;
 const MAX_MCP_INFLIGHT: usize = 16;
-/// Conexiones abiertas a la vez desde un mismo panel (un agente, sus subagentes…), y desde fuera de
-/// todos ellos, que no pueden usar nada. Van aparte para que nadie deje sin herramientas a los demás.
-/// No se cierran por llevar un rato calladas: un agente puede pasar horas sin pedir nada.
+/// Concurrent connections per pane (an agent and its subagents…) and from outside all panes
+/// (which have no tool access). Tracked separately so one caller cannot starve others.
+/// Idle connections are never closed: an agent may stay quiet for hours between calls.
 const MAX_PANE_CONNS: usize = 16;
 const MAX_OUTSIDE_CONNS: usize = 4;
-/// Conexiones recién llegadas, de las que aún no se sabe el panel. Las demás esperan su turno.
+/// Newly accepted connections whose pane is not yet known. Additional ones wait their turn.
 const MAX_NEW_CONNS: usize = 16;
 
-/// Cuántas conexiones hay de cada tipo.
+/// Active connection counts by origin.
 static CONNS: Conns = Conns(Mutex::new(BTreeMap::new()));
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -699,7 +699,7 @@ enum Origin {
 struct Conns(Mutex<BTreeMap<Origin, usize>>);
 
 impl Conns {
-    /// Un sitio para una conexión de `from`, hasta que se suelta; `None` si no quedan.
+    /// Reserves a connection slot for `from` until dropped; `None` if at capacity.
     fn take(&'static self, from: Origin) -> Option<Slot> {
         let max = match from {
             Origin::New => MAX_NEW_CONNS,
@@ -730,8 +730,8 @@ impl Drop for Slot {
     }
 }
 
-/// Atiende una conexión nueva en su hilo. Con muchas a medias, espera: las siguientes se quedan en
-/// la cola del sistema.
+/// Serves a new connection on its own thread. If too many handshakes are in flight, waits so
+/// further connections stay queued in the OS backlog.
 fn admit(stream: Connection, proxy: &EventLoopProxy<UserEvent>) {
     let new = loop {
         match CONNS.take(Origin::New) {
@@ -743,8 +743,8 @@ fn admit(stream: Connection, proxy: &EventLoopProxy<UserEvent>) {
     let _ = std::thread::Builder::new().name("mcp-conn".into()).spawn(move || serve(stream, new, proxy));
 }
 
-/// Pasa a `each` cada conexión que llega. Si fallan seguidas (sin descriptores libres, por ejemplo)
-/// espera cada vez más, hasta un segundo: el fallo vuelve al momento y el hilo no pararía.
+/// Passes each incoming connection to `each`. On consecutive errors (e.g. out of file
+/// descriptors), backs off exponentially up to 1 s so the accept thread does not spin.
 #[cfg(any(unix, test))]
 fn accept_all<S>(incoming: impl Iterator<Item = std::io::Result<S>>, mut each: impl FnMut(S)) {
     let mut failures = 0u32;
@@ -837,13 +837,13 @@ fn start(proxy: EventLoopProxy<UserEvent>) {
 
 #[cfg(windows)]
 fn find_socket() -> Option<Connection> {
-    // No se abre una ruta arbitraria de MIDTERM_SOCKET. Solo canales del usuario
-    // creados por un antecesor, comprobando también su pid en el kernel.
+    // Never open an arbitrary path from MIDTERM_SOCKET. Only connect to user-owned pipes
+    // created by an ancestor process, also verifying its PID via the kernel.
     ancestors(std::process::id()).into_iter().skip(1).find_map(|pid| Connection::connect(pid).ok())
 }
 
-/// Abre el socket y atiende a los agentes en otros hilos. Sin socket (no se puede crear), los
-/// paneles no llevan `MIDTERM_SOCKET` y el resto sigue igual.
+/// Opens the socket and serves agents on background threads. If the socket cannot be created,
+/// panes omit `MIDTERM_SOCKET` and everything else continues normally.
 #[cfg(unix)]
 fn start(proxy: EventLoopProxy<UserEvent>) {
     let dir = temp_dir();
@@ -851,7 +851,7 @@ fn start(proxy: EventLoopProxy<UserEvent>) {
     let path = socket_of(&dir, std::process::id());
     let _ = std::fs::remove_file(&path);
     let Ok(listener) = UnixListener::bind(&path) else { return };
-    // La carpeta ya es solo tuya; por si acaso. Quien se cuele antes lo para `peer`.
+    // The directory is already user-private; belt-and-suspenders. Any early race is blocked by `peer`.
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     let _ = SOCKET.set(path);
     let spawned = std::thread::Builder::new()
@@ -862,8 +862,8 @@ fn start(proxy: EventLoopProxy<UserEvent>) {
     }
 }
 
-/// La carpeta temporal privada de tu usuario (`_CS_DARWIN_USER_TEMP_DIR` en macOS,
-/// `XDG_RUNTIME_DIR` validado en Linux), o un subdirectorio `0700` propio bajo `data_dir()`.
+/// User-private temporary directory (`_CS_DARWIN_USER_TEMP_DIR` on macOS, validated
+/// `XDG_RUNTIME_DIR` on Linux), or a private `0700` subdirectory under `data_dir()`.
 #[cfg(unix)]
 fn temp_dir() -> PathBuf {
     if let Some(dir) = ffi::proc::user_temp_dir() {
@@ -881,8 +881,8 @@ fn socket_of(dir: &Path, pid: u32) -> PathBuf {
     dir.join(format!("midterm-{pid}.sock"))
 }
 
-/// El socket de la midterm en la que corre este proceso: el de `MIDTERM_SOCKET` (solo si el par
-/// en el kernel pertenece a nuestra cadena de antecesores) o el de su antecesor que sea midterm.
+/// Connects to the midterm instance hosting this process: either `MIDTERM_SOCKET` (only if the
+/// kernel peer PID is in our ancestor chain) or an ancestor midterm process's socket.
 #[cfg(unix)]
 fn find_socket() -> Option<Connection> {
     let chain = ancestors(std::process::id());
@@ -894,7 +894,7 @@ fn find_socket() -> Option<Connection> {
     chain.iter().skip(1).find_map(|&pid| connect(&socket_of(&dir, pid)))
 }
 
-/// Borra el socket (al salir).
+/// Removes the socket on exit.
 pub fn cleanup() {
     #[cfg(unix)]
     if let Some(p) = SOCKET.get() {
@@ -902,7 +902,7 @@ pub fn cleanup() {
     }
 }
 
-/// Sockets de midterms que ya no existen (se cerraron sin `cleanup`: un fallo, `kill`).
+/// Removes sockets left behind by exited midterm processes (crash, `kill`, etc.).
 #[cfg(unix)]
 fn clean_stale(dir: &Path) {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -920,7 +920,7 @@ fn clean_stale(dir: &Path) {
         if !meta.file_type().is_socket() || meta.uid() != me {
             continue;
         }
-        // `kill` con la señal 0 solo comprueba si el proceso existe.
+        // `kill` with signal 0 only checks whether the process exists.
         let dead = rustix::process::Pid::from_raw(pid)
             .is_some_and(|p| rustix::process::test_kill_process(p) == Err(rustix::io::Errno::SRCH));
         if dead {
@@ -929,23 +929,23 @@ fn clean_stale(dir: &Path) {
     }
 }
 
-/// Agrupa la serialización de las propiedades pequeñas en una escritura. Las imágenes grandes
-/// se escriben directamente, sin acumular otra copia de la respuesta en la memoria del puente.
+/// Batches small JSON writes into one flush. Large images stream directly without buffering an
+/// extra copy of the response in memory.
 fn write_message(out: &Mutex<BufWriter<impl Write>>, msg: &Value) {
     if let Ok(mut writer) = out.lock() {
         let _ = writeln!(writer, "{msg}").and_then(|_| writer.flush());
     }
 }
 
-/// Atiende una conexión (un agente) hasta que la cierra. Cada herramienta va en su hilo: los
-/// agentes piden varias a la vez y una captura no tiene por qué esperar a otra.
+/// Serves a connection (one agent) until it closes. Each tool call runs on its own thread so
+/// concurrent requests (e.g. screenshots) do not block one another.
 fn serve(stream: Connection, new: Slot, proxy: EventLoopProxy<UserEvent>) {
     let Some(pid) = peer(&stream) else { return };
     static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
     let client = Arc::new(Client::new(NEXT_CLIENT.fetch_add(1, Ordering::Relaxed), ancestors(pid)));
     let from = match dispatch(&proxy, &client, &Arc::new(Request::new()), "_pane", json!({})) {
         Ok(out) => out.first().and_then(|v| v["pane"].as_u64()).map_or(Origin::Outside, Origin::Pane),
-        // La App se cierra o no contesta.
+        // App is closing or unresponsive.
         Err(_) => return,
     };
     let Some(_slot) = CONNS.take(from) else { return };
@@ -1051,7 +1051,7 @@ fn serve_calls(
     }
 }
 
-/// Pide la herramienta a la App y espera su respuesta.
+/// Sends a tool call to `App` and waits for its reply.
 fn dispatch(
     proxy: &EventLoopProxy<UserEvent>,
     client: &Arc<Client>,
@@ -1065,7 +1065,7 @@ fn dispatch(
     rx.recv_timeout(WAIT).map_err(|_| "midterm did not answer in time.".to_string())?.content()
 }
 
-/// Canal de una conexión con la App. Los reintentos y los pasos del lote comparten su identidad.
+/// Dispatch handle for one connection to `App`. Retries and batch steps share its identity.
 type Ask<'a> = dyn Fn(&str, Value) -> Outcome + 'a;
 
 fn run(ask: &Ask<'_>, tool: &str, args: Value) -> Outcome {
@@ -1079,10 +1079,10 @@ fn run(ask: &Ask<'_>, tool: &str, args: Value) -> Outcome {
     }
 }
 
-/// Pide `tool` a la App y lo repite mientras la página diga que su elemento aún no está listo
-/// (errores con `RETRY`), hasta `limit` o hasta que la página diga que ha dejado de cambiar
-/// (`GAVE_UP`). Devuelve también lo que ha tardado; el error dice si era de esos (el elemento no
-/// estaba listo). Cada intento lleva su número (`attempt`): el primero marca el principio.
+/// Calls `tool` on `App` and retries while the page reports its element is not ready yet
+/// (`RETRY` errors), up to `limit` or until the page reports it has stopped changing
+/// (`GAVE_UP`). Also returns elapsed duration; the error flag indicates whether it was a
+/// readiness error. Each attempt carries an `attempt` counter starting at 0.
 fn ask_ready(
     ask: &Ask<'_>,
     tool: &str,
@@ -1116,7 +1116,7 @@ fn ask_ready(
     unreachable!()
 }
 
-/// El error de un elemento que no llega: la página ha dejado de cambiar tras `waited`.
+/// Error message when a target never appears: the page stopped changing after `waited`.
 fn not_coming(e: &str, waited: Duration) -> String {
     if waited < Duration::from_millis(100) {
         return e.to_string();
@@ -1124,12 +1124,12 @@ fn not_coming(e: &str, waited: Duration) -> String {
     format!("{e} (waited {}: the page stopped changing)", secs(waited))
 }
 
-/// Lo que espera una acción a que su elemento esté listo (`timeout_ms`).
+/// How long an action waits for its target element to be ready (`timeout_ms`).
 fn ready_limit(args: &Value) -> Duration {
     Duration::from_millis(args["timeout_ms"].as_f64().map_or(ACT_WAIT_MS, |ms| ms.max(0.0) as u64).min(WAIT_MAX_MS))
 }
 
-/// `browser_screenshot`: de toda la vista o, con un elemento, solo de lo que ocupa.
+/// `browser_screenshot`: full viewport or, when a target is given, cropped to its bounding box.
 fn screenshot(ask: &Ask<'_>, mut args: Value) -> Outcome {
     let has_target = ["ref", "text", "selector"].iter().any(|k| args[k].as_str().is_some_and(|s| !s.trim().is_empty()));
     let scale = args["scale"].as_f64().unwrap_or(if has_target { 1.0 } else { 0.75 });
@@ -1151,13 +1151,13 @@ fn screenshot(ask: &Ask<'_>, mut args: Value) -> Outcome {
     Ok(out)
 }
 
-/// Los pasos intermedios de un lote también usan `snapshot: false`.
+/// Intermediate batch steps also set `snapshot: false`.
 fn wants_look(args: &Value) -> bool {
     args["snapshot"].as_bool() != Some(false)
 }
 
-/// Lo que ha cambiado en la página desde la última mirada del agente o, si es una página que aún
-/// no ha visto, sus controles. También tras un fallo, sin repetir la página entera.
+/// What changed on the page since the agent's last look, or its controls if this is a page the
+/// agent has not seen yet. Also used after failures without repeating the whole page.
 fn look(ask: &Ask<'_>, pane: Option<u64>, max: usize) -> Option<String> {
     let mut q = json!({ "max": max });
     if let Some(p) = pane {
@@ -1172,7 +1172,7 @@ fn look(ask: &Ask<'_>, pane: Option<u64>, max: usize) -> Option<String> {
     Some(format!("{head}\n{text}"))
 }
 
-/// Añade `note` al texto de la respuesta.
+/// Appends `note` to the response text.
 fn append(out: &mut Vec<Value>, note: &str) {
     if note.is_empty() {
         return;
@@ -1184,9 +1184,8 @@ fn append(out: &mut Vec<Value>, note: &str) {
     }
 }
 
-/// La App empieza la carga y dice en qué panel; aquí se espera a que termine (sin ocupar el hilo
-/// principal), y a las peticiones con las que la página nueva trae sus datos, para describirla ya
-/// completa.
+/// `App` starts the navigation and returns the pane ID; we wait here (off the main thread) for
+/// it to finish and for the new page's initial data requests to settle before describing it.
 fn navigate(ask: &Ask<'_>, args: Value) -> Outcome {
     let look_after = wants_look(&args);
     let started = ask("browser_navigate", args)?;
@@ -1207,20 +1206,20 @@ fn navigate(ask: &Ask<'_>, args: Value) -> Outcome {
     Ok(out)
 }
 
-/// Qué esperar tras empezar una carga o hacer una acción.
+/// What to wait for after starting a load or performing an action.
 #[derive(Default)]
 struct Watch {
-    /// Lo que se espera a ver empezar una carga; si no empieza, ya está.
+    /// How long to wait to see a navigation start; if none starts, stop waiting.
     grace: Duration,
-    /// Lo que se espera, como mucho, a que acaben las peticiones que pasen de `inflight` (las que
-    /// ha empezado la acción) o, tras una carga, las de la página nueva.
+    /// Maximum time to wait for requests above `inflight` (those started by the action) or, after
+    /// a navigation, all requests of the new page.
     requests: Duration,
     inflight: u64,
 }
 
-/// Lo que hay que esperar tras una acción: si la página dice que ha empezado a cargar otra
-/// (`nav`), hasta ver la carga; si dice que no, solo un momento para lo que haga después; si no lo
-/// sabe (sin Navigation API), lo de siempre.
+/// Watch parameters after an action: if the page reports a navigation started (`nav`), wait for
+/// the load; if not, wait briefly for immediate side effects; if unknown (no Navigation API),
+/// use the default settle window.
 fn action_watch(before: &Value) -> Watch {
     let grace = match before["nav"].as_bool() {
         Some(true) => START_WAIT,
@@ -1230,16 +1229,16 @@ fn action_watch(before: &Value) -> Watch {
     Watch { grace, requests: REQUEST_WAIT, inflight: before["inflight"].as_u64().unwrap_or(0) }
 }
 
-/// Espera a que el navegador `pane` cargue lo que haya empezado (hasta `LOAD_WAIT`) y a las
-/// peticiones de `w`, preguntando a la App por su estado (`extra`: lo que se pide además). Una
-/// carga se ve en curso (`busy`) o, si ha sido más rápida que la pregunta, por su marca en el
-/// registro de red (`pages`). Devuelve el estado, si ha cargado algo y si sigue cargando.
+/// Waits for browser `pane` to finish any started navigation (up to `LOAD_WAIT`) and pending
+/// requests per `w`, polling `App` for state (`extra` specifies additional data to collect).
+/// A load is detected via `busy` or, if faster than the poll, via its counter (`pages`).
+/// Returns `(state, loaded, still_busy)`.
 fn wait_load(ask: &Ask<'_>, pane: u64, extra: &Value, w: &Watch) -> Result<(Value, bool, bool), String> {
     let since = Instant::now();
     let mut started = false;
     let mut loaded_at = None;
-    // Cuándo se vio por última vez una petición en curso: lo que haga la página con su respuesta
-    // (pintar los datos, navegar, `pushState`) llega justo después.
+    // When an in-flight request was last seen: whatever the page does with the response
+    // (rendering data, navigating, `pushState`) happens right after.
     let mut last_request: Option<Duration> = None;
     loop {
         let mut q = extra.clone();
@@ -1257,7 +1256,7 @@ fn wait_load(ask: &Ask<'_>, pane: u64, extra: &Value, w: &Watch) -> Result<(Valu
             continue;
         }
         let from = if started { *loaded_at.get_or_insert(t) } else { Duration::ZERO };
-        // Tras una carga, las peticiones de la página nueva (las de antes se han olvidado).
+        // After a load, track the new page's requests (previous ones are discarded).
         let base = if started { 0 } else { w.inflight };
         let pending = state["inflight"].as_u64().is_some_and(|n| n > base);
         if pending {
@@ -1278,16 +1277,15 @@ fn wait_load(ask: &Ask<'_>, pane: u64, extra: &Value, w: &Watch) -> Result<(Valu
     }
 }
 
-/// Un clic, un `fill`, una tecla o un scroll: la App lo hace (repitiéndolo mientras el elemento no
-/// esté listo: no existe aún, no se ve, está desactivado) y, con la marca de antes que trae su
-/// respuesta (`take_meta`), se mira qué ha provocado: otra página, errores, peticiones fallidas, y
-/// lo que ha cambiado en la página.
+/// A click, `fill`, key press, or scroll: `App` performs it (retrying while the element is not
+/// ready: missing, hidden, or disabled) and, using the pre-action metadata in its reply
+/// (`take_meta`), checks what it caused: navigation, errors, failed requests, and page changes.
 fn act(ask: &Ask<'_>, tool: &str, args: Value) -> Outcome {
     let look_after = wants_look(&args);
     let (mut out, waited) = match ask_ready(ask, tool, &args, ready_limit(&args)) {
         Ok(r) => r,
-        // Lo que sí hay, para acertar a la próxima sin pedir otro esquema (si es un error de la
-        // página: con un elemento que no está, no se ve…).
+        // Include what is on screen so the agent can pick the right target next time without an
+        // extra snapshot (only for page readiness errors like missing or hidden elements).
         Err((mut e, true)) => {
             if let Some(l) = look_after.then(|| look(ask, args["pane"].as_u64(), ERROR_MAX)).flatten() {
                 e.push_str(&format!("\n{l}"));
@@ -1302,7 +1300,7 @@ fn act(ask: &Ask<'_>, tool: &str, args: Value) -> Outcome {
         append(&mut out, &format!("Ready after {}.", secs(waited)));
     }
     let extra = json!({ "console": before["console"], "network": before["network"] });
-    // Si el navegador ya no está (la acción lo ha cerrado), basta con lo que ha dicho la página.
+    // If the browser is gone (closed by the action), return what the page reported.
     let Ok((state, loaded, busy)) = wait_load(ask, pane, &extra, &action_watch(&before)) else {
         return Ok(out);
     };
@@ -1317,8 +1315,8 @@ fn act(ask: &Ask<'_>, tool: &str, args: Value) -> Outcome {
     Ok(out)
 }
 
-/// `browser_batch`: los pasos uno tras otro, como si fueran llamadas sueltas, hasta el primero que
-/// falla. Solo el último (o el que falla) añade lo que se ve después.
+/// `browser_batch`: runs steps sequentially like standalone calls, stopping at the first error.
+/// Only the last step (or the failing one) appends the post-action snapshot.
 fn batch(ask: &Ask<'_>, args: &Value) -> Outcome {
     let steps = args["steps"].as_array().filter(|s| !s.is_empty()).ok_or(
         "Pass `steps`, a list like [{\"tool\": \"fill\", \"text\": \"Email\", \"value\": \"…\"}, {\"tool\": \"click\", \"text\": \"Sign in\"}].",
@@ -1326,7 +1324,7 @@ fn batch(ask: &Ask<'_>, args: &Value) -> Outcome {
     if steps.len() > BATCH_MAX {
         return Err(format!("At most {BATCH_MAX} steps per batch."));
     }
-    // Detecta un nombre erróneo antes de ejecutar pasos que puedan enviar un formulario.
+    // Catch invalid tool names before running steps that might submit a form.
     let tools = steps
         .iter()
         .enumerate()
@@ -1383,7 +1381,7 @@ fn step_args(step: &Value, batch: &Value, last: bool) -> Value {
     args
 }
 
-/// La herramienta de un paso de `browser_batch` (`click` o `browser_click`).
+/// Resolves a `browser_batch` step tool name (`click` or `browser_click`).
 fn batch_tool(name: &str) -> Option<&'static str> {
     let name = name.trim();
     let name = name.strip_prefix("browser_").unwrap_or(name);
@@ -1399,13 +1397,12 @@ fn batch_tool(name: &str) -> Option<&'static str> {
     })
 }
 
-/// Los textos de una respuesta, juntos.
+/// Joins all text items in a response.
 fn texts(out: &[Value]) -> String {
     out.iter().filter_map(|v| v["text"].as_str()).collect::<Vec<_>>().join("\n")
 }
 
-/// Quita de la respuesta de la App lo que no es contenido para el agente (el último elemento, si
-/// no tiene `type`).
+/// Strips trailing internal metadata from an `App` response (last item without a `type` field).
 fn take_meta(out: &mut Vec<Value>) -> Option<Value> {
     if out.last().is_some_and(|v| v.get("type").is_none()) {
         out.pop()
@@ -1414,8 +1411,8 @@ fn take_meta(out: &mut Vec<Value>) -> Option<Value> {
     }
 }
 
-/// Lo que ha pasado tras una acción: otra página (vista cargando o por su marca, `pages`), otra
-/// URL en la misma página (una SPA), y los errores de consola y peticiones fallidas nuevos.
+/// Summarizes what happened after an action: a page load (observed loading or via `pages`),
+/// an in-page URL change (SPA), and any new console errors or failed requests.
 fn settle_report(before: &Value, state: &Value, loaded: bool, busy: bool) -> String {
     let loaded = loaded || state["pages"].as_u64().is_some_and(|n| n > 0);
     let mut out = Vec::new();
@@ -1461,7 +1458,7 @@ fn diagnostics(state: &Value) -> String {
     out.join("\n")
 }
 
-/// El plazo de `browser_wait`, si se le ha pedido esperar a algo.
+/// Timeout for `browser_wait`, validating that at least one wait condition was given.
 fn wait_limit(args: &Value) -> Result<Duration, String> {
     let any = ["selector", "ref", "text", "url"].iter().any(|k| args[k].as_str().is_some_and(|s| !s.trim().is_empty()))
         || args["network_idle"].as_bool() == Some(true);
@@ -1472,8 +1469,8 @@ fn wait_limit(args: &Value) -> Result<Duration, String> {
     Ok(Duration::from_millis(ms.min(WAIT_MAX_MS)))
 }
 
-/// `browser_wait`: repite la comprobación de la App (`_browser_check`) hasta que se cumple o se
-/// acaba el plazo, siempre en el mismo navegador.
+/// `browser_wait`: polls `App` (`_browser_check`) until the condition is met or the timeout
+/// expires, always targeting the same browser pane.
 fn wait(ask: &Ask<'_>, args: &Value) -> Outcome {
     let limit = wait_limit(args)?;
     let since = Instant::now();
@@ -1510,8 +1507,8 @@ fn wait(ask: &Ask<'_>, args: &Value) -> Outcome {
     }
 }
 
-/// Cada cuánto repetir una comprobación de `browser_wait` que ha tardado `cost`: a menudo si es
-/// barata y, en páginas enormes (leer su texto cuesta), sin pasar del ~10 % de su tiempo.
+/// Polling interval for a `browser_wait` check that took `cost`: frequent when cheap, and on
+/// huge pages (where reading text is expensive) capped at ~10% duty cycle.
 fn check_interval(cost: Duration) -> Duration {
     (cost * 9).clamp(CHECK_MIN, CHECK_MAX)
 }
@@ -1531,7 +1528,7 @@ fn navigate_report(pane: u64, state: &Value, busy: bool) -> String {
     format!("Loaded {url}{title} in browser pane {pane}.")
 }
 
-/// El pid de quien se conecta, si es de tu usuario.
+/// Peer PID of the connecting process, if owned by the current user.
 #[cfg(windows)]
 fn peer(s: &Connection) -> Option<u32> {
     s.peer()
@@ -1543,8 +1540,8 @@ fn peer(s: &Connection) -> Option<u32> {
     (uid == rustix::process::getuid().as_raw()).then_some(pid)
 }
 
-/// El proceso y sus antecesores, hasta `launchd`, comprobando `start_us` para impedir
-/// atribución falsa por reutilización de PIDs (especialmente en Windows).
+/// The process and its ancestors up to init/`launchd`, checking `start_us` to prevent false
+/// attribution from PID reuse (especially on Windows).
 fn ancestors(pid: u32) -> Vec<u32> {
     let mut out = vec![pid];
     let mut cur = match ffi::proc::info(pid as i32) {
@@ -1566,11 +1563,10 @@ fn ancestors(pid: u32) -> Vec<u32> {
     out
 }
 
-// ───────────────────────── El puente (`midterm mcp`) ─────────────────────────
+// ───────────────────────── Bridge (`midterm mcp`) ─────────────────────────
 
-/// `midterm mcp`: lo lanza el agente como servidor MCP. Dentro de midterm copia los mensajes
-/// entre el agente y el socket; fuera, contesta él mismo sin herramientas. Devuelve el código de
-/// salida.
+/// `midterm mcp`: spawned by agents as an MCP server. Inside midterm it relays messages between
+/// the agent and the socket; outside, it responds directly with no tools. Returns the exit code.
 pub fn bridge() -> i32 {
     let Some(sock) = find_socket() else {
         let stdin = std::io::stdin();
@@ -1600,7 +1596,7 @@ pub fn bridge() -> i32 {
         #[cfg(unix)]
         let _ = to_sock.shutdown(std::net::Shutdown::Write);
     });
-    // Reenvía las capturas por trozos, sin esperar a tener una línea de varios MB en memoria.
+    // Streams screenshots in chunks without buffering a multi-MB line in memory.
     let _ = forward(BufReader::with_capacity(32 * 1024, sock), std::io::stdout().lock());
     0
 }
@@ -1623,13 +1619,13 @@ fn forward(mut reader: impl BufRead, mut writer: impl Write) -> std::io::Result<
     }
 }
 
-// ───────────────────────── Utilidades ─────────────────────────
+// ───────────────────────── Utilities ─────────────────────────
 
 fn base64(data: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(data)
 }
 
-/// Una duración para el agente: `1.2 s`, `42 s`.
+/// Formats a duration for the agent: `1.2 s`, `42 s`.
 pub fn secs(d: Duration) -> String {
     let s = d.as_secs_f32();
     if s < 10.0 {
@@ -1639,7 +1635,7 @@ pub fn secs(d: Duration) -> String {
     }
 }
 
-/// Los primeros `max` caracteres de `s` (con `…` si sobra).
+/// First `max` characters of `s` (with `…` if truncated).
 pub fn clip(s: &str, max: usize) -> String {
     match s.char_indices().nth(max) {
         Some((i, _)) => format!("{}…", &s[..i]),
@@ -1647,8 +1643,8 @@ pub fn clip(s: &str, max: usize) -> String {
     }
 }
 
-/// Lo último de `s` que cabe en `max` caracteres, empezando en una línea entera, con una nota de
-/// lo que se ha quitado delante.
+/// Trailing portion of `s` fitting within `max` characters, aligned to a whole line, prefixed
+/// with a count of omitted earlier lines.
 pub fn tail(s: &str, max: usize) -> String {
     if s.len() <= max || s.chars().count() <= max {
         return s.to_string();
@@ -1803,9 +1799,9 @@ mod tests {
         assert_eq!(outside.len(), MAX_OUTSIDE_CONNS);
         let mut first = take(Origin::Pane(1), 100);
         assert_eq!(first.len(), MAX_PANE_CONNS);
-        // Con los demás llenos, cada panel sigue teniendo los suyos.
+        // Even when others are full, each pane keeps its own quota.
         assert!((2..50).all(|pane| take(Origin::Pane(pane), MAX_PANE_CONNS).len() == MAX_PANE_CONNS));
-        // Al cerrarse una queda su sitio.
+        // Closing a connection frees its slot.
         first.pop();
         assert_eq!(take(Origin::Pane(1), 2).len(), 1);
         drop((first, outside));
@@ -1819,7 +1815,7 @@ mod tests {
         let (since, mut got) = (Instant::now(), Vec::new());
         accept_all(incoming.into_iter(), |n: i32| got.push(n));
         assert_eq!(got, [1, 2]);
-        // 25 + 50 ms y, tras una buena, otra vez 25.
+        // 25 + 50 ms, then reset to 25 ms after a success.
         assert!(since.elapsed() >= Duration::from_millis(100), "{:?}", since.elapsed());
     }
 
@@ -1849,7 +1845,7 @@ mod tests {
         assert_eq!(tail("a\nb\nc", 10), "a\nb\nc");
         let t = tail("uno\ndos\ntres\ncuatro", 9);
         assert_eq!(t, "[… 3 earlier lines omitted]\ncuatro");
-        // Sin saltos de línea, corta donde caiga (y no a mitad de un carácter).
+        // Without newlines, cuts at the char boundary without splitting a character.
         assert_eq!(tail("ñññññ", 3), "[… 1 earlier lines omitted]\nñññ");
         assert!(tail("uno\ndos\ntres", 8).ends_with("\ndos\ntres"));
         assert!(tail("abcdef\n", 4).ends_with("\ndef\n"));
@@ -1868,7 +1864,7 @@ mod tests {
     fn catalog_stays_compact_and_exposes_output_controls() {
         let all = all_tools();
         let list = all.as_array().unwrap();
-        // Presupuesto en bytes reproducible sin incluir un tokenizador en el binario.
+        // Reproducible byte budget without bundling a tokenizer in the binary.
         assert!(INSTRUCTIONS.len() + all.to_string().len() < 8_000);
         let props = |name: &str| &list.iter().find(|t| t["name"] == name).unwrap()["inputSchema"]["properties"];
         for t in ["navigate", "click", "fill", "press", "scroll", "wait", "batch"] {
@@ -1934,12 +1930,12 @@ mod tests {
         let r = handle(&init, true, |_, _| unreachable!()).unwrap();
         assert_eq!(r["result"]["protocolVersion"], "2025-03-26");
         assert!(r["result"]["instructions"].is_string());
-        // Una versión que no conocemos: la última.
+        // Unknown version falls back to the latest.
         let init =
             json!({ "jsonrpc": "2.0", "id": 2, "method": "initialize", "params": { "protocolVersion": "2099-01-01" } });
         let r = handle(&init, true, |_, _| unreachable!()).unwrap();
         assert_eq!(r["result"]["protocolVersion"], PROTOCOLS[PROTOCOLS.len() - 1]);
-        // Las notificaciones no llevan respuesta.
+        // Notifications receive no reply.
         assert!(handle(
             &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
             true,
@@ -1952,9 +1948,9 @@ mod tests {
         let names: Vec<&str> =
             r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert!(names.contains(&"read_pane"));
-        // Las del navegador, solo si hay navegador integrado (no en Linux).
+        // Browser tools are exposed only when an embedded browser is available (not on Linux).
         assert_eq!(names.contains(&"browser_screenshot"), crate::web::AVAILABLE);
-        // Fuera de midterm, sin herramientas ni instrucciones.
+        // Outside midterm, no tools or instructions are exposed.
         let r = handle(&list, false, |_, _| unreachable!()).unwrap();
         assert_eq!(r["result"]["tools"], json!([]));
 
@@ -1990,7 +1986,7 @@ mod tests {
         ] {
             assert!(names.contains(&n), "{n} missing");
         }
-        // Las de antes siguen ahí.
+        // Existing tools are still present.
         for n in ["browser_navigate", "browser_snapshot", "browser_screenshot", "browser_console", "browser_eval"] {
             assert!(names.contains(&n), "{n} missing");
         }
@@ -2018,8 +2014,8 @@ mod tests {
                     _ => assert!(p["description"].as_str().is_some_and(|s| !s.is_empty()), "{name}.{k}"),
                 }
             }
-            // (solo lee, destructiva, mundo abierto). Codex pregunta antes de las que no solo leen
-            // si son lo segundo o lo tercero: que una nueva no se quede sin decidir.
+            // (readOnly, destructive, openWorld). Codex prompts before non-read-only tools when either
+            // destructive or openWorld is set: ensure every new tool has an explicit decision.
             let a = &t["annotations"];
             let hints = ["readOnlyHint", "destructiveHint", "openWorldHint"].map(|k| a[k].as_bool());
             let expected = match name {
@@ -2034,7 +2030,7 @@ mod tests {
             };
             assert_eq!(hints, expected, "{name}");
         }
-        // El modo compacto del esquema y los elementos por referencia.
+        // Compact snapshot mode and ref-based element targeting.
         let snap = tools.iter().find(|t| t["name"] == "browser_snapshot").unwrap();
         assert_eq!(snap["inputSchema"]["properties"]["interactive"]["type"], "boolean");
         let click = tools.iter().find(|t| t["name"] == "browser_click").unwrap();
@@ -2071,7 +2067,7 @@ mod tests {
         let mut out = vec![text("Clicked @e1 button \"Go\"."), json!({ "pane": 3, "url": "http://x/" })];
         let meta = take_meta(&mut out).unwrap();
         assert_eq!((out.len(), meta["pane"].as_u64()), (1, Some(3)));
-        // Sin marca (una acción que no hace esperar), nada que quitar.
+        // Without metadata (an action that needs no wait), nothing to strip.
         assert!(take_meta(&mut out).is_none());
 
         let before = json!({ "url": "http://x/" });
@@ -2082,7 +2078,7 @@ mod tests {
         let loaded = settle_report(&before, &json!({ "url": "http://x/", "title": "X" }), true, false);
         assert!(loaded.starts_with("The page loaded http://x/") && loaded.contains("refs"));
         assert!(settle_report(&before, &json!({ "url": "http://x/c" }), true, true).contains("still loading"));
-        // Una carga que acabó antes de mirar se sabe por la marca de página nueva.
+        // A load that finished before polling is still detected via the new-page counter.
         assert!(settle_report(&before, &json!({ "url": "http://x/d", "pages": 1 }), false, false)
             .starts_with("The page loaded"));
         let failed = json!({ "url": "http://x/", "errors": ["TypeError: x"], "failed": ["POST /api → 500 (3 ms)"] });
@@ -2094,7 +2090,7 @@ mod tests {
 
     #[test]
     fn waits_after_actions_and_checks() {
-        // La página dice si ha empezado a cargar otra; sin Navigation API, lo de siempre.
+        // The page reports whether a load started; without Navigation API, use the default.
         assert_eq!(action_watch(&json!({ "nav": true, "inflight": 2 })).grace, START_WAIT);
         assert_eq!(action_watch(&json!({ "nav": false })).grace, QUIET);
         let w = action_watch(&json!({ "nav": null, "inflight": 2 }));
@@ -2257,7 +2253,7 @@ mod tests {
         let parent = std::os::unix::process::parent_id();
         #[cfg(windows)]
         let parent = ffi::proc::info(me as i32).unwrap().ppid;
-        // PID 0 y el init del espacio de procesos nunca son clientes del puente.
+        // PID 0 and init in the process namespace are never bridge clients.
         assert_eq!(chain.get(1).copied(), (parent > 1).then_some(parent));
     }
 }

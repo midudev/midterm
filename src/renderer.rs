@@ -1,7 +1,7 @@
-//! Lo que se pinta: un `Frame` con rectángulos y glifos instanciados, en capas, y la caché de
-//! glifos (`Glyphs`) con sus atlas. Cada sistema lo enseña a su manera (`Renderer`): macOS con
-//! Metal y Core Animation (`macos.rs`), Linux con Vulkan y Windows con Direct3D 12.
-//! El pintado por CPU (`soft`) es el mismo en los tres.
+//! Rendering primitives: a layered `Frame` of instanced rectangles and glyphs, plus the glyph
+//! cache (`Glyphs`) and its atlases. Each platform presents it via its own `Renderer`: macOS
+//! with Metal and Core Animation (`macos.rs`), Linux with Vulkan, and Windows with Direct3D 12.
+//! Software CPU rendering (`soft`) is shared across all three.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -26,30 +26,30 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::Renderer;
 
-const RECT_STRIDE: usize = 9; // x y w h r g b a radio
-const GLYPH_STRIDE: usize = 14; // x y w h u0 v0 u1 v1 r g b a kind a_derecha
+const RECT_STRIDE: usize = 9; // x y w h r g b a radius
+const GLYPH_STRIDE: usize = 14; // x y w h u0 v0 u1 v1 r g b a kind a_right
 const MAX_ATLAS: i32 = 4096;
-/// Estilo reservado en la caché de glifos para los iconos (los de texto usan 0–3).
+/// Reserved glyph-cache style ID for icons (text styles use 0–3).
 const ICON_STYLE: u8 = 0xFF;
-/// Estilos de los logos de los agentes: la parte que se tiñe y la que tiene color propio.
+/// Agent logo styles: the tintable ink layer and the intrinsic color layer.
 const LOGO_INK_STYLE: u8 = 0xFE;
 const LOGO_COLOR_STYLE: u8 = 0xFD;
-/// Lo mismo para los logos de las tecnologías del chip del prompt (`techs`).
+/// Same for project technology logos in the prompt chip (`techs`).
 const TECH_INK_STYLE: u8 = 0xFB;
 const TECH_COLOR_STYLE: u8 = 0xFA;
-/// Lo mismo para los logos de las empresas de modelos (estadísticas).
+/// Same for model provider logos (stats view).
 const PROVIDER_INK_STYLE: u8 = 0xF9;
 const PROVIDER_COLOR_STYLE: u8 = 0xF8;
-/// Iconos del explorador (archivos e insignias de carpeta).
+/// File explorer icons (files and folder badges).
 const FILE_INK_STYLE: u8 = 0xF7;
 const FILE_COLOR_STYLE: u8 = 0xF6;
-/// Estilo de los anillos de progreso: la clave lleva el tamaño y el porcentaje.
+/// Progress ring style: the cache key encodes size and percentage.
 const RING_STYLE: u8 = 0xFC;
 
 pub struct Layer {
     rects: Vec<f32>,
     glyphs: Vec<f32>,
-    /// Caja mínima (x0, y0, x1, y1) de todo lo añadido a esta capa, para saltar capas enteras en `region_key`.
+    /// Bounding box `(x0, y0, x1, y1)` of everything in this layer, so `region_key` can skip empty layers.
     bounds: [f32; 4],
 }
 
@@ -73,54 +73,54 @@ impl Layer {
     }
 }
 
-/// Una lista de capas que se dibujan en orden: en cada capa, primero rectángulos y luego texto.
+/// Ordered list of layers to draw: within each layer, rectangles first, then glyphs.
 pub struct Frame {
     pub layers: [Layer; LAYERS],
-    /// Celda (x, y, ancho, alto en píxeles) del cursor que hay en `L_CURSOR`.
+    /// Cell `(x, y, width, height)` in pixels of the cursor placed in `L_CURSOR`.
     pub cursor_cell: Option<[f32; 4]>,
-    /// Desde cuándo cuenta el ciclo de parpadeo del cursor, si ya lo lleva Core Animation (ver
-    /// `crate::blink`). Con `None` el cursor va fijo en el frame.
+    /// Start instant of the cursor blink cycle when driven by Core Animation (see
+    /// `crate::blink`). `None` keeps the cursor steady in the frame.
     pub blink: Option<Instant>,
-    /// Desde cuándo cuentan los pasos de los dibujos animados (`Frame::begin_sprite`).
+    /// Epoch for sprite animation steps (`Frame::begin_sprite`).
     pub sprite_epoch: Option<Instant>,
     sprites: Vec<Sprite>,
-    /// Lleva una imagen (`Frame::image`): se pinta con Metal.
+    /// Contains an image (`Frame::image`): rendered via Metal.
     has_image: bool,
-    /// Inicio y fin, en `sprite_rects`, de los rectángulos de cada paso.
+    /// Start and end offsets in `sprite_rects` for each animation step.
     sprite_steps: Vec<(usize, usize)>,
     sprite_rects: Vec<f32>,
-    /// Zona (x0, y0, x1, y1) fuera de la cual no se dibuja nada de lo que se añada (`set_clip`).
+    /// Clipping rectangle `(x0, y0, x1, y1)` outside which added primitives are discarded (`set_clip`).
     clip: Option<[f32; 4]>,
-    /// Cajas (x0, y0, x1, y1) que tapan lo que se añada (`set_occluders`).
+    /// Rectangles `(x0, y0, x1, y1)` that occlude subsequently added primitives (`set_occluders`).
     occluders: Vec<[f32; 4]>,
-    /// Trozos visibles de lo que se está añadiendo (para no pedir memoria en cada uno).
+    /// Scratch buffer for visible fragments of the current primitive (avoids per-call allocation).
     pieces: Vec<[f32; 4]>,
-    /// El último dibujo animado no cabía entero en `clip` o lo tapaba algo: sus pasos no se añaden.
+    /// Last sprite did not fit wholly inside `clip` or hit an occluder: skip its steps.
     sprite_skip: bool,
 }
 
-/// Lo que queda de `[a, b]` tras quitar las fracciones `cut0` (por el lado de a) y `cut1`.
+/// Sub-interval of `[a, b]` after trimming fractions `cut0` from `a` and `cut1` from `b`.
 #[inline(always)]
 fn trim(a: f32, b: f32, cut0: f32, cut1: f32) -> (f32, f32) {
     let d = b - a;
     (a + cut0 * d, b - cut1 * d)
 }
 
-/// Algo que se anima solo (los indicadores de actividad): sus pasos se pintan una vez, en una
-/// tira, y Core Animation los va pasando sin frames nuevos.
+/// Self-animating element (activity indicators): its steps are rendered once into a strip,
+/// and Core Animation cycles through them without redrawing frames.
 struct Sprite {
     layer: usize,
-    /// Zona que ocupa la capa de Core Animation.
+    /// Bounds of the Core Animation layer.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     rect: [f32; 4],
-    /// Sus pasos en `Frame::sprite_steps`.
+    /// Step range in `Frame::sprite_steps`.
     steps: std::ops::Range<usize>,
     step_ms: u64,
-    /// El paso que toca ahora (el que se pinta en las capturas).
+    /// Current step index (used for screenshots/captures).
     now: usize,
 }
 
-/// Hasta dónde va dibujado un frame (`Frame::mark`).
+/// High-water mark of a frame (`Frame::mark`).
 #[derive(Clone, Copy)]
 pub struct Mark {
     rects: [usize; LAYERS],
@@ -128,21 +128,21 @@ pub struct Mark {
     sprite_rects: usize,
 }
 
-/// Texto del terminal.
+/// Terminal text.
 pub const L_TERM: usize = 0;
-/// Subrayados, cursor sin foco, separadores de bloques.
+/// Underlines, unfocused cursor, block separators.
 pub const L_DECOR: usize = 1;
-/// El cursor del panel con el foco, que puede parpadear sin frames (ver `Frame::blink`).
+/// Focused pane cursor, which can blink without new frames (see `Frame::blink`).
 pub const L_CURSOR: usize = 2;
-/// Elementos flotantes dentro de un panel (detalle del bloque, IME).
+/// Floating elements inside a pane (block details, IME).
 pub const L_PANE_UI: usize = 3;
-/// Pestañas, divisores y buscador.
+/// Tabs, dividers, and search bar.
 pub const L_UI: usize = 4;
-/// Paleta y avisos.
+/// Command palette and notifications.
 pub const L_TOP: usize = 5;
-/// La insignia de estado de los avisos, sobre su logo (en `L_TOP`, el logo la taparía).
+/// Notification status badge above its logo (in `L_TOP`, the logo would cover it).
 pub const L_TOP_BADGE: usize = 6;
-/// Cuántas capas hay.
+/// Total number of layers.
 pub const LAYERS: usize = 7;
 
 impl Frame {
@@ -181,21 +181,20 @@ impl Frame {
         self.sprite_skip = false;
     }
 
-    /// A partir de ahora, nada de lo que se añada sale de `rect` (x, y, ancho, alto, en
-    /// píxeles); `None` lo quita. Se recorta aquí, al añadir, así que no cuesta nada en la GPU
-    /// ni al pintar por CPU: los rectángulos y los glifos se acortan (con su textura) y lo que
-    /// queda fuera no se añade. Los glifos girados y los dibujos animados que no caben enteros
-    /// no se dibujan.
+    /// Clips all subsequently added primitives to `rect` (`x, y, width, height` in pixels);
+    /// `None` clears the clip. Clipping happens eagerly on insertion at zero GPU/CPU draw cost:
+    /// rectangles and glyphs (along with their UVs) are trimmed and out-of-bounds parts are
+    /// dropped. Rotated glyphs and sprites that do not fit completely are skipped.
     pub fn set_clip(&mut self, rect: Option<[f32; 4]>) {
         self.clip = rect.map(|[x, y, w, h]| [x, y, x + w, y + h]);
     }
 
-    /// Recorte activo (`set_clip`), en `(x, y, ancho, alto)`.
+    /// Active clip rectangle (`set_clip`), as `(x, y, width, height)`.
     pub fn clip(&self) -> Option<[f32; 4]> {
         self.clip.map(|[x0, y0, x1, y1]| [x0, y0, x1 - x0, y1 - y0])
     }
 
-    /// Recorta a la intersección de `rect` con el recorte ya activo y devuelve el anterior.
+    /// Intersects `rect` with the current clip and returns the previous clip.
     pub fn intersect_clip(&mut self, rect: [f32; 4]) -> Option<[f32; 4]> {
         let prev = self.clip();
         let next = [rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]];
@@ -206,25 +205,24 @@ impl Frame {
         prev
     }
 
-    /// A partir de ahora, lo que se añada no se dibuja debajo de estas cajas (x, y, ancho, alto,
-    /// en píxeles): es lo que tapa un panel flotante. Como `set_clip`, se resuelve al añadir:
-    /// cada rectángulo o glifo se parte en los trozos que quedan a la vista (con su textura),
-    /// en todas las capas, así el orden de las capas no importa. Los glifos girados y los
-    /// dibujos animados que toquen una caja no se dibujan, y los rectángulos redondeados que se
-    /// parten pierden el redondeo.
+    /// Excludes these boxes (`x, y, width, height` in pixels) from subsequently added primitives,
+    /// used to mask areas covered by a floating pane. Like `set_clip`, occlusion is resolved on
+    /// insertion: each rectangle or glyph is split into its visible fragments (with adjusted UVs)
+    /// across all layers, making layer order irrelevant. Rotated glyphs and sprites touching an
+    /// occluder are skipped, and split rounded rectangles lose their corner radius.
     pub fn set_occluders(&mut self, rects: &[[f32; 4]]) {
         self.occluders.clear();
         self.occluders.extend(rects.iter().map(|&[x, y, w, h]| [x, y, x + w, y + h]));
     }
 
-    /// Algo de la caja (x0, y0, x1, y1) queda fuera de `clip` o debajo de una de `occluders`.
+    /// Whether any part of `(x0, y0, x1, y1)` lies outside `clip` or overlaps `occluders`.
     fn hidden_part(&self, b: [f32; 4]) -> bool {
         let out = self.clip.is_some_and(|c| b[0] < c[0] || b[1] < c[1] || b[2] > c[2] || b[3] > c[3]);
         out || self.occluders.iter().any(|o| o[0] < b[2] && o[2] > b[0] && o[1] < b[3] && o[3] > b[1])
     }
 
-    /// Los trozos de la caja `b` (x, y, ancho, alto) que se ven: dentro de `clip` y fuera de
-    /// los `occluders` (como mucho cuatro más por cada uno que la toque), en (x0, y0, x1, y1).
+    /// Visible fragments of box `b` (`x, y, width, height`) inside `clip` and outside
+    /// `occluders` (at most four extra pieces per intersecting occluder), as `(x0, y0, x1, y1)`.
     fn visible(&self, b: [f32; 4], out: &mut Vec<[f32; 4]>) {
         out.clear();
         let mut first = [b[0], b[1], b[0] + b[2], b[1] + b[3]];
@@ -256,7 +254,7 @@ impl Frame {
         }
     }
 
-    /// Añade un rectángulo (x, y, ancho, alto), recortado y sin lo tapado.
+    /// Appends a rectangle `(x, y, width, height)`, clipped and occluded.
     fn push_rect(&mut self, layer: usize, b: [f32; 4], c: Color, radius: f32) {
         let fit = |w: f32, h: f32| radius.min(w / 2.0).min(h / 2.0).max(0.0);
         if !self.hidden_part([b[0], b[1], b[0] + b[2], b[1] + b[3]]) {
@@ -267,7 +265,7 @@ impl Frame {
         }
         let mut pieces = std::mem::take(&mut self.pieces);
         self.visible(b, &mut pieces);
-        // Partido por algo que lo tapa, el redondeo quedaría en los cortes: sin él.
+        // When split by an occluder, rounding would appear on the cut edges: disable it.
         let whole = pieces.len() == 1
             && self
                 .occluders
@@ -283,8 +281,8 @@ impl Frame {
         self.pieces = pieces;
     }
 
-    /// Añade un glifo o una imagen (x, y, ancho, alto) con su textura `uv` y la opacidad en
-    /// sus bordes izquierdo y derecho, recortado y sin lo tapado.
+    /// Appends a glyph or image `(x, y, width, height)` with texture `uv` and left/right edge
+    /// opacities, clipped and occluded.
     #[allow(clippy::too_many_arguments)]
     fn push_quad(&mut self, layer: usize, b: [f32; 4], uv: [f32; 4], rgb: [f32; 3], a: (f32, f32), kind: f32) {
         if b[2] <= 0.0 || b[3] <= 0.0 {
@@ -314,7 +312,7 @@ impl Frame {
         self.pieces = pieces;
     }
 
-    /// Hasta dónde va dibujado el frame, para atenuar luego lo que venga (`fade_since`).
+    /// Records the current frame position so subsequent draws can be faded (`fade_since`).
     pub fn mark(&self) -> Mark {
         Mark {
             rects: std::array::from_fn(|i| self.layers[i].rects.len()),
@@ -323,8 +321,8 @@ impl Frame {
         }
     }
 
-    /// Multiplica por `alpha` la opacidad de todo lo dibujado desde `mark`, en todas las capas
-    /// (dibujos animados incluidos): para fundir de una vez algo hecho de muchas piezas.
+    /// Multiplies the opacity of everything drawn since `mark` across all layers (including
+    /// sprites) by `alpha`, allowing a composite element to fade as a whole.
     pub fn fade_since(&mut self, mark: Mark, alpha: f32) {
         if alpha >= 1.0 {
             return;
@@ -343,9 +341,9 @@ impl Frame {
         fade(&mut self.sprite_rects[mark.sprite_rects..], RECT_STRIDE, &[7]);
     }
 
-    /// Empieza un dibujo animado de la capa `layer` en `rect` (píxeles), con un paso cada
-    /// `step_ms` contados desde `sprite_epoch`; `now` es el que toca ahora. Sus pasos se añaden
-    /// con `sprite_step` y `sprite_rounded`.
+    /// Starts an animated sprite on `layer` within `rect` (pixels), advancing every `step_ms`
+    /// from `sprite_epoch`, with current step `now`. Add steps via `sprite_step` and
+    /// `sprite_rounded`.
     pub fn begin_sprite(&mut self, layer: usize, rect: [f32; 4], step_ms: u64, now: usize) {
         self.sprite_skip = self.hidden_part([rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]]);
         if self.sprite_skip {
@@ -355,7 +353,7 @@ impl Frame {
         self.sprites.push(Sprite { layer, rect, steps: at..at, step_ms, now });
     }
 
-    /// Empieza el paso siguiente del último dibujo animado.
+    /// Begins the next animation step of the most recently started sprite.
     pub fn sprite_step(&mut self) {
         if self.sprite_skip {
             return;
@@ -367,7 +365,7 @@ impl Frame {
         }
     }
 
-    /// Rectángulo redondeado (como `rounded`) en el paso actual del último dibujo animado.
+    /// Adds a rounded rectangle (like `rounded`) to the current step of the last sprite.
     #[allow(clippy::too_many_arguments)]
     pub fn sprite_rounded(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, c: Color) {
         if w <= 0.0 || h <= 0.0 || c.0[3] <= 0.0 || self.sprite_skip {
@@ -387,7 +385,7 @@ impl Frame {
         self.push_rect(layer, [x, y, w, h], c, 0.0);
     }
 
-    /// Rectángulo con esquinas redondeadas (radio en píxeles), con antialiasing.
+    /// Antialiased rounded rectangle (radius in pixels).
     #[allow(clippy::too_many_arguments)]
     pub fn rounded(&mut self, layer: usize, x: f32, y: f32, w: f32, h: f32, radius: f32, c: Color) {
         if w <= 0.0 || h <= 0.0 || c.0[3] <= 0.0 {
@@ -396,7 +394,7 @@ impl Frame {
         self.push_rect(layer, [x, y, w, h], c, radius);
     }
 
-    /// La imagen subida con `Renderer::set_image`, estirada a `w`×`h`.
+    /// Draws the image uploaded via `Renderer::set_image`, stretched to `w`×`h`.
     pub fn image(&mut self, layer: usize, x: f32, y: f32, w: f32, h: f32, alpha: f32) {
         if w <= 0.0 || h <= 0.0 {
             return;
@@ -409,9 +407,9 @@ impl Frame {
         self.glyph_fade(layer, g, x, baseline_y, c, |_| 1.0);
     }
 
-    /// Glifo con la opacidad que da `fade` para cada x de la pantalla (0 a 1): se calcula en sus
-    /// bordes izquierdo y derecho y la GPU la reparte entre ellos, así una letra puede quedar
-    /// medio desvanecida (el título de una pestaña que no cabe).
+    /// Draws a glyph with horizontal opacity given by `fade(x)` in `[0, 1]`: evaluated at the
+    /// left and right edges and interpolated by the GPU, allowing a letter to fade out smoothly
+    /// (e.g. a clipped tab title).
     pub fn glyph_fade(
         &mut self,
         layer: usize,
@@ -431,10 +429,10 @@ impl Frame {
         self.push_quad(layer, [gx, gy, g.w, g.h], g.uv, [c.0[0], c.0[1], c.0[2]], (a0, a1), kind);
     }
 
-    /// Glifo recortado a las filas `band` (de arriba abajo) de la pantalla y con la opacidad que
-    /// da `fade` para cada y (0 a 1): las filas seguidas con la misma opacidad van en un trozo
-    /// y el resto, en tiras de `step` píxeles con la de su centro. Así un texto que se desplaza
-    /// se corta limpio en el borde de su caja y se desvanece al acercarse a él.
+    /// Draws a glyph clipped vertically to `band` `(top, bottom)` with vertical opacity given by
+    /// `fade(y)` in `[0, 1]`: contiguous rows with equal opacity are merged into one quad, while
+    /// varying regions are emitted as `step`-pixel strips sampled at their center. This cleanly
+    /// clips scrolling text at its container edge and fades it out smoothly.
     #[allow(clippy::too_many_arguments)]
     pub fn glyph_band(
         &mut self,
@@ -464,7 +462,7 @@ impl Frame {
             self.push_quad(layer, [gx, a, g.w, b - a], uv, [c.0[0], c.0[1], c.0[2]], (alpha, alpha), kind);
         };
         let step = step.max(1.0);
-        // El trozo que se va juntando: desde dónde y con qué opacidad.
+        // Current merged strip: start y and opacity.
         let mut run: Option<(f32, f32)> = None;
         let mut y = y0;
         while y < y1 {
@@ -485,8 +483,8 @@ impl Frame {
         }
     }
 
-    /// Glifo girado 90° a la derecha, para texto que baja: `baseline_x` es la línea base
-    /// (vertical; el glifo crece hacia la derecha) y `pen_y`, donde empieza el carácter.
+    /// Draws a glyph rotated 90° clockwise for downward vertical text: `baseline_x` is the
+    /// vertical baseline (glyph extends rightward) and `pen_y` is the character start.
     pub fn glyph_rotated(&mut self, layer: usize, g: &GlyphEntry, baseline_x: f32, pen_y: f32, c: Color) {
         let gx = baseline_x + g.top - g.h;
         let gy = pen_y + g.left;
@@ -512,8 +510,8 @@ pub struct GlyphEntry {
     pub color: bool,
 }
 
-/// Hash de la caché de glifos. La clave es un carácter y un estilo y se consulta una vez por
-/// celda y frame: el SipHash de `HashMap` cuesta ahí varias veces más que esta mezcla (la de Fx).
+/// Hasher for the glyph cache. Keyed by `(char, style)` and queried once per cell per frame,
+/// where `HashMap`'s default SipHash is several times slower than this Fx-style mix.
 #[derive(Default)]
 struct GlyphHasher(u64);
 
@@ -540,8 +538,8 @@ impl Hasher for GlyphHasher {
     }
 }
 
-/// Cobertura de un píxel de un glifo en RGB. CoreText da los tres canales iguales; FreeType
-/// puede darlos por subpíxel (pantallas LCD), y entonces el mayor engorda el trazo: la media.
+/// Converts an RGB glyph pixel to grayscale coverage. CoreText produces identical channels;
+/// FreeType may emit LCD subpixel weights where taking the max thickens strokes, so average them.
 #[inline(always)]
 fn coverage(px: &[u8]) -> u8 {
     if cfg!(any(windows, target_os = "linux")) {
@@ -551,8 +549,8 @@ fn coverage(px: &[u8]) -> u8 {
     }
 }
 
-/// Un atlas de glifos (o de iconos): los bytes en la CPU, que lee `soft` y de los que cada
-/// sistema saca lo que necesite (en macOS, una textura de Metal).
+/// A glyph (or icon) texture atlas: CPU-side pixels read directly by `soft` and uploaded as
+/// needed by each backend (e.g. a Metal texture on macOS).
 struct Atlas {
     px: Vec<u8>,
     size: i32,
@@ -560,8 +558,8 @@ struct Atlas {
     x: i32,
     y: i32,
     row_h: i32,
-    /// Zonas (x, y, ancho, alto) añadidas desde que alguien empezó a seguirlas (`Some`): la
-    /// textura de Metal de macOS. `None` mientras nadie las sigue (un atlas recién hecho).
+    /// Regions `(x, y, width, height)` added since tracking started (`Some`, used by the macOS
+    /// Metal texture). `None` until someone starts tracking (fresh atlas).
     dirty: Option<Vec<[usize; 4]>>,
 }
 
@@ -579,18 +577,18 @@ impl Atlas {
         }
     }
 
-    /// Los bytes y el lado, para pintar por CPU.
+    /// Backing pixel bytes and side length, for CPU rendering.
     fn pixels(&self) -> (&[u8], usize) {
         (&self.px, self.size as usize)
     }
 
-    /// Filas con algo, desde arriba.
+    /// Number of occupied rows from the top.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn used_rows(&self) -> usize {
         (self.y + self.row_h).min(self.size) as usize
     }
 
-    /// Los bytes de la zona `x, y, w, h`, fila tras fila.
+    /// Tightly packed pixel bytes for the sub-region `(x, y, w, h)`.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn region(&self, x: usize, y: usize, w: usize, h: usize) -> Vec<u8> {
         let (bpp, stride) = (self.bpp(), self.size as usize * self.bpp());
@@ -629,23 +627,22 @@ impl Atlas {
         Some([x as f32 / s, y as f32 / s, (x + w) as f32 / s, (y + h) as f32 / s])
     }
 
-    /// Duplica el tamaño (hasta MAX_ATLAS) o, si ya es máximo, vacía el atlas.
+    /// Doubles the atlas size (up to `MAX_ATLAS`), or resets it if already at maximum size.
     fn grow_or_reset(&mut self) {
         *self = Atlas::new((self.size * 2).min(MAX_ATLAS), self.rgba);
     }
 }
 
-/// Los glifos, iconos y logos ya rasterizados: dónde están en los atlas (uno de cobertura, para
-/// el texto, y otro de color, para los emojis y los logos). Se le piden al renderer, que los
-/// lleva (`Deref`).
+/// Rasterized glyphs, icons, and logos mapped into atlases (a coverage mask atlas for text and
+/// an RGBA atlas for color emojis and logos). Accessed through the renderer (`Deref`).
 pub struct Glyphs {
     mask: Atlas,
     color: Atlas,
-    /// Acceso directo al alfabeto más frecuente, sin calcular un hash por celda.
+    /// Direct lookup table for printable ASCII, avoiding a hash per cell.
     ascii: [Option<GlyphEntry>; 95],
     cache: HashMap<(char, u8), Option<GlyphEntry>, BuildHasherDefault<GlyphHasher>>,
     atlas_reset: bool,
-    /// Cambia cada vez que los atlas de glifos se rehacen: lo pintado con los de antes no vale.
+    /// Incremented whenever atlases are rebuilt, invalidating frames built against older UVs.
     epoch: u64,
 }
 
@@ -661,18 +658,18 @@ impl Glyphs {
         }
     }
 
-    /// Vacía la caché de glifos (cambio de fuente, tamaño o escala).
+    /// Clears the glyph cache (on font, size, or scale change).
     pub fn clear_glyphs(&mut self) {
         self.ascii.fill(None);
         self.cache.clear();
         self.epoch += 1;
-        // Atlas nuevos y de tamaño inicial (en macOS, con texturas nuevas: los frames en vuelo
-        // siguen leyendo las de antes).
+        // Fresh atlases at initial size (on macOS, backed by new textures so in-flight frames
+        // keep reading the previous ones).
         self.mask = Atlas::new(1024, false);
         self.color = Atlas::new(256, true);
     }
 
-    /// Devuelve true si durante el último frame hubo que rehacer el atlas (hay que repintar).
+    /// Returns `true` if an atlas had to be rebuilt during the last frame (requires a redraw).
     pub fn take_atlas_reset(&mut self) -> bool {
         std::mem::take(&mut self.atlas_reset)
     }
@@ -713,8 +710,7 @@ impl Glyphs {
         Some(entry)
     }
 
-    /// Icono de `size` px de lado. Se dibuja con `Frame::glyph` pasando como línea base
-    /// la parte superior del icono.
+    /// Square icon of `size` px. Drawn with `Frame::glyph` using the top edge as the baseline.
     pub fn icon(&mut self, icon: Icon, size: u32) -> Option<GlyphEntry> {
         let key = (icon.cache_key(size), ICON_STYLE);
         if let Some(e) = self.cache.get(&key) {
@@ -728,11 +724,11 @@ impl Glyphs {
         Some(entry)
     }
 
-    /// Anillo de progreso de `size` px de lado (menos de 256) con el arco de `percent`, de 0 a
-    /// 100 (ver `icons::ring`). Se dibuja como los iconos; el trazo crece con el tamaño.
+    /// Square progress ring of `size` px (< 256) showing `percent` in `0..=100` (see
+    /// `icons::ring`). Drawn like icons; stroke width scales with size.
     pub fn ring(&mut self, size: u32, percent: u8) -> Option<GlyphEntry> {
         let percent = percent.min(100);
-        // Por debajo de los sustitutos de UTF-16: 255 × 128 + 100 < 0xD800.
+        // Below UTF-16 surrogates: 255 * 128 + 100 < 0xD800.
         let c = char::from_u32(size * 128 + u32::from(percent)).filter(|_| size > 0 && size < 256)?;
         let key = (c, RING_STYLE);
         if let Some(e) = self.cache.get(&key) {
@@ -746,21 +742,20 @@ impl Glyphs {
         Some(entry)
     }
 
-    /// Logo de un agente de `size` px de lado: la parte que se tiñe con el color del título y la
-    /// que tiene color propio (puede faltar cualquiera de las dos). Se dibujan una encima de
-    /// otra, como los iconos, con la parte superior como línea base.
+    /// Agent logo of `size` px: returns `(tintable_ink, intrinsic_color)` layers (either may be
+    /// `None`). Drawn stacked like icons, using the top edge as the baseline.
     pub fn logo(&mut self, agent: Agent, size: u32) -> (Option<GlyphEntry>, Option<GlyphEntry>) {
         let c = agent.cache_key(size);
         self.logo_art([(c, LOGO_INK_STYLE), (c, LOGO_COLOR_STYLE)], crate::logos::of(agent), size)
     }
 
-    /// Logo de una tecnología del proyecto (el chip del prompt), como `logo`.
+    /// Project technology logo (prompt chip), same layout as `logo`.
     pub fn tech_logo(&mut self, tech: crate::techs::Tech, size: u32) -> (Option<GlyphEntry>, Option<GlyphEntry>) {
         let c = tech.cache_key(size);
         self.logo_art([(c, TECH_INK_STYLE), (c, TECH_COLOR_STYLE)], tech.logo(), size)
     }
 
-    /// Icono de un fichero o insignia de una carpeta. Se conserva la variante de cada tema.
+    /// File icon or folder badge, preserving the light/dark theme variant.
     pub fn file_logo(
         &mut self,
         symbol: crate::fileicons::Symbol,
@@ -777,7 +772,7 @@ impl Glyphs {
         }
     }
 
-    /// Logo de la empresa/proveedor de un modelo (página de estadísticas), como `logo`.
+    /// Model provider logo (stats page), same layout as `logo`.
     pub fn family_logo(
         &mut self,
         family: crate::stats::summary::Family,
@@ -814,7 +809,7 @@ impl Glyphs {
         (out[0], out[1])
     }
 
-    /// Sube un bitmap al atlas que toque; si no cabe, lo agranda (o lo vacía) y reintenta.
+    /// Uploads a bitmap to the appropriate atlas; grows (or resets) and retries if full.
     fn upload(&mut self, color: bool, w: i32, h: i32, data: &[u8]) -> Option<[f32; 4]> {
         let atlas = if color { &mut self.color } else { &mut self.mask };
         match atlas.insert(w, h, data) {
@@ -832,8 +827,7 @@ impl Glyphs {
 }
 
 impl Frame {
-    /// Los rectángulos (como los de `Layer::rects`) de los dibujos animados de la capa `layer`
-    /// que dice `sprites`.
+    /// Yields sprite rectangles (formatted like `Layer::rects`) on `layer` selected by `sprites`.
     fn sprite_rects_in(&self, layer: usize, sprites: Sprites) -> impl Iterator<Item = &[f32]> {
         let steps = self.sprites.iter().enumerate().filter(move |(_, s)| s.layer == layer).filter_map(move |(k, s)| {
             let step = match sprites {
@@ -847,14 +841,14 @@ impl Frame {
     }
 }
 
-/// Qué pasos de los dibujos animados se pintan en una pasada.
+/// Which sprite animation steps to render in a pass.
 #[derive(Clone, Copy)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 enum Sprites {
     None,
-    /// Todos, en el paso que toca (capturas).
+    /// All sprites at their current step (for captures).
     Now,
-    /// Solo el paso `.1` del dibujo `.0`.
+    /// Only step `.1` of sprite `.0`.
     One(usize, usize),
 }
 
@@ -871,7 +865,7 @@ mod clip_tests {
         f.rect(L_TERM, 30.0, 0.0, 5.0, 5.0, c);
         assert_eq!(&f.layers[L_TERM].rects[..4], &[10.0, 0.0, 5.0, 5.0]);
         assert_eq!(f.layers[L_TERM].rects.len(), RECT_STRIDE);
-        // Un glifo de 8 px que empieza en 16: se queda la mitad izquierda, con media textura.
+        // An 8 px glyph starting at 16: keeps its left half and left half of its UVs.
         let g = GlyphEntry { left: 0.0, top: 0.0, w: 8.0, h: 8.0, uv: [0.0, 0.0, 0.5, 0.5], color: false };
         f.glyph(L_TERM, &g, 16.0, 0.0, c);
         let q = &f.layers[L_TERM].glyphs;
@@ -880,7 +874,7 @@ mod clip_tests {
         f.rect(L_TERM, 30.0, 0.0, 5.0, 5.0, c);
         assert_eq!(f.layers[L_TERM].rects.len(), 2 * RECT_STRIDE);
 
-        // `intersect_clip` estrecha el recorte activo y devuelve el anterior para restaurarlo.
+        // `intersect_clip` narrows the active clip and returns the previous one for restoration.
         f.set_clip(Some([10.0, 10.0, 40.0, 40.0]));
         let prev = f.intersect_clip([20.0, 0.0, 50.0, 30.0]);
         assert_eq!(prev, Some([10.0, 10.0, 40.0, 40.0]));
@@ -894,21 +888,21 @@ mod clip_tests {
         let mut f = Frame::new();
         let c = Color([1.0, 1.0, 1.0, 1.0]);
         f.set_occluders(&[[10.0, 10.0, 10.0, 10.0]]);
-        // Un rectángulo de 30×30 con el agujero en medio: arriba, abajo, izquierda y derecha.
+        // A 30×30 rectangle with a center hole splits into top, bottom, left, and right strips.
         f.rect(L_UI, 0.0, 0.0, 30.0, 30.0, c);
         let r = &f.layers[L_UI].rects;
         assert_eq!(r.len(), 4 * RECT_STRIDE);
         let area: f32 = r.as_chunks::<RECT_STRIDE>().0.iter().map(|q| q[2] * q[3]).sum();
         assert_eq!(area, 900.0 - 100.0);
-        // Del todo debajo: nada.
+        // Fully occluded: nothing emitted.
         f.rect(L_TERM, 12.0, 12.0, 4.0, 4.0, c);
         assert!(f.layers[L_TERM].rects.is_empty());
-        // Un glifo que asoma por la derecha del agujero: solo esa parte, con su textura.
+        // A glyph peeking out to the right of the hole: keeps only that slice and its UVs.
         let g = GlyphEntry { left: 0.0, top: 0.0, w: 10.0, h: 10.0, uv: [0.0, 0.0, 1.0, 1.0], color: false };
         f.glyph(L_TERM, &g, 15.0, 10.0, c);
         let q = &f.layers[L_TERM].glyphs;
         assert_eq!(&q[..8], &[20.0, 10.0, 5.0, 10.0, 0.5, 0.0, 1.0, 1.0]);
-        // Los dibujos animados que toca se saltan enteros.
+        // Sprites intersecting an occluder are skipped entirely.
         f.begin_sprite(L_UI, [5.0, 5.0, 10.0, 10.0], 100, 0);
         f.sprite_step();
         f.sprite_rounded(5.0, 5.0, 10.0, 10.0, 0.0, c);

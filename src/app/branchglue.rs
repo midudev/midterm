@@ -1,5 +1,6 @@
-//! El menú de ramas en la App: abrirlo al pulsar el chip de la rama del prompt, llevarle el
-//! teclado, el ratón y la rueda, dibujarlo y escribir el `git switch` en la shell del panel.
+//! The branch menu in the App: opening it when clicking the prompt's branch chip, routing
+//! keyboard, mouse, and scroll wheel events to it, drawing it, and writing `git switch` to the
+//! pane's shell.
 
 use std::time::Duration;
 
@@ -14,22 +15,22 @@ use crate::i18n::{self, S};
 use crate::layout::Rect;
 use crate::pane::UserEvent;
 
-/// Un chip de git del prompt bajo el ratón.
+/// A git chip from the prompt under the mouse.
 pub(super) struct GitChip {
-    /// El de la rama (si no, el de los cambios).
+    /// Whether it is the branch chip (otherwise, the changes chip).
     pub branch: bool,
-    /// Su marca: con ella se resalta al dibujarlo.
+    /// Its hyperlink marker: used to highlight it when drawing.
     pub link: Hyperlink,
-    /// Lo que ocupa su fondo, respecto al panel.
+    /// Its background bounds, relative to the pane.
     pub anchor: Rect,
 }
 
-/// Lo que se espera a git para abrir el menú ya con las ramas: casi siempre le sobra.
+/// How long to wait for git so the menu opens with branches already loaded: usually plenty.
 const LIST_WAIT: Duration = Duration::from_millis(60);
 
 impl App {
-    /// ¿Cae ese punto (en píxeles) sobre un chip de git del prompt (rama o cambios)? Lo mide
-    /// `draw::clickable_chip_at`, con lo mismo que se dibuja.
+    /// Does this point (in pixels) land on a prompt git chip (branch or changes)? Measured by
+    /// `draw::clickable_chip_at`, using the same geometry as drawing.
     pub(super) fn git_chip_hit(&self, pid: usize, rect: Rect, x: f32, y: f32) -> Option<GitChip> {
         let g = self.gfx.as_ref()?;
         let p = self.panes.get(&pid)?;
@@ -41,14 +42,14 @@ impl App {
         Some(GitChip { branch: c.branch, link: c.link, anchor })
     }
 
-    /// Pulsar el chip de la rama abre el menú de ramas colgado de él.
+    /// Clicking the branch chip opens the branch menu anchored to it.
     pub(super) fn open_branches(&mut self, pid: usize, chip: GitChip) {
         let Some(cwd) = self.panes.get(&pid).and_then(|p| p.cwd()) else { return };
         let id = super::diffglue::next_gen();
         let (tx, rx) = std::sync::mpsc::sync_channel(0);
         let proxy = self.proxy.clone();
         let spawned = std::thread::Builder::new().name("branches".into()).spawn(move || {
-            // Si ya no se esperan, el menú está abierto sin ellas: se le mandan.
+            // If no longer waited on, the menu is already open without them: send them over.
             if let Err(late) = tx.send(branches::list(&cwd)) {
                 let _ = proxy.send_event(UserEvent::Branches { pane: pid, id, list: late.0 });
             }
@@ -63,7 +64,7 @@ impl App {
         self.redraw();
     }
 
-    /// Las ramas que han tardado: al menú que las espera, si sigue abierto.
+    /// Branches that arrived late: deliver to the waiting menu, if it is still open.
     pub(super) fn branches_loaded(&mut self, pid: usize, id: u64, list: Result<Vec<branches::Branch>, String>) {
         if !self.switch_to_pane(pid) {
             return;
@@ -88,8 +89,8 @@ impl App {
         self.redraw();
     }
 
-    /// Escribe la orden en el prompt del panel (en lugar de lo que hubiera) y la ejecuta. Con
-    /// algo en marcha no se le escribe encima: se copia y se avisa.
+    /// Writes the command into the pane's prompt (replacing whatever was there) and runs it. If
+    /// something is already running, avoid typing over it: copy it and notify the user.
     fn switch_branch(&mut self, pid: usize, branch: &branches::Branch) {
         let Some(p) = self.panes.get(&pid) else { return };
         let Some(cmd) = branches::switch_command(branch, &p.shell_name) else { return };
@@ -105,7 +106,8 @@ impl App {
         }
     }
 
-    /// Teclas con el menú abierto. False si no son suyas (un atajo con ⌘): lo cierra y siguen.
+    /// Keys while the menu is open. Returns false if not handled (e.g., a ⌘ shortcut): closes it
+    /// and passes through.
     pub(super) fn branch_key(&mut self, ev: &KeyEvent) -> bool {
         let Some(m) = self.branches.as_mut() else { return false };
         match m.key(ev, self.mods) {
@@ -121,7 +123,7 @@ impl App {
         }
     }
 
-    /// Un clic con el menú abierto es suyo: dentro elige, fuera lo cierra.
+    /// A click while the menu is open belongs to it: inside selects, outside closes it.
     pub(super) fn branch_press(&mut self, x: f32, y: f32, left: bool) -> bool {
         let Some(m) = self.branches.as_mut() else { return false };
         let i = if left || !m.contains(x, y) { m.press(x, y) } else { Intent::None };
@@ -129,7 +131,7 @@ impl App {
         true
     }
 
-    /// Ratón encima del menú: resalta la rama. True si está dentro (lo de debajo no se entera).
+    /// Mouse over the menu: highlights the branch. Returns true if inside (nothing underneath sees it).
     pub(super) fn branch_mouse_move(&mut self, x: f32, y: f32) -> bool {
         let Some(m) = self.branches.as_mut() else { return false };
         let inside = m.contains(x, y);
@@ -143,7 +145,7 @@ impl App {
         inside
     }
 
-    /// La rueda sobre el menú lo recorre; fuera, lo cierra (y sigue hacia lo de debajo).
+    /// Scrolling over the menu moves through it; outside closes it (and passes through below).
     pub(super) fn branch_wheel(&mut self, delta: MouseScrollDelta) -> bool {
         let row_h = self.gfx.as_ref().map_or(24.0, |g| (g.fonts.cell(crate::font::UI).h * 1.75).round());
         let (x, y) = self.mouse.pos;
@@ -164,7 +166,7 @@ impl App {
     }
 }
 
-/// Dibuja el menú, si lo hay, colgado del chip de su panel. Sin el panel a la vista, se cierra.
+/// Draws the menu, if open, anchored to its pane's chip. If the pane is not visible, closes it.
 pub(super) fn draw_branches(ctx: &mut Ctx, menu: &mut Option<BranchMenu>, pane: Option<Rect>, area: Rect) {
     let Some(m) = menu.as_mut() else { return };
     match pane {

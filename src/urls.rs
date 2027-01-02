@@ -1,10 +1,10 @@
-//! Direcciones web en la salida de los terminales (`http://localhost:5173`, el enlace de un PR…).
+//! Web URLs in terminal output (`http://localhost:5173`, a PR link…).
 //!
-//! Se buscan en las filas que se ven, también las partidas por el ajuste de línea y los enlaces
-//! OSC 8. Al pasar el ratón se subrayan y un clic las abre en el navegador del sistema. A su
-//! derecha van dos botones: abrirla en el navegador de midterm o en el del sistema. Con sitio
-//! libre a la derecha (lo normal en `Local: http://localhost:3000`) se ven siempre; sin él, o en
-//! la pantalla alternativa, salen al pasar el ratón por la dirección, encima de lo que haya.
+//! Searched in visible rows, including line-wrapped URLs and OSC 8 hyperlinks. On hover they are
+//! underlined and clicking opens them in the system browser. To their right are two buttons: open
+//! in midterm's built-in browser or in the system browser. When there is free space to the right
+//! (as in `Local: http://localhost:3000`) they are always visible; otherwise, or on the alternate
+//! screen, they appear on hover over the URL, floating above whatever is there.
 
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
@@ -19,10 +19,10 @@ use crate::layout::Rect;
 use crate::pane::{Pane, Shared};
 use crate::renderer::{L_DECOR, L_PANE_UI};
 
-/// Filas unidas por el ajuste de línea que se miran como mucho para una dirección partida.
+/// Maximum number of line-wrapped rows inspected for a split URL.
 const MAX_WRAP_ROWS: i32 = 16;
 
-/// Tramo de la dirección en una fila de la rejilla (columnas `start..=end`).
+/// Segment of a URL on a single grid row (columns `start..=end`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Run {
     pub line: i32,
@@ -33,9 +33,9 @@ pub struct Run {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Url {
     pub uri: String,
-    /// Una por fila: nunca vacío.
+    /// One per row: never empty.
     pub runs: Vec<Run>,
-    /// A la derecha de su última fila hay celdas libres para los botones.
+    /// There are free cells to the right of its last row for the buttons.
     pub room: bool,
 }
 
@@ -44,7 +44,7 @@ impl Url {
         self.runs[self.runs.len() - 1]
     }
 
-    /// La misma dirección en el mismo sitio (el sitio libre puede haber cambiado).
+    /// Same URL at the same position (free space may have changed).
     fn same(&self, other: &Url) -> bool {
         self.uri == other.uri && self.runs == other.runs
     }
@@ -52,13 +52,13 @@ impl Url {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
-    /// Abrirla en el navegador de midterm.
+    /// Open it in midterm's browser.
     Inside,
-    /// Abrirla en el navegador del sistema.
+    /// Open it in the system browser.
     Outside,
 }
 
-/// La dirección bajo el ratón y, si está encima de uno, el botón (con su sitio en la ventana).
+/// The URL under the mouse and, if hovering over one, the button (with its window rect).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hover {
     pub pane: usize,
@@ -67,7 +67,7 @@ pub struct Hover {
 }
 
 impl Hover {
-    /// El botón bajo el ratón y qué hace (para su etiqueta).
+    /// The button under the mouse and what it does (for its tooltip).
     pub fn tip(&self) -> Option<(Rect, &'static str)> {
         let (b, r) = self.button?;
         let label = match b {
@@ -78,14 +78,14 @@ impl Hover {
     }
 }
 
-// ───────────────────────── Direcciones en la rejilla ─────────────────────────
+// ───────────────────────── URLs in the grid ─────────────────────────
 
 struct Spot {
     c: char,
     line: i32,
     start: usize,
     end: usize,
-    /// Índice del enlace OSC 8 web de la celda.
+    /// Index of the cell's web OSC 8 hyperlink.
     link: Option<usize>,
 }
 
@@ -100,9 +100,9 @@ fn web(uri: &str) -> bool {
             || (uri.len() > 8 && lower(8).as_deref() == Some("https://")))
 }
 
-/// Las direcciones con algún tramo entre las filas `top` y `bottom` (de la rejilla: 0 es la de
-/// arriba de la pantalla, las del historial son negativas). `need`: celdas libres que necesitan
-/// los botones a la derecha.
+/// URLs with any segment between rows `top` and `bottom` (in grid coordinates: 0 is the top of
+/// the screen, scrollback lines are negative). `need`: free cells required for the buttons to the
+/// right.
 pub fn find<T>(term: &Term<T>, top: i32, bottom: i32, need: usize) -> Vec<Url> {
     let cols = term.columns();
     let (first, last) = (term.topmost_line().0, term.bottommost_line().0);
@@ -119,8 +119,8 @@ pub fn find<T>(term: &Term<T>, top: i32, bottom: i32, need: usize) -> Vec<Url> {
     }
     let mut spots = Vec::new();
     let mut links: Vec<Hyperlink> = Vec::new();
-    // El de la celda anterior y su sitio en `links` (ninguno si no es web): casi siempre es el
-    // mismo, y mirar si una dirección vale es recorrerla entera.
+    // The previous cell's hyperlink and its index in `links` (none if not a web URL): it is almost
+    // always the same, and checking whether a URL is valid scans the entire string.
     let mut seen: Option<(Hyperlink, Option<usize>)>;
     while l <= bottom {
         let start = l;
@@ -171,7 +171,7 @@ pub fn find<T>(term: &Term<T>, top: i32, bottom: i32, need: usize) -> Vec<Url> {
     out
 }
 
-/// Caracteres que siguen una dirección escrita sin comillas.
+/// Characters that continue an unquoted URL.
 fn url_char(c: char) -> bool {
     if c.is_ascii() {
         c.is_ascii_graphic() && !"\"'<>`|{}^\\".contains(c)
@@ -223,7 +223,7 @@ fn scan(spots: &[Spot], links: &[Hyperlink], out: &mut Vec<Url>) {
     }
 }
 
-/// Largo de `http://` o `https://` si empieza en `i` (y no en medio de una palabra).
+/// Length of `http://` or `https://` if it starts at `i` (and not in the middle of a word).
 fn scheme_at(spots: &[Spot], i: usize) -> Option<usize> {
     if !matches!(spots[i].c, 'h' | 'H') || (i > 0 && spots[i - 1].c.is_alphanumeric()) {
         return None;
@@ -247,7 +247,7 @@ fn runs(spots: &[Spot]) -> Vec<Run> {
     out
 }
 
-/// La dirección es parte de lo que se está escribiendo en el prompt: ahí el clic mueve el cursor.
+/// The URL is part of what is being typed at the prompt: there, clicking moves the cursor.
 fn typing(s: &Shared, u: &Url) -> bool {
     if s.integration && !s.at_prompt {
         return false;
@@ -259,9 +259,10 @@ fn typing(s: &Shared, u: &Url) -> bool {
     })
 }
 
-/// Una dirección que se puede dar al sistema (`open`, `xdg-open`) sin más: web o correo. El resto
-/// de esquemas los decide quien la escribe (un enlace OSC 8, una página) y abren o ejecutan cosas:
-/// `file:` lanza apps y guiones `.command`, `smb:` monta carpetas, `vscode:`… los de cada app.
+/// A URL that can safely be handed to the system (`open`, `xdg-open`) as-is: web or mail. Other
+/// schemes are controlled by whoever writes them (an OSC 8 link, a page) and launch or execute
+/// things: `file:` opens apps and `.command` scripts, `smb:` mounts shares, `vscode:`… per-app
+/// handlers.
 pub fn safe_to_open(uri: &str) -> bool {
     safe_uri_chars(uri)
         && ["http://", "https://", "mailto:"]
@@ -269,8 +270,8 @@ pub fn safe_to_open(uri: &str) -> bool {
             .any(|s| uri.len() > s.len() && uri.as_bytes()[..s.len()].eq_ignore_ascii_case(s.as_bytes()))
 }
 
-/// La dirección que se abre: `0.0.0.0` y `[::]` (un servidor que escucha en todas, como
-/// `python -m http.server` o `uvicorn --host 0.0.0.0`) son esta máquina.
+/// The URL to open: `0.0.0.0` and `[::]` (a server listening on all interfaces, such as
+/// `python -m http.server` or `uvicorn --host 0.0.0.0`) mean this machine.
 pub fn target(uri: &str) -> String {
     for scheme in ["http://", "https://"] {
         for any in ["0.0.0.0", "[::]"] {
@@ -284,10 +285,10 @@ pub fn target(uri: &str) -> String {
     uri.to_string()
 }
 
-// ───────────────────────── Botones ─────────────────────────
+// ───────────────────────── Buttons ─────────────────────────
 
 struct Metrics {
-    /// Hueco entre la dirección y el primer botón.
+    /// Gap between the URL and the first button.
     lead: f32,
     side: f32,
     gap: f32,
@@ -297,13 +298,13 @@ fn metrics(cw: f32, ch: f32, scale: f32) -> Metrics {
     Metrics { lead: (cw * 0.6).round(), side: ch.round(), gap: scale.round().max(1.0) }
 }
 
-/// Celdas libres que necesitan los botones a la derecha de una dirección.
+/// Free cells needed by the buttons to the right of a URL.
 pub fn need(cw: f32, ch: f32, scale: f32) -> usize {
     let m = metrics(cw, ch, scale);
     ((m.lead + 2.0 * m.side + m.gap) / cw).ceil() as usize
 }
 
-/// Sitio de los botones de `u`, a la derecha de su última fila (sin salirse de la rejilla).
+/// Position of the buttons for `u`, to the right of its last row (clamped within the grid).
 fn buttons(u: &Url, origin: (f32, f32), offset: i32, cols: usize, cw: f32, ch: f32, scale: f32) -> [(Button, Rect); 2] {
     let m = metrics(cw, ch, scale);
     let r = u.last();
@@ -317,9 +318,9 @@ fn buttons(u: &Url, origin: (f32, f32), offset: i32, cols: usize, cw: f32, ch: f
     ]
 }
 
-/// Lo que hay bajo el punto `(x, y)` de un terminal cuya rejilla empieza en `origin`: el botón de
-/// una dirección o la dirección. Los botones que solo salen al pasar el ratón cuentan si son los
-/// de `prev`, la dirección que ya estaba bajo el ratón.
+/// What lies under point `(x, y)` of a terminal whose grid starts at `origin`: a URL button or
+/// the URL itself. Hover-only buttons count if they belong to `prev`, the URL already under the
+/// pointer.
 pub fn hit(
     s: &Shared,
     origin: (f32, f32),
@@ -344,7 +345,7 @@ pub fn hit(
     let list: Vec<Url> = find(term, line, line, need(cw, ch, scale)).into_iter().filter(|u| !typing(s, u)).collect();
     let on_button =
         |u: &Url| buttons(u, origin, offset, cols, cw, ch, scale).into_iter().find(|(_, r)| r.contains(x, y));
-    // Primero los botones que se ven: los fijos y los de la dirección que ya estaba bajo el ratón.
+    // First check visible buttons: always-shown ones and those of the URL already under the pointer.
     for u in &list {
         let shown = (u.room && !alt) || prev.is_some_and(|p| p.same(u));
         if let Some(b) = on_button(u).filter(|_| shown && u.last().line == line) {
@@ -361,10 +362,10 @@ pub fn hit(
         .map(|u| (u, None))
 }
 
-// ───────────────────────── Pintar ─────────────────────────
+// ───────────────────────── Drawing ─────────────────────────
 
-/// Encima del terminal ya pintado: los botones fijos de las direcciones que se ven y, en la que
-/// está bajo el ratón, el subrayado y sus botones.
+/// Over the already-drawn terminal: fixed buttons for visible URLs, and for the hovered URL its
+/// underline and buttons.
 pub fn draw(ctx: &mut Ctx, pane: &Pane, rect: Rect, pad: f32, hover: Option<&Hover>) {
     let s = pane.shared.lock();
     if s.veiled() {
@@ -378,7 +379,7 @@ pub fn draw(ctx: &mut Ctx, pane: &Pane, rect: Rect, pad: f32, hover: Option<&Hov
     let alt = term.mode().contains(TermMode::ALT_SCREEN);
     let mut list = if alt { Vec::new() } else { find(term, -offset, rows - 1 - offset, need(cw, ch, scale)) };
     list.retain(|u| u.room && !typing(&s, u));
-    // La que estaba bajo el ratón, si sigue ahí (la salida puede haberla movido).
+    // The hovered URL, if it is still there (new output may have shifted it).
     let hover = hover.filter(|h| {
         let line = h.url.last().line;
         find(term, line, line, 0).iter().any(|u| u.same(&h.url))
@@ -395,7 +396,7 @@ pub fn draw(ctx: &mut Ctx, pane: &Pane, rect: Rect, pad: f32, hover: Option<&Hov
     if list.iter().any(|u| u.same(&h.url)) {
         return;
     }
-    // Sin sitio: sobre lo que haya a la derecha, con fondo.
+    // No free space: float over whatever is to the right, with a background pill.
     let [(b0, r0), (b1, r1)] = buttons(&h.url, origin, offset, cols, cw, ch, scale);
     let pill = Rect::new(r0.x - scale, r0.y - scale, r1.x + r1.w - r0.x + 2.0 * scale, r0.h + 2.0 * scale);
     let radius = (5.0 * scale).round() + scale;
@@ -473,7 +474,7 @@ mod tests {
         let u = &find(&t, 0, 0, 5)[0];
         assert_eq!(u.runs, [Run { line: 0, start: 9, end: 29 }]);
         assert!(u.room);
-        // Sin sitio a la derecha para los botones.
+        // No free space to the right for the buttons.
         assert!(!find(&t, 2, 2, 5)[0].room);
     }
 
@@ -521,7 +522,7 @@ mod tests {
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].uri, "https://example.com/a/very/long/path");
         assert_eq!(all[0].runs.len(), 3);
-        // Desde la fila de en medio también se encuentra entera.
+        // Also found in full when searching from the middle row.
         assert_eq!(find(&t, 1, 1, 5)[0].uri, all[0].uri);
 
         let t = term("PR \x1b]8;;https://github.com/x/y/pull/1\x1b\\#1\x1b]8;;\x1b\\ listo", 40);

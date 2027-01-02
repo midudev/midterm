@@ -1,5 +1,5 @@
-//! Catálogo de iconos del explorador. Solo se indexa al abrirlo y solo se rasterizan los que se
-//! ven. La misma asociación sirve de icono de fichero o de insignia en la esquina de una carpeta.
+//! File explorer icon catalog. Indexed lazily when opened, and only visible icons are rasterized.
+//! The same mapping serves as a file icon or as a corner badge on a folder.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -48,8 +48,8 @@ static INDEX: LazyLock<Catalog> = LazyLock::new(|| {
     index
 });
 
-/// Claves propias en la caché del renderizador. 512 tamaños por variante de cada diseño,
-/// por encima de los sustitutos de UTF-16. Las dos variantes comparten entrada si son iguales.
+/// Dedicated keys in the renderer cache: 512 sizes per variant of each design, above the
+/// UTF-16 surrogate range. Both variants share an entry when they are identical.
 pub fn artwork(id: u16, dark: bool, size: u32) -> (char, &'static Logo) {
     let entry = &CATALOG[id as usize];
     let light = entry.light.as_ref().filter(|_| !dark);
@@ -64,7 +64,7 @@ pub fn lookup(path: &Path, folder: bool) -> Option<Match> {
     pair.make_ascii_lowercase();
     let name = &pair[parent.len() + 1..];
     let table = if folder { &INDEX.folders } else { &INDEX.files };
-    // Las reglas específicas de una carpeta (.github/workflows, .config/eslintrc…) van primero.
+    // Folder-specific rules (.github/workflows, .config/eslintrc…) take precedence.
     if let Some(&id) = table.get(pair.as_str()).or_else(|| table.get(name)) {
         return Some(Match::Catalog(id));
     }
@@ -102,8 +102,8 @@ pub fn lookup(path: &Path, folder: bool) -> Option<Match> {
     table.get(alias).copied().map(Match::Catalog)
 }
 
-/// Primero el sufijo más largo (p. ej. test.tsx antes que tsx). El catálogo tiene hasta tres
-/// componentes. Limitar la búsqueda evita repasar una y otra vez nombres con muchos puntos.
+/// Matches the longest suffix first (e.g. test.tsx before tsx). The catalog has at most three
+/// components; capping the search avoids scanning names with many dots repeatedly.
 fn extension(name: &str) -> Option<u16> {
     let start = name.rmatch_indices('.').nth(3).map_or(0, |(i, _)| i + 1);
     let tail = &name[start..];
@@ -131,7 +131,7 @@ mod tests {
             }
         }
 
-        // Las claves se comprueban juntas, pero cada variante se puede rasterizar por separado.
+        // Keys are checked together, while each variant can be rasterized in parallel.
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         std::thread::scope(|scope| {
             for batch in logos.chunks(logos.len().div_ceil(threads)) {

@@ -1,4 +1,4 @@
-//! Texto fuente indexado para los visores de ficheros y de cambios.
+//! Indexed source text for the file and diff viewers.
 
 use std::io::Read;
 use std::ops::Range;
@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use crate::i18n::{t, tf, S};
 use crate::syntax::{self, Lang};
 
-/// El visor admite los lenguajes conocidos y algunos formatos de texto plano.
-/// Los medios, documentos y ejecutables siguen el flujo de apertura del sistema.
+/// The viewer supports known programming languages and a few plain-text formats.
+/// Media, documents, and executables fall back to the system opener.
 pub fn supported(path: &Path) -> bool {
     let name = path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
     syntax::detect(&name).name != syntax::PLAIN.name
@@ -18,7 +18,7 @@ pub fn supported(path: &Path) -> bool {
         || matches!(name.as_str(), "readme" | "license" | "changelog")
 }
 
-/// Lee en el hilo de carga. El límite también se aplica si el fichero crece durante la lectura.
+/// Reads a file on the loader thread. The size limit also applies if the file grows while reading.
 pub fn load(path: &Path, lang: &Lang) -> Result<Source, String> {
     const LIMIT: u64 = 32 << 20;
     #[cfg(windows)]
@@ -46,9 +46,9 @@ pub fn load(path: &Path, lang: &Lang) -> Result<Source, String> {
     Ok(Source::new(text, lang))
 }
 
-/// Dónde se guarda lo que se edite de `path`, o `None` si solo se puede leer. De un enlace, en su
-/// destino, pero solo dentro del mismo repositorio (o, fuera de uno, de su carpeta): un proyecto
-/// ajeno puede traer un enlace a cualquier fichero tuyo.
+/// Returns where edits to `path` should be saved, or `None` if it is read-only. For symlinks,
+/// resolves to the target only if it lies within the same repository (or directory, outside a
+/// repo), preventing an untrusted project from symlinking to arbitrary user files.
 pub fn edit_target(path: &Path) -> Option<PathBuf> {
     if !path.symlink_metadata().ok()?.is_symlink() {
         return writable(path).then(|| path.to_path_buf());
@@ -66,7 +66,7 @@ fn writable(path: &Path) -> bool {
     rustix::fs::access(path, rustix::fs::Access::WRITE_OK).is_ok()
 }
 
-/// Índices de línea y estado léxico al inicio de cada una.
+/// Line byte offsets and lexer state at the start of each line.
 #[derive(Clone)]
 pub struct Source {
     text: String,
@@ -110,8 +110,8 @@ impl Source {
         src
     }
 
-    /// Sustituye líneas completas (desde cero) en la copia del visor. La primera edición
-    /// normaliza los saltos de disco. Si hay claves privadas se rehace también su índice.
+    /// Replaces whole lines (0-based) in the viewer's copy. The first edit normalizes disk line
+    /// endings. If private keys are present, returns `false` so their index is rebuilt too.
     pub fn replace_lines(&mut self, lang: &Lang, old: Range<usize>, lines: &[String]) -> bool {
         if !self.normalized
             || !self.private_keys.is_empty()
@@ -122,11 +122,11 @@ impl Source {
         let offset = |i| self.starts.get(i).map_or(self.text.len(), |&s| s as usize);
         let (start, end) = (offset(old.start), offset(old.end));
         let mut state = self.states.get(old.start).copied().unwrap_or_else(|| {
-            // Inserción al final: el índice solo guarda el estado al inicio de cada línea.
+            // Insertion at EOF: the index only stores the state at the start of each line.
             syntax::advance(lang, self.line(self.lines()), self.state(self.lines()))
         });
         if old.len() == 1 && lines.len() == 1 {
-            // Una pulsación normal: conserva el salto de línea y evita otra copia.
+            // Single-line edit: preserve the trailing newline and avoid an extra allocation.
             self.text.replace_range(start..end - 1, &lines[0]);
         } else {
             let mut text = String::with_capacity(lines.iter().map(|l| l.len() + 1).sum());
@@ -154,8 +154,8 @@ impl Source {
                 *s = *s - end as u32 + at as u32;
             }
         }
-        // Un comentario o una cadena pueden cambiar cómo empieza la línea siguiente.
-        // Al coincidir el estado, el resto del texto y sus estados ya son los de antes.
+        // A comment or string literal may change the starting state of following lines.
+        // Once states match again, the rest of the file's states remain unchanged.
         for i in after..self.states.len() {
             if self.states[i] == state {
                 break;
@@ -170,12 +170,12 @@ impl Source {
         self.starts.len() as u32
     }
 
-    /// El texto tal cual se leyó (con sus saltos de línea).
+    /// Raw text as read (including original line endings).
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    /// Línea `n` (desde 1), sin el salto final.
+    /// 1-based line `n`, without its trailing line ending.
     pub fn line(&self, n: u32) -> &str {
         let i = (n as usize).saturating_sub(1);
         let Some(&s) = self.starts.get(i) else { return "" };
@@ -185,8 +185,8 @@ impl Source {
         l.strip_suffix('\r').unwrap_or(l)
     }
 
-    /// Se incluyen las asignaciones vecinas para detectar bloques de entorno incluso si
-    /// empiezan fuera de pantalla; las claves privadas ya están localizadas en el índice.
+    /// Includes neighboring assignments so env blocks are detected even if they start off-screen;
+    /// private keys are already tracked in the index.
     pub fn redactions(&self, first: u32, end: u32, name: &str) -> Vec<Vec<Range<usize>>> {
         let start = first.saturating_sub(3).max(1);
         let stop = (end + 3).min(self.lines());

@@ -1,9 +1,9 @@
-// Cifrado de punta a punta con tu Mac (lo comparten la página y el service worker).
+// End-to-end encryption with your Mac (shared by the page and the service worker).
 //
-// La clave (32 bytes) sale del QR de midterm y no pasa nunca por el relé. Cada mensaje va como
-// [12 bytes de nonce][AES-256-GCM], con un byte de dirección como dato asociado: «h» del Mac al
-// móvil y «p» del móvil al Mac (así el relé no puede devolverle a uno lo que él mismo mandó).
-// La sala del relé es un resumen de la clave: quien no la tiene no sabe ni dónde está.
+// The key (32 bytes) comes from the midterm QR code and never passes through the relay. Each
+// message is encoded as [12-byte nonce][AES-256-GCM], with a direction byte as associated data:
+// "h" from Mac to phone and "p" from phone to Mac (so the relay cannot reflect messages back to
+// the sender). The relay room is a digest of the key: anyone without it cannot even find the room.
 
 (() => {
   const te = new TextEncoder();
@@ -22,7 +22,7 @@
     return out;
   };
 
-  /** La clave de un enlace (`…#<clave>`), o null si no lo es. */
+  /** The key from a link (`…#<key>`), or null if invalid. */
   const keyFromLink = (text) => {
     const input = String(text || '').trim();
     const prefix = self.location.origin + '/#';
@@ -59,7 +59,7 @@
     return JSON.parse(td.decode(pt));
   };
 
-  // Solo persiste el CryptoKey no exportable, compartido con el service worker.
+  // Persists only the non-extractable CryptoKey, shared with the service worker.
   const pairing = async (value) => {
     const encoded = keyFromLink(value);
     if (!encoded) return null;

@@ -1,11 +1,11 @@
-//! Modelos disponibles para cada agente en la pantalla de inicio (`crate::home`).
+//! Available models for each agent on the home screen (`crate::home`).
 //!
-//! Enfoque híbrido:
-//! - Los agentes que no tienen subcomando de listado (Claude Code, Codex, Gemini) se
-//!   resuelven al instante con sus alias/presets y ficheros de configuración o caché locales.
-//! - Los agentes que listan sus modelos desde el CLI (`agy models`, `grok models`,
-//!   `copilot help config`, `junie list-models`) leen primero una caché en disco (para abrir al
-//!   instante) y se refrescan en segundo plano.
+//! Hybrid approach:
+//! - Agents without a listing subcommand (Claude Code, Codex, Gemini) resolve immediately from
+//!   their aliases/presets and local config or cache files.
+//! - Agents that list models via CLI (`agy models`, `grok models`, `copilot help config`,
+//!   `junie list-models`) read an on-disk cache first (to open instantly) and refresh in the
+//!   background.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -14,12 +14,12 @@ use std::time::{Duration, SystemTime};
 use crate::agents::Agent;
 use crate::config;
 
-/// Una opción del selector de modelos de la pantalla de inicio.
+/// An option in the home screen model picker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelOption {
-    /// Identificador exacto que se pasa al CLI (`--model`).
+    /// Exact identifier passed to the CLI (`--model`).
     pub id: String,
-    /// Nombre legible que se enseña en el menú y en el chip.
+    /// Human-readable name displayed in the menu and chip.
     pub label: String,
 }
 
@@ -29,7 +29,7 @@ impl ModelOption {
     }
 }
 
-/// Tiempo durante el que se reutiliza la caché de modelos en disco sin relanzar el CLI.
+/// Duration for which the on-disk model cache is reused without re-running the CLI.
 const CACHE_TTL: Duration = Duration::from_secs(6 * 3600);
 
 fn cache_path(agent: Agent) -> Option<PathBuf> {
@@ -43,12 +43,12 @@ fn cache_path(agent: Agent) -> Option<PathBuf> {
     Some(config::data_dir().join("models").join(name))
 }
 
-/// ¿Este agente obtiene su lista de modelos consultando un subcomando del CLI?
+/// Whether this agent fetches its model list by invoking a CLI subcommand.
 pub fn supports_cli_fetch(agent: Agent) -> bool {
     matches!(agent, Agent::Antigravity | Agent::Grok | Agent::Copilot | Agent::Junie)
 }
 
-/// true si ya tenemos una caché en disco reciente para `agent`.
+/// Returns true if we already have a fresh on-disk cache for `agent`.
 pub fn cache_is_fresh(agent: Agent) -> bool {
     let Some(path) = cache_path(agent) else { return true };
     let Ok(meta) = std::fs::metadata(path) else { return false };
@@ -56,7 +56,7 @@ pub fn cache_is_fresh(agent: Agent) -> bool {
     SystemTime::now().duration_since(mtime).is_ok_and(|age| age < CACHE_TTL)
 }
 
-/// Modelos disponibles al instante (sin lanzar subprocesos): presets, ficheros locales o caché.
+/// Immediately available models (without spawning subprocesses): presets, local files, or cache.
 pub fn instant_models(agent: Agent) -> Vec<ModelOption> {
     match agent {
         Agent::Claude => claude_models(),
@@ -69,12 +69,12 @@ pub fn instant_models(agent: Agent) -> Vec<ModelOption> {
     }
 }
 
-/// Consulta al CLI su lista de modelos en segundo plano y actualiza la caché en disco.
+/// Queries the CLI for its model list in the background and updates the on-disk cache.
 pub fn fetch_cli_models(agent: Agent) -> Option<Vec<ModelOption>> {
     let (bin, args): (&str, &[&str]) = match agent {
         Agent::Antigravity => ("agy", &["models"]),
         Agent::Grok => ("grok", &["models"]),
-        // Copilot no tiene `models`, pero la ayuda de `config` enumera los valores de `model`.
+        // Copilot has no `models` command, but `config` help lists valid `model` values.
         Agent::Copilot => ("copilot", &["help", "config"]),
         Agent::Junie => ("junie", &["list-models"]),
         _ => return None,
@@ -101,7 +101,7 @@ pub fn fetch_cli_models(agent: Agent) -> Option<Vec<ModelOption>> {
     if models.is_empty() {
         return None;
     }
-    // De Copilot y Antigravity se guarda el catálogo entero; el menú se recorta al leerlo
+    // For Copilot and Antigravity the full catalog is cached; the menu is trimmed on read
     // (`copilot_menu`, `agy_menu`).
     save_cache(agent, &models);
     Some(match agent {
@@ -154,7 +154,7 @@ fn push_unique(out: &mut Vec<ModelOption>, id: &str, label: &str) {
     out.push(ModelOption::new(id, if label.is_empty() { id } else { label }));
 }
 
-// ───────────────────────── Fuentes locales / presets ─────────────────────────
+// ───────────────────────── Local sources / presets ─────────────────────────
 
 fn claude_models() -> Vec<ModelOption> {
     let mut out = vec![
@@ -224,16 +224,16 @@ fn gemini_models() -> Vec<ModelOption> {
     out
 }
 
-/// Menú de Copilot a partir de su catálogo (unos 30 modelos): `auto`, lo más reciente de cada
-/// familia y, al final, el modelo configurado y los últimos usados si se han quedado fuera
-/// (versiones antiguas, BYOK, locales…). Estos dos entran siempre; el resto, hasta `MENU_MAX`.
+/// Copilot menu built from its catalog (~30 models): `auto`, the latest from each family, and
+/// finally the configured model plus recently used ones if they were excluded (older versions,
+/// BYOK, local…). Those pinned entries are always included; the rest fill up to `MENU_MAX`.
 fn copilot_menu(catalog: Vec<ModelOption>) -> Vec<ModelOption> {
     let mut out = vec![ModelOption::new("auto", "Auto")];
     for m in latest_per_family(catalog) {
         push_unique(&mut out, &m.id, &m.label);
     }
-    // El ajuste vive en settings.json; las versiones antiguas lo guardaban en config.json, que
-    // empieza con comentarios `//` y guarda también los últimos modelos elegidos con /model.
+    // The setting lives in settings.json; older versions stored it in config.json, which starts
+    // with `//` comments and also records models recently chosen via /model.
     let dir = config::home_dir().join(".copilot");
     let read = |name: &str| -> Option<serde_json::Value> {
         let s = std::fs::read_to_string(dir.join(name)).ok()?;
@@ -255,9 +255,9 @@ fn copilot_menu(catalog: Vec<ModelOption>) -> Vec<ModelOption> {
     top(&out, &pinned)
 }
 
-/// Deja solo la versión más alta de cada familia, conservando el orden del catálogo. La familia
-/// es lo que va antes del primer trozo numérico: `gpt-6.2-sol` y `gpt-6.2-astra` (familia `gpt`,
-/// 6.2) desplazan a `gpt-6.1-terra` y `gpt-5.3-codex`. Sin número, cada id es su propia familia.
+/// Keeps only the highest version per family, preserving catalog order. The family is everything
+/// before the first numeric segment: `gpt-6.2-sol` and `gpt-6.2-astra` (family `gpt`, 6.2)
+/// supersede `gpt-6.1-terra` and `gpt-5.3-codex`. Without a number, each id is its own family.
 fn latest_per_family(models: Vec<ModelOption>) -> Vec<ModelOption> {
     fn key(id: &str) -> (String, Vec<u32>) {
         let parts: Vec<&str> = id.split('-').collect();
@@ -275,7 +275,7 @@ fn latest_per_family(models: Vec<ModelOption>) -> Vec<ModelOption> {
         .collect()
 }
 
-/// Nombre legible a partir del id de Copilot: `gpt-6.2-sol` → `GPT-6.2 Sol`,
+/// Human-readable label derived from a Copilot id: `gpt-6.2-sol` → `GPT-6.2 Sol`,
 /// `claude-opus-4.8-fast` → `Claude Opus 4.8 Fast`.
 fn copilot_label(id: &str) -> String {
     let mut out = String::new();
@@ -306,9 +306,9 @@ fn json_string_at(path: &Path, keys: &[&str]) -> Option<String> {
     v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
 }
 
-// ───────────────────────── Parsers de CLI ─────────────────────────
+// ───────────────────────── CLI parsers ─────────────────────────
 
-/// `agy models`: líneas `id\tNombre legible`.
+/// `agy models`: lines formatted as `id\tHuman-readable name`.
 fn parse_agy(s: &str) -> Vec<ModelOption> {
     let mut out = Vec::new();
     for line in s.lines() {
@@ -322,9 +322,9 @@ fn parse_agy(s: &str) -> Vec<ModelOption> {
     out
 }
 
-/// Lo que enseña el menú de Antigravity: solo la familia Gemini 4, con todos sus esfuerzos. Fuera
-/// Gemini 3.8 Flash, los Orchestrator y los modelos de otras marcas (Claude, GPT-OSS…). Cada
-/// modelo queda en el orden del CLI y sus esfuerzos, de menos a más (`Low` → `XHigh`).
+/// What the Antigravity menu shows: only the Gemini 4 family, with all of its effort levels.
+/// Excludes Gemini 3.8 Flash, Orchestrator, and third-party models (Claude, GPT-OSS…). Each model
+/// keeps CLI order, with its effort levels ordered from lowest to highest (`Low` → `XHigh`).
 fn agy_menu(catalog: Vec<ModelOption>) -> Vec<ModelOption> {
     let gemini4: Vec<ModelOption> = catalog.into_iter().filter(|m| m.id.starts_with("gemini-4-")).collect();
     let lines: Vec<Line> = gemini4.iter().map(|m| model_line(&m.label)).collect();
@@ -358,7 +358,7 @@ fn parse_grok(s: &str) -> Vec<ModelOption> {
         let t = line.trim();
         let Some(rest) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) else { continue };
         let id = rest.split_whitespace().next().unwrap_or("");
-        // Grok Build pone primero `default`, que no es un modelo: el marcado con `*` ya lo es.
+        // Grok Build lists `default` first, which is not a model: the `*`-marked entry already is.
         if id.is_empty() || id == "default" {
             continue;
         }
@@ -367,7 +367,7 @@ fn parse_grok(s: &str) -> Vec<ModelOption> {
     out
 }
 
-/// `copilot help config`: los valores entre comillas que siguen a la clave `model`.
+/// `copilot help config`: quoted values following the `model` key.
 /// ```text
 ///   `model`: AI model to use for Copilot CLI, …
 ///     - "claude-sonnet-5.5"
@@ -393,8 +393,8 @@ fn parse_copilot_config_help(s: &str) -> Vec<ModelOption> {
 }
 
 /// `junie list-models`: `{"models": [{"id": "claude-opus-5-5", "displayName": "Claude Opus 5.5"}, …]}`.
-/// El CLI los da revueltos; se agrupan por marca y línea (`Claude Opus`, `GPT Sol`…) y, dentro de
-/// cada línea, del más nuevo al más viejo.
+/// The CLI returns them unsorted; they are grouped by brand and line (`Claude Opus`, `GPT Sol`…)
+/// and ordered newest to oldest within each line.
 fn parse_junie(s: &str) -> Vec<ModelOption> {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(s) else { return Vec::new() };
     let Some(arr) = v.get("models").and_then(serde_json::Value::as_array) else { return Vec::new() };
@@ -414,8 +414,8 @@ fn parse_junie(s: &str) -> Vec<ModelOption> {
     out
 }
 
-/// Un nombre de modelo troceado: `GPT-6.2 Sol (High)` → línea `["gpt", "sol"]`, versión `[6, 2]`
-/// y variante `high` (lo que va entre paréntesis al final: esfuerzo, sabor…).
+/// Parsed model name: `GPT-6.2 Sol (High)` → line `["gpt", "sol"]`, version `[6, 2]`, and
+/// variant `high` (trailing parenthesized suffix: effort, flavor…).
 struct Line {
     words: Vec<String>,
     version: Vec<u32>,
@@ -431,7 +431,7 @@ fn model_line(label: &str) -> Line {
     let mut words = Vec::new();
     let mut version = Vec::new();
     for w in base.split([' ', '-']).filter(|w| !w.is_empty()) {
-        // Solo dígitos y puntos: `120B` (GPT-OSS 120B) o `K3` (Kimi K3) son parte del nombre.
+        // Digits and dots only: `120B` (GPT-OSS 120B) or `K3` (Kimi K3) are part of the name.
         if version.is_empty()
             && w.starts_with(|c: char| c.is_ascii_digit())
             && w.chars().all(|c| c.is_ascii_digit() || c == '.')
@@ -444,25 +444,25 @@ fn model_line(label: &str) -> Line {
     Line { words, version, variant }
 }
 
-/// Cuántos modelos enseña como mucho el selector de la pantalla de inicio.
+/// Maximum number of models displayed in the home screen picker.
 pub const MENU_MAX: usize = 10;
 
-/// Palabras de las líneas ligeras o de prueba, que ceden el sitio a las principales.
+/// Keywords for lightweight or preview lines, which yield space to flagship lines.
 const MINOR_WORDS: &[&str] = &["haiku", "flash", "lite", "mini", "nano", "preview"];
 
-/// Modelos gratuitos, que entran siempre en el menú (ocupan uno de los `MENU_MAX` huecos).
+/// Free models that are always included in the menu (counting toward `MENU_MAX`).
 const FREE: &[&str] = &["junie-lite"];
 
-/// Los `MENU_MAX` modelos más importantes de `list`, en el orden en que llegan. Los de `keep` (el
-/// elegido, los últimos usados…) y los gratuitos (`FREE`) entran siempre que estén en la lista,
-/// aunque se pase del tope.
+/// The `MENU_MAX` most important models from `list`, in their original order. Entries in `keep`
+/// (selected, recently used…) and free models (`FREE`) are always included when present in `list`,
+/// even if that exceeds the cap.
 ///
-/// De más a menos importante:
-/// 1. La versión más nueva de cada línea (`Claude Opus`, `GPT Sol`…), si es de la última
-///    generación de su marca y no es ligera (`Haiku`, `Flash`, `Lite`…). Se reparten por turnos
-///    entre marcas para que una sola no se quede con todo.
-/// 2. Las demás líneas al día (ligeras o de una generación anterior), también por turnos.
-/// 3. Versiones anteriores y el resto de variantes (`(Low)`, `(XHigh)`…), en el orden del CLI.
+/// From highest to lowest priority:
+/// 1. The newest version of each line (`Claude Opus`, `GPT Sol`…), provided it belongs to its
+///    brand's latest generation and is not lightweight (`Haiku`, `Flash`, `Lite`…). Distributed
+///    round-robin across brands so no single brand takes all slots.
+/// 2. Other up-to-date lines (lightweight or from an older generation), also round-robin.
+/// 3. Older versions and remaining variants (`(Low)`, `(XHigh)`…), in CLI order.
 pub fn top(list: &[ModelOption], keep: &[&str]) -> Vec<ModelOption> {
     if list.len() <= MENU_MAX {
         return list.to_vec();
@@ -482,12 +482,12 @@ pub fn top(list: &[ModelOption], keep: &[&str]) -> Vec<ModelOption> {
     list.iter().zip(chosen).filter(|(_, c)| *c).map(|(m, _)| m.clone()).collect()
 }
 
-/// Índices de `list` de más a menos importante (ver `top`).
+/// Indices into `list` ordered from most to least important (see `top`).
 fn importance_order(list: &[ModelOption]) -> Vec<usize> {
     let lines: Vec<Line> = list.iter().map(|m| model_line(&m.label)).collect();
     let brand = |i: usize| lines[i].words.first().map_or("", String::as_str);
-    // Variante preferida de cada línea y versión: sin variante o `high`, luego `medium`, luego la
-    // primera que dé el CLI.
+    // Preferred variant for each line and version: no variant or `high`, then `medium`, then
+    // whichever comes first from the CLI.
     let variant_rank = |l: &Line| match l.variant.as_str() {
         "" | "high" => 0,
         "medium" => 1,
@@ -519,8 +519,8 @@ fn importance_order(list: &[ModelOption]) -> Vec<usize> {
     let [main, rest, old] = tiers;
     let mut out = Vec::with_capacity(list.len());
     for tier in [main, rest] {
-        // Por marcas, en el orden en que aparecen; dentro de cada una, de la versión más alta a
-        // la más baja y, a igualdad, en el orden del CLI.
+        // Grouped by brand in order of appearance; within each brand, from highest version to
+        // lowest, breaking ties by CLI order.
         let mut brands: Vec<Vec<usize>> = Vec::new();
         for i in tier {
             match brands.iter_mut().find(|b| brand(b[0]) == brand(i)) {
@@ -623,7 +623,7 @@ mod tests {
             {"id": "junie-lite", "displayName": "Junie Lite"}
         ]}"#;
         let all = parse_junie(json);
-        // Junie Lite es gratis y entra siempre, aunque sea ligera.
+        // Junie Lite is free and always included, even though it is lightweight.
         assert_eq!(
             labels(&top(&all, &[])),
             [
@@ -639,7 +639,7 @@ mod tests {
                 "Junie Lite",
             ]
         );
-        // El modelo elegido entra aunque sea antiguo, y desplaza al último de los demás.
+        // The selected model is included even if old, displacing the last of the remaining ones.
         let kept = top(&all, &["claude-opus-4-8"]);
         assert_eq!(kept.len(), MENU_MAX);
         assert!(labels(&kept).contains(&"Claude Opus 4.8"));
@@ -656,8 +656,8 @@ mod tests {
             gemini-3.8-flash-high\tGemini 3.8 Flash (High)\ngemini-3.8-flash-low\tGemini 3.8 Flash (Low)\n\
             claude-opus-5-5-low\tClaude Opus 5.5 (Low)\nclaude-opus-5-5-medium\tClaude Opus 5.5 (Medium)\n\
             claude-opus-5-5-high\tClaude Opus 5.5 (High)\ngpt-oss-120b-medium\tGPT-OSS 120B (Medium)\n";
-        // Primero una variante de cada línea (`High`, o la primera); luego el resto, en el orden del
-        // CLI, hasta llenar: se quedan fuera la segunda Orchestrator, Flash (Low) y Opus (Low/Medium).
+        // First one variant per line (`High`, or the first one); then the rest, in CLI order,
+        // until full: the second Orchestrator, Flash (Low), and Opus (Low/Medium) are dropped.
         assert_eq!(
             labels(&top(&parse_agy(out), &[])),
             [

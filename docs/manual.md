@@ -22,7 +22,7 @@ Para el tuyo (starship, p10k…): `prompt = "shell"`.
 
 #### Editar un comando
 
-**Edición tipo Warp**: un clic en el comando que escribes lleva el cursor ahí; `⌥←/→` por palabras, `⌘←/→` inicio y fin, `⌘⌫` borra la línea y `⇧↩` añade una línea sin ejecutar (también en Claude Code). El comando se pone verde si existe (programa, alias, función o builtin); con zsh-syntax-highlighting manda el suyo.
+**Edición tipo Warp**: un clic en el comando que escribes lleva el cursor ahí; `⌥←/→` por palabras (`⌥⌫` borra una; también en los agentes a pantalla completa), `⌘←/→` inicio y fin, `⌘⌫` borra la línea y `⇧↩` añade una línea sin ejecutar (también en Claude Code). El comando se pone verde si existe (programa, alias, función o builtin); con zsh-syntax-highlighting manda el suyo.
 
 #### Buscar en el historial
 
@@ -84,7 +84,7 @@ Con «Reducir movimiento» (Ajustes del Sistema → Accesibilidad) no se anima. 
 
 **La sesión vuelve al abrir**: al salir (`⌘Q`, Dock, apagar o cerrar sesión) se guardan ventanas (sitio y tamaño), pestañas, divisiones, paneles inteligentes y lo que mostraba cada terminal (colores y bloques). Al abrir vuelve igual, cada terminal en su carpeta con lo anterior sobre el prompt y una línea tenue «Sesión recuperada · fecha».
 
-Lo que corría no sigue, pero las conversaciones de Claude Code se reanudan (`claude --resume` con su id de `~/.claude/sessions`). Cerrar la última ventana la descarta (solo se recuerda dónde estaba).
+Lo que corría no sigue, pero las conversaciones de Claude Code, Codex y Antigravity se reanudan (`claude --resume`, `codex resume` y `agy --resume` con su id). La de Codex, solo si no hay duda de cuál es: la comunica él mismo (`OSC 7577`) o, si no lo hace (por ejemplo, con acceso total al disco), es la única de esa carpeta con el nombre que muestra el título. Si aún no tiene nombre o has cambiado los elementos del título en la configuración de Codex, puede que no se reanude. Cerrar la última ventana la descarta (solo se recuerda dónde estaba).
 
 **Salir en macOS lo cierra todo** (también al cerrar la última ventana), incluso lo que separaste del terminal: servidores de `tmux` y `screen`, procesos con `nohup` o `setsid` y demonios de los agentes. Reciben SIGTERM y, a los 3 segundos, SIGKILL los que sigan. Es a propósito: mientras quede alguno, el Dock enseña la app «Ejecutándose en segundo plano». Para que algo siga al salir, no lo arranques desde Midterm (por ejemplo, usa `launchd`) o déjalo en otra máquina. Cerrar una pestaña, un panel o una ventana, si queda otra, no los toca. En Linux, lo que separas del terminal sigue al salir.
 
@@ -286,6 +286,8 @@ Si al salir queda algo que no se puede guardar, Midterm no se cierra y dice por 
 
 Otros ficheros se abren con su app. En lo que escribes, el clic sigue moviendo el cursor. `⌘`+clic: en el Finder; `⌘⌥`+clic: con su app.
 
+Si un programa usa el ratón (muchos agentes y editores), el clic es suyo: ahí la vista previa sale con `⌘` y `⌘`+clic abre la ruta o el enlace a un fichero en el visor, en su línea. `⌘⌥`+clic, con su app.
+
 #### Desactivar la vista previa
 
 La tarjeta se cierra al apartar el ratón, escribir o desplazarte, y no sale en programas con ratón (vim, htop…). Lectura y miniaturas en otro hilo, con caché pequeña. `file_preview = false` lo desactiva.
@@ -364,7 +366,7 @@ Cuando es posible, el navegador guarda una clave no exportable en IndexedDB. Si 
 
 ### Preferencias y terminal
 
-**Preferencias** (`⌘,`): idioma (inglés por defecto o español, `language = "en" | "es"`), tema, fuente, tamaño, interlineado, margen, cursor (forma y parpadeo), opacidad y desenfoque del fondo, historial, sugerencias, Option como Alt, copiar al seleccionar, atenuar paneles, vista previa de ficheros y aviso al terminar.
+**Preferencias** (`⌘,`): idioma (el del sistema, o inglés si no es español; `language = "en" | "es"` lo fija), tema, fuente, tamaño, interlineado, margen, cursor (forma y parpadeo), opacidad y desenfoque del fondo, historial, sugerencias, Option como Alt, copiar al seleccionar, atenuar paneles, vista previa de ficheros y aviso al terminar.
 
 Se aplican al momento y se guardan en `config.toml` tocando solo su línea, así que tus comentarios se quedan.
 
@@ -405,7 +407,7 @@ Por defecto, Midterm te pide permiso cuando un programa intenta leer el portapap
 | `⌘J` | Ir al agente que te necesita |
 | `⌘L` / `⌘R` (navegador) | Escribir la dirección / recargar |
 | Clic en una ruta | Entrar en la carpeta (`cd`) o abrir el fichero |
-| `⌘`+clic en una ruta | Mostrarla en el Finder (`⌘⌥`+clic: abrirla) |
+| `⌘`+clic en una ruta | Mostrarla en el Finder (`⌘⌥`+clic: abrirla). En un programa que usa el ratón, leerla en el visor |
 | `↑` (en el prompt) | Historial: `↩` ejecutar, `⇥` editar, `Esc` cerrar |
 | `⇥` o `→` (con sugerencia) | Aceptarla (`⌥→`: palabra a palabra) |
 | `⌘F`, `↩` / `⇧↩` | Buscar en el panel, coincidencia anterior / siguiente |

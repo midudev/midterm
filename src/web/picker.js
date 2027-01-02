@@ -3,8 +3,8 @@ const send = (lvl, txt) => {
   const h = window.webkit && webkit.messageHandlers && webkit.messageHandlers.midtermPicker;
   if (h) h.postMessage(JSON.stringify([lvl, __MIDTERM_PICK_TOKEN, txt]));
 };
-// Lo que se señala acaba escrito en el agente con Enter, así que solo valen los eventos de verdad
-// (`isTrusted`), y lo que se dibuja va en un shadow root cerrado, creado desde el mundo aislado.
+// Whatever is picked ends up written into the agent with Enter, so only genuine events
+// (`isTrusted`) are accepted, and the overlay lives in a closed shadow root created from the isolated world.
 const real = (fn) => (ev) => { if (ev.isTrusted) fn(ev); };
 const root = document.createElement('div');
 root.id = '__midterm_picker_root';
@@ -64,10 +64,10 @@ const openPopover = (rect, el) => {
   const px = Math.min(Math.max(8, rect.left), Math.max(8, innerWidth - 310));
   const py = rect.bottom + 8 + 70 < innerHeight ? rect.bottom + 8 : Math.max(8, rect.top - 78);
   popover.style.cssText = `position:fixed;left:${px}px;top:${py}px;width:300px;background:#141414;color:#fff;border:1px solid #52a9ff;border-radius:8px;padding:8px;box-shadow:0 10px 30px rgba(0,0,0,0.45);cursor:default;`;
-  // La nota va en un documento propio (un `about:blank`, que ninguna CSP impide). En el de la
-  // página, sus scripts escribirían en ella con `execCommand('insertText')`, que vale para lo que
-  // tenga el foco aunque esté en un shadow root cerrado, y verían lo que se teclea. Un marco de un
-  // shadow root no sale en `window.frames`.
+  // The note lives in its own document (`about:blank`, which no CSP blocks). In the page's
+  // document, page scripts could write into it via `execCommand('insertText')`, which targets
+  // whatever has focus even inside a closed shadow root, and observe keystrokes. An iframe inside
+  // a shadow root does not appear in `window.frames`.
   const frame = document.createElement('iframe');
   frame.style.cssText = 'display:block;width:100%;height:30px;border:0;background:#141414;';
   popover.append(frame);
@@ -80,7 +80,7 @@ const openPopover = (rect, el) => {
   inp.style.cssText = 'width:100%;height:100%;box-sizing:border-box;font-family:inherit;background:#1f1f1f;color:#fff;border:1px solid #333;border-radius:5px;padding:6px 8px;font-size:12px;outline:none;';
   note.body.append(inp);
   inp.focus();
-  // Un clic en el borde no señala otra cosa ni le quita el foco a la nota.
+  // Clicking the border does not pick something else or unfocus the note.
   popover.addEventListener('mousedown', (ev) => { ev.stopPropagation(); ev.preventDefault(); });
   note.addEventListener('keydown', real((ev) => {
     if (ev.key === 'Escape') { cleanup(); send('__midterm_pick_cancel', ''); return; }

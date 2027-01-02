@@ -1,5 +1,5 @@
-// El Worker y la sala de verdad (src/index.js) sobre un Durable Object de mentira que cuenta lo que
-// se paga: escrituras y alarmas.
+// Tests the real Worker and Room (src/index.js) against a mock Durable Object that counts
+// billable operations: storage writes and alarms.
 import { afterAll, beforeEach, expect, mock, setSystemTime, test } from 'bun:test';
 import { clientKey, DAY_LIMITS } from '../src/policy.js';
 import { b64url } from '../src/push.js';
@@ -30,7 +30,7 @@ class Socket {
   }
 }
 
-// Bun no deja crear una respuesta 101, que es la de un WebSocket aceptado.
+// Bun does not allow constructing a 101 Response (accepted WebSocket upgrade).
 const NativeResponse = globalThis.Response;
 globalThis.Response = class extends NativeResponse {
   constructor(body, init) {
@@ -101,7 +101,7 @@ class Relay {
     };
     this.wake();
   }
-  /** Como tras hibernar: otro objeto con los mismos WebSockets y el mismo almacenamiento. */
+  /** Simulates waking from hibernation: a new Room with the same WebSockets and storage. */
   async wake() {
     this.room = new Room(this.ctx, this.env);
     await this.ready;
@@ -111,7 +111,7 @@ class Relay {
     const res = await this.room.fetch(request(role, headers));
     return res.webSocket ? this.sockets.at(-1).ws : res.status;
   }
-  /** `n` mensajes al ritmo que permite el tope por segundo. */
+  /** Sends `n` messages at the rate allowed by the per-second budget. */
   async flood(ws, n) {
     for (let i = 0; i < n && ws.readyState === 1; i++) {
       if (i % 100 === 0) setSystemTime(new Date(Date.now() + 1000));
@@ -131,7 +131,7 @@ test('a room stores nothing until a phone turns notifications on', async () => {
   const phone = await relay.join('phone');
   const [{ vapid }] = texts(phone, 'hello');
   expect(vapid).toBeString();
-  // El equipo se reconecta, y la sala hiberna: las claves de los avisos siguen siendo las mismas.
+  // Host reconnects and room hibernates: the VAPID keys stay the same.
   await relay.join('host');
   await relay.wake();
   await relay.join('host');
@@ -139,13 +139,13 @@ test('a room stores nothing until a phone turns notifications on', async () => {
   expect(relay.writes).toBe(0);
   await relay.room.webSocketMessage(phone, sub());
   expect(relay.stored.get('vapid').publicKey).toBe(vapid);
-  // Claves, lista, cuenta y alarma, y nunca más: la web repite la suscripción al conectar.
+  // Keys, subscription list, usage, and alarm — and never again: the web app resends on connect.
   expect(relay.writes).toBe(4);
   for (let i = 0; i < 100; i++) await relay.room.webSocketMessage(phone, sub());
   expect(texts(phone, 'subbed')).toHaveLength(101);
   for (let i = 0; i < 5; i++) await relay.join('phone');
   expect(relay.writes).toBe(4);
-  // La alarma se mueve como mucho una vez al día.
+  // The alarm moves at most once per day.
   setSystemTime(new Date(NOON + 25 * 3_600_000));
   for (let i = 0; i < 2; i++) await relay.join('phone');
   expect(relay.writes).toBe(5);
@@ -161,11 +161,11 @@ test('messages are counted without a write each, and hibernating does not reset 
   await relay.wake();
   expect(relay.room.usage.messages).toBe(1280);
   await relay.flood(host, 49_000);
-  expect(relay.writes).toBe(2); // la cuenta y la alarma que la borrará
+  expect(relay.writes).toBe(2); // usage record and expiration alarm
   expect(relay.stored.get('usage').messages).toBeGreaterThanOrEqual(50_000);
   await relay.wake();
   expect(relay.room.usage.messages).toBe(50_280);
-  // Un mensaje grande pesa como varios para su IP.
+  // A large message counts as multiple units toward its IP.
   const before = relay.traffic.reduce((n, m) => n + m.delta, 0);
   setSystemTime(new Date(Date.now() + 1000));
   await relay.room.webSocketMessage(host, new ArrayBuffer(4 * 1024 * 1024 + 64));
@@ -297,7 +297,7 @@ test('the worker counts connections per network before waking a room', async () 
   const refused = await join('2001:db8:1:2:ffff::1');
   expect([refused.status, refused.headers.get('Retry-After'), woken]).toEqual([429, '60', 2]);
   expect(seen[1]).toBe(seen[2]);
-  // Sin el límite configurado, o si falla, el relé sigue funcionando.
+  // Without a configured rate limit, or if it fails, the relay keeps working.
   for (const CONNECTS of [undefined, { limit: async () => Promise.reject(new Error('down')) }]) {
     expect((await worker.fetch(request('host'), { ...env, CONNECTS })).status).toBe(200);
   }

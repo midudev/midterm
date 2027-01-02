@@ -1,6 +1,6 @@
-//! Linux: la fuente de la interfaz es la sans-serif del escritorio (la que dé fontconfig: Ubuntu,
-//! Cantarell, Noto Sans, DejaVu Sans…), rasterizada con crossfont igual que las del terminal. Las
-//! que viajan con la app se añaden a las de fontconfig para este proceso.
+//! Linux: the UI font is the desktop sans-serif (whatever fontconfig provides: Ubuntu, Cantarell,
+//! Noto Sans, DejaVu Sans…), rasterized with crossfont just like the terminal fonts. Fonts
+//! bundled with the app are added to fontconfig for this process.
 
 use std::path::PathBuf;
 use std::sync::{Once, OnceLock};
@@ -10,13 +10,13 @@ use crossfont::Size;
 
 pub const DEFAULT_FAMILIES: &[&str] = &["Hack", "Geist Mono", "JetBrains Mono", "DejaVu Sans Mono", "monospace"];
 
-/// FreeType convierte puntos a píxeles a 96 ppp: se le dan píxeles.
+/// FreeType converts points to pixels at 96 dpi: pass pixels directly.
 pub fn size(px: f32) -> Size {
     Size::from_px(px)
 }
 
-/// `/usr/share/midterm/fonts` (o junto al ejecutable, `../share/midterm/fonts`) o, al ejecutar
-/// con `cargo run`, `assets/fonts`.
+/// `/usr/share/midterm/fonts` (or next to the executable, `../share/midterm/fonts`) or, when
+/// running with `cargo run`, `assets/fonts`.
 fn fonts_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let exe = exe.canonicalize().unwrap_or(exe);
@@ -34,13 +34,13 @@ pub fn register_bundled() {
     });
 }
 
-/// Familias monoespaciadas instaladas (las de `fc-list`) y la incluida, en orden alfabético. Sin
-/// `fc-list`, las de por defecto.
+/// Installed monospace families (from `fc-list`) plus the bundled one, in alphabetical order.
+/// Falls back to defaults without `fc-list`.
 pub fn monospace_families() -> Vec<String> {
     static FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
     FAMILIES
         .get_or_init(|| {
-            // La primera vez tras instalar fuentes rehace su caché: puede tardar unos segundos.
+            // The first run after installing fonts rebuilds its cache: this may take a few seconds.
             let mut cmd = std::process::Command::new("fc-list");
             let out = platform::output_within(cmd.args([":spacing=mono", "family"]), Duration::from_secs(10));
             let mut fams = out.map_or_else(Vec::new, |o| parse_families(&String::from_utf8_lossy(&o)));
@@ -57,13 +57,13 @@ pub fn monospace_families() -> Vec<String> {
         .clone()
 }
 
-/// Una familia por línea; con varios nombres (`DejaVu Sans Mono,DejaVu Sans Mono Book`), el primero.
+/// One family per line; for multiple names (`DejaVu Sans Mono,DejaVu Sans Mono Book`), take the first.
 fn parse_families(out: &str) -> Vec<String> {
     out.lines().filter_map(|l| l.split(',').next()).map(str::trim).filter(|f| !f.is_empty()).map(String::from).collect()
 }
 
-/// Antes de abrir la ventana no se sabe la escala (en Wayland la da el compositor al abrirla):
-/// las fuentes se cargan con la ventana ya abierta.
+/// The scale is unknown before opening the window (on Wayland the compositor provides it on open):
+/// fonts are loaded once the window is open.
 pub fn main_display_scale() -> Option<f32> {
     None
 }

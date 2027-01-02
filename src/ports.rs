@@ -1,11 +1,10 @@
-//! Puertos TCP en escucha de tus procesos: qué servidores web tienes en marcha, quién los ha
-//! lanzado y desde qué carpeta.
+//! Listening TCP ports of user processes: which web servers are running, who started them,
+//! and from which directory.
 //!
-//! Se leen con `ffi::proc` (libproc en macOS, `/proc` en Linux), sin lanzar ningún proceso: se recorren los
-//! descriptores de cada proceso del usuario y se quedan los sockets TCP en `LISTEN`. Después se
-//! le pregunta a cada puerto nuevo, una sola vez, si habla HTTP (y el `<title>` de su página).
-//! Todo va en un hilo que duerme mientras nadie pide una lectura: con el panel cerrado no cuesta
-//! nada.
+//! Read via `ffi::proc` (libproc on macOS, `/proc` on Linux) without spawning any subprocesses:
+//! we scan file descriptors for each user process and keep TCP sockets in `LISTEN`. Then each
+//! newly seen port is probed once to check whether it speaks HTTP (and to grab its `<title>`).
+//! Everything runs on a thread that sleeps while idle: when the panel is closed it costs nothing.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -14,16 +13,16 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// Lo que responde un puerto que habla HTTP.
+/// Response metadata from a port that speaks HTTP.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Http {
     pub status: u16,
-    /// HTTPS: contesta a HTTP con una alerta TLS.
+    /// HTTPS: replies to plain HTTP with a TLS alert.
     pub tls: bool,
-    /// Devuelve una página (`Content-Type: text/html`).
+    /// Returns an HTML page (`Content-Type: text/html`).
     pub html: bool,
     pub title: Option<String>,
-    /// Framework o servidor, si lo dice (`X-Powered-By`, `<meta name="generator">`, Vite…).
+    /// Framework or server, if advertised (`X-Powered-By`, `<meta name="generator">`, Vite…).
     pub tech: Option<String>,
 }
 
@@ -31,33 +30,32 @@ pub struct Http {
 pub struct Port {
     pub port: u16,
     pub pid: u32,
-    /// Nombre corto del proceso (`node`, `bun`, `python3.12`…).
+    /// Short process name (`node`, `bun`, `python3.12`…).
     pub process: String,
-    /// Lo que ejecuta, abreviado: `vite`, `next dev`, `-m http.server 8000`…
+    /// Abbreviated command: `vite`, `next dev`, `-m http.server 8000`…
     pub command: String,
     pub cwd: Option<PathBuf>,
-    /// El proceso y sus padres, del más cercano al más lejano: para saber qué panel lo lanzó.
+    /// The process and its parents, nearest to farthest: used to match which pane spawned it.
     pub ancestors: Vec<u32>,
-    /// Escucha en todas las interfaces (se ve desde otros equipos de la red).
+    /// Listening on all interfaces (reachable from other hosts on the network).
     pub public: bool,
-    /// Binario de macOS (AirPlay, Handoff…): no es tuyo aunque escuche.
+    /// macOS system binary (AirPlay, Handoff…): not a user server even if listening.
     pub system: bool,
-    /// Dirección a la que conectarse para hablar con él.
+    /// Address to connect to when probing it.
     addr: IpAddr,
-    /// Las DevTools de un Chrome lanzado con `--remote-debugging-port` (el de `agent-browser`,
-    /// Puppeteer…): no se le pregunta nada ni es una página, aunque conteste 200 con HTML vacío.
+    /// DevTools endpoint of Chrome launched with `--remote-debugging-port` (used by `agent-browser`,
+    /// Puppeteer…): skipped during probing and not a web page, even if it returns 200 with empty HTML.
     pub devtools: bool,
     pub http: Option<Http>,
-    /// Para `agent-browser`: si tiene sesiones activas (`Some(true)`), ninguna (`Some(false)`) o
-    /// no se ha podido comprobar (`None`).
+    /// For `agent-browser`: whether it has active sessions (`Some(true)`), none (`Some(false)`),
+    /// or could not be checked (`None`).
     pub active_sessions: Option<bool>,
 }
 
 impl Port {
-    /// Un servidor web tuyo (lo que sale en el panel sin desplegar «otros»): contesta a `/` sin
-    /// error, o con una página de error del propio servidor (un 500 de desarrollo). Las APIs
-    /// internas (el inspector de Node, las de Claude Code, las DevTools del navegador) responden
-    /// 404 a `/` y se quedan en «otros».
+    /// A user web server (shown in the panel without expanding "other"): responds to `/` without
+    /// error, or with an HTML error page (e.g. a dev 500). Internal APIs (Node inspector, Claude
+    /// Code, browser DevTools) return 404 on `/` and stay under "other".
     pub fn is_web(&self) -> bool {
         !self.system
             && !self.devtools
@@ -67,7 +65,7 @@ impl Port {
                 .is_some_and(|h| h.tls || (200..400).contains(&h.status) || (h.html && h.status >= 500))
     }
 
-    /// Es el panel de `agent-browser`: se abre como PiP y se cierra solo cuando deja de usarse.
+    /// Whether this is the `agent-browser` UI: opens as PiP and auto-closes when idle.
     pub fn is_agent_browser(&self) -> bool {
         let has = |s: &str| s.to_ascii_lowercase().contains("agent-browser");
         has(&self.process) || has(&self.command) || self.http.as_ref().and_then(|h| h.title.as_deref()).is_some_and(has)
@@ -79,26 +77,25 @@ impl Port {
     }
 }
 
-/// Lo que se sigue preguntando a un puerto nuevo que aún no contesta como web (ver `Req::Under`).
+/// How long to keep re-probing a new port that does not yet respond as web (see `Req::Under`).
 const RETRY_FOR: Duration = Duration::from_secs(60);
 
-/// Peticiones al hilo de los puertos.
+/// Requests sent to the ports thread.
 enum Req {
     Scan,
-    /// Vuelve a preguntar a todos los puertos, también a los que ya conocía.
+    /// Re-probes all ports, including ones already seen.
     Rescan,
-    /// Solo los de estos procesos y sus descendientes (ver `listeners_under`).
+    /// Only ports owned by these processes and their descendants (see `listeners_under`).
     Under(Vec<u32>),
 }
 
-/// El hilo que lee los puertos. Se lanza la primera vez que hace falta y se queda dormido
-/// esperando la siguiente petición.
+/// The thread that scans ports. Spawned on first use and sleeps waiting for the next request.
 pub struct Watcher {
     tx: mpsc::Sender<Req>,
 }
 
 impl Watcher {
-    /// `done` recibe cada lectura (desde el hilo de los puertos).
+    /// `done` receives each scan result (on the ports thread).
     pub fn spawn(done: impl Fn(Vec<Port>) + Send + 'static) -> Option<Watcher> {
         let (tx, rx) = mpsc::channel::<Req>();
         std::thread::Builder::new()
@@ -106,10 +103,10 @@ impl Watcher {
             .stack_size(256 * 1024)
             .spawn(move || {
                 let mut cache: HashMap<(u32, u16), Option<Http>> = HashMap::new();
-                // Cuándo se vio por primera vez cada puerto (solo en las lecturas `Under`).
+                // When each port was first observed (only for `Under` scans).
                 let mut born: HashMap<(u32, u16), Instant> = HashMap::new();
                 while let Ok(mut req) = rx.recv() {
-                    // Varias peticiones seguidas cuentan como una (la más exigente, o la última).
+                    // Coalesce consecutive requests (preferring the broadest, or the latest).
                     while let Ok(r) = rx.try_recv() {
                         req = match (req, r) {
                             (Req::Rescan, Req::Scan) => Req::Rescan,
@@ -121,9 +118,9 @@ impl Watcher {
                             let mut ports = listeners_under(&roots);
                             refresh_http(&mut ports, &mut cache);
                             refresh_agent_sessions(&mut ports);
-                            // Un servidor recién arrancado puede no contestar aún a tiempo (Next.js
-                            // compila la primera página): lo que no parece web se vuelve a
-                            // preguntar en las siguientes lecturas durante `RETRY_FOR`.
+                            // A freshly started server may not answer in time yet (e.g. Next.js
+                            // compiling its first page): non-web ports are re-probed on subsequent
+                            // scans for `RETRY_FOR`.
                             let now = Instant::now();
                             born.retain(|k, _| ports.iter().any(|p| (p.pid, p.port) == *k));
                             for p in &ports {
@@ -154,14 +151,14 @@ impl Watcher {
         let _ = self.tx.send(Req::Rescan);
     }
 
-    /// Lee solo los puertos de `roots` y sus descendientes (las shells de los paneles): mucho más
-    /// barato que todos los del sistema.
+    /// Scans only ports of `roots` and their descendants (pane shells): much cheaper than
+    /// scanning every process on the system.
     pub fn scan_under(&self, roots: Vec<u32>) {
         let _ = self.tx.send(Req::Under(roots));
     }
 }
 
-/// Lee los puertos en escucha y pregunta por HTTP a los que no estén en `cache`.
+/// Scans listening ports and probes HTTP for those not in `cache`.
 pub fn scan(cache: &mut HashMap<(u32, u16), Option<Http>>) -> Vec<Port> {
     let mut ports = listeners();
     refresh_http(&mut ports, cache);
@@ -182,8 +179,8 @@ fn listeners() -> Vec<Port> {
         let path = os::pid_path(p.pid).unwrap_or_default();
         let args = os::args(p.pid);
         let command = command_label(&args, &pname);
-        // El nombre del proceso puede ser raro (Claude Code se llama como su versión): mejor el
-        // del ejecutable con que se lanzó.
+        // The process name can be unusual (Claude Code uses its version string): prefer the
+        // executable name it was launched with.
         let process = args
             .first()
             .map(|a| program_name(a))
@@ -205,7 +202,7 @@ fn listeners() -> Vec<Port> {
         for s in socks {
             if let Some(existing) = out.iter_mut().find(|o| o.pid == p.pid && o.port == s.port) {
                 existing.public |= s.public;
-                // Mejor IPv4 que IPv6 para conectar, si escucha en las dos.
+                // Prefer IPv4 over IPv6 when connecting if listening on both.
                 if existing.addr.is_ipv6() && s.addr.is_ipv4() {
                     existing.addr = s.addr;
                 }
@@ -231,12 +228,12 @@ fn listeners() -> Vec<Port> {
     out
 }
 
-/// Los puertos en escucha de `roots` y de todos sus descendientes. Recorre el árbol desde ellos
-/// (`proc_listchildpids`) en vez de mirar todos los procesos del sistema: con unos pocos paneles
-/// son unas decenas de llamadas.
+/// Listening ports of `roots` and all their descendants. Walks the process tree downward
+/// (`proc_listchildpids`) instead of inspecting every process on the system: with a few panes
+/// this takes only a few dozen calls.
 fn listeners_under(roots: &[u32]) -> Vec<Port> {
     let mut out: Vec<Port> = Vec::new();
-    // (proceso, sus antecesores desde él hasta la raíz)
+    // (process, its ancestors from itself up to the root)
     let mut stack: Vec<Vec<u32>> = roots.iter().map(|&r| vec![r]).collect();
     let mut seen = 0;
     while let Some(chain) = stack.pop() {
@@ -302,7 +299,7 @@ fn listeners_under(roots: &[u32]) -> Vec<Port> {
 
 fn refresh_http(ports: &mut [Port], cache: &mut HashMap<(u32, u16), Option<Http>>) {
     cache.retain(|k, _| ports.iter().any(|p| (p.pid, p.port) == *k));
-    // Los puertos nuevos se preguntan a la vez: la lectura tarda lo que el más lento.
+    // Probe new ports in parallel so the scan takes only as long as the slowest one.
     let fresh: Vec<(u32, u16, IpAddr)> = ports
         .iter()
         .filter(|p| !cache.contains_key(&(p.pid, p.port)))
@@ -326,8 +323,8 @@ fn refresh_http(ports: &mut [Port], cache: &mut HashMap<(u32, u16), Option<Http>
     }
 }
 
-/// Comprueba en cada `agent-browser` si tiene sesiones activas (`GET /api/sessions`). No se
-/// cachea porque las sesiones se abren y se cierran mientras el servidor sigue escuchando.
+/// Checks each `agent-browser` for active sessions (`GET /api/sessions`). Not cached because
+/// sessions open and close while the server keeps listening.
 fn refresh_agent_sessions(ports: &mut [Port]) {
     for p in ports.iter_mut().filter(|p| p.is_web() && p.is_agent_browser()) {
         p.active_sessions = probe_agent_sessions(p.addr, p.port);
@@ -419,14 +416,14 @@ fn decode_chunked(mut s: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-/// Para el servidor `pid` si sigue escuchando: desde la última lectura puede haber terminado, y su
-/// pid ser ya de otro proceso.
+/// Stops server `pid` if it is still listening: since the last scan it may have exited and its
+/// PID could have been reused by another process.
 pub fn stop(pid: u32, force: bool) -> bool {
     listens(pid) && signal(pid, force)
 }
 
-/// Pide al proceso que termine (`SIGTERM`) o, con `force`, lo mata (`SIGKILL`). Quien llama
-/// comprueba antes que el pid sigue siendo el suyo.
+/// Asks the process to exit (`SIGTERM`) or, with `force`, kills it (`SIGKILL`). The caller must
+/// verify beforehand that the PID still belongs to the expected process.
 #[cfg(windows)]
 pub use ffi::proc::stop as signal;
 
@@ -438,15 +435,15 @@ pub fn signal(pid: u32, force: bool) -> bool {
     pid.is_some_and(|p| kill_process(p, sig).is_ok())
 }
 
-/// El proceso sigue escuchando en algún puerto. Uno que ha terminado (o es un zombi a la espera
-/// de que su padre lo recoja) ya no tiene descriptores, así que no.
+/// Whether the process is still listening on any port. One that has exited (or is a zombie
+/// awaiting reap by its parent) no longer has open file descriptors, so returns false.
 pub fn listens(pid: u32) -> bool {
     !os::listening(pid).is_empty()
 }
 
-// Lo mismo que se mira aquí de cada proceso, para el panel de procesos.
+// Same per-process queries exposed here for the processes panel.
 
-/// Puertos TCP en los que escucha, sin repetir.
+/// Deduplicated listening TCP ports for a process.
 pub fn listening_ports(pid: u32) -> Vec<u16> {
     let mut v: Vec<u16> = os::listening(pid).into_iter().map(|s| s.port).collect();
     crate::sort::ascending(&mut v);
@@ -462,7 +459,7 @@ pub fn process_path(pid: u32) -> Option<String> {
     os::pid_path(pid)
 }
 
-/// Binario de macOS (no es tuyo aunque se ejecute con tu usuario).
+/// macOS system binary (not user-owned even when running under your UID).
 pub fn system_binary(path: &str) -> bool {
     is_system(path)
 }
@@ -474,9 +471,9 @@ fn is_system(path: &str) -> bool {
     ["/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/", "/Library/Apple/"].iter().any(|p| path.starts_with(p))
 }
 
-/// Puertos de protocolos que no son HTTP: no se les pregunta (Redis, por ejemplo, avisa en su
-/// log de un posible ataque si le llega una petición HTTP).
-/// Chrome (o Chromium, Edge…) con el puerto de depuración abierto: lo que escucha son sus DevTools.
+/// Non-HTTP protocol ports are not probed (Redis, for example, logs a possible attack warning
+/// if it receives an HTTP request).
+/// Chrome (or Chromium, Edge…) with remote debugging enabled: the listening port is DevTools.
 fn is_devtools(args: &[String]) -> bool {
     args.iter().skip(1).any(|a| a.starts_with("--remote-debugging-port="))
 }
@@ -492,8 +489,8 @@ fn probe_allowed(port: u16) -> bool {
 
 // ───────────────────────── HTTP ─────────────────────────
 
-/// Pregunta `GET /` y mira si contesta HTTP. Plazos cortos: un puerto que no contesta no
-/// debe frenar la lectura.
+/// Sends `GET /` and checks for an HTTP response. Short timeouts ensure an unresponsive port
+/// does not stall the scan.
 fn probe(addr: IpAddr, port: u16) -> Option<Http> {
     let target = SocketAddr::new(addr, port);
     let mut s = TcpStream::connect_timeout(&target, Duration::from_millis(250)).ok()?;
@@ -521,8 +518,8 @@ fn probe(addr: IpAddr, port: u16) -> Option<Http> {
     parse_response(&buf)
 }
 
-/// Ya hay bastante para decidir: no es HTTP, es TLS, o llegó la cabecera y el cuerpo entero (o,
-/// si es una página, su `<title>`). Así un servidor que no cierra la conexión no hace esperar.
+/// Enough data has arrived to decide: not HTTP, TLS, or headers plus full body (or for an HTML
+/// page, its `<title>`). Prevents waiting on servers that keep the connection open.
 fn enough(buf: &[u8]) -> bool {
     if buf.len() >= 5 && !buf.starts_with(b"HTTP/") {
         return true;
@@ -542,7 +539,7 @@ fn enough(buf: &[u8]) -> bool {
 }
 
 fn parse_response(buf: &[u8]) -> Option<Http> {
-    // Alerta TLS (0x15 0x03 0x0X): es un servidor HTTPS.
+    // TLS alert (0x15 0x03 0x0X): this is an HTTPS server.
     if buf.len() >= 2 && buf[0] == 0x15 && buf[1] == 0x03 {
         return Some(Http { status: 0, tls: true, html: false, title: None, tech: None });
     }
@@ -560,7 +557,7 @@ fn parse_response(buf: &[u8]) -> Option<Http> {
             k.trim().eq_ignore_ascii_case(name).then(|| v.trim().to_string())
         })
     };
-    // nginx: «The plain HTTP request was sent to HTTPS port».
+    // nginx: "The plain HTTP request was sent to HTTPS port".
     let tls = status == 400 && body.contains("HTTPS port");
     let html = header("content-type").is_some_and(|c| c.to_ascii_lowercase().contains("text/html"))
         || body.trim_start().get(..15).is_some_and(|b| b.to_ascii_lowercase().starts_with("<!doctype html"));
@@ -579,7 +576,7 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w.eq_ignore_ascii_case(needle))
 }
 
-/// Texto de la primera etiqueta `<tag …>…</tag>` (sin distinguir mayúsculas).
+/// Inner text of the first `<tag …>…</tag>` element (case-insensitive).
 fn tag_text(html: &str, tag: &str) -> Option<String> {
     let lower = html.to_ascii_lowercase();
     let open = lower.find(&format!("<{tag}"))?;
@@ -609,16 +606,16 @@ fn decode_entities(s: &str) -> String {
         .replace("&nbsp;", " ")
 }
 
-/// Una sola línea, sin espacios de más y de un largo razonable.
+/// Single line, collapsed whitespace, capped to a reasonable length.
 fn clean(s: &str) -> String {
     let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
     one.chars().filter(|c| !c.is_control()).take(120).collect()
 }
 
-// ───────────────────────── Nombre de lo que ejecuta ─────────────────────────
+// ───────────────────────── Command display name ─────────────────────────
 
-/// Abrevia la línea de comandos: las rutas, reducidas a lo que dicen (`…/node_modules/vite/bin/
-/// vite.js` → `vite`) y, si el intérprete (`node`, `bun`, `python`…) ejecuta un script, sin él.
+/// Abbreviates the command line: paths are shortened to what they refer to (`…/node_modules/vite/bin/
+/// vite.js` → `vite`), and when a runtime (`node`, `bun`, `python`…) runs a script, the runtime is omitted.
 pub fn command_label(args: &[String], name: &str) -> String {
     const RUNTIMES: &[&str] = &["node", "bun", "deno", "ruby", "php", "java", "tsx", "ts-node", "npx", "bunx"];
     let Some(first) = args.first() else { return name.to_string() };
@@ -672,7 +669,7 @@ fn short_arg(a: &str) -> String {
     if !a.contains('/') {
         return a.to_string();
     }
-    // El paquete del último `node_modules/` (con `.bin/` y ámbitos `@scope/pkg`).
+    // Package name after the last `node_modules/` (handling `.bin/` and `@scope/pkg`).
     if let Some(i) = a.rfind("node_modules/") {
         let after = &a[i + "node_modules/".len()..];
         let after = after.strip_prefix(".bin/").unwrap_or(after);
@@ -683,7 +680,7 @@ fn short_arg(a: &str) -> String {
     a.trim_end_matches('/').rsplit('/').next().unwrap_or(a).to_string()
 }
 
-// ───────────────────────── Lo que se pregunta al sistema ─────────────────────────
+// ───────────────────────── System queries ─────────────────────────
 
 struct Proc {
     pid: u32,
@@ -697,12 +694,12 @@ struct Sock {
     addr: IpAddr,
 }
 
-/// Las preguntas al sistema, con la misma interfaz en todos (`ffi::proc`).
+/// Cross-platform system queries via `ffi::proc`.
 mod os {
     use super::{IpAddr, Ipv4Addr, Ipv6Addr, Proc, Sock};
 
     pub(super) fn processes() -> Vec<Proc> {
-        // Sin reservar `name` para todos los procesos del sistema: solo se pide para los que escuchan.
+        // Avoid allocating `name` for every process on the system: only fetch it for listeners.
         let procs = ffi::proc::all_pids().into_iter().filter_map(|pid| {
             let info = ffi::proc::info(pid as i32)?;
             Some(Proc { pid, ppid: info.ppid, uid: info.uid })
@@ -714,17 +711,17 @@ mod os {
         ffi::proc::info(pid as i32).map(|i| i.name)
     }
 
-    /// Hijos directos del proceso.
+    /// Direct children of the process.
     pub(super) fn children(pid: u32) -> Vec<u32> {
         ffi::proc::children(pid)
     }
 
-    /// Sockets TCP en `LISTEN` del proceso.
+    /// TCP sockets in `LISTEN` state for the process.
     pub(super) fn listening(pid: u32) -> Vec<Sock> {
         ffi::proc::listening(pid as i32).into_iter().map(sock).collect()
     }
 
-    /// Dónde conectar y si se ve desde fuera de la máquina.
+    /// Address to connect to and whether it is reachable externally.
     pub(super) fn sock(l: ffi::proc::Listener) -> Sock {
         let (addr, public) = match l.addr {
             IpAddr::V4(a) if a.is_unspecified() => (IpAddr::V4(Ipv4Addr::LOCALHOST), true),
@@ -733,7 +730,7 @@ mod os {
                 if let Some(v4) = a.to_ipv4_mapped() {
                     (IpAddr::V4(if v4.is_unspecified() { Ipv4Addr::LOCALHOST } else { v4 }), !v4.is_loopback())
                 } else if a.is_unspecified() {
-                    // `::` con IPv4 mapeado (lo normal en Node): mejor conectar por IPv4.
+                    // `::` with IPv4-mapped support (typical in Node): prefer connecting over IPv4.
                     (if l.dual { IpAddr::V4(Ipv4Addr::LOCALHOST) } else { IpAddr::V6(Ipv6Addr::LOCALHOST) }, true)
                 } else {
                     (IpAddr::V6(a), !a.is_loopback())
@@ -747,7 +744,7 @@ mod os {
         ffi::proc::path(pid as i32)
     }
 
-    /// Argumentos del proceso (`argv`).
+    /// Process arguments (`argv`).
     pub(super) fn args(pid: u32) -> Vec<String> {
         ffi::proc::args(pid as i32).map(|a| a.argv).unwrap_or_default()
     }
@@ -755,28 +752,41 @@ mod os {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
     use super::*;
 
     #[test]
     fn finds_our_own_listener_and_talks_http() {
-        // Un servidor HTTP mínimo en un puerto libre de la máquina.
+        // Minimal HTTP server on an ephemeral local port.
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         let mut p = listeners().into_iter().find(|p| p.port == port && p.pid == std::process::id()).expect("listener");
         assert!(!p.public);
         assert_eq!(p.addr, IpAddr::V4(Ipv4Addr::LOCALHOST));
 
+        // Reply to every client: a running Midterm instance on this machine also probes new ports
+        // and may connect before the test does.
+        let done = Arc::new(AtomicBool::new(false));
+        let stop = done.clone();
         let server = std::thread::spawn(move || {
-            let (mut s, _) = l.accept().unwrap();
-            let mut buf = [0u8; 1024];
-            assert!(s.read(&mut buf).unwrap() > 0);
             let body = "<html><head><title> Mi  app &amp; cía </title></head></html>";
             let res = format!(
                 "HTTP/1.1 200 OK\r\nX-Powered-By: Next.js\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}",
                 body.len()
             );
-            s.write_all(res.as_bytes()).unwrap();
+            for mut s in l.incoming().flatten() {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                if s.read(&mut [0u8; 1024]).is_ok_and(|n| n > 0) {
+                    let _ = s.write_all(res.as_bytes());
+                }
+            }
         });
+        // Another client connecting first.
+        drop(TcpStream::connect(("127.0.0.1", port)).unwrap());
         let mut cache = HashMap::new();
         refresh_http(std::slice::from_mut(&mut p), &mut cache);
         let http = p.http.as_ref().expect("http");
@@ -786,7 +796,9 @@ mod tests {
         assert!(p.is_web());
         assert_eq!(p.url(), format!("http://localhost:{port}"));
         assert_eq!(p.ancestors[0], std::process::id());
-        // El servidor ya ha cerrado el socket: solo la caché puede devolver la respuesta.
+        // With the server closed, only the cache can supply the response.
+        done.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(("127.0.0.1", port));
         server.join().unwrap();
         p.http = None;
         refresh_http(std::slice::from_mut(&mut p), &mut cache);
@@ -796,16 +808,16 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn stop_releases_the_port_even_as_a_zombie() {
-        // La shell hereda el socket en stderr y confirma SIGTERM por stdout. La señal y
-        // el salto de línea pueden terminar dos lecturas distintas. La tercera la mantiene viva.
+        // The shell inherits the socket on stderr and acknowledges SIGTERM on stdout. The signal
+        // and the newline can end two separate reads; the third keeps it alive.
         use std::os::fd::OwnedFd;
         use std::process::{Command, Stdio};
         if !std::path::Path::new("/bin/bash").exists() {
             return;
         }
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        // El marcador y la respuesta a la señal deben escribirse una sola vez,
-        // sin los búferes de `print` de zsh ni la configuración de la shell del usuario.
+        // The ready marker and signal ack must be written once, without zsh `print` buffering
+        // or the user's shell configuration.
         let script = "trap 'echo term' TERM; echo ok; for i in 1 2 3; do read -r -t 3; done";
         let mut child = Command::new("/bin/bash")
             .env_clear()
@@ -822,7 +834,7 @@ mod tests {
         assert_eq!(&ready, b"ok\n");
         assert!(listens(pid));
         assert!(stop(pid, false));
-        // Algunas versiones de Bash aplazan el trap hasta que vuelve read.
+        // Some Bash versions defer the trap until `read` returns.
         child.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
         let mut ack = [0; 5];
         stdout.read_exact(&mut ack).unwrap();
@@ -836,7 +848,7 @@ mod tests {
         }
         let _ = child.wait();
         assert!(!stop(1, true));
-        // Ya no escucha nada en ese pid: no es un servidor, así que no se toca.
+        // Nothing is listening on that PID: not a server, so leave it untouched.
         let mut other = Command::new("/bin/sleep").arg("30").spawn().unwrap();
         assert!(!stop(other.id(), true) && other.try_wait().unwrap().is_none());
         let _ = other.kill();
@@ -845,10 +857,10 @@ mod tests {
 
     #[test]
     fn listeners_under_a_parent() {
-        // Un hijo que escucha: se encuentra desde este proceso, con él como antecesor.
+        // A listening child: discovered from this process, with us as its ancestor.
         use std::process::{Command, Stdio};
-        // El propio binario de pruebas abre un puerto en otro proceso. El harness escribe
-        // en stdout, así que el hijo comunica el puerto por stderr y espera el cierre de stdin.
+        // The test binary itself binds a port in a child process. The test harness writes to
+        // stdout, so the child reports the port on stderr and waits for stdin to close.
         const CHILD: &str = "MIDTERM_TEST_PORT_CHILD";
         if std::env::var_os(CHILD).is_some() {
             let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -921,7 +933,7 @@ mod tests {
         let api = parse_response(b"HTTP/1.0 404 Not Found\r\nServer: SimpleHTTP/0.6 Python/3.12\r\n\r\n").unwrap();
         assert_eq!(api.tech.as_deref(), Some("SimpleHTTP/0.6 Python/3.12"));
         assert!(!api.html && vite.html);
-        // Decidir pronto: cabecera y cuerpo completos, aunque el servidor no cierre.
+        // Decide early: complete headers and body, even if the server keeps the connection open.
         assert!(enough(b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\nno"));
         assert!(!enough(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\nno"));
         assert!(enough(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{"));
@@ -1014,7 +1026,7 @@ mod tests {
             Some(false)
         );
         assert_eq!(parse_sessions_response(b"HTTP/1.1 404 Not Found\r\n\r\nnot found"), None);
-        // Tamaños hex extremos o UTF-8 partido entre chunks no provocan pánico ni desbordamiento.
+        // Extreme hex sizes or UTF-8 split across chunks must not panic or overflow.
         assert_eq!(decode_chunked(b"ffffffffffffffff\r\nabc\r\n0\r\n\r\n"), None);
         assert_eq!(decode_chunked(b"1\r\n\xc3\r\n1\r\n\xa9\r\n0\r\n\r\n"), Some("é".as_bytes().to_vec()));
     }

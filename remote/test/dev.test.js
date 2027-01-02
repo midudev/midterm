@@ -29,7 +29,7 @@ test("in the local relay a new computer takes the room over, like in the real on
       const next = await join("host");
       expect(await old.closed).toBe(4001);
       const phone = await join("phone");
-      // El móvil encuentra al equipo nuevo, y ese equipo se entera del móvil.
+      // The phone sees the new host, and the new host learns about the phone.
       expect(phone.messages[0]).toMatchObject({ t: "hello", host: true });
       while (next.messages.length < 2) await Bun.sleep(1);
       expect(next.messages.at(-1).list).toContainEqual({ id: phone.messages[0].id, visible: true });

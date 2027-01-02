@@ -1,5 +1,5 @@
-// El relé en el runtime de verdad de Workers (workerd, el que trae wrangler): Bun acepta cosas que
-// allí fallan. Nada sale de esta máquina: las peticiones del Worker se quedan en `outbound`.
+// Runs the relay in the real Workers runtime (workerd, bundled with wrangler): Bun accepts things
+// that fail there. Nothing leaves this machine: Worker requests are captured by `outbound`.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join as path } from "node:path";

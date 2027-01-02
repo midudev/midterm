@@ -1,4 +1,4 @@
-// Ejecuta la misma combinación de scripts que WKUserScript sin abrir ninguna ventana.
+// Runs the same combined script as WKUserScript without opening a window.
 import { expect, test } from "bun:test";
 
 const source = await Bun.file(

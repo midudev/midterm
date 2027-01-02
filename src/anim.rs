@@ -1,26 +1,26 @@
-//! Lo común a las animaciones de la interfaz: las curvas, las duraciones y un valor que va hacia
-//! donde se le diga (`Tween`), que se puede redirigir a medio camino sin saltos.
+//! Shared UI animation primitives: easing curves, durations, and a value that animates toward a
+//! target (`Tween`) and can be retargeted mid-flight without jumping.
 //!
-//! Todas las que mueven o cambian de tamaño algo usan la misma curva (`ease_out`): arranca
-//! rápido, para que responda en el mismo frame que la tecla, y frena despacio al llegar. Las que
-//! aparecen o se van solo con opacidad, una más suave por los dos lados (`ease_in_out`).
+//! Everything that moves or resizes uses the same curve (`ease_out`): fast start so it responds
+//! on the same frame as the keypress, and gentle deceleration on arrival. Elements that fade in
+//! or out with opacity only use a smoother curve on both ends (`ease_in_out`).
 
 use std::time::{Duration, Instant};
 
-/// Lo que dura algo que se mueve o cambia de tamaño (paneles, pestañas, el resaltado).
+/// Duration for elements that move or resize (panes, tabs, highlight).
 pub const MOVE: Duration = Duration::from_millis(260);
-/// Lo que tarda en encenderse algo bajo el ratón, y en apagarse al salir (más despacio).
+/// Time for an element under the pointer to light up, and to fade out when leaving (slower).
 pub const HOVER_IN: Duration = Duration::from_millis(90);
 pub const HOVER_OUT: Duration = Duration::from_millis(180);
-/// Lo que tarda en aparecer algo que se abre encima (la paleta, las preferencias).
+/// Time for an overlay to appear (command palette, preferences).
 pub const OPEN: Duration = Duration::from_millis(160);
-/// Lo que baja hasta su sitio al abrirse, en puntos.
+/// Vertical drop distance into place on open, in points.
 pub const OPEN_DROP_PT: f32 = 8.0;
-/// Cada cuánto se pinta un paso, como mucho (120 Hz).
+/// Maximum cadence between animation frames (120 Hz).
 pub const FRAME: Duration = Duration::from_millis(8);
 
-/// Para ver los pasos al probarlo: con `MIDTERM_ANIM_MS`, lo que dura `MOVE`; todo va a cámara
-/// lenta en esa proporción.
+/// For inspecting steps during testing: `MIDTERM_ANIM_MS` sets the `MOVE` duration, scaling all
+/// animations in slow motion by the same ratio.
 pub fn slow() -> f32 {
     static K: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     *K.get_or_init(|| {
@@ -29,24 +29,24 @@ pub fn slow() -> f32 {
     })
 }
 
-/// Sin ninguna animación (`animations = false`): ni movimiento ni fundidos, todo pasa a su
-/// estado final en el mismo frame. Lo pone la configuración (`set_enabled`).
+/// Disables all animations (`animations = false`): no motion or fades; everything jumps to its
+/// final state on the same frame. Controlled by config via `set_enabled`.
 static OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Lo que diga `animations` en la configuración, al arrancar y en cada cambio.
+/// Applies the `animations` config setting on startup and whenever it changes.
 pub fn set_enabled(on: bool) {
     OFF.store(!on, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Las animaciones están desactivadas del todo: también los fundidos, el hover, los
-/// indicadores de actividad, los títulos que se deslizan y el fundido del cursor.
+/// Whether animations are completely disabled: including fades, hover transitions, activity
+/// indicators, scrolling titles, and cursor fade.
 pub fn off() -> bool {
     OFF.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// «Reducir movimiento» en Accesibilidad: entonces nada se mueve (lo que solo se funde, sí). Se
-/// pregunta como mucho una vez por segundo (se mira en cada frame). Para probarlo sin tocar el
-/// ajuste del sistema, `MIDTERM_REDUCE_MOTION=1`. Sin animaciones (`off`), también.
+/// Accessibility "Reduce Motion": suppresses movement while still allowing opacity-only fades.
+/// Polled at most once per second (checked every frame). Set `MIDTERM_REDUCE_MOTION=1` to test
+/// without changing the system setting. Also returns `true` when animations are `off`.
 pub fn reduced() -> bool {
     use std::cell::Cell;
     thread_local! {
@@ -67,8 +67,8 @@ pub fn reduced() -> bool {
     })
 }
 
-/// Cuánto se ve algo que se abrió en `opened` (0 a 1, ya suavizado). Con «Reducir movimiento»,
-/// del todo desde el principio.
+/// Visibility progress for something opened at `opened` (0 to 1, eased). Immediately 1.0 when
+/// Reduce Motion is active.
 pub fn opening(opened: Instant, now: Instant) -> f32 {
     if reduced() {
         return 1.0;
@@ -76,7 +76,7 @@ pub fn opening(opened: Instant, now: Instant) -> f32 {
     ease_out(now.saturating_duration_since(opened).as_secs_f32() / (OPEN.as_secs_f32() * slow()))
 }
 
-/// `cubic-bezier(x1, y1, x2, y2)` en `x` (0 a 1), como en CSS.
+/// Evaluates CSS `cubic-bezier(x1, y1, x2, y2)` at `x` (0 to 1).
 fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
     if x <= 0.0 || x >= 1.0 {
@@ -86,7 +86,7 @@ fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
         let u = 1.0 - t;
         3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t
     };
-    // El `t` de la curva que da esta `x`: Newton y, si no converge, bisección.
+    // Solve for curve parameter `t` matching `x`: Newton's method, falling back to bisection.
     let mut t = x;
     for _ in 0..6 {
         let err = curve(x1, x2, t) - x;
@@ -112,18 +112,18 @@ fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
     curve(y1, y2, t)
 }
 
-/// Sale rápido y frena despacio al llegar (la «ease out quint» de CSS).
+/// Fast start with gentle deceleration on arrival (CSS "ease out quint").
 pub fn ease_out(x: f32) -> f32 {
     bezier(0.22, 1.0, 0.36, 1.0, x)
 }
 
-/// Suave al empezar y al acabar: para fundidos.
+/// Smooth at both start and end: used for fades.
 pub fn ease_in_out(x: f32) -> f32 {
     bezier(0.4, 0.0, 0.2, 1.0, x)
 }
 
-/// Un número que va de donde está a `to` en `dur`, con `ease_out`. Redirigirlo a medio camino
-/// sigue desde donde se ve, así que nunca salta.
+/// A value that animates from its current position to `to` over `dur` using `ease_out`.
+/// Retargeting mid-flight continues from the current visual value so it never jumps.
 #[derive(Clone, Copy, Debug)]
 pub struct Tween {
     from: f32,
@@ -133,7 +133,7 @@ pub struct Tween {
 }
 
 impl Tween {
-    /// Quieto en `v`.
+    /// Stationary at `v`.
     pub fn at(v: f32, now: Instant) -> Tween {
         Tween { from: v, to: v, start: now, dur: Duration::ZERO }
     }
@@ -147,19 +147,19 @@ impl Tween {
     }
 
     fn progress(&self, now: Instant) -> f32 {
-        // Sin animaciones, ya ha llegado (también uno que iba a medio camino al desactivarlas).
+        // With animations off, immediately finish (including any tween that was mid-flight).
         if self.dur.is_zero() || off() {
             return 1.0;
         }
         now.saturating_duration_since(self.start).as_secs_f32() / (self.dur.as_secs_f32() * slow())
     }
 
-    /// Hacia dónde va.
+    /// Target value.
     pub fn target(&self) -> f32 {
         self.to
     }
 
-    /// Cambia el destino (si cambia) y sigue desde donde se ve ahora.
+    /// Updates the target (if changed) and continues from the current visual value.
     pub fn set(&mut self, to: f32, now: Instant, dur: Duration) {
         if (to - self.to).abs() < 1e-3 {
             return;
@@ -167,7 +167,7 @@ impl Tween {
         *self = Tween { from: self.value(now), to, start: now, dur };
     }
 
-    /// Salta a `v` sin animar.
+    /// Jumps directly to `v` without animating.
     pub fn snap(&mut self, v: f32, now: Instant) {
         *self = Tween::at(v, now);
     }
@@ -177,8 +177,9 @@ impl Tween {
     }
 }
 
-/// Lo que hay bajo el ratón (de lo que tenga clave `K`) se enciende en `HOVER_IN` y lo que deja de
-/// estarlo se apaga en `HOVER_OUT`, desde donde iba: volver a él no salta.
+/// Tracks hover transitions by key `K`: the hovered item lights up over `HOVER_IN` and items
+/// no longer hovered fade out over `HOVER_OUT` from their current value, so re-entering never
+/// jumps.
 pub struct Hover<K> {
     on: Option<(K, Tween)>,
     off: Vec<(K, Tween)>,
@@ -191,7 +192,7 @@ impl<K> Default for Hover<K> {
 }
 
 impl<K: PartialEq + Copy> Hover<K> {
-    /// Lo que está ahora bajo el ratón.
+    /// Sets the item currently under the pointer.
     pub fn set(&mut self, k: Option<K>, now: Instant) {
         if self.on.as_ref().map(|(o, _)| *o) == k {
             return;
@@ -210,7 +211,7 @@ impl<K: PartialEq + Copy> Hover<K> {
         self.off.retain(|(_, t)| t.moving(now));
     }
 
-    /// Cuánto se ve encendido `k` (0 a 1).
+    /// Current hover intensity for `k` (0 to 1).
     pub fn amount(&self, k: K, now: Instant) -> f32 {
         let on = self.on.iter().filter(|(o, _)| *o == k);
         on.chain(self.off.iter().filter(|(o, _)| *o == k)).map(|(_, t)| t.value(now)).next().unwrap_or(0.0)
@@ -237,9 +238,9 @@ mod tests {
                 last = v;
             }
         }
-        // Responde enseguida: a un cuarto del tiempo ya ha hecho más de la mitad del camino.
+        // Responds immediately: a quarter of the way through it has covered over half the distance.
         assert!(ease_out(0.25) > 0.6, "{}", ease_out(0.25));
-        // La de los fundidos arranca despacio.
+        // The fade curve starts slowly.
         assert!(ease_in_out(0.1) < 0.1, "{}", ease_in_out(0.1));
     }
 
@@ -256,7 +257,7 @@ mod tests {
         assert!(w.moving(mid));
         assert_eq!(w.value(mid + Duration::from_millis(200)), 0.0);
         assert!(!w.moving(mid + Duration::from_millis(200)));
-        // El mismo destino no la reinicia.
+        // Setting the same target does not restart the tween.
         let mut q = Tween::at(0.0, t0);
         q.set(10.0, t0, Duration::from_millis(100));
         q.set(10.0, t0 + Duration::from_millis(90), Duration::from_millis(100));
@@ -275,7 +276,7 @@ mod tests {
         h.set(Some(2), mid);
         assert!((h.amount(1, mid) - lit).abs() < 1e-3, "se apaga desde donde iba");
         assert!(h.moving(mid));
-        // Volver al primero sigue desde lo que le quedaba.
+        // Returning to the first item resumes from its remaining level.
         let back = mid + HOVER_OUT / 4;
         let left = h.amount(1, back);
         h.set(Some(1), back);

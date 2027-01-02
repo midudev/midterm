@@ -1,10 +1,10 @@
-﻿# Windows PowerShell 5.1 o PowerShell 7. Build usa el SDK de Windows y Rust MSVC
-# nativos. Installer usa WiX 3.14 y también se puede ejecutar en x64 para ARM64.
+﻿# Windows PowerShell 5.1 or PowerShell 7. Build uses the native Windows SDK and Rust MSVC.
+# Installer uses WiX 3.14 and can also run on x64 to target ARM64.
 [CmdletBinding()]
 param(
     [ValidateSet('x64', 'arm64')][string]$Arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant(),
     [ValidateSet('Build', 'Installer', 'All')][string]$Step = 'All',
-    # Lo que se distribuye va en production. Con dev, el mismo ejecutable sin optimizar.
+    # Distributed builds use production. With dev, produces the same executable unoptimized.
     [ValidateSet('production', 'dev')][string]$CargoProfile = 'production'
 )
 $ErrorActionPreference = 'Stop'
@@ -35,7 +35,7 @@ function Confirm-Architecture([string]$Path) {
 }
 
 if ($Step -ne 'Installer') {
-    # RC está en el SDK de Visual Studio, sin depender de un Developer PowerShell.
+    # RC is in the Visual Studio SDK, without relying on a Developer PowerShell.
     $sdk = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots').KitsRoot10
     $rc = Get-ChildItem "$sdk/bin/10.*/$Arch/rc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
     if (!$rc) { $rc = Get-ChildItem "$sdk/bin/10.*/x64/rc.exe" | Sort-Object FullName -Descending | Select-Object -First 1 }
@@ -45,11 +45,11 @@ if ($Step -ne 'Installer') {
     & $rc.FullName /nologo /fo "$temp/midterm.res" "$temp/midterm.rc"
     if ($LASTEXITCODE) { throw 'Resource compiler failed' }
 
-    # El ejecutable portátil incluye el CRT. Se conservan las opciones de .cargo/config.toml.
+    # The portable executable statically links the CRT. Preserves options from .cargo/config.toml.
     $oldFlags = $env:RUSTFLAGS
     try {
         $env:RUSTFLAGS = '-C llvm-args=-inline-threshold=100 -C target-feature=+crt-static'
-        # Con lld, la optimización final de lo que no ha cambiado sale de target/lto-cache (ver packages.yml).
+        # With lld, final optimization of unchanged modules comes from target/lto-cache (see packages.yml).
         $link = @()
         if ($CargoProfile -eq 'production') {
             $env:RUSTFLAGS += ' -C linker-plugin-lto'
@@ -66,7 +66,7 @@ if ($Step -ne 'Installer') {
 Confirm-Architecture "$base.exe"
 
 if ($Step -ne 'Build') {
-    # Las imágenes ARM64 de Actions no traen WiX. Son los mismos ficheros que en la de x64.
+    # GitHub Actions ARM64 images do not include WiX. These are the same binaries as on x64.
     $wix = if ($env:WIX) { "$env:WIX/bin" } else { 'target/package-tools/wix-3.14.1' }
     if (!(Test-Path "$wix/candle.exe")) {
         $zip = "$temp/wix.zip"
@@ -81,8 +81,7 @@ if ($Step -ne 'Build') {
     $compression = if ($CargoProfile -eq 'dev') { 'none' } else { 'high' }
     & $candle -nologo -arch $Arch "-dVersion=$numeric" "-dLicense=$temp/license.rtf" "-dExe=$base.exe" "-dCompression=$compression" -out "$temp/midterm.wixobj" assets/windows/midterm.wxs
     if ($LASTEXITCODE) { throw 'WiX compiler failed' }
-    # Las reglas de Windows Installer (ICE) se comprueban en cada cambio, en x64 y con dev: el .wxs
-    # es siempre el mismo.
+    # Windows Installer rules (ICE) are validated on every change, on x64 with dev: the .wxs is always the same.
     $checks = @(if ($Arch -eq 'arm64' -or $CargoProfile -ne 'dev') { '-sval' })
     & $light @checks -nologo -ext WixUIExtension -cultures:en-us -spdb -out "$base.msi" "$temp/midterm.wixobj"
     if ($LASTEXITCODE) { throw 'WiX linker failed' }

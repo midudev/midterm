@@ -1,58 +1,59 @@
-//! Tus procesos, para el panel de procesos: CPU, memoria, cuánto llevan en marcha, qué ejecutan y
-//! en qué puertos escuchan, y lo que se usa de la máquina entera.
+//! User processes for the processes panel: CPU, memory, uptime, command, listening ports,
+//! and overall machine usage.
 //!
-//! Se leen con libproc, como los puertos, en un hilo que duerme mientras nadie pide una lectura:
-//! con el panel cerrado no cuesta nada. La CPU de cada proceso sale de comparar su tiempo de CPU
-//! con el de la lectura anterior. Los de otros usuarios (root y los demonios del sistema) no salen:
-//! macOS no deja leerlos sin privilegios (`ps` es setuid) y tampoco se podrían parar.
+//! Read via libproc, like ports, on a thread that sleeps while no sample is requested:
+//! when the panel is closed it costs nothing. Each process's CPU is computed by comparing its
+//! CPU time with the previous sample. Other users' processes (root and system daemons) are
+//! excluded: macOS disallows reading them without privileges (`ps` is setuid) and they could
+//! not be stopped anyway.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
-/// Una lectura más vieja que esto no sirve para calcular la CPU de ahora (el panel estaba
-/// cerrado): se toman dos seguidas, separadas por `WARMUP`.
+/// A sample older than this cannot be used to compute current CPU (the panel was closed):
+/// two back-to-back samples are taken, separated by `WARMUP`.
 const STALE: Duration = Duration::from_secs(6);
 const WARMUP: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Debug)]
 pub struct Proc {
     pub pid: u32,
-    /// Nombre corto: `node`, `zsh`, `Google Chrome Helper (Renderer)`…
+    /// Short name: `node`, `zsh`, `Google Chrome Helper (Renderer)`…
     pub name: String,
-    /// Lo que ejecuta, abreviado como en el panel de puertos (`vite --port 3000`).
+    /// What it runs, abbreviated as in the ports panel (`vite --port 3000`).
     pub command: String,
-    /// App a la que pertenece (`Google Chrome` para sus ayudantes).
+    /// Owning app (`Google Chrome` for its helpers).
     pub app: Option<String>,
     pub cwd: Option<PathBuf>,
-    /// El proceso y sus padres, del más cercano al más lejano: para saber qué panel lo lanzó.
+    /// The process and its parents, nearest to farthest: used to match which pane spawned it.
     pub ancestors: Vec<u32>,
-    /// CPU desde la lectura anterior, en % de un núcleo (100 = un núcleo entero, como en el
-    /// Monitor de Actividad).
+    /// CPU since the previous sample, as % of one core (100 = one full core, like Activity
+    /// Monitor).
     pub cpu: f32,
-    /// Memoria en bytes: la huella física, lo que el Monitor de Actividad llama «Memoria».
+    /// Memory in bytes: physical footprint, what Activity Monitor calls "Memory".
     pub mem: u64,
     pub started: SystemTime,
-    /// Detenido (⌃Z o `SIGSTOP`).
+    /// Suspended (⌃Z or `SIGSTOP`).
     pub suspended: bool,
-    /// Binario de macOS (Finder, Spotlight…): sale más apagado.
+    /// macOS system binary (Finder, Spotlight…): rendered dimmed.
     pub system: bool,
-    /// Puertos TCP en los que escucha.
+    /// Listening TCP ports.
     pub ports: Vec<u16>,
 }
 
-/// La máquina entera.
+/// Whole machine metrics.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct System {
-    /// Uso de todos los núcleos juntos (0–100).
+    /// Usage across all cores combined (0–100).
     pub cpu: f32,
     pub mem_used: u64,
     pub mem_total: u64,
     pub pressure: Pressure,
 }
 
-/// Presión de memoria, como la gráfica del Monitor de Actividad.
+/// Memory pressure, matching Activity Monitor's graph.
 pub use ffi::proc::Pressure;
 
 pub struct Snapshot {
@@ -60,14 +61,13 @@ pub struct Snapshot {
     pub system: System,
 }
 
-/// El hilo que lee los procesos. Se lanza la primera vez que hace falta y se queda dormido
-/// esperando la siguiente petición.
+/// The thread that samples processes. Spawned on first use and sleeps waiting for the next request.
 pub struct Watcher {
     tx: mpsc::Sender<()>,
 }
 
 impl Watcher {
-    /// `done` recibe cada lectura (desde el hilo de los procesos).
+    /// `done` receives each snapshot (on the processes thread).
     pub fn spawn(done: impl Fn(Snapshot) + Send + 'static) -> Option<Watcher> {
         let (tx, rx) = mpsc::channel::<()>();
         std::thread::Builder::new()
@@ -76,7 +76,7 @@ impl Watcher {
             .spawn(move || {
                 let mut sampler = Sampler::new();
                 while rx.recv().is_ok() {
-                    // Varias peticiones seguidas cuentan como una.
+                    // Coalesce consecutive requests into one.
                     while rx.try_recv().is_ok() {}
                     done(sampler.sample());
                 }
@@ -90,13 +90,13 @@ impl Watcher {
     }
 }
 
-/// Pide al proceso que termine (`SIGTERM`) o, con `force`, lo mata (`SIGKILL`).
+/// Asks the process to exit (`SIGTERM`) or, with `force`, kills it (`SIGKILL`).
 pub fn stop(pid: u32, started: SystemTime, force: bool) -> bool {
     alive(pid, started) && crate::ports::signal(pid, force)
 }
 
-/// Sigue vivo el que arrancó en `started`: el sistema reutiliza los pids, y otro con el mismo no es
-/// el que se quería parar. Un zombi (ha terminado y su padre aún no lo ha recogido) ya no cuenta.
+/// Whether the process started at `started` is still alive: the OS reuses PIDs, so another process
+/// with the same PID is not the intended target. A zombie (exited, not yet reaped) no longer counts.
 pub fn alive(pid: u32, started: SystemTime) -> bool {
     ffi::proc::info(pid as i32).is_some_and(|i| !i.zombie && start_time(i.start_us) == started)
 }
@@ -105,12 +105,12 @@ fn start_time(start_us: u64) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_micros(start_us)
 }
 
-/// Procesos que no se ofrece parar: midterm mismo y `loginwindow` (cerraría la sesión).
+/// Processes we never offer to stop: midterm itself and `loginwindow` (would log out the session).
 pub fn protected(p: &Proc) -> bool {
     p.pid <= 1 || p.pid == std::process::id() || p.name == "loginwindow"
 }
 
-/// Lo que no cambia en la vida de un proceso: se lee una vez.
+/// Fields that do not change over a process's lifetime: read once.
 struct Fixed {
     name: String,
     command: String,
@@ -118,9 +118,9 @@ struct Fixed {
     system: bool,
 }
 
-/// Recuerda la lectura anterior para sacar la CPU por diferencia.
+/// Remembers the previous sample to compute CPU deltas.
 struct Sampler {
-    /// Por pid y hora de arranque (un pid se puede reutilizar).
+    /// Keyed by PID and start time (PIDs can be reused).
     fixed: HashMap<(u32, u64), Fixed>,
     cpu_ns: HashMap<(u32, u64), u64>,
     at: Option<Instant>,
@@ -147,8 +147,8 @@ impl Sampler {
         self.read()
     }
 
-    /// Toma solo los contadores base de CPU y del sistema para calcular deltas en `read`, sin
-    /// leer puertos, `cwd`, huella física ni argumentos que se descartarían.
+    /// Captures only baseline CPU and system counters for deltas in `read`, skipping ports, `cwd`,
+    /// physical footprint, and args that would be discarded.
     fn warmup(&mut self) {
         let now = Instant::now();
         let me = ffi::proc::current_uid();
@@ -171,7 +171,7 @@ impl Sampler {
         let me = ffi::proc::current_uid();
         let mut raw = Vec::new();
         for pid in ffi::proc::all_pids() {
-            // En macOS falla con los procesos de otros usuarios.
+            // On macOS this fails for other users' processes.
             let Some(task) = ffi::proc::task(pid as i32) else { continue };
             if task.info.uid != me || task.info.zombie {
                 continue;
@@ -254,8 +254,8 @@ fn read_fixed(pid: u32, info: &ffi::proc::Info) -> Fixed {
     }
 }
 
-/// El nombre con que se lanzó (`argv[0]`): Claude Code se llama como su versión en el ejecutable
-/// y `pbi_name` se corta a 32 letras. Los shells de login empiezan por `-` (`-zsh`).
+/// The name it was launched with (`argv[0]`): Claude Code's executable is named after its version,
+/// and `pbi_name` is truncated to 32 chars. Login shells start with `-` (`-zsh`).
 fn display_name(args: &[String], path: &str, comm: &str) -> String {
     let base = |s: &str| crate::ports::program_name(s.trim_end_matches('/')).trim_start_matches('-').trim().to_string();
     args.first()
@@ -265,7 +265,7 @@ fn display_name(args: &[String], path: &str, comm: &str) -> String {
         .unwrap_or_else(|| comm.to_string())
 }
 
-/// La app (la primera `.app` de la ruta): los ayudantes de Chrome son de `Google Chrome`.
+/// Owning app (the first `.app` in the path): Chrome helpers belong to `Google Chrome`.
 fn app_name(path: &str) -> Option<String> {
     let end = path.find(".app/")?;
     let start = path[..end].rfind('/').map_or(0, |i| i + 1);
@@ -287,8 +287,8 @@ mod tests {
         assert_eq!(me.ancestors[0], std::process::id());
         assert!(protected(me) && alive(me.pid, me.started));
         assert_eq!(me.cpu, 0.0);
-        // La CPU se contabiliza por ticks. En una VM pueden haber transcurrido
-        // varios milisegundos de reloj sin que el proceso haya consumido siquiera un tick.
+        // CPU time is accounted in ticks. On a VM several wall-clock milliseconds may
+        // elapse before the process is charged even a single tick.
         let until = Instant::now() + Duration::from_secs(2);
         let snap = loop {
             let t = Instant::now();
@@ -328,20 +328,20 @@ mod tests {
         let pid = child.id();
         let started = start_time(ffi::proc::info(pid as i32).unwrap().start_us);
         assert!(alive(pid, started));
-        // Se quería parar uno anterior con ese pid: este ni se toca.
+        // Intended to stop an earlier process with that PID: leave this one untouched.
         let before = started - Duration::from_secs(1);
         assert!(!alive(pid, before));
         assert!(!stop(pid, before, false) && !stop(pid, before, true));
         std::thread::sleep(Duration::from_millis(20));
         assert!(alive(pid, started));
         assert!(stop(pid, started, false));
-        // Los procesos de consola no tienen ventana que atienda WM_CLOSE. Pasado el
-        // plazo de cortesía, el panel fuerza su cierre.
+        // Console processes have no window to handle WM_CLOSE. After the grace period,
+        // the panel forces termination.
         #[cfg(windows)]
         if alive(pid, started) {
             assert!(stop(pid, started, true));
         }
-        // Hasta que el padre lo recoge es un zombi: ya no cuenta como vivo.
+        // Until reaped by its parent it is a zombie: no longer counts as alive.
         let until = Instant::now() + Duration::from_secs(2);
         while alive(pid, started) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(10));

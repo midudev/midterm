@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ensaya el reemplazo y el arranque en dos directorios temporales, sin FUSE ni sesión gráfica.
+# Tests replacement and startup in two temporary directories, without FUSE or a graphical session.
 set -euo pipefail
 [[ $(uname -s) == Linux ]] || exit 1
 cd "$(dirname "$0")/.."
@@ -24,7 +24,7 @@ for kind in linux-tarball linux-appimage; do (
   mkdir -p "$stage" "$HOME" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME/midterm" "$tmp/Test install"
   printf '%s\n' 'check_updates = false' 'agent_tools = false' 'update_agents = false' 'agent_quotas = false' \
     'restore_session = false' >"$XDG_CONFIG_HOME/midterm/config.toml"
-  # La shell confirma el arranque y espera a que el primer frame esté listo antes de salir.
+  # The shell confirms startup and waits for the first frame to be ready before exiting.
   printf '%s\n' 'echo "$PPID" >"$HOME/launched"' 'while [[ -d "$HOME" && ! -e "$HOME/done" ]]; do sleep 0.05; done' \
     'exit 0' >"$HOME/.bashrc"
   cp "$HOME/.bashrc" "$HOME/.bash_profile"
@@ -41,14 +41,14 @@ for kind in linux-tarball linux-appimage; do (
     staged="$stage/midterm.AppImage"
     cp "$pkg" "$target"
     cp "$pkg" "$staged"
-    # Al volver a una versión anterior debe conservar el estado que no entiende.
+    # Downgrading to an older version must preserve unrecognized state.
     session="$XDG_DATA_HOME/midterm/session"
     mkdir -p "$session"
     printf 'version = 999\n' >"$session/session.toml"
     printf 'keep this terminal\n' >"$session/1.ans"
   fi
   before=$(stat -c%i "$target")
-  # El ayudante debe esperar al proceso anterior y sustituir el fichero en su sitio.
+  # The helper must wait for the previous process and replace the file in place.
   sleep 0.25 &
   parent=$!
   printf %s "$parent" >"$stage/.midterm-stage"
@@ -67,7 +67,7 @@ for kind in linux-tarball linux-appimage; do (
   touch "$HOME/done"
   for _ in {1..200}; do test ! -e "/proc/$app/exe" && break; sleep 0.05; done
   test ! -e "/proc/$app/exe"
-  # Cada repintado trunca el PPM. Comprobar el último frame cuando el proceso ya ha salido.
+  # Each repaint truncates the PPM. Check the last frame once the process has exited.
   frame=$MIDTERM_SCREENSHOT_NOW
   { read -r magic; read -r width height; read -r max; } <"$frame"
   [[ $magic == P6 && $max == 255 && $width =~ ^[0-9]+$ && $height =~ ^[0-9]+$ ]]

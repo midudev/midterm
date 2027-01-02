@@ -1,5 +1,5 @@
-//! macOS: NSPasteboard. No usa pbcopy/pbpaste: dependen de `LANG`, que no existe al abrir la app
-//! desde el Dock, y sin él convierten a MacRoman (los acentos se rompían).
+//! macOS: NSPasteboard. Avoids pbcopy/pbpaste: they depend on `LANG`, which is unset when
+//! launched from the Dock, causing them to convert to MacRoman (breaking accented characters).
 
 use std::path::PathBuf;
 
@@ -11,14 +11,14 @@ use super::Paste;
 
 const TEXT: &str = "public.utf8-plain-text";
 const FILE_URL: &str = "public.file-url";
-/// Tipos que dejan las capturas de pantalla, los navegadores («Copiar imagen») y Vista Previa.
+/// Types produced by screenshots, browsers ("Copy Image"), and Preview.
 const IMAGES: [&str; 4] = ["public.png", "public.tiff", "public.jpeg", "public.heic"];
 
 #[derive(Default)]
 pub struct Clipboard;
 
 impl Clipboard {
-    /// macOS no necesita la ventana: el portapapeles es del sistema.
+    /// macOS does not need a window: the clipboard is system-wide.
     pub fn attach(&self, _el: &winit::event_loop::ActiveEventLoop) {}
 
     pub fn release(&self) {}
@@ -55,20 +55,20 @@ impl Clipboard {
     }
 }
 
-/// `stringForType:` del portapapeles.
+/// Calls `stringForType:` on the pasteboard.
 fn string(pb: &NSPasteboard, ty: &str) -> Option<String> {
     pb.stringForType(&NSString::from_str(ty)).map(|s| s.to_string())
 }
 
-/// Ruta del fichero de un elemento del portapapeles que tenga URL de fichero.
+/// File path from a pasteboard item carrying a file URL.
 fn file_path(item: &NSPasteboardItem) -> Option<PathBuf> {
     let url = item.stringForType(&NSString::from_str(FILE_URL))?;
-    // Finder puede dar URLs de referencia (file:///.file/id=…): `filePathURL` las resuelve.
+    // Finder may provide file-reference URLs (file:///.file/id=…): `filePathURL` resolves them.
     let path = NSURL::URLWithString(&url)?.filePathURL()?.path()?;
     Some(PathBuf::from(path.to_string()))
 }
 
-/// Rutas de los ficheros copiados (una por elemento del portapapeles que tenga URL de fichero).
+/// Paths of copied files (one per pasteboard item carrying a file URL).
 fn file_paths(pb: &NSPasteboard) -> Vec<PathBuf> {
     pb.pasteboardItems().map(|items| items.iter().filter_map(|i| file_path(&i)).collect()).unwrap_or_default()
 }

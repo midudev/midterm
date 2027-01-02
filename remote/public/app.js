@@ -1,24 +1,24 @@
-// midterm en el móvil: tus agentes y terminales del equipo, en vivo.
+// midterm on mobile: live view of your computer's agents and terminals.
 //
-// Sin framework ni compilación: carga al momento por 4G. Todo lo que habla con el equipo va cifrado
-// (ver crypto.js); el relé solo junta las dos puntas.
+// No framework or build step: loads instantly over 4G. All traffic with the computer is encrypted
+// (see crypto.js); the relay only bridges the two endpoints.
 
 import { Session } from './session.js';
 import { preferences } from './preferences.js';
 
 const { MTC } = self;
 const prefs = preferences();
-// Limpiar el enlace antes de consultar el almacenamiento o inicializar la interfaz.
+// Strip the pairing link before touching storage or initializing the UI.
 let pairingHash = location.hash;
 const initialPane = new URLSearchParams(location.search).get('pane');
 if (pairingHash || location.search) history.replaceState(null, '', location.pathname);
-// La cámara puede reutilizar la pestaña abierta y cambiar solo el fragmento.
-// Pasa por el mismo arranque que un QR nuevo, incluida la confirmación de cambio de equipo.
+// The camera app can reuse an open tab and change only the URL fragment.
+// Reload so it goes through the same boot flow as a new QR scan, including switch confirmation.
 addEventListener('hashchange', () => {
   if (location.hash) location.reload();
 });
 
-// ───────────────────────── Textos ─────────────────────────
+// ───────────────────────── Strings ─────────────────────────
 
 const ES = {
   secureOnly: 'Abre midterm con HTTPS para vincular el móvil.',
@@ -179,7 +179,7 @@ function fmtDur(s) {
   return `${Math.floor(s / 86400)} d`;
 }
 
-// ───────────────────────── Iconos ─────────────────────────
+// ───────────────────────── Icons ─────────────────────────
 
 const ICON = {
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
@@ -205,7 +205,7 @@ function el(html) {
   return t.content.firstElementChild;
 }
 
-// ───────────────────────── Estado ─────────────────────────
+// ───────────────────────── State ─────────────────────────
 
 const S = {
   key: null,
@@ -213,7 +213,7 @@ const S = {
   room: null,
   ws: null,
   link: 'idle', // idle | connecting | open | offline
-  relay: false, // el relé ha saludado
+  relay: false, // relay has sent hello
   hostOn: null,
   myId: null,
   session: null,
@@ -223,24 +223,24 @@ const S = {
   sessions: [],
   logos: new Map(),
   stateAt: 0,
-  view: null, // panel abierto
+  view: null, // open pane
   fit: prefs.get('mt.fit') !== '0',
   size: Math.max(9, Math.min(20, Number(prefs.get('mt.size')) || 13)),
   direct: false,
   retry: 0,
   synced: false,
-  skew: 0, // ver Session
+  skew: 0, // see Session
   greetedAt: 0,
-  stuck: false, // el equipo está, pero no contesta al saludo
+  stuck: false, // host is online but not replying to handshake
 };
 
 const app = document.getElementById('app');
 
-// ───────────────────────── Arranque ─────────────────────────
+// ───────────────────────── Boot ─────────────────────────
 
 const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent);
 const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-// El enlace del QR, solo en Safari de iPhone y solo en memoria (ver `prepareInstall`).
+// QR link kept in memory only on iPhone Safari (see `prepareInstall`).
 let installLink = '';
 
 function keepForInstall(link) {
@@ -248,8 +248,8 @@ function keepForInstall(link) {
 }
 
 async function boot() {
-  // La app de la pantalla de inicio de un iPhone se abre siempre con el enlace con el que se
-  // añadió. Solo cuenta la primera vez: luego manda la clave guardada, o que se haya desvinculado.
+  // An iPhone Home Screen web app always launches with the URL it was added from. Only use it
+  // the first time; afterwards the stored key (or unlinked state) takes precedence.
   const hash = isIos && standalone && prefs.get('mt.home') === '1' ? '' : pairingHash;
   pairingHash = '';
   trackViewport();
@@ -261,9 +261,9 @@ async function boot() {
       if (e.data?.open != null) openSession(e.data.open);
     });
   } catch {
-    // Sin permisos de almacenamiento se puede conectar en la pestaña actual.
+    // Without storage permissions we can still connect in the current tab.
   }
-  // Migración de la versión que guardaba dos copias del enlace en claro.
+  // Migration from the version that stored two plaintext copies of the link.
   const previous = prefs.get('mt.key');
   if (previous && !prefs.remove('mt.key')) return showPair(L.unlinkFailed);
   prefs.remove('mt.logos');
@@ -272,7 +272,7 @@ async function boot() {
   const old = previous || (typeof stored === 'string' ? stored : null);
   let pair = old ? await MTC.pairing(old) : stored;
   const fromLink = await MTC.pairing(hash);
-  // El mismo código otra vez no cambia nada.
+  // Scanning the same code again changes nothing.
   if (fromLink && pair?.room !== fromLink.room && (!pair || confirm(L.otherMac))) pair = fromLink;
   if (!pair?.key || !pair.room) return showPair(hash ? L.pairBad : '');
   if ((old || pair === fromLink) && !(await remember(pair))) return showPair(L.unlinkFailed);
@@ -285,13 +285,13 @@ async function boot() {
 
 async function remember(pair) {
   try {
-    await MTC.idbSet('dated', undefined); // ver oldPush en sw.js
+    await MTC.idbSet('dated', undefined); // see oldPush in sw.js
     await MTC.idbSet('key', pair);
     S.saved = true;
-    // Debe notificar de verdad a las otras pestañas o revertir la vinculación persistente.
+    // Must actually notify other tabs or roll back persistent pairing.
     localStorage.setItem('mt.pairing', crypto.randomUUID());
   } catch {
-    // Si IndexedDB no admite CryptoKey, la clave solo dura en esta pestaña.
+    // If IndexedDB cannot store CryptoKey, keep the key for this tab only.
     if (S.saved) {
       try {
         await MTC.idbSet('key', undefined);
@@ -314,7 +314,7 @@ function disconnect() {
   clearTimeout(retryTimer);
 }
 
-// Las pestañas abiertas tampoco deben conservar acceso al cambiar de equipo o desvincular.
+// Other open tabs must also drop access when switching computers or unlinking.
 addEventListener('storage', (event) => {
   if (event.key === 'mt.pairing' || event.key === null) {
     disconnect();
@@ -331,7 +331,7 @@ function start({ key, room }) {
   document.addEventListener('visibilitychange', () => {
     const visible = document.visibilityState === 'visible';
     relaySend({ t: 'vis', v: visible });
-    // Al ocultarse, el equipo suelta el panel (vuelve a su tamaño); al volver, se pide otra vez.
+    // When hidden, the host releases the pane (restoring its size); request it again on return.
     if (visible && S.link !== 'open') connect(true);
     else if (visible && S.view != null) sendView();
   });
@@ -339,7 +339,7 @@ function start({ key, room }) {
   addEventListener('offline', () => setLink('offline'));
 }
 
-// ───────────────────────── Conexión ─────────────────────────
+// ───────────────────────── Connection ─────────────────────────
 
 let retryTimer = null;
 let beat = null;
@@ -405,8 +405,8 @@ function connect(now) {
     S.relay = false;
     S.synced = false;
     setLink(navigator.onLine === false ? 'offline' : 'connecting');
-    // Solo una conexión que ha durado empieza la cuenta de cero: un relé que abre y corta no debe
-    // recibir varias por segundo.
+    // Only reset backoff after a connection that lasted: a relay that opens and immediately
+    // drops must not be hammered multiple times per second.
     if (openedAt && Date.now() - openedAt > 10_000) S.retry = 0;
     const wait = Math.min(8000, 400 * 2 ** S.retry++);
     retryTimer = setTimeout(connect, wait);
@@ -421,12 +421,12 @@ function send(m) {
   const { ws, session, key } = S;
   if (!session || !key || ws?.readyState !== WebSocket.OPEN || !S.hostOn) return false;
   if (m.t !== 'hi' && (!S.synced || document.visibilityState !== 'visible')) return false;
-  // El cifrado es asíncrono. Una tecla nunca adelanta al cambio de panel ni pasa a otra conexión.
+  // Encryption is async. A keystroke must never overtake a pane switch or leak to another socket.
   const live = () => S.session === session && ws.readyState === WebSocket.OPEN && S.key;
   session.outgoing = session.outgoing
     .then(async () => {
       if (!live() || (m.t !== 'hi' && document.visibilityState !== 'visible')) return false;
-      // Se numera aquí, cuando ya es seguro que sale: el equipo corta si falta un número.
+      // Assign the sequence number here once sending is certain: the host drops on gaps.
       const data = await MTC.seal(key, 'p', session.message(m));
       if (!live()) return false;
       ws.send(data);
@@ -473,7 +473,7 @@ function setHost(on) {
   if (S.hostOn) {
     greet();
   } else {
-    // Al apagar o renovar el código, retirar también el contenido y los controles anteriores.
+    // When the host shuts down or rotates the code, also clear previous content and controls.
     S.sessions = [];
     S.logos.clear();
     closeSession(true);
@@ -490,9 +490,9 @@ async function onHost(buf, session) {
   }
   if (S.session !== session) return;
   if (!session.accept(m)) {
-    // Falta un mensaje del equipo: lo que se ve ya no es de fiar. Se empieza de nuevo.
+    // Missed a message from the host: displayed state is no longer trustworthy. Reconnect.
     if (session.broken) S.ws?.close();
-    // El reloj de uno de los dos va mal. Se saluda otra vez con la hora del equipo.
+    // One of the clocks is off. Re-greet using the host's clock offset.
     else if (session.late != null && Math.abs(session.late - session.skew) > 30_000) {
       S.skew = session.late;
       greet();
@@ -501,7 +501,7 @@ async function onHost(buf, session) {
   }
   switch (m.t) {
     case 'resync':
-      // Al equipo le falta un mensaje de este móvil.
+      // The host missed a message from this phone.
       S.ws?.close();
       break;
     case 'state':
@@ -541,7 +541,7 @@ function setLink(state) {
   renderHome();
 }
 
-// ───────────────────────── Tema ─────────────────────────
+// ───────────────────────── Theme ─────────────────────────
 
 const hex = (n) => '#' + ((n & 0xffffff) >>> 0).toString(16).padStart(6, '0');
 
@@ -573,14 +573,14 @@ try {
   prefs.remove('mt.theme');
 }
 
-// ───────────────────────── Estado de las sesiones ─────────────────────────
+// ───────────────────────── Session state ─────────────────────────
 
 function onState(m) {
   if (!Array.isArray(m.sessions) || !m.sessions.every((s) => Number.isSafeInteger(s?.id))) return;
   const first = !S.synced;
   S.synced = true;
   S.stuck = false;
-  // El service worker mira la hora de los avisos.
+  // The service worker uses this to check push notification timestamps.
   if (first && S.saved) MTC.idbSet('skew', S.skew || undefined).catch(() => {});
   S.mac = m.mac || S.mac;
   prefs.set('mt.mac', S.mac);
@@ -629,7 +629,7 @@ function stateLine(s) {
 }
 
 function badge(s) {
-  // El SVG se pinta como imagen aislada. Nunca se inserta en el documento como HTML.
+  // Render the SVG as an isolated image; never inject it into the document as HTML.
   const logo = S.logos.get(s.agent);
   const inner = logo
     ? `<img class="logo" alt="" src="data:image/svg+xml,${encodeURIComponent(logo.replaceAll('currentColor', hex(S.theme?.fg ?? 0xffffff)))}">`
@@ -651,7 +651,7 @@ function subtitlePlace(s) {
   return s.topic && s.place ? s.place : s.kind === 'agent' ? s.name : s.place;
 }
 
-// ───────────────────────── Pantallas ─────────────────────────
+// ───────────────────────── Screens ─────────────────────────
 
 let home = null;
 let sess = null;
@@ -772,7 +772,7 @@ function renderHome() {
     rowCache.clear();
     return;
   }
-  // Las secciones se crean una vez; las filas se reutilizan para que nada parpadee.
+  // Create sections once and reuse rows to avoid flicker.
   if (!box.querySelector('.sec-wait')) {
     box.innerHTML = `
       <div class="section sec-wait"><div class="section-title">${esc(L.needYou)} <span class="count"></span></div><div class="asks"></div></div>
@@ -851,20 +851,20 @@ function bindRow(node, s) {
 }
 
 async function answer(id, yes, node) {
-  // La pregunta que se está viendo: el equipo solo contesta si el agente sigue preguntando eso
-  // (`ask_key` en src/app/smartglue.rs).
+  // Prompt currently shown: the host only answers if the agent is still asking the same thing
+  // (`ask_key` in src/app/smartglue.rs).
   const a = byId(id)?.ask;
   if (!a?.permission || !node?.isConnected) return;
   const seen = `${a.text ?? ''}\n${a.detail ?? ''}`;
   if (node.dataset.pending) return;
   node.dataset.pending = '1';
-  // Solo el equipo sabe si seguía pendiente el mismo permiso. El estado llegará por separado.
+  // Only the host knows whether the same permission was still pending. Updated state arrives separately.
   const sent = await send({ t: 'answer', pane: id, yes, seen });
   setTimeout(() => delete node.dataset.pending, sent ? 1500 : 0);
 }
 
 function tick() {
-  // Las versiones de Midterm que no dicen su hora callan si el reloj del móvil va mal.
+  // Older versions of midterm that do not report their clock stay silent if the phone's clock is wrong.
   if (S.link === 'open' && S.hostOn && !S.synced && !S.stuck && Date.now() - S.greetedAt > 10_000) {
     S.stuck = true;
     renderHome();
@@ -878,7 +878,7 @@ function tick() {
   renderSessSub();
 }
 
-// ───────────────────────── Avisos push ─────────────────────────
+// ───────────────────────── Push notifications ─────────────────────────
 
 const pushWanted = () => S.saved && prefs.get('mt.push') === '1' && self.Notification?.permission === 'granted';
 
@@ -904,8 +904,8 @@ function renderNotifCard() {
   box.querySelector('button').onclick = () => subscribePush();
 }
 
-// La app de la pantalla de inicio no ve lo que guarda Safari: se abriría sin vincular. Lo único que
-// hereda es la dirección, así que la clave vuelve a ella el rato justo para añadirla.
+// The Home Screen app cannot see Safari's storage, so it would open unlinked. The only thing it
+// inherits is the URL, so put the key back in the fragment just long enough to add it.
 function prepareInstall() {
   history.replaceState(null, '', location.pathname + installLink);
   const done = () => {
@@ -961,11 +961,11 @@ async function unsubscribePush() {
       await sub.unsubscribe();
     }
   } catch {
-    // El navegador ya no permite acceder a la suscripción.
+    // The browser no longer allows access to the push subscription.
   }
 }
 
-// ───────────────────────── Sesión ─────────────────────────
+// ───────────────────────── Session ─────────────────────────
 
 function openSession(id, fromHistory = false) {
   if (!byId(id)) return;
@@ -1045,7 +1045,7 @@ addEventListener('popstate', (event) => {
   else if (sess) closeSession();
 });
 
-// Deslizar desde el borde izquierdo para volver, como en el resto de apps.
+// Swipe from the left edge to go back, like in native apps.
 function edgeSwipe(screen) {
   let x0 = null;
   let y0 = 0;
@@ -1160,9 +1160,8 @@ function showGone() {
   sess.querySelector('.dock').style.display = 'none';
 }
 
-// Botones que no le quitan el teclado al campo: el toque se gestiona a mano y no llega a
-// convertirse en clic (que movería el foco). Si el dedo se desliza (la fila de teclas se
-// desplaza), no cuenta.
+// Buttons that do not dismiss the keyboard: touch is handled manually and prevented from
+// turning into a click (which would move focus). A finger drag (scrolling the key bar) cancels it.
 function noBlur(node, fn, repeat) {
   if (!node) return;
   let sx = 0;
@@ -1184,7 +1183,7 @@ function noBlur(node, fn, repeat) {
       fired = false;
       touchedAt = Date.now();
       node.classList.add('hit');
-      // Mantener pulsada una flecha o ⌫ la repite, como en un teclado.
+      // Holding down an arrow key or ⌫ repeats it, like on a physical keyboard.
       if (repeat) {
         timer = setTimeout(() => {
           fired = true;
@@ -1300,7 +1299,7 @@ function buildComposer() {
   syncSend();
   ta.addEventListener('input', () => {
     if (S.direct) {
-      // Lo que no ha pasado por `beforeinput` (autocompletar, pegar): se manda tal cual.
+      // Anything that bypassed `beforeinput` (autocomplete, paste): send as-is.
       if (ta.value) send({ t: 'text', pane: S.view, data: ta.value });
       ta.value = '';
     }
@@ -1343,8 +1342,8 @@ async function submit() {
   }
 }
 
-// El equipo no ha enviado el mensaje (el agente espera un permiso, la cola está llena…): vuelve
-// al campo, salvo que ya se esté escribiendo otro.
+// The host did not send the message (agent awaiting permission, queue full…): restore it to
+// the input box unless the user has already started typing another.
 function giveBack(text) {
   const ta = sess?.querySelector('textarea');
   if (!ta || S.direct || ta.value) return;
@@ -1353,11 +1352,11 @@ function giveBack(text) {
   syncSend();
 }
 
-// ───────────────────────── El terminal ─────────────────────────
+// ───────────────────────── Terminal ─────────────────────────
 //
-// Las filas llegan como texto con tramos de estilo: [texto, [largo, color, fondo, marcas]…]
-// (o solo el texto). Las últimas `rows` filas son la pantalla; lo de encima, el historial.
-// Al desplazarse la pantalla, el equipo solo cuenta cuántas filas han subido y manda las nuevas.
+// Rows arrive as text with style runs: [text, [len, fg, bg, flags]…] (or plain text).
+// The last `rows` entries are the active screen; everything above is scrollback.
+// When the screen scrolls, the host only reports how many rows scrolled up and sends the new ones.
 
 const FL = { 1: 'b', 2: 'i', 4: 'u', 8: 'd', 16: 's', 64: 'c' };
 const MAX_LINES = 4000;
@@ -1410,8 +1409,8 @@ class Term {
     this.setSize(S.size);
     node.addEventListener('scroll', () => this.onScroll(), { passive: true });
     jump.onclick = () => this.stick(true);
-    // En la pantalla alternativa (Claude Code a pantalla completa, less, vim…) aquí no hay
-    // historial: el gesto viaja al equipo como la rueda del ratón y es el programa el que se mueve.
+    // In the alternate screen (fullscreen Claude Code, less, vim…) there is no local scrollback:
+    // gestures are forwarded to the host as mouse wheel events so the program handles scrolling.
     this.wheelPx = 0;
     this.wheelOut = 0;
     this.wheelAt = null;
@@ -1428,7 +1427,7 @@ class Term {
     return parseFloat(getComputedStyle(this.node).lineHeight) || 16;
   }
 
-  // La celda bajo el dedo: Claude Code desplaza lo que hay debajo.
+  // Cell under the finger: Claude Code scrolls the pane underneath.
   cellAt(x, y) {
     const r = this.lines.getBoundingClientRect();
     const cw = this.cw || 8;
@@ -1437,10 +1436,10 @@ class Term {
     return { row: Math.max(0, Math.min(this.rows - 1, row)), col: Math.max(0, Math.min(this.cols - 1, col)) };
   }
 
-  // `px` > 0: hacia arriba (lo anterior). Se manda una fila por cada alto de línea recorrido, como
-  // la rueda en el equipo, y como mucho un mensaje por frame.
+  // `px` > 0: scroll up (earlier content). Emits one row per line-height traveled, matching
+  // desktop wheel scrolling, at most one message per frame.
   wheel(px, at) {
-    // Al cambiar de sentido, lo que sobró del otro no cuenta.
+    // Discard leftover sub-line delta when reversing direction.
     if (px * this.wheelPx < 0) this.wheelPx = 0;
     this.wheelPx += px;
     const lh = this.lineHeight();
@@ -1477,12 +1476,12 @@ class Term {
       const dx = Math.abs(t.clientX - d.x0);
       const dy = Math.abs(t.clientY - d.y0);
       if (dx < 6 && dy < 6) return;
-      // En horizontal, que siga el desplazamiento de siempre (terminal más ancho que el móvil).
+      // Let horizontal swipes use native scrolling (when the terminal is wider than the phone).
       d.dir = dy > dx ? 'y' : 'x';
       d.y = t.clientY;
     }
     if (d.dir !== 'y') return;
-    // Seleccionando texto: los tiradores mueven la selección, no el terminal.
+    // While selecting text, let drag handles adjust the selection rather than scrolling.
     const sel = getSelection();
     if (sel && !sel.isCollapsed && this.node.contains(sel.anchorNode)) return;
     e.preventDefault();
@@ -1492,7 +1491,7 @@ class Term {
     if (d.samples.length > 6) d.samples.shift();
   }
 
-  // Al soltar con velocidad, sigue un poco por inercia, como el desplazamiento normal.
+  // On a fast release, coast briefly with momentum like native scrolling.
   touchEnd() {
     const d = this.drag;
     this.drag = null;
@@ -1514,7 +1513,7 @@ class Term {
     this.fling = requestAnimationFrame(step);
   }
 
-  // Rueda o trackpad (la web abierta en un ordenador).
+  // Mouse wheel or trackpad (when opened on a desktop browser).
   onWheel(e) {
     if (!this.alt || Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;
     e.preventDefault();
@@ -1623,7 +1622,7 @@ class Term {
   }
 }
 
-// ───────────────────────── Ajustes ─────────────────────────
+// ───────────────────────── Settings ─────────────────────────
 
 function openSettings() {
   const trigger = document.activeElement;
@@ -1682,7 +1681,7 @@ function openSettings() {
   sheet.querySelector('.smaller').onclick = () => size(-1);
   sheet.querySelector('.bigger').onclick = () => size(1);
   sheet.querySelector('.unpair').onclick = async () => {
-    // Enviar `unsub` al relé mientras el WebSocket sigue abierto antes de desconectar.
+    // Send `unsub` to the relay while the WebSocket is still open before disconnecting.
     await Promise.race([unsubscribePush(), new Promise((resolve) => setTimeout(resolve, 1500))]);
     disconnect();
     try {
@@ -1691,10 +1690,10 @@ function openSettings() {
       return toast(L.unlinkFailed);
     }
     if (!prefs.clear() && prefs.get('mt.key')) return toast(L.unlinkFailed);
-    if (isIos && standalone) prefs.set('mt.home', '1'); // que el icono no la vincule otra vez
+    if (isIos && standalone) prefs.set('mt.home', '1'); // prevent the Home Screen icon from re-linking
     location.replace(location.pathname);
   };
-  // Deslizar hacia abajo para cerrar.
+  // Swipe down to dismiss.
   let y0 = null;
   sheet.addEventListener('touchstart', (e) => (y0 = sheet.scrollTop <= 0 ? e.touches[0].clientY : null), { passive: true });
   sheet.addEventListener(
@@ -1740,10 +1739,10 @@ function toast(text) {
   toastTimer = setTimeout(() => toastEl.classList.remove('show'), 1800);
 }
 
-// ───────────────────────── Teclado y pantalla ─────────────────────────
+// ───────────────────────── Keyboard and viewport ─────────────────────────
 //
-// En iOS el teclado tapa la página en vez de encogerla: la app se ajusta a lo que queda visible
-// (visualViewport), así el campo y las teclas siempre quedan justo encima del teclado.
+// On iOS the keyboard overlays the page instead of resizing it: adjust the app to the visible
+// area (visualViewport) so the input box and key bar always sit directly above the keyboard.
 
 function trackViewport() {
   const vv = window.visualViewport;
@@ -1756,7 +1755,7 @@ function trackViewport() {
     const kb = innerHeight - vv.height > 120;
     r.setProperty('--kb-gap', kb ? '0px' : 'env(safe-area-inset-bottom, 0px)');
     if (term?.atBottom) term.stick();
-    // Al girar el móvil, el terminal se reajusta (con el teclado abierto no: se quedaría bajito).
+    // Refit the terminal on orientation change (skip while the keyboard is open to avoid shrinking).
     if (innerWidth !== lastW) {
       lastW = innerWidth;
       if (!kb) setTimeout(sendView, 150);

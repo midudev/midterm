@@ -1,9 +1,9 @@
-//! Portapapeles del sistema: copiar, pegar y qué hay a la hora de pegar. Un fichero por sistema
-//! con el mismo `Clipboard`.
+//! System clipboard: copy, paste, and inspecting what is ready to paste. One file per platform
+//! exposing the same `Clipboard` type.
 
 use std::path::PathBuf;
 
-/// Codifica la respuesta del terminal tras autorizar una lectura del portapapeles.
+/// Encodes the terminal response after authorizing a clipboard read.
 pub type Reply = std::sync::Arc<dyn Fn(&str) -> String + Sync + Send>;
 
 #[cfg(target_os = "linux")]
@@ -21,13 +21,13 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::Clipboard;
 
-/// Qué hay en el portapapeles a la hora de pegar. En Linux, de momento, solo texto.
+/// What is on the clipboard when pasting. On Linux, text only for now.
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 pub enum Paste {
     Text(String),
-    /// Ficheros copiados en el gestor de ficheros: se pegan sus rutas completas, no solo el nombre.
+    /// Files copied in the file manager: pasted as full paths, not just names.
     Files(Vec<PathBuf>),
-    /// Una imagen sin texto: la aplicación (Claude Code, por ejemplo) la lee del portapapeles.
+    /// An image without text: the application (e.g. Claude Code) reads it from the clipboard.
     Image,
     Empty,
 }

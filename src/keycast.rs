@@ -1,11 +1,10 @@
-//! Modo directo: las teclas que pulsas, abajo en el centro de la ventana (como KeyCastr), para
-//! que quien ve el vídeo sepa qué atajo has usado.
+//! Live mode: displays pressed keys at the bottom center of the window (like KeyCastr), so
+//! viewers watching a video can see which shortcut you used.
 //!
-//! Los atajos y las teclas especiales salen siempre como teclas (`⌃` `C`, `⌘` `T`, `esc`). Lo
-//! que escribes sale como texto solo donde ya se ve en pantalla (el prompt de la shell, la
-//! paleta, el buscador…): nunca lo que se teclea dentro de un programa, que puede ser una
-//! contraseña que no se ve. Mientras un programa lee una contraseña (`sudo`, `ssh`) no sale
-//! nada.
+//! Shortcuts and special keys always appear as keycaps (`⌃` `C`, `⌘` `T`, `esc`). Typed text
+//! only appears as text where it is already visible on screen (the shell prompt, command
+//! palette, search bar…): never input typed inside a program, which might be a hidden password.
+//! While a program is reading a password (`sudo`, `ssh`), nothing is shown.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -21,27 +20,27 @@ use crate::icons::Icon;
 use crate::layout::Rect;
 use crate::renderer::L_TOP;
 
-/// Cuánto se queda a la vista tras la última tecla y cuánto tarda en irse.
+/// How long the overlay stays visible after the last key and how long it takes to fade out.
 const HOLD: Duration = Duration::from_millis(1600);
 const FADE: Duration = Duration::from_millis(320);
-/// Un paso del fundido (60 por segundo).
+/// One fade step (60 per second).
 const STEP: Duration = Duration::from_millis(16);
-/// Lo escrito sin pausas más largas que esto va junto, y una tecla repetida cuenta «×2».
+/// Typing with pauses shorter than this is grouped together, and a repeated key counts "×2".
 const JOIN: Duration = Duration::from_millis(1200);
 const MAX_ITEMS: usize = 6;
-/// Del texto escrito se ve el final.
+/// Only the tail of typed text is shown.
 const MAX_TEXT: usize = 28;
-/// De la línea que se está escribiendo se recuerda esto, para saber qué es secreto.
+/// How much of the current line is kept in memory for secret detection.
 const MAX_LINE: usize = 2048;
-/// Y los últimos sitios donde pudo empezar.
+/// And the most recent positions where it could have started.
 const MAX_STARTS: usize = 8;
 
-/// Lo que se apunta de una tecla.
+/// What is recorded for a keypress.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Cast {
-    /// Modificadores (⌃⌥⇧⌘, en el orden de macOS) y la tecla («T», «↩», «esc»).
+    /// Modifiers (⌃⌥⇧⌘, in macOS order) and the key ("T", "↩", "esc").
     Keys(String, String),
-    /// Texto escrito.
+    /// Typed text.
     Text(String),
 }
 
@@ -50,14 +49,14 @@ enum Item {
     Text(Vec<Typed>),
 }
 
-/// Una letra escrita y su sitio en `Keycast::line`. Una vez tapada, sigue tapada.
+/// A typed character and its position in `Keycast::line`. Once redacted, it stays redacted.
 struct Typed {
     c: char,
     at: usize,
     hidden: bool,
 }
 
-/// Lo que se ve de un texto escrito.
+/// The visible representation of typed text.
 fn label(t: &[Typed]) -> String {
     t.iter().map(|k| if k.hidden { '•' } else { k.c }).collect()
 }
@@ -66,11 +65,11 @@ fn label(t: &[Typed]) -> String {
 pub struct Keycast {
     items: VecDeque<Item>,
     last: Option<Instant>,
-    /// La línea que se está escribiendo, entera: en el visor solo sale el final, y de
-    /// `export TOKEN=abc123` no puede quedar `abc123` sin nada que diga que es un secreto.
+    /// The entire line currently being typed: the overlay only shows the tail, and from
+    /// `export TOKEN=abc123` we must not leave `abc123` visible without knowing it is a secret.
     line: Vec<char>,
-    /// Dónde pudo empezar lo que se escribe ahora: tras ir a otro sitio con una flecha o esc, lo de
-    /// antes puede ser parte de la misma orden o de otra cosa. Se mira desde todos.
+    /// Positions where the current input could have started: after moving elsewhere with an arrow
+    /// key or Esc, earlier text may belong to the same command or something else. We check from all.
     starts: Vec<usize>,
 }
 
@@ -78,7 +77,7 @@ impl Keycast {
     pub fn push(&mut self, cast: Cast) {
         let now = Instant::now();
         let recent = self.last.is_some_and(|t| now < t + JOIN);
-        // Si ya se había ido, empieza de cero.
+        // If it already faded out, start fresh.
         if self.last.is_none_or(|t| now >= t + HOLD + FADE) {
             self.items.clear();
         }
@@ -102,7 +101,7 @@ impl Keycast {
         self.hide();
     }
 
-    /// Una tecla que no escribe: borra, acaba la línea o puede llevar a otro sitio.
+    /// A non-character key: deletes, ends the line, or may move the cursor elsewhere.
     fn key(&mut self, mods: &str, key: &str) {
         match (mods, key) {
             ("", "⌫") => {
@@ -111,7 +110,7 @@ impl Keycast {
             ("", "↩") | ("⌃", "C" | "D" | "U") => {
                 self.line.clear();
                 self.starts.clear();
-                // Lo ya enseñado no es de la línea nueva.
+                // Previously shown text does not belong to the new line.
                 for t in self.items.iter_mut().filter_map(|i| if let Item::Text(t) = i { Some(t) } else { None }) {
                     t.iter_mut().for_each(|k| k.at = usize::MAX);
                 }
@@ -126,7 +125,7 @@ impl Keycast {
         }
     }
 
-    /// Tapa los secretos de la línea en lo que se ve, y deja de cada texto solo el final.
+    /// Redacts secrets from the visible text and keeps only the tail of each text item.
     fn hide(&mut self) {
         let excess = self.line.len().saturating_sub(MAX_LINE);
         let mut hidden = vec![false; self.line.len()];
@@ -152,8 +151,8 @@ impl Keycast {
         *self = Self::default();
     }
 
-    /// Opacidad (0–1), un número que cambia con cada paso del fundido y cuándo toca el
-    /// siguiente frame. `None` si no hay nada a la vista.
+    /// Opacity (0–1), a counter that increments with each fade step, and when the next frame is
+    /// due. Returns `None` if nothing is visible.
     pub fn state(&self, now: Instant) -> Option<(f32, u64, Instant)> {
         let t = self.last.filter(|_| !self.items.is_empty())?;
         let hold_end = t + HOLD;
@@ -161,7 +160,7 @@ impl Keycast {
             return Some((1.0, 0, hold_end));
         }
         let gone = hold_end + FADE;
-        // Sin animaciones se va sin fundirse.
+        // Without animations, disappear immediately without fading.
         if now >= gone || crate::anim::off() {
             return None;
         }
@@ -172,13 +171,13 @@ impl Keycast {
     }
 }
 
-/// Las letras de `t`, que acaban en la posición `end` de la línea.
+/// The characters of `t`, ending at position `end` in the line.
 fn typed(t: &str, end: usize) -> Vec<Typed> {
     let start = end - t.chars().count();
     t.chars().enumerate().map(|(i, c)| Typed { c, at: start + i, hidden: false }).collect()
 }
 
-/// Qué apuntar de una tecla pulsada (sin contar los modificadores solos).
+/// Classifies a keypress to record (excluding standalone modifier keys).
 pub fn classify(ev: &KeyEvent, m: ModifiersState) -> Option<Cast> {
     let mut mods = String::new();
     for (on, c) in [(m.control_key(), '⌃'), (m.alt_key(), '⌥'), (m.shift_key(), '⇧'), (m.super_key(), '⌘')] {
@@ -236,10 +235,10 @@ fn named(n: NamedKey) -> Option<String> {
     Some(s.to_string())
 }
 
-// ───────────────────────── Dibujo ─────────────────────────
+// ───────────────────────── Drawing ─────────────────────────
 
 struct Metrics {
-    /// Alto (y ancho mínimo) de cada tecla.
+    /// Height (and minimum width) of each keycap.
     side: f32,
     cap: f32,
     icon: u32,
@@ -259,7 +258,7 @@ fn metrics(ctx: &mut Ctx) -> Metrics {
     Metrics { side, cap, icon: icon as u32, gap: (4.0 * s).round(), pad: (10.0 * s).round() }
 }
 
-/// Ancho de una tecla con `label`.
+/// Width of a keycap with `label`.
 fn cap_width(ctx: &Ctx, m: &Metrics, label: &str) -> f32 {
     if label.chars().count() <= 1 {
         m.side
@@ -268,7 +267,7 @@ fn cap_width(ctx: &Ctx, m: &Metrics, label: &str) -> f32 {
     }
 }
 
-/// Teclas de un atajo y, si se repite, «×N»; devuelve el ancho.
+/// Width of a shortcut's keycaps plus "×N" when repeated.
 fn keys_width(ctx: &Ctx, m: &Metrics, mods: &str, key: &str, times: u32) -> f32 {
     let n = mods.chars().count() as f32;
     let mut w = n * (m.side + m.gap) + cap_width(ctx, m, key);
@@ -292,14 +291,14 @@ struct Ink {
     muted: Color,
 }
 
-/// Una tecla en `x` con su `label`, centrada en vertical en la fila que empieza en `y`.
+/// Draws a keycap at `x` with `label`, vertically centered in the row starting at `y`.
 fn draw_cap(ctx: &mut Ctx, m: &Metrics, ink: &Ink, x: f32, y: f32, label: &str) -> f32 {
     let w = cap_width(ctx, m, label);
     let line = (ctx.scale * 0.5).round().max(1.0);
     let radius = (m.side * 0.22).round();
     let r = Rect::new(x, y, w, m.side);
     ctx.rounded(L_TOP, r, radius, ink.edge);
-    // Borde inferior un poco más grueso: da relieve de tecla.
+    // Slightly thicker bottom border for a raised keycap bevel.
     let inner = Rect::new(r.x + line, r.y + line, r.w - 2.0 * line, r.h - 3.0 * line);
     ctx.rounded(L_TOP, inner, radius - line, ink.fill);
     let mut chars = label.chars();
@@ -310,8 +309,8 @@ fn draw_cap(ctx: &mut Ctx, m: &Metrics, ink: &Ink, x: f32, y: f32, label: &str) 
                 ctx.frame.glyph(L_TOP, &g, x + o, y + o, ink.fg);
             } else if let Some(g) = ctx.renderer.glyph(ctx.fonts, c, font::REGULAR) {
                 let gx = (x + (w - g.w) / 2.0 - g.left).round();
-                // Letras y cifras sobre la línea base de las mayúsculas centradas; los símbolos
-                // (↩ ⌫ ←), centrados por su tinta.
+                // Letters and digits aligned to the centered cap-height baseline; symbols
+                // (↩ ⌫ ←) centered by their ink bounds.
                 let baseline = if c.is_alphanumeric() {
                     (y + (m.side + m.cap) / 2.0).round()
                 } else {
@@ -329,8 +328,8 @@ fn draw_cap(ctx: &mut Ctx, m: &Metrics, ink: &Ink, x: f32, y: f32, label: &str) 
     w
 }
 
-/// Dibuja lo último que has pulsado abajo en el centro de la ventana. Devuelve el alto que
-/// ocupa desde el borde de abajo (para subir el aviso de abajo si hay uno), o 0.
+/// Draws the latest keystrokes at the bottom center of the window. Returns the height occupied
+/// from the bottom edge (to shift the bottom toast upward if present), or 0.
 pub fn draw(ctx: &mut Ctx, kc: &Keycast, win: (f32, f32), now: Instant) -> f32 {
     let Some((alpha, _, _)) = kc.state(now) else { return 0.0 };
     let m = metrics(ctx);
@@ -338,7 +337,7 @@ pub fn draw(ctx: &mut Ctx, kc: &Keycast, win: (f32, f32), now: Instant) -> f32 {
     let theme = ctx.theme;
     let space = (12.0 * s).round();
     let hpad = (16.0 * s).round();
-    // Las más recientes que quepan en la ventana.
+    // Most recent items that fit within the window.
     let room = win.0 - 2.0 * (24.0 * s).round() - 2.0 * hpad;
     let widths: Vec<f32> = kc.items.iter().map(|it| item_width(ctx, &m, it)).collect();
     let mut first = widths.len();
@@ -356,7 +355,7 @@ pub fn draw(ctx: &mut Ctx, kc: &Keycast, win: (f32, f32), now: Instant) -> f32 {
     let bottom = (28.0 * s).round();
     let r = Rect::new(((win.0 - w) / 2.0).round(), (win.1 - bottom - h).round(), w, h);
     let radius = (h * 0.32).round();
-    // Como el aviso de abajo: siempre oscuro, para que se lea sobre cualquier tema.
+    // Like the bottom toast: always dark so it remains legible over any theme.
     let bg = Color::hex("#161616").unwrap();
     if theme.dark {
         let line = s.round().max(1.0);
@@ -433,7 +432,7 @@ mod tests {
         assert_eq!(k.items.len(), MAX_ITEMS);
     }
 
-    /// Lo que enseña el visor tras escribir `parts`: `<⌫>` es una tecla y lo demás, letra a letra.
+    /// What the overlay shows after typing `parts`: `<⌫>` is a key and everything else is typed char by char.
     fn shown(parts: &[&str]) -> Vec<String> {
         let mut k = Keycast::default();
         for p in parts {
@@ -449,7 +448,7 @@ mod tests {
     fn a_typed_secret_stays_hidden_when_its_name_is_cut_off() {
         let got = shown(&["export OPENAI_API_KEY=hunter2hunter2hunter2hunter2hunter2 x"]);
         assert_eq!(got, [format!("{} x", "•".repeat(MAX_TEXT - 2))]);
-        // También al seguir tras borrar, moverse o una pausa: es otra pieza de la misma línea.
+        // Also when continuing after deleting, moving, or pausing: still part of the same line.
         assert_eq!(shown(&["TOKEN=abc", "<⌫>", "d123"]), ["TOKEN=•••", "••••"]);
         assert_eq!(shown(&["TOKEN=ab", "<←>", "cd"]), ["TOKEN=••", "••"]);
         assert_eq!(shown(&["T", "<⌫>", "TOKEN=abc"]), ["T", "TOKEN=•••"]);
@@ -460,11 +459,11 @@ mod tests {
         k.last = k.last.map(|t| t - HOLD - FADE);
         k.push(Cast::Text("ghi".into()));
         assert!(matches!(k.items.back(), Some(Item::Text(t)) if label(t) == "•••"));
-        // Lo de antes de irse a otro sitio no estropea el nombre de lo de ahora.
+        // Text before moving elsewhere does not corrupt the key name of what follows.
         assert_eq!(shown(&["x", "<esc>", "token=abc"])[1], "token=•••");
-        // Otra línea, otra cosa.
+        // A new line resets the context.
         assert_eq!(shown(&["TOKEN=abc", "<↩>", "git status"]), ["TOKEN=•••", "git status"]);
-        // Una línea larguísima no crece sin fin ni pierde la cuenta.
+        // A very long line neither grows unboundedly nor loses track.
         let long = format!("{} TOKEN=abc", "a ".repeat(MAX_LINE));
         assert!(shown(&[&long])[0].ends_with("TOKEN=•••"));
     }

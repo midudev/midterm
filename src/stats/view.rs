@@ -1,12 +1,10 @@
-//! La página del uso de los agentes (⇧⌘U): tapa el contenido de la ventana, como el panel de
-//! cambios a pantalla completa.
+//! The agent usage page (⇧⌘U): covers the window content, like the full-screen diff panel.
 //!
-//! Arriba, fija, la cabecera con el periodo (7, 30 o 90 días, o todo) y el agente elegido. Debajo,
-//! de lo general a lo concreto: cuatro cifras con su evolución, los tokens de cada día (la
-//! entrada hacia arriba y la salida hacia abajo, cada una con su escala), cuándo trabajan los
-//! agentes (día de la semana por hora), modelos y agentes (pulsar uno deja solo lo suyo), las
-//! tareas que más tokens gastan y, al final, proyectos, herramientas y contexto. Lo que no cabe
-//! se desplaza con la rueda o el teclado.
+//! At the top, a sticky header with the period (7, 30, or 90 days, or all time) and the selected
+//! agent. Below, from overview to detail: four headline metrics with their trends, daily tokens
+//! (input above and output below, each with its own scale), when agents work (weekday by hour),
+//! models and agents (clicking one filters to it), the highest-token tasks, and finally projects,
+//! tools, and context. Overflow scrolls with the wheel or keyboard.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -32,30 +30,30 @@ const BOLD: u8 = font::UI | font::BOLD;
 const SMALL: u8 = font::UI | font::SMALL;
 const HERO: u8 = font::UI | font::HERO;
 
-/// Lo que se puede pulsar o señalar.
+/// Interactive or hoverable elements.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Hit {
     Period(Period),
     Agent(Agent),
     Clear,
     Close,
-    /// Tarjeta de cifra principal (0..4).
+    /// Headline metric card (0..4).
     Kpi(usize),
-    /// Barra del gráfico por días (posición en `StatsView::bins`).
+    /// Bar in the daily chart (index in `StatsView::bins`).
     Bin(usize),
-    /// Casilla del mapa: día de la semana (lunes, 0) y hora.
+    /// Heatmap cell: day of week (Monday = 0) and hour.
     Heat(usize, usize),
-    /// Fila de un modelo (posición en `Summary::models`).
+    /// Model row (index in `Summary::models`).
     Model(usize),
-    /// Desplegar o plegar el resto de modelos.
+    /// Expand or collapse the remaining models.
     ToggleModels,
-    /// Fila de las tareas que más gastan.
+    /// Top-task row.
     Task(usize),
-    /// Fila de un proyecto (posición en `Summary::projects`).
+    /// Project row (index in `Summary::projects`).
     Project(usize),
-    /// Desplegar o plegar el resto de proyectos.
+    /// Expand or collapse the remaining projects.
     ToggleProjects,
-    /// Fila de una herramienta (posición en `Summary::tools`).
+    /// Tool row (index in `Summary::tools`).
     Tool(usize),
 }
 
@@ -72,13 +70,13 @@ pub enum Intent {
     None,
     Redraw,
     Close,
-    /// Volver a leer los registros.
+    /// Re-read the logs.
     Reload,
-    /// Abrir la carpeta de un proyecto en una pestaña nueva.
+    /// Open a project's directory in a new tab.
     OpenProject(PathBuf),
 }
 
-/// Una barra del gráfico: un día o, si no caben, una semana.
+/// One bar in the chart: a day or, if days don't fit, a week.
 #[derive(Clone, Default)]
 struct Bin {
     start: u64,
@@ -91,16 +89,16 @@ struct Bin {
 pub struct StatsView {
     period: Period,
     only: Option<Agent>,
-    /// Lo leído (lo comparten las ventanas) y su número de lectura.
+    /// Loaded data (shared across windows) and its load generation.
     data: Option<Arc<Data>>,
     gen: u64,
-    /// El periodo con todos los agentes (para su lista) y, si hay uno elegido, solo con él.
+    /// Summary for all agents (for the agent list) and, if one is selected, filtered to it.
     all: Option<Summary>,
     one: Option<Summary>,
-    /// Pestaña y panel con el foco al abrirla: si cambian (se pulsa otra pestaña o un agente de
-    /// la barra lateral), la página se quita.
+    /// Tab and focused pane when opened: if either changes (clicking another tab or a sidebar
+    /// agent), the page closes.
     pub anchor: (usize, Option<usize>),
-    /// Siguiente frame mientras se lee (para la cuenta de ficheros).
+    /// Next frame while loading (for the file count).
     pub tick: Option<std::time::Instant>,
     scroll: f32,
     max_scroll: f32,
@@ -108,7 +106,7 @@ pub struct StatsView {
     line: f32,
     hits: Vec<(Rect, Hit)>,
     hover: Option<Hit>,
-    /// Dónde estaba el ratón al llegar a lo señalado (el detalle sale ahí y no lo sigue).
+    /// Pointer position when entering the hovered target (the tooltip anchors there and does not follow).
     mouse: Option<(f32, f32)>,
     bins: Vec<Bin>,
     models_expanded: bool,
@@ -145,13 +143,13 @@ impl StatsView {
         }
     }
 
-    /// Toma la última lectura si no la tenía.
+    /// Adopts the latest loaded data if newer.
     pub fn sync(&mut self, gen: u64, data: &Arc<Data>) {
         if gen == self.gen {
             return;
         }
         self.gen = gen;
-        // Si el agente elegido ya no aparece, se quita el filtro.
+        // If the selected agent no longer appears, clear the filter.
         if self.only.is_some_and(|a| !data.tasks.iter().any(|t| t.agent == a)) {
             self.only = None;
         }
@@ -182,7 +180,7 @@ impl StatsView {
         Intent::Redraw
     }
 
-    // ───────────────────────── Teclado y ratón ─────────────────────────
+    // ───────────────────────── Keyboard and mouse ─────────────────────────
 
     pub fn key(&mut self, ev: &KeyEvent, mods: ModifiersState) -> Intent {
         if mods.super_key() || mods.control_key() {
@@ -193,7 +191,7 @@ impl StatsView {
             Period::ALL[i.clamp(0, Period::ALL.len() as i32 - 1) as usize]
         };
         match &ev.logical_key {
-            // Primero se quita el filtro; con él quitado, se cierra.
+            // Clear the filter first; once cleared, close the view.
             Key::Named(NamedKey::Escape) if self.only.is_some() => self.set_only(None),
             Key::Named(NamedKey::Escape) => Intent::Close,
             Key::Named(NamedKey::ArrowLeft) => self.set_period(step(self.period, -1)),
@@ -230,7 +228,7 @@ impl StatsView {
             MouseScrollDelta::LineDelta(_, y) => -y * 3.0 * self.line,
             MouseScrollDelta::PixelDelta(p) => -p.y as f32,
         };
-        // Lo que se señalaba se ha movido.
+        // Whatever was hovered has moved.
         self.hover = None;
         matches!(self.scroll_by(dy), Intent::Redraw)
     }
@@ -250,7 +248,7 @@ impl StatsView {
         self.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, h)| *h)
     }
 
-    /// Devuelve si hay que redibujar y el cursor.
+    /// Returns whether a redraw is needed and the cursor icon.
     pub fn mouse_move(&mut self, x: f32, y: f32) -> (bool, CursorIcon) {
         let hit = self.hit_at(x, y);
         let changed = hit != self.hover;
@@ -289,9 +287,9 @@ impl StatsView {
         }
     }
 
-    // ───────────────────────── Dibujo ─────────────────────────
+    // ───────────────────────── Drawing ─────────────────────────
 
-    /// `loading`: hay una lectura en marcha.
+    /// `loading`: a background load is in progress.
     pub fn draw(&mut self, ctx: &mut Ctx, rect: Rect, spin: u64, loading: Option<&Progress>) {
         self.hits.clear();
         let theme = ctx.theme;
@@ -304,7 +302,7 @@ impl StatsView {
         }
         let pal = Pal::new(theme, bg);
 
-        // La cabecera, fija; lo demás se desplaza por debajo.
+        // Sticky header; everything else scrolls underneath.
         let head_bottom = self.draw_header(ctx, &m, &pal, rect, loading.is_some().then_some(spin));
         let pen = Pen { top: head_bottom, bottom: rect.y + rect.h };
         self.page = pen.bottom - pen.top;
@@ -359,7 +357,7 @@ impl StatsView {
         self.max_scroll = (content - (pen.bottom - top)).max(0.0);
         self.scroll = self.scroll.min(self.max_scroll);
 
-        // El detalle, bajo lo señalado (o encima, si no cabe).
+        // Tooltip below the hovered item (or above if it does not fit).
         let target = self.hover.and_then(|h| self.hits.iter().find(|(_, x)| *x == h).map(|(r, _)| (*r, h)));
         if let (Some((r, hit)), Some(mouse), Some(s), Some(all)) = (target, self.mouse, shown, self.all.as_ref()) {
             if let Some(lines) = tooltip(hit, s, all, self.only, &self.bins) {
@@ -368,15 +366,15 @@ impl StatsView {
         }
     }
 
-    /// Título, agente elegido, periodo y `esc`. Devuelve dónde acaba.
-    /// `loading`: el paso de la rueda, si se está leyendo.
+    /// Title, selected agent, period selector, and `esc`. Returns its bottom y coordinate.
+    /// `loading`: spinner frame if loading is in progress.
     fn draw_header(&mut self, ctx: &mut Ctx, m: &Metrics, pal: &Pal, rect: Rect, loading: Option<u64>) -> f32 {
         let theme = ctx.theme;
         let h = (m.u * 3.4).round();
         let mid = rect.y + (h * 0.55).round();
         let (x0, right) = (m.x0, m.x0 + m.w);
 
-        // A la derecha, `esc` y el periodo.
+        // On the right: `esc` and the period selector.
         let esc_w = ctx.keys_width("esc");
         let esc_r = right;
         let esc_bg = pal.bg;
@@ -417,7 +415,7 @@ impl StatsView {
             }
         }
 
-        // A la izquierda, el título y, debajo, las fechas (y el agente elegido).
+        // On the left: title and, underneath, date range (and selected agent).
         let ty = (mid - m.ui_h * 0.95).round();
         let mut tx = ctx.text(L_PANE_UI, x0, ty, t(S::StatsTitle), theme.fg, BOLD);
         if let (Some(spin), true) = (loading, self.data.is_some()) {
@@ -430,7 +428,7 @@ impl StatsView {
             let range = format!("{} – {}", date(s.from), t(S::StatsToday));
             let mut x = ctx.text(L_PANE_UI, x0, sy, &range, theme.muted, SMALL);
             if let Some(a) = self.only {
-                // Una pastilla con el logo y una ✕ para quitarlo.
+                // A pill with the logo and an ✕ to clear the filter.
                 x += m.cw * 1.2;
                 let name = tf(S::StatsOnly, &[&agent_name(a)]);
                 let logo = (m.small_h * 0.9).round();
@@ -448,9 +446,9 @@ impl StatsView {
     }
 }
 
-/// El botón de la barra de pestañas que abre la página, como los de los paneles (puertos,
-/// procesos): resaltado mientras está abierta.
-/// `over`: cuánto está encendido bajo el ratón (0 a 1, con un fundido).
+/// Tab bar button that opens the stats page, like the panel toggles (ports, processes):
+/// highlighted while open.
+/// `over`: hover highlight amount (0 to 1, animated fade).
 pub fn draw_bar_button(ctx: &mut Ctx, r: Rect, open: bool, over: f32) {
     if r.w <= 0.0 {
         return;
@@ -469,7 +467,7 @@ pub fn draw_bar_button(ctx: &mut Ctx, r: Rect, open: bool, over: f32) {
     }
 }
 
-// ───────────────────────── Medidas, colores y recorte ─────────────────────────
+// ───────────────────────── Metrics, colors, and clipping ─────────────────────────
 
 struct Metrics {
     s: f32,
@@ -481,7 +479,7 @@ struct Metrics {
     hero_h: f32,
     x0: f32,
     w: f32,
-    /// Separación entre columnas.
+    /// Gap between columns.
     gap: f32,
 }
 
@@ -509,19 +507,19 @@ impl Metrics {
 
 struct Pal {
     bg: Color,
-    /// Las tarjetas de las cifras.
+    /// Metric card background.
     card: Color,
     sunken: Color,
     raised: Color,
     shadow: Color,
-    /// La entrada en los gráficos.
+    /// Input series in charts.
     input: Color,
-    /// Fila bajo el ratón.
+    /// Hovered row background.
     lit: Color,
     track: Color,
-    /// Subidas y líneas añadidas.
+    /// Increases and added lines.
     green: Color,
-    /// Líneas quitadas.
+    /// Removed lines.
     red: Color,
 }
 
@@ -559,7 +557,7 @@ fn family_color(f: Family, theme: &Theme) -> Color {
     }
 }
 
-/// Lo que se dibuja bajo la cabecera queda recortado a su franja.
+/// Everything drawn below the header is clipped to its vertical band.
 struct Pen {
     top: f32,
     bottom: f32,
@@ -607,7 +605,7 @@ impl Pen {
         }
     }
 
-    /// Logo de la empresa de un modelo; si no tiene, un punto discreto centrado en el mismo hueco.
+    /// Provider logo for a model; if unavailable, a subtle dot centered in the same slot.
     fn family_logo(&self, ctx: &mut Ctx, f: Family, x: f32, y: f32, size: f32) {
         if !self.sees(y, size) {
             return;
@@ -621,7 +619,7 @@ impl Pen {
     }
 }
 
-/// Dónde va lo que se puede señalar.
+/// Collects hit targets and chart bins during layout.
 struct Out<'a> {
     hits: &'a mut Vec<(Rect, Hit)>,
     bins: &'a mut Vec<Bin>,
@@ -643,8 +641,8 @@ fn centered(ctx: &mut Ctx, pen: &Pen, m: &Metrics, y: f32, s: &str, c: Color, st
     pen.text(ctx, (m.x0 + (m.w - w) / 2.0).round(), y.round(), &s, c, style);
 }
 
-/// Título de sección en versalitas, con una raya hasta la nota de la derecha. Devuelve dónde
-/// empieza lo de debajo.
+/// Small-caps section heading with a horizontal rule up to the right-side note. Returns the y
+/// coordinate where content below starts.
 #[allow(clippy::too_many_arguments)]
 fn heading(ctx: &mut Ctx, m: &Metrics, pen: &Pen, x: f32, w: f32, y: f32, title: &str, note: &str) -> f32 {
     let theme = ctx.theme;
@@ -664,7 +662,7 @@ fn heading(ctx: &mut Ctx, m: &Metrics, pen: &Pen, x: f32, w: f32, y: f32, title:
     y + m.small_h + (m.u * 0.55).round()
 }
 
-// ───────────────────────── Secciones ─────────────────────────
+// ───────────────────────── Sections ─────────────────────────
 
 #[allow(clippy::too_many_arguments)]
 fn sections(
@@ -686,7 +684,7 @@ fn sections(
     y = kpis(ctx, m, pal, pen, out, s, y);
     y += section;
 
-    // Tokens por día y cuándo trabajan: lado a lado si caben.
+    // Daily tokens and activity heatmap: side by side if they fit.
     let two = w >= m.cw * 112.0;
     let left_w = if two { ((w - gap) * 0.58).round() } else { w };
     let y_chart = days_chart(ctx, m, pal, pen, out, s, x, left_w, y);
@@ -695,7 +693,7 @@ fn sections(
     let y_heat = heatmap(ctx, m, pal, pen, out, s, hx, hw, hy);
     y = y_chart.max(y_heat) + section;
 
-    // Modelos y agentes.
+    // Models and agents.
     let half = ((w - gap) / 2.0).round();
     let two = w >= m.cw * 104.0;
     let col_w = if two { half } else { w };
@@ -707,7 +705,7 @@ fn sections(
     y = top_tasks(ctx, m, pal, pen, out, s, x, w, y);
     y += section;
 
-    // Proyectos, herramientas y contexto.
+    // Projects, tools, and context.
     let three = w >= m.cw * 108.0;
     if three {
         let cw3 = ((w - 2.0 * gap) / 3.0).floor();
@@ -723,7 +721,7 @@ fn sections(
     y
 }
 
-/// Variación porcentual respecto al periodo anterior (si hubo actividad en él).
+/// Percentage change relative to the previous period (if it had activity).
 fn delta_pct(cur: u64, prev: u64) -> Option<i64> {
     if prev == 0 {
         return None;
@@ -742,7 +740,7 @@ fn delta_text(pct: i64) -> String {
     }
 }
 
-/// Las cuatro cifras, cada una con su evolución por días y variación respecto al periodo anterior.
+/// The four headline cards, each with its daily sparkline and delta vs. previous period.
 fn kpis(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, out: &mut Out, s: &Summary, y: f32) -> f32 {
     let theme = ctx.theme;
     let cols = if m.w >= m.cw * 92.0 { 4 } else { 2 };
@@ -822,7 +820,7 @@ fn kpis(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, out: &mut Out, s: &Sum
     y + rows as f32 * tile_h + (rows as f32 - 1.0) * gap
 }
 
-/// Barras pequeñas de una serie (agrupada si no cabe), sin ejes.
+/// Small bar sparkline (bucketed if needed), without axes.
 fn spark(ctx: &mut Ctx, m: &Metrics, pen: &Pen, series: &[u64], r: Rect, c: Color) {
     if series.is_empty() {
         return;
@@ -843,9 +841,9 @@ fn spark(ctx: &mut Ctx, m: &Metrics, pen: &Pen, series: &[u64], r: Rect, c: Colo
     }
 }
 
-/// Dónde empieza cada una de `n` barras de ancho `bw` repartidas en `[x, x + w]` de borde a
-/// borde: la primera en `x` y la última acabando en `x + w`, alineadas con lo de encima y lo de
-/// debajo (una sola, centrada).
+/// Starting x coordinate for each of `n` bars of width `bw` spread edge-to-edge across
+/// `[x, x + w]`: the first starts at `x` and the last ends at `x + w`, aligned with elements above
+/// and below (a single bar is centered).
 fn flush_bars(x: f32, w: f32, n: usize, bw: f32) -> Vec<f32> {
     if n <= 1 {
         return vec![(x + (w - bw) / 2.0).round(); n];
@@ -854,7 +852,7 @@ fn flush_bars(x: f32, w: f32, n: usize, bw: f32) -> Vec<f32> {
     (0..n).map(|i| (x + i as f32 * step).round()).collect()
 }
 
-/// Tokens por día: la entrada hacia arriba y la salida hacia abajo, cada una con su escala.
+/// Daily tokens: input upwards and output downwards, each with its own scale.
 #[allow(clippy::too_many_arguments)]
 fn days_chart(
     ctx: &mut Ctx,
@@ -870,7 +868,7 @@ fn days_chart(
     let theme = ctx.theme;
     let label_w = (m.cw * 8.0).round();
     let plot = Rect::new(x + label_w, 0.0, w - label_w, 0.0);
-    // Por semanas si los días no caben a 4 puntos por barra.
+    // Bucket by week if days don't fit at 4 points per bar.
     let weekly = s.days.len() as f32 > plot.w / (4.0 * m.s);
     let group = if weekly { 7 } else { 1 };
     let mut bins: Vec<Bin> = Vec::new();
@@ -903,16 +901,16 @@ fn days_chart(
     let axis = (y + h_in).round();
     let max_in = bins.iter().map(|b| b.tokens.input_total()).max().unwrap_or(0).max(1);
     let max_out = bins.iter().map(|b| b.tokens.output).max().unwrap_or(0).max(1);
-    // Las escalas, a la izquierda.
+    // Scales on the left.
     pen.text(ctx, x, y, &compact(max_in), theme.fg, SMALL);
     pen.text(ctx, x, y + m.small_h, t(S::StatsInputShort), theme.muted, SMALL);
     pen.text(ctx, x, axis + h_out - 2.0 * m.small_h + m.line, &compact(max_out), theme.fg, SMALL);
     pen.text(ctx, x, axis + h_out - m.small_h + m.line, t(S::StatsOutputShort), theme.accent, SMALL);
     let n = bins.len().max(1) as f32;
-    // Con pocas barras (7 días), no más anchas que esto.
+    // With few bars (7 days), cap the bar width.
     let bw = (plot.w / n * 0.68).floor().clamp(m.line, (m.u * 1.6).round());
-    // De borde a borde del gráfico; cada columna (la que se resalta) llega hasta la mitad del
-    // hueco con sus vecinas.
+    // Edge to edge across the plot; each hover column extends halfway into the gaps with its
+    // neighbors.
     let xs = flush_bars(plot.x, plot.w, bins.len(), bw);
     let col_x = |i: usize| match i {
         0 => plot.x,
@@ -930,7 +928,7 @@ fn days_chart(
         let vin = b.tokens.input_total();
         if vin > 0 {
             let h = ((vin as f32 / max_in as f32) * h_in).max(2.0 * m.line).round();
-            // Caché más suave; la entrada nueva (no cacheada) abajo, más intensa.
+            // Softer fill for cache; stronger fill at the bottom for fresh (uncached) input.
             pen.rect(ctx, Rect::new(bx, axis - h, bw, h), pal.input.alpha(0.48));
             if b.tokens.input > 0 {
                 let hf = ((b.tokens.input as f32 / max_in as f32) * h_in).max(m.line).round().min(h);
@@ -944,14 +942,14 @@ fn days_chart(
     }
     pen.rect(ctx, Rect::new(plot.x, axis, plot.w, m.line), theme.border);
     y = axis + m.line + h_out + (m.u * 0.35).round();
-    // Fechas: bajo cada barra si caben; si no, la primera, la del medio y hoy.
+    // Dates: under every bar if they fit; otherwise first, middle, and today.
     let each: Vec<String> = bins
         .iter()
         .enumerate()
         .map(|(i, b)| if i + 1 == bins.len() && !weekly { t(S::StatsToday).to_string() } else { short_date(b.start) })
         .collect();
     let widest = each.iter().map(|l| ctx.text_width_in(l, SMALL)).fold(0.0, f32::max);
-    // Centrada bajo su barra sin salirse del gráfico: la primera y la última quedan a ras.
+    // Centered under its bar without overflowing the plot: first and last align flush.
     let under = |i: usize, lw: f32| (xs[i] + (bw - lw) / 2.0).clamp(plot.x, plot.x + plot.w - lw).round();
     let pitch = if xs.len() > 1 { xs[1] - xs[0] } else { plot.w };
     if !weekly && widest + m.cw < pitch {
@@ -974,7 +972,7 @@ fn days_chart(
     y + m.small_h
 }
 
-/// Día de la semana por hora: el tiempo de agente de cada casilla.
+/// Day of week by hour: agent time in each cell.
 #[allow(clippy::too_many_arguments)]
 fn heatmap(
     ctx: &mut Ctx,
@@ -996,7 +994,7 @@ fn heatmap(
     let mut y = heading(ctx, m, pen, x, w, y, t(S::StatsWhen), &note);
     let label_w = (m.cw * 2.4).round();
     let g = (2.0 * m.s).round().max(1.0);
-    // Las 24 casillas llenan el ancho: la última acaba en `x + w`, como lo demás.
+    // All 24 cells span the full width: the last ends at `x + w`, matching the rest.
     let x0 = x + label_w;
     let pitch = (w - label_w + g) / 24.0;
     let col = |h: usize| (x0 + h as f32 * pitch).round();
@@ -1022,7 +1020,7 @@ fn heatmap(
     for h in [0, 6, 12, 18] {
         hours_end = pen.text(ctx, col(h), y, &h.to_string(), theme.muted, SMALL);
     }
-    // Leyenda, de menos a más: junto a las horas si cabe y, si no, debajo.
+    // Legend from less to more: next to the hour labels if it fits, otherwise below.
     let sq = (m.small_h * 0.62).round();
     let (less, more) = (t(S::StatsLess), t(S::StatsMore));
     let right = x + w;
@@ -1042,7 +1040,7 @@ fn heatmap(
     ly + m.small_h
 }
 
-/// De apenas nada (`k` cerca de 0) al color del texto (1).
+/// From barely visible (`k` near 0) to the text color (`1`).
 fn heat_color(pal: &Pal, theme: &Theme, k: f32) -> Color {
     pal.bg.mix(theme.fg, 0.12 + 0.8 * k.clamp(0.0, 1.0))
 }
@@ -1059,7 +1057,7 @@ fn busiest_cell(s: &Summary) -> Option<(usize, usize)> {
     (best.2 > 0).then_some((best.0, best.1))
 }
 
-/// Columnas de números alineadas a la derecha: `(ancho, cabecera)` de derecha a izquierda.
+/// Right-aligned numeric columns: right edges from right to left.
 fn columns(right: f32, widths: &[f32]) -> Vec<f32> {
     let mut out = Vec::with_capacity(widths.len());
     let mut r = right;
@@ -1089,7 +1087,7 @@ fn models(
     let note = if s.models.len() > 1 { tf(S::StatsModelsN, &[&s.models.len()]) } else { String::new() };
     let mut y = heading(ctx, m, pen, x, w, y, t(S::StatsModels), &note);
 
-    // Barra de reparto por empresa/proveedor cuando hay más de una casa.
+    // Provider/company breakdown bar when more than one provider is present.
     let total_tok = s.tokens.total();
     if s.families.len() >= 2 && total_tok > 0 {
         let bar_h = (m.u * 0.38).round().max(3.0);
@@ -1115,7 +1113,7 @@ fn models(
             sx += sw + gap;
         }
         y += bar_h + (m.u * 0.35).round();
-        // Leyenda compacta con el icono de cada casa y su porcentaje.
+        // Compact legend with each provider's icon and share.
         let icon = (m.small_h * 0.9).round();
         let mut lx = x;
         for (f, tok) in s.families.iter().take(5) {
@@ -1410,7 +1408,7 @@ fn projects(
     y
 }
 
-/// «mcp__playwright__browser_click» → «playwright · browser_click».
+/// "mcp__playwright__browser_click" → "playwright · browser_click".
 fn tool_label(name: &str) -> String {
     match name.strip_prefix("mcp__") {
         Some(rest) => match rest.split_once("__") {
@@ -1435,7 +1433,7 @@ fn tools(ctx: &mut Ctx, m: &Metrics, pal: &Pal, pen: &Pen, out: &mut Out, s: &Su
         out.hit(pen, row, Hit::Tool(i));
         let mid = y + row_h / 2.0;
         let ty = (mid - m.ui_h / 2.0).round();
-        // La barra va detrás del nombre, muy suave.
+        // Soft background bar behind the name.
         let bw = ((w - num) * *n as f32 / max as f32).max(m.line).round();
         let fill = if over { pal.sunken } else { pal.track };
         pen.rounded(
@@ -1532,7 +1530,7 @@ fn how_counted(ctx: &mut Ctx, m: &Metrics, _pal: &Pal, pen: &Pen, sources: &str,
     y
 }
 
-/// «Claude Code, Codex y Grok Build»: los agentes de los que hay registros.
+/// "Claude Code, Codex, and Grok Build": agents with recorded logs.
 fn sources_text(tasks: &[super::Task]) -> String {
     let mut seen: Vec<Agent> = Vec::new();
     for t in tasks {
@@ -1548,7 +1546,7 @@ fn sources_text(tasks: &[super::Task]) -> String {
     }
 }
 
-/// Parte `text` en líneas que no pasan de `width`.
+/// Wraps `text` into lines no wider than `width`.
 fn wrap(ctx: &Ctx, text: &str, width: f32, style: u8) -> Vec<String> {
     let mut lines = Vec::new();
     let mut cur = String::new();
@@ -1567,7 +1565,7 @@ fn wrap(ctx: &Ctx, text: &str, width: f32, style: u8) -> Vec<String> {
     lines
 }
 
-// ───────────────────────── Detalle al señalar ─────────────────────────
+// ───────────────────────── Hover tooltips ─────────────────────────
 
 fn tooltip(hit: Hit, s: &Summary, all: &Summary, only: Option<Agent>, bins: &[Bin]) -> Option<Vec<(String, bool)>> {
     let share_of = |part: u64, total: u64| -> String {
@@ -1823,7 +1821,7 @@ fn tooltip(hit: Hit, s: &Summary, all: &Summary, only: Option<Agent>, bins: &[Bi
     })
 }
 
-/// `at`: la x del ratón y el alto de lo señalado (de arriba abajo).
+/// `at`: pointer x and hovered target vertical bounds `(top, bottom)`.
 fn draw_tooltip(ctx: &mut Ctx, m: &Metrics, pal: &Pal, area: Rect, at: (f32, f32, f32), lines: &[(String, bool)]) {
     let theme = ctx.theme;
     let pad = (m.u * 0.6).round();
@@ -1831,7 +1829,7 @@ fn draw_tooltip(ctx: &mut Ctx, m: &Metrics, pal: &Pal, area: Rect, at: (f32, f32
     let lines: Vec<(String, u8, Color)> = lines
         .iter()
         .map(|(l, strong)| {
-            // Como los demás tooltips, con la letra pequeña: el titular, en su enfatizada.
+            // Like other tooltips, uses the small font: title in bold.
             let style = if *strong { SMALL | font::BOLD } else { SMALL };
             (ctx.fit(l, max_w, style), style, if *strong { theme.fg } else { theme.muted })
         })
@@ -1857,7 +1855,7 @@ fn draw_tooltip(ctx: &mut Ctx, m: &Metrics, pal: &Pal, area: Rect, at: (f32, f32
     }
 }
 
-// ───────────────────────── Números y fechas ─────────────────────────
+// ───────────────────────── Numbers and dates ─────────────────────────
 
 fn period_label(p: Period) -> &'static str {
     t(match p {
@@ -1868,7 +1866,7 @@ fn period_label(p: Period) -> &'static str {
     })
 }
 
-/// Con separador de miles: «12.345» o «12,345».
+/// With thousands separator: "12.345" or "12,345".
 fn int(n: u64) -> String {
     let digits = n.to_string();
     let sep = t(S::StatsThousands);
@@ -1882,14 +1880,14 @@ fn int(n: u64) -> String {
     out
 }
 
-/// Un decimal, sin «,0».
+/// One decimal place, stripping trailing ".0".
 fn dec1(v: f64) -> String {
     let s = format!("{v:.1}");
     let s = s.strip_suffix(".0").unwrap_or(&s);
     s.replace('.', t(S::StatsDecimal))
 }
 
-/// «11,6 mil M», «59,7 M», «1,2 k» (o «11.6B», «59.7M», «1.2K»).
+/// Compact token count: e.g. "11.6B", "59.7M", "1.2K" (localized).
 fn compact(n: u64) -> String {
     let (v, unit) = match n {
         1_000_000_000.. => (n as f64 / 1e9, S::StatsGiga),
@@ -1901,7 +1899,7 @@ fn compact(n: u64) -> String {
     format!("{num}{}", t(unit))
 }
 
-/// En las tablas, sin tokens es «—» (un agente que no los apunta, una sesión que falló).
+/// In tables, zero tokens renders as "—" (an agent that does not log them, or a failed session).
 fn tokens_cell(n: u64) -> String {
     if n == 0 {
         "—".into()
@@ -1928,7 +1926,7 @@ fn money(usd: f64) -> String {
     }
 }
 
-/// «45 s», «12 min», «2,5 h», «330 h».
+/// "45 s", "12 min", "2.5 h", "330 h".
 fn duration(secs: u64) -> String {
     match secs {
         0..60 => format!("{secs} s"),
@@ -1943,7 +1941,7 @@ fn weekday(d: usize, long: bool) -> String {
     names.split(' ').nth(d).unwrap_or("").to_string()
 }
 
-/// «19 nov» o «Nov 19».
+/// "19 Nov" or "Nov 19".
 fn date(t_: u64) -> String {
     let Some(d) = crate::restore::local_date(t_) else { return String::new() };
     let month = t(S::StatsMonths).split(' ').nth(d.month() as usize - 1).unwrap_or("");
@@ -1954,13 +1952,13 @@ fn date(t_: u64) -> String {
     }
 }
 
-/// «jue 19» o «Thu 19».
+/// "Thu 19" (localized).
 fn short_date(t_: u64) -> String {
     let Some(d) = crate::restore::local_date(t_) else { return String::new() };
     format!("{} {}", weekday(d.weekday().to_monday_zero_offset() as usize, false), d.day())
 }
 
-/// «jue 19 nov» o «Thu Nov 19».
+/// "Thu Nov 19" (localized).
 fn long_date(t_: u64) -> String {
     let Some(d) = crate::restore::local_date(t_) else { return String::new() };
     format!("{} {}", weekday(d.weekday().to_monday_zero_offset() as usize, false), date(t_))
@@ -1972,7 +1970,7 @@ mod tests {
 
     #[test]
     fn numbers_read_short() {
-        // Las pruebas van siempre en inglés.
+        // Tests always run in English.
         assert_eq!(int(1234567), "1,234,567");
         assert_eq!(compact(999), "999");
         assert_eq!(compact(12_345), "12.3K");

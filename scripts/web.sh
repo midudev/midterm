@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Actualiza los dos manuales locales de la web. El sitio resultante es estático.
+# Updates both local web manuals. The resulting site is static.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 command -v pandoc >/dev/null || { echo "Hace falta pandoc para actualizar el manual." >&2; exit 1; }
@@ -10,7 +10,7 @@ manual() {
   local lang=$1 source=$2 output=$3 home=$4
   shift 4
   {
-    # La portada sustituye a la introducción. El catálogo de agentes se comparte con la web.
+    # The landing page replaces the introduction. The agent catalog is shared with the website.
     awk '
       FNR == NR {
         if (/<section id="agents"/) { catalog = 1; next }

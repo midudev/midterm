@@ -1,16 +1,16 @@
-//! Vista del panel de procesos: tus procesos con su CPU, memoria y cuánto llevan en marcha, en el
-//! orden que elijas, buscados según escribes (sin abrir nada antes), y pararlos con ⌘⌫.
+//! Processes pane view: lists user processes with CPU, memory, and uptime, sortable by column,
+//! filtered as you type (without opening a separate search box), and stoppable with ⌘⌫.
 
 use std::time::SystemTime;
 
 use super::*;
 use crate::procs::{self, Pressure, Proc};
 
-/// Un proceso, con el panel de midterm que lo lanzó (si lo lanzó uno).
+/// A process along with the midterm pane that spawned it, if any.
 pub struct ProcRow<'a> {
     pub proc: &'a Proc,
     pub pane: Option<usize>,
-    /// Carpeta del proceso, abreviada (`~/Dev/app`).
+    /// Abbreviated working directory of the process (`~/Dev/app`).
     pub project: String,
 }
 
@@ -19,7 +19,7 @@ pub enum Sort {
     #[default]
     Cpu,
     Mem,
-    /// Los que acaban de arrancar, primero.
+    /// Most recently started processes first.
     Recent,
 }
 
@@ -37,23 +37,22 @@ impl Sort {
     }
 }
 
-/// Lo propio del panel de procesos.
+/// State specific to the processes pane.
 #[derive(Default)]
 pub(super) struct ProcView {
     pub(super) sort: Sort,
-    /// Lo escrito en el buscador.
+    /// Current search filter text.
     pub(super) filter: String,
-    /// Ha cambiado la búsqueda: al pintar se elige lo que mejor encaja, para que ⏎ y ⌘⌫ vayan a
-    /// él.
+    /// Filter changed: auto-select the best match on draw so ⏎ and ⌘⌫ target it.
     pick: bool,
 }
 
-/// Columnas de la derecha (CPU, memoria y tiempo): su borde derecho, si caben.
+/// Right-hand columns (CPU, memory, and uptime): right edge of each column that fits.
 struct Cols {
     cpu: f32,
     mem: Option<f32>,
     time: Option<f32>,
-    /// Hasta dónde llega el texto de la izquierda.
+    /// Right boundary for left-side text.
     text_end: f32,
 }
 
@@ -63,8 +62,8 @@ const TIME_W: f32 = 6.0;
 const COL_GAP: f32 = 2.0;
 
 impl Cols {
-    /// Con poco ancho se quitan primero el tiempo y luego la memoria: el nombre no baja de 16
-    /// columnas.
+    /// Drops uptime first and then memory on narrow widths, keeping at least 16 columns for the
+    /// process name.
     fn fit(left: f32, right: f32, cw: f32) -> Cols {
         let room = |cols: f32| right - left >= (16.0 + cols) * cw;
         let with_mem = room(CPU_W + MEM_W + 2.0 * COL_GAP);
@@ -85,13 +84,13 @@ impl Cols {
 }
 
 impl SmartPane {
-    /// Teclas propias del panel de procesos: lo que escribes va directo al buscador. `None`: son
-    /// de las de todos los paneles (moverse con las flechas, ⏎ para ir a la pestaña, `Esc` para
-    /// volver…).
+    /// Keys specific to the processes pane: typed text goes directly to the filter. Returns `None`
+    /// for keys shared across all smart panes (arrow navigation, ⏎ to jump to pane, `Esc` to
+    /// unfocus, etc.).
     pub(super) fn procs_key(&mut self, ev: &KeyEvent, mods: ModifiersState) -> Option<Intent> {
         let v = &mut self.procs;
         match &ev.logical_key {
-            // Con algo escrito, `Esc` lo borra; si no, vuelve como en los demás paneles.
+            // If filter is non-empty, `Esc` clears it; otherwise fall back to standard unfocus.
             Key::Named(NamedKey::Escape) if !v.filter.is_empty() => v.filter.clear(),
             Key::Named(NamedKey::Backspace) => {
                 v.filter.pop()?;
@@ -112,20 +111,20 @@ impl SmartPane {
                 | NamedKey::End,
             ) => return None,
             _ => match ev.text.as_deref() {
-                // Un espacio al principio no busca nada.
+                // Leading whitespace does not start a search.
                 Some(t) if t.trim().is_empty() && v.filter.is_empty() => return Some(Intent::None),
                 Some(t) if !t.is_empty() && !t.chars().any(char::is_control) => v.filter.push_str(t),
                 _ => return None,
             },
         }
-        // Lo que mejor encaja, arriba y elegido.
+        // Best match goes to the top and gets selected.
         v.pick = !v.filter.is_empty();
         self.scroll = 0.0;
         Some(Intent::Redraw)
     }
 
-    /// Teclas con ⌘ del panel de procesos: ⌘⌫ para el elegido (⇧⌘⌫ lo mata ya, sin esperar; otra
-    /// vez mientras se para, también). `None`: no es suya.
+    /// ⌘-shortcuts for the processes pane: ⌘⌫ stops the selected process (⇧⌘⌫ kills it
+    /// immediately; pressing again while stopping also force-kills). Returns `None` if unhandled.
     pub fn procs_cmd_key(&mut self, ev: &KeyEvent, mods: ModifiersState) -> Option<Intent> {
         if self.kind != Kind::Procs || ev.logical_key != Key::Named(NamedKey::Backspace) {
             return None;
@@ -137,8 +136,8 @@ impl SmartPane {
         Some(pid.map_or(Intent::None, |p| Intent::StopProc(p, mods.shift_key())))
     }
 
-    /// Clic en la cabecera: ordenar por esa columna. En el buscador basta con que el panel tenga
-    /// el foco, que ya lo da el clic.
+    /// Header click: sort by the clicked column. Clicking the filter only needs pane focus, which
+    /// the click itself already grants.
     pub(super) fn procs_press(&mut self, hit: Hit) -> Intent {
         match hit {
             Hit::Sort(s) => {
@@ -162,14 +161,14 @@ impl SmartPane {
         }
         let head_h = (ch * 1.9).round();
         let list = Rect::new(full.x, full.y + head_h, full.w, (full.h - head_h).max(0.0));
-        // El desplazamiento y la rueda cuentan solo la lista: la cabecera se queda quieta.
+        // Scroll and wheel events apply only to the list; the header stays pinned.
         self.body = list;
 
         let needle = self.procs.filter.to_lowercase();
         let mut shown: Vec<&ProcRow> = data.procs.iter().filter(|p| matches(p, &needle)).collect();
         sort_rows(&mut shown, self.procs.sort);
         if !needle.is_empty() {
-            // Primero los que se llaman así; dentro de cada grupo, el orden elegido (es estable).
+            // Name matches come first; within each tier, preserve the active sort (stable).
             crate::sort::by_cached_key(&mut shown, |p| rank(p, &needle));
         }
         if std::mem::take(&mut self.procs.pick) {
@@ -178,8 +177,8 @@ impl SmartPane {
             }
         }
 
-        // Como en los agentes y los puertos, con la fuente del sistema: el nombre y, debajo y en
-        // pequeño, de qué es; las cifras, centradas en la fila.
+        // Same UI font layout as agents and ports: process name on top, details in small text
+        // below, and metrics vertically centered in the row.
         let (ui, small) = (ctx.fonts.cell(font::UI), ctx.fonts.cell(font::UI | font::SMALL));
         let pad_v = (ch * 0.5).round();
         let sub_gap = (ch * 0.12).round();
@@ -222,7 +221,7 @@ impl SmartPane {
             self.hits.push((clip(r, list), Hit::Row(i)));
             let line1 = y + pad_v;
             let line2 = line1 + ui.h + sub_gap;
-            // Mientras se para, la fila se apaga; los de macOS van siempre algo apagados.
+            // Dim rows while stopping; macOS system processes are always slightly dimmed.
             let stopping = data.stopping.contains(&pr.pid);
             let fade = if stopping {
                 0.5
@@ -233,8 +232,8 @@ impl SmartPane {
             };
             let faded = |c: Color| c.mix(theme.bg, fade);
 
-            // A la derecha y centrado en la fila: «Parando…» o, con el ratón encima o la fila
-            // elegida, los botones. Ocupan el sitio de las columnas que tapen.
+            // Right-aligned and vertically centered: "Stopping…" or, when hovered or selected,
+            // action buttons that replace any columns they overlap.
             let mid = y + h / 2.0;
             let mut actions: Option<f32> = None;
             if stopping {
@@ -269,7 +268,7 @@ impl SmartPane {
             let free = |right: f32| actions.is_none_or(|ax| right + cw * 0.5 <= ax);
             let text_end = actions.map_or(cols.text_end, |ax| cols.text_end.min(ax - cw));
 
-            // CPU, memoria y tiempo, centrados en la fila.
+            // CPU, memory, and uptime, vertically centered in the row.
             let vy = (mid - ui.h / 2.0).round();
             if free(cols.cpu) {
                 right_text(ctx, cols.cpu, vy, &cpu_text(pr.cpu), faded(cpu_color(theme, pr.cpu)));
@@ -282,7 +281,7 @@ impl SmartPane {
                 right_text(ctx, x, vy, &agentstatus::duration(age), faded(theme.muted));
             }
 
-            // Línea 1: nombre, si está detenido y los puertos en que escucha.
+            // Line 1: process name, suspended tag, and listening ports.
             let name = ctx.fit(&pr.name, (text_end - tx).max(cw), font::UI | font::BOLD);
             let mut x = ctx.text(L_TERM, tx, line1, &name, faded(theme.fg), font::UI | font::BOLD);
             let mut tags: Vec<(String, Color)> = Vec::new();
@@ -300,8 +299,8 @@ impl SmartPane {
                 x = ctx.text(L_TERM, x + cw, line1, &tag, faded(color), font::UI);
             }
 
-            // Línea 2: la app o lo que ejecuta, y su carpeta. Si no cabe, se desvanece antes de
-            // las columnas. La pestaña que lo lanzó no se nombra: se va a ella con la flecha.
+            // Line 2: app or command plus directory; fades out before the columns if too long.
+            // The originating tab is not named here since the arrow button jumps to it.
             let detail = detail(p);
             ctx.text_fade(
                 L_TERM,
@@ -324,7 +323,7 @@ impl SmartPane {
         );
     }
 
-    /// Cabecera fija: el filtro (o cuántos procesos hay) y las columnas, que ordenan con un clic.
+    /// Sticky header: search filter (or total process count) and clickable sort columns.
     fn draw_procs_head(
         &mut self,
         ctx: &mut Ctx,
@@ -365,7 +364,7 @@ impl SmartPane {
             self.hits.push((Rect::new(right - w * cw - cw, r.y, hw, r.h), Hit::Sort(sort)));
         }
 
-        // A la izquierda, el buscador: la lupa y lo escrito o, sin nada, entre cuántos busca.
+        // Left side, search box: magnifying glass and filter text (or total count placeholder).
         let end = cols.text_end;
         let filter = &self.procs.filter;
         let mut x = r.x + inset;
@@ -396,7 +395,7 @@ impl SmartPane {
         if filter.is_empty() {
             let px = if focused { x + cw * 0.5 } else { x };
             let room = (end - px).max(cw);
-            // Si no cabe entre cuántos busca, solo «Buscar…».
+            // Fall back to plain "Search…" if the count placeholder does not fit.
             let mut label = i18n::plural(total, S::SmartProcsSearch1, S::SmartProcsSearchN);
             if ctx.text_width_in(&label, font::UI) > room {
                 label = t(S::SmartProcsSearch).to_string();
@@ -410,7 +409,7 @@ impl SmartPane {
     }
 }
 
-/// Resumen de la barra: la CPU de la máquina y la memoria usada (con color si aprieta).
+/// Title bar summary: host CPU usage and memory usage (colored under memory pressure).
 pub(super) fn summary(theme: &crate::config::Theme, data: &Data) -> Vec<(String, Color)> {
     if data.procs_loading {
         return Vec::new();
@@ -440,8 +439,8 @@ fn matches(p: &ProcRow, needle: &str) -> bool {
         || pr.ports.iter().any(|port| format!(":{port}").contains(needle))
 }
 
-/// Cuánto se parece al nombre: 0 si empieza por lo buscado, 1 si lo lleva (o su app) y 2 si
-/// solo encaja por el comando, la carpeta, el pid o un puerto.
+/// Name match rank: 0 if the name starts with the query, 1 if the name (or app) contains it,
+/// and 2 if it only matched by command, directory, PID, or port.
 fn rank(p: &ProcRow, needle: &str) -> u8 {
     let name = p.proc.name.to_lowercase();
     if name.starts_with(needle) {
@@ -455,7 +454,7 @@ fn rank(p: &ProcRow, needle: &str) -> u8 {
 
 fn sort_rows(v: &mut [&ProcRow], by: Sort) {
     match by {
-        // En décimas: dos procesos casi iguales no se cambian de sitio en cada lectura.
+        // Rounded to tenths so nearly equal processes do not jump around on every sample.
         Sort::Cpu => crate::sort::by(v, |a, b| {
             let tenths = |p: &ProcRow| (p.proc.cpu * 10.0).round() as i64;
             tenths(b).cmp(&tenths(a)).then(b.proc.mem.cmp(&a.proc.mem))
@@ -465,7 +464,7 @@ fn sort_rows(v: &mut [&ProcRow], by: Sort) {
     }
 }
 
-/// La app (para los ayudantes) o lo que ejecuta, si dice algo más que el nombre, y su carpeta.
+/// App name (for helper processes) or command if it adds info beyond the name, plus its directory.
 fn detail(p: &ProcRow) -> String {
     let pr = p.proc;
     let what = match &pr.app {
@@ -481,8 +480,8 @@ fn right_text(ctx: &mut Ctx, right: f32, y: f32, text: &str, color: Color) {
     ctx.text(L_TERM, x, y, text, color, font::UI);
 }
 
-/// La parte de `r` que cae dentro de `area` (en vertical): una fila medio tapada por la cabecera
-/// no se lleva sus clics.
+/// Vertical intersection of `r` with `area`, so a row partially covered by the header does not
+/// steal its clicks.
 fn clip(r: Rect, area: Rect) -> Rect {
     let top = r.y.max(area.y);
     let bottom = (r.y + r.h).min(area.y + area.h);
@@ -501,7 +500,7 @@ fn cpu_color(theme: &crate::config::Theme, cpu: f32) -> Color {
     }
 }
 
-/// Con un decimal hasta 10 % (como el Monitor de Actividad) y sin él a partir de ahí.
+/// One decimal place below 10% (like Activity Monitor), whole percent above.
 fn cpu_text(cpu: f32) -> String {
     if cpu < 9.95 {
         format!("{} %", decimal(cpu.max(0.0) as f64, 1))
@@ -510,7 +509,7 @@ fn cpu_text(cpu: f32) -> String {
     }
 }
 
-/// Tamaño en unidades de 1024, como el Monitor de Actividad (que también las llama KB, MB, GB).
+/// Size in base-1024 units, matching Activity Monitor (which also labels them KB, MB, GB).
 fn bytes_text(b: u64) -> String {
     const K: f64 = 1024.0;
     let b = b as f64;
@@ -524,8 +523,8 @@ fn bytes_text(b: u64) -> String {
     }
 }
 
-/// Memoria de la máquina, corta: «RAM 18/36 GB». En GB enteros (de 1024, como el resto); con
-/// un decimal por debajo de 1 GB, que «RAM 0/8 GB» no dice nada.
+/// Compact host memory string: "RAM 18/36 GB". Whole base-1024 GB, or one decimal below 1 GB
+/// so "RAM 0/8 GB" is avoided.
 fn ram_text(used: u64, total: u64) -> String {
     const G: f64 = 1024.0 * 1024.0 * 1024.0;
     let (used, total) = (used as f64 / G, total as f64 / G);
@@ -533,7 +532,7 @@ fn ram_text(used: u64, total: u64) -> String {
     tf(S::SmartProcsMem, &[&used, &decimal(total, 0)])
 }
 
-/// Número con `places` decimales y la coma del idioma; sin «,0» si es exacto.
+/// Formats a number with `places` decimals using the locale's decimal separator, stripping ".0".
 fn decimal(v: f64, places: usize) -> String {
     let s = format!("{v:.places$}");
     let s = s.strip_suffix(".0").unwrap_or(&s).to_string();

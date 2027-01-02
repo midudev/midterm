@@ -1,4 +1,4 @@
-//! Lo leído, resumido para un periodo (y, si se elige, un solo agente): lo que enseña la vista.
+//! Loaded data summarized for a period (and, optionally, a single agent): what the view displays.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -19,7 +19,7 @@ pub enum Period {
 impl Period {
     pub const ALL: [Period; 4] = [Period::Week, Period::Month, Period::Quarter, Period::All];
 
-    /// Días que abarca (contando hoy).
+    /// Number of days covered (including today).
     pub fn days(self) -> Option<u64> {
         match self {
             Period::Week => Some(7),
@@ -53,7 +53,7 @@ impl Tokens {
         self.calls += o.calls;
     }
 
-    /// Toda la entrada: la nueva y la de la caché.
+    /// Total input: fresh plus cached.
     pub fn input_total(&self) -> u64 {
         self.input + self.cached
     }
@@ -62,7 +62,7 @@ impl Tokens {
         self.input_total() + self.output
     }
 
-    /// Parte de la entrada que vino de la caché (0–1).
+    /// Share of input that came from cache (0–1).
     pub fn cache_share(&self) -> f64 {
         match self.input_total() {
             0 => 0.0,
@@ -73,10 +73,10 @@ impl Tokens {
 
 #[derive(Clone, Debug, Default)]
 pub struct Day {
-    /// Medianoche (hora local) en segundos desde 1970.
+    /// Midnight (local time) in seconds since 1970.
     pub start: u64,
     pub tokens: Tokens,
-    /// Segundos de agente (dos agentes a la vez durante una hora cuentan dos horas).
+    /// Agent seconds (two agents running concurrently for one hour count as two hours).
     pub secs: u64,
     pub tasks: u32,
 }
@@ -101,7 +101,7 @@ pub struct AgentRow {
 #[derive(Clone, Debug)]
 pub struct ProjectRow {
     pub name: String,
-    /// Carpeta del proyecto en disco (si existe), para poder abrirlo en una pestaña nueva.
+    /// Project directory on disk (if it exists), so it can be opened in a new tab.
     pub path: Option<PathBuf>,
     pub tokens: Tokens,
     pub tasks: u32,
@@ -122,7 +122,7 @@ pub struct TaskRow {
     pub cost: f64,
 }
 
-/// De qué casa es un modelo: da su icono y el color de su barra.
+/// Which provider a model belongs to: determines its icon and bar color.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Family {
     Anthropic,
@@ -170,13 +170,13 @@ impl Family {
         }
     }
 
-    /// Clave para la caché de glifos (mismo esquema que `Agent::cache_key`).
+    /// Glyph cache key (same scheme as `Agent::cache_key`).
     pub fn cache_key(self, size: u32) -> char {
         char::from_u32(0x10_0000 + self as u32 * 0x800 + size.min(0x7FF)).unwrap_or('\u{10_0000}')
     }
 }
 
-/// Totales del periodo inmediatamente anterior (para calcular la variación en las cifras).
+/// Totals from the immediately preceding period (to compute deltas on key figures).
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Prev {
     pub input: u64,
@@ -197,15 +197,15 @@ pub struct Summary {
     pub tokens: Tokens,
     pub tasks: u32,
     pub turns: u64,
-    /// Tiempo de agente, sumando los que trabajan a la vez.
+    /// Agent time, summing agents working concurrently.
     pub secs: u64,
-    /// Tiempo con algún agente trabajando.
+    /// Wall time with at least one agent working.
     pub wall: u64,
     pub days: Vec<Day>,
-    /// Segundos de agente por día de la semana (lunes primero) y hora local.
+    /// Agent seconds by day of week (Monday first) and local hour.
     pub heat: [[u64; 24]; 7],
     pub models: Vec<ModelRow>,
-    /// Tokens repartidos por empresa/proveedor, de mayor a menor.
+    /// Tokens grouped by provider/company, descending.
     pub families: Vec<(Family, Tokens)>,
     pub agents: Vec<AgentRow>,
     pub projects: Vec<ProjectRow>,
@@ -218,21 +218,21 @@ pub struct Summary {
     pub added: u64,
     pub removed: u64,
     pub cost: f64,
-    /// Más tareas trabajando a la vez, y cuándo.
+    /// Peak concurrent tasks, and when it occurred.
     pub peak: (u32, u64),
-    /// Tokens por tarea: la mediana.
+    /// Median tokens per task.
     pub median_task: u64,
-    /// Racha actual de días seguidos con agentes (terminando hoy o ayer).
+    /// Current streak of consecutive days with agent activity (ending today or yesterday).
     pub streak: u32,
-    /// Mejor racha de días seguidos en el periodo.
+    /// Longest streak of consecutive active days in the period.
     pub best_streak: u32,
-    /// Día con más tokens del periodo: `(medianoche, tokens totales)`.
+    /// Highest-token day in the period: `(midnight, total_tokens)`.
     pub best_day: Option<(u64, u64)>,
-    /// Periodo anterior equivalente (cuando el periodo tiene días fijos y hubo actividad).
+    /// Equivalent previous period (when the period has a fixed number of days and had activity).
     pub prev: Option<Prev>,
 }
 
-/// Medianoche local del día de `t`.
+/// Local midnight for the day of `t`.
 fn midnight(t: u64) -> u64 {
     crate::restore::local_date(t).and_then(|d| day_start(&d)).unwrap_or(t - t % DAY)
 }
@@ -241,19 +241,19 @@ fn day_start(d: &jiff::ZonedDateTime) -> Option<u64> {
     Some(d.start_of_day().ok()?.timestamp().as_second().max(0) as u64)
 }
 
-/// No todas las zonas horarias tienen un desfase de horas enteras con UTC.
+/// Not all time zones have a whole-hour offset from UTC.
 fn next_hour(t: u64, date: Option<&jiff::ZonedDateTime>) -> u64 {
     let elapsed = date.map_or(t % 3600, |d| d.minute() as u64 * 60 + d.second() as u64);
     t.saturating_add(3600 - elapsed)
 }
 
-/// Medianoches de los días de `from` a `to`.
+/// Midnights for each day from `from` to `to`.
 fn day_starts(from: u64, to: u64) -> Vec<u64> {
     let mut out = Vec::new();
     let mut d = midnight(from);
     while d < to {
         out.push(d);
-        // Con el cambio de hora un día dura 23 o 25 horas.
+        // Across DST transitions a day lasts 23 or 25 hours.
         d = midnight(d + DAY + 3 * 3600);
     }
     out
@@ -267,8 +267,8 @@ fn day_index(starts: &[u64], t: u64) -> Option<usize> {
     }
 }
 
-/// El nombre de un modelo para leerlo: «claude-opus-5-5» → «Opus 5.5»; los de OpenAI y Google,
-/// tal cual.
+/// Human-readable model name: "claude-opus-5-5" → "Opus 5.5"; OpenAI and Google names are kept
+/// as-is.
 pub fn model_label(raw: &str) -> String {
     let raw = raw.trim();
     let (base, extra) = match raw.split_once('[') {
@@ -277,7 +277,7 @@ pub fn model_label(raw: &str) -> String {
     };
     let base = base.rsplit('/').next().unwrap_or(base);
     let Some(rest) = base.strip_prefix("claude-") else { return format!("{base}{extra}") };
-    // Sin la fecha del final («-20250929»).
+    // Strip trailing date ("-20250929").
     let parts: Vec<&str> =
         rest.split('-').filter(|p| !(p.len() == 8 && p.bytes().all(|b| b.is_ascii_digit()))).collect();
     let words: Vec<String> = parts
@@ -334,7 +334,7 @@ pub fn family(raw: &str) -> Family {
     }
 }
 
-/// Nombre del proyecto: la última carpeta de la ruta.
+/// Project name: the last path component.
 pub fn project_name(cwd: &str) -> String {
     let p = cwd.trim_end_matches('/');
     let home = crate::config::home_dir();
@@ -344,7 +344,7 @@ pub fn project_name(cwd: &str) -> String {
     p.rsplit('/').next().unwrap_or(p).to_string()
 }
 
-/// Carpeta del proyecto (sin barra final; vacía → home).
+/// Project directory (without trailing slash; empty → home).
 fn project_path(cwd: &str) -> PathBuf {
     let p = cwd.trim_end_matches('/');
     if p.is_empty() {
@@ -353,7 +353,7 @@ fn project_path(cwd: &str) -> PathBuf {
     PathBuf::from(p)
 }
 
-/// Lo que cae de un tramo `(a, b)` en `[from, to)`.
+/// Portion of span `(a, b)` falling inside `[from, to)`.
 fn clip(s: (u64, u64), from: u64, to: u64) -> Option<(u64, u64)> {
     let (a, b) = (s.0.max(from), s.1.min(to));
     (b > a).then_some((a, b))
@@ -363,7 +363,7 @@ impl Summary {
     pub fn new(tasks: &[Task], period: Period, only: Option<Agent>, now: u64) -> Summary {
         let to = now + 1;
         let from = match period.days() {
-            // Al mediodía del primer día, por si en medio hay un cambio de hora.
+            // Midday on the first day, in case a DST transition falls in between.
             Some(n) => midnight(now).saturating_sub((n - 1) * DAY).saturating_add(12 * 3600),
             None => tasks.iter().map(Task::start).filter(|&t| t > 0).min().unwrap_or(now),
         };
@@ -413,7 +413,7 @@ impl Summary {
                 edges.push((a, 1));
                 edges.push((b, -1));
                 all_spans.push((a, b));
-                // Hora a hora, al día y a la casilla de la semana que les toca.
+                // Hour by hour, into the matching day and weekday/hour bucket.
                 let mut x = a;
                 while x < b {
                     let local = crate::restore::local_date(x);
@@ -433,7 +433,7 @@ impl Summary {
             for d in task_days {
                 s.days[d].tasks += 1;
             }
-            // Los turnos, los fallos y lo demás no llevan fecha: cuentan si la tarea empezó en el periodo.
+            // Turns, errors, and other counters have no timestamps: count them if the task started in the period.
             let began = t.start() >= from;
             let turns = if began { t.turns } else { 0 };
             s.tasks += 1;
@@ -517,7 +517,7 @@ impl Summary {
                 cost: t.cost,
             });
         }
-        // Cuántas a la vez: se recorren los bordes de los tramos en orden (los finales primero).
+        // Peak concurrency: sweep span endpoints in order (ends before starts).
         crate::sort::by_key(&mut edges, |e| (e.0, e.1));
         let mut cur = 0i32;
         for (at, d) in edges {
@@ -530,7 +530,7 @@ impl Summary {
         crate::sort::ascending(&mut per_task);
         s.median_task = per_task.get(per_task.len() / 2).copied().unwrap_or(0);
 
-        // Rachas de días activos y día más intenso del periodo.
+        // Streaks of active days and busiest day in the period.
         let mut run = 0u32;
         let mut best_run = 0u32;
         let mut best_day: Option<(u64, u64)> = None;
@@ -547,7 +547,7 @@ impl Summary {
                 run = 0;
             }
         }
-        // Racha actual: cuenta hacia atrás desde hoy (o desde ayer si hoy aún no hubo actividad).
+        // Current streak: count backwards from today (or yesterday if there is no activity today yet).
         let mut cur_streak = 0u32;
         let last_idx = s.days.len().checked_sub(1);
         if let Some(mut i) = last_idx {
@@ -567,7 +567,7 @@ impl Summary {
         s.best_streak = best_run;
         s.best_day = best_day;
 
-        // Periodo anterior equivalente, para comparar las cifras principales.
+        // Equivalent previous period, for comparing headline metrics.
         if let Some(n) = period.days() {
             let prev_from = midnight(from.saturating_sub(n * DAY).saturating_add(12 * 3600).max(1));
             let prev_to = from;
@@ -623,27 +623,27 @@ impl Summary {
         s
     }
 
-    /// Días con algún agente trabajando.
+    /// Days with at least one agent working.
     pub fn active_days(&self) -> usize {
         self.days.iter().filter(|d| d.secs > 0 || d.tokens.total() > 0).count()
     }
 }
 
-/// Uso de los últimos 7 días por carpeta y por `(carpeta, agente)`: `(tokens, tareas)`,
-/// para ordenar la lista de terminales de la barra lateral, más los últimos proyectos usados
-/// con algún agente (ordenados del más reciente al más antiguo).
+/// Usage over the last 7 days per directory and per `(directory, agent)`: `(tokens, tasks)`,
+/// used to sort the sidebar terminal list, plus the most recently used project directories with
+/// any agent (sorted newest to oldest).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WeekUsage {
     pub projects: HashMap<String, (u64, u32)>,
     pub agents: HashMap<String, HashMap<Agent, (u64, u32)>>,
-    /// Carpetas de proyectos usadas con agentes y su última marca temporal (segundos desde 1970),
-    /// de la más reciente a la más antigua.
+    /// Project directories used with agents and their latest timestamp (seconds since 1970),
+    /// from most recent to oldest.
     pub recent_projects: Vec<(PathBuf, u64)>,
 }
 
 impl WeekUsage {
-    /// Resume el uso (tokens y tareas) de los últimos 7 días desde `tasks`, y recopila las
-    /// carpetas usadas con agentes ordenadas por fecha de último uso.
+    /// Summarizes usage (tokens and tasks) over the last 7 days from `tasks`, and collects
+    /// directories used with agents sorted by last-used timestamp.
     pub fn from_tasks(tasks: &[Task], now: u64) -> WeekUsage {
         let to = now + 1;
         let from = midnight(now).saturating_sub(6 * DAY).saturating_add(12 * 3600);
@@ -686,12 +686,12 @@ impl WeekUsage {
         out
     }
 
-    /// `(tokens, tareas)` de una carpeta en los últimos 7 días.
+    /// `(tokens, tasks)` for a directory in the last 7 days.
     pub fn project(&self, name: &str) -> (u64, u32) {
         self.projects.get(name).copied().unwrap_or_default()
     }
 
-    /// `(tokens, tareas)` de un agente dentro de una carpeta en los últimos 7 días.
+    /// `(tokens, tasks)` for an agent within a directory in the last 7 days.
     pub fn agent(&self, project: &str, agent: Option<Agent>) -> (u64, u32) {
         let Some(agent) = agent else { return (0, 0) };
         self.agents.get(project).and_then(|m| m.get(&agent)).copied().unwrap_or_default()
@@ -753,7 +753,7 @@ mod tests {
         b.task().cwd = "/Users/x/api".into();
         b.add(now - 900, "gpt-6.2-astra", 20, 0, 7);
         b.at(now - 300);
-        // Fuera del periodo de una semana.
+        // Outside the one-week period.
         let mut old = Builder::new(Agent::Codex, "old");
         old.add(now - 40 * DAY, "gpt-6.2-astra", 1000, 0, 1000);
         let tasks = vec![a.finish(), b.finish(), old.finish()];
@@ -762,7 +762,7 @@ mod tests {
         assert_eq!((s.tokens.input, s.tokens.cached, s.tokens.output), (30, 90, 12));
         assert_eq!(s.turns, 3);
         assert_eq!(s.secs, 600 + 600);
-        // Se solapan de now-900 a now-600.
+        // They overlap from now-900 to now-600.
         assert_eq!(s.wall, 900);
         assert_eq!(s.peak.0, 2);
         assert_eq!(s.models.len(), 2);
@@ -852,8 +852,8 @@ mod tests {
         assert_eq!(u.project("beta"), (0, 1));
         assert_eq!(u.agent("beta", Some(Agent::Gemini)), (0, 1));
         assert_eq!(u.project("old"), (0, 0));
-        // `recent_projects` ordena todos los proyectos con agente del más reciente al más antiguo
-        // (incluidos los de hace más de 7 días) y sin duplicados.
+        // `recent_projects` sorts all projects with agent activity from newest to oldest
+        // (including those older than 7 days) without duplicates.
         let paths: Vec<PathBuf> = u.recent_projects.iter().map(|(p, _)| p.clone()).collect();
         assert_eq!(
             paths,

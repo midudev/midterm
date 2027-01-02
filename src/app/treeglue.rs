@@ -1,17 +1,16 @@
-//! Los ficheros de la barra lateral dentro de la App (la vista está en `crate::sidebar`, los datos
-//! en `crate::filetree`): seguir la carpeta del panel activo, leer en otro hilo y abrir o soltar
-//! lo que se pulsa.
+//! Sidebar file tree integration in App (view in `crate::sidebar`, data in `crate::filetree`):
+//! follow the active pane's directory, load on a background thread, and open or drop items.
 
 use super::*;
 use crate::filetree::Loaded;
 
 impl App {
-    /// ⇧⌘E: los ficheros en la barra lateral (desplegándola si está plegada) o, si ya se ven, de
-    /// vuelta a los agentes.
+    /// ⇧⌘E: show files in the sidebar (expanding it if collapsed) or, if already visible, switch
+    /// back to agents.
     pub(super) fn toggle_files(&mut self) {
         if self.sidebar_width() == 0.0 {
             self.toggle_sidebar();
-            // Ya estaba en los ficheros (y abrirla los ha leído) o no cabe.
+            // Already showing files (opening the sidebar triggered a sync) or there is no room.
             if self.sidebar_width() == 0.0 || self.sidebar.files_shown() {
                 return;
             }
@@ -21,13 +20,13 @@ impl App {
         self.redraw();
     }
 
-    /// El árbol sigue al panel activo (si se ve): si ha cambiado de proyecto pasa al nuevo y, con
-    /// `force` o llegada la hora del repaso, lo relee en otro hilo.
+    /// Sync the tree to the active pane (if visible): switch to the new project when it changes,
+    /// and reload on a background thread when `force` is set or a refresh is due.
     pub(super) fn files_sync(&mut self, force: bool) {
         if !self.sidebar.files_shown() {
             return;
         }
-        // En la pantalla de inicio, la carpeta elegida en ella (su shell puede estar en otra).
+        // On the start screen, use its selected directory (its shell may be in another).
         let id = self.focused_id();
         let cwd = id
             .and_then(|id| self.homes.get(&id).map(|h| h.cwd().to_path_buf()))
@@ -58,8 +57,8 @@ impl App {
         }
     }
 
-    /// Un fichero pulsado en el árbol: el código y el texto, en el visor; lo demás, con su app. El
-    /// teclado pasa al editor. Volver a pulsar la misma ruta conserva la selección y el historial.
+    /// Handle clicking a file in the tree: open code and text in the viewer, other files in their
+    /// default app. Focus moves to the editor. Clicking the same path preserves selection and history.
     pub(super) fn open_tree_file(&mut self, path: PathBuf) {
         if !crate::source::supported(&path) || !path.is_file() {
             crate::peek::reveal(&path, true);
@@ -78,8 +77,8 @@ impl App {
         }
     }
 
-    /// Una fila del árbol soltada en la ventana: como un fichero que llega del Finder (en un
-    /// terminal, su ruta; en la pantalla de inicio, se adjunta).
+    /// Handle dropping a tree row onto the window: same as a file dropped from Finder (inserts its
+    /// path in a terminal; attaches it on the start screen).
     pub(super) fn drop_tree_file(&mut self, path: PathBuf) {
         self.sidebar.blur();
         self.drop_file(path);

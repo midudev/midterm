@@ -1,13 +1,14 @@
-//! El dictado por voz de la pantalla de inicio dentro de la App (la sesión está en
-//! `crate::voice`; el botón y el texto, en `crate::home`): empezar y parar con el micrófono,
-//! llevar lo oído al mensaje y cortar cuando el usuario sigue a mano o se va a otro sitio.
+//! Voice dictation for the home screen within the App (the session lives in
+//! `crate::voice`; the button and text live in `crate::home`): starting and stopping with the
+//! microphone, transferring recognized speech into the message, and cancelling when the user
+//! edits manually or navigates elsewhere.
 
 use super::*;
 use crate::voice::{self, Event, Phase, Problem, Voice};
 
 impl App {
-    /// El micrófono de la pantalla `id`: empieza a dictar o, si ya se dicta en ella, para (lo
-    /// último que se oiga aún llega).
+    /// Microphone for home screen `id`: starts dictating or, if already dictating in it, stops
+    /// (the last recognized speech still arrives).
     pub(super) fn home_dictate(&mut self, id: usize) {
         if let Some(v) = self.voice.as_mut().filter(|v| v.pane == id) {
             let u = v.stop();
@@ -35,9 +36,10 @@ impl App {
         let Some((pane, phase)) = self.voice.as_ref().filter(|v| v.gen() == gen).map(|v| (v.pane, v.phase())) else {
             return;
         };
-        // Se corta si la pantalla ya no está (agente lanzado, panel cerrado) o si se ha pasado a
-        // otro panel, pestaña o ventana. Ir a otra app no: se puede dictar mirando otra cosa (y
-        // el silencio lo acaba). Pidiendo permiso, tampoco: el diálogo de macOS se lleva el foco.
+        // Cancel if the screen is gone (agent launched, pane closed) or focus moved to another
+        // pane, tab, or window. Switching to another app does not cancel: you can dictate while
+        // looking at something else (and silence ends it). Neither does requesting permission:
+        // the macOS dialog takes focus.
         let gone = !self.homes.get(&pane).is_some_and(|h| h.dictating());
         let away = phase != Phase::Asking && self.home_focused() != Some(pane);
         if gone || (matches!(ev, Event::Tick) && away) {
@@ -76,7 +78,7 @@ impl App {
         self.redraw();
     }
 
-    /// Corta el dictado ya, con lo oído hasta ahora (ya está en el mensaje).
+    /// Cancels dictation immediately, keeping what has been heard so far (already in the message).
     pub(super) fn voice_cancel(&mut self) {
         {
             let Some(_voice) = self.voice.take() else { return };
@@ -88,15 +90,15 @@ impl App {
         self.redraw();
     }
 
-    /// Antes de cambiar a mano el mensaje de la pantalla `id`: si se dicta en ella, se corta.
+    /// Before manually editing the message on home screen `id`: if dictating in it, cancel.
     pub(super) fn voice_commit(&mut self, id: usize) {
         if self.voice.as_ref().is_some_and(|v| v.pane == id) {
             self.voice_cancel();
         }
     }
 
-    /// Teclas mientras se dicta en la pantalla `id`. Esc para de escuchar (y se queda la tecla);
-    /// cualquier otra corta el dictado y sigue su camino (⏎ envía lo dictado).
+    /// Key handling while dictating on home screen `id`. Esc stops listening (and consumes the
+    /// key); any other key cancels dictation and continues normally (⏎ submits what was dictated).
     pub(super) fn voice_key(&mut self, id: usize, ev: &KeyEvent) -> bool {
         let Some(v) = self.voice.as_mut().filter(|v| v.pane == id) else { return false };
         if ev.logical_key == Key::Named(NamedKey::Escape) && v.phase() == Phase::Listening {

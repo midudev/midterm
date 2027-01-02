@@ -1,7 +1,7 @@
-//! Preferencias (⌘,): un panel dentro de la ventana para elegir tema, fuente, tamaño…
+//! Preferences (⌘,): an in-window panel to pick theme, font, size…
 //!
-//! Cada cambio se aplica al momento y se guarda en config.toml tocando solo la línea
-//! de esa opción: se conservan los comentarios y el resto del fichero.
+//! Each change applies immediately and is saved to config.toml by touching only that
+//! option's line, preserving comments and the rest of the file.
 
 use crate::config::{self, Color, Config};
 use crate::draw::Ctx;
@@ -49,7 +49,7 @@ pub enum Field {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
-    /// Muchas opciones: ↩ abre una lista con búsqueda.
+    /// Many options: ↩ opens a searchable list.
     List,
     Number,
     Choice,
@@ -102,7 +102,7 @@ const ENTRIES: &[Entry] = &[
 ];
 
 const CURSORS: &[(&str, S)] = &[("block", S::CursorBlock), ("beam", S::CursorBeam), ("underline", S::CursorUnderline)];
-/// "theme" deja el color propio de cada tema; el resto vale para todos.
+/// "theme" uses each theme's own color; the rest apply to all themes.
 const CURSOR_COLORS: &[(&str, S)] = &[
     ("theme", S::ColorTheme),
     ("#0099ff", S::ColorBlue),
@@ -229,14 +229,14 @@ impl Field {
     }
 }
 
-// ───────────────────────── Valores ─────────────────────────
+// ───────────────────────── Values ─────────────────────────
 
-/// Posición de un campo en `ENTRIES`.
+/// Index of a field in `ENTRIES`.
 fn first_field(f: Field) -> usize {
     ENTRIES.iter().position(|e| matches!(e, Entry::Field(x) if *x == f)).unwrap_or(1)
 }
 
-/// (mínimo, máximo, paso)
+/// (min, max, step)
 fn number_spec(f: Field) -> (f32, f32, f32) {
     match f {
         Field::FontSize | Field::StreamFontSize => (6.0, 72.0, 1.0),
@@ -335,7 +335,7 @@ fn fmt_num(v: f32) -> String {
 }
 
 fn fmt_lines(n: usize) -> String {
-    // Separador de miles a partir de cinco cifras (10 000 / 10,000), como pide la RAE.
+    // Thousands separator starting at five digits (10 000 / 10,000), per Spanish style rules.
     let digits = n.to_string();
     if digits.len() < 5 {
         return tf(S::LinesN, &[&digits]);
@@ -350,8 +350,8 @@ fn fmt_lines(n: usize) -> String {
     tf(S::LinesN, &[&out])
 }
 
-/// Posición de `cursor_color` en `CURSOR_COLORS` («#09f» es el mismo que «#0099ff»).
-/// `None` si es un color a medida.
+/// Index of `cursor_color` in `CURSOR_COLORS` ("#09f" matches "#0099ff").
+/// `None` for a custom color.
 fn cursor_color_index(cfg: &Config) -> Option<usize> {
     let v = cfg.cursor_color.trim();
     if v.eq_ignore_ascii_case("theme") {
@@ -417,7 +417,7 @@ fn value_label(cfg: &Config, f: Field) -> String {
     }
 }
 
-/// Opciones de un campo de tipo lista: (valor, nombre visible).
+/// Options for a list field: (value, display label).
 fn list_options(f: Field, fonts: &[String]) -> Vec<(String, String)> {
     match f {
         Field::Theme => {
@@ -443,7 +443,7 @@ fn list_set(cfg: &mut Config, f: Field, value: &str) {
     }
 }
 
-/// Cambia un campo `delta` pasos. `wrap`: al pasar del último vuelve al primero.
+/// Steps a field by `delta`. `wrap`: wraps around from last to first.
 fn adjust(cfg: &mut Config, f: Field, delta: i32, fonts: &[String], wrap: bool) {
     match f.kind() {
         Kind::Number => {
@@ -501,7 +501,7 @@ fn adjust(cfg: &mut Config, f: Field, delta: i32, fonts: &[String], wrap: bool) 
     }
 }
 
-// ───────────────────────── Guardado ─────────────────────────
+// ───────────────────────── Saving ─────────────────────────
 
 fn toml_str(s: &str) -> String {
     toml::Value::String(s.to_string()).to_string()
@@ -520,7 +520,7 @@ fn toml_float(v: f32) -> String {
     }
 }
 
-/// Claves de config.toml que cambian de `old` a `new` (solo las que gestiona este panel).
+/// config.toml keys that changed from `old` to `new` (only those managed by this panel).
 pub fn changed_keys(old: &Config, new: &Config) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     if old.language != new.language {
@@ -586,7 +586,7 @@ pub fn changed_keys(old: &Config, new: &Config) -> Vec<(&'static str, String)> {
     out
 }
 
-/// Nombre de la clave si la línea es `clave = valor` (sin comentar).
+/// Key name if the line is an uncommented `key = value`.
 fn key_of(line: &str) -> Option<&str> {
     let t = line.trim_start();
     let (key, rest) = if let Some(quote @ ('"' | '\'')) = t.chars().next() {
@@ -600,13 +600,13 @@ fn key_of(line: &str) -> Option<&str> {
     (!key.is_empty() && rest.trim_start().starts_with('=')).then_some(key)
 }
 
-/// Igual que `key_of`, pero para un ejemplo comentado (`# clave = valor`).
+/// Like `key_of`, but for a commented example (`# key = value`).
 fn commented_key_of(line: &str) -> Option<&str> {
     let t = line.trim_start().strip_prefix('#')?;
     key_of(t.trim_start_matches('#'))
 }
 
-/// Sustituye el valor de una línea `clave = valor  # comentario`, sin mover el comentario.
+/// Replaces the value in a `key = value  # comment` line without shifting the comment.
 fn replace_value(line: &str, value: &str) -> String {
     let Some(eq) = line.find('=') else { return line.to_string() };
     let rest = &line[eq + 1..];
@@ -631,7 +631,7 @@ fn replace_value(line: &str, value: &str) -> String {
     let tail = &v[end..];
     match tail.find('#') {
         Some(h) => {
-            // Mantiene la columna del comentario si cabe.
+            // Keep the comment aligned at its original column if it fits.
             let old_col = line.len() - tail.len() + h;
             let pad = old_col.saturating_sub(head.len()).max(1);
             format!("{head}{}{}", " ".repeat(pad), &tail[h..])
@@ -640,12 +640,12 @@ fn replace_value(line: &str, value: &str) -> String {
     }
 }
 
-/// Fija `clave = valor` en la raíz del TOML: cambia la línea existente, descomenta el
-/// ejemplo (`# clave = …`) o la añade tras la última clave de la raíz.
+/// Sets `key = value` at the TOML root: edits the existing line, uncomments the example
+/// (`# key = …`), or inserts it after the last root key.
 pub fn set_root_key(text: &str, key: &str, value: &str) -> String {
     let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    // Una línea dentro de una cadena multilínea puede parecer una preferencia.
-    // En ese caso usa los límites reales del valor, aunque esté en varias líneas.
+    // A line inside a multiline string can look like a setting.
+    // In that case, use the parser's real value span, even across multiple lines.
     if text.contains("\"\"\"") || text.contains("'''") {
         type Root = std::collections::BTreeMap<String, toml::Spanned<serde::de::IgnoredAny>>;
         if let Ok(root) = toml::from_str::<Root>(text) {
@@ -674,7 +674,7 @@ pub fn set_root_key(text: &str, key: &str, value: &str) -> String {
     out
 }
 
-/// Escribe los cambios en config.toml (lo crea con los valores por defecto si no existe).
+/// Writes changes to config.toml (creating it with defaults if it does not exist).
 pub fn save(changes: &[(&str, String)]) -> Result<(), String> {
     save_to(&config::config_path(), changes)
 }
@@ -683,16 +683,16 @@ fn save_to(path: &std::path::Path, changes: &[(&str, String)]) -> Result<(), Str
     if changes.is_empty() {
         return Ok(());
     }
-    // Los valores por defecto solo si no existe: si no se puede leer (un byte que no es UTF-8,
-    // permisos), guardar encima borraría toda tu configuración.
+    // Only fall back to defaults if missing: if unreadable (invalid UTF-8, permissions),
+    // overwriting it would wipe the user's configuration.
     let previous = match config::read_text(path) {
         Ok(text) => Some(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(tf(S::SaveWriteFailed, &[&e])),
     };
     let mut new = previous.clone().unwrap_or_else(config::default_text);
-    // `IgnoredAny`: comprueba la sintaxis igual que leerlo a un `toml::Table`, sin construir el árbol
-    // (y sin meter en el binario el código que lo construye).
+    // `IgnoredAny`: validates syntax like parsing into `toml::Table`, without building the tree
+    // (and without pulling its construction code into the binary).
     if toml::from_str::<serde::de::IgnoredAny>(&new).is_err() {
         return Err(t(S::SaveConfigBroken).into());
     }
@@ -703,7 +703,7 @@ fn save_to(path: &std::path::Path, changes: &[(&str, String)]) -> Result<(), Str
     config::replace_text(path, previous.as_deref(), &new).map_err(|e| tf(S::SaveWriteFailed, &[&e]))
 }
 
-// ───────────────────────── Estado e interacción ─────────────────────────
+// ───────────────────────── State and interaction ─────────────────────────
 
 pub enum Key {
     Up,
@@ -722,14 +722,14 @@ pub enum Key {
     Text(String),
 }
 
-// Vive solo lo que tarda en procesarse una tecla o un clic: no compensa meterlo en una caja.
+// Lives only for the duration of handling a key or click: not worth boxing.
 #[allow(clippy::large_enum_variant)]
 pub enum Intent {
     Nothing,
     Redraw,
     Close,
     OpenFile,
-    /// Aplica esta configuración. Con `save_from`, guarda lo que cambia respecto a ella.
+    /// Applies this configuration. With `save_from`, saves the diff relative to it.
     Apply {
         cfg: Config,
         save_from: Option<Config>,
@@ -744,7 +744,7 @@ pub struct Picker {
     selected: usize,
     scroll: usize,
     follow: bool,
-    /// Configuración al abrir la lista: Esc vuelve a ella.
+    /// Configuration when the picker opened: Esc reverts to it.
     original: Config,
 }
 
@@ -769,7 +769,7 @@ impl Picker {
         self.results.get(self.selected).map(|&i| self.options[i].0.as_str())
     }
 
-    /// Configuración original con la opción seleccionada.
+    /// Original configuration with the selected option applied.
     fn with_selected(&self) -> Option<Config> {
         let mut cfg = self.original.clone();
         list_set(&mut cfg, self.field, self.value()?);
@@ -778,14 +778,14 @@ impl Picker {
 }
 
 pub struct Prefs {
-    /// Índice en `ENTRIES` (siempre un campo).
+    /// Index into `ENTRIES` (always a field).
     selected: usize,
     scroll: usize,
     follow: bool,
     picker: Option<Picker>,
     fonts: Option<Vec<String>>,
     last: Option<PrefsLayout>,
-    /// Cuándo se abrió (entra con `anim::opening`).
+    /// When it was opened (animates in via `anim::opening`).
     pub opened: std::time::Instant,
 }
 
@@ -869,7 +869,7 @@ impl Prefs {
         }
     }
 
-    /// Cierra la lista y vuelve a la configuración de antes de abrirla.
+    /// Closes the picker and reverts to the configuration before it opened.
     fn cancel_picker(&mut self) -> Intent {
         match self.picker.take() {
             Some(p) => Intent::Apply { cfg: p.original, save_from: None },
@@ -913,7 +913,7 @@ impl Prefs {
             }
             p.selected = step(p.selected, moved, p.results.len(), false);
             p.follow = true;
-            // Vista previa en vivo: se aplica sin guardar.
+            // Live preview: apply without saving.
             return match p.with_selected() {
                 Some(cfg) => Intent::Apply { cfg, save_from: None },
                 None => Intent::Redraw,
@@ -959,7 +959,7 @@ impl Prefs {
         }
     }
 
-    /// Rueda del ratón: desplaza la lista sin mover la selección.
+    /// Mouse wheel: scrolls the list without moving the selection.
     pub fn wheel(&mut self, lines: i32) {
         let cap = self.last.as_ref().map(|l| l.cap).unwrap_or(1);
         let (scroll, total) = match self.picker.as_mut() {
@@ -976,7 +976,7 @@ impl Prefs {
         *scroll = (*scroll as i64 - lines as i64).clamp(0, max) as usize;
     }
 
-    /// Para el IME: texto confirmado mientras se busca en una lista.
+    /// For IME: committed text while filtering a picker list.
     pub fn type_text(&mut self, text: &str) -> bool {
         match self.picker.as_mut() {
             Some(p) => {
@@ -989,7 +989,7 @@ impl Prefs {
     }
 }
 
-// ───────────────────────── Dibujo ─────────────────────────
+// ───────────────────────── Drawing ─────────────────────────
 
 struct RowHit {
     entry: usize,
@@ -1035,7 +1035,7 @@ pub fn draw(ctx: &mut Ctx, p: &mut Prefs, cfg: &Config, win: (f32, f32), top: f3
     let avail = win.1 - top - 24.0 * s - head_h - foot_h - 2.0 * inner;
     let cap = ((avail / row_h).floor().max(3.0)) as usize;
 
-    // Desplazamiento: sigue a la selección tras moverla con el teclado.
+    // Scroll: follow the selection after keyboard navigation.
     let total = match p.picker.as_mut() {
         Some(pk) => {
             if pk.follow {
@@ -1047,7 +1047,7 @@ pub fn draw(ctx: &mut Ctx, p: &mut Prefs, cfg: &Config, win: (f32, f32), top: f3
         },
         None => {
             if p.follow {
-                // Si el campo es el primero de su sección, enseña también el título.
+                // If the field is the first in its section, keep its section header visible.
                 let sel = if p.selected > 0 && matches!(ENTRIES[p.selected - 1], Entry::Section(_)) {
                     p.selected - 1
                 } else {
@@ -1074,7 +1074,7 @@ pub fn draw(ctx: &mut Ctx, p: &mut Prefs, cfg: &Config, win: (f32, f32), top: f3
     ctx.frame.rect(L_TOP, rect.x, rect.y + head_h, rect.w, line, theme.border);
     ctx.frame.rect(L_TOP, rect.x, rect.y + rect.h - foot_h, rect.w, line, theme.border);
 
-    // Los textos, con la fuente del sistema, como los ajustes de macOS.
+    // Render labels with the system UI font, like macOS Settings.
     const UI: u8 = font::UI;
     const UI_BOLD: u8 = font::UI | font::BOLD;
     let ui = ctx.fonts.cell(UI);
@@ -1086,7 +1086,7 @@ pub fn draw(ctx: &mut Ctx, p: &mut Prefs, cfg: &Config, win: (f32, f32), top: f3
     let mut rows = Vec::new();
     let mut picker_rows = Vec::new();
     if let Some(pk) = &p.picker {
-        // Cabecera: nombre del campo y buscador.
+        // Header: field name and search filter.
         let x0 = ctx.text(L_TOP, rect.x + 2.0 * cw, head_ty, pk.field.label(), theme.fg, UI_BOLD);
         let x1 = ctx.text(L_TOP, x0 + cw, head_ty, "› ", theme.accent, UI);
         let count = tf(S::PickerCount, &[&pk.results.len(), &pk.options.len()]);
@@ -1095,7 +1095,7 @@ pub fn draw(ctx: &mut Ctx, p: &mut Prefs, cfg: &Config, win: (f32, f32), top: f3
         let (shown, color) = if pk.query.is_empty() {
             (ctx.fit(t(S::PickerFilter), room, UI), theme.muted)
         } else {
-            // Si no cabe, se ve el final, que es donde se escribe.
+            // If it overflows, show the tail where the user is typing.
             (ctx.fit_tail(&pk.query, room, UI), theme.fg)
         };
         let end = ctx.text(L_TOP, x1, head_ty, &shown, color, UI);
@@ -1160,7 +1160,7 @@ pub fn draw(ctx: &mut Ctx, p: &mut Prefs, cfg: &Config, win: (f32, f32), top: f3
             match f.kind() {
                 Kind::Toggle => {
                     let on = toggle_get(cfg, f);
-                    // Sin efecto ahora: desenfoque con la ventana opaca, teclas sin modo directo.
+                    // Currently inactive: blur on an opaque window, or key overlay outside stream mode.
                     let off_effect = (f == Field::Blur && cfg.background_opacity >= 1.0)
                         || (f == Field::StreamKeys && !cfg.stream_mode);
                     let (tw, th) = ((2.6 * cw).round(), (ch * 0.72).round());
@@ -1183,7 +1183,7 @@ pub fn draw(ctx: &mut Ctx, p: &mut Prefs, cfg: &Config, win: (f32, f32), top: f3
                 Kind::Number | Kind::Choice | Kind::List => {
                     let arrows = if selected { theme.fg } else { theme.muted };
                     let vc = if selected { theme.fg } else { theme.fg.alpha(0.85) };
-                    // Muestra de la paleta del tema activo, o del color del cursor que se ve.
+                    // Swatches of the active theme palette, or the visible cursor color.
                     let swatches: &[Color] = match f {
                         Field::Theme => &theme.ansi[1..=6],
                         Field::CursorColor => std::slice::from_ref(&theme.cursor),
@@ -1195,7 +1195,7 @@ pub fn draw(ctx: &mut Ctx, p: &mut Prefs, cfg: &Config, win: (f32, f32), top: f3
                     let room = (xr - label_end - 6.0 * cw - sw_total).max(cw);
                     let value = ctx.fit(&value_label(cfg, f), room, UI);
                     let vw = ctx.text_width_in(&value, UI);
-                    // Las flechas, centradas en su hueco de una celda: la fuente es proporcional.
+                    // Center arrows in their one-cell slot since the UI font is proportional.
                     let centered = |cell_x: f32, w: f32| (cell_x + (cw - w) / 2.0).round();
                     let plus_x = xr - cw;
                     let vx = (plus_x - cw - vw).round();
@@ -1313,7 +1313,7 @@ mod tests {
     #[test]
     fn string_values_with_hash_and_quotes() {
         let src = "theme = \"a # b\"  # nota\n";
-        // El comentario sigue en la misma columna (17).
+        // Comment stays aligned at the same column (17).
         assert_eq!(set_root_key(src, "theme", "\"nord\""), "theme = \"nord\"   # nota\n");
         let similar = "background = 1\nbackground_opacity = 1.0\n";
         assert_eq!(set_root_key(similar, "background_opacity", "0.8"), "background = 1\nbackground_opacity = 0.8\n");
@@ -1359,7 +1359,7 @@ mod tests {
         }
         let parsed: Config = toml::from_str(&text).unwrap();
         assert!(changed_keys(&parsed, &new).is_empty(), "{text}");
-        // Sin claves duplicadas ni líneas nuevas: todas existían (o estaban comentadas).
+        // No duplicate keys or added lines: all existed (or were commented out).
         assert_eq!(text.lines().count(), config::default_text().lines().count());
     }
 
@@ -1388,7 +1388,7 @@ mod tests {
         assert_eq!(c.cursor_color, "#0099ff");
         adjust(&mut c, Field::CursorColor, -2, &[], false);
         assert_eq!(c.cursor_color, "#ffffff");
-        // La forma corta cuenta como el mismo color; uno a medida sigue desde «Del tema».
+        // Short hex counts as the same color; a custom color steps from "Theme".
         c.cursor_color = "#09F".into();
         adjust(&mut c, Field::CursorColor, 1, &[], false);
         assert_eq!(c.cursor_color, "#06b6d4");

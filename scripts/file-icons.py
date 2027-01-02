@@ -2,10 +2,10 @@
 # requires-python = ">=3.12"
 # dependencies = ["picosvg==0.23.0", "skia-pathops==0.9.2"]
 # ///
-"""uv run scripts/file-icons.py — actualiza el catálogo incluido en el binario.
+"""uv run scripts/file-icons.py — updates the catalog embedded in the binary.
 
-Solo se ejecuta al actualizar los iconos. Convierte los SVG de Material Icon Theme
-en trazados de 24×24 para src/logos.rs. El contorno de las carpetas lo pone Midterm.
+Only run when updating icons. Converts Material Icon Theme SVGs into 24×24
+paths for src/logos.rs. Midterm draws the folder outline itself.
 https://github.com/material-extensions/vscode-material-icon-theme (MIT)
 """
 
@@ -44,8 +44,8 @@ def aliases(mapping, **groups):
 
 def associations(theme):
     files, exts, dirs = (theme[k] for k in ("fileNames", "fileExtensions", "folderNames"))
-    # En VS Code algunos iconos dependen del lenguaje que detecta el editor.
-    # Aquí basta la ruta, incluso para los ficheros que todavía no se han abierto.
+    # In VS Code some icons depend on the language detected by the editor.
+    # Here the path is enough, even for files that have not been opened yet.
     aliases(
         files,
         rust="cargo.toml cargo.lock rust-toolchain rust-toolchain.toml clippy.toml .clippy.toml rustfmt.toml .rustfmt.toml",
@@ -123,11 +123,11 @@ def associations(theme):
         folder_rust=".rustup",
         folder_temp=".eslintcache .sass-cache",
     )
-    # Las extensiones con punto inicial son nombres de ficheros ocultos.
+    # Extensions with a leading dot are hidden filenames.
     for key in list(exts):
         if key.startswith("."):
             files[key] = exts.pop(key)
-    # El hexágono liso de folder-node pierde el «JS» al separar la insignia.
+    # The plain hexagon in folder-node loses the "JS" when separating the badge.
     for key, icon in dirs.items():
         if icon == "folder-node":
             dirs[key] = "nodejs"
@@ -145,7 +145,7 @@ def rgb(value):
 
 
 def contrast(color, light):
-    # Elevar el contraste de los símbolos de un solo color sobre fondos claros y oscuros.
+    # Increase contrast of single-color symbols on light and dark backgrounds.
     channels = bytes.fromhex(color)
     intensity = sum(v * w for v, w in zip(channels, (0.213, 0.715, 0.072)))
     if light and intensity > 136:
@@ -160,8 +160,8 @@ def artwork(svg, folder, light):
     if folder:
         assert paths[0].id == "folder"
         base, *paths = paths
-        # Sobre fondo transparente el tono pálido del motivo se confunde con un
-        # tema claro. Usamos el tono de la carpeta, o la tinta del tema para grises.
+        # On a transparent background the pale motif tint blends into a light
+        # theme. Use the folder tint, or the theme ink for grays.
         color = rgb(base.fill)
         channels = bytes.fromhex(color)
         neutral = max(channels) - min(channels) < 48
@@ -176,7 +176,7 @@ def artwork(svg, folder, light):
             paint = "Ink" if neutral else f"Solid(0x{contrast(color, light)})"
         else:
             fill = path.fill
-            # Los pocos degradados del tema se simplifican a su color central.
+            # The few gradients in the theme are simplified to their middle color.
             if fill.startswith("url("):
                 stops = svg.xpath(f'//*[@id="{fill[5:-1]}"]/*')
                 fill = stops[len(stops) // 2].get("stop-color")
@@ -203,7 +203,7 @@ def main():
         return SVG.fromstring(source["package/icons/" + path].decode()).topicosvg()
 
     lines = [
-        f"// Material Icon Theme {VERSION} (MIT). Generado con scripts/file-icons.py.",
+        f"// Material Icon Theme {VERSION} (MIT). Generated with scripts/file-icons.py.",
         "#[rustfmt::skip]",
         "static CATALOG: &[Entry] = &[",
     ]

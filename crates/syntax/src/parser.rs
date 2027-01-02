@@ -1,11 +1,11 @@
-//! Análisis sintáctico local con tree-sitter para detectar errores de sintaxis en el editor.
+//! Local syntax parsing with tree-sitter for detecting syntax errors in the editor.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntaxError {
     pub line: usize,
     pub col: usize,
     pub end: usize,
-    /// Si falta un token en la gramática, su nombre (`node.kind()`); si no, error genérico.
+    /// When a grammar token is missing, its node kind (`node.kind()`); otherwise a generic error.
     pub missing: Option<String>,
 }
 
@@ -33,7 +33,7 @@ impl Parser {
         let Some(tree) = self.0.parse(text, None) else { return Vec::new() };
         let mut cursor = tree.walk();
         let mut errors = Vec::new();
-        // Solo se baja por ramas con errores. Sin recursión incluso ante entradas muy anidadas.
+        // Only descend into branches containing errors. Iterative so deeply nested inputs cannot stack-overflow.
         loop {
             let node = cursor.node();
             if node.is_error() || node.is_missing() || node.kind() == "erroneous_end_tag" {

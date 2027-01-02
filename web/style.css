@@ -74,7 +74,7 @@ nav a:hover, footer a:hover, .tour-nav a:hover { color: var(--accent) }
 .actions img { width: auto; height: 28px; filter: drop-shadow(0 0 1px #ffffff90) }
 .hero h1 { width: clamp(420px, 41vw, 690px); margin: auto; position: relative }
 .hero h1 img { width: 100%; height: auto }
-/* Las últimas tres columnas del título (65 × 12) son el cursor. */
+/* The last three columns of the title (65 × 12) are the cursor. */
 .hero h1::after {
   content: "";
   position: absolute;
@@ -133,7 +133,7 @@ nav a:hover, footer a:hover, .tour-nav a:hover { color: var(--accent) }
 .window .selected { visibility: visible; opacity: 1; z-index: 1 }
 .window a:focus-visible { outline-offset: -4px }
 .window img { width: 100%; height: auto }
-/* La captura original incluye un margen alrededor de la ventana. */
+/* The original screenshot includes a margin around the window. */
 .window a:first-child img { position: absolute; width: 111.112%; top: -7.64%; left: -5.556% }
 .slides:not([hidden]) {
   display: grid;
@@ -221,7 +221,7 @@ figure {
   box-shadow: 0 0 0 1px #ffffff38, 0 28px 80px #0009, 0 0 70px #8570ff1a;
 }
 figure img { width: 100% }
-/* Encuadres en píxeles de la captura original. Reutilizamos las imágenes de la galería. */
+/* Pixel crops from the original screenshot. Reuses the gallery images. */
 .sessions { --x: 120; --y: 100; --w: 404; --h: 570; width: min(85%, 39svh, 380px) }
 .blocks { --x: 531; --y: 770; --w: 857; --h: 593 }
 .browser { --x: 1404; --y: 160; --w: 858; --h: 1203; width: min(100%, 51svh, 460px) }

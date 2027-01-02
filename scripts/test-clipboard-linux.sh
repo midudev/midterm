@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Comprueba el recorrido completo entre dos PTY, el aviso y el portapapeles de un Xvfb privado.
+# Verifies the full flow between two PTYs, the prompt, and the clipboard in a private Xvfb.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 bin=$(realpath "${1:-target/production/midterm}")
@@ -33,8 +33,8 @@ if mkdir "$HOME/first" 2>/dev/null; then
 else
   pane=2
 fi
-# La app procesa ambas consultas en orden. La respuesta de color confirma que
-# la petición de portapapeles de este panel ya está en la cola de avisos.
+# The app processes both queries in order. The color response confirms that
+# this pane's clipboard request is already in the prompt queue.
 printf '\033]52;c;?\a\033]11;?\a'
 if ! IFS= read -r -t 8 -d $'\a' color || [[ $color != $'\033]11;rgb:'* ]]; then
   touch "$HOME/unexpected"
@@ -42,7 +42,7 @@ if ! IFS= read -r -t 8 -d $'\a' color || [[ $color != $'\033]11;rgb:'* ]]; then
 fi
 touch "$HOME/ready$pane"
 if [[ $pane == 2 ]]; then
-  # El siguiente carácter debe llegar después del rechazo, sin respuesta OSC 52.
+  # The next character must arrive after the rejection, with no OSC 52 response.
   if ! IFS= read -r -t 8 -n 1 key || [[ $key != x ]]; then
     touch "$HOME/unexpected"
     exit 1
@@ -79,7 +79,7 @@ window=$(xdotool search --onlyvisible --pid "$app" | head -1)
 xdotool windowfocus "$window"
 xdotool key --clearmodifiers ctrl+alt+d
 wait_file ready2
-# Rechazar el aviso superior (panel 2), aprobar el del panel 1 una sola vez.
+# Reject the top prompt (pane 2), approve pane 1's once.
 xdotool key --clearmodifiers ctrl+alt+n x
 wait_file rejected
 touch approve

@@ -1,19 +1,19 @@
-//! Sesión guardada: al salir (⌘Q, o al apagar o cerrar la sesión de macOS) se apunta dónde estaba
-//! cada ventana, sus pestañas y paneles y lo que se veía en cada terminal; al volver a abrir
-//! midterm sale todo igual. Cerrar la última ventana no guarda nada (solo su sitio en la pantalla):
-//! es como en Terminal, cerrar es tirar. Mientras está abierta también se guarda sola cada poco
-//! (`save_live`), así que si se cierra de golpe (un cuelgue, macOS que la mata) vuelve casi todo.
+//! Saved session: on exit (⌘Q, or on macOS shutdown/logout), records where each window was, its
+//! tabs and panes, and what was shown in each terminal; reopening midterm restores everything as
+//! it was. Closing the last window saves nothing (only its screen position): like in Terminal,
+//! closing means discarding. While running, it also auto-saves periodically (`save_live`), so if
+//! it terminates abruptly (a crash, or macOS killing it), almost everything comes back.
 //!
-//! Lo que había en cada terminal se guarda como texto con sus colores (secuencias ANSI), con las
-//! líneas partidas solo donde lo estaban de verdad: al recuperarlo a otro ancho se recoloca igual
-//! que al redimensionar. Las marcas de los bloques de comandos (ver `scanner`) van dentro, así que
-//! los bloques vuelven con su comando, su duración y si fallaron. Los programas no sobreviven a la
-//! salida (las shells reciben SIGHUP), pero una conversación de Claude Code se reanuda: se lanza
-//! `claude --resume` con su id en el primer prompt de la shell nueva.
+//! Each terminal's contents are saved as text with colors (ANSI sequences), with lines broken only
+//! where they actually had newlines: restoring at a different width reflows just like resizing.
+//! Command block marks (see `scanner`) are included, so blocks return with their command, duration,
+//! and exit status. Running programs do not survive exit (shells receive SIGHUP), but a Claude Code
+//! or Antigravity conversation is resumed by running `claude --resume` or `agy --resume` with its
+//! id at the new shell's first prompt.
 //!
-//! Todo va a `~/Library/Application Support/midterm/session/` (`session.toml` y un fichero por
-//! terminal), solo legible por el usuario. Solo lo usa la primera midterm abierta: una segunda
-//! (`cargo run` desde otra) ni lo recupera ni lo pisa.
+//! Everything is stored in `~/Library/Application Support/midterm/session/` (`session.toml` and one
+//! file per terminal), readable only by the user. Only the first open midterm instance uses it: a
+//! second one (`cargo run` from another) neither restores nor overwrites it.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -29,27 +29,28 @@ use alacritty_terminal::vte::ansi::{Color, NamedColor};
 use alacritty_terminal::Term;
 use serde::{Deserialize, Serialize};
 
+use crate::agents::Agent;
 use crate::blocks::row_mark;
 use crate::config;
 use crate::pane::{BlockInfo, Shared};
 
 const VERSION: u32 = 1;
-/// Filas que se guardan, como mucho, de cada terminal (las últimas).
+/// Maximum number of rows saved per terminal (the most recent ones).
 const MAX_LINES: i32 = 50_000;
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Session {
     pub version: u32,
-    /// Cuándo se guardó, en segundos desde 1970.
+    /// When it was saved, in seconds since 1970.
     pub saved: u64,
-    /// La última ventana tenía la barra lateral plegada: la primera se abre así aunque no haya
-    /// nada que recuperar (ni se recupere la sesión: `restore_session = false`).
+    /// The last window had its sidebar collapsed: the first window opens that way even when there
+    /// is nothing to restore (or session restore is disabled: `restore_session = false`).
     #[serde(skip_serializing_if = "is_false")]
     pub sidebar_closed: bool,
-    /// Dónde estaba la última ventana: la primera se abre ahí aunque no haya nada que recuperar.
+    /// Position of the last window: the first window opens there even if there is nothing to restore.
     pub last: Option<Frame>,
-    /// De la más antigua a la que estaba delante.
+    /// Ordered from oldest to frontmost.
     pub windows: Vec<WinState>,
 }
 
@@ -59,7 +60,7 @@ impl Session {
     }
 }
 
-/// Esquina superior izquierda y tamaño del contenido, en puntos de pantalla.
+/// Top-left corner and content size, in screen points.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Frame {
     pub x: f64,
@@ -74,12 +75,12 @@ pub struct Frame {
 #[serde(default)]
 pub struct WinState {
     pub frame: Option<Frame>,
-    /// ⌘+ / ⌘- de la ventana.
+    /// Window ⌘+ / ⌘- zoom level.
     pub zoom: f32,
-    /// El ancho que se le dio a la barra lateral arrastrando su borde, en puntos (0: el de siempre).
+    /// Sidebar width set by dragging its edge, in points (0 means default).
     #[serde(skip_serializing_if = "is_zero")]
     pub sidebar: f32,
-    /// La barra lateral estaba plegada.
+    /// Whether the sidebar was collapsed.
     #[serde(skip_serializing_if = "is_false")]
     pub sidebar_closed: bool,
     pub active: usize,
@@ -89,27 +90,27 @@ pub struct WinState {
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct TabState {
-    /// Panel con el foco: su posición entre las hojas del árbol, en orden.
+    /// Focused pane: its index among the tree leaves, in order.
     pub focused: usize,
-    /// Panel ampliado (⇧⌘↩), contado igual que `focused`.
+    /// Maximized pane (⇧⌘↩), indexed the same way as `focused`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub maximized: Option<usize>,
-    /// Los paneles que flotan, de abajo arriba. Cuentan como hojas detrás de las del árbol.
+    /// Floating panes, from bottom to top. Indexed as leaves after the tree leaves.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub floats: Vec<FloatState>,
-    /// El árbol de paneles en preorden: cada división va seguida de sus dos lados.
+    /// Pane tree in pre-order: each split is followed by its two children.
     pub nodes: Vec<NodeState>,
 }
 
-/// Un panel flotante (ver `layout::Float`).
+/// A floating pane (see `layout::Float`).
 #[derive(Serialize, Deserialize, Default, Debug, PartialEq)]
 #[serde(default)]
 pub struct FloatState {
     pub node: NodeState,
-    /// Tamaño y distancia a su esquina, en puntos.
+    /// Size and distance from its anchor corner, in points.
     pub size: [f32; 2],
     pub offset: [f32; 2],
-    /// La esquina: derecha y abajo.
+    /// Anchor corner: right and bottom edges.
     pub right: bool,
     pub bottom: bool,
     #[serde(skip_serializing_if = "is_false")]
@@ -121,27 +122,63 @@ pub struct FloatState {
 #[derive(Serialize, Deserialize, Default, Debug, PartialEq)]
 #[serde(default)]
 pub struct NodeState {
-    /// "split", "term", "agents", "ports", "procs" o "web".
+    /// "split", "term", "agents", "ports", "procs", or "web".
     pub kind: String,
-    /// División: paneles lado a lado y lo que se lleva el primero.
+    /// Split: side-by-side panes and the fraction allocated to the first one.
     #[serde(skip_serializing_if = "is_false")]
     pub horizontal: bool,
     #[serde(skip_serializing_if = "is_zero")]
     pub ratio: f32,
-    /// Panel plegado en una pestaña vertical.
+    /// Pane folded into a vertical tab.
     #[serde(skip_serializing_if = "is_false")]
     pub folded: bool,
     pub cwd: Option<String>,
     #[cfg(windows)]
     pub profile: Option<String>,
-    /// Fichero, dentro de la carpeta de la sesión, con lo que se veía en el terminal.
+    /// File inside the session directory containing the terminal's saved screen contents.
     pub screen: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<BlockState>,
-    /// Conversación de Claude Code que corría en el panel: se reanuda al abrir.
+    /// Claude Code conversation running in the pane: resumed on reopen.
     pub claude: Option<String>,
-    /// Navegador: la página que enseñaba.
+    /// The same, for Codex.
+    pub codex: Option<String>,
+    /// Same, for Antigravity.
+    pub antigravity: Option<String>,
+    /// Browser pane: the page it was showing.
     pub url: Option<String>,
+}
+
+impl NodeState {
+    /// Records the conversation running in the pane so it can be resumed: from `pids` (its
+    /// foreground processes) and the agent recognized in it.
+    /// `codex` is the Codex one, if it has it (see `App::codex_threads`).
+    pub fn set_conversation(&mut self, agent: Option<Agent>, pids: &[i32], codex: Option<&String>) {
+        self.claude = claude_session(pids);
+        self.codex = codex.filter(|_| self.claude.is_none()).cloned();
+        self.antigravity = (self.claude.is_none() && agent == Some(Agent::Antigravity))
+            .then(|| crate::goal::antigravity_conversation(pids))
+            .flatten();
+    }
+
+    /// Command to resume the conversation that was running in the pane, if any.
+    pub fn resume(&self) -> Option<String> {
+        [(Agent::Claude, &self.claude), (Agent::Codex, &self.codex), (Agent::Antigravity, &self.antigravity)]
+            .into_iter()
+            .find_map(|(agent, id)| resume_command(agent, id.as_deref()?))
+    }
+}
+
+/// Command to resume an agent's conversation `id`, if supported (leading space keeps it out of
+/// shell history).
+pub fn resume_command(agent: Agent, id: &str) -> Option<String> {
+    let cmd = match agent {
+        Agent::Claude => "claude --resume",
+        Agent::Codex => "codex resume",
+        Agent::Antigravity => "agy --resume",
+        _ => return None,
+    };
+    valid_id(id).then(|| format!(" {cmd} {id}"))
 }
 
 fn is_false(b: &bool) -> bool {
@@ -157,8 +194,8 @@ fn is_zero(v: &f32) -> bool {
 pub struct BlockState {
     pub id: u64,
     pub command: Option<String>,
-    /// Ver `BlockInfo::exact`. Las sesiones de antes no lo llevan: sus órdenes de varias líneas se
-    /// guardaron en una.
+    /// See `BlockInfo::exact`. Older sessions omit this: their multi-line commands were saved on
+    /// a single line.
     #[serde(skip_serializing_if = "is_false")]
     pub exact: bool,
     pub exit: Option<i32>,
@@ -166,19 +203,19 @@ pub struct BlockState {
     pub started: bool,
 }
 
-/// Lo que recibe un terminal nuevo para seguir donde estaba el de antes.
+/// Data passed to a new terminal to continue where the previous one left off.
 pub struct Restored {
-    /// Texto (ANSI) que se pinta antes de arrancar la shell.
+    /// ANSI text rendered before starting the shell.
     pub screen: Vec<u8>,
     pub blocks: Vec<BlockState>,
-    /// Comando que la shell ejecuta en su primer prompt (con la integración de zsh).
+    /// Command executed by the shell at its first prompt (via zsh integration).
     pub run: Option<String>,
-    /// Bloque del aviso «Sesión recuperada» que va al final de `screen`.
+    /// Block id for the "Session restored" banner appended at the end of `screen`.
     pub banner: Option<u64>,
 }
 
-/// Pone debajo de `screen` un aviso tenue (`text`, con cuándo es) en un bloque propio, sin
-/// comando: si no, contaría como salida del último. Devuelve el id del bloque.
+/// Appends a dim notice (`text`, with timestamp) at the bottom of `screen` in its own block
+/// without a command so it does not count as output of the last block. Returns the block id.
 pub fn add_banner(screen: &mut Vec<u8>, blocks: &mut Vec<BlockState>, text: &str) -> u64 {
     let id = blocks.iter().map(|b| b.id).max().unwrap_or(0) + 1;
     blocks.push(BlockState { id, ..Default::default() });
@@ -193,26 +230,26 @@ fn dir() -> PathBuf {
     config::data_dir().join("session")
 }
 
-/// ¿Es esta midterm la que guarda y recupera la sesión? Solo la primera que se abre: se queda
-/// con un cerrojo (`flock`) que el sistema suelta al terminar el proceso. Rust abre los ficheros
-/// con `O_CLOEXEC`, así que las shells no lo heredan.
+/// Whether this midterm instance owns session save/restore. Only the first opened instance does:
+/// it holds a file lock (`flock`) released by the OS on process exit. Rust opens files with
+/// `O_CLOEXEC`, so child shells do not inherit it.
 pub fn owned() -> bool {
     static LOCK: OnceLock<Option<std::fs::File>> = OnceLock::new();
     LOCK.get_or_init(|| crate::os::profile_lock("session.lock")).is_some()
 }
 
-/// Arranques seguidos que pueden acabar de golpe al recuperar la sesión antes de apartarla. Uno solo
-/// puede ser un apagón.
+/// Consecutive launches that may crash while restoring the session before setting it aside. A
+/// single one could just be a power loss.
 const MAX_ATTEMPTS: u32 = 2;
 
-/// Arranques que han empezado a recuperar la sesión y aún no han llegado a `survived`.
+/// Counter file tracking launches that started restoring the session without reaching `survived`.
 fn attempts(base: &Path) -> PathBuf {
     base.join("session.attempts")
 }
 
-/// Antes de `load`. Si los últimos arranques se cerraron de golpe nada más recuperar la sesión, lo
-/// más probable es que sea por ella: se aparta, sin borrarla, para que este no acabe igual.
-/// Devuelve adónde.
+/// Called before `load`. If recent launches crashed right after restoring the session, the session
+/// itself is likely the cause: move it aside without deleting it so this launch does not crash too.
+/// Returns the new path.
 pub fn begin() -> std::io::Result<Option<PathBuf>> {
     begin_in(&config::data_dir())
 }
@@ -226,7 +263,7 @@ fn begin_in(base: &Path) -> std::io::Result<Option<PathBuf>> {
     let count = attempts(base);
     let failed: u32 = std::fs::read_to_string(&count).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
     if failed < MAX_ATTEMPTS {
-        // Si no se puede apuntar, se recupera igual.
+        // If recording the attempt fails, proceed with restore anyway.
         let _ = crate::os::write_private_cache(&count, (failed + 1).to_string().as_bytes());
         return Ok(None);
     }
@@ -236,12 +273,12 @@ fn begin_in(base: &Path) -> std::io::Result<Option<PathBuf>> {
     Ok(Some(aside))
 }
 
-/// El arranque ha ido bien (o se ha salido sin más): la sesión no lo tira.
+/// Startup succeeded (or exited cleanly): the session is not crashing the app.
 pub fn survived() {
     let _ = std::fs::remove_file(attempts(&config::data_dir()));
 }
 
-/// Solo `Ok(None)` significa que se puede empezar una sesión nueva sin pisar otra.
+/// Only `Ok(None)` means it is safe to start a fresh session without overwriting an existing one.
 pub fn load() -> std::io::Result<Option<Session>> {
     load_from(&config::data_dir())
 }
@@ -265,7 +302,7 @@ fn load_from(base: &Path) -> std::io::Result<Option<Session>> {
         return Err(ErrorKind::InvalidData.into());
     }
     let text = std::fs::read_to_string(file)?;
-    // Los errores de TOML incluyen el contenido de la línea. No exponerlo en el aviso ni en el log.
+    // TOML errors include the offending line content. Do not expose it in alerts or logs.
     let s: Session = toml::from_str(&text).map_err(|_| Error::from(ErrorKind::InvalidData))?;
     if s.version != VERSION {
         return Err(ErrorKind::Unsupported.into());
@@ -276,8 +313,8 @@ fn load_from(base: &Path) -> std::io::Result<Option<Session>> {
     Ok(Some(s))
 }
 
-/// El árbol se guarda plano. Validar sus dos ramas antes de construirlo de forma
-/// recursiva evita agotar la pila con una cadena de divisiones en un fichero dañado.
+/// The tree is stored flat. Validating both branches before building it recursively
+/// avoids overflowing the stack on a chain of splits in a corrupted file.
 fn valid_layout(tab: &TabState) -> bool {
     let mut pending = vec![0];
     for node in &tab.nodes {
@@ -292,7 +329,7 @@ fn valid_layout(tab: &TabState) -> bool {
     pending.is_empty() && tab.floats.iter().all(|f| f.node.kind != "split")
 }
 
-/// Lo que se veía en un terminal (`NodeState::screen`).
+/// Saved screen contents of a terminal (`NodeState::screen`).
 pub fn read_screen(name: &str) -> Vec<u8> {
     if !name.ends_with(".ans") || name.contains(['/', '\\', ':']) || name.starts_with('.') {
         return Vec::new();
@@ -304,8 +341,8 @@ pub fn read_screen(name: &str) -> Vec<u8> {
     std::fs::read(path).unwrap_or_default()
 }
 
-/// Si se interrumpió el cambio de carpetas entre los dos renombrados, la última
-/// sesión completa está en `session.old`. Nunca la pisamos al arrancar de nuevo.
+/// If a directory swap was interrupted between the two renames, the last complete
+/// session lives in `session.old`. Never overwrite it on the next startup.
 fn recover_previous(base: &Path) -> std::io::Result<()> {
     let (cur, old) = (base.join("session"), base.join("session.old"));
     if !cur.try_exists()? && old.try_exists()? {
@@ -331,8 +368,9 @@ fn replace_session(base: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Guarda la sesión y lo que se veía en cada terminal (nombre del fichero y contenido). Se
-/// escribe aparte y se cambia de una vez por la anterior: si algo falla a medias, queda la de antes.
+/// Saves the session and each terminal's screen contents (filename and bytes). Written to a
+/// staging directory and swapped atomically with the previous one so a partial failure leaves the
+/// previous session intact.
 pub fn save(session: &Session, screens: &[(String, Vec<u8>)]) -> std::io::Result<()> {
     let base = config::data_dir();
     let tmp = base.join("session.new");
@@ -352,10 +390,10 @@ pub fn save(session: &Session, screens: &[(String, Vec<u8>)]) -> std::io::Result
     replace_session(&base)
 }
 
-/// Guarda la sesión con midterm abierta, sobre la que hay: escribe los terminales que han cambiado
-/// (`fresh`, con nombres que no se han usado), cambia `session.toml` de una vez y luego borra lo
-/// que ya no nombra. Si se corta a medias (el cuelgue que esto quiere cubrir), el `session.toml`
-/// que queda está entero y sus ficheros, en su sitio.
+/// Saves the session in place while midterm is running: writes only changed terminals (`fresh`,
+/// using unused filenames), atomically replaces `session.toml`, and then removes unreferenced
+/// files. If interrupted mid-way (the crash case this covers), the remaining `session.toml` is
+/// intact and all files it references are in place.
 pub fn save_live(session: &Session, fresh: &[(String, Vec<u8>)]) -> std::io::Result<()> {
     recover_previous(&config::data_dir())?;
     write_live(&dir(), session, fresh)
@@ -395,13 +433,13 @@ pub fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// Conversión común para sesiones, cuotas y estadísticas, con la zona local vigente.
+/// Shared timestamp conversion for sessions, quotas, and stats, using the current local time zone.
 pub fn local_date(secs: u64) -> Option<jiff::ZonedDateTime> {
     let t = jiff::Timestamp::from_second(secs.try_into().ok()?).ok()?;
     Some(t.to_zoned_datetime(jiff::tz::TimeZone::system()))
 }
 
-/// La fecha `secs` (segundos desde 1970) en hora local con el formato de `strftime`.
+/// Formats `secs` (seconds since 1970) in local time using a `strftime` format string.
 pub fn local_time(secs: u64, format: &str) -> String {
     let Some(t) = local_date(secs) else { return String::new() };
     jiff::fmt::strtime::format(format, &t).unwrap_or_default()
@@ -409,12 +447,12 @@ pub fn local_time(secs: u64, format: &str) -> String {
 
 // ───────────────────────── Terminal ─────────────────────────
 
-/// Lo que se veía en el terminal y sus bloques, para guardarlo. `resume`: el programa en marcha
-/// es una conversación que se va a reanudar y volverá a contarse sola, así que su bloque no se
-/// guarda. Tampoco el prompt en que se esperaba: la shell nueva pinta el suyo.
+/// Captures the terminal screen and its blocks for saving. `resume`: the running program is a
+/// conversation that will be resumed and tracked anew, so its block is omitted, as is an idle
+/// prompt (the new shell draws its own).
 ///
-/// Si hay un programa a pantalla completa (vim, htop…) se guarda lo de debajo, la pantalla
-/// principal: se vuelve a ella, así que solo vale al salir (el panel ya no se dibuja más).
+/// If a full-screen app (vim, htop, ...) is active, saves the main screen underneath by switching
+/// back to it; thus only safe on exit (when the pane is no longer rendered).
 pub fn capture(s: &mut Shared, resume: bool) -> (Vec<u8>, Vec<BlockState>) {
     if s.term.mode().contains(TermMode::ALT_SCREEN) {
         s.term.swap_alt();
@@ -422,8 +460,8 @@ pub fn capture(s: &mut Shared, resume: bool) -> (Vec<u8>, Vec<BlockState>) {
     snapshot(s, resume).unwrap_or_default()
 }
 
-/// Como `capture`, pero sin tocar el terminal, para guardar con midterm abierta. `None` si hay un
-/// programa a pantalla completa: lo de debajo no se puede leer sin quitarlo.
+/// Like `capture`, but without mutating the terminal, for live auto-saving. Returns `None` if a
+/// full-screen app is active since the main screen underneath cannot be read without exiting it.
 pub fn snapshot(s: &Shared, resume: bool) -> Option<(Vec<u8>, Vec<BlockState>)> {
     if s.term.mode().contains(TermMode::ALT_SCREEN) {
         return None;
@@ -434,17 +472,17 @@ pub fn snapshot(s: &Shared, resume: bool) -> Option<(Vec<u8>, Vec<BlockState>)> 
         _ => None,
     };
     let mut end = match skip {
-        // Sin marca porque se borró al empezar (lo lanzó la pantalla de inicio): todo es suyo.
+        // Unmarked because the screen was cleared on start (launched from home screen): all output belongs to it.
         Some(id) => block_top(&s.term, id, cursor)
             .or_else(|| s.block(id).filter(|b| b.bare).map(|_| s.term.topmost_line().0))
             .unwrap_or(cursor),
-        // Con la integración, lo de la fila del cursor es salida (el prompt ya tiene su marca).
+        // With shell integration, the cursor row is output (the prompt already has its own mark).
         None if s.integration => cursor + 1,
-        // Sin ella, la fila del cursor es el prompt.
+        // Without it, the cursor row is the prompt.
         None => cursor,
     };
-    // Si desde que volvió no ha pasado nada, el aviso de la vez anterior se quita: al recuperar
-    // sale otro con la fecha nueva, y así no se amontonan en un panel que no se usa.
+    // If nothing has happened since restore, drop the previous banner: the next restore will emit
+    // one with the new timestamp, preventing banners from piling up in unused panes.
     let newest = s.blocks.iter().rev().find(|b| Some(b.id) != skip).map(|b| b.id);
     let banner = s.restored_banner.filter(|b| newest == Some(*b));
     if let Some(top) = banner.and_then(|b| block_top(&s.term, b, end - 1)) {
@@ -455,8 +493,8 @@ pub fn snapshot(s: &Shared, resume: bool) -> Option<(Vec<u8>, Vec<BlockState>)> 
     Some((screen, blocks))
 }
 
-/// Lo que se guarda de un bloque. La orden que empezaba por espacio no va al historial de la
-/// shell, así que tampoco a un fichero de midterm.
+/// Serialized form of a block. Commands with a leading space stay out of shell history, so they
+/// are not saved to a midterm file either.
 fn block_state(b: &BlockInfo) -> BlockState {
     let command = b.command.clone().filter(|_| !b.private);
     BlockState {
@@ -469,8 +507,8 @@ fn block_state(b: &BlockInfo) -> BlockState {
     }
 }
 
-/// Primera fila del bloque `id` (la de más arriba con su marca), buscando desde `from` hacia
-/// arriba hasta la marca de otro bloque. `None` si no la tiene ninguna.
+/// First row of block `id` (topmost row carrying its mark), scanning upward from `from` until
+/// another block's mark is hit. Returns `None` if no row has it.
 fn block_top<T>(term: &Term<T>, id: u64, from: i32) -> Option<i32> {
     let top = term.topmost_line().0;
     let mut first = None;
@@ -486,10 +524,10 @@ fn block_top<T>(term: &Term<T>, id: u64, from: i32) -> Option<i32> {
     first
 }
 
-/// El bloque que vuelve, ya terminado: con la duración que tenía y sin hora (sale del historial
-/// de zsh, que la tiene; por eso no se ofrece en el menú de ↑).
+/// Reconstructs a finished block: preserves its duration without a wall-clock timestamp (unlike
+/// zsh history, which has one; hence omitted from the ↑ menu).
 pub fn block_info(b: &BlockState, now: Instant) -> BlockInfo {
-    // Del fichero puede venir cualquier número, también infinito.
+    // The file may contain any float, including infinity.
     let ran = Duration::try_from_secs_f32(b.secs).unwrap_or_default();
     let started = b.started.then(|| now.checked_sub(ran).unwrap_or(now));
     BlockInfo {
@@ -505,7 +543,7 @@ pub fn block_info(b: &BlockState, now: Instant) -> BlockInfo {
     }
 }
 
-/// Atributos de una celda que se escriben con SGR.
+/// Cell attributes serialized via SGR.
 #[derive(Clone, Copy, PartialEq)]
 struct Pen {
     fg: Color,
@@ -563,7 +601,7 @@ impl Pen {
     }
 }
 
-/// `base`: 38 (texto), 48 (fondo) o 58 (subrayado). Los colores por defecto no se escriben.
+/// `base`: 38 (foreground), 48 (background), or 58 (underline). Default colors are omitted.
 fn sgr_color(out: &mut Vec<u8>, base: u8, c: Color) {
     use std::io::Write;
     match c {
@@ -592,8 +630,8 @@ fn sgr_color(out: &mut Vec<u8>, base: u8, c: Color) {
     }
 }
 
-/// ¿Se ve algo en la celda? Un espacio con fondo, subrayado o una marca de bloque (el prompt
-/// propio marca filas en blanco) también cuenta.
+/// Whether the cell has visible content. A space with a background, underline, or block mark
+/// (the custom prompt marks blank rows) also counts.
 fn visible(cell: &Cell) -> bool {
     cell.c != ' '
         || cell.bg != Color::Named(NamedColor::Background)
@@ -601,9 +639,9 @@ fn visible(cell: &Cell) -> bool {
         || cell.extra.is_some()
 }
 
-/// Lo que pueden ocupar los enlaces de un volcado. La dirección se escribe cada vez que cambia el
-/// enlace: unos pocos bytes por celda la repetirían hasta llenar la memoria. Los demás se quedan
-/// en texto.
+/// Maximum bytes spent on hyperlinks in a dump. The URI is emitted each time the active link
+/// changes: a few bytes per cell could repeat it until memory runs out. Remaining links fall back
+/// to plain text.
 const LINKS_MAX: usize = 4 * 1024 * 1024;
 
 fn write_link(out: &mut Vec<u8>, link: Option<&Hyperlink>) {
@@ -616,10 +654,10 @@ fn write_link(out: &mut Vec<u8>, link: Option<&Hyperlink>) {
     }
 }
 
-/// El historial y la pantalla del terminal hasta la fila `end` (sin incluirla) como texto con
-/// sus atributos. Las filas partidas por el ajuste de línea van seguidas (al pintarlas a otro
-/// ancho se recolocan solas); el resto acaba en `\r\n`. Sin filas en blanco al principio ni al
-/// final, y termina con el cursor al principio de una fila nueva.
+/// Dumps terminal scrollback and screen up to (excluding) row `end` as text with ANSI attributes.
+/// Soft-wrapped rows are emitted contiguously (reflowing automatically when replayed at another
+/// width); hard line breaks end with `\r\n`. Leading and trailing blank rows are trimmed, and the
+/// output leaves the cursor at the start of a new line.
 pub fn dump<T: EventListener>(term: &Term<T>, end: i32) -> Vec<u8> {
     let grid = term.grid();
     let cols = grid.columns();
@@ -629,7 +667,7 @@ pub fn dump<T: EventListener>(term: &Term<T>, end: i32) -> Vec<u8> {
     let mut pen = Pen::PLAIN;
     let mut link: Option<Hyperlink> = None;
     let mut link_bytes = 0usize;
-    // Saltos de línea pendientes: solo se escriben si después viene algo.
+    // Pending line breaks: only emitted if more content follows.
     let mut newlines = 0usize;
     let mut started = false;
     for l in top..end {
@@ -663,8 +701,8 @@ pub fn dump<T: EventListener>(term: &Term<T>, end: i32) -> Vec<u8> {
                 link_bytes += out.len() - from;
                 link = h;
             }
-            // Un tabulador se queda en la celda donde empezó (para copiarlo), pero cada celda es
-            // una columna: escrito tal cual, saltaría a la siguiente parada y movería lo de detrás.
+            // A tab stays in the cell where it started (for copy/paste), but each cell is one
+            // column: writing a raw tab would jump to the next tab stop and shift following text.
             let ch = if cell.c < ' ' { ' ' } else { cell.c };
             let mut buf = [0u8; 4];
             out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
@@ -675,7 +713,7 @@ pub fn dump<T: EventListener>(term: &Term<T>, end: i32) -> Vec<u8> {
         if wrapped {
             continue;
         }
-        // Fin de línea: nada se arrastra a la siguiente (ni el fondo, al desplazarse).
+        // End of line: reset state so nothing (including background on scroll) bleeds onto the next line.
         if link.take().is_some() {
             write_link(&mut out, None);
         }
@@ -699,7 +737,7 @@ pub fn dump<T: EventListener>(term: &Term<T>, end: i32) -> Vec<u8> {
 
 // ───────────────────────── Claude Code ─────────────────────────
 
-/// Carpetas de Claude Code: la de `CLAUDE_CONFIG_DIR`, si la hay, y `~/.claude`.
+/// Claude Code directories: `CLAUDE_CONFIG_DIR`, if set, followed by `~/.claude`.
 pub(crate) fn claude_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(d) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
@@ -709,8 +747,8 @@ pub(crate) fn claude_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// La conversación de Claude Code que lleva alguno de estos procesos (los del primer plano del
-/// panel). Claude Code apunta la suya en `~/.claude/sessions/<pid>.json` mientras corre.
+/// Claude Code conversation owned by any of these processes (the pane's foreground processes).
+/// Claude Code writes its active session to `~/.claude/sessions/<pid>.json` while running.
 pub fn claude_session(pids: &[i32]) -> Option<String> {
     let dirs = claude_dirs();
     pids.iter().find_map(|pid| {
@@ -721,14 +759,14 @@ pub fn claude_session(pids: &[i32]) -> Option<String> {
     })
 }
 
-/// El valor de texto de `key` en un JSON plano (sin escapes: un id no los lleva).
+/// String value of `key` in a flat JSON object (no escapes: session ids never contain them).
 pub(crate) fn json_str<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     let at = text.find(&format!("\"{key}\""))? + key.len() + 2;
     let rest = text[at..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
     Some(&rest[..rest.find('"')?])
 }
 
-/// El id va a un comando de la shell: solo letras, números y guiones.
+/// The id is interpolated into a shell command: allow only ASCII alphanumerics, hyphens, and underscores.
 pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
@@ -754,15 +792,14 @@ mod tests {
         (g.topmost_line().0..g.screen_lines() as i32)
             .map(|l| {
                 let row = &g[Line(l)];
-                // Un tabulador vuelve como espacio (ver `dump`).
+                // A tab comes back as a space (see `dump`).
                 let ch = |c: usize| if row[Column(c)].c == '\t' { ' ' } else { row[Column(c)].c };
                 (0..g.columns()).map(ch).collect::<String>().trim_end().to_string()
             })
             .collect()
     }
 
-    /// El enlace se pone una vez y el cursor salta una celda sí y otra no: cuatro bytes por cada
-    /// dirección que se escribe.
+    /// Sets the hyperlink once and advances the cursor every other cell: four bytes per emitted URI.
     #[test]
     fn links_cannot_blow_up_the_dump() {
         let row = "x\x1b[C".repeat(50);
@@ -770,7 +807,7 @@ mod tests {
         let t = term(100, 6, input.as_bytes());
         let out = dump(&t, 6);
         assert!(out.len() < LINKS_MAX + 100_000, "{}", out.len());
-        // El texto está entero y el último enlace, cerrado.
+        // All text is preserved and the final hyperlink is closed.
         let back = term(100, 6, &out);
         assert_eq!(text(&t).concat().matches('x').count(), text(&back).concat().matches('x').count());
         assert!(back.grid().cursor.template.hyperlink().is_none());
@@ -822,11 +859,11 @@ mod tests {
         let info = block_info(&b, Instant::now());
         assert_eq!(info.duration().map(|d| d.as_secs()), Some(2));
         assert!(info.restored && info.exact && !info.running());
-        // Al volver a guardarlo no pierde la orden; una que empezaba por espacio no se guarda.
+        // Re-saving preserves the command; a leading-space command is not saved.
         assert_eq!(block_state(&info), b);
         let private = block_state(&BlockInfo { private: true, ..info });
         assert_eq!(private, BlockState { command: None, exact: false, ..b });
-        // Una sesión guardada antes de que las órdenes llegaran tal cual.
+        // A session saved before commands were recorded verbatim.
         let old: BlockState = toml::from_str("id = 7\ncommand = \"rm -rf a b\"\nsecs = 1.0\nstarted = true").unwrap();
         assert!(!block_info(&old, Instant::now()).exact);
         assert_eq!(info.exit, Some(1));
@@ -845,11 +882,11 @@ mod tests {
     fn a_session_that_crashes_every_start_is_set_aside() {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path();
-        // Sin sesión no hay nada que contar.
+        // Without a session there is nothing to count.
         assert!(begin_in(base).unwrap().is_none() && !attempts(base).exists());
         std::fs::create_dir(base.join("session")).unwrap();
         std::fs::write(base.join("session/session.toml"), "version = 1").unwrap();
-        // Un cierre de golpe suelto no la pierde, ni dos que no son seguidos.
+        // An isolated crash does not lose it, nor do two non-consecutive ones.
         for _ in 0..3 {
             assert!(begin_in(base).unwrap().is_none());
             assert!(begin_in(base).unwrap().is_none());
@@ -862,7 +899,7 @@ mod tests {
         let aside = begin_in(base).unwrap().unwrap();
         assert_eq!(std::fs::read(aside.join("session.toml")).unwrap(), b"version = 1");
         assert!(load_from(base).unwrap().is_none());
-        // La siguiente empieza de cero.
+        // The next session starts from scratch.
         assert!(begin_in(base).unwrap().is_none() && !attempts(base).exists());
     }
 
@@ -872,6 +909,27 @@ mod tests {
         assert_eq!(json_str(json, "sessionId"), Some("d8fa8fa6-c2aa-408d-beb5-71637c3c78fb"));
         assert_eq!(json_str(r#"{"sessionId" : "a b"}"#, "sessionId"), Some("a b"));
         assert!(!valid_id("a b") && !valid_id("$(rm)") && valid_id("d8fa8fa6-c2aa"));
+    }
+
+    #[test]
+    fn a_pane_resumes_the_conversation_of_its_agent() {
+        let node = |claude: Option<&str>, antigravity: Option<&str>| NodeState {
+            kind: "term".into(),
+            claude: claude.map(str::to_string),
+            antigravity: antigravity.map(str::to_string),
+            ..Default::default()
+        };
+        assert_eq!(node(None, None).resume(), None);
+        assert_eq!(node(Some("a-1"), None).resume().as_deref(), Some(" claude --resume a-1"));
+        assert_eq!(node(None, Some("b-2")).resume().as_deref(), Some(" agy --resume b-2"));
+        assert_eq!(node(None, Some("$(rm -rf)")).resume(), None);
+        let codex = NodeState { codex: Some("c-3".into()), ..node(None, None) };
+        assert_eq!(codex.resume().as_deref(), Some(" codex resume c-3"));
+        assert_eq!(toml::from_str::<NodeState>(&toml::to_string(&codex).unwrap()).unwrap(), codex);
+        // Round-trips through TOML, and files from older versions still parse.
+        let text = toml::to_string(&node(None, Some("b-2"))).unwrap();
+        assert_eq!(toml::from_str::<NodeState>(&text).unwrap(), node(None, Some("b-2")));
+        assert_eq!(toml::from_str::<NodeState>("kind = \"term\"\nclaude = \"a-1\"").unwrap(), node(Some("a-1"), None));
     }
 
     #[test]
@@ -928,7 +986,7 @@ mod tests {
         recover_previous(base.path()).unwrap();
         assert_eq!(std::fs::read(cur.join("screen.ans")).unwrap(), b"previous");
 
-        // Si el segundo renombrado falla, la sesión sigue disponible inmediatamente.
+        // If the second rename fails, the session remains immediately available.
         assert!(replace_session(base.path()).is_err());
         assert_eq!(std::fs::read(cur.join("screen.ans")).unwrap(), b"previous");
         let tmp = base.path().join("session.new");
@@ -951,8 +1009,8 @@ mod tests {
         s.windows[0].tabs[0].floats.push(FloatState { node: node("1-4.ans"), ..Default::default() });
         let fresh = [("1-1.ans", b'a'), ("1-2.ans", b'b'), ("1-4.ans", b'd')].map(|(name, c)| (name.into(), vec![c]));
         write_live(&dir, &s, &fresh).unwrap();
-        // La segunda vez: un terminal ha cambiado (fichero nuevo), el otro sigue igual y se ha
-        // cerrado una pestaña que no tenía nada.
+        // Second save: one terminal changed (new file), the other is unchanged, and an empty tab
+        // was closed.
         s.windows[0].tabs[1] = tab(vec![node("1-3.ans")]);
         write_live(&dir, &s, &[("1-3.ans".into(), b"c".to_vec())]).unwrap();
         let mut names: Vec<_> =
@@ -962,7 +1020,7 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("1-4.ans")).unwrap(), b"d");
         let back: Session = toml::from_str(&std::fs::read_to_string(dir.join("session.toml")).unwrap()).unwrap();
         assert_eq!(back.windows[0].tabs[1].nodes[0].screen.as_deref(), Some("1-3.ans"));
-        // Un nombre ya usado no pisa lo que hay: falla y el session.toml de antes sigue entero.
+        // Reusing an existing filename does not overwrite it: it fails and the previous session.toml stays intact.
         assert!(write_live(&dir, &s, &[("1-1.ans".into(), b"x".to_vec())]).is_err());
         assert_eq!(std::fs::read(dir.join("1-1.ans")).unwrap(), b"a");
         s.windows[0].tabs[0].floats.clear();
@@ -1008,7 +1066,7 @@ mod tests {
         assert_eq!(back.last, s.last);
         assert_eq!(back.windows[0].tabs[0].nodes, s.windows[0].tabs[0].nodes);
         assert!(back.sidebar_closed && back.windows[0].sidebar_closed);
-        // Las sesiones de antes no lo dicen: la barra, abierta.
+        // Older sessions omit it: sidebar defaults to open.
         let old: Session = toml::from_str("version = 1\n[[windows]]\nzoom = 0.0\n").unwrap();
         assert!(!old.sidebar_closed && !old.windows[0].sidebar_closed);
     }

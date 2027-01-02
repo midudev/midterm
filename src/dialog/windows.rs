@@ -1,4 +1,4 @@
-//! El selector de ficheros de Windows usa COM en un apartamento propio.
+//! The Windows file picker uses COM in its own apartment.
 use std::path::{Path, PathBuf};
 use winit::window::Window;
 

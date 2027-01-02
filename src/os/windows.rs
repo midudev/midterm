@@ -1,4 +1,4 @@
-//! Preferencias y sesión del escritorio de Windows.
+//! Windows desktop session and preferences.
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -10,18 +10,18 @@ pub fn event_loop(_builder: &mut EventLoopBuilder<UserEvent>, _background: bool)
     ffi::win32::app_id();
 }
 
-/// Solo cierra los paneles, cada uno con su `Job`: el ayudante de la actualización no está en ninguno.
+/// Only closes panes, each in its own `Job`: the update helper is not in any of them.
 pub fn close_leftovers(grace: Duration, _spare: Option<u32>) {
     ffi::win32::pty::wait_for_shutdown(grace);
 }
 
-/// A la papelera de reciclaje. Nunca lo borra sin que lo confirmes en el aviso de Windows.
+/// Moves to the Recycle Bin. Never deletes permanently without Windows' confirmation prompt.
 pub fn trash(path: &std::path::Path) -> Result<(), String> {
     ffi::win32::recycle(path).map_err(|e| e.to_string())
 }
 
-/// El descriptor del temporal ya está cerrado. Windows aún puede bloquear el
-/// destino un instante si dos procesos sustituyen la misma caché a la vez.
+/// The temp file handle is already closed. Windows may still briefly lock the destination if two
+/// processes replace the same cache concurrently.
 pub(super) fn persist_cache(mut tmp: tempfile::TempPath, path: &std::path::Path) -> std::io::Result<()> {
     for delay in [1, 2, 4, 8, 16, 32] {
         match tmp.persist(path) {
@@ -52,7 +52,7 @@ fn a_locked_cache_keeps_its_previous_contents() {
     assert_eq!(std::fs::read(path).unwrap(), b"new");
 }
 
-pub use ffi::win32::{idle_seconds, locale, reduce_motion};
+pub use ffi::win32::{idle_seconds, locale, reduce_motion, ui_locale};
 pub fn touched() {}
 
 pub fn hostname() -> String {

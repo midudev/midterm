@@ -1,11 +1,11 @@
-//! Direcciones web de la salida de los terminales (ver `urls`): el ratón encima y los clics.
+//! Web URLs in terminal output (see `urls`): hover and clicks.
 
 use super::*;
 use crate::urls::{self, Button, Hover};
 
 impl App {
-    /// La dirección (o uno de sus botones) bajo `(x, y)` en el terminal `pid`. `prev`: la que
-    /// estaba bajo el ratón, cuyos botones se ven aunque no tenga sitio fijo.
+    /// The URL (or one of its buttons) under `(x, y)` in terminal `pid`. `prev`: the one
+    /// previously under the mouse, whose buttons remain visible even without a fixed slot.
     pub(super) fn url_hit(&self, pid: usize, rect: Rect, x: f32, y: f32, prev: Option<&Hover>) -> Option<Hover> {
         let g = self.gfx.as_ref()?;
         let p = self.panes.get(&pid)?;

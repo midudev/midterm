@@ -1,4 +1,4 @@
-//! macOS: el micrófono y el reconocimiento de voz del sistema (`ffi::speech`).
+//! macOS: microphone capture and system speech recognition (`ffi::speech`).
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -12,36 +12,36 @@ use winit::event_loop::EventLoopProxy;
 use super::{Event, Phase, Problem, Update};
 use crate::pane::UserEvent;
 
-/// Hay dictado: el botón del micrófono sale en la pantalla de inicio.
+/// Dictation is available: the microphone button is shown on the home screen.
 pub const AVAILABLE: bool = true;
 
-/// Sin texto nuevo durante este tiempo, se deja de escuchar (como el dictado de macOS).
+/// Stop listening after this long with no new text (like macOS Dictation).
 const SILENCE: Duration = Duration::from_secs(20);
-/// Lo que se espera al resultado definitivo después de parar; luego vale lo que haya.
+/// How long to wait for the final result after stopping; after that, keep what we have.
 const FINISH_WAIT: Duration = Duration::from_millis(1500);
-/// Cada cuánto se miran los plazos.
+/// How often deadlines are checked.
 const TICK: Duration = Duration::from_millis(250);
 
-/// `SFSpeechRecognizerAuthorizationStatus` y `AVAuthorizationStatus`.
+/// `SFSpeechRecognizerAuthorizationStatus` and `AVAuthorizationStatus`.
 const SPEECH_AUTHORIZED: isize = 3;
 const MIC_AUTHORIZED: isize = 3;
 const NOT_DETERMINED: isize = 0;
 
 static GEN: AtomicU64 = AtomicU64::new(1);
 
-/// Lo dictado: las frases cerradas y la que se está oyendo.
+/// Dictated text: finalized phrases and the one currently being heard.
 #[derive(Debug, Default)]
 struct Transcript {
     done: String,
     partial: String,
-    /// Lo que la tarea actual ya ha cerrado, tal como lo dio: si los resultados siguientes lo
-    /// repiten delante, se quita.
+    /// What the current task has already finalized, verbatim: if subsequent results repeat it at
+    /// the front, it is stripped.
     task_done: String,
-    /// La última frase cerrada y lo que había antes de ella: el resultado definitivo puede
-    /// repetirla (o corregirla), y entonces la sustituye.
+    /// The last finalized phrase and what preceded it: the final result may repeat (or correct)
+    /// it, replacing it in place.
     last: String,
     before_last: String,
-    /// Palabras (en minúsculas) que van con mayúscula aunque sigan a otra frase: nombres.
+    /// Lowercased words that keep their capitalization even after another phrase: proper names.
     keep: Vec<String>,
 }
 
@@ -55,15 +55,15 @@ impl Transcript {
         self.joined(&self.done, &self.partial)
     }
 
-    /// Un resultado de la tarea. true si cambia el texto.
+    /// A result from the task. Returns `true` if the text changed.
     fn heard(&mut self, text: &str, closes: bool) -> bool {
         let before = self.text();
         let cumulative = strip_words(text, &self.task_done);
         if !closes {
             self.partial = cumulative.unwrap_or(text).trim().to_string();
         } else if cumulative.is_none() && self.partial.is_empty() && same_start(text, &self.last) {
-            // Sin nada oído desde la última frase y empezando igual: es ella otra vez (el
-            // resultado definitivo), quizá corregida.
+            // Nothing heard since the last phrase and same opening word: it is the same phrase
+            // again (the final result), possibly corrected.
             self.done = self.joined(&self.before_last, text.trim());
             self.last = text.trim().to_string();
         } else {
@@ -79,7 +79,7 @@ impl Transcript {
         self.text() != before
     }
 
-    /// La tarea ha acabado: lo que se estaba oyendo se queda y la siguiente empieza de cero.
+    /// The task ended: keep what was being heard and start the next task fresh.
     fn next_task(&mut self) {
         let p = std::mem::take(&mut self.partial);
         if !p.is_empty() {
@@ -90,8 +90,8 @@ impl Transcript {
         self.task_done.clear();
     }
 
-    /// `a` y luego `b`. Cada frase llega con mayúscula, pero tras una pausa a media frase (sin
-    /// punto detrás) sigue la misma: va en minúscula, salvo nombres y siglas.
+    /// `a` followed by `b`. Each phrase arrives capitalized, but after a mid-sentence pause (no
+    /// trailing punctuation) it continues the same sentence: lowercased, except names and acronyms.
     fn joined(&self, a: &str, b: &str) -> String {
         let ends_sentence = a.trim_end().ends_with(['.', '!', '?', '…', ':', ';']) || a.ends_with('\n');
         if a.trim().is_empty() || ends_sentence {
@@ -109,7 +109,7 @@ impl Transcript {
     }
 }
 
-/// Las dos frases empiezan por la misma palabra.
+/// Both phrases start with the same word.
 fn same_start(a: &str, b: &str) -> bool {
     match (words(a).first(), words(b).first()) {
         (Some(x), Some(y)) => x.0 == y.0,
@@ -126,7 +126,7 @@ fn join(a: &str, b: &str) -> String {
     }
 }
 
-/// Las palabras de `text` en minúsculas, sin puntuación, con dónde acaba cada una.
+/// Words in `text` lowercased, without punctuation, with each word's end byte offset.
 fn words(text: &str) -> Vec<(String, usize)> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -143,8 +143,8 @@ fn words(text: &str) -> Vec<(String, usize)> {
     out
 }
 
-/// Si `text` empieza por las palabras de `prefix` (sin mirar mayúsculas ni puntuación), lo que
-/// queda detrás. `None` si no (o si `prefix` no tiene palabras).
+/// If `text` starts with the words of `prefix` (ignoring case and punctuation), return what
+/// follows. `None` if it does not match (or if `prefix` has no words).
 fn strip_words<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     let p = words(prefix);
     if p.is_empty() {
@@ -155,13 +155,13 @@ fn strip_words<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
         return None;
     }
     let end = t[p.len() - 1].1;
-    // Lo que va pegado a la última palabra (el punto, la coma) es de la frase de antes.
+    // Punctuation attached to the last word (period, comma) belongs to the previous phrase.
     let rest = &text[end..];
     Some(rest.trim_start_matches(|c: char| !c.is_alphanumeric()))
 }
 
-/// Midterm.app explica para qué quiere el micrófono y el reconocimiento de voz. Sin esos textos
-/// (el binario suelto), macOS cerraría la app al pedir los permisos.
+/// Midterm.app explains why it needs the microphone and speech recognition. Without those strings
+/// (standalone binary), macOS would terminate the app on permission request.
 fn bundled() -> bool {
     let bundle = NSBundle::mainBundle();
     ["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"]
@@ -169,7 +169,7 @@ fn bundled() -> bool {
         .all(|k| bundle.objectForInfoDictionaryKey(&NSString::from_str(k)).is_some())
 }
 
-/// Abre una URL (los Ajustes del Sistema por el permiso que falta).
+/// Opens a URL (System Settings for the missing permission).
 pub fn open_url(url: &str) {
     if let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) {
         NSWorkspace::sharedWorkspace().openURL(&url);
@@ -178,26 +178,26 @@ pub fn open_url(url: &str) {
 
 pub struct Voice {
     gen: u64,
-    /// El panel de la pantalla de inicio que recibe lo dictado.
+    /// The home screen pane receiving dictated text.
     pub pane: usize,
     phase: Phase,
     proxy: EventLoopProxy<UserEvent>,
-    /// Nivel del micrófono, de 0 a 1 (los bits de un `f32`), suavizado.
+    /// Microphone level from 0 to 1 (`f32` bits), smoothed.
     level: Arc<AtomicU32>,
-    /// Sigue viva (el hilo de los plazos lo mira).
+    /// Still alive (checked by the deadline timer thread).
     alive: Arc<AtomicBool>,
     asked_speech: bool,
     asked_mic: bool,
-    /// Palabras que el reconocedor debe esperar (agentes, el proyecto, términos de programación).
+    /// Words the recognizer should expect (agents, the project, programming terms).
     context: Vec<String>,
     recognizer: Option<ffi::speech::Recognizer>,
     engine: Option<ffi::speech::Mic>,
-    /// La petición en curso: el hilo del audio le da el micrófono. Cambia al abrir otra tarea.
+    /// Active request: fed by the audio thread. Replaced when opening a new task.
     request: Arc<ffi::speech::Feed>,
     task: Option<ffi::speech::Task>,
     task_id: u32,
     task_start: Instant,
-    /// Tareas seguidas que han fallado nada más empezar (para no abrir otra sin fin).
+    /// Consecutive tasks that failed right after starting (to avoid an endless restart loop).
     quick_fails: u32,
     on_device: bool,
     transcript: Transcript,
@@ -206,8 +206,8 @@ pub struct Voice {
 }
 
 impl Voice {
-    /// Empieza a escuchar para el panel `pane`. Si faltan permisos los pide y sigue cuando
-    /// macOS conteste (`Event::Permission`): la fase es `Asking` hasta entonces.
+    /// Starts listening for `pane`. Requests any missing permissions and continues once macOS
+    /// answers (`Event::Permission`): stays in `Phase::Asking` until then.
     pub fn start(pane: usize, proxy: EventLoopProxy<UserEvent>, context: Vec<String>) -> Result<Voice, Problem> {
         #[cfg(feature = "bench")]
         let fake = std::env::var_os("MIDTERM_VOICE_FAKE").is_some();
@@ -259,12 +259,12 @@ impl Voice {
         self.phase
     }
 
-    /// El nivel del micrófono (para la pantalla): los bits de un `f32` de 0 a 1.
+    /// Microphone level (for the UI): `f32` bits from 0 to 1.
     pub fn level(&self) -> Arc<AtomicU32> {
         self.level.clone()
     }
 
-    /// Un evento de esta sesión.
+    /// Handles an event for this session.
     pub fn event(&mut self, ev: Event) -> Update {
         #[cfg(feature = "bench")]
         if std::env::var_os("MIDTERM_VOICE_LOG").is_some() && !matches!(ev, Event::Tick) {
@@ -294,7 +294,7 @@ impl Voice {
                 u
             },
             Event::Failed { task, code, domain, message } if task == self.task_id => {
-                // «No se ha oído nada» no es un fallo: sin hablar, se sigue escuchando o se acaba.
+                // "No speech detected" is not a failure: keep listening or finish cleanly.
                 let silent = (domain == "kAFAssistantErrorDomain" && code == 1110) || code == 301 || code == 216;
                 Update { end: self.task_over((!silent).then_some(message)), ..Update::default() }
             },
@@ -314,7 +314,7 @@ impl Voice {
         }
     }
 
-    /// Deja de oír y espera lo último del reconocedor (`Event::Tick` acaba si tarda).
+    /// Stops listening and waits for the recognizer's final result (`Event::Tick` finishes on timeout).
     pub fn stop(&mut self) -> Update {
         vlog!("parar en {:?}", self.phase);
         match self.phase {
@@ -333,11 +333,11 @@ impl Voice {
         }
     }
 
-    // ───────────────────────── Permisos y arranque ─────────────────────────
+    // ───────────────────────── Permissions and startup ─────────────────────────
 
-    /// Comprueba los permisos (y pide el primero que falte) y, con los dos, abre el micrófono.
+    /// Checks permissions (requesting the first missing one) and opens the microphone once both are granted.
     fn proceed(&mut self) -> Result<(), Problem> {
-        // Las respuestas llegan en otro hilo y solo mandan un evento.
+        // Replies arrive on another thread and only post an event.
         let status = ffi::speech::speech_permission().ok_or(Problem::Unavailable)?;
         vlog!("permiso del reconocimiento de voz: {status}");
         if status != SPEECH_AUTHORIZED {
@@ -351,7 +351,7 @@ impl Voice {
             });
             return Ok(());
         }
-        // El banco con audio de un fichero no necesita el micrófono.
+        // Test bench fed from an audio file does not need the microphone.
         #[cfg(feature = "bench")]
         if std::env::var_os("MIDTERM_VOICE_FILE").is_some() {
             return self.begin();
@@ -372,9 +372,9 @@ impl Voice {
         self.begin()
     }
 
-    /// El reconocedor del primero de los idiomas del sistema (Ajustes › General › Idioma) que
-    /// tenga reconocimiento de voz. No vale el de por defecto: sigue al idioma en el que se abre
-    /// la app, que no tiene por qué ser el que se habla.
+    /// Recognizer for the first system language (Settings › General › Language) that supports
+    /// speech recognition. The default recognizer will not do: it follows the app's launch
+    /// language, which may not be the language being spoken.
     fn make_recognizer() -> Option<ffi::speech::Recognizer> {
         let preferred = ffi::speech::preferred_languages();
         let id = choose_locale(&preferred, &ffi::speech::supported_locales());
@@ -382,7 +382,7 @@ impl Voice {
         ffi::speech::Recognizer::new(&id)
     }
 
-    /// Prepara el reconocedor y abre el micrófono (con la primera tarea).
+    /// Prepares the recognizer and opens the microphone (with the first task).
     fn begin(&mut self) -> Result<(), Problem> {
         let recognizer = Self::make_recognizer().ok_or(Problem::Unavailable)?;
         if !recognizer.available() {
@@ -390,7 +390,7 @@ impl Voice {
         }
         self.on_device = recognizer.on_device();
         vlog!("reconocedor listo; en el equipo: {}", self.on_device);
-        // Las respuestas, en el hilo principal (el del bucle de eventos).
+        // Deliver callbacks on the main thread (the event loop thread).
         recognizer.answer_on_main();
         self.recognizer = Some(recognizer);
         #[cfg(feature = "bench")]
@@ -409,15 +409,15 @@ impl Voice {
         Ok(())
     }
 
-    /// El micrófono: una escucha en la entrada del sistema que pasa el audio a la petición en
-    /// curso. Con varios canales (las interfaces de audio dan 2, 4, 10…), solo el que tiene la
-    /// voz, en mono: el reconocedor no sabe cuál es.
+    /// Microphone capture: listens on the system input and forwards audio to the active request.
+    /// With multiple channels (audio interfaces provide 2, 4, 10…), only the channel with voice is
+    /// sent in mono: the recognizer does not know which one it is.
     fn open_mic(&mut self) -> Result<(), Problem> {
         let (mic, channels, rate) = ffi::speech::Mic::open().ok_or(Problem::NoMic)?;
         vlog!("micrófono: {channels} canales a {rate} Hz");
         let level = self.level.clone();
         let chosen = AtomicUsize::new(0);
-        // En el hilo del audio: la potencia de cada canal elige el que tiene la voz.
+        // On the audio thread: per-channel power selects the one carrying the voice.
         let listening = mic.listen(rate, channels, self.request.clone(), move |frames| {
             let n = frames.len();
             let power: Vec<f32> = (0..frames.channels())
@@ -435,20 +435,20 @@ impl Voice {
             return Err(Problem::NoMic);
         }
         self.engine = Some(mic);
-        // La primera tarea, antes de encender el micrófono.
+        // Open the first task before starting the microphone.
         self.open_task()?;
         let started = self.engine.as_ref().ok_or(Problem::NoMic)?.start();
         started.map_err(Problem::Failed)
     }
 
-    /// Una petición nueva para el micrófono y su tarea de reconocimiento.
+    /// Opens a new request for the microphone and its recognition task.
     fn open_task(&mut self) -> Result<(), Problem> {
         let recognizer = self.recognizer.as_ref().ok_or(Problem::Unavailable)?;
         self.task_id += 1;
         self.task_start = Instant::now();
         let (proxy, gen, task) = (self.proxy.clone(), self.gen, self.task_id);
         let request = ffi::speech::Request::new(self.on_device, &self.context).ok_or(Problem::Unavailable)?;
-        // Las respuestas llegan en la cola principal y solo mandan eventos.
+        // Callbacks arrive on the main queue and only post events.
         let t = recognizer.recognize(&request, move |r| {
             let ev = match r {
                 Recognized::Heard { text, last, closes } => Event::Heard { task, text, last, closes },
@@ -461,8 +461,8 @@ impl Voice {
         Ok(())
     }
 
-    /// La tarea ha acabado (con lo último o con un error). Escuchando, se abre otra; si no, se
-    /// acaba la sesión. Devuelve `Some` si se acaba.
+    /// The task ended (with a final result or an error). If still listening, open another;
+    /// otherwise end the session. Returns `Some` when the session ends.
     fn task_over(&mut self, error: Option<String>) -> Option<Option<Problem>> {
         self.transcript.next_task();
         self.task = None;
@@ -470,7 +470,7 @@ impl Voice {
             self.teardown();
             return Some(None);
         }
-        // Una tarea que falla nada más abrirse, dos veces seguidas, no se va a arreglar sola.
+        // A task that fails right after opening, twice in a row, will not fix itself.
         if self.task_start.elapsed() < Duration::from_secs(1) {
             self.quick_fails += 1;
         }
@@ -487,7 +487,7 @@ impl Voice {
         }
     }
 
-    /// Plazos (silencio, espera al final): un evento cada `TICK` mientras dure la sesión.
+    /// Deadlines (silence, finish wait): sends a `Tick` event every `TICK` while active.
     fn spawn_ticks(&self) {
         let (proxy, gen, alive) = (self.proxy.clone(), self.gen, self.alive.clone());
         let _ = std::thread::Builder::new().name("voice-tick".into()).spawn(move || {
@@ -507,7 +507,7 @@ impl Voice {
         self.level.store(0, Ordering::Relaxed);
     }
 
-    /// Cierra todo: micrófono, tarea y plazos. Lo que llegue después se ignora (otra `gen`).
+    /// Tears down everything: microphone, task, and timer. Later events are ignored (different `gen`).
     fn teardown(&mut self) {
         self.alive.store(false, Ordering::Relaxed);
         self.stop_audio();
@@ -525,22 +525,22 @@ impl Drop for Voice {
     }
 }
 
-/// Cuánto suena un trozo de audio por su potencia media (la media de los cuadrados), de 0
-/// (silencio) a 1 (voz alta): de −55 dB a −15 dB.
+/// How loud an audio chunk is from its mean power (mean of squares), from 0 (silence) to 1
+/// (loud speech): −55 dB to −15 dB.
 fn loudness(power: f32) -> f32 {
     let db = 10.0 * power.max(1e-10).log10();
     ((db + 55.0) / 40.0).clamp(0.0, 1.0)
 }
 
-/// Lleva el nivel hacia `target` como un vúmetro: sube enseguida y baja despacio.
+/// Moves the level toward `target` like a VU meter: fast attack, slow decay.
 fn meter(level: &AtomicU32, target: f32) {
     let old = f32::from_bits(level.load(Ordering::Relaxed));
     let new = if target > old { old + (target - old) * 0.6 } else { old + (target - old) * 0.12 };
     level.store(new.to_bits(), Ordering::Relaxed);
 }
 
-/// El canal con la voz: el que más suena, sin saltar de uno a otro por poco (el de ahora se
-/// queda mientras otro no suene 6 dB más).
+/// Channel carrying the voice: the loudest one, without switching back and forth on small
+/// differences (keep the current channel unless another is at least 6 dB louder).
 fn pick_channel(power: &[f32], current: usize) -> usize {
     let best = (0..power.len()).max_by(|&a, &b| power[a].total_cmp(&power[b])).unwrap_or(0);
     match power.get(current) {
@@ -549,8 +549,8 @@ fn pick_channel(power: &[f32], current: usize) -> usize {
     }
 }
 
-/// El idioma para dictar: el primero de los preferidos que se reconozca, tal cual o en otra
-/// variante (`es-419` → `es-MX`), y si no, inglés.
+/// Dictation locale: the first preferred language supported, exact or another variant
+/// (`es-419` → `es-MX`), falling back to English.
 fn choose_locale(preferred: &[String], supported: &[String]) -> String {
     let norm = |s: &str| s.replace('_', "-").to_lowercase();
     let lang = |s: &str| norm(s).split('-').next().unwrap_or("").to_string();
@@ -567,11 +567,11 @@ fn choose_locale(preferred: &[String], supported: &[String]) -> String {
     "en-US".into()
 }
 
-/// Fuentes de prueba para el banco (scripts/bench), en vez del micrófono:
-/// - `MIDTERM_VOICE_FAKE=N`: sin permisos ni reconocedor, las N primeras frases de un guion y un
-///   nivel que sube y baja (sin N, todas). Para ver el botón y el texto.
-/// - `MIDTERM_VOICE_FILE=ruta`: el reconocedor de verdad con el audio de un fichero, a su ritmo
-///   (como si se hablara). Necesita el permiso del reconocimiento de voz, no el del micrófono.
+/// Test sources for the bench (scripts/bench), instead of the microphone:
+/// - `MIDTERM_VOICE_FAKE=N`: no permissions or recognizer; plays the first N scripted phrases and
+///   a fluctuating level (all phrases if N is omitted). For testing the button and text display.
+/// - `MIDTERM_VOICE_FILE=path`: real recognizer fed from an audio file at real-time pace (as if
+///   spoken). Needs speech recognition permission, not microphone permission.
 #[cfg(feature = "bench")]
 mod bench {
     use super::*;
@@ -608,8 +608,8 @@ mod bench {
         });
     }
 
-    /// El audio de `path` (cualquier formato que lea `AVAudioFile`) para la petición en curso,
-    /// en trozos de 1024 muestras al ritmo real. Luego, silencio.
+    /// Feeds audio from `path` (any format readable by `AVAudioFile`) to the active request,
+    /// in 1024-sample chunks at real-time pace, followed by silence.
     pub(super) fn from_file(v: &mut Voice, path: std::path::PathBuf) -> Result<(), Problem> {
         v.open_task()?;
         let level = v.level.clone();
@@ -626,9 +626,9 @@ mod tests {
     use super::*;
     use crate::voice::context_words;
 
-    /// Cada permiso que se puede pedir a nombre de Midterm (el dictado, las páginas del navegador
-    /// integrado, los programas de los terminales) lleva su texto, en inglés y en español: sin él,
-    /// macOS cierra la app de golpe al pedirlo.
+    /// Every permission that can be requested on behalf of Midterm (dictation, pages in the
+    /// built-in browser, programs inside terminals) has a usage description in English and Spanish:
+    /// without it, macOS terminates the app immediately on request.
     #[test]
     fn bundle_explains_permissions() {
         let plist = include_str!("../../assets/Info.plist");
@@ -649,7 +649,7 @@ mod tests {
     #[test]
     fn strips_repeated_sentences() {
         assert_eq!(strip_words("Hola, qué tal. Bien", "Hola, qué tal."), Some("Bien"));
-        // Sin mirar mayúsculas ni puntuación.
+        // Ignoring case and punctuation.
         assert_eq!(strip_words("hola que tal y tú", "Hola, ¿qué tal?"), None);
         assert_eq!(strip_words("Hola qué tal y tú", "Hola, qué tal"), Some("y tú"));
         assert_eq!(strip_words("Otra cosa", "Hola"), None);
@@ -659,7 +659,7 @@ mod tests {
 
     #[test]
     fn sentences_reset_after_a_pause() {
-        // macOS 27 empieza de cero tras la pausa y, al parar, repite la última frase.
+        // macOS 27 resets after a pause and repeats the last phrase on stop.
         let mut t = Transcript::default();
         assert!(t.heard("Arregla", false));
         assert!(t.heard("Arregla el login.", true));
@@ -668,14 +668,14 @@ mod tests {
         assert_eq!(t.text(), "Arregla el login. Y añade tests.");
         assert!(!t.heard("Y añade tests.", true));
         assert_eq!(t.text(), "Arregla el login. Y añade tests.");
-        // Repetida y corregida, la sustituye.
+        // Repeated and corrected: replaces the previous one.
         assert!(t.heard("Y añade tests e2e.", true));
         assert_eq!(t.text(), "Arregla el login. Y añade tests e2e.");
     }
 
     #[test]
     fn a_pause_mid_sentence_continues_it() {
-        // Lo que dio el reconocedor de verdad (sin puntos): la frase sigue en minúscula.
+        // Actual recognizer output (no periods): the sentence continues in lowercase.
         let mut t = Transcript::with_names(&context_words(Some("midterm")));
         t.heard("Arregla el bug del login", false);
         t.heard("Arregla el bug del login", true);
@@ -684,7 +684,7 @@ mod tests {
         t.heard("Y añade test para el formulario de registro", true);
         t.heard("Y añade test para el formulario de registro", true);
         assert_eq!(t.text(), "Arregla el bug del login y añade test para el formulario de registro");
-        // Nombres y siglas se quedan como están.
+        // Proper names and acronyms stay as-is.
         t.heard("Claude revisa el README", true);
         t.heard("API nueva", true);
         assert_eq!(
@@ -704,7 +704,7 @@ mod tests {
 
     #[test]
     fn sentences_accumulate_after_a_pause() {
-        // macOS que repite delante las frases ya cerradas.
+        // macOS versions that prepend already-finalized phrases.
         let mut t = Transcript::default();
         t.heard("Arregla el login.", true);
         t.heard("Arregla el login. Y añade", false);
@@ -713,7 +713,7 @@ mod tests {
         assert_eq!(t.text(), "Arregla el login. Y añade tests.");
         t.heard("Arregla el login. Y añade tests. Gracias", false);
         assert_eq!(t.text(), "Arregla el login. Y añade tests. Gracias");
-        // El definitivo, con todo: solo cuenta lo que faltaba.
+        // Final result with everything: only the missing part counts.
         t.heard("Arregla el login. Y añade tests. Gracias.", true);
         assert_eq!(t.text(), "Arregla el login. Y añade tests. Gracias.");
         assert!(!t.heard("Arregla el login. Y añade tests. Gracias.", true));
@@ -724,10 +724,10 @@ mod tests {
         let mut t = Transcript::default();
         t.heard("Primera parte", false);
         t.next_task();
-        // La tarea nueva empieza de cero: lo de antes se queda.
+        // The new task starts fresh: previous text is kept.
         t.heard("segunda", false);
         assert_eq!(t.text(), "Primera parte segunda");
-        // Revisiones de la frase en curso: sustituyen, no se suman.
+        // Revisions of the in-progress phrase replace rather than append.
         t.heard("segunda parte", false);
         assert_eq!(t.text(), "Primera parte segunda parte");
         assert!(!t.heard("segunda parte", false));
@@ -743,9 +743,9 @@ mod tests {
 
     #[test]
     fn picks_the_channel_with_the_voice() {
-        // El micrófono en el tercer canal de una interfaz; los demás, en silencio.
+        // Microphone on the third channel of an interface; the rest are silent.
         assert_eq!(pick_channel(&[0.0, 0.0, 0.01, 0.0], 0), 2);
-        // Dos canales casi iguales (la mezcla estéreo): no se salta de uno a otro.
+        // Two nearly equal channels (stereo mix): do not bounce between them.
         assert_eq!(pick_channel(&[0.010, 0.012], 0), 0);
         assert_eq!(pick_channel(&[0.010, 0.050], 0), 1);
         assert_eq!(pick_channel(&[], 3), 0);
@@ -757,7 +757,7 @@ mod tests {
         let pick = |p: &[&str]| choose_locale(&p.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &supported);
         assert_eq!(pick(&["es-ES", "en-US"]), "es-ES");
         assert_eq!(pick(&["en-GB"]), "en-GB");
-        // Otra variante del mismo idioma antes que otro idioma.
+        // Another variant of the same language takes precedence over a different language.
         assert_eq!(pick(&["es-419", "en-US"]), "es-ES");
         assert_eq!(pick(&["xx-YY", "fr"]), "fr-FR");
         assert_eq!(pick(&[]), "en-US");

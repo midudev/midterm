@@ -1,32 +1,31 @@
-//! Parpadeo suave del cursor: su opacidad según el tiempo desde la última actividad.
+//! Smooth cursor blinking: its opacity as a function of time since the last activity.
 //!
-//! Cada ciclo: visible, se desvanece, oculto y vuelve a aparecer, con una curva suave en los
-//! fundidos. Lo anima Core Animation sobre una capa aparte (ver `renderer::Overlay`), así que
-//! no hace falta ningún frame mientras parpadea: tras `SHOW_MS` sin actividad se pinta uno que
-//! le pasa el cursor y ya no se repinta hasta que algo cambie. Tras `CYCLES` ciclos se queda
-//! fijo y visible.
+//! Each cycle: visible, fades out, hidden, and fades back in, with a smooth curve on the fades.
+//! Animated by Core Animation on a separate layer (see `renderer::Overlay`), so no frames are
+//! needed while blinking: after `SHOW_MS` of inactivity a single frame hands off the cursor and
+//! nothing repaints until something changes. After `CYCLES` cycles it stays steady and visible.
 
-/// Duración de un ciclo completo.
+/// Duration of a full cycle.
 pub const PERIOD_MS: u64 = 1200;
-/// Tiempo visible del todo al empezar el ciclo (y tras escribir o moverse el cursor). Hasta
-/// entonces el cursor va en el frame: así teclear no cambia nada respecto a un cursor fijo.
+/// Time fully visible at the start of the cycle (and after typing or moving the cursor). Until
+/// then the cursor stays in the frame, so typing behaves identically to a steady cursor.
 pub const SHOW_MS: u64 = 500;
-/// Duración de cada fundido (de salida y de entrada).
+/// Duration of each fade (fade-out and fade-in).
 const FADE_MS: u64 = 200;
-/// Tiempo oculto del todo.
+/// Time fully hidden.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const HIDE_MS: u64 = PERIOD_MS - SHOW_MS - 2 * FADE_MS;
-/// Ciclos hasta quedarse fijo (unos 30 s sin actividad).
+/// Cycles before staying steady (about 30 s without activity).
 pub const CYCLES: u64 = 25;
 
-/// Opacidad en cada punto del ciclo (ms desde que empieza). Entre dos valores distintos va la
-/// curva suave; entre dos iguales, nada.
+/// Opacity at each point in the cycle (ms since cycle start). Between two different values
+/// comes the smooth curve; between two equal ones, none.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const KEYFRAMES: [(u64, f32); 5] =
     [(0, 1.0), (SHOW_MS, 1.0), (SHOW_MS + FADE_MS, 0.0), (SHOW_MS + FADE_MS + HIDE_MS, 0.0), (PERIOD_MS, 1.0)];
 
-/// Sin animaciones (`anim::off`), el mismo ciclo sin fundidos: se apaga y se enciende de golpe a
-/// mitad de cada uno. Cada valor dura hasta el instante siguiente (el último, hasta el final).
+/// Without animations (`anim::off`), the same cycle without fades: snaps off and on halfway
+/// through each fade. Each value lasts until the next timestamp (the last one until the end).
 pub const STEPS: [(u64, f32); 3] = [(0, 1.0), (SHOW_MS + FADE_MS / 2, 0.0), (PERIOD_MS - FADE_MS / 2, 1.0)];
 
 #[cfg(test)]
@@ -38,9 +37,9 @@ mod tests {
         assert_eq!(KEYFRAMES.first(), Some(&(0, 1.0)));
         assert_eq!(KEYFRAMES.last(), Some(&(PERIOD_MS, 1.0)));
         assert!(KEYFRAMES.windows(2).all(|w| w[0].0 < w[1].0));
-        // Visible al empezar: hasta `SHOW_MS` el cursor puede seguir en el frame.
+        // Visible at the start: until `SHOW_MS`, the cursor can stay in the frame.
         assert_eq!(KEYFRAMES[1], (SHOW_MS, 1.0));
-        // Sin fundidos, igual de visible al empezar y apagado a mitad de cada fundido.
+        // Without fades, equally visible at the start and turned off halfway through each fade.
         assert!(STEPS.windows(2).all(|w| w[0].0 < w[1].0 && w[1].0 < PERIOD_MS));
         assert!(STEPS[1].0 > SHOW_MS && STEPS[1].1 == 0.0);
     }

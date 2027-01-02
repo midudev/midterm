@@ -1,5 +1,5 @@
-//! Procesos del usuario, tiempos y puertos de escucha. Los identificadores de Windows
-//! se pueden reciclar: la autorización se hace contra el handle abierto, sin cachés.
+//! User processes, CPU times, and listening ports. Windows PIDs can be recycled,
+//! so authorization is always checked against the open handle without caching.
 use std::collections::HashMap;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
@@ -23,8 +23,8 @@ use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 
 use super::{Args, CpuTimes, Info, Listener, Memory, Pressure, Task};
 
-// Nunca devolvemos procesos de otra cuenta. El resto de midterm compara este valor
-// opaco, pero la comprobación de identidad se hace con todos los bytes del SID.
+// We never return processes from another account. The rest of midterm compares this
+// opaque value, while actual identity checks compare the full SID bytes.
 pub fn current_uid() -> u32 {
     1
 }
@@ -33,13 +33,13 @@ fn owned(h: HANDLE) -> Option<OwnedHandle> {
     if h.is_null() || h == INVALID_HANDLE_VALUE {
         return None;
     }
-    // SAFETY: solo con handles propios a los que corresponde CloseHandle.
+    // SAFETY: only called with owned handles that must be closed with `CloseHandle`.
     Some(unsafe { OwnedHandle::from_raw_handle(h) })
 }
 
 fn user_sid(process: HANDLE) -> Option<Vec<u8>> {
-    // SAFETY: GetTokenInformation deja el SID completo dentro del buffer alineado.
-    // Se copia antes de soltar el token y su memoria.
+    // SAFETY: `GetTokenInformation` writes the full SID into the aligned buffer,
+    // which is copied before releasing the token and its memory.
     unsafe {
         let mut token = null_mut();
         if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
@@ -66,12 +66,12 @@ fn user_sid(process: HANDLE) -> Option<Vec<u8>> {
 
 pub(crate) fn our_sid() -> Option<&'static [u8]> {
     static SID: OnceLock<Option<Vec<u8>>> = OnceLock::new();
-    // SAFETY: pseudohandle del proceso actual, no se cierra.
+    // SAFETY: pseudo-handle for the current process; must not be closed.
     SID.get_or_init(|| user_sid(unsafe { GetCurrentProcess() })).as_deref()
 }
 
 fn open(pid: u32, extra: PROCESS_ACCESS_RIGHTS) -> Option<OwnedHandle> {
-    // SAFETY: no se hereda. Nunca se solicitan privilegios de depuración.
+    // SAFETY: handle is not inherited; debug privileges are never requested.
     let handle = owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | extra, 0, pid) })?;
     (user_sid(handle.as_raw_handle())? == our_sid()?).then_some(handle)
 }
@@ -84,7 +84,7 @@ fn image(handle: HANDLE) -> Option<String> {
     let mut buf = vec![0u16; 512];
     loop {
         let mut size = buf.len() as u32;
-        // SAFETY: tamaño de entrada en caracteres y de salida sin el terminador.
+        // SAFETY: input size is in UTF-16 code units; output length excludes the NUL terminator.
         if unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size) } != 0 {
             return Some(String::from_utf16_lossy(&buf[..size as usize]));
         }
@@ -101,7 +101,7 @@ fn details(handle: HANDLE) -> Option<(Info, u64)> {
     let mut basic = PROCESS_BASIC_INFORMATION::default();
     let (mut birth, mut end, mut kernel, mut user) =
         (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
-    // SAFETY: ambos resultados son estructuras de tamaño fijo de este proceso.
+    // SAFETY: both outputs are fixed-size structs owned by this stack frame.
     unsafe {
         if NtQueryInformationProcess(
             handle,
@@ -137,7 +137,7 @@ pub fn path(pid: i32) -> Option<String> {
 
 fn resident(h: HANDLE) -> Option<u64> {
     let mut c = PROCESS_MEMORY_COUNTERS { cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32, ..Default::default() };
-    // SAFETY: contador y tamaño corresponden a la misma versión de la estructura.
+    // SAFETY: struct type and `cb` size correspond to the same struct version.
     if unsafe { GetProcessMemoryInfo(h, &mut c, size_of_val(&c) as u32) } == 0 {
         return None;
     }
@@ -154,12 +154,12 @@ pub fn footprint(pid: i32) -> Option<u64> {
     resident(open(pid as u32, 0)?.as_raw_handle())
 }
 
-/// Se solicita la línea al sistema con permiso de consulta. Si un proceso ya está
-/// cerrando o Windows no ofrece los argumentos, basta con el nombre del programa.
+/// Queries the command line from the OS with limited query access. If a process is
+/// exiting or Windows does not expose its arguments, the executable name suffices.
 fn command_line(h: HANDLE) -> Option<Vec<String>> {
     let mut bytes = 0;
-    // SAFETY: primera consulta para obtener el tamaño; la segunda escribe en memoria
-    // alineada. Comprobamos la posición y longitud de la cadena dentro de ese bloque.
+    // SAFETY: first call queries the required size; second call writes into aligned memory.
+    // The string's offset and length are bounds-checked within that buffer.
     unsafe {
         NtQueryInformationProcess(h, ProcessCommandLineInformation, null_mut(), 0, &mut bytes);
         if !(size_of::<UNICODE_STRING>()..=131072).contains(&(bytes as usize)) {
@@ -209,7 +209,7 @@ pub fn args(pid: i32) -> Option<Args> {
 
 fn tree() -> Vec<(u32, u32)> {
     let mut rows = Vec::new();
-    // SAFETY: solo la lista de procesos. La instantánea es nuestra durante la enumeración.
+    // SAFETY: process list snapshot only; owned for the duration of enumeration.
     unsafe {
         let Some(s) = owned(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)) else { return rows };
         let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
@@ -226,9 +226,9 @@ pub fn all_pids() -> Vec<u32> {
     tree().into_iter().map(|(pid, _)| pid).collect()
 }
 
-/// Enumerar todo Windows una vez por cada nodo del árbol de terminales es
-/// cuadrático. Esta caché solo sirve para descubrir hijos. La identidad y el
-/// estado de cada candidato se consultan siempre desde el handle del proceso.
+/// Enumerating all Windows processes once per node in the terminal tree is
+/// quadratic. This cache is only used to discover children; each candidate's
+/// identity and state are always verified from its process handle.
 fn with_children<T>(f: impl FnOnce(&HashMap<u32, Vec<u32>>) -> T) -> T {
     type Children = HashMap<u32, Vec<u32>>;
     thread_local! {
@@ -252,7 +252,7 @@ pub fn children(parent: u32) -> Vec<u32> {
     with_children(|rows| rows.get(&parent).cloned().unwrap_or_default())
 }
 
-/// Descendientes de la shell o de un lanzador, primero los más próximos.
+/// Descendants of a shell or launcher, breadth-first (closest first).
 pub fn group(root: i32) -> Vec<i32> {
     with_children(|rows| {
         let mut pids = vec![root];
@@ -276,7 +276,7 @@ pub fn group(root: i32) -> Vec<i32> {
 
 pub fn cpu_times() -> Option<CpuTimes> {
     let (mut idle, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
-    // SAFETY: tres FILETIME de salida. El tiempo de núcleo incluye el inactivo.
+    // SAFETY: three output `FILETIME` pointers. Kernel time includes idle time.
     if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == 0 {
         return None;
     }
@@ -286,7 +286,7 @@ pub fn cpu_times() -> Option<CpuTimes> {
 
 pub fn memory() -> Option<Memory> {
     let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-    // SAFETY: tamaño y versión de la estructura inicializados.
+    // SAFETY: struct size and version field are initialized.
     if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 {
         return None;
     }
@@ -303,8 +303,8 @@ pub fn pressure() -> Pressure {
 }
 
 fn tcp(rows: &mut HashMap<u32, Vec<Listener>>, family: u16) {
-    // SAFETY: el primer DWORD es el número de filas; las dos variantes son estructuras
-    // de enteros alineadas a 4. Comprobamos el tamaño de cada fila antes de leerla.
+    // SAFETY: the first DWORD is the row count; both variants are 4-byte-aligned integer
+    // structs. Each row size is checked before reading.
     unsafe {
         let mut bytes = 0u32;
         let query = |p, n| GetExtendedTcpTable(p, n, 0, family.into(), TCP_TABLE_OWNER_PID_LISTENER, 0);
@@ -336,7 +336,7 @@ fn tcp(rows: &mut HashMap<u32, Vec<Listener>>, family: u16) {
     }
 }
 
-/// Una sola lectura de las dos tablas para todo el barrido de procesos en este hilo.
+/// Single read of both TCP tables shared across the whole process sweep on this thread.
 pub fn listening(pid: i32) -> Vec<Listener> {
     type Listeners = HashMap<u32, Vec<Listener>>;
     thread_local! {
@@ -361,30 +361,30 @@ fn background_flags(nice: Option<i32>) -> u32 {
     CREATE_NO_WINDOW | if nice.is_some() { BELOW_NORMAL_PRIORITY_CLASS } else { 0 }
 }
 
-/// Si sigue en marcha el proceso `pid`.
+/// Whether process `pid` is still running.
 pub fn is_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
-    // SAFETY: handle de espera que se cierra al soltar `OwnedHandle`.
+    // SAFETY: wait handle closed when `OwnedHandle` is dropped.
     let Some(handle) = owned(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) }) else {
         return false;
     };
-    // SAFETY: consulta sin bloqueo sobre un handle válido. Un proceso puede terminar
-    // incluso con el código STILL_ACTIVE, por eso miramos la señal del proceso.
+    // SAFETY: non-blocking check on a valid handle. A process can exit even with
+    // exit code `STILL_ACTIVE`, so we check the process wait state instead.
     unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) == WAIT_TIMEOUT }
 }
 
-/// Trabajo privado para las consultas de agentes con plazo. No se toca el grupo de
-/// procesos de la terminal ni se matan procesos buscándolos por nombre.
+/// Private job object for time-bounded agent queries. Neither the terminal's process
+/// group is touched nor are processes killed by name lookup.
 pub struct Job(OwnedHandle);
 impl Job {
-    /// Lanza `cmd` en segundo plano (ver `background`) dentro de un trabajo propio. Arranca parado y
-    /// no sigue hasta estar dentro: lo que lanzase antes se quedaría fuera y `terminate` no lo cerraría.
+    /// Spawns `cmd` in the background (see `background`) inside its own job object. Starts suspended
+    /// and resumes only after assignment so nothing spawned earlier can escape `terminate`.
     pub fn spawn(cmd: &mut Command, nice: Option<i32>) -> std::io::Result<(std::process::Child, Option<Self>)> {
         use windows_sys::Win32::System::JobObjects::*;
         let mut child = cmd.creation_flags(background_flags(nice) | CREATE_SUSPENDED).spawn()?;
-        // SAFETY: el trabajo no tiene nombre y el handle del hijo se mantiene vivo.
+        // SAFETY: anonymous job object and the child handle remains alive.
         let job = unsafe {
             owned(CreateJobObjectW(std::ptr::null(), std::ptr::null()))
                 .filter(|job| AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) != 0)
@@ -399,17 +399,17 @@ impl Job {
     }
 
     pub fn terminate(&self) {
-        // SAFETY: solo afecta al árbol incluido por spawn.
+        // SAFETY: only terminates the process tree assigned in `spawn`.
         unsafe {
             windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0.as_raw_handle(), 1);
         }
     }
 }
 
-/// Pone en marcha un proceso creado con `CREATE_SUSPENDED`. `Child` no da el handle de su hilo, así
-/// que se busca; el id no se puede reutilizar mientras `Child` siga vivo.
+/// Resumes a process created with `CREATE_SUSPENDED`. `Child` does not expose its thread handle,
+/// so we locate it via a snapshot; the PID cannot be reused while `Child` is alive.
 fn resume(pid: u32) -> bool {
-    // SAFETY: instantánea e hilos con handles propios, y una estructura con su tamaño puesto.
+    // SAFETY: snapshot and threads use owned handles, and the struct has `dwSize` initialized.
     unsafe {
         let Some(all) = owned(CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)) else { return false };
         let mut entry = THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..std::mem::zeroed() };
@@ -426,7 +426,7 @@ fn resume(pid: u32) -> bool {
     }
 }
 
-/// Solicitud desde los paneles de puertos y procesos. Solo procesos propios y no críticos.
+/// Stop request from the ports and processes panels. Only affects our own non-critical processes.
 pub fn stop(pid: u32, force: bool) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     if pid <= 4 || pid == std::process::id() {
@@ -435,14 +435,14 @@ pub fn stop(pid: u32, force: bool) -> bool {
     let Some(h) = open(pid, if force { PROCESS_TERMINATE } else { 0 }) else { return false };
     unsafe extern "system" fn close(hwnd: HWND, pid: LPARAM) -> i32 {
         let mut owner = 0;
-        // SAFETY: ventana enumerada por el sistema. No cerramos las demás del escritorio.
+        // SAFETY: system-enumerated window; only closes visible windows owned by this PID.
         if GetWindowThreadProcessId(hwnd, &mut owner) != 0 && owner == pid as u32 && IsWindowVisible(hwnd) != 0 {
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
         }
         1
     }
-    // SAFETY: el handle sigue abierto durante la petición. Si no tiene ventanas
-    // se respeta el mismo plazo antes de forzar que en los otros sistemas.
+    // SAFETY: handle stays open for the call. If the process has no windows, the
+    // same grace period before force-killing applies as on other platforms.
     unsafe {
         let mut critical = 0;
         if IsProcessCritical(h.as_raw_handle(), &mut critical) == 0 || critical != 0 {
@@ -456,8 +456,8 @@ pub fn stop(pid: u32, force: bool) -> bool {
     }
 }
 
-/// Solo se consulta el fichero de presencia del agente. Windows permite preguntar
-/// al sistema qué procesos lo tienen abierto, sin recorrer sus objetos ni su memoria.
+/// Queries only the agent presence file. Windows lets us ask the OS which processes
+/// hold it open without scanning process handles or memory.
 pub fn file_in_use_by(path: &std::path::Path, pids: &[i32]) -> bool {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Wdk::Storage::FileSystem::{FileProcessIdsUsingFileInformation, NtQueryInformationFile};
@@ -472,8 +472,8 @@ pub fn file_in_use_by(path: &std::path::Path, pids: &[i32]) -> bool {
     };
     let mut status = IO_STATUS_BLOCK::default();
     let mut data = [0usize; 65];
-    // SAFETY: handle síncrono. El resultado contiene el número de procesos (ULONG,
-    // con relleno hasta ULONG_PTR) y los identificadores, del tamaño de un puntero.
+    // SAFETY: synchronous handle. Output contains the process count (`ULONG`, padded
+    // to `ULONG_PTR`) followed by pointer-sized process IDs.
     let result = unsafe {
         NtQueryInformationFile(
             file.as_raw_handle(),

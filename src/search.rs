@@ -1,13 +1,12 @@
-//! Búsqueda en el terminal: lo que se escribe en el buscador, tal cual (sin regex).
+//! Terminal search: matches the literal query typed in the search box (no regex).
 //!
-//! Antes se usaba `RegexSearch` de alacritty con la consulta escapada, pero eso arrastra el motor
-//! de regex entero y sus tablas Unicode (~570 KB del binario) para buscar texto literal. Se
-//! mantiene lo que hacía:
-//! - Sin mayúsculas en la consulta, no se distinguen; con alguna, sí.
-//! - Una coincidencia puede cruzar una línea partida por el ancho (`WRAPLINE`), no un salto de
-//!   línea de verdad.
-//! - Un carácter ancho cuenta una vez y la coincidencia cubre sus dos celdas.
-//! - Al buscar la siguiente o la anterior, se da la vuelta al historial.
+//! Previously used alacritty's `RegexSearch` with an escaped query, which pulls in the entire
+//! regex engine and its Unicode tables (~570 KB of binary size) just for literal search. Preserves
+//! the same behavior:
+//! - Smart case: case-insensitive when the query has no uppercase letters, case-sensitive otherwise.
+//! - Matches may cross soft-wrapped lines (`WRAPLINE`), but not real line breaks.
+//! - Wide characters count once and the match spans both of their cells.
+//! - Searching next/previous wraps around the scrollback history.
 
 use std::collections::VecDeque;
 
@@ -18,19 +17,19 @@ use alacritty_terminal::Term;
 
 pub use alacritty_terminal::term::search::Match;
 
-/// La consulta, preparada para comparar.
+/// Prepared search query ready for matching.
 pub struct Needle {
     chars: Vec<char>,
-    /// Sin mayúsculas en la consulta: no se distinguen.
+    /// No uppercase letters in query: match case-insensitively.
     fold: bool,
-    /// Prefijo que se puede conservar si falla el carácter siguiente (KMP).
+    /// Longest prefix length to retain on a mismatch (KMP failure table).
     fallback: Vec<usize>,
-    /// Para saltar directamente entre candidatos en líneas ASCII del editor.
+    /// Fast path for jumping between candidates on ASCII editor lines.
     ascii: Option<Box<[u8]>>,
 }
 
 impl Needle {
-    /// `None` si la consulta está vacía.
+    /// Returns `None` if the query is empty.
     pub fn new(query: &str) -> Option<Needle> {
         let fold = !query.chars().any(char::is_uppercase);
         let chars: Vec<char> = query.chars().map(|c| if fold { lower(c) } else { c }).collect();
@@ -48,16 +47,16 @@ impl Needle {
             }
             fallback[i] = prefix;
         }
-        // Acotar las comparaciones de sufijos: para consultas largas se mantiene KMP.
+        // Bound suffix comparisons: use KMP for longer queries.
         let ascii = (query.len() <= 32 && query.is_ascii()).then(|| Box::from(query.as_bytes()));
         Some(Needle { chars, fold, fallback, ascii })
     }
 
-    /// Pasa a `f` las coincidencias de una línea de texto (rangos de bytes, sin solaparse), hasta
-    /// que devuelve `false`. Lo usa el buscador del visor de ficheros.
+    /// Passes non-overlapping byte-range matches in a line of text to `f` until it returns `false`.
+    /// Used by the file viewer search.
     pub fn each_in(&self, text: &str, f: &mut dyn FnMut(std::ops::Range<usize>) -> bool) -> bool {
         if let Some(q) = &self.ascii {
-            // Una letra no ASCII puede pasar a ASCII al convertirla a minúscula (p. ej. İ).
+            // A non-ASCII letter can fold to ASCII when lowercased (e.g. İ).
             if !self.fold || text.is_ascii() {
                 let bytes = text.as_bytes();
                 let other = if self.fold { q[0].to_ascii_uppercase() } else { q[0] };
@@ -107,8 +106,8 @@ fn lower(c: char) -> char {
     }
 }
 
-/// Pasa a `f`, de arriba abajo, las coincidencias que tocan el tramo de `start` a `end`, hasta
-/// que devuelve `false`.
+/// Passes matches touching the range from `start` to `end`, top to bottom, to `f` until it returns
+/// `false`.
 pub fn each<T>(term: &Term<T>, needle: &Needle, start: Point, end: Point, f: &mut dyn FnMut(Match) -> bool) {
     let mut starts = VecDeque::new();
     let mut line = first_row(term, start.line);
@@ -124,7 +123,7 @@ pub fn each<T>(term: &Term<T>, needle: &Needle, start: Point, end: Point, f: &mu
     }
 }
 
-/// Las coincidencias que tocan el tramo de `start` a `end`, de arriba abajo; como mucho `cap`.
+/// Returns up to `cap` matches touching the range from `start` to `end`, top to bottom.
 pub fn within<T>(term: &Term<T>, needle: &Needle, start: Point, end: Point, cap: usize) -> Vec<Match> {
     let mut out = Vec::new();
     if cap > 0 {
@@ -136,8 +135,8 @@ pub fn within<T>(term: &Term<T>, needle: &Needle, start: Point, end: Point, cap:
     out
 }
 
-/// La coincidencia siguiente (`Right`: la primera que empieza en `origin` o después) o la anterior
-/// (`Left`: la última que empieza en `origin` o antes). Si no hay, da la vuelta al historial.
+/// Returns the next match (`Right`: first starting at or after `origin`) or previous match
+/// (`Left`: last starting at or before `origin`), wrapping around the scrollback if needed.
 pub fn next<T>(term: &Term<T>, needle: &Needle, origin: Point, dir: Direction) -> Option<Match> {
     let grid = term.grid();
     let (top, bottom) = (grid.topmost_line(), grid.bottommost_line());
@@ -157,8 +156,8 @@ pub fn next<T>(term: &Term<T>, needle: &Needle, origin: Point, dir: Direction) -
             if eligible {
                 found = Some(m);
             }
-            // Las coincidencias no se solapan y se forman de izquierda a derecha incluso al
-            // retroceder: en ese caso interesa la última anterior al origen.
+            // Matches are non-overlapping and scanned left-to-right even when searching backward:
+            // in that case we want the last match at or before the origin.
             match dir {
                 Direction::Right => !eligible,
                 Direction::Left => eligible,
@@ -182,7 +181,7 @@ pub fn next<T>(term: &Term<T>, needle: &Needle, origin: Point, dir: Direction) -
     }
 }
 
-/// Primera fila de la línea lógica que contiene `line`.
+/// First row of the logical line containing `line`.
 fn first_row<T>(term: &Term<T>, mut line: Line) -> Line {
     let grid = term.grid();
     let last = grid.last_column();
@@ -192,7 +191,7 @@ fn first_row<T>(term: &Term<T>, mut line: Line) -> Line {
     line
 }
 
-/// Última fila de la línea lógica que contiene `line`.
+/// Last row of the logical line containing `line`.
 fn last_row<T>(term: &Term<T>, mut line: Line) -> Line {
     let grid = term.grid();
     let last = grid.last_column();
@@ -202,8 +201,8 @@ fn last_row<T>(term: &Term<T>, mut line: Line) -> Line {
     line
 }
 
-/// Recorre la rejilla directamente. Solo guarda las posiciones del prefijo que coincide, incluso
-/// cuando la línea lógica ocupa todo el historial. Se detiene en cuanto lo pida el visitante.
+/// Walks the grid directly, storing only the positions of the matched prefix even when a logical
+/// line spans the entire scrollback. Stops as soon as the visitor returns `false`.
 fn line_matches<T>(
     term: &Term<T>,
     needle: &Needle,
@@ -276,11 +275,11 @@ mod tests {
         let t = term(20, 3, "Foo foo a.b a*b\r\nFOO");
         assert_eq!(all(&t, "foo"), [pt(0, 0)..=pt(0, 2), pt(0, 4)..=pt(0, 6), pt(1, 0)..=pt(1, 2)]);
         assert_eq!(all(&t, "Foo"), [pt(0, 0)..=pt(0, 2)]);
-        // Los caracteres especiales de una regex son texto normal.
+        // Regex metacharacters are matched literally.
         assert_eq!(all(&t, "a.b"), [pt(0, 8)..=pt(0, 10)]);
         assert_eq!(all(&t, "a*b"), [pt(0, 12)..=pt(0, 14)]);
         assert!(Needle::new("").is_none());
-        // Sin mayúsculas tampoco se distinguen fuera del ASCII.
+        // Case-insensitive matching also works for non-ASCII characters.
         let t = term(20, 2, "CAMIÓN");
         assert_eq!(all(&t, "camión"), [pt(0, 0)..=pt(0, 5)]);
     }
@@ -328,10 +327,10 @@ mod tests {
 
     #[test]
     fn crosses_wrapped_lines_but_not_real_ones() {
-        // 10 columnas: «abcdefghij» llena la fila y «klm» sigue en la siguiente (partida).
+        // 10 columns: "abcdefghij" fills the row and "klm" continues on the next (wrapped).
         let t = term(10, 4, "abcdefghijklm\r\nxyz\r\nabc");
         assert_eq!(all(&t, "ijk"), [pt(0, 8)..=pt(1, 0)]);
-        // «m» y «x» van en líneas distintas de verdad.
+        // "m" and "x" are separated by a real line break.
         assert!(all(&t, "mx").is_empty());
         assert!(all(&t, "m x").is_empty());
     }
@@ -352,7 +351,7 @@ mod tests {
     #[test]
     fn prefix_fallback_keeps_wide_character_positions() {
         let t = term(5, 4, "za漢a漢a漢b");
-        // El primer prefijo no termina en «b». El siguiente se solapa con él y cruza de fila.
+        // The first prefix does not end in "b". The next overlaps with it and wraps across rows.
         let matches = all(&t, "a漢a漢b");
         assert_eq!(matches, [pt(0, 4)..=pt(2, 0)]);
     }
@@ -362,7 +361,7 @@ mod tests {
         let t = term(10, 4, "x\r\nfoo\r\nbar\r\nfoo");
         let n = Needle::new("foo").unwrap();
         let (a, b) = (pt(1, 0)..=pt(1, 2), pt(3, 0)..=pt(3, 2));
-        // Desde abajo del todo hacia arriba: la última.
+        // From the very bottom going backward: finds the last match.
         assert_eq!(next(&t, &n, pt(3, 9), Direction::Left), Some(b.clone()));
         assert_eq!(next(&t, &n, pt(2, 9), Direction::Left), Some(a.clone()));
         assert_eq!(next(&t, &n, pt(0, 9), Direction::Left), Some(b.clone()));
@@ -376,7 +375,7 @@ mod tests {
     fn within_keeps_matches_that_touch_the_range() {
         let t = term(10, 4, "abcdefghijklm\r\nklm");
         let n = Needle::new("ijk").unwrap();
-        // Solo la segunda fila: la coincidencia empieza en la de arriba, pero se ve.
+        // Second row only: the match starts on the row above, yet overlaps the range.
         assert_eq!(within(&t, &n, pt(1, 0), pt(1, 9), 10), [pt(0, 8)..=pt(1, 0)]);
         assert_eq!(within(&t, &Needle::new("klm").unwrap(), pt(0, 0), pt(3, 9), 1).len(), 1);
     }

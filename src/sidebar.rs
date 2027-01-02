@@ -1,16 +1,14 @@
-//! Barra lateral de agentes: a la izquierda de la ventana y a toda altura (los botones de la
-//! ventana quedan arriba, en ella), con los agentes de todas las pestañas agrupados por carpeta.
-//! Arriba, el botón de plegarla (que sigue en su sitio, en la barra de pestañas, cuando está
-//! plegada) y la cabecera (`header`): sesión y proyecto nuevos, el buscador y los filtros, con el
-//! vocabulario de la pantalla de inicio.
+//! Agents sidebar: full-height panel on the left of the window (window traffic lights sit at its
+//! top), showing agents from all tabs grouped by folder. At the top are the collapse toggle (which
+//! stays in place in the tab bar when collapsed) and the header (`header`): new session and new
+//! project actions, search input, and filters matching the home screen's vocabulary.
 //!
-//! La lista es la del panel de agentes (`SmartPane::draw_list`); este módulo pone la cabecera,
-//! filtra y reparte el teclado y el ratón. Lo que hay que hacer vuelve como `Intent`.
+//! The list itself comes from the agents pane (`SmartPane::draw_list`); this module provides the
+//! header, handles filtering, and dispatches keyboard and mouse input, returning actions as `Intent`.
 //!
-//! Abajo, dos botones cambian de vista: los ficheros del proyecto del panel activo (`tree`, con
-//! los datos en `crate::filetree`) y las conversaciones archivadas (`archived`, con los datos en
-//! `crate::archive`), que se recuperan o se borran una a una (la papelera de arriba las borra
-//! todas: pide un segundo clic).
+//! At the bottom, two buttons switch views: active pane project files (`tree`, backed by
+//! `crate::filetree`) and archived conversations (`archived`, backed by `crate::archive`), which
+//! can be restored or deleted individually (the top trash button clears all after a second click).
 
 mod accounts;
 mod archived;
@@ -39,34 +37,34 @@ use crate::layout::Rect;
 use crate::renderer::{L_PANE_UI, L_TERM, L_TOP, L_UI};
 use crate::smart::{self, AgentRow, Kind, SmartPane, Vis};
 
-/// Lo que tarda una fila en entrar o salir de la lista al buscar o filtrar (ver `Vis`).
+/// Duration for a row to fade in or out when searching or filtering (see `Vis`).
 const FADE: Duration = Duration::from_millis(400);
 
-/// Algo de la lista (una fila, el aviso de que nada coincide) camino de entrar o salir.
+/// List item (a row or the empty-state notice) transitioning in or out.
 #[derive(Clone, Copy)]
 struct Fade {
-    /// Va hacia dentro (una fila: pasa el filtro y la búsqueda).
+    /// Heading inward (for a row: matches the active filter and search query).
     shown: bool,
-    /// Cuánto se veía al cambiar de sentido (0–1), y cuándo.
+    /// Visibility at the moment direction changed (0–1), and when that happened.
     from: f32,
     since: Instant,
 }
 
 impl Fade {
-    /// Ya en su sitio, dentro o fuera.
+    /// Already settled in its final visible or hidden state.
     fn new(shown: bool, now: Instant) -> Fade {
         Fade { shown, from: if shown { 1.0 } else { 0.0 }, since: now }
     }
 
-    /// Hacia dentro (`shown`) o hacia fuera, desde donde esté.
+    /// Transitions toward visible (`shown`) or hidden from its current position.
     fn toward(&mut self, shown: bool, now: Instant) {
         if self.shown != shown {
             *self = Fade { shown, from: self.amount(now), since: now };
         }
     }
 
-    /// Cuánto se ve ahora (0–1). Avanza a ritmo fijo, también si cambia de sentido a medio
-    /// camino (la curva suave la ponen `Vis::room` y `Vis::alpha`).
+    /// Current visibility (0–1). Advances at a constant rate even when reversed mid-way
+    /// (easing is applied by `Vis::room` and `Vis::alpha`).
     fn amount(&self, now: Instant) -> f32 {
         if crate::anim::off() {
             return if self.shown { 1.0 } else { 0.0 };
@@ -84,7 +82,7 @@ impl Fade {
     }
 }
 
-/// Qué agentes se ven.
+/// Which agents are shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Filter {
     All,
@@ -107,30 +105,30 @@ impl Filter {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Hit {
     Toggle,
-    /// La franja de arriba (la de los botones de la ventana): arrastra la ventana.
+    /// Top strip (next to the window buttons): drags the window.
     Top,
     Search,
-    /// Mientras se busca: la tecla esc, que borra lo buscado.
+    /// While searching: the esc key pill that clears the query.
     Clear,
-    /// Uno de los filtros (en `FILTERS`).
+    /// One of the filter tabs (index into `FILTERS`).
     Tab(usize),
     NewProject,
     NewSession,
-    /// Viendo las archivadas: volver a los agentes.
+    /// In archived/files view: return to agents.
     Back,
-    /// Abajo: las conversaciones archivadas (o, viéndolas, volver a los agentes).
+    /// Bottom bar: archived conversations (or, when active, return to agents).
     Archive,
-    /// Abajo: los ficheros del proyecto (o, viéndolos, volver a los agentes).
+    /// Bottom bar: project files (or, when active, return to agents).
     Files,
-    /// Viendo los ficheros: plegar todas las carpetas.
+    /// In files view: collapse all folders.
     FoldAll,
-    /// Viendo las archivadas: borrarlas todas.
+    /// In archived view: delete all archived entries.
     EmptyArchive,
     Account(Agent),
     AccountDetail,
 }
 
-/// Lo que enseña la lista.
+/// Active list view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum View {
     Agents,
@@ -138,7 +136,7 @@ enum View {
     Files,
 }
 
-/// Lo que la App tiene que hacer tras un evento de la barra.
+/// Action the App must perform after a sidebar event.
 #[derive(Debug, PartialEq)]
 pub enum Intent {
     None,
@@ -146,40 +144,40 @@ pub enum Intent {
     Toggle,
     NewSession,
     NewProject,
-    /// Clic en la franja de arriba: mover la ventana (o, con doble clic, ampliarla).
+    /// Click on the top strip: drag the window (or maximize on double-click).
     DragWindow,
-    /// Devolver el foco al terminal.
+    /// Return focus to the terminal.
     Unfocus,
-    /// Lo que pide la lista (ir a un agente, detenerlo…).
+    /// Action requested by the list (jump to an agent, stop it, ...).
     Smart(smart::Intent),
-    /// Se pasa a ver las archivadas (para leerlas otra vez del disco).
+    /// Switched to archived view (reload entries from disk).
     ShowArchive,
-    /// Recuperar una conversación archivada.
+    /// Restore an archived conversation.
     Restore(u64),
-    /// Borrar una del archivo.
+    /// Delete a single archived entry.
     Forget(u64),
-    /// Borrar todo el archivo.
+    /// Clear the entire archive.
     EmptyArchive,
-    /// Leer ficheros del proyecto en otro hilo.
+    /// Read project files on a background thread.
     FilesJob(crate::filetree::Job),
-    /// Volver a mirar la carpeta del panel activo y releer ya.
+    /// Re-check the active pane's folder and refresh immediately.
     FilesSync,
-    /// Abrir un fichero del árbol (en el visor o con su app), o enseñarlo en el Finder.
+    /// Open a file from the tree (in the viewer or its default app), or reveal it in Finder.
     OpenFile(PathBuf),
     RevealFile(PathBuf),
-    /// Se ha soltado una fila del árbol fuera de la barra: su ruta, donde haya caído.
+    /// A tree row was dropped outside the sidebar: insert/handle its path at the drop target.
     DropFile(PathBuf),
 }
 
-/// Lo más estrecha y lo más ancha que se queda la barra al arrastrar su borde, en puntos.
+/// Minimum and maximum sidebar width when dragging its edge, in points.
 const MIN_W: f32 = 220.0;
 const MAX_W: f32 = 560.0;
-/// Arrastrando el borde por debajo de `MIN_W`, lo de dentro se va fundiendo hasta desaparecer
-/// aquí (justo tras el botón de plegar): soltarlo a partir de ahí la pliega.
+/// When dragging below `MIN_W`, the inner content fades out until gone at this width
+/// (right after the collapse button): releasing at or below this collapses the sidebar.
 const CLOSE_W: f32 = 110.0;
 
-/// Ancho de la barra abierta, en píxeles: el que se le dio arrastrando su borde (`chosen`, en
-/// puntos) o, sin él, uno a la medida de la letra.
+/// Expanded sidebar width in pixels: either the user-dragged width (`chosen`, in points) or a
+/// font-proportional default.
 pub fn width(fonts: &Fonts, scale: f32, chosen: Option<f32>) -> f32 {
     match chosen {
         Some(pt) => (pt * scale).clamp(MIN_W * scale, MAX_W * scale).round(),
@@ -187,13 +185,13 @@ pub fn width(fonts: &Fonts, scale: f32, chosen: Option<f32>) -> f32 {
     }
 }
 
-/// Cuánto se ve lo de dentro con la barra a `w` píxeles: entero desde `MIN_W`, nada en `CLOSE_W`.
+/// Visibility of the inner content at `w` pixels: 1 at `MIN_W`, 0 at `CLOSE_W`.
 fn presence(w: f32, scale: f32) -> f32 {
     ((w - CLOSE_W * scale) / ((MIN_W - CLOSE_W) * scale)).clamp(0.0, 1.0)
 }
 
-/// Ancho y opacidad del contenido tras el borde. Al soltar por debajo del mínimo seguimos
-/// con el mismo fundido del arrastre, tanto si se pliega como si vuelve al mínimo.
+/// Width and opacity of the content behind the edge. On release below the minimum, continue the
+/// same drag fade whether collapsing or snapping back to the minimum.
 fn content_layout(visible: f32, scale: f32, sliding: Option<f32>) -> (f32, f32) {
     let min = (MIN_W * scale).round();
     match sliding {
@@ -203,17 +201,17 @@ fn content_layout(visible: f32, scale: f32, sliding: Option<f32>) -> (f32, f32) 
     }
 }
 
-/// Arrastrando el borde derecho de la barra.
+/// Active drag of the sidebar's right edge.
 #[derive(Clone, Copy, Debug)]
 pub struct Resize {
-    /// Dónde se agarró, respecto al borde.
+    /// Pointer grab offset relative to the edge.
     grab: f32,
-    /// El ancho que lleva, en píxeles: sigue al ratón también por debajo de `MIN_W`.
+    /// Current width in pixels: follows the pointer even below `MIN_W`.
     pub live: f32,
 }
 
-/// El botón de plegar y desplegar: justo después de los botones de la ventana (`inset`), del
-/// alto de los de la barra de pestañas.
+/// Collapse/expand button: immediately after the window buttons (`inset`), matching the tab bar
+/// button height.
 pub fn toggle_rect(fonts: &Fonts, scale: f32, inset: f32) -> Rect {
     let h = crate::draw::bar_height(fonts, scale);
     let margin = (4.0 * scale).round();
@@ -221,8 +219,8 @@ pub fn toggle_rect(fonts: &Fonts, scale: f32, inset: f32) -> Rect {
     Rect::new(inset, margin, side, side)
 }
 
-/// Abierta al abrir cada ventana, salvo en las medidas del banco de pruebas (cada ejecución
-/// tiene que empezar igual). `MIDTERM_SIDEBAR=1` o `0` lo decide.
+/// Open on every new window, except during benchmark runs (every run must start identically).
+/// `MIDTERM_SIDEBAR=1` or `0` overrides it.
 pub fn open_by_default() -> bool {
     match std::env::var("MIDTERM_SIDEBAR") {
         Ok(v) => v == "1",
@@ -230,8 +228,8 @@ pub fn open_by_default() -> bool {
     }
 }
 
-/// El botón de plegar (`open`) o desplegar. `badge`: un punto de color en su esquina, para
-/// lo que espera en la barra plegada.
+/// Draws the collapse (`open`) or expand toggle. `badge`: colored dot in its corner indicating
+/// waiting agents while collapsed.
 pub fn draw_toggle(ctx: &mut Ctx, r: Rect, open: bool, over: bool, badge: Option<Color>) {
     let theme = ctx.theme;
     let s = ctx.scale;
@@ -257,43 +255,43 @@ pub fn draw_toggle(ctx: &mut Ctx, r: Rect, open: bool, over: bool, badge: Option
 
 pub struct Sidebar {
     pub open: bool,
-    /// El ancho que se le dio arrastrando su borde, en puntos (sin él, `width` elige).
+    /// Width set by dragging its edge, in points (when `None`, `width` picks a default).
     pub chosen: Option<f32>,
-    /// Se está arrastrando su borde.
+    /// Active edge drag state.
     pub resize: Option<Resize>,
-    /// Abriéndose o cerrándose (`rect` es lo que se ve ya): el ancho que tiene abierta. Lo de
-    /// dentro va a ese ancho, tras el borde, y se funde, como al estrecharla arrastrando.
+    /// Opening or closing animation (`rect` is the currently visible portion): target open width.
+    /// Inner content lays out at this width behind the edge and fades, matching narrow drags.
     pub sliding: Option<f32>,
-    /// El ratón está sobre su borde (se resalta: se puede agarrar).
+    /// Pointer is hovering over the resize edge (highlighted as draggable).
     pub edge_hover: bool,
-    /// Tiene el teclado (se le ha hecho clic o se ha llegado con ⇧⌘A).
+    /// Holds keyboard focus (clicked or focused via ⇧⌘A).
     pub focused: bool,
     list: SmartPane,
     query: String,
-    /// Lo que se escribe va al buscador.
+    /// Typed text goes to the search box.
     searching: bool,
     filter: Filter,
     hits: Vec<(Rect, Hit)>,
     hover: Option<Hit>,
-    /// Dónde está la lista (lo de dentro lo atiende ella).
+    /// Bounds of the list area (handled by the active list view).
     list_rect: Rect,
-    /// Filas que entran o salen al buscar o filtrar, por panel (y las que ya se quedaron).
+    /// Per-pane fade state for rows entering or leaving on search/filter (plus settled ones).
     fades: Vec<(usize, Fade)>,
-    /// El aviso de que nada coincide.
+    /// Fade state for the empty-results notice.
     empty: Fade,
-    /// El último frame pilló algo a medio camino: hace falta al menos otro.
+    /// Last frame caught a transition mid-flight: at least one more frame is needed.
     moving: bool,
-    /// El ratón está sobre el botón de desplegar (con la barra plegada lo dibuja la App).
+    /// Pointer is hovering over the expand toggle (drawn by App while collapsed).
     pub toggle_hover: bool,
     view: View,
     archived: archived::List,
-    /// Se ha pulsado una vez la papelera: otro clic, sin salir de ella, borra todo.
+    /// Trash button clicked once: a second click without leaving clears everything.
     armed: bool,
-    /// La cuenta con el detalle abierto.
+    /// Account whose detail popover is pinned open.
     account: Option<Agent>,
     strip: accounts::Strip,
     tree: tree::Tree,
-    /// El fichero abierto en el visor (se resalta en el árbol).
+    /// File currently open in the viewer (highlighted in the tree).
     pub open_file: Option<PathBuf>,
 }
 
@@ -333,8 +331,8 @@ impl Sidebar {
         }
     }
 
-    /// Pasa a `view` o, si ya está en ella, vuelve a los agentes (lo buscado se borra: es de la
-    /// otra lista).
+    /// Switches to `view`, or back to agents if already active (clears the search query since it
+    /// belongs to the previous list).
     fn switch_view(&mut self, view: View) -> Intent {
         self.view = if self.view == view { View::Agents } else { view };
         self.query.clear();
@@ -350,28 +348,28 @@ impl Sidebar {
         }
     }
 
-    /// Vuelve a los agentes si está viendo las archivadas (ya no queda ninguna).
+    /// Returns to agents if currently viewing archived conversations (e.g. when none remain).
     pub fn show_agents(&mut self) {
         if self.view == View::Archived {
             self.switch_view(View::Archived);
         }
     }
 
-    // ───────────────────────── Ficheros ─────────────────────────
+    // ───────────────────────── Files ─────────────────────────
 
-    /// Está enseñando los ficheros.
+    /// Whether the files view is currently visible.
     pub fn files_shown(&self) -> bool {
         self.open && self.view == View::Files
     }
 
-    /// ⇧⌘E: a los ficheros o, si ya se ven, de vuelta a los agentes.
+    /// ⇧⌘E: switches to files, or back to agents if already shown.
     pub fn toggle_files(&mut self) -> Intent {
         self.account = None;
         self.switch_view(View::Files)
     }
 
-    /// El árbol sigue al panel activo, que está en `cwd` (ver `tree::Tree::sync`). Solo mientras
-    /// se ven los ficheros.
+    /// Keeps the tree synced to the active pane's `cwd` (see `tree::Tree::sync`). Only active
+    /// while the files view is shown.
     pub fn files_sync(&mut self, cwd: Option<&Path>, force: bool, now: Instant) -> Option<crate::filetree::Job> {
         if !self.files_shown() {
             return None;
@@ -379,7 +377,7 @@ impl Sidebar {
         self.tree.sync(cwd, force, now)
     }
 
-    /// Cuándo toca repasar los ficheros que se ven.
+    /// Next time the visible files should be refreshed.
     pub fn files_due(&self) -> Option<Instant> {
         self.files_shown().then(|| self.tree.due()).flatten()
     }
@@ -388,12 +386,12 @@ impl Sidebar {
         self.tree.expects(gen)
     }
 
-    /// Lo leído en otro hilo: si hay que repintar y, si se pidió algo mientras, lo siguiente.
+    /// Applies a background file read: returns whether to redraw and any queued follow-up job.
     pub fn files_loaded(&mut self, l: crate::filetree::Loaded, now: Instant) -> (bool, Option<crate::filetree::Job>) {
         self.tree.loaded(l, now)
     }
 
-    /// La carpeta del árbol.
+    /// Root folder of the file tree.
     pub fn files_root(&self) -> Option<&Path> {
         self.tree.root()
     }
@@ -409,27 +407,27 @@ impl Sidebar {
         }
     }
 
-    /// Se ha pulsado una fila del árbol y no se ha soltado (un clic o el principio de arrastrarla).
+    /// A tree row is pressed and not yet released (either a click or the start of a drag).
     pub fn holding(&self) -> bool {
         self.tree.holding()
     }
 
-    /// Arrastrando una fila del árbol.
+    /// Actively dragging a tree row.
     pub fn dragging(&self) -> bool {
         self.tree.dragging()
     }
 
-    /// El ratón se mueve con una fila pulsada. true si hay que repintar.
+    /// Pointer moved while holding a tree row. Returns `true` if a redraw is needed.
     pub fn drag_move(&mut self, x: f32, y: f32, scale: f32) -> bool {
         self.tree.drag_move(x, y, scale)
     }
 
-    /// Una fila pulsada que no recibió el soltar: se olvida.
+    /// Drops a pending row press that never received a release event.
     pub fn cancel_hold(&mut self) {
         self.tree.cancel_press();
     }
 
-    /// Se suelta el botón con una fila pulsada. `inside`: sobre la barra.
+    /// Mouse button released while holding a tree row. `inside`: whether over the sidebar.
     pub fn release(&mut self, inside: bool) -> Intent {
         let a = self.tree.release(inside);
         self.tree_intent(a)
@@ -444,17 +442,17 @@ impl Sidebar {
         }
     }
 
-    /// Suelta el teclado (lo buscado se queda, filtrando).
+    /// Releases keyboard focus (the search query stays active as a filter).
     pub fn blur(&mut self) {
         self.account = None;
         self.focused = false;
         self.searching = false;
-        // Sin el teclado, lo resaltado es el agente que tienes delante, no la última fila elegida.
+        // Without keyboard focus, highlight the active agent rather than the last selected row.
         self.list.clear_selection();
     }
 
-    /// El agente pasa el filtro y la búsqueda (sin distinguir mayúsculas: de qué va, la carpeta,
-    /// quién es o lo que está haciendo).
+    /// Whether the agent passes the active filter and search query (case-insensitive over topic,
+    /// project folder, agent name, or status message).
     fn keeps_with(&self, a: &AgentRow, q: &str) -> bool {
         let st = a.status.state;
         let shown = match self.filter {
@@ -475,14 +473,14 @@ impl Sidebar {
                 .any(|s| s.to_lowercase().contains(q)))
     }
 
-    /// Dónde va el cursor del buscador, si es él quien recibe el teclado: tras tantos bytes de
-    /// lo buscado (para que parpadee como el del terminal).
+    /// Caret position in the search box when it has keyboard input (byte offset at end of query,
+    /// so it blinks like the terminal cursor).
     pub fn caret(&self) -> Option<usize> {
         (self.open && self.focused && self.searching).then_some(self.query.len())
     }
 
-    /// Alguna fila está entrando o saliendo (o el último frame la pilló a medio camino): hace
-    /// falta otro frame.
+    /// Whether any row is transitioning in or out (or the last frame caught one mid-flight),
+    /// requiring another frame.
     pub fn animating(&self, now: Instant) -> bool {
         self.moving || self.unsettled(now)
     }
@@ -491,8 +489,8 @@ impl Sidebar {
         !self.empty.settled(now) || self.fades.iter().any(|(_, f)| !f.settled(now))
     }
 
-    /// Cuánto se ve ahora cada agente de `agents`. Los que pasan a cumplir o a dejar de cumplir
-    /// el filtro o la búsqueda empiezan a entrar o a salir; los nuevos salen ya en su sitio.
+    /// Computes current visibility for each agent in `agents`. Rows whose filter/search match
+    /// changes start fading in or out; brand-new rows appear settled in place.
     fn track(&mut self, agents: &[AgentRow], now: Instant) -> Vec<Vis> {
         self.fades.retain(|(pane, _)| agents.iter().any(|a| a.pane == *pane));
         let q = self.query.trim().to_lowercase();
@@ -514,7 +512,7 @@ impl Sidebar {
         self.list.reset_selection();
         self.archived.reset();
         self.tree.reset();
-        // Buscando ficheros: hace falta la lista de todos.
+        // Searching files: need the full file list.
         if self.view == View::Files && !self.query.trim().is_empty() {
             if let Some(job) = self.tree.list_job(Instant::now()) {
                 return Intent::FilesJob(job);
@@ -523,7 +521,7 @@ impl Sidebar {
         Intent::Redraw
     }
 
-    // ───────────────────────── Teclado ─────────────────────────
+    // ───────────────────────── Keyboard ─────────────────────────
 
     pub fn key(&mut self, ev: &KeyEvent, mods: ModifiersState) -> Intent {
         let named = match &ev.logical_key {
@@ -544,7 +542,7 @@ impl Sidebar {
         if self.account.is_some() {
             return Intent::None;
         }
-        // ← → cambian de filtro (también buscando: el buscador siempre escribe al final).
+        // ← → switch filters (even while searching: the search box always appends at the end).
         if let (Some(NamedKey::ArrowLeft | NamedKey::ArrowRight), View::Agents) = (named, self.view) {
             let n = FILTERS.len();
             let i = FILTERS.iter().position(|f| *f == self.filter).unwrap_or(0);
@@ -572,7 +570,7 @@ impl Sidebar {
                     }
                     return self.changed();
                 },
-                // ↑ ↓ ⏎ siguen moviéndose por la lista.
+                // ↑ ↓ ⏎ continue navigating the list.
                 Some(
                     NamedKey::ArrowUp
                     | NamedKey::ArrowDown
@@ -592,13 +590,13 @@ impl Sidebar {
             }
         }
         if named == Some(NamedKey::Escape) {
-            // Viendo las archivadas o los ficheros, se vuelve a los agentes.
+            // In archived or files view, Esc returns to agents.
             return match self.view {
                 View::Agents => Intent::Unfocus,
                 v => self.switch_view(v),
             };
         }
-        // «/» abre el buscador, como en tantas listas.
+        // "/" opens the search box, as in many list UIs.
         if text_mods && ev.key_without_modifiers().as_ref() == Key::Character("/") {
             self.searching = true;
             return Intent::Redraw;
@@ -616,8 +614,8 @@ impl Sidebar {
         }
     }
 
-    /// Atajos con ⌘ de la barra enfocada: ⌘⌫ borra la búsqueda (⌘F busca en el panel, y los
-    /// agentes, ⇧⌘F). `None`: son de la App.
+    /// ⌘ shortcuts while the sidebar is focused: ⌘⌫ clears the search (⌘F searches the pane,
+    /// while ⇧⌘F searches agents). Returns `None` to let the App handle it.
     pub fn cmd_key(&mut self, ev: &KeyEvent) -> Option<Intent> {
         if ev.logical_key == Key::Named(NamedKey::Backspace) {
             self.query.clear();
@@ -626,13 +624,13 @@ impl Sidebar {
         None
     }
 
-    /// Abre el buscador de agentes (⇧⌘F).
+    /// Opens the agents search box (⇧⌘F).
     pub fn focus_search(&mut self) {
         self.account = None;
         self.searching = true;
     }
 
-    /// Texto (método de entrada, pegado) para el buscador. `None` si no lo está escribiendo.
+    /// Inserts text (IME or paste) into the search box. Returns `None` if not currently searching.
     pub fn type_text(&mut self, s: &str) -> Option<Intent> {
         if !self.searching {
             return None;
@@ -641,20 +639,20 @@ impl Sidebar {
         Some(self.changed())
     }
 
-    // ───────────────────────── Ratón ─────────────────────────
+    // ───────────────────────── Mouse ─────────────────────────
 
     fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
         self.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, h)| *h)
     }
 
-    /// Clic en (`x`, `y`); `cmd`: con ⌘ pulsado.
+    /// Click at (`x`, `y`); `cmd`: whether ⌘ is held.
     pub fn press(&mut self, x: f32, y: f32, cmd: bool) -> Intent {
         let hit = self.hit_at(x, y);
         if hit != Some(Hit::AccountDetail) {
             self.account = None;
         }
         match hit {
-            // El detalle sale al pasar por encima: el clic solo la trae entera a la vista.
+            // The detail card opens on hover: clicking just scrolls the account fully into view.
             Some(Hit::Account(a)) => {
                 self.strip.show(a);
                 self.focused = true;
@@ -739,7 +737,7 @@ impl Sidebar {
         }
     }
 
-    /// Clic central: en un agente de la lista, archivarlo.
+    /// Middle-click: archives the agent under the pointer.
     pub fn middle_press(&mut self, x: f32, y: f32) -> Intent {
         if self.view != View::Agents || self.hit_at(x, y).is_some() || !self.list_rect.contains(x, y) {
             return Intent::None;
@@ -750,12 +748,12 @@ impl Sidebar {
         }
     }
 
-    /// Ratón encima: devuelve si hay que repintar y el cursor.
+    /// Pointer move: returns whether a redraw is needed and the cursor icon.
     pub fn mouse_move(&mut self, x: f32, y: f32) -> (bool, CursorIcon) {
         let hit = self.hit_at(x, y);
         let mut changed = hit != self.hover;
         self.hover = hit;
-        // La papelera se desarma en cuanto el ratón sale de ella.
+        // Disarm the trash confirmation as soon as the pointer leaves it.
         if hit != Some(Hit::EmptyArchive) && std::mem::take(&mut self.armed) {
             changed = true;
         }
@@ -792,25 +790,26 @@ impl Sidebar {
             | std::mem::take(&mut self.edge_hover)
     }
 
-    // ───────────────────────── Ancho ─────────────────────────
+    // ───────────────────────── Width ─────────────────────────
 
-    /// Agarra el borde, que está en `edge`, con el ratón en `x`.
+    /// Grabs the resize edge at `edge` with the pointer at `x`.
     pub fn start_resize(&mut self, x: f32, edge: f32) {
         self.leave();
         self.account = None;
         self.resize = Some(Resize { grab: x - edge, live: edge });
     }
 
-    /// El borde agarrado sigue al ratón (`x`) hasta `room`, lo más ancha que cabe; por debajo del
-    /// mínimo también, para ir fundiendo lo de dentro. true si ha cambiado el ancho.
+    /// Moves the grabbed edge with the pointer (`x`) up to `room` (max available space), and also
+    /// below the minimum so inner content fades out. Returns `true` if width changed.
     pub fn drag_resize(&mut self, x: f32, scale: f32, room: f32) -> bool {
         let Some(r) = self.resize.as_mut() else { return false };
         let live = (x - r.grab).min((MAX_W * scale).min(room)).max(1.0).round();
         std::mem::replace(&mut r.live, live) != live
     }
 
-    /// Suelta el borde. true si lo de dentro ya se había fundido del todo: hay que plegarla (y al
-    /// abrirla vuelve con el ancho de antes). Si no, se queda el nuevo, como poco el mínimo.
+    /// Releases the edge. Returns `true` if inner content had completely faded out, meaning the
+    /// sidebar should collapse (reopening restores the prior width). Otherwise saves the new width,
+    /// clamped to at least the minimum.
     pub fn end_resize(&mut self, scale: f32) -> bool {
         let Some(r) = self.resize.take() else { return false };
         if presence(r.live, scale) == 0.0 {
@@ -820,8 +819,8 @@ impl Sidebar {
         false
     }
 
-    /// Rueda o gesto en (`x`, `y`): sobre la fila de cuentas la desplaza de lado; en el resto,
-    /// la lista. true si se ha movido algo.
+    /// Scroll wheel or gesture at (`x`, `y`): scrolls the account strip horizontally when over it,
+    /// otherwise scrolls the list. Returns `true` if anything moved.
     pub fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
         if let Some(moved) = self.strip.wheel(x, y, dx, dy) {
             return moved;
@@ -833,11 +832,11 @@ impl Sidebar {
         }
     }
 
-    // ───────────────────────── Dibujo ─────────────────────────
+    // ───────────────────────── Drawing ─────────────────────────
 
-    /// Dibuja la barra en `rect` (desde arriba de la ventana). `inset`: dónde acaban los botones
-    /// de la ventana. `data`: con todos los agentes; los que no pasan el filtro o la búsqueda se
-    /// funden al salir (y al volver). `archived`: las conversaciones archivadas.
+    /// Draws the sidebar in `rect` (from the top of the window). `inset`: right edge of the window
+    /// buttons. `data`: all agents; rows filtered out fade out (and back in). `archived`: archived
+    /// conversations.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -853,10 +852,10 @@ impl Sidebar {
         let theme = ctx.theme;
         let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
         let line = s.round().max(1.0);
-        // Del mismo fondo que la ventana (negro puro en el tema oscuro), sin nada que la separe.
+        // Matches the window chrome background (pure black in dark theme) with no divider.
         let bg = Color([theme.chrome.0[0], theme.chrome.0[1], theme.chrome.0[2], 1.0]);
         ctx.rect(L_TERM, rect, bg);
-        // El borde empieza donde se puede agarrar, bajo los controles fijos de la ventana.
+        // The resize edge starts where it can be grabbed, below the fixed window controls.
         let bar_h = crate::draw::bar_height(ctx.fonts, s);
         let grip = match (self.resize.is_some(), self.edge_hover) {
             (true, _) => Some(crate::draw::Grip::Drag),
@@ -871,26 +870,26 @@ impl Sidebar {
             self.armed = false;
         }
 
-        // Arriba: los botones de la ventana (los pone macOS) y el de plegar.
+        // Top: window traffic lights (placed by macOS) and the collapse toggle.
         self.hits.push((Rect::new(rect.x, rect.y, rect.w - line, bar_h), Hit::Top));
         let tr = toggle_rect(ctx.fonts, s, inset);
         draw_toggle(ctx, tr, true, self.hover == Some(Hit::Toggle), None);
         self.hits.push((tr, Hit::Toggle));
 
-        // Arrastrando el borde por debajo del mínimo, lo de dentro no se estruja: se queda a su
-        // ancho mínimo, se va por la izquierda tras el borde y se funde. Fundido del todo, soltar
-        // la pliega. El botón de plegar no se mueve ni se funde: es lo que quedará.
+        // When dragging below the minimum width, inner content does not squish: it stays at minimum
+        // width, slides off to the left behind the edge, and fades out. Once fully faded, releasing
+        // collapses it. The collapse button neither moves nor fades: it stays behind.
         let (full, alpha) = content_layout(rect.w, s, self.sliding.filter(|_| self.resize.is_none()));
         let rect = Rect::new(rect.x + rect.w - full, rect.y, full, rect.h);
         let inside = ctx.frame.mark();
 
-        // La cabecera (`header`): sesión y proyecto nuevos, el buscador y los filtros.
+        // Header (`header`): new session and project buttons, search box, and filters.
         let top = self.draw_header(ctx, rect, bar_h + ch * 0.35, data, archived.len(), bg);
-        // Medidas del pie (y de la fila de cuentas).
+        // Footer (and account strip) metrics.
         let pad = (cw * 1.0).round();
         let hh = (ch * 1.7).round();
 
-        // La lista, entre la cabecera y el pie. El pie y la fila de cuentas, del mismo alto.
+        // List between header and footer. Footer and account strip share the same height.
         let fh = (ch * 2.2).round();
         let foot = Rect::new(rect.x, (rect.y + rect.h - fh).max(top), rect.w - line, fh);
         let row_h = if accounts.is_empty() || foot.y - top < 2.0 * fh { 0.0 } else { fh };
@@ -901,8 +900,8 @@ impl Sidebar {
             View::Agents => {
                 let vis = self.track(data.agents, data.now);
                 self.list.draw_list(ctx, body, self.focused && !self.searching, data, bg, &vis);
-                // Hay agentes, pero ninguno pasa el filtro o la búsqueda: lo dice, fundiéndose con
-                // las filas que se van o que vuelven.
+                // Agents exist, but none match the filter or search: show notice, cross-fading
+                // with rows leaving or returning.
                 self.empty.toward(!vis.iter().any(|v| v.live), data.now);
                 let alpha = Vis { amount: self.empty.amount(data.now), live: false }.alpha();
                 if !data.agents.is_empty() && alpha > 0.0 {
@@ -924,9 +923,8 @@ impl Sidebar {
             },
         }
 
-        // Abajo, tapando lo que se salga de la lista: los botones de las otras vistas (los
-        // ficheros y las archivadas, con cuántas hay), encendidos mientras se ven, alineados con
-        // el buscador.
+        // Bottom bar, masking list overflow: buttons for the other views (files and archived, with
+        // count), highlighted when active and aligned with the search box.
         ctx.rect(L_PANE_UI, foot, bg);
         ctx.frame.rect(L_PANE_UI, foot.x, foot.y, foot.w, line, theme.border);
         let fb = Rect::new(rect.x + pad, foot.y + ((fh - hh) / 2.0).round(), foot.w - 2.0 * pad, hh);
@@ -950,10 +948,10 @@ impl Sidebar {
             return;
         }
 
-        // Qué hace cada botón.
+        // Button tooltips.
         let tip = match self.hover {
             Some(Hit::Toggle) => Some((tr, t(S::SideHide), "⇧⌘A")),
-            // Sin nombre cuando no cabe: entonces lo dice al pasar el ratón.
+            // Label is hidden when too narrow: show it on hover instead.
             Some(Hit::NewProject) => {
                 self.rect_of(Hit::NewProject).filter(|r| r.w < r.h * 1.5).map(|r| (r, t(S::SideNewProject), ""))
             },
@@ -961,8 +959,8 @@ impl Sidebar {
                 let label = if self.armed { S::SideEmptyConfirm } else { S::SideEmptyArchive };
                 self.rect_of(Hit::EmptyArchive).map(|r| (r, t(label), ""))
             },
-            // Encima de los botones de abajo: debajo se saldría de la ventana (`draw_tooltip` lo pone
-            // a 6 pt bajo lo que se le da).
+            // Above the bottom buttons: below would clip outside the window (`draw_tooltip` places
+            // it 6 pt beneath the given rect).
             Some(Hit::Archive | Hit::Files) => {
                 let (b, view, show, keys) = if self.hover == Some(Hit::Files) {
                     (files_b, View::Files, S::SideShowFiles, "⇧⌘E")
@@ -991,8 +989,8 @@ impl Sidebar {
         self.hits.iter().find(|(_, h)| *h == hit).map(|(r, _)| *r)
     }
 
-    /// Un botón de abajo: el icono, el nombre y, si hay, una cuenta a la derecha. Encendido
-    /// mientras se ve su vista.
+    /// Bottom bar button: icon, label, and optional count on the right. Highlighted while its view
+    /// is active.
     #[allow(clippy::too_many_arguments)]
     fn foot_button(&mut self, ctx: &mut Ctx, b: Rect, icon: Icon, label: &str, count: &str, hit: Hit, view: View) {
         let theme = ctx.theme;
@@ -1039,11 +1037,11 @@ mod tests {
         let scale = 2.0;
         let min = MIN_W * scale;
         let close = CLOSE_W * scale;
-        // Al cerrarse no reaparece lo que ya no se veía al soltar.
+        // Closing never brings back content that was already faded out on release.
         for w in [close, close / 2.0, 1.0] {
             assert_eq!(content_layout(w, scale, Some(close)), (min, 0.0));
         }
-        // Al volver al mínimo parte de la misma posición y opacidad.
+        // Snapping back to minimum starts from the same position and opacity.
         let half = (min + close) / 2.0;
         assert_eq!(content_layout(half, scale, None), content_layout(half, scale, Some(min)));
         assert_eq!(content_layout(half, scale, Some(min)), (min, 0.25));
@@ -1054,18 +1052,18 @@ mod tests {
     fn dragging_the_edge_closes_it_only_once_faded() {
         let s = 2.0;
         let mut bar = Sidebar::new();
-        // Entre el mínimo y donde se pliega: lo de dentro a medio fundir; al soltar, el mínimo.
+        // Between minimum and collapse threshold: content half-faded; releasing snaps to minimum.
         bar.start_resize(600.0, 600.0);
         assert!(bar.drag_resize(330.0, s, 2000.0));
         assert!((presence(330.0, s) - 0.5).abs() < 1e-6);
         assert!(!bar.end_resize(s));
         assert_eq!(bar.chosen, Some(MIN_W));
-        // Fundido del todo: se pliega y se queda con el ancho de antes.
+        // Fully faded: collapses and keeps the previous width.
         bar.start_resize(600.0, 600.0);
         bar.drag_resize(2.0 * CLOSE_W, s, 2000.0);
         assert!(bar.end_resize(s));
         assert_eq!(bar.chosen, Some(MIN_W));
-        // Hacia fuera, hasta lo que cabe (el ancho se guarda en puntos).
+        // Dragging wider, clamped to available space (width stored in points).
         bar.start_resize(605.0, 600.0);
         bar.drag_resize(5000.0, s, 900.0);
         assert_eq!(bar.resize.map(|r| r.live), Some(900.0));

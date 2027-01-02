@@ -1,7 +1,13 @@
 import { expect, test } from "bun:test";
 
 const root = new URL("../web/", import.meta.url);
-const pages = ["index.html", "es.html", "manual.html", "manual.es.html"];
+const pages = [
+  "index.html",
+  "es.html",
+  "manual.html",
+  "manual.es.html",
+  "tour/index.html",
+];
 const origin = "https://midterm.invalid/";
 
 async function readPage(name) {

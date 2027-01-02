@@ -1,4 +1,4 @@
-//! Avisos nativos de Windows con el mismo identificador que el acceso directo.
+//! Native Windows toast notifications using the same AppUserModelID as the shortcut.
 use ::windows::core::{Result, HSTRING};
 use ::windows::Data::Xml::Dom::XmlDocument;
 use ::windows::Foundation::TypedEventHandler;

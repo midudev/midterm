@@ -17,8 +17,8 @@ async function run(name, args) {
   if (!ok) process.exitCode = 1;
 }
 
-// En la primera compilación un solo Cargo puede repartir todas las dependencias entre
-// los núcleos. Si ya hay artefactos, en macOS solapamos WebKit y las pruebas unitarias.
+// On the first build a single Cargo instance can spread all dependencies across cores.
+// If build artifacts already exist, overlap WebKit and unit tests on macOS.
 const debug = join(Bun.env.CARGO_TARGET_DIR || "target", "debug");
 const rust =
   process.platform === "darwin" && existsSync(debug)

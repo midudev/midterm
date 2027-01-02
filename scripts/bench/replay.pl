@@ -1,7 +1,7 @@
 #!/usr/bin/perl
-# Reproducción sintética y determinista de una sesión de uso real (~45 s): prompts, listados,
-# un diff con colores, un agente tipo Claude Code (spinner + texto que llega a trozos, con
-# ráfagas), una compilación ruidosa y una TUI en pantalla alternativa.
+# Synthetic, deterministic replay of a real usage session (~45 s): prompts, directory listings,
+# a colored diff, a Claude Code-like agent (spinner + chunked text with bursts),
+# a noisy build, and a TUI on the alternate screen.
 use Time::HiRes qw(sleep); $| = 1;
 open(my $f, '<', $ARGV[0]) or die; my @src; while (<$f>) { push @src, $_; last if @src >= 6000 } close $f;
 my $k = 0; sub line { $src[$k++ % @src] }
@@ -9,7 +9,7 @@ sub prompt { print "\033[38;5;39m~/Dev/midterm\033[0m \033[38;5;208mmain\033[0m 
 prompt('ls -la src'); printf "-rw-r--r--  1 midu  staff  %6d 15 nov 19:%02d \033[38;5;%dm%s.rs\033[0m\r\n", 1000 + $_ * 977 % 90000, $_ % 60, 33 + $_ % 6, "modulo$_" for 1 .. 40;
 prompt('git diff'); for (1 .. 400) { my $l = line(); chomp $l; my $c = $_ % 7 == 0 ? 31 : $_ % 5 == 0 ? 32 : 0; print "\033[${c}m", ($c == 31 ? '-' : $c == 32 ? '+' : ' '), $l, "\033[0m\r\n" }
 prompt('claude'); my @sp = qw(✶ ✸ ✹ ✺ ✹ ✷);
-for my $i (1 .. 250) {   # 20 s de agente: spinner cada 80 ms, una línea de texto cada 5 pasos, una ráfaga cada 60
+for my $i (1 .. 250) {   # 20 s of agent: spinner every 80 ms, one line of text every 5 steps, a burst every 60
     if ($i % 60 == 0) { print "\r\033[2K"; print "  ", line() =~ s/\n/\r\n/r for 1 .. 80 }
     elsif ($i % 5 == 0) { my $l = line(); chomp $l; print "\r\033[2K\033[38;5;250m⏺ $l\033[0m\r\n" }
     printf "\r\033[2K\033[38;5;208m%s\033[0m Pensando… (%ds · esc para interrumpir)", $sp[$i % 6], $i * 0.08; sleep 0.08;

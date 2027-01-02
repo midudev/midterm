@@ -1,12 +1,11 @@
-//! Edición a mano en el panel de cambios.
+//! Inline editing in the changes panel.
 //!
-//! El fichero se edita entero en memoria (las líneas del lado nuevo) junto con su alineación con
-//! la versión de git: qué líneas siguen igual, cuáles se han quitado y cuáles se han añadido. Al
-//! empezar es la del propio `git diff`; cada cambio recalcula solo el bloque que toca, así los
-//! demás fragmentos conservan la forma que les dio git. De ahí sale otra vez el `FileDiff` que
-//! dibuja el panel, sin llamar a git ni escribir en disco. Se guarda al terminar (Esc, clic
-//! fuera, cerrar el panel) o con ⌘S, y nunca pisa sin avisar lo que haya cambiado otro (un
-//! agente) mientras tanto.
+//! The entire file is edited in memory (the new-side lines) together with its alignment against
+//! the git version: which lines stayed equal, which were removed, and which were added. Initially
+//! this comes from `git diff` itself; each edit only recomputes the touched block, so untouched
+//! hunks keep the exact shape git gave them. From that we rebuild the `FileDiff` drawn by the
+//! panel without invoking git or writing to disk. Saves happen on exit (Esc, click outside,
+//! closing the panel) or on ⌘S, and never silently overwrite external changes (e.g. from an agent).
 
 use std::collections::HashMap;
 use std::io::{self, Read, Seek, Write};
@@ -18,11 +17,11 @@ use unicode_width::UnicodeWidthChar;
 use crate::diff::{EditHunk, EditLine, FileDiff, Kind, Status};
 use crate::source::Source;
 
-/// Columnas de un tabulador (las mismas con las que dibuja el panel).
+/// Tab width in columns (matching how the panel draws tabs).
 pub const TAB: usize = 4;
-/// Líneas de contexto alrededor de cada cambio, como `git diff -U3`.
+/// Context lines around each change, matching `git diff -U3`.
 const CONTEXT: usize = 3;
-/// Celdas, como mucho, de la tabla de la subsecuencia común (si no, se quita y se añade todo).
+/// Maximum cells in the LCS table (above this, delete all old and insert all new).
 const MAX_LCS: usize = 1 << 20;
 const MAX_UNDO: usize = 1000;
 
@@ -34,15 +33,15 @@ pub enum SaveMode {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Op {
-    /// La línea sigue igual (avanza en los dos lados).
+    /// Line is unchanged (advances both sides).
     Eq,
-    /// Solo está en la versión de git.
+    /// Present only in the git version.
     Del,
-    /// Solo está en la editada.
+    /// Present only in the edited version.
     Ins,
 }
 
-/// Posición en el texto: línea (desde 0) y byte dentro de ella.
+/// Position in the text: 0-based line and byte offset within it.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
 pub struct Pos {
     pub line: usize,
@@ -63,14 +62,14 @@ pub enum Motion {
     WordRight,
     Up(usize),
     Down(usize),
-    /// Al primer carácter que no es espacio; si ya está ahí, al principio.
+    /// To the first non-whitespace character; if already there, to column 0.
     LineStart,
     LineEnd,
     FileStart,
     FileEnd,
 }
 
-/// Cómo se agrupan los cambios para deshacerlos: lo escrito seguido en una línea va junto.
+/// How edits are grouped for undo: consecutive typing on one line is merged.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Group {
     Type,
@@ -82,7 +81,7 @@ struct Step {
     at: usize,
     removed: Vec<String>,
     inserted: Vec<String>,
-    /// Los saltos de `removed` y de `inserted` (ver `Edit::crlf`).
+    /// Line endings of `removed` and `inserted` (see `Edit::crlf`).
     removed_crlf: Vec<bool>,
     inserted_crlf: Vec<bool>,
     before: (Pos, Option<Pos>),
@@ -93,16 +92,16 @@ struct Step {
 
 #[derive(Debug, PartialEq)]
 pub enum StartError {
-    /// El diff no corresponde a lo que hay en disco: hay que recargarlo.
+    /// The diff no longer matches what is on disk: reload required.
     Stale,
-    /// Binario, borrado, demasiado grande o no es UTF-8.
+    /// Binary, deleted, too large, or not valid UTF-8.
     Unsupported,
     Io(String),
 }
 
 #[derive(Debug, PartialEq)]
 pub enum SaveError {
-    /// Una segunda orden explícita de Guardar confirma esa versión concreta.
+    /// A second explicit Save confirms overwriting that specific version.
     Changed,
     Deleted,
     Io(String),
@@ -120,47 +119,47 @@ enum ExternalVersion {
     Deleted,
 }
 
-/// Se puede editar: tiene lado nuevo y es texto.
+/// Editable: has a new side and is a text file.
 pub fn editable(f: &FileDiff) -> bool {
     f.source.is_some() && !f.binary && f.status != Status::Deleted
 }
 
 pub struct Edit {
     pub path: String,
-    /// La versión de git (lado viejo), que no cambia.
+    /// The git version (old side), immutable.
     old: Vec<String>,
-    /// La editada (lado nuevo). Siempre tiene al menos una línea.
+    /// The edited version (new side). Always has at least one line.
     lines: Vec<String>,
     ops: Vec<Op>,
-    /// Lo que git pone tras `@@ … @@`, por primera línea vieja de cada fragmento.
+    /// What git prints after `@@ … @@`, keyed by each hunk's first old line.
     contexts: HashMap<u32, String>,
-    /// Cómo acaba cada línea de `lines`: con CRLF o solo con LF. Un fichero puede mezclarlos, y
-    /// guardar no tiene que cambiar las líneas que no se han tocado. La última, si no acaba en
-    /// salto, tiene aquí el que llevaría.
+    /// Line ending of each line in `lines`: CRLF or LF only. A file may mix both, and saving
+    /// should not alter untouched lines. If the last line has no newline, this holds what it
+    /// would use.
     crlf: Vec<bool>,
-    /// La última línea acaba en salto.
+    /// Whether the last line ends with a newline.
     eol: bool,
-    /// La última línea acaba en un CR suelto, sin LF.
+    /// Whether the last line ends with a bare CR without LF.
     cr: bool,
-    /// Lo que hay en disco (al empezar o al guardar por última vez).
+    /// Contents on disk (at start or last save).
     base: String,
     pub cur: Pos,
     pub anchor: Option<Pos>,
-    /// Columna a la que vuelve al subir y bajar por líneas más cortas.
+    /// Target column restored when moving vertically across shorter lines.
     goal: Option<usize>,
     undo: Vec<Step>,
     redo: Vec<Step>,
     dirty: bool,
-    /// La versión externa del último aviso. Solo Guardar puede confirmar esa versión.
+    /// External version from the last warning. Only an explicit Save can confirm it.
     conflict: Option<ExternalVersion>,
-    /// Lo que mete ⇥: un tabulador o los espacios que use el fichero.
+    /// What ⇥ inserts: a tab or the file's detected spaces.
     indent: String,
-    /// Cambios desde la última consulta: (línea, cuántas había, cuántas hay).
+    /// Edits since the last query: (line, old count, new count).
     splices: Vec<(usize, usize, usize)>,
 }
 
 impl Edit {
-    /// Empieza a editar el fichero del diff. Comprueba que el diff es de lo que hay en disco.
+    /// Starts editing the diff's file. Verifies the diff still matches what is on disk.
     pub fn start(f: &FileDiff, root: &Path) -> Result<Edit, StartError> {
         let Some(src) = f.source.as_ref().filter(|_| editable(f)) else { return Err(StartError::Unsupported) };
         let bytes = std::fs::read(root.join(&f.path)).map_err(|e| StartError::Io(e.to_string()))?;
@@ -172,7 +171,7 @@ impl Edit {
         let mut ops = Vec::with_capacity(lines.len() + f.removed as usize);
         let mut old = Vec::with_capacity(lines.len());
         let mut contexts = HashMap::new();
-        // Índice (desde 0) de la siguiente línea nueva por alinear.
+        // 0-based index of the next new-side line to align.
         let mut next = 0usize;
         for h in &f.hunks {
             let first = (h.new_first() as usize).saturating_sub(1).min(lines.len());
@@ -217,8 +216,8 @@ impl Edit {
         Ok(Edit::new(f.path.clone(), old, lines, ops, contexts, base))
     }
 
-    /// Edita un fichero cualquiera (el visor de ficheros): `path` absoluta y lo leído de disco.
-    /// Sin diff, no se duplica el fichero ni se vuelve a alinear al teclear.
+    /// Edits an arbitrary file (file viewer): absolute `path` and disk contents.
+    /// Without a diff, the file is not duplicated or re-aligned while typing.
     pub fn plain(path: String, src: &Source) -> Edit {
         let mut lines: Vec<String> = (1..=src.lines()).map(|n| src.line(n).to_string()).collect();
         if lines.is_empty() {
@@ -260,20 +259,20 @@ impl Edit {
         }
     }
 
-    /// Cuántas líneas tiene lo editado (al menos una).
+    /// Number of lines in the edited buffer (at least one).
     pub fn lines(&self) -> usize {
         self.lines.len()
     }
 
-    /// Lo editado como `Source`, para dibujarlo (todas las líneas acaban en salto).
+    /// Edited buffer as a `Source` for rendering (every line ends with a newline).
     pub fn source(&self, lang: &crate::syntax::Lang) -> Source {
         let mut text = self.lines.join("\n");
         text.push('\n');
         Source::new(text, lang)
     }
 
-    /// Una pulsación suele cambiar un solo tramo. Si hay varios, sus posiciones se refieren
-    /// a versiones intermedias que ya no tenemos: reconstruimos desde el texto final.
+    /// A keystroke usually touches a single range. If there are multiple splices, their indices
+    /// refer to intermediate versions we no longer have, so rebuild from the final text.
     pub fn update_source(&mut self, src: &mut Source, lang: &crate::syntax::Lang) -> bool {
         if self.splices.is_empty() {
             return false;
@@ -289,7 +288,7 @@ impl Edit {
         true
     }
 
-    /// Selecciona de `a` a `b` con el cursor en `b` (una coincidencia del buscador).
+    /// Selects from `a` to `b` with the cursor at `b` (e.g. a search match).
     pub fn select(&mut self, a: Pos, b: Pos) {
         self.anchor = Some(self.clamp(a));
         self.cur = self.clamp(b);
@@ -300,22 +299,22 @@ impl Edit {
         self.lines.get(i).map_or("", String::as_str)
     }
 
-    /// Hay cambios sin guardar.
+    /// Whether there are unsaved changes.
     pub fn dirty(&self) -> bool {
         self.dirty
     }
 
-    /// Lo que había en disco al empezar o al guardar.
+    /// Disk contents at start or last save.
     pub fn base(&self) -> &str {
         &self.base
     }
 
-    /// Lo editado desde la última llamada: (línea, cuántas había, cuántas hay).
+    /// Edits since the last call: (line, old count, new count).
     pub fn take_splices(&mut self) -> Vec<(usize, usize, usize)> {
         std::mem::take(&mut self.splices)
     }
 
-    /// Selección ordenada, si no está vacía.
+    /// Ordered selection range, if non-empty.
     pub fn selection(&self) -> Option<(Pos, Pos)> {
         let a = self.anchor?;
         (a != self.cur).then(|| (a.min(self.cur), a.max(self.cur)))
@@ -331,7 +330,7 @@ impl Edit {
         Pos::new(line, col)
     }
 
-    /// El `FileDiff` de lo editado, con los fragmentos de `f` que no se han tocado tal cual.
+    /// Rebuilt `FileDiff` for the edited buffer, preserving untouched hunks from `f`.
     pub fn file_diff(&self, f: &FileDiff) -> FileDiff {
         let n = self.ops.len();
         let (mut oc, mut nc) = (Vec::with_capacity(n + 1), Vec::with_capacity(n + 1));
@@ -350,7 +349,7 @@ impl Edit {
         }
         oc.push(o);
         nc.push(w);
-        // Cambios a menos de 2 × CONTEXT líneas van en el mismo fragmento, como en git.
+        // Changes within 2 * CONTEXT lines merge into the same hunk, matching git.
         let mut spans: Vec<(usize, usize)> = Vec::new();
         let mut i = 0;
         while i < n {
@@ -388,13 +387,13 @@ impl Edit {
             let new_start = if new_len == 0 { nc[s] } else { nc[s] + 1 } as u32;
             hunks.push(EditHunk { new_start, new_len: new_len as u32, context, lines });
         }
-        // Para el visor, todas las líneas acaban en salto (también una última vacía).
+        // For the viewer, every line ends with a newline (including an empty last line).
         f.edited(self.source(f.lang), hunks)
     }
 
-    // ───────────────────────── Cambios ─────────────────────────
+    // ───────────────────────── Edits ─────────────────────────
 
-    /// Cambia las líneas `a..b` por `with` y vuelve a alinear el bloque de cambios que tocan.
+    /// Replaces lines `a..b` with `with` and re-aligns the touched diff region.
     fn splice(&mut self, a: usize, b: usize, with: Vec<String>, crlf: Vec<bool>) -> (Vec<String>, Vec<bool>) {
         let old_crlf = self.crlf.splice(a..b, crlf).collect();
         if self.ops.is_empty() {
@@ -434,7 +433,7 @@ impl Edit {
         (removed, old_crlf)
     }
 
-    /// Líneas viejas y nuevas antes de `ops[upto]`.
+    /// Old and new line counts before `ops[upto]`.
     fn counts(&self, upto: usize) -> (usize, usize) {
         self.ops[..upto].iter().fold((0, 0), |(o, n), op| match op {
             Op::Eq => (o + 1, n + 1),
@@ -443,8 +442,8 @@ impl Edit {
         })
     }
 
-    /// Cambia las líneas `a..b` por `new` como un paso que se puede deshacer. `crlf`: el salto de
-    /// cada una de las nuevas.
+    /// Replaces lines `a..b` with `new` as an undoable step. `crlf` holds the line ending
+    /// for each new line.
     fn apply(
         &mut self,
         (a, b): (usize, usize),
@@ -477,7 +476,7 @@ impl Edit {
         self.goal = None;
     }
 
-    /// Cambia el texto entre `from` y `to` por `text` y deja el cursor al final.
+    /// Replaces text between `from` and `to` with `text` and leaves the cursor at the end.
     fn replace(&mut self, from: Pos, to: Pos, text: &str, group: Group) {
         let normalized = text.contains('\r').then(|| text.replace("\r\n", "\n").replace('\r', "\n"));
         let text = normalized.as_deref().unwrap_or(text);
@@ -487,7 +486,7 @@ impl Edit {
         let cur = Pos::new(from.line + n - 1, if n == 1 { from.col + last } else { last });
         new[0].insert_str(0, &self.lines[from.line][..from.col]);
         new[n - 1].push_str(&self.lines[to.line][to.col..]);
-        // Los saltos nuevos, como el de la línea en la que se escribe; el último ya estaba.
+        // New line endings match the edited line; the last preserves the ending of `to.line`.
         let mut crlf = vec![self.crlf[from.line]; n];
         crlf[n - 1] = self.crlf[to.line];
         self.apply((from.line, to.line + 1), new, crlf, cur, None, group);
@@ -523,14 +522,14 @@ impl Edit {
         self.selection().unwrap_or((self.cur, self.cur))
     }
 
-    /// Escribe (o pega) `text` en lugar de la selección.
+    /// Types (or pastes) `text` replacing the selection.
     pub fn insert(&mut self, text: &str) {
         let (a, b) = self.sel_or_cur();
         let group = if text.contains(['\n', '\r']) || a != b { Group::Other } else { Group::Type };
         self.replace(a, b, text, group);
     }
 
-    /// Pegado, sugerencia o transformación: un paso propio, incluso si es una sola letra.
+    /// Paste, completion, or transform: its own undo step, even for a single character.
     pub fn replace_selection(&mut self, text: &str) {
         let (a, b) = self.sel_or_cur();
         self.replace(a, b, text, Group::Other);
@@ -541,7 +540,7 @@ impl Edit {
         self.replace(Pos::new(l, start), Pos::new(l, end), text, Group::Other);
     }
 
-    /// Rodea la selección o deja el cursor entre los dos signos.
+    /// Wraps the selection or leaves the cursor between the two delimiters.
     pub fn surround(&mut self, open: char, close: char) {
         let (a, b) = self.sel_or_cur();
         let text = self.text_between(a, b);
@@ -563,7 +562,7 @@ impl Edit {
         a.line..b.line + usize::from(a.line == b.line || b.col != 0)
     }
 
-    /// ⌥↑↓ mueve líneas. Con ⇧ deja una copia en el sitio.
+    /// ⌥↑↓ moves lines. With ⇧, duplicates them in place.
     pub fn move_lines(&mut self, down: bool, duplicate: bool) {
         let range = self.selected_lines();
         let (a, b) = (range.start, range.end);
@@ -645,7 +644,7 @@ impl Edit {
         }
     }
 
-    /// ⏎: con la sangría de la línea, y una más tras `{`, `(` o `[`.
+    /// ⏎: preserves line indentation, plus one level after `{`, `(` or `[`.
     pub fn newline(&mut self) {
         let (a, b) = self.sel_or_cur();
         let line = &self.lines[a.line];
@@ -659,7 +658,7 @@ impl Edit {
         }
         let pair = matches!((opener, closer), (Some('{'), Some('}')) | (Some('('), Some(')')) | (Some('['), Some(']')));
         if pair {
-            // {⏎} deja el cierre en su línea y el cursor en la de en medio.
+            // {⏎} pushes the closing delimiter onto its own line with the cursor in between.
             self.replace(a, b, &format!("\n{indent}\n{base}"), Group::Other);
             let mid = Pos::new(a.line + 1, indent.len());
             self.cur = mid;
@@ -671,7 +670,7 @@ impl Edit {
         }
     }
 
-    /// ⌫ (con ⌥, la palabra). En la sangría de espacios, hasta el tope anterior.
+    /// ⌫ (with ⌥, deletes a word). In space indentation, stops at the previous tab stop.
     pub fn backspace(&mut self, word: bool) {
         if let Some((a, b)) = self.selection() {
             return self.replace(a, b, "", Group::Other);
@@ -696,7 +695,7 @@ impl Edit {
         self.replace(from, c, "", Group::Erase);
     }
 
-    /// Suprimir (con ⌥, la palabra).
+    /// Forward delete (with ⌥, deletes a word).
     pub fn delete(&mut self, word: bool) {
         if let Some((a, b)) = self.selection() {
             return self.replace(a, b, "", Group::Other);
@@ -713,7 +712,7 @@ impl Edit {
         self.replace(c, to, "", Group::Other);
     }
 
-    /// ⌘⌫: hasta el principio de la línea.
+    /// ⌘⌫: deletes to the start of the line.
     pub fn delete_line_start(&mut self) {
         if self.selection().is_some() || self.cur.col == 0 {
             return self.backspace(false);
@@ -722,7 +721,7 @@ impl Edit {
         self.replace(Pos::new(c.line, 0), c, "", Group::Other);
     }
 
-    /// ⌃K: hasta el final de la línea (al final, junta la siguiente).
+    /// ⌃K: deletes to the end of the line (at EOL, joins the next line).
     pub fn kill_line_end(&mut self) {
         let c = self.cur;
         if c.col < self.lines[c.line].len() {
@@ -733,7 +732,7 @@ impl Edit {
         }
     }
 
-    /// ⇥ y ⇧⇥: sangra la selección (o mete la sangría en el cursor) y la quita.
+    /// ⇥ and ⇧⇥: indents the selection (or inserts indentation at cursor) / unindents.
     pub fn indent(&mut self, out: bool) {
         let sel = self.selection();
         let multi = sel.is_some_and(|(a, b)| a.line != b.line);
@@ -783,7 +782,7 @@ impl Edit {
         self.anchor = self.anchor.map(|p| self.clamp(p));
     }
 
-    /// El texto seleccionado, o la línea entera si no hay selección (como ⌘C en VS Code).
+    /// Selected text, or the whole line if nothing is selected (like ⌘C in VS Code).
     pub fn copy(&self) -> String {
         match self.selection() {
             Some((a, b)) => self.text_between(a, b),
@@ -904,7 +903,7 @@ impl Edit {
         self.goal = goal;
     }
 
-    /// Clic: pone el cursor (con ⇧, alarga la selección).
+    /// Click: places the cursor (with ⇧, extends the selection).
     pub fn place(&mut self, p: Pos, select: bool) {
         let p = self.clamp(p);
         self.anchor = if select { Some(self.anchor.unwrap_or(self.cur)) } else { Some(p) };
@@ -912,7 +911,7 @@ impl Edit {
         self.goal = None;
     }
 
-    /// Arrastre: mueve el cursor y deja el ancla donde estaba.
+    /// Drag: moves the cursor while keeping the anchor fixed.
     pub fn drag(&mut self, p: Pos) {
         if self.anchor.is_none() {
             self.anchor = Some(self.cur);
@@ -921,7 +920,7 @@ impl Edit {
         self.goal = None;
     }
 
-    /// Doble clic: la palabra (o el hueco, o los signos) bajo el cursor.
+    /// Double-click: selects the word (or whitespace, or punctuation) under the cursor.
     pub fn select_word(&mut self, p: Pos) {
         let p = self.clamp(p);
         let s = &self.lines[p.line];
@@ -941,7 +940,7 @@ impl Edit {
         self.goal = None;
     }
 
-    /// Triple clic: la línea entera, con su salto.
+    /// Triple-click: selects the entire line, including its newline.
     pub fn select_line(&mut self, line: usize) {
         let l = line.min(self.lines.len() - 1);
         self.anchor = Some(Pos::new(l, 0));
@@ -956,9 +955,9 @@ impl Edit {
         self.goal = None;
     }
 
-    // ───────────────────────── Disco ─────────────────────────
+    // ───────────────────────── Disk ─────────────────────────
 
-    /// Lo que va en disco detrás de la línea `i`.
+    /// Line ending written to disk after line `i`.
     fn ending(&self, i: usize) -> &'static str {
         match (self.eol || i + 1 < self.lines.len(), self.crlf[i]) {
             (true, true) => "\r\n",
@@ -972,7 +971,7 @@ impl Edit {
         if self.base.is_empty() {
             return self.lines.len() == 1 && self.lines[0].is_empty();
         }
-        // Al deshacer o rehacer, compara con el formato de disco sin juntar todo el fichero.
+        // On undo/redo, compare against the disk format without materializing the whole file.
         let mut rest = self.base.as_str();
         for (i, line) in self.lines.iter().enumerate() {
             let tail = rest.strip_prefix(line.as_str()).and_then(|r| r.strip_prefix(self.ending(i)));
@@ -982,7 +981,7 @@ impl Edit {
         rest.is_empty()
     }
 
-    /// Lo editado, tal como se guardaría.
+    /// Edited contents exactly as they would be written to disk.
     pub fn disk_text(&self) -> String {
         let mut s = String::with_capacity(self.lines.iter().map(|l| l.len() + 2).sum());
         for (i, line) in self.lines.iter().enumerate() {
@@ -992,15 +991,15 @@ impl Edit {
         s
     }
 
-    /// Guarda en `root`/ruta. `Ok(false)` si no había nada que guardar. Si el fichero ha cambiado
-    /// en disco desde que se leyó, pide confirmación para esa versión concreta.
+    /// Saves to `root`/path. Returns `Ok(false)` if nothing to save. If the file changed on
+    /// disk since it was read, requires confirmation for that specific version.
     pub fn save(&mut self, root: &Path, mode: SaveMode) -> Result<bool, SaveError> {
         self.save_under(root, &root.join(&self.path), mode)
     }
 
-    /// Para un fichero abierto directamente, la referencia es su propia carpeta. En
-    /// Windows puede estar en otra unidad o en un recurso compartido. Se conserva la
-    /// ruta de disco original, aunque no sea representable como texto UTF-8.
+    /// For a directly opened file, the reference root is its own parent directory. On Windows
+    /// it may live on another drive or network share. Preserves the original disk path even if
+    /// it is not valid UTF-8.
     pub fn save_file(&mut self, path: &Path, mode: SaveMode) -> Result<bool, SaveError> {
         let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         self.save_under(parent, path, mode)
@@ -1024,14 +1023,14 @@ impl Edit {
                 if !self.confirmed(ExternalVersion::Deleted, mode) {
                     return Err(SaveError::Deleted);
                 }
-                // Otro editor puede haberlo vuelto a crear después del aviso.
+                // Another editor may have recreated it after the warning.
                 let mut tmp = tempfile::NamedTempFile::new_in(&parent)?;
                 tmp.write_all(text.as_bytes())?;
                 tmp.persist_noclobber(&target).map_err(|e| e.error)?;
             },
             Err(e) => return Err(e.into()),
         }
-        // La siguiente tecla no se agrupa con la última anterior a ⌘S.
+        // Do not coalesce the next keystroke with the last edit before ⌘S.
         if let Some(step) = self.undo.last_mut() {
             step.group = Group::Other;
         }
@@ -1054,8 +1053,8 @@ impl Edit {
             options.custom_flags(libc::O_NOFOLLOW);
         }
         let mut file = options.open(path)?;
-        // El fichero puede haber crecido mientras se editaba. No cargarlo sin límite
-        // ni interpretar un fallo de lectura como permiso para sobrescribirlo.
+        // The file may have grown while editing. Avoid unbounded reads
+        // and never treat a read failure as permission to overwrite it.
         let limit = (32 << 20).max(self.base.len());
         let mut disk = Vec::new();
         (&mut file).take(limit as u64 + 1).read_to_end(&mut disk)?;
@@ -1082,16 +1081,16 @@ impl Edit {
     }
 }
 
-/// Cambia el fichero por otro ya escrito, de una vez: si el disco se llena o se corta a medias,
-/// sigue el de antes. `Ok(false)` si así se perdería algo suyo (enlaces duros, el dueño, atributos)
-/// o si la carpeta no deja crear otro: entonces hay que escribir sobre él (`rewrite`).
+/// Atomically swaps in a freshly written file: if the disk fills up or fails mid-write, the
+/// previous version stays intact. Returns `Ok(false)` if doing so would lose metadata (hard
+/// links, owner, xattrs) or the directory forbids creating files: fall back to `rewrite`.
 #[cfg(unix)]
 fn replace_file(path: &Path, file: &std::fs::File, bytes: &[u8]) -> Result<bool, SaveError> {
     use std::os::unix::fs::MetadataExt;
     let meta = file.metadata()?;
     let Some(dir) = path.parent().filter(|_| meta.nlink() == 1) else { return Ok(false) };
     let Ok(mut tmp) = tempfile::Builder::new().prefix(".midterm-").tempfile_in(dir) else { return Ok(false) };
-    // En macOS, `copy` se lleva también los atributos extendidos y las listas de acceso.
+    // On macOS, `copy` also preserves extended attributes and ACLs.
     #[cfg(target_os = "macos")]
     if std::fs::copy(path, tmp.path()).is_err() {
         return Ok(false);
@@ -1112,7 +1111,7 @@ fn replace_file(path: &Path, file: &std::fs::File, bytes: &[u8]) -> Result<bool,
     tmp.write_all(bytes)?;
     tmp.as_file().set_len(bytes.len() as u64)?;
     rustix::fs::fsync(tmp.as_file()).map_err(io::Error::from)?;
-    // Lo que se ha comparado antes tiene que ser lo que se sustituye.
+    // What was compared earlier must still be what we are replacing.
     let same = |m: &std::fs::Metadata| (m.dev(), m.ino(), m.size(), m.mtime(), m.mtime_nsec());
     if path.symlink_metadata().map(|m| same(&m)).ok() != Some(same(&meta)) {
         return Err(SaveError::Changed);
@@ -1121,8 +1120,8 @@ fn replace_file(path: &Path, file: &std::fs::File, bytes: &[u8]) -> Result<bool,
     Ok(true)
 }
 
-/// Escribe sobre el propio fichero, con una copia de lo que había (`disk`) hasta que esté entero.
-/// Si falla, lo deja como estaba; si tampoco puede, la copia se queda y el error dice dónde.
+/// Overwrites the file in place, keeping a backup of `disk` until the write completes.
+/// On failure, restores the original; if that also fails, keeps the backup and reports its path.
 fn rewrite(
     path: &Path,
     disk: &[u8],
@@ -1141,8 +1140,8 @@ fn rewrite(
     Ok(())
 }
 
-/// Alineación de dos tramos de líneas: lo común al principio y al final, y en medio la
-/// subsecuencia común más larga. En cada bloque de cambios, primero lo quitado (como git).
+/// Aligns two line slices: trims common prefix/suffix, then runs LCS in the middle.
+/// Within each change block, deletions come before insertions (matching git).
 fn diff_lines(old: &[String], new: &[String]) -> Vec<Op> {
     let mut pre = 0;
     while pre < old.len() && pre < new.len() && old[pre] == new[pre] {
@@ -1199,8 +1198,8 @@ fn diff_lines(old: &[String], new: &[String]) -> Vec<Op> {
     ops
 }
 
-/// La «función» de un fragmento nuevo, como la busca git por defecto: la última línea anterior
-/// que empieza por letra, `_` o `$`.
+/// Finds a new hunk's "function" header like git's default: the last preceding line
+/// starting with a letter, `_`, or `$`.
 fn funcname(old: &[String]) -> String {
     let Some(l) = old.iter().rev().find(|l| l.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_' || c == '$'))
     else {
@@ -1214,7 +1213,7 @@ fn funcname(old: &[String]) -> String {
     l[..end].to_string()
 }
 
-/// Un tabulador si el fichero sangra con tabuladores; si no, la sangría más pequeña que use.
+/// A tab if the file indents with tabs; otherwise the smallest space indentation used.
 fn guess_indent(lines: &[String]) -> String {
     let (mut tabs, mut spaces, mut unit) = (0, 0, usize::MAX);
     for l in lines.iter().take(5000) {
@@ -1243,7 +1242,7 @@ fn width(c: char, col: usize) -> usize {
     }
 }
 
-/// Columna en pantalla del byte `byte` (tabuladores y caracteres anchos incluidos).
+/// Display column of byte offset `byte` (accounting for tabs and wide characters).
 pub fn display_col(s: &str, byte: usize) -> usize {
     let mut col = 0;
     for (i, c) in s.char_indices() {
@@ -1255,7 +1254,7 @@ pub fn display_col(s: &str, byte: usize) -> usize {
     col
 }
 
-/// El byte más cercano a la columna `x` (con decimales: un clic a media celda).
+/// Byte offset closest to fractional column `x` (e.g. a click mid-cell).
 pub fn byte_at(s: &str, x: f32) -> usize {
     let mut col = 0;
     for (i, c) in s.char_indices() {
@@ -1286,7 +1285,7 @@ fn next_char(s: &str, i: usize) -> usize {
     s[i..].chars().next().map_or(i, |c| i + c.len_utf8())
 }
 
-/// Al principio de la palabra (o del grupo de signos) anterior, saltando espacios.
+/// Start of the previous word (or punctuation run), skipping whitespace.
 fn word_left(s: &str, mut i: usize) -> usize {
     while let Some(c) = s[..i].chars().next_back().filter(|&c| class(c) == 1) {
         i -= c.len_utf8();
@@ -1344,7 +1343,7 @@ mod tests {
         (1..=30).map(|i| if i == 10 || i == 25 { format!("NUEVA {i}\n") } else { format!("l{i}\n") }).collect()
     }
 
-    /// Un repositorio de mentira en una carpeta temporal, con `a.txt` en disco.
+    /// Fake repository in a temp directory, with `a.txt` on disk.
     fn setup(name: &str) -> (PathBuf, FileDiff) {
         let root = std::env::temp_dir().join(format!("midterm-diffedit-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
@@ -1354,7 +1353,7 @@ mod tests {
         (root, set.files.remove(0))
     }
 
-    /// (tipo, texto) de cada línea del diff.
+    /// `(kind, text)` for each line of the diff.
     fn shape(f: &FileDiff) -> Vec<(Kind, String)> {
         f.lines.iter().map(|l| (l.kind, f.text(l).to_string())).collect()
     }
@@ -1373,7 +1372,7 @@ mod tests {
     fn editing_a_context_line_and_back() {
         let (root, f) = setup("ctx");
         let mut e = Edit::start(&f, &root).unwrap();
-        // l12 (línea 12, índice 11) pasa a ser un cambio dentro del primer fragmento.
+        // l12 (line 12, index 11) becomes a change inside the first hunk.
         e.place(Pos::new(11, 3), false);
         e.insert("!");
         let g = e.file_diff(&f);
@@ -1381,9 +1380,9 @@ mod tests {
         assert!(s.contains(&(Kind::Del, "l12".into())) && s.contains(&(Kind::Add, "l12!".into())));
         assert_eq!(g.hunks.len(), 2);
         assert_eq!((g.added, g.removed), (3, 3));
-        // El otro fragmento no cambia.
+        // The other hunk is unchanged.
         assert_eq!(g.hunks[1].new_start, 22);
-        // Al borrarlo vuelve a ser como antes.
+        // Deleting it restores the original diff.
         e.backspace(false);
         assert_eq!(shape(&e.file_diff(&f)), shape(&f));
         assert!(!e.undo.is_empty());
@@ -1402,7 +1401,7 @@ mod tests {
         assert_eq!(e.line(1), "hola");
         assert_eq!(e.cur, Pos::new(1, 4));
         assert!(e.dirty());
-        // Deshacer lo escrito y el salto; rehacer los dos.
+        // Undo the typed text and newline; redo both.
         assert!(e.undo());
         assert!(e.undo());
         assert!(!e.dirty());
@@ -1421,7 +1420,7 @@ mod tests {
         assert_eq!(e.save(&root, SaveMode::Explicit), Ok(true));
         let disk = std::fs::read_to_string(root.join("a.txt")).unwrap();
         assert!(disk.starts_with("# l1\nl2\n") && disk.ends_with("l30\n"));
-        // Otro lo cambia: la primera vez no se guarda; la segunda, sí.
+        // Someone else modifies it: first save refuses; second explicit save confirms.
         e.insert("x");
         std::fs::write(root.join("a.txt"), "otro\n").unwrap();
         assert_eq!(e.save(&root, SaveMode::Explicit), Err(SaveError::Changed));
@@ -1432,7 +1431,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "otro cambio\n");
         assert_eq!(e.save(&root, SaveMode::Explicit), Ok(true));
         assert!(std::fs::read_to_string(root.join("a.txt")).unwrap().starts_with("# xl1\n"));
-        // Con el disco distinto del diff, no se empieza a editar.
+        // When disk differs from the diff, editing refuses to start.
         assert!(matches!(Edit::start(&f, &root), Err(StartError::Stale)));
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1490,7 +1489,7 @@ mod tests {
         e.insert("{}");
         e.motion(Motion::Left, false);
         e.newline();
-        // {⏎}: el cierre baja y el cursor queda sangrado entre los dos.
+        // {⏎}: closing brace moves down and the cursor stays indented between them.
         assert_eq!((e.line(2), e.line(3), e.line(4)), ("l3{", "    ", "}"));
         assert_eq!(e.cur, Pos::new(3, 4));
         e.backspace(false);
@@ -1591,7 +1590,7 @@ mod tests {
         std::fs::write(&path, "original").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o750)).unwrap();
         let before = path.metadata().unwrap();
-        // Quien lo tuviera abierto conserva el de antes entero: nunca hay uno a medias.
+        // Existing readers keep the old file intact: never a half-written file.
         let mut open = std::fs::File::open(&path).unwrap();
         let mut edit = Edit::plain("run.sh".into(), &Source::new("original".into(), &crate::syntax::PLAIN));
         edit.insert("new ");
@@ -1603,7 +1602,7 @@ mod tests {
         assert_eq!(old, "original");
         assert_ne!(before.ino(), after.ino());
         assert_eq!((before.mode(), before.uid(), before.gid()), (after.mode(), after.uid(), after.gid()));
-        // Con atributos extendidos, también (en Linux, escribiendo en su sitio).
+        // With extended attributes too (on Linux, by writing in place).
         let attribute = "user.midterm.test";
         let set = rustix::fs::setxattr(&path, attribute, b"x", rustix::fs::XattrFlags::empty());
         edit.insert("more ");
@@ -1613,7 +1612,7 @@ mod tests {
             let mut value = [0u8; 8];
             assert_eq!(rustix::fs::getxattr(&path, attribute, &mut value[..]), Ok(1));
         }
-        // Una carpeta en la que no se pueden crear ficheros no impide guardar.
+        // A directory that forbids creating new files does not prevent saving.
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
         edit.insert("and more ");
         let saved = edit.save(root.path(), SaveMode::Explicit);
@@ -1632,7 +1631,7 @@ mod tests {
             let all = std::fs::read_dir(crate::rescue::dir()).into_iter().flatten().flatten().map(|e| e.path());
             all.filter(|p| p.to_string_lossy().ends_with("-full.txt")).collect::<Vec<_>>()
         };
-        // Se llena a medias pero lo de antes vuelve a caber.
+        // Runs out of space mid-write, but the original still fits.
         let mut disk = b"original".to_vec();
         let result = rewrite(&path, b"original", b"much longer text", |bytes| {
             disk = bytes[..bytes.len().min(8)].to_vec();
@@ -1645,7 +1644,7 @@ mod tests {
         assert_eq!(result, Err(full().into()));
         assert_eq!(disk, b"original");
         assert!(copies().is_empty());
-        // Ya no se puede escribir nada: queda la copia, y el aviso dice dónde.
+        // Nothing can be written anymore: the backup remains and the error reports its path.
         let Err(SaveError::Io(message)) = rewrite(&path, b"original", b"new", |_| Err(full())) else { panic!() };
         let kept = copies();
         assert_eq!(kept.len(), 1);
@@ -1726,7 +1725,7 @@ mod tests {
         let mut e = Edit::plain("m.txt".into(), &src);
         e.insert("X");
         assert_eq!(e.disk_text(), "Xa\nb\nc\r\nd\ne\n");
-        // Un salto nuevo es como el de su línea.
+        // A new newline inherits its line's ending.
         e.place(Pos::new(2, 1), false);
         e.newline();
         assert_eq!(e.disk_text(), "Xa\nb\nc\r\n\r\nd\ne\n");
@@ -1734,7 +1733,7 @@ mod tests {
         e.newline();
         assert_eq!(e.disk_text(), "Xa\n\nb\nc\r\n\r\nd\ne\n");
         assert!(e.undo() && e.undo());
-        // Al juntar dos, queda el de la segunda; al moverse, cada una se lleva el suyo.
+        // Joining two lines keeps the second's ending; moving lines carries each line's ending.
         e.place(Pos::new(2, 0), false);
         e.backspace(false);
         assert_eq!(e.disk_text(), "Xa\nbc\r\nd\ne\n");

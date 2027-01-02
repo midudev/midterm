@@ -1,5 +1,5 @@
-# Los avisos de seguridad llegan en cuanto se publican; lo demás, agrupado una vez al mes y con una
-# semana de margen: una versión maliciosa suele retirarse en unos días.
+# Security advisories arrive as soon as they are published; everything else is grouped monthly with a
+# one-week cooldown: malicious releases are usually pulled within a few days.
 version: 2
 updates:
   - package-ecosystem: cargo

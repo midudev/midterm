@@ -1,5 +1,5 @@
-# Las pruebas en Windows y la aplicación sin optimizar, en x64 y ARM64. Lo que se distribuye se
-# compila en packages.yml.
+# Windows tests and unoptimized app checks, on x64 and ARM64. Distributed binaries are built in
+# packages.yml.
 name: Windows checks
 
 on:
@@ -19,16 +19,16 @@ env:
   CARGO_TERM_COLOR: never
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
-  # Sin los .pdb, que son la décima parte de la caché.
+  # Skip .pdb files, which account for a tenth of the cache.
   CARGO_PROFILE_DEV_STRIP: symbols
   CARGO_PROFILE_TEST_STRIP: symbols
 
-# Cada parte en su máquina y a la vez. Las pruebas y la aplicación sin optimizar solo recompilan lo
-# que ha cambiado.
+# Each part runs concurrently on its own runner. Tests and the unoptimized app only recompile what
+# changed.
 jobs:
   test:
     name: Windows tests (${{ matrix.arch }})
-    # El commit de una release ya ha pasado por aquí en su rama cuando llega a main.
+    # A release commit has already passed here on its release branch before reaching main.
     if: github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'chore(release)') || github.event_name != 'push'
     strategy: &machines
       fail-fast: false
@@ -43,15 +43,15 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     env: &incremental
-      # Cargo la desactiva en CI, pero aquí lo compilado se conserva entre ejecuciones.
+      # Cargo disables this in CI, but here compiled artifacts are preserved across runs.
       CARGO_INCREMENTAL: "1"
-      # El disco local del runner: desempaqueta las dependencias en 7 s, no en 30.
+      # Local runner disk: unpacks dependencies in 7 s instead of 30.
       CARGO_HOME: D:\cargo
     defaults: &pwsh
       run:
         shell: pwsh
     steps:
-      # actions/checkout tarda aquí 14 s, contando lo que limpia al acabar.
+      # actions/checkout takes 14 s here, including post-job cleanup.
       - &checkout
         name: Check out
         shell: bash
@@ -63,7 +63,7 @@ jobs:
           git init -q
           git -c "http.extraheader=AUTHORIZATION: basic $auth" fetch -q --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
           git checkout -q FETCH_HEAD
-      # Los pasos en paralelo la comparten: así se descarga una vez, al preparar el trabajo.
+      # Shared by the parallel steps so the action is downloaded once while setting up the job.
       - &cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: false
@@ -95,7 +95,7 @@ jobs:
 
   app:
     name: Windows ${{ matrix.arch }}
-    # En la rama de una release, packages.yml prueba el ejecutable optimizado.
+    # On a release branch, packages.yml tests the optimized executable.
     if: ${{ !startsWith(github.ref, 'refs/heads/release/') && (github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'chore(release)') || github.event_name != 'push') }}
     strategy: *machines
     runs-on: ${{ matrix.runner }}

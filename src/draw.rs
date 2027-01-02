@@ -1,4 +1,4 @@
-//! Construcción de cada frame: paneles, bloques, pestañas, buscador y paleta.
+//! Frame building: panes, blocks, tabs, search bar, and command palette.
 
 use alacritty_terminal::grid::{Dimensions, Row};
 use alacritty_terminal::index::{Column, Line, Point};
@@ -27,7 +27,7 @@ pub struct Ctx<'a> {
     pub fonts: &'a mut Fonts,
     pub theme: &'a Theme,
     pub scale: f32,
-    /// Modo directo: el texto se enseña sin sus secretos (ver `redact`).
+    /// Streaming mode: text is displayed with secrets masked (see `redact`).
     pub redact: bool,
 }
 
@@ -38,8 +38,8 @@ impl Ctx<'_> {
         }
     }
 
-    /// Dibuja una línea de texto; devuelve la x final. Con la fuente del sistema (`font::UI`)
-    /// cada glifo cae en un píxel entero aunque los avances no lo sean.
+    /// Draws a line of text and returns the final x. With the system font (`font::UI`), each
+    /// glyph snaps to an integer pixel even though advances may be fractional.
     pub fn text(&mut self, layer: usize, mut x: f32, y_top: f32, s: &str, color: Color, style: u8) -> f32 {
         let s = self.shown(s);
         for c in s.chars() {
@@ -51,8 +51,8 @@ impl Ctx<'_> {
         x
     }
 
-    /// Una línea de texto recortada a las filas `band` de la pantalla y desvanecida con `fade`
-    /// (opacidad para cada y; ver `Frame::glyph_band`). Devuelve la x final.
+    /// Draws a line of text clipped to screen rows `band` and faded via `fade` (opacity per y;
+    /// see `Frame::glyph_band`). Returns the final x.
     #[allow(clippy::too_many_arguments)]
     pub fn text_band(
         &mut self,
@@ -79,7 +79,7 @@ impl Ctx<'_> {
         x
     }
 
-    /// `s` tal como se enseña: con el modo directo, con sus secretos tapados.
+    /// `s` as displayed: with secrets masked when streaming mode is active.
     pub fn shown<'s>(&self, s: &'s str) -> std::borrow::Cow<'s, str> {
         if self.redact {
             crate::redact::mask(s)
@@ -88,7 +88,7 @@ impl Ctx<'_> {
         }
     }
 
-    /// Como `shown`, para la orden de un cuadro de permisos (ver `redact::mask_command`).
+    /// Like `shown`, for the command in a permission dialog (see `redact::mask_command`).
     pub fn shown_command<'s>(&self, s: &'s str) -> std::borrow::Cow<'s, str> {
         if self.redact {
             crate::redact::mask_command(s)
@@ -97,9 +97,9 @@ impl Ctx<'_> {
         }
     }
 
-    /// `s` recortado con «…» para que no pase de `max` píxeles con la fuente de `style`.
-    /// Los secretos se tapan antes: de una clave recortada puede quedar un trozo que ya no se
-    /// reconoce.
+    /// Truncates `s` with "…" so it does not exceed `max` pixels in the font for `style`.
+    /// Secrets are masked first: a truncated key might leave a fragment that is no longer
+    /// recognized.
     pub fn fit(&self, s: &str, max: f32, style: u8) -> String {
         let s = self.shown(s);
         let s = s.as_ref();
@@ -121,7 +121,7 @@ impl Ctx<'_> {
         out
     }
 
-    /// Como `fit`, pero se queda con el final: lo que se está escribiendo.
+    /// Like `fit`, but keeps the trailing end (what is currently being typed).
     pub fn fit_tail(&self, s: &str, max: f32, style: u8) -> String {
         let s = self.shown(s);
         let s = s.as_ref();
@@ -135,8 +135,8 @@ impl Ctx<'_> {
         out
     }
 
-    /// Dónde empieza el trozo final de `s` que cabe en `room`. Solo mira lo que cabe, no el texto
-    /// entero.
+    /// Byte offset where the trailing slice of `s` that fits in `room` starts. Scans only as far
+    /// back as fits, not the whole string.
     pub fn tail_start(&self, s: &str, room: f32, style: u8) -> usize {
         let (mut start, mut w) = (s.len(), 0.0);
         for (i, c) in s.char_indices().rev() {
@@ -149,21 +149,21 @@ impl Ctx<'_> {
         start
     }
 
-    /// Una línea desde `l`: si no cabe hasta `r`, el final se desvanece contra `r`.
+    /// Draws a line starting at `l`; if it overflows `r`, the trailing end fades out at `r`.
     #[allow(clippy::too_many_arguments)]
     pub fn text_fade(&mut self, layer: usize, l: f32, r: f32, y_top: f32, s: &str, color: Color, style: u8) {
         self.text_slide(layer, l, r, y_top, s, color, style, 0.0);
     }
 
-    /// Lo que le falta a `s` para caber entre `l` y `r` (0 si cabe).
+    /// How many pixels `s` overflows between `l` and `r` (0 if it fits).
     pub fn text_overflow(&self, l: f32, r: f32, s: &str, style: u8) -> f32 {
         (self.text_width_in(&self.shown(s), style) - (r - l)).max(0.0)
     }
 
-    /// Como `text_fade`, corrida `shift` píxeles a la izquierda (de 0 a `text_overflow`) para
-    /// leer el resto: el principio se desvanece contra `l` y el final, mientras quede texto
-    /// fuera, contra `r`. Cada desvanecido mide como mucho lo que queda escondido por su lado:
-    /// así crece y se encoge con el desplazamiento en vez de aparecer de golpe.
+    /// Like `text_fade`, shifted `shift` pixels left (from 0 to `text_overflow`) to reveal the
+    /// rest: the leading edge fades against `l` and the trailing edge fades against `r` while
+    /// text remains hidden. Each fade is at most as wide as the hidden text on that side so it
+    /// grows and shrinks smoothly with the scroll offset instead of popping in.
     #[allow(clippy::too_many_arguments)]
     pub fn text_slide(
         &mut self,
@@ -203,8 +203,8 @@ impl Ctx<'_> {
         }
     }
 
-    /// Texto girado que se lee de arriba abajo (la parte de arriba de las letras, a la derecha).
-    /// La línea ocupa de `x` a `x` más el alto de la fuente de `style`; devuelve la y final.
+    /// Rotated text read top-to-bottom (top of letters facing right). The line spans from `x` to
+    /// `x` plus the font height for `style`; returns the final y.
     pub fn text_down(&mut self, layer: usize, x: f32, mut y: f32, s: &str, color: Color, style: u8) -> f32 {
         let cell = self.fonts.cell(style);
         let baseline_x = (x + cell.h - cell.baseline).round();
@@ -224,7 +224,7 @@ impl Ctx<'_> {
         self.text_width_in(s, font::REGULAR)
     }
 
-    /// Ancho de `s` con la fuente de `style` (la pequeña con `font::SMALL`, la del sistema con
+    /// Width of `s` in the font for `style` (small with `font::SMALL`, system font with
     /// `font::UI`).
     pub fn text_width_in(&self, s: &str, style: u8) -> f32 {
         s.chars().map(|c| self.fonts.advance(c, style)).sum()
@@ -246,24 +246,24 @@ impl Ctx<'_> {
     }
 }
 
-/// Medidas de las teclas de un atajo, sacadas de la altura de las mayúsculas de la fuente.
+/// Metrics for shortcut keycaps, derived from the font's cap height.
 struct KeyMetrics {
-    /// Lado de cada tecla (son cuadradas).
+    /// Side length of each keycap (square).
     side: f32,
     gap: f32,
     cap: f32,
     icon: u32,
-    /// Fuente de las letras: la del terminal o, en las teclas pequeñas, su pequeña.
+    /// Letter font: terminal font, or its small variant for small keycaps.
     style: u8,
 }
 
 impl Ctx<'_> {
-    /// `style`: `font::REGULAR` (las teclas normales) o `font::SMALL` (las pequeñas).
+    /// `style`: `font::REGULAR` (standard keycaps) or `font::SMALL` (small keycaps).
     fn key_metrics(&mut self, style: u8) -> KeyMetrics {
         let ch = self.fonts.cell(style).h;
         let cap = self.renderer.glyph(self.fonts, 'H', style).map(|g| g.top).unwrap_or((ch * 0.6).round());
         let side = (cap * 1.8).round();
-        // Con la misma paridad que la tecla, el icono queda centrado en píxeles enteros.
+        // Matching the keycap's parity centers the icon on integer pixels.
         let mut icon = (cap * 1.5).round();
         if (side - icon) % 2.0 != 0.0 {
             icon += 1.0;
@@ -272,8 +272,8 @@ impl Ctx<'_> {
         KeyMetrics { side, gap: (gap * self.scale).round(), cap, icon: icon as u32, style }
     }
 
-    /// Ancho de una tecla: las de un carácter son cuadradas; las de nombre ("esc"), tan anchas
-    /// como su palabra.
+    /// Width of a keycap: single-character keys are square; named keys ("esc") widen to fit
+    /// their word.
     fn key_width(&self, m: &KeyMetrics, key: &str) -> f32 {
         if key.chars().nth(1).is_none() {
             m.side
@@ -296,30 +296,30 @@ impl Ctx<'_> {
         }
     }
 
-    /// Ancho de un atajo dibujado con `keys`.
+    /// Width of a shortcut rendered with `keys`.
     pub fn keys_width(&mut self, keys: &str) -> f32 {
         self.keys_width_in(keys, font::REGULAR)
     }
 
-    /// Ancho de un atajo dibujado con `keys_in` y el mismo `style`.
+    /// Width of a shortcut rendered with `keys_in` using the same `style`.
     pub fn keys_width_in(&mut self, keys: &str, style: u8) -> f32 {
         let keys = crate::os::key_caps(keys);
         let m = self.key_metrics(style);
         self.keys_width_with(&m, &keys)
     }
 
-    /// Dibuja un atajo ("⇧⌘D", "esc") como una fila de teclas que acaba en `right`, centrada en
-    /// vertical en `mid_y`. Las teclas son opacas: `bg` es el color que tienen debajo.
-    /// Los modificadores y las flechas son iconos; una palabra en minúsculas ("esc", "tab") es
-    /// una sola tecla con su nombre; el resto, glifos centrados en la tecla.
+    /// Draws a shortcut ("⇧⌘D", "esc") as a row of keycaps ending at `right`, vertically
+    /// centered at `mid_y`. Keycaps are opaque; `bg` is the color underneath them.
+    /// Modifiers and arrows are drawn as icons; a lowercase word ("esc", "tab") is a single
+    /// named keycap; everything else is a glyph centered on the cap.
     pub fn keys(&mut self, layer: usize, keys: &str, right: f32, mid_y: f32, bg: Color, fg: Color) {
         self.keys_in(layer, keys, right, mid_y, bg, fg, font::REGULAR);
     }
 
-    /// Como `keys`, con las teclas a la medida de `style` (`font::SMALL`: las de los tooltips).
+    /// Like `keys`, sizing keycaps according to `style` (`font::SMALL` for tooltips).
     #[allow(clippy::too_many_arguments)]
     pub fn keys_in(&mut self, layer: usize, keys: &str, right: f32, mid_y: f32, bg: Color, fg: Color, style: u8) {
-        // Con las teclas de este sistema (en Linux, Ctrl+Mayús hace de ⌘).
+        // Adapt to this platform's keycaps (on Linux, Ctrl+Shift stands in for ⌘).
         let keys = &*crate::os::key_caps(keys);
         let m = self.key_metrics(style);
         let theme = self.theme;
@@ -328,21 +328,20 @@ impl Ctx<'_> {
         let fill = bg.mix(theme.fg, if theme.dark { 0.07 } else { 0.035 });
         let radius = (m.side * 0.22).round();
         let y = (mid_y - m.side / 2.0).round();
-        // Letras, cifras y puntuación baja sobre una línea base común (la de las mayúsculas
-        // centradas).
+        // Letters, digits, and low punctuation share a common baseline (centered cap height).
         let baseline = (y + (m.side + m.cap) / 2.0).round();
         let mut x = (right - self.keys_width_with(&m, keys)).round();
         for key in key_names(keys) {
             let w = self.key_width(&m, key);
             let r = Rect::new(x, y, w, m.side);
             self.rounded(layer, r, radius, edge);
-            // Borde inferior un poco más grueso: da relieve de tecla.
+            // Slightly thicker bottom border gives a raised keycap look.
             let inner = Rect::new(r.x + line, r.y + line, r.w - 2.0 * line, r.h - 3.0 * line);
             self.rounded(layer, inner, radius - line, fill);
             let mut chars = key.chars();
             let (Some(c), None) = (chars.next(), chars.next()) else {
-                // Glifo a glifo y no con `text`: el nombre de una tecla no se enmascara. Va
-                // centrado por la altura de las minúsculas, que es toda su tinta.
+                // Glyph by glyph rather than `text`: key names are never redacted. Centered
+                // vertically by x-height, which covers all of their ink.
                 let xh = self.renderer.glyph(self.fonts, 'x', KEY_NAME).map(|g| g.top).unwrap_or(m.cap * 0.7);
                 let top = (y + (m.side + xh) / 2.0).round() - self.fonts.cell(KEY_NAME).baseline;
                 let mut tx = x + (w - self.text_width_in(key, KEY_NAME)) / 2.0;
@@ -360,8 +359,8 @@ impl Ctx<'_> {
                 }
             } else if let Some(g) = self.renderer.glyph(self.fonts, c, m.style) {
                 let gx = (x + (m.side - g.w) / 2.0 - g.left).round();
-                // Los símbolos que no son letras ni puntuación baja (+ - =), centrados por su
-                // tinta.
+                // Symbols that are neither alphanumeric nor low punctuation (+ - =) are centered
+                // by their ink bounds.
                 let baseline = if c.is_alphanumeric() || ",.;:'`[]()".contains(c) {
                     baseline
                 } else {
@@ -374,12 +373,12 @@ impl Ctx<'_> {
     }
 }
 
-/// Fuente del nombre de una tecla ("esc"): la pequeña del sistema, como en un teclado de Mac. La
-/// del terminal la llenaba entera.
+/// Font for named keys ("esc"): small system font, like on a Mac keyboard. The terminal font
+/// filled the entire keycap.
 const KEY_NAME: u8 = font::UI | font::SMALL;
 
-/// Las teclas de un atajo: cada carácter es una, salvo una palabra en minúsculas ("esc",
-/// "tab"), que es una sola tecla con nombre. Los espacios separan teclas sueltas ("n p").
+/// Splits a shortcut into keycaps: each character is one key, except a lowercase word ("esc",
+/// "tab") is a single named key. Spaces separate individual keys ("n p").
 fn key_names(keys: &str) -> impl Iterator<Item = &str> {
     let mut rest = keys;
     std::iter::from_fn(move || {
@@ -409,9 +408,9 @@ pub fn truncate(s: &str, max: usize) -> String {
     out
 }
 
-/// Color con el que la integración de zsh pinta la sugerencia de lo que escribes
-/// (`_midterm_sug_style` en `midterm.zsh`). Se dibuja como el texto, semitransparente, y solo en
-/// el prompt en el que se escribe: lo que quede en una línea cortada con ⌃C no se ve.
+/// Color used by zsh integration for inline autosuggestions (`_midterm_sug_style` in
+/// `midterm.zsh`). Rendered as semi-transparent text only on the active prompt; anything left
+/// behind on a line aborted with ⌃C is hidden.
 pub const GHOST: AnsiColor = AnsiColor::Spec(Rgb { r: 0x7e, g: 0x7e, b: 0x7f });
 const GHOST_ALPHA: f32 = 0.4;
 
@@ -438,7 +437,7 @@ pub(crate) fn resolve(c: AnsiColor, theme: &Theme, colors: &Colors) -> Color {
     }
 }
 
-/// Color para responder a OSC 10/11/12/4 (consulta de colores).
+/// Color used when answering OSC 10/11/12/4 color queries.
 pub fn query_color(index: usize, theme: &Theme, colors: &Colors) -> Color {
     if let Some(rgb) = colors[index] {
         return Color::from_rgb(rgb);
@@ -457,15 +456,15 @@ pub struct Search {
     pub query: String,
     pub needle: Option<Needle>,
     pub current: Option<Match>,
-    /// Coincidencias en todo el panel (hasta `SEARCH_CAP`).
+    /// Total matches across the pane (up to `SEARCH_CAP`).
     pub count: usize,
-    /// Posición de `current` entre ellas, de arriba abajo y desde 1.
+    /// 1-based position of `current` among matches, from top to bottom.
     pub index: Option<usize>,
-    /// Botón bajo el ratón.
+    /// Button currently under the mouse pointer.
     pub hover: Option<SearchButton>,
 }
 
-/// Hasta cuántas coincidencias cuenta el buscador.
+/// Maximum number of matches counted by search.
 pub const SEARCH_CAP: usize = 10_000;
 
 impl Search {
@@ -473,7 +472,7 @@ impl Search {
         Search { pane, query: String::new(), needle: None, current: None, count: 0, index: None, hover: None }
     }
 
-    /// Cuenta las coincidencias de todo el panel y dónde cae entre ellas la actual.
+    /// Counts all matches in the pane and locates the current match among them.
     pub fn recount<T>(&mut self, term: &Term<T>) {
         self.count = 0;
         self.index = None;
@@ -496,9 +495,9 @@ impl Search {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SearchButton {
-    /// La coincidencia de encima.
+    /// Match above.
     Prev,
-    /// La de debajo.
+    /// Match below.
     Next,
     Close,
 }
@@ -513,12 +512,12 @@ pub struct PaneDraw<'a> {
     pub hovered_block: Option<u64>,
     pub link: Option<&'a LinkHit>,
     pub preedit: Option<&'a str>,
-    /// Chip del prompt resaltado: el que se puede pulsar bajo el ratón o el de su menú abierto.
+    /// Highlighted prompt chip: the clickable chip under the cursor or whose menu is open.
     pub chip: Option<&'a Hyperlink>,
 }
 
-/// Destello sobre un panel (al ir a él): un velo y un borde del color de acento, con
-/// intensidad `a` (0–1).
+/// Flash highlight over a pane (when jumping to it): an accent-colored veil and border at
+/// intensity `a` (0–1).
 pub fn draw_flash(ctx: &mut Ctx, r: Rect, a: f32) {
     if a <= 0.0 {
         return;
@@ -529,11 +528,11 @@ pub fn draw_flash(ctx: &mut Ctx, r: Rect, a: f32) {
     ctx.border(L_PANE_UI, r, t, accent.alpha(0.85 * a));
 }
 
-/// Esquina de arriba a la izquierda de la rejilla de un panel, en píxeles. Lo que sobra del
-/// panel sin llegar a una fila va abajo, salvo si hay historial: entonces el contenido está
-/// pegado abajo (al crecer, alacritty trae filas del historial por arriba y al encoger se las
-/// lleva), y con el sobrante arriba la última fila sigue al borde píxel a píxel al cambiar el
-/// tamaño, en vez de a saltos de una fila. Un panel recién abierto tiene el prompt arriba.
+/// Top-left corner of a pane's terminal grid, in pixels. Sub-row slack goes at the bottom unless
+/// there is scrollback history: with history, content stays bottom-aligned (growing pulls lines
+/// from scrollback at the top, shrinking pushes them back), so putting slack at the top lets
+/// the bottom row track the edge pixel-by-pixel during resize instead of jumping row-by-row. A
+/// freshly opened pane keeps its prompt at the top.
 pub fn grid_origin<T>(term: &Term<T>, rect: Rect, pad: f32, cell_h: f32) -> (f32, f32) {
     let slack = if term.grid().history_size() > 0 {
         (rect.h - 2.0 * pad - term.screen_lines() as f32 * cell_h).max(0.0)
@@ -543,9 +542,9 @@ pub fn grid_origin<T>(term: &Term<T>, rect: Rect, pad: f32, cell_h: f32) -> (f32
     ((rect.x + pad).round(), (rect.y + pad + slack).round())
 }
 
-/// Las bandas y separadores de ancho completo de las interfaces de texto llegan al borde
-/// de la tarjeta. Se reconocen por la propia fila para que se vean igual antes de detectar
-/// al agente y cuando ya solo quedan en el historial.
+/// Full-width background bands and horizontal rules from TUI apps bleed to the card edges.
+/// Detected directly from the row so they look consistent before agent detection and once
+/// scrolled into history.
 fn row_edges(row: &Row<Cell>) -> (Option<AnsiColor>, Option<char>) {
     let first = &row[Column(0)];
     let last = &row[Column(row.len() - 1)];
@@ -560,7 +559,7 @@ fn row_edges(row: &Row<Cell>) -> (Option<AnsiColor>, Option<char>) {
     (bg, rule)
 }
 
-/// Solo se pintan los dos márgenes. Texto, cursor, selección y ratón usan las celdas originales.
+/// Only the two side margins are painted. Text, cursor, selection, and mouse use the original cells.
 fn draw_row_edges(ctx: &mut Ctx, row: &Row<Cell>, colors: &Colors, rect: Rect, ox: f32, y: f32) {
     let (bg, rule) = row_edges(row);
     if bg.is_none() && rule.is_none() {
@@ -570,7 +569,7 @@ fn draw_row_edges(ctx: &mut Ctx, row: &Row<Cell>, colors: &Colors, rect: Rect, o
     let right = ox + row.len() as f32 * cw;
     let left_gap = ox - rect.x;
     let right_gap = rect.x + rect.w - right;
-    // Un móvil puede haber fijado un número de columnas distinto del que cabe aquí.
+    // A connected mobile client may have set a different column count than fits here.
     if right_gap < 0.0 || right_gap > left_gap + cw {
         return;
     }
@@ -594,18 +593,18 @@ fn draw_row_edges(ctx: &mut Ctx, row: &Row<Cell>, colors: &Colors, rect: Rect, o
 }
 
 pub struct PaneDrawn {
-    /// Posición del cursor (para la ventana de IME).
+    /// Cursor position (for the IME candidate window).
     pub cursor: Option<(f32, f32)>,
 }
 
 pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
     let theme = ctx.theme;
     let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
-    // Se limpia justo antes de leer el grid: así los trozos que lleguen antes de pintar se
-    // juntan en un solo `Wakeup`, y los paneles ocultos o plegados no despiertan el hilo principal.
+    // Cleared right before reading the grid so chunks arriving before paint coalesce into a
+    // single `Wakeup`, and hidden or folded panes do not wake the main thread.
     pane.dirty.store(false, std::sync::atomic::Ordering::Release);
     let shared = pane.shared.lock();
-    // Un agente lanzado desde la pantalla de inicio: hasta que empiece no se ve la shell.
+    // Agent launched from the home screen: keep the underlying shell hidden until it starts.
     if shared.veiled() {
         return PaneDrawn { cursor: None };
     }
@@ -622,7 +621,7 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
     let above_lines = if alt { 0 } else { history.saturating_sub(offset as usize) };
     let body_top = d.rect.y + ctx.scale.round().max(1.0);
     let top_fade = if above_lines > 0 { Some(top_scroll_fade_band(d.rect, body_top, oy, d.pad, ch)) } else { None };
-    // Modo directo: las celdas con secretos no se pintan; encima va una pastilla.
+    // Streaming mode: cells containing secrets are skipped and covered with a pill.
     let secrets = if ctx.redact { crate::redact::grid(term) } else { crate::redact::Mask::default() };
 
     // Cursor
@@ -631,8 +630,8 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
         cursor_shape = CursorShape::HollowBlock;
     }
     let mut cursor_pt = content.cursor.point;
-    // Panel recién abierto, aún sin prompt: el cursor va ya debajo de la fila de chips que
-    // llegará, para que al pintarse no lo empujen hacia abajo.
+    // Freshly opened pane with no prompt yet: place the cursor below the upcoming chip row so
+    // it does not jump downward once the prompt renders.
     if shared.reserve_prompt && !alt && offset == 0 && cursor_pt == Point::default() {
         cursor_pt.line = Line(crate::pane::PROMPT_ROWS.min(rows - 1) as i32);
     }
@@ -640,7 +639,7 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
     let cursor_visible = cursor_shape != CursorShape::Hidden && cursor_row >= 0 && (cursor_row as usize) < rows;
     let preedit_active = d.preedit.is_some_and(|p| !p.is_empty()) && d.focused;
 
-    // Coincidencias visibles de la búsqueda.
+    // Visible search matches.
     let mut matches: Vec<Match> = Vec::new();
     let mut current: Option<Match> = None;
     if let Some(s) = d.search {
@@ -656,12 +655,12 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
     let selection = content.selection;
     let live_prompt = if shared.at_prompt { shared.blocks.back().map(|b| b.id) } else { None };
 
-    // Chips del prompt (carpeta, rama, cambios y logos del proyecto). Sin caja: solo su icono
-    // y su texto. Ocupan su fila y parte de la vacía de debajo, así que el texto de esa fila baja
-    // para quedar centrado. Van antes que las celdas. La fila entera se corre `inset` a la
-    // izquierda: el espacio con que empieza cada chip queda fuera y el primer icono, en la
-    // columna del cursor de la fila de abajo.
-    // El primer prompt del panel aparece con un fundido rápido (icono, logos y texto).
+    // Prompt chips (directory, branch, diff stats, and project tech logos). Borderless: just
+    // their icon and text. They span their own row and part of the blank row below, so text on
+    // that row shifts down to stay centered. Drawn before cells. The entire row shifts left by
+    // `inset` so the leading space of each chip falls outside and the first icon aligns with
+    // the cursor column on the row below.
+    // The pane's first prompt fades in quickly (icon, logos, and text).
     let mut chips =
         if !alt && shared.integration { prompt_chips(term, offset, rows, cols, theme, colors) } else { vec![] };
     for row in chips.chunk_by_mut(|a, b| a.row == b.row) {
@@ -680,9 +679,9 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
         let dy = ((top + bottom - ch) / 2.0).round();
         let inset = (cw * CHIP_INSET).round();
         let icon_px = (cw * 1.7).min(ch).round() as u32;
-        // Los logos son manchas llenas: algo más pequeños que los iconos de trazo para pesar igual.
+        // Logos are solid fills: size them slightly smaller than stroke icons for equal visual weight.
         let logo_px = (cw * 1.7).min(ch * 0.74).round();
-        // Las cifras de los cambios, en letra pequeña sobre la línea base del resto del texto.
+        // Diff counts in small font, aligned to the baseline of the surrounding text.
         let diff_y = dy + ctx.fonts.baseline - ctx.fonts.cell(DIFF_FONT).baseline;
         for c in chips.iter().filter(|c| !c.split) {
             row_dy[c.row] = dy;
@@ -693,7 +692,7 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
                 let r = chip_hover_rect(ox + c.span.x, c.span.w, row_y, cw, ch);
                 ctx.rounded(L_TERM, r, (r.h * 0.3).round(), theme.fg.alpha(0.08 * chip_alpha));
             }
-            // Cada hueco (de dos celdas) empieza tras el espacio del principio del chip.
+            // Each two-cell slot starts after the chip's leading space.
             let slot = |i: usize| (ox + c.span.x + (3 * i) as f32 * cw).round();
             let mut x = slot(0);
             for (i, (s, color)) in c.diff.iter().enumerate() {
@@ -707,8 +706,8 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
                     ctx.frame.glyph(L_TERM, &g, slot(0), (mid - icon_px as f32 / 2.0).round(), color.alpha(chip_alpha));
                 }
             }
-            // Los logos, uno por hueco y con una celda entre dos. Los de marca negra van con el
-            // color del texto.
+            // Tech logos, one per slot with a one-cell gap between them. Monochrome marks use
+            // the foreground text color.
             for (i, tech) in c.techs.iter().enumerate() {
                 let Some(tech) = *tech else { continue };
                 let x = (slot(i) + (2.0 * cw - logo_px) / 2.0).round();
@@ -724,9 +723,9 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
         }
     }
 
-    // Si hay historial encima y hueco sobre la primera fila (`pad` + sobrante de `grid_origin`),
-    // asomamos las líneas inmediatas del historial recortadas al borde superior para que luego el
-    // desvanecido las funda sin dejar un corte duro ni un hueco negro.
+    // When scrollback exists above and there is space above the first row (`pad` + `grid_origin`
+    // slack), peek the immediately preceding history lines clipped to the top edge so the
+    // scroll fade blends them seamlessly without a hard cut or black gap.
     if let Some((fade_y, _)) = top_fade {
         let gap = (oy - fade_y).max(0.0);
         if !ctx.redact && gap > 0.0 {
@@ -739,7 +738,7 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
         draw_row_edges(ctx, &term.grid()[Line(r as i32 - offset)], colors, d.rect, ox, oy + r as f32 * ch);
     }
 
-    // La rejilla, los chips y las coincidencias van en el mismo orden (fila, columna).
+    // Grid cells, chips, and search matches are all ordered by (row, column).
     let mut matches = matches.as_slice();
     let mut chip_cells = chips.iter().peekable();
     let plain_fg = resolve(AnsiColor::Named(NamedColor::Foreground), theme, colors);
@@ -751,8 +750,8 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
             continue;
         }
         let cell: &Cell = ind.cell;
-        // Salida de texto ordinaria: sin chips, marcas, atributos ni colores propios.
-        // Las celdas que necesiten composición siguen el recorrido completo.
+        // Plain text fast path: no chips, marks, attributes, or custom colors.
+        // Cells needing richer rendering fall through to the full path.
         if plain_grid
             && cell.extra.is_none()
             && cell.flags.difference(Flags::WRAPLINE).is_empty()
@@ -779,8 +778,8 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
             matches = &matches[1..];
         }
         let hit = matches.first().filter(|m| *m.start() <= p);
-        // Una celda vacía, sin fondo, selección, búsqueda ni cursor encima, no pinta nada: es lo
-        // que más hay en pantalla y así no se le resuelven colores ni estilos.
+        // An empty cell with no background, selection, search match, or cursor draws nothing:
+        // this is the common case and avoids resolving colors or styles.
         if cell.c == ' '
             && cell.bg == AnsiColor::Named(NamedColor::Background)
             && cell.extra.is_none()
@@ -791,8 +790,8 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
         {
             continue;
         }
-        // Lo que queda de un chip partido no se pinta (ni su texto), y las cifras de los cambios
-        // ya están dibujadas. Lo que va detrás de ellas se corre con su chip.
+        // Leftover cells of a split chip are not drawn (nor its text), and diff counts are
+        // already drawn above. Chips following them shift left accordingly.
         while chip_cells.next_if(|c| (c.row, c.end) < (row as usize, col)).is_some() {}
         let mut shift = 0.0;
         if let Some(c) = chip_cells.peek().filter(|c| c.row == row as usize && c.start <= col) {
@@ -838,8 +837,8 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
         if !bg_default {
             ctx.frame.rect(L_TERM, x, y, w, ch, bg);
         }
-        // El cursor de bloque va en su capa, encima de la celda tal cual con su texto en el color
-        // del cursor: para parpadear basta con enseñarla y esconderla (ver `Frame::blink`).
+        // The block cursor lives on its own layer over the cell with its text in cursor_text
+        // color, so blinking only needs to show/hide that layer (see `Frame::blink`).
         let block = is_cursor && cursor_shape == CursorShape::Block && !preedit_active;
         if block {
             ctx.frame.rect(L_CURSOR, x, y, w, ch, theme.cursor);
@@ -920,7 +919,7 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
         ctx.rounded(L_TERM, r, (h * 0.3).round(), theme.fg.alpha(if theme.dark { 0.24 } else { 0.2 }));
     }
 
-    // Enlace bajo el ratón (con ⌘).
+    // Link under the mouse pointer (with ⌘ held).
     if let Some(link) = d.link {
         let row = link.line + offset;
         if row >= 0 && (row as usize) < rows {
@@ -932,7 +931,7 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
         }
     }
 
-    // Cursor con forma distinta del bloque relleno.
+    // Non-block cursor shapes.
     let mut cursor_px = None;
     if cursor_visible {
         let cell = &term.grid()[cursor_pt];
@@ -961,16 +960,16 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
         }
     }
 
-    // Bloques: separadores, fallos, selección y detalle al pasar el ratón.
+    // Command blocks: separators, errors, selection, and hover metadata.
     if !alt && shared.integration {
         let mut owner: Vec<Option<u64>> = vec![None; rows];
-        // Sin desplazar y sin marcas a la vista, de aquí al final de la rejilla no hay ninguna.
+        // With no scroll offset and no visible marks, none exist down to the bottom of the grid.
         let clear_below = offset == 0 && row_marks.iter().all(Option::is_none);
         let above = blocks::mark_above_cached(term, -offset, 5000, &shared.above_hint, clear_below);
         let mut carry = above;
         let sep = ctx.scale.round().max(1.0);
-        // Dónde empieza cada bloque respecto a su primera fila. Si es la vacía de encima de
-        // los chips, la línea baja hasta quedar a medio camino entre la salida anterior y ellos.
+        // Where each block starts relative to its first row. On the blank row above prompt
+        // chips, the separator drops midway between the previous output and the chips.
         let mut cut = vec![0.0f32; rows + 1];
         for r in 0..rows {
             if let Some(id) = row_marks[r] {
@@ -978,7 +977,7 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
                 let first_row = prev != Some(id);
                 let nothing_above = r == 0 && above.is_none();
                 if first_row && !nothing_above {
-                    // Primera fila de un bloque: línea separadora encima.
+                    // First row of a block: horizontal separator above.
                     cut[r] = (ch * block_sep(term, Line(r as i32 - offset))).round();
                     let y = oy + r as f32 * ch + cut[r];
                     ctx.frame.rect(L_DECOR, d.rect.x, y - sep, d.rect.w, sep, theme.border);
@@ -1007,7 +1006,7 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
             let info = shared.block(id);
             let failed = info.and_then(|b| b.exit).is_some_and(|c| c != 0);
             let selected = pane.selected_block == Some(id);
-            // Tinte de fondo del bloque (seleccionado o fallido), para que el detalle lo use también.
+            // Block background tint (selected or failed), reused by the hover badge.
             let tint = if selected {
                 Some((theme.accent, 0.10))
             } else if failed {
@@ -1020,7 +1019,7 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
                 ctx.frame.rect(L_DECOR, bar_x, y0, bar_w + ctx.scale, h, c);
             }
             let block_bg = tint.map_or(theme.bg, |(c, a)| theme.bg.mix(c, a));
-            // Detalle del bloque al pasar el ratón por encima (en su primera fila).
+            // Block details on hover (shown on its first row).
             if d.hovered_block == Some(id) && row_marks[r] == Some(id) {
                 if let Some(b) = info {
                     let label = if b.running() {
@@ -1045,7 +1044,7 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
                         let tw = ctx.text_width(&label) + 2.0 * cw;
                         let bx = (d.rect.x + d.rect.w - d.pad - tw).max(ox);
                         let color = if failed { theme.error } else { theme.muted };
-                        // A la altura de los chips, no en la fila vacía por la que pasa la línea.
+                        // Align with the chips rather than the blank separator row above them.
                         let lr = if cut[r] > 0.0 && r < e { r + 1 } else { r };
                         let ly = oy + lr as f32 * ch + row_dy[lr];
                         ctx.frame.rect(L_PANE_UI, bx, ly, tw, ch, block_bg);
@@ -1057,8 +1056,8 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
         }
     }
 
-    // Desvanecido superior cuando hay historial fuera de vista: indica que hay scroll arriba y
-    // evita el corte brusco contra la cabecera.
+    // Top fade when scrollback exists above: signals scrollable history and avoids a hard cut
+    // against the header.
     if let Some((fade_y, fade_h)) = top_fade {
         draw_top_scroll_fade(ctx, d.rect, fade_y, fade_h);
     }
@@ -1067,11 +1066,11 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
         ctx.frame.rect(L_DECOR, d.rect.x, d.rect.y, d.rect.w, d.rect.h, theme.bg.alpha(0.38));
     }
 
-    // Barra de desplazamiento: solo un momento tras desplazarse por el historial.
+    // Scrollbar: shown briefly after scrolling through history.
     let bar_alpha = pane.scrollbar_alpha();
     if !alt && history > 0 && bar_alpha > 0.0 {
         let s = ctx.scale;
-        // Como el pulgar «thin» de macOS: 6 pt de ancho y a 2,5 pt del borde.
+        // Matches macOS thin overlay scrollbar: 6 pt wide, 2.5 pt from the edge.
         let (w, edge, m) = ((6.0 * s).round(), (2.5 * s).round(), (3.0 * s).round());
         let (track_y, track_h) = (d.rect.y + m, (d.rect.h - 2.0 * m).max(1.0));
         let total = (history + rows) as f32;
@@ -1085,9 +1084,9 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
     PaneDrawn { cursor: cursor_px }
 }
 
-/// Banda vertical `(y0, h)` del desvanecido superior cuando hay historial encima: cubre el hueco
-/// sobre la primera fila (`pad` + sobrante) y entra suavemente en ella, manteniéndose fija al
-/// redimensionar para que el texto emerja sin saltos.
+/// Vertical band `(y0, h)` of the top scroll fade when history exists above: covers the gap
+/// above the first row (`pad` + slack) and blends smoothly into it, staying steady across
+/// resizes so text emerges without jumps.
 fn top_scroll_fade_band(rect: Rect, body_top: f32, oy: f32, pad: f32, ch: f32) -> (f32, f32) {
     let avail = (rect.y + rect.h - body_top).max(0.0);
     let h = (pad + 1.35 * ch).min(avail * 0.32);
@@ -1095,7 +1094,7 @@ fn top_scroll_fade_band(rect: Rect, body_top: f32, oy: f32, pad: f32, ch: f32) -
     (y0, h.min((rect.y + rect.h - y0).max(0.0)))
 }
 
-/// Dibuja las `peek` filas del historial justo encima de la primera visible, recortadas a `clip_y`.
+/// Draws the `peek` history rows immediately above the first visible row, clipped to `clip_y`.
 #[allow(clippy::too_many_arguments)]
 fn draw_peek_rows<T>(
     ctx: &mut Ctx,
@@ -1195,8 +1194,8 @@ fn draw_peek_rows<T>(
     ctx.frame.set_clip(prev);
 }
 
-/// Degradado vertical de `theme.bg` en la parte superior del panel para indicar que hay historial
-/// desplazado hacia arriba sin cortar de golpe la primera fila visible.
+/// Vertical `theme.bg` gradient at the top of the pane indicating scrolled history above without
+/// abruptly clipping the first visible row.
 fn draw_top_scroll_fade(ctx: &mut Ctx, rect: Rect, y0: f32, fade_h: f32) {
     let y0 = y0.round();
     let y1 = (y0 + fade_h).round().min(rect.y + rect.h);
@@ -1219,41 +1218,39 @@ fn draw_top_scroll_fade(ctx: &mut Ctx, rect: Rect, y0: f32, fade_h: f32) {
     }
 }
 
-/// Dónde empieza y acaba el chip respecto a su fila, en altos de celda: empieza algo por
-/// debajo del borde superior y se mete en la fila vacía que el prompt deja debajo. Con
-/// `CHIP_SEP` (en la fila vacía de encima) los huecos salida anterior → línea y línea → chip
-/// quedan iguales (~0.85 filas) y el de chip → comando algo menor (~0.6), para que el chip
-/// vaya con su comando.
+/// Vertical start and end of a chip relative to its row, in cell heights: starts slightly below
+/// the top edge and extends into the blank row the prompt leaves underneath. Together with
+/// `CHIP_SEP` (in the blank row above), the gaps previous-output → rule and rule → chip are
+/// equal (~0.85 rows) while chip → command is tighter (~0.6) so chips visually group with
+/// their command.
 pub(crate) const CHIP_TOP: f32 = 0.42;
 pub(crate) const CHIP_DROP: f32 = 0.54;
-/// Cuánto baja la línea que separa los bloques dentro de la fila vacía que el prompt propio
-/// deja encima de los chips.
+/// How far down the block separator sits inside the blank row left above chips by our prompt.
 pub(crate) const CHIP_SEP: f32 = 0.55;
-/// Cuánto se corre a la izquierda la fila de chips, en anchos de celda: cada chip empieza con un
-/// espacio (y acaba con otro, que separa del siguiente), y así el primer icono queda en la
-/// columna del cursor.
+/// Leftward shift of the chip row, in cell widths: each chip starts with a space (and ends with
+/// another separating it from the next), so this aligns the first icon with the cursor column.
 pub(crate) const CHIP_INSET: f32 = 1.0;
 
-/// Tramo de un chip en una fila visible (columnas `start..=end`).
+/// A chip span on a visible row (columns `start..=end`).
 struct ChipRun {
     row: usize,
     start: usize,
     end: usize,
-    /// Su marca: dice qué chip es (ver `chip_kind`) y cuál está bajo el ratón.
+    /// Its hyperlink mark: identifies the chip kind (see `chip_kind`) and hover target.
     link: Hyperlink,
-    /// Icono y su color (el de las celdas reservadas para él, tras el primer espacio).
+    /// Icon and its color (taken from the cells reserved for it after the leading space).
     icon: Option<(Icon, Color)>,
-    /// Logos de un chip `tech-…`, uno por hueco (`None`: uno que esta versión no conoce).
+    /// Logos for a `tech-…` chip, one per slot (`None` for a tech unknown to this version).
     techs: Vec<Option<crate::techs::Tech>>,
-    /// Cifras del chip de los cambios, que no van en sus celdas: se dibujan en letra pequeña.
+    /// Diff chip counts, drawn in the small font instead of in their grid cells.
     diff: Vec<(String, Color)>,
-    /// Partido entre dos filas (ver `chip_split`): no se dibuja, ni la caja ni el texto.
+    /// Split across two rows (see `chip_split`): skipped completely (no pill or text).
     split: bool,
-    /// Dónde se ve (ver `chip_spans`); lo rellena `draw_pane`.
+    /// Visual bounds (see `chip_spans`); populated by `draw_pane`.
     span: ChipSpan,
 }
 
-/// Un chip de una fila: columnas `start..=end`, su marca y si está partido (ver `chip_split`).
+/// A chip on a row: columns `start..=end`, its hyperlink mark, and whether it is split (see `chip_split`).
 struct LineChip {
     start: usize,
     end: usize,
@@ -1261,9 +1258,9 @@ struct LineChip {
     split: bool,
 }
 
-/// Lo que se ve de un chip (su icono y su texto, o sus logos), en píxeles: `x` desde la columna
-/// 0 de la rejilla, con la fila ya corrida `CHIP_INSET`; `w`, su ancho, y `shift`, lo que se
-/// corre a la izquierda respecto a sus celdas.
+/// Visible bounds of a chip (its icon and text, or its logos), in pixels: `x` relative to grid
+/// column 0 with `CHIP_INSET` already applied; `w`, its width; and `shift`, its leftward offset
+/// relative to its grid cells.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct ChipSpan {
     x: f32,
@@ -1271,15 +1268,15 @@ struct ChipSpan {
     shift: f32,
 }
 
-/// Letra de las cifras del chip de los cambios: la pequeña del terminal.
+/// Font for diff chip counts: the small terminal font.
 const DIFF_FONT: u8 = font::SMALL;
 
-/// Qué chip es (`dir`, `git`, `diff`, `tech-…`), según su marca.
+/// Chip kind (`dir`, `git`, `diff`, `tech-…`) parsed from its hyperlink mark.
 fn chip_kind(link: &Hyperlink) -> &str {
     crate::scanner::parse_mark(link.uri()).and_then(|(_, k)| k).unwrap_or("")
 }
 
-/// Chips de la fila `line`, en orden.
+/// Chips on row `line`, in left-to-right order.
 fn line_chips<T>(term: &Term<T>, line: Line) -> Vec<LineChip> {
     let cols = term.columns();
     let row = &term.grid()[line];
@@ -1301,8 +1298,8 @@ fn line_chips<T>(term: &Term<T>, line: Line) -> Vec<LineChip> {
     out
 }
 
-/// Las cifras del chip de los cambios («±3», «+10», «-2»), cada una con el color de sus
-/// celdas. El guion pasa a signo menos, que mide y se alinea como el más.
+/// Diff chip counts ("±3", "+10", "-2"), each paired with its cell foreground color. Hyphens
+/// are replaced with a true minus sign so width and alignment match the plus sign.
 fn diff_parts(row: &Row<Cell>, start: usize, end: usize) -> Vec<(String, AnsiColor)> {
     let mut out: Vec<(String, AnsiColor)> = Vec::new();
     let mut gap = true;
@@ -1322,7 +1319,7 @@ fn diff_parts(row: &Row<Cell>, start: usize, end: usize) -> Vec<(String, AnsiCol
     out
 }
 
-/// Hueco entre dos cifras del chip de los cambios.
+/// Gap between two counts in the diff chip.
 fn diff_gap(fonts: &Fonts) -> f32 {
     (fonts.cell(DIFF_FONT).w * 0.7).round()
 }
@@ -1332,10 +1329,10 @@ fn diff_width<C>(fonts: &Fonts, parts: &[(String, C)]) -> f32 {
     text + diff_gap(fonts) * parts.len().saturating_sub(1) as f32
 }
 
-/// Dónde se ve cada chip de la fila (`chips`: columnas, partido y tipo, en orden). Lo de cada uno
-/// va del hueco del icono a lo último escrito (los logos no escriben nada: hasta su último
-/// hueco). Las cifras de los cambios van en letra pequeña: lo que les sobra de sus celdas lo
-/// recuperan los chips de detrás, que se corren a la izquierda.
+/// Visual span of each chip on a row (`chips`: columns, split flag, and kind, in order). Each
+/// spans from its icon slot to its last non-space character (logos have no text, so up to their
+/// last slot). Diff counts use the small font; the leftover width from their cells is reclaimed
+/// by shifting subsequent chips left.
 fn chip_spans<'a>(
     row: &Row<Cell>,
     chips: impl Iterator<Item = (usize, usize, bool, &'a str)>,
@@ -1362,28 +1359,27 @@ fn chip_spans<'a>(
         .collect()
 }
 
-/// Fondo de un chip que se puede pulsar (rama o cambios) con el ratón encima: rodea su icono y su
-/// texto (`x` y `w`, en píxeles de pantalla) en su fila, que empieza en `row_y`. También es lo
-/// que responde al ratón.
+/// Hover background of a clickable chip (branch or diff): wraps its icon and text (`x` and `w`
+/// in screen pixels) on its row starting at `row_y`. Also serves as its hit-test rectangle.
 fn chip_hover_rect(x: f32, w: f32, row_y: f32, cw: f32, ch: f32) -> Rect {
     let mid = row_y + ((ch * CHIP_TOP).round() + ch + (ch * CHIP_DROP).round()) / 2.0;
     let (pad, h) = ((cw * 0.6).round(), (ch * 1.3).round());
     Rect::new((x - pad).round(), (mid - h / 2.0).round(), (w + 2.0 * pad).round(), h)
 }
 
-/// Un chip del prompt que se puede pulsar.
+/// A clickable prompt chip.
 pub(crate) struct ClickableChip {
-    /// El de la rama (si no, el de los cambios).
+    /// True for the branch chip, false for the diff chip.
     pub branch: bool,
     pub link: Hyperlink,
-    /// Su fondo con el ratón encima, en píxeles de pantalla.
+    /// Its hover rectangle, in screen pixels.
     pub rect: Rect,
 }
 
-/// El chip que se puede pulsar (rama o cambios) bajo el punto (`x`, `y`), en píxeles de pantalla.
-/// `origin` es el de `grid_origin`. Va por píxeles y no por celda porque el chip no coincide con
-/// su fila: baja hasta la vacía de debajo, la fila se corre a la izquierda y lo que va detrás de
-/// los cambios, más (ver `chip_spans`). Uno partido no se dibuja, así que tampoco se pulsa.
+/// Clickable chip (branch or diff) under screen point (`x`, `y`). `origin` comes from
+/// `grid_origin`. Hit-testing works in pixels rather than grid cells because chips don't align
+/// with their cells: they extend into the blank row below, the row shifts left, and anything
+/// after the diff chip shifts further (see `chip_spans`). Split chips are hidden and ignored.
 pub(crate) fn clickable_chip_at<T>(
     term: &Term<T>,
     origin: (f32, f32),
@@ -1421,15 +1417,15 @@ pub(crate) fn clickable_chip_at<T>(
     None
 }
 
-/// ¿Está partido entre dos filas el chip que ocupa `start..=end` de `line`? El prompt nunca
-/// parte un chip (lo pasa entero a otra fila o no lo saca), pero al cambiar el ancho el
-/// terminal reajusta las líneas ya escritas (reflow) y puede partirlo. Partido no es usable.
+/// Whether the chip spanning `start..=end` on `line` is split across two rows. The prompt never
+/// splits a chip (it moves it whole or omits it), but resizing the terminal reflows existing
+/// lines and can break a chip across rows, making it unusable.
 fn chip_split<T>(term: &Term<T>, line: Line, start: usize, end: usize, link: &Hyperlink) -> bool {
     let cols = term.columns();
     let grid = term.grid();
     let wraps = |l: Line| grid[l][Column(cols - 1)].flags.contains(Flags::WRAPLINE);
-    // Sigue en la fila de abajo. Si allí empieza otro chip es que este cabía justo; si no hay
-    // chip (zsh ya ha borrado el resto al repintar el prompt), es un trozo suelto.
+    // Continues on the next row. If a different chip starts there, this one fit flush; if no
+    // chip is there (zsh already cleared the remainder when redrawing), it's an orphan fragment.
     if end + 1 == cols && wraps(line) {
         let next = Line(line.0 + 1);
         let other = next <= term.bottommost_line() && chip_of(&grid[next][Column(0)]).is_some_and(|l| l != *link);
@@ -1437,22 +1433,22 @@ fn chip_split<T>(term: &Term<T>, line: Line, start: usize, end: usize, link: &Hy
             return true;
         }
     }
-    // Viene de la fila de arriba.
+    // Continued from the row above.
     start == 0
         && line > term.topmost_line()
         && wraps(Line(line.0 - 1))
         && chip_of(&grid[Line(line.0 - 1)][Column(cols - 1)]).as_ref() == Some(link)
 }
 
-/// Marca del chip al que pertenece la celda, si es de uno.
+/// Hyperlink mark of the chip owning this cell, if any.
 fn chip_of(cell: &Cell) -> Option<Hyperlink> {
     cell.extra.as_ref()?;
     let link = cell.hyperlink()?;
     matches!(crate::scanner::parse_mark(link.uri()), Some((_, Some(_)))).then_some(link)
 }
 
-/// Cuánto baja (en altos de celda) la línea separadora del bloque que empieza en `line`: con el
-/// prompt propio esa fila es la vacía de encima de los chips y la línea va por ella.
+/// Downward offset (in cell heights) of the separator for a block starting at `line`: with our
+/// prompt, that row is the blank line above the chips and the separator runs through it.
 pub(crate) fn block_sep<T>(term: &Term<T>, line: Line) -> f32 {
     let below = Line(line.0 + 1);
     let chips = below <= term.bottommost_line()
@@ -1464,7 +1460,7 @@ pub(crate) fn block_sep<T>(term: &Term<T>, line: Line) -> f32 {
     }
 }
 
-/// Chips visibles: tramos de celdas con la marca `midterm:<id>:<tipo>` (ver `scanner`).
+/// Visible chips: cell runs marked with `midterm:<id>:<kind>` (see `scanner`).
 fn prompt_chips<T>(
     term: &Term<T>,
     offset: i32,
@@ -1496,7 +1492,7 @@ fn prompt_chips<T>(
     out
 }
 
-/// Icono que representa un agente o terminal dentro de la pestaña de un espacio.
+/// Icon representing an agent or terminal inside a space tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpaceIcon {
     Agent(Agent),
@@ -1505,74 +1501,73 @@ pub enum SpaceIcon {
 
 pub struct TabHit {
     pub index: usize,
-    /// Zona clicable: todo el alto de la franja superior.
+    /// Hit-test area: full height of the top bar.
     pub rect: Rect,
-    /// La píldora visible del espacio.
+    /// Visible space pill.
     pub pill: Rect,
-    /// Botón de cerrar (vacío cuando solo hay un espacio).
+    /// Close button (empty when only one space exists).
     pub close: Rect,
 }
 
 pub struct TabBar {
     pub height: f32,
     pub tabs: Vec<TabHit>,
-    /// Separación entre las pestañas.
+    /// Gap between tabs.
     pub gap: f32,
-    /// Botón `+` pegado a los espacios para abrir un espacio nuevo.
+    /// `+` button next to spaces to open a new space.
     pub new_space: Rect,
-    /// Franja disponible para los espacios y su botón de añadir.
+    /// Strip available for space tabs and the add button.
     pub strip: Rect,
-    /// Botones de los paneles inteligentes, arriba a la derecha (ver `smart::draw_bar_buttons`).
+    /// Smart-panel buttons at top right (see `smart::draw_bar_buttons`).
     pub agents: Rect,
     pub ports: Rect,
     pub procs: Rect,
-    /// Uso de los agentes (la página de `crate::stats`), a la izquierda de los paneles.
+    /// Agent usage stats (`crate::stats` view), to the left of the panel buttons.
     pub stats: Rect,
-    /// Control remoto desde el móvil (la tarjeta del QR), a la derecha de los paneles.
+    /// Mobile remote control (QR card), to the right of the panel buttons.
     pub remote: Rect,
-    /// Acceso directo para invalidar el QR sin tener que mostrarlo.
+    /// Quick action to revoke the QR without opening the pairing card.
     pub revoke: Rect,
-    /// Botón de actualización de Midterm (aparece cuando hay una versión nueva disponible).
+    /// Midterm update button (shown when a newer version is available).
     pub update: Rect,
 }
 
 #[derive(Clone)]
 pub struct TabInfo {
-    /// Identidad del espacio, que no cambia aunque se muevan o cierren otros (`tabmotion`).
+    /// Stable space identity that survives reordering or closing other spaces (`tabmotion`).
     pub key: u64,
-    /// Nombres de los proyectos usados en el espacio (p. ej. «midterm · api»).
+    /// Project names open in this space (e.g. "midterm · api").
     pub label: String,
     pub active: bool,
-    /// Terminó un comando mientras el espacio no se veía: `true` si fue bien.
+    /// A command finished while the space was inactive: `true` if it succeeded.
     pub activity: Option<bool>,
-    /// Lo que hacen ahora sus paneles: trabajando (indicador animado) o esperando al usuario.
+    /// Current state of its panes: busy (animated spinner) or waiting for user input.
     pub status: Activity,
-    /// Logos de los agentes y/o icono de terminal presentes en el espacio.
+    /// Agent logos and/or terminal icon present in this space.
     pub icons: Vec<SpaceIcon>,
 }
 
-/// Milisegundos por fotograma del indicador de actividad.
+/// Milliseconds per animation step of the activity spinner.
 pub const SPINNER_STEP_MS: u64 = 80;
 
-/// Recorrido de los puntos del indicador por el borde de una celda de 2×3, en el sentido de las
-/// agujas del reloj: (columna, fila).
+/// Clockwise dot path around the perimeter of a 2×3 cell: (column, row).
 const SPINNER_PATH: [(u8, u8); 6] = [(0, 0), (1, 0), (1, 1), (1, 2), (0, 2), (0, 1)];
-/// Opacidad de cada punto según lo lejos que queda detrás del primero: una estela en degradado.
+/// Per-dot opacity by distance behind the head, forming a fading trail.
 const SPINNER_TRAIL: [f32; 6] = [1.0, 0.72, 0.49, 0.3, 0.18, 0.12];
-/// Pasos que tarda la cabeza en llegar al punto siguiente; entre medias, los puntos se funden.
+/// Interpolation steps for the head to advance to the next dot.
 const SPINNER_STEPS_PER_DOT: u64 = 2;
 
-/// Indicador de trabajo: seis puntos de `size` de alto en una celda de 2×3 por cuyo borde gira
-/// una estela que se apaga en degradado. Se dibujan todos sus pasos de una vez y los va pasando
-/// Core Animation, sin frames (ver `Frame::begin_sprite`); `step` es el que toca ahora.
+/// Busy indicator: six dots of height `size` in a 2×3 grid with a fading trail circling the
+/// perimeter. All steps are drawn once and cycled by Core Animation without per-frame redraws
+/// (see `Frame::begin_sprite`); `step` is the current phase.
 pub fn draw_spinner(ctx: &mut Ctx, layer: usize, cx: f32, cy: f32, size: f32, step: u64, color: Color) {
     let dot = (size * 0.16).round().max(2.0);
     let gap = ((size - dot) / 2.0).round();
     let x0 = (cx - (gap + dot) / 2.0).round();
     let y0 = (cy - (2.0 * gap + dot) / 2.0).round();
     let n = SPINNER_PATH.len();
-    // Gira también sin animaciones (`animations = false`): no adorna, dice que algo trabaja
-    // (como los indicadores de macOS con «Reducir movimiento»).
+    // Keeps spinning even with `animations = false`: it conveys active work rather than
+    // decoration (matching macOS progress indicators under Reduce Motion).
     let steps = n as u64 * SPINNER_STEPS_PER_DOT;
     ctx.frame.begin_sprite(layer, [x0, y0, gap + dot, 2.0 * gap + dot], SPINNER_STEP_MS, (step % steps) as usize);
     for step in 0..steps {
@@ -1580,7 +1575,7 @@ pub fn draw_spinner(ctx: &mut Ctx, layer: usize, cx: f32, cy: f32, size: f32, st
         let head = (step / SPINNER_STEPS_PER_DOT) as usize % n;
         let t = (step % SPINNER_STEPS_PER_DOT) as f32 / SPINNER_STEPS_PER_DOT as f32;
         for (i, &(col, row)) in SPINNER_PATH.iter().enumerate() {
-            // Distancia detrás de la cabeza ahora y en el paso siguiente.
+            // Distance behind the head now and at the next step.
             let d = (head + n - i) % n;
             let a = SPINNER_TRAIL[d] + (SPINNER_TRAIL[(d + 1) % n] - SPINNER_TRAIL[d]) * t;
             let (x, y) = (x0 + col as f32 * gap, y0 + row as f32 * gap);
@@ -1589,12 +1584,12 @@ pub fn draw_spinner(ctx: &mut Ctx, layer: usize, cx: f32, cy: f32, size: f32, st
     }
 }
 
-/// Puntos del indicador en anillo de las pestañas.
+/// Dot count for the tab ring spinner.
 const RING_DOTS: usize = 8;
 
-/// Indicador de trabajo pequeño, para la insignia de una pestaña: un anillo de puntos de `size`
-/// de diámetro por el que gira una estela que se apaga. Como `draw_spinner`, lo anima Core
-/// Animation sin frames, y también gira sin animaciones.
+/// Compact busy indicator for tab badges: a ring of dots of diameter `size` with a fading trail.
+/// Like `draw_spinner`, animated via Core Animation without redraws and still spins when
+/// animations are disabled.
 pub fn draw_ring_spinner(ctx: &mut Ctx, layer: usize, cx: f32, cy: f32, size: f32, step: u64, color: Color) {
     let dot = (size * 0.24).max(1.5);
     let radius = (size - dot) / 2.0;
@@ -1611,7 +1606,7 @@ pub fn draw_ring_spinner(ctx: &mut Ctx, layer: usize, cx: f32, cy: f32, size: f3
         let head = (step / SPINNER_STEPS_PER_DOT) as usize;
         let t = (step % SPINNER_STEPS_PER_DOT) as f32 / SPINNER_STEPS_PER_DOT as f32;
         for i in 0..RING_DOTS {
-            // Lo lejos que queda detrás de la cabeza, de 0 a 1: la estela se apaga con ello.
+            // Distance behind the head in [0, 1], driving the trail falloff.
             let d = ((head + RING_DOTS - i) % RING_DOTS) as f32 + t;
             let a = 0.14 + 0.86 * (1.0 - d / RING_DOTS as f32).powf(1.5);
             let angle = std::f32::consts::TAU * i as f32 / RING_DOTS as f32 - std::f32::consts::FRAC_PI_2;
@@ -1621,23 +1616,22 @@ pub fn draw_ring_spinner(ctx: &mut Ctx, layer: usize, cx: f32, cy: f32, size: f3
     }
 }
 
-/// Título de un panel que no cabe en su cabecera y se desliza para leerlo entero: con el ratón
-/// encima va hasta el final, espera y vuelve (y así mientras siga encima); al salir regresa al
-/// principio.
+/// Scrolling marquee for a header title that does not fit: on hover it scrolls to the end,
+/// pauses, and returns (repeating while hovered); on mouse leave it glides back to the start.
 #[derive(Clone, Copy, Debug)]
 pub struct Marquee {
-    /// El panel.
+    /// Target pane or tab id.
     pub id: usize,
     pub hovered: bool,
-    /// Cuándo empezó el tramo actual (al entrar o salir el ratón) y desde qué desplazamiento.
+    /// When the current leg started (on hover enter/leave) and from what offset.
     pub since: std::time::Instant,
     pub from: f32,
-    /// Desplazamiento dibujado en el último frame, en píxeles.
+    /// Scroll offset drawn on the last frame, in pixels.
     pub shift: f32,
 }
 
-/// Pone al día los títulos que se deslizan con el panel que ahora tiene el ratón en la cabecera:
-/// el que deja de tenerlo vuelve al principio y el nuevo empieza (o retoma desde donde iba).
+/// Updates active marquees for whichever header is currently hovered: unhovered ones return to
+/// the start and the newly hovered one begins (or resumes from its current offset).
 pub fn track_marquees(ms: &mut Vec<Marquee>, hovered: Option<usize>, now: std::time::Instant) {
     for m in ms.iter_mut() {
         if m.hovered && Some(m.id) != hovered {
@@ -1653,12 +1647,12 @@ pub fn track_marquees(ms: &mut Vec<Marquee>, hovered: Option<usize>, now: std::t
     }
 }
 
-/// Espera antes de empezar a deslizar, en segundos.
+/// Pause before scrolling starts, in seconds.
 const MARQUEE_DELAY: f32 = 0.35;
-/// Pausas en el final y, de vuelta, en el principio.
+/// Hold durations at the end and back at the start.
 const MARQUEE_HOLD_END: f32 = 1.2;
 const MARQUEE_HOLD_START: f32 = 0.9;
-/// Velocidad en puntos por segundo.
+/// Scroll speed in points per second.
 const MARQUEE_SPEED: f32 = 40.0;
 
 impl Marquee {
@@ -1666,10 +1660,10 @@ impl Marquee {
         Marquee { id, hovered: true, since: now, from: 0.0, shift: 0.0 }
     }
 
-    /// Desplazamiento con `over` píxeles de título fuera y cuándo vuelve a cambiar, en segundos
-    /// (0: en el próximo frame; `None`: ya no se mueve).
+    /// Scroll offset for `over` overflowing pixels and delay until the next update, in seconds
+    /// (0: next frame; `None`: settled).
     pub fn at(&self, over: f32, scale: f32, now: std::time::Instant) -> (f32, Option<f32>) {
-        // Sin animaciones no se desliza: el título se queda cortado.
+        // Do not scroll when animations are disabled; leave the title clipped.
         if crate::anim::off() {
             return (0.0, None);
         }
@@ -1681,7 +1675,7 @@ impl Marquee {
         let speed = MARQUEE_SPEED * scale;
         let from = self.from.min(over);
         if !self.hovered {
-            // De vuelta al principio, rápido y frenando al llegar.
+            // Glide quickly back to the start with ease-out.
             let dur = (from / (3.0 * speed)).clamp(0.15, 0.35);
             if from <= 0.0 || t >= dur {
                 return (0.0, None);
@@ -1693,7 +1687,7 @@ impl Marquee {
             return (0.0, None);
         }
         let leg = |d: f32| (d / speed).max(0.25);
-        // Si ya estaba desplazado (vuelve a entrar mientras regresaba), sigue sin esperar.
+        // If already scrolled (re-hovered while returning), continue immediately without delay.
         let delay = if from > 0.5 { 0.0 } else { MARQUEE_DELAY };
         if t < delay {
             return (from, Some(delay - t));
@@ -1720,17 +1714,16 @@ impl Marquee {
     }
 }
 
-/// Alto de la franja superior de la ventana (y ancho de un panel plegado), en píxeles.
+/// Height of the top window bar (and width of a folded pane), in pixels.
 pub fn bar_height(fonts: &Fonts, scale: f32) -> f32 {
     (fonts.cell_h + 22.0 * scale).max(38.0 * scale).round()
 }
 
-/// Máximo de iconos (logos de agentes y/o terminal) visibles en una pestaña de espacio.
+/// Maximum number of icons (agent logos and/or terminal) shown in a space tab.
 const MAX_SPACE_ICONS: usize = 4;
 
-/// Franja superior con las pestañas de Espacios a la izquierda (tras los botones de la ventana o
-/// la barra lateral) y, a la derecha, los accesos rápidos de uso, procesos, puertos y
-/// control remoto.
+/// Top bar with Space tabs on the left (after window controls or the sidebar) and quick actions
+/// for usage stats, processes, ports, and remote control on the right.
 #[allow(clippy::too_many_arguments)]
 pub fn tab_bar_layout(
     fonts: &Fonts,
@@ -1776,8 +1769,8 @@ pub fn tab_bar_layout(
             update,
         };
     }
-    // El botón de revocar se queda quieto aunque entren o salgan móviles. Nunca ocupa
-    // el sitio del icono que activaría un nuevo QR en un segundo clic.
+    // Keep the revoke button fixed as mobile clients connect/disconnect; it never occupies the
+    // spot of the icon that would trigger a new QR on a double click.
     let mut remote = Rect::new(width - right - pill_h, margin, pill_h, pill_h);
     let mut revoke = Rect::default();
     let mut edge = remote.x;
@@ -1798,7 +1791,7 @@ pub fn tab_bar_layout(
         revoke = Rect::new(remote.x - gap - rw, margin, rw, pill_h);
         edge = revoke.x;
     }
-    // Si la ventana es mínima, conserva el acceso remoto.
+    // On very narrow windows, prioritize keeping remote access visible.
     let mut tool = || {
         if remote_on && edge - (pill_h + gap) < inset {
             return Rect::default();
@@ -1819,8 +1812,8 @@ pub fn tab_bar_layout(
     let strip = Rect::new(inset, margin, strip_right - inset, pill_h);
     let avail = (strip.w - pill_h - gap).max(0.0);
     let closable = tabs.len() > 1;
-    // El alto de la fuente de interfaz varía según el sistema. Limitar el botón
-    // evita perder el cierre de pestañas cuando aparece «Actualizar».
+    // System UI font height varies across platforms. Clamping the button size
+    // keeps tab close buttons visible when the "Update" pill appears.
     let cs = (pill_h - 8.0 * scale).clamp(12.0 * scale, 22.0 * scale).round();
     let close_room = if closable { cs + (4.0 * scale).round() } else { 0.0 };
     let pad = (9.0 * scale).round();
@@ -1846,8 +1839,8 @@ pub fn tab_bar_layout(
         natural
     } else {
         let budget = (avail - total_gaps).max(0.0);
-        // Reserva un mínimo para todas antes de repartir el resto. Una etiqueta
-        // corta junto a varias largas no debe ocultar el resto de la barra.
+        // Reserve a minimum width for every tab before distributing the rest so a short
+        // label next to several long ones does not crowd out the rest of the bar.
         let count = tabs.len() as f32;
         let base = (cs + 2.0 * pad).min((budget / count).floor());
         let ratio = (budget - count * base) / (sum_nat - count * base);
@@ -1876,11 +1869,11 @@ pub fn tab_bar_layout(
     TabBar { height, tabs: hits, gap, new_space, strip, agents, ports, procs, stats, remote, revoke, update }
 }
 
-/// Fuente de los títulos de los espacios, cabeceras de tarjetas y tiras plegadas: la del sistema.
+/// Font for space titles, card headers, and folded strips: the system UI font.
 pub const TAB_FONT: u8 = font::UI;
 
-/// La barra de espacios con su movimiento (`TabMotion`): las pestañas donde van en este frame,
-/// el resaltado de la activa deslizándose y el `+` de espacio nuevo. `still`: sin animar.
+/// Draws the space tab bar with motion (`TabMotion`): tabs at their current frame positions,
+/// sliding active highlight, and the `+` new-space button. `still`: disable animations.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_tab_bar(
     ctx: &mut Ctx,
@@ -1904,8 +1897,8 @@ pub fn draw_tab_bar(
     track_marquees(marquees, hovered, now);
     let shown = motion.update(bar, tabs, hovered, still, now);
 
-    // Primero los fondos, luego el resaltado de la activa (que se desliza por encima de ellos) y
-    // por último lo de dentro de cada una.
+    // Draw tab backgrounds first, then the sliding active highlight over them, and finally
+    // each tab's foreground contents.
     let tab_radius = |p: &Rect| (7.0 * s).round().min(p.w / 2.0).min(p.h / 2.0);
     let tint = |k: f32| theme.chrome.mix(theme.fg, k);
     let rest = |hover: f32| tint(0.025).mix(tint(if theme.dark { 0.06 } else { 0.055 }), hover);
@@ -1931,7 +1924,7 @@ pub fn draw_tab_bar(
     for st in &shown.tabs {
         let marquee = st.index.and_then(|i| marquees.iter_mut().find(|m| m.id == i));
         let hit = st.index.and_then(|i| bar.tabs.iter().find(|h| h.index == i));
-        // El botón de cerrar va con la píldora de este frame (la de `hit` es la final).
+        // Anchor the close button to this frame's pill (`hit.close` holds the resting position).
         let close = hit.filter(|h| h.close.w > 0.0).map_or(Rect::default(), |h| {
             Rect::new(st.pill.x + st.pill.w - h.close.w - (5.0 * s).round(), h.close.y, h.close.w, h.close.h)
         });
@@ -1944,7 +1937,7 @@ pub fn draw_tab_bar(
     }
     marquees.retain(|m| m.id < tabs.len() && (m.hovered || m.shift > 0.0));
 
-    // `over` con la caja final (la que se pulsa); se dibuja donde va en este frame.
+    // Hit-test against the resting rect (`bar.new_space`), but draw at this frame's animated rect.
     let r = shown.new_space;
     if r.w > 0.0 {
         let over = inside(&bar.new_space);
@@ -1961,10 +1954,10 @@ pub fn draw_tab_bar(
     wake
 }
 
-/// Dibuja una pestaña de Espacio: logos de los agentes y/o icono de terminal, insignia de
-/// actividad, nombres de los proyectos y botón de cerrar al pasar el ratón (su fondo y el
-/// resaltado de la activa los pone `draw_tab_bar`). `bg`: lo que hay debajo, para recortar los
-/// logos apilados. Todo se queda dentro de su píldora, que puede estar creciendo o encogiendo.
+/// Draws a Space tab: agent logos and/or terminal icon, activity badge, project names, and
+/// hover close button (background and active highlight are drawn by `draw_tab_bar`). `bg` is
+/// the fill underneath for cutting out stacked logos. Everything clips to the pill, which may
+/// be animating in width.
 #[allow(clippy::too_many_arguments)]
 fn draw_space_tab(
     ctx: &mut Ctx,
@@ -1986,21 +1979,20 @@ fn draw_space_tab(
     let inside = |r: &Rect| r.w > 0.0 && hover.is_some_and(|(x, y)| r.contains(x, y));
     let clip_before = ctx.frame.intersect_clip([p.x, p.y, p.w, p.h]);
     let mark = ctx.frame.mark();
-    // Encendida del todo si es la activa o está bajo el ratón.
+    // Fully lit when active or hovered.
     let lit = st.active.max(st.hover);
 
     let pad = (9.0 * s).round();
     let logo_px = (14.0 * s).round();
     let icon_gap = (3.0 * s).round();
-    // El botón de cerrar aparece con el fondo bajo el ratón, y el título le deja sitio igual de
-    // poco a poco.
+    // Close button fades in with hover, and the title yields space smoothly alongside it.
     let close_k = if close.w > 0.0 { st.hover } else { 0.0 };
     let full_right = p.x + p.w - pad;
     let right_limit = full_right + (close.x - (3.0 * s).round() - full_right) * close_k;
     let avail_inner = (right_limit - (p.x + pad)).max(0.0);
 
-    // Iconos: lado a lado si dejan hueco para leer los proyectos; si la pestaña es estrecha, se
-    // apilan con un ligero recorte para que sigan distinguiéndose todos los agentes y terminales.
+    // Icons: side by side when there is room for project names; on narrow tabs, stack them with
+    // a cutout rim so every agent and terminal remains recognizable.
     let max_icons = t.icons.len().min(MAX_SPACE_ICONS);
     let loose_step = logo_px + icon_gap;
     let tight_step = (logo_px * 0.7).round().max(1.0);
@@ -2081,7 +2073,7 @@ fn draw_space_tab(
         } else {
             (logo_x + size / 2.0, p.y + p.h / 2.0)
         };
-        // El indicador animado tiene su propia capa. Evita que asome a través de la pestaña en vuelo.
+        // The animated spinner has its own layer; avoid letting it peek through a dragged tab.
         if !cover.is_some_and(|p| mx + size > p.x && mx - size < p.x + p.w) {
             let badge = if layer == L_TOP { crate::renderer::L_TOP_BADGE } else { L_TOP };
             draw_badge(ctx, badge, mx.round(), my.round(), size, c, (shown > 0).then_some(bg), lit > 0.5, spin);
@@ -2111,30 +2103,30 @@ fn draw_space_tab(
     wake
 }
 
-/// Ancho de un panel plegado: lo que mide de alto la barra de pestañas.
+/// Width of a folded pane: matches the tab bar height.
 pub fn fold_width(fonts: &Fonts, scale: f32) -> f32 {
     bar_height(fonts, scale)
 }
 
 pub struct Folded<'a> {
     pub rect: Rect,
-    /// Lo que ejecuta (o la carpeta), como el título de una pestaña.
+    /// Running command (or folder), matching a tab title.
     pub label: &'a str,
-    /// El agente que se ejecuta en él: su logo va arriba. Sin agente, `icon` (la terminal, o el
-    /// del panel inteligente).
+    /// Agent running inside: its logo sits at the top. Without an agent, `icon` (terminal or
+    /// smart-panel icon) is used.
     pub agent: Option<Agent>,
     pub icon: Icon,
     pub status: Activity,
-    /// Terminó un comando mientras estaba plegado: `true` si fue bien.
+    /// A command finished while folded: `true` if it succeeded.
     pub done: Option<bool>,
     pub hovered: bool,
-    /// En modo flotante, la tira es una píldora vertical redondeada con borde.
+    /// In floating mode, the strip renders as a bordered vertical rounded pill.
     pub floating: bool,
 }
 
-/// Panel plegado: una pestaña vertical, con el diseño de las de la barra pero de lado. Arriba,
-/// el logo del agente (o un icono) con el estado como insignia; debajo, el título con la fuente
-/// del sistema, leído de arriba abajo.
+/// Folded pane: a vertical tab styled like the top bar tabs turned sideways. At the top, the
+/// agent logo (or icon) with its status badge; below, the title in the system font read
+/// top-to-bottom.
 pub fn draw_folded(ctx: &mut Ctx, f: &Folded, spin: u64) {
     let theme = ctx.theme;
     let s = ctx.scale;
@@ -2143,7 +2135,7 @@ pub fn draw_folded(ctx: &mut Ctx, f: &Folded, spin: u64) {
     if r.w <= 0.0 || r.h <= 0.0 {
         return;
     }
-    // El fondo de la barra, un poco hundido; bajo el ratón, el de una pestaña bajo el ratón.
+    // Slightly recessed bar fill; matches hovered tab fill on hover.
     let bg = if f.hovered { tint(0.08) } else { tint(0.04) };
     if f.floating {
         let radius = (9.0 * s).round();
@@ -2157,8 +2149,8 @@ pub fn draw_folded(ctx: &mut Ctx, f: &Folded, spin: u64) {
     }
     let color = if f.hovered { theme.fg.mix(theme.muted, 0.35) } else { theme.muted };
 
-    // El logo, centrado en el cuadrado de arriba (de lado a lado de la pestaña). Mientras una
-    // tarjeta se encoge hasta la tira, en el sitio que tendrá: arriba a la izquierda.
+    // Logo centered in the top square across the strip. While a card shrinks into a strip, pin
+    // it to its destination corner at top-left.
     let side = r.w.min(fold_width(ctx.fonts, s));
     let logo_px = (14.0 * s).round();
     let x = (r.x + (side - logo_px) / 2.0).round();
@@ -2179,7 +2171,7 @@ pub fn draw_folded(ctx: &mut Ctx, f: &Folded, spin: u64) {
         Activity::Idle => f.done.map(|ok| (d, Some(if ok { theme.success } else { theme.error }))),
     };
     if let Some((size, c)) = mark {
-        // Encima de los glifos (el logo), que en su capa taparían la insignia.
+        // Above the glyph layer so the logo does not occlude the badge.
         let (mx, my) = ((x + logo_px - s.round()).round(), (y + s.round()).round());
         draw_badge(ctx, L_PANE_UI, mx, my, size, c, Some(bg), f.hovered, spin);
     }
@@ -2193,8 +2185,8 @@ pub fn draw_folded(ctx: &mut Ctx, f: &Folded, spin: u64) {
     }
 }
 
-/// Logo de `agent`, de `px` de lado, en (`x`, `y`): la tinta, de `color`; lo que tiene color
-/// propio, con opacidad `alpha` (se apaga un poco en las pestañas de fondo, como el título).
+/// Draws `agent`'s logo of size `px` at (`x`, `y`): monochrome ink uses `color`; full-color
+/// layers use opacity `alpha` (slightly dimmed on background tabs, matching the title).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_logo(ctx: &mut Ctx, layer: usize, agent: Agent, x: f32, y: f32, px: f32, color: Color, alpha: f32) {
     let (ink, own) = ctx.renderer.logo(agent, px as u32);
@@ -2206,7 +2198,7 @@ pub(crate) fn draw_logo(ctx: &mut Ctx, layer: usize, agent: Agent, x: f32, y: f3
     }
 }
 
-/// Logo de la empresa de un modelo (`Family`), como `draw_logo`. Devuelve `false` si no tiene logo.
+/// Vendor logo for a model `Family`, like `draw_logo`. Returns `false` if none exists.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_family_logo(
     ctx: &mut Ctx,
@@ -2231,9 +2223,9 @@ pub(crate) fn draw_family_logo(
     true
 }
 
-/// Insignia de estado de una pestaña, centrada en (`mx`, `my`): el anillo que gira (`c` vacío)
-/// o un punto de color `c`. Sobre un logo, `bg` (el fondo de la pestaña) abre un hueco que la
-/// separa de él. `lit`: pestaña activa o bajo el ratón.
+/// Tab status badge centered at (`mx`, `my`): spinning ring (when `c` is `None`) or colored dot
+/// (`Some(c)`). Over a logo, `bg` (tab fill) punches a cutout separating the badge from it.
+/// `lit`: tab is active or hovered.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_badge(
     ctx: &mut Ctx,
@@ -2253,8 +2245,8 @@ pub(crate) fn draw_badge(
         let cut = size + 2.0 * (1.5 * s).round().max(1.0);
         ctx.rounded(layer, Rect::new(mx - cut / 2.0, my - cut / 2.0, cut, cut), cut / 2.0, bg);
         if c.is_none() {
-            // El anillo gira sobre un disco oscuro (claro en los temas claros), con un borde
-            // fino, para que no se mezcle con el logo.
+            // Spin the ring over a dark disc (light in light themes) with a thin rim so it stays
+            // crisp over the logo.
             let disc = if theme.dark { Color::hex("#000000") } else { Color::hex("#ffffff") };
             let edge = cut + 2.0 * line;
             let rim = theme.chrome.mix(theme.fg, 0.16);
@@ -2273,7 +2265,7 @@ pub(crate) fn draw_badge(
     }
 }
 
-/// Estado de un borde que se agarra para cambiar el tamaño de lo que separa.
+/// Interaction state of a resizable divider grip.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Grip {
     Rest,
@@ -2281,8 +2273,8 @@ pub enum Grip {
     Drag,
 }
 
-/// La línea de un borde que se agarra (`line`, con el grosor de siempre). Al pasar por encima no
-/// engorda: toma el acento, suave, con un halo tenue a cada lado; arrastrándolo, el acento entero.
+/// Draws a resizable divider (`line`, at its normal thickness). On hover it does not thicken:
+/// it shifts softly toward the accent with a faint halo on each side; while dragging, full accent.
 pub fn draw_grip(ctx: &mut Ctx, line: Rect, grip: Grip) {
     let (border, accent) = (ctx.theme.border, ctx.theme.accent);
     let (core, halo) = match grip {
@@ -2312,7 +2304,7 @@ impl SearchLayout {
     }
 }
 
-/// El buscador es una tarjeta arriba a la derecha del panel; a su derecha, ↑ ↓ y ×.
+/// Search bar floating at top-right of the pane, with ↑ ↓ and × buttons on the right.
 pub fn search_layout(fonts: &Fonts, scale: f32, pane: Rect) -> SearchLayout {
     let (cw, ch) = (fonts.cell_w, fonts.cell_h);
     let m = (8.0 * scale).round();
@@ -2336,18 +2328,18 @@ pub fn draw_search(ctx: &mut Ctx, lay: &SearchLayout, s: &Search) {
     draw_search_box(ctx, lay, &state, crate::i18n::t(crate::i18n::S::SearchPlaceholder));
 }
 
-/// Lo que enseña la tarjeta del buscador (el del terminal o el del visor de ficheros).
+/// State displayed by the search card (terminal or file viewer).
 pub struct SearchBox<'a> {
     pub query: &'a str,
     pub count: usize,
     pub index: Option<usize>,
     pub hover: Option<SearchButton>,
-    /// Las teclas van a él: se ve el cursor.
+    /// Receives keyboard input: show the text caret.
     pub caret: bool,
 }
 
-/// La lupa, lo escrito, «3 de 12» y los botones, con la fuente del sistema. Sin resultados, el
-/// borde, la lupa y el aviso se ponen del color de error.
+/// Magnifying glass, query text, "3 of 12", and navigation buttons in the system font. With no
+/// matches, the border, icon, and status switch to the error color.
 pub fn draw_search_box(ctx: &mut Ctx, lay: &SearchLayout, s: &SearchBox, placeholder: &str) {
     use crate::i18n::{t, tf, S};
     const UI: u8 = font::UI;
@@ -2361,7 +2353,7 @@ pub fn draw_search_box(ctx: &mut Ctx, lay: &SearchLayout, s: &SearchBox, placeho
     let radius = (8.0 * sc).round();
     let none = !s.query.is_empty() && s.count == 0;
 
-    // Sombra suave, borde y fondo opaco, como las vistas previas de ficheros.
+    // Soft shadow, border, and opaque fill, matching file preview overlays.
     let shadow = if theme.dark { 0.28 } else { 0.10 };
     for (i, a) in [(3.0, 0.25), (2.0, 0.45), (1.0, 0.7)] {
         let e = (i * 2.0 * sc).round();
@@ -2373,7 +2365,7 @@ pub fn draw_search_box(ctx: &mut Ctx, lay: &SearchLayout, s: &SearchBox, placeho
     ctx.rounded(L_UI, r, radius, if none { theme.error.alpha(0.8) } else { theme.border });
     ctx.rounded(L_UI, Rect::new(r.x + line, r.y + line, r.w - 2.0 * line, r.h - 2.0 * line), radius - line, bg);
 
-    // Botones: ↑ y ↓ solo se pueden pulsar si hay coincidencias.
+    // Buttons: ↑ and ↓ are only enabled when matches exist.
     for (b, br) in lay.buttons {
         let enabled = b == SearchButton::Close || s.count > 0;
         let hovered = enabled && s.hover == Some(b);
@@ -2385,7 +2377,7 @@ pub fn draw_search_box(ctx: &mut Ctx, lay: &SearchLayout, s: &SearchBox, placeho
             SearchButton::Next => Icon::ArrowDown,
             SearchButton::Close => Icon::Close,
         };
-        // Con la misma paridad que el botón, el icono queda centrado en píxeles enteros.
+        // Matching the button's parity centers the icon on integer pixels.
         let mut px = (br.h * 0.55).round();
         if (br.h - px) % 2.0 != 0.0 {
             px += 1.0;
@@ -2406,7 +2398,7 @@ pub fn draw_search_box(ctx: &mut Ctx, lay: &SearchLayout, s: &SearchBox, placeho
     let sep_h = (r.h * 0.45).round();
     ctx.frame.rect(L_UI, sep_x, (r.y + (r.h - sep_h) / 2.0).round(), line, sep_h, theme.border);
 
-    // La lupa.
+    // Search icon.
     let ui = ctx.fonts.cell(UI);
     let ty = (r.y + (r.h - ui.h) / 2.0).round();
     let mut x = r.x + (0.9 * cw).round();
@@ -2423,7 +2415,7 @@ pub fn draw_search_box(ctx: &mut Ctx, lay: &SearchLayout, s: &SearchBox, placeho
         x += icon_px as f32 + (0.6 * cw).round();
     }
 
-    // Dónde está: «3 de 12», o «Sin resultados».
+    // Match position: "3 of 12", or "No results".
     let total = if s.count >= SEARCH_CAP { format!("{SEARCH_CAP}+") } else { s.count.to_string() };
     let status = match (s.query.is_empty(), s.count, s.index) {
         (true, _, _) => String::new(),
@@ -2437,7 +2429,7 @@ pub fn draw_search_box(ctx: &mut Ctx, lay: &SearchLayout, s: &SearchBox, placeho
         ctx.text(L_UI, status_x, ty, &status, if none { theme.error } else { theme.muted }, UI);
     }
 
-    // Lo escrito (si no cabe, se ve el final) y el cursor; sin nada, qué hace.
+    // Query text (keeping the trailing end if overflowing) and caret, or placeholder when empty.
     let room = (if status.is_empty() { sep_x } else { status_x } - cw - x).max(cw);
     let caret_w = (1.5 * sc).round().max(1.0);
     let caret_x = if s.query.is_empty() {
@@ -2466,7 +2458,7 @@ pub struct PaletteLayout {
     pub rect: Rect,
     pub rows: Vec<Rect>,
     pub sections: Vec<PaletteSection>,
-    /// Fondo suave opcional que envuelve el bloque de tareas del proyecto.
+    /// Optional subtle background wrapping the project tasks section.
     pub tasks_box: Option<Rect>,
 }
 
@@ -2537,8 +2529,8 @@ pub fn palette_layout(fonts: &Fonts, scale: f32, win_w: f32, top: f32, pal: &Pal
     PaletteLayout { rect, rows, sections, tasks_box }
 }
 
-/// `hover` es la fila (en pantalla) bajo el ratón: se tiñe más flojo que la seleccionada.
-/// Con la fuente del sistema, como las paletas de macOS; los atajos, con sus teclas.
+/// `hover` is the visible row index under the pointer (tinted lighter than the selected row).
+/// Rendered in the system font like macOS command palettes, with shortcuts as keycaps.
 pub fn draw_palette(
     ctx: &mut Ctx,
     layout: &PaletteLayout,
@@ -2558,8 +2550,8 @@ pub fn draw_palette(
     let bg = if theme.dark { Color::hex("#0a0a0a").unwrap() } else { theme.bg };
     ctx.rect(L_TOP, r, bg);
     ctx.border(L_TOP, r, ctx.scale.round().max(1.0), theme.border);
-    // Las marcas de delante («›», «$») van en una columna fija: con una fuente proporcional, el
-    // texto que las sigue queda alineado en todas las filas.
+    // Leading markers ("›", "$") occupy a fixed column so text following them stays aligned
+    // across rows in the proportional font.
     let mark_x = r.x + 1.5 * cw;
     let text_x = (mark_x + ctx.text_width_in("$ ", UI).max(ctx.text_width_in("› ", UI))).round();
     let right = r.x + r.w - 1.5 * cw;
@@ -2577,7 +2569,7 @@ pub fn draw_palette(
     if !layout.rows.is_empty() {
         ctx.frame.rect(L_TOP, r.x, r.y + input_h, r.w, sep, theme.border);
     }
-    // Bloque destacado para las tareas del proyecto.
+    // Highlighted box for project tasks.
     if let Some(tb) = layout.tasks_box {
         let radius = (6.0 * ctx.scale).round();
         ctx.rounded(L_TOP, tb, radius, theme.accent.alpha(if theme.dark { 0.07 } else { 0.06 }));
@@ -2597,8 +2589,8 @@ pub fn draw_palette(
         let sc = if sec.tasks { theme.accent } else { theme.muted };
         ctx.text(L_TOP, mark_x, sy, sec.title, sc, UI_SM);
     }
-    // Delante de cada tarea, el logo de su runner (bun, pnpm, cargo…) o, si no tiene (make),
-    // una pastilla con su nombre. Los nombres empiezan todos en la misma columna.
+    // Prefix each task with its runner's logo (bun, pnpm, cargo…) or, if none exists (make),
+    // a pill with its name. Task names all start at the same column.
     let pad_x = (5.0 * ctx.scale).round();
     let pill_h = (ui_sm.h + 4.0 * ctx.scale).round();
     let logo_px = (ui.h * 0.9).round();
@@ -2685,16 +2677,16 @@ pub fn draw_palette(
     }
 }
 
-/// `k`: cuánto se ve (0 a 1); `rise`: lo que le falta por subir hasta su sitio (0 a 1).
+/// `k`: visibility (0 to 1); `rise`: remaining upward slide distance (0 to 1).
 pub fn draw_toast(ctx: &mut Ctx, text: &str, win: (f32, f32), k: f32, rise: f32) {
     let mark = ctx.frame.mark();
     let theme = ctx.theme;
     let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
     let s = ctx.scale;
     let pad = (2.0 * cw).round();
-    // Con la fuente del sistema, como los avisos de los agentes.
+    // System font, matching agent notifications.
     let ui = ctx.fonts.cell(font::UI);
-    // Lo que no cabe en una línea (una ruta larga, un error) sigue en la siguiente.
+    // Wrap text that does not fit on one line (long path, error message).
     let lines = crate::home::wrap(ctx.fonts, text, (win.0 - 4.0 * pad).max(8.0 * cw), font::UI);
     let lines: Vec<&str> = lines.into_iter().map(|(a, b)| text[a..b].trim_end()).collect();
     let text_w = lines.iter().map(|l| ctx.text_width_in(l, font::UI)).fold(0.0, f32::max);
@@ -2705,7 +2697,7 @@ pub fn draw_toast(ctx: &mut Ctx, text: &str, win: (f32, f32), k: f32, rise: f32)
     let dy = (rise * 10.0 * s).round();
     let r = Rect::new(((win.0 - w) / 2.0).round(), (win.1 - h - 20.0 * s).round() + dy, w, h);
     let radius = (line_h / 2.0).round();
-    // Como los avisos de los agentes: fondo apenas levantado y un borde fino. En claro, invertido.
+    // Matches agent toasts: slightly elevated fill and thin border; inverted in light themes.
     if theme.dark {
         let line = s.round().max(1.0);
         let outer = Rect::new(r.x - line, r.y - line, r.w + 2.0 * line, r.h + 2.0 * line);
@@ -2732,8 +2724,8 @@ mod tests {
     use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 
     fn with_fonts<R>(scale: f32, f: impl FnOnce(&Fonts) -> R) -> R {
-        // libtest crea un hilo por prueba. Las tres usan 2x, pero solo una necesita 1x.
-        // En Windows los objetos de DirectWrite se quedan en el hilo que los creó.
+        // libtest spawns one thread per test. Three use 2x, while only one needs 1x.
+        // On Windows, DirectWrite objects are bound to the thread that created them.
         #[cfg(unix)]
         if scale == 2.0 {
             static RETINA: std::sync::Mutex<Option<Fonts>> = std::sync::Mutex::new(None);
@@ -2769,8 +2761,8 @@ mod tests {
 
     #[test]
     fn chips_from_the_zsh_prompt() {
-        // Lo que emite el prompt de midterm.zsh en un repo con cambios (el PTY pone \r\n).
-        // Los chips van seguidos: el hueco entre ellos lo pone el dibujo, no una celda.
+        // Output emitted by midterm.zsh's prompt in a dirty repo (PTY adds \r\n).
+        // Chips are adjacent: spacing between them comes from rendering, not grid cells.
         let prompt = "\x1b]133;A\x07 \r\n\
                       \x1b]7717;chip=dir\x07 \x1b[90m  \x1b[39m~/repo \x1b]7717;chip=\x07\
                       \x1b]7717;chip=git\x07 \x1b[32m  main\x1b[39m \x1b]7717;chip=\x07\
@@ -2785,26 +2777,26 @@ mod tests {
         let theme = Theme::dark();
         let chips = prompt_chips(&t, 0, 6, 60, &theme, &Colors::default());
         let spans: Vec<(usize, usize, usize)> = chips.iter().map(|c| (c.row, c.start, c.end)).collect();
-        // " ▢▢~/repo " | " ▢▢main " | " ±2 +2 -1 " | " ▢▢ ▢▢ ", debajo de la fila vacía por la que
-        // va la línea.
+        // " ▢▢~/repo " | " ▢▢main " | " ±2 +2 -1 " | " ▢▢ ▢▢ ", below the blank row carrying
+        // the separator line.
         assert_eq!(spans, vec![(1, 0, 9), (1, 10, 17), (1, 18, 27), (1, 28, 34)]);
         assert_eq!(chips[0].icon, Some((Icon::Folder, theme.ansi[8])));
         assert_eq!(chips[1].icon, Some((Icon::Branch, theme.ansi[2])));
         assert_eq!(chips[2].icon, None);
-        // Las cifras de los cambios, con su color y el signo menos de verdad.
+        // Diff counts with their colors and true minus sign.
         let diff = [("\u{b1}2", theme.ansi[3]), ("+2", theme.ansi[2]), ("\u{2212}1", theme.ansi[1])];
         assert_eq!(chips[2].diff, diff.map(|(s, c)| (s.to_string(), c)));
         use crate::techs::Tech;
         assert_eq!(chips[3].techs, [Some(Tech::Rust), Some(Tech::TypeScript)]);
-        // La línea separadora baja por la fila vacía de encima, no por la de los chips.
+        // Separator drops into the blank row above, not the chip row.
         assert_eq!(block_sep(&t, Line(0)), CHIP_SEP);
         assert_eq!(block_sep(&t, Line(1)), 0.0);
-        // El prompt entero (filas vacías, chips y huecos) sigue siendo del mismo bloque.
+        // The entire prompt (blank rows, chips, and gaps) belongs to the same block.
         for line in [0, 1, 2] {
             assert_eq!(blocks::row_mark(&t, Line(line)), Some(1));
         }
-        // Arriba del todo sobra la fila vacía de encima: el cursor queda donde se dibuja
-        // mientras se espera el primer prompt.
+        // At the very top the leading blank row is trimmed; the cursor lands where it is drawn
+        // while waiting for the first prompt.
         crate::pane::trim_top_blank_rows(&mut t);
         assert_eq!(prompt_chips(&t, 0, 6, 60, &theme, &Colors::default())[0].row, 0);
         assert_eq!(t.grid().cursor.point, Point::new(Line(crate::pane::PROMPT_ROWS as i32), Column(0)));
@@ -2812,7 +2804,7 @@ mod tests {
 
     #[test]
     fn zsh_suggestion_uses_the_ghost_color() {
-        // midterm.zsh marca la sugerencia con este color exacto (region_highlight → SGR 38;2).
+        // midterm.zsh styles autosuggestions with this exact color (region_highlight → SGR 38;2).
         let zsh = include_str!("../assets/shell/midterm.zsh");
         assert!(zsh.contains("_midterm_sug_style='fg=#7e7e7f'"));
         let line = "\x1b]133;A\x07% \x1b]133;B\x07git s\x1b[38;2;126;126;127mtatus\x1b[39m\x1b[5D";
@@ -2824,15 +2816,15 @@ mod tests {
         let fg = |c: usize| t.grid()[Line(0)][Column(c)].fg;
         assert_ne!(fg(6), GHOST);
         assert!((7..12).all(|c| fg(c) == GHOST));
-        // El cursor queda al principio de la sugerencia, y la fila es del prompt en curso.
+        // Cursor sits at the start of the suggestion, and the row belongs to the live prompt.
         assert_eq!(t.grid().cursor.point.column, Column(7));
         assert_eq!(blocks::row_mark(&t, Line(0)), Some(1));
     }
 
     #[test]
     fn split_chips_are_hidden() {
-        // Un prompt pintado a 60 columnas que luego se estrecha a 14: el reflow parte el chip de
-        // la rama entre dos filas. Ese no se dibuja ni se puede pulsar; los otros dos, sí.
+        // A prompt rendered at 60 columns then narrowed to 14: reflow splits the branch chip
+        // across two rows. That one is hidden and unclickable; the other two remain intact.
         let prompt = "\x1b]133;A\x07\
                       \x1b]7717;chip=dir\x07 \x1b[90m  \x1b[39m~/repo \x1b]7717;chip=\x07\
                       \x1b]7717;chip=git\x07 \x1b[32m  main\x1b[0m \x1b]7717;chip=\x07\
@@ -2845,10 +2837,10 @@ mod tests {
         t.resize(Dims { cols: 14, rows: 6 });
 
         let theme = Theme::dark();
-        // La primera fila del prompt ha subido al historial: se mira con la vista una fila arriba.
+        // The first prompt row scrolled into history: inspect with display offset 1.
         let chips = prompt_chips(&t, 1, 6, 14, &theme, &Colors::default());
         let spans: Vec<(usize, usize, usize, bool)> = chips.iter().map(|c| (c.row, c.start, c.end, c.split)).collect();
-        // " ▢▢~/repo " | " ▢▢m" + "ain " | " ±2" (el reflow quita el espacio del final)
+        // " ▢▢~/repo " | " ▢▢m" + "ain " | " ±2" (reflow drops the trailing space)
         assert_eq!(spans, vec![(0, 0, 9, false), (0, 10, 13, true), (1, 0, 3, true), (1, 4, 6, false)]);
     }
 
@@ -2871,8 +2863,8 @@ mod tests {
                 chips.iter().map(|c| (c.start, c.end, c.split, chip_kind(&c.link))),
                 fonts,
             );
-            // " ▢▢main " | " ±12 +1420 -642 " | " ▢▢ ": las cifras, más estrechas que sus celdas; los
-            // logos se corren lo que les sobra.
+            // " ▢▢main " | " ±12 +1420 -642 " | " ▢▢ ": diff counts are narrower than their cells;
+            // tech logos shift left to reclaim the slack.
             assert_eq!(chips.iter().map(|c| (c.start, c.end)).collect::<Vec<_>>(), [(0, 7), (8, 23), (24, 27)]);
             let inset = (cw * CHIP_INSET).round();
             assert_eq!(spans[0], ChipSpan { x: cw - inset, w: 6.0 * cw, shift: 0.0 });
@@ -2882,10 +2874,10 @@ mod tests {
             let at = |x: f32| clickable_chip_at(&t, (0.0, 0.0), fonts, x, ch).map(|c| c.branch);
             assert_eq!(at(spans[0].x + 3.0 * cw), Some(true));
             assert_eq!(at(spans[1].x + spans[1].w / 2.0), Some(false));
-            // Donde estaban las últimas celdas de las cifras ahora van los logos: no abren nada.
+            // Where the last diff cells used to be now sit the logos: not clickable.
             assert_eq!(at(spans[2].x + cw), None);
             assert_eq!(at(spans[1].x + spans[1].w + cw), None);
-            // Por encima y por debajo del fondo, tampoco.
+            // Above and below the hover rect are not clickable either.
             let r = chip_hover_rect(spans[1].x, spans[1].w, 0.0, cw, ch);
             assert!(clickable_chip_at(&t, (0.0, 0.0), fonts, spans[1].x, r.y - 1.0).is_none());
             assert!(clickable_chip_at(&t, (0.0, 0.0), fonts, spans[1].x, r.y + r.h + 1.0).is_none());
@@ -2900,19 +2892,19 @@ mod tests {
         let mut ms = Vec::new();
         track_marquees(&mut ms, Some(2), t0);
         let m = ms[0];
-        // Espera quieta en el principio, se desliza hasta el final y se queda ahí un rato.
+        // Pauses at the start, slides to the end, and holds there briefly.
         assert_eq!(at(&m, 100).0, 0.0);
-        // A 40 pt/s, 100 px tardan 2,5 s: a la mitad del tramo va por la mitad.
+        // At 40 pt/s, 100 px takes 2.5 s: halfway through it is at the midpoint.
         let delay = (MARQUEE_DELAY * 1000.0) as u64;
         let (mid, next) = at(&m, delay + 1250);
         assert!((mid - 50.0).abs() < 0.5 && next == Some(0.0), "{mid}");
         let (end, next) = at(&m, delay + 2600);
         assert_eq!(end, 100.0);
         assert!(next.is_some_and(|n| (n - (MARQUEE_HOLD_END - 0.1)).abs() < 0.01), "{next:?}");
-        // Un título que cabe no se mueve ni pide frames.
+        // A title that fits neither moves nor requests frames.
         assert_eq!(m.at(0.0, 1.0, t0 + Duration::from_secs(1)), (0.0, None));
 
-        // Al salir el ratón vuelve al principio desde donde iba y luego deja de pedir frames.
+        // On mouse leave it glides back to the start from its current offset, then stops.
         ms[0].shift = 60.0;
         let t1 = t0 + Duration::from_secs(2);
         track_marquees(&mut ms, None, t1);
@@ -2922,7 +2914,7 @@ mod tests {
         assert!(x > 0.0 && x < 60.0 && next == Some(0.0), "{x}");
         assert_eq!(back.at(100.0, 1.0, t1 + Duration::from_secs(1)), (0.0, None));
 
-        // Si vuelve a entrar antes de llegar, sigue desde ahí sin esperar.
+        // Re-hovering before it returns resumes from there without waiting.
         ms[0].shift = 30.0;
         track_marquees(&mut ms, Some(2), t1 + Duration::from_millis(100));
         let again = ms[0];
@@ -2941,13 +2933,13 @@ mod tests {
                 status: Activity::Idle,
                 icons,
             };
-            // Oculta herramientas y espacios en la pantalla inicial limpia.
+            // Hides tools and spaces on the clean home screen.
             let hidden =
                 tab_bar_layout(fonts, 2.0, 1600.0, 200.0, &[info("midterm", vec![], true)], false, false, None);
             assert!(
                 hidden.tabs.is_empty() && hidden.new_space.w == 0.0 && hidden.strip.w == 0.0 && hidden.update.w == 0.0
             );
-            // Incluso en la pantalla inicial limpia, el botón de actualización se ve arriba a la derecha.
+            // Even on the clean home screen, the update button shows at top-right.
             let hidden_upd = tab_bar_layout(
                 fonts,
                 2.0,
@@ -2960,7 +2952,7 @@ mod tests {
             );
             assert!(hidden_upd.update.w > hidden_upd.update.h && hidden_upd.update.x + hidden_upd.update.w < 1600.0);
 
-            // Con un solo espacio, no enseña botón de cerrar y deja sitio libre para arrastrar.
+            // With a single space, hides the close button and leaves room for dragging.
             let one = tab_bar_layout(
                 fonts,
                 2.0,
@@ -2978,7 +2970,7 @@ mod tests {
             assert_eq!(one.strip.x + one.strip.w, one.stats.x - 2.0 * one.gap);
             assert!(one.new_space.x + one.new_space.w < one.stats.x);
 
-            // Con varios espacios, todos tienen botón de cerrar y caben sin pisar los botones derechos.
+            // With multiple spaces, all show close buttons and fit without overlapping right-side tools.
             let many: Vec<TabInfo> = (0..8)
                 .map(|i| {
                     info(
@@ -3038,14 +3030,14 @@ mod tests {
         let r = Rect::new(0.0, 68.0, 600.0, 900.0);
         let body_top = 70.0;
         let ch = 40.0;
-        // Sin padding, con sobrante de 34 px o sin él, la banda empieza bajo el separador y
-        // mantiene el mismo alto (así las líneas emergen sin saltos al cambiar el tamaño).
+        // Without padding, with 34 px slack or none, the band starts below the separator and
+        // keeps the same height so lines emerge smoothly across resizes.
         assert_eq!(top_scroll_fade_band(r, body_top, 102.0, 0.0, ch), (70.0, 54.0));
         assert_eq!(top_scroll_fade_band(r, body_top, 68.0, 0.0, ch), (70.0, 54.0));
-        // Con padding (16 pt a 2x), cubre el padding y entra en la primera fila visible.
+        // With padding (16 pt at 2x), covers the padding and blends into the first visible row.
         assert_eq!(top_scroll_fade_band(r, body_top, 100.0, 32.0, 32.0), (70.0, 32.0 + 1.35 * 32.0));
-        // En un panel muy bajo con padding grande, nunca supera el 32 % del alto y el techo del
-        // recorte sube con él para no dejar texto sin desvanecer.
+        // In a very short pane with large padding, never exceeds 32% of height and the clip top
+        // rises with it so no text is left unfaded.
         let small = Rect::new(0.0, 0.0, 400.0, 160.0);
         let (y0, h) = top_scroll_fade_band(small, 2.0, 120.0, 100.0, 32.0);
         assert!((h - 158.0 * 0.32).abs() < 1e-4);

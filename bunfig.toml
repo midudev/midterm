@@ -1,3 +1,3 @@
 [test]
-# Las copias de compilación incluyen sus propias pruebas.
+# Build copies include their own tests.
 pathIgnorePatterns = ["target/**"]

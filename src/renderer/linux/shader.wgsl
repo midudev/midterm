@@ -1,4 +1,4 @@
-// Los colores de Frame ya están en el espacio de la pantalla. Mezcla premultiplicada en UNORM.
+// Frame colors are already in display space. Premultiplied blending in UNORM.
 @group(0) @binding(0) var<uniform> viewport: vec2f;
 @group(0) @binding(1) var mask: texture_2d<f32>;
 @group(0) @binding(2) var color: texture_2d<f32>;

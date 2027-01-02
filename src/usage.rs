@@ -244,7 +244,7 @@ impl Monitor {
                     account.quota = None;
                     account.history.clear();
                 } else {
-                    // Cota mínima de 60 s para no relanzar 10+ CLIs cada segundo cerca del reset.
+                    // 60 s floor to avoid re-spawning 10+ CLIs every second near the reset.
                     refresh = refresh.min((reset - now).max(60));
                 }
             }

@@ -1,6 +1,6 @@
-//! Varias ventanas en el mismo proceso. La ventana actual (la del evento que se está atendiendo)
-//! tiene su estado en los campos de `App`, así el resto del código no sabe que hay más; las
-//! demás lo guardan en un `Win` y se intercambian al llegar un evento para ellas.
+//! Multiple windows in the same process. The current window (the one whose event is being
+//! handled) holds its state in `App`'s fields, so the rest of the code doesn't know there are
+//! more; the others store theirs in a `Win` and are swapped in when an event arrives for them.
 
 use super::*;
 use winit::dpi::LogicalPosition;
@@ -11,7 +11,7 @@ pub(super) use super::native::{
 
 macro_rules! per_window {
     ($($field:ident: $ty:ty = $init:expr,)*) => {
-        /// Lo que es de cada ventana (los paneles, la configuración y el tema son de todas).
+        /// Per-window state (panes, config, and theme are shared across all windows).
         pub(super) struct Win {
             $($field: $ty,)*
         }
@@ -23,7 +23,7 @@ macro_rules! per_window {
         }
 
         impl App {
-            /// Cambia el estado de la ventana actual por el de `w`.
+            /// Swaps the current window's state with `w`.
             fn exchange(&mut self, w: &mut Win) {
                 $(std::mem::swap(&mut self.$field, &mut w.$field);)*
             }
@@ -96,9 +96,9 @@ impl Win {
     }
 }
 
-/// Una ventana vista desde fuera (para lo que junta todas: el panel de agentes, los puertos…).
+/// External view of a window (for things that aggregate all of them: the agents panel, ports…).
 pub(super) struct WinView<'a> {
-    /// Es la actual (la de los campos de `App`).
+    /// Whether this is the current window (stored in `App`'s fields).
     pub(super) current: bool,
     pub(super) tabs: &'a [Tab],
     pub(super) active: usize,
@@ -107,38 +107,38 @@ pub(super) struct WinView<'a> {
     pub(super) diff_covers: bool,
 }
 
-/// Ventana por abrir: con una pestaña nueva en `cwd` o con una que ya existe.
+/// Window to open: either with a new tab in `cwd` or with an existing tab.
 pub(super) struct NewWindow {
     pub(super) cwd: Option<PathBuf>,
     pub(super) tab: Option<Tab>,
-    /// Esquina superior izquierda y tamaño del contenido, en puntos de pantalla.
+    /// Top-left corner and content size, in screen points.
     pub(super) pos: Option<LogicalPosition<f64>>,
     pub(super) size: Option<LogicalSize<f64>>,
     pub(super) zoom: f32,
 }
 
-/// Pruebas (`MIDTERM_BACKGROUND=1`): las ventanas se abren sin quitarle el foco a la app que
-/// se está usando.
+/// Testing (`MIDTERM_BACKGROUND=1`): windows open without stealing focus from the currently
+/// active app.
 pub fn background() -> bool {
     std::env::var_os("MIDTERM_BACKGROUND").is_some()
 }
 
 impl App {
-    /// Recoloca los botones de la ventana actual (ver `center_window_buttons`).
+    /// Repositions the current window's traffic-light buttons (see `center_window_buttons`).
     pub(super) fn center_window_buttons(&self) {
         if let Some(g) = &self.gfx {
             center_window_buttons(&g.window, draw::bar_height(&g.fonts, g.scale) / g.scale);
         }
     }
 
-    /// Trae la ventana actual al frente con el foco.
+    /// Brings the current window to the front with focus.
     pub(super) fn focus_window(&self) {
         if let Some(g) = self.gfx.as_ref().filter(|_| !background()) {
             g.window.focus_window();
         }
     }
 
-    /// Todas las ventanas, la actual primero.
+    /// All windows, current one first.
     pub(super) fn windows(&self) -> impl Iterator<Item = WinView<'_>> {
         let current = WinView {
             current: true,
@@ -162,13 +162,13 @@ impl App {
         self.gfx.as_ref().map(|g| g.window.id())
     }
 
-    /// Todas las ventanas, la actual primero.
+    /// All windows, current one first.
     pub(super) fn window_ids(&self) -> Vec<WindowId> {
         let others = self.others.iter().filter_map(|w| w.gfx.as_ref().map(|g| g.window.id()));
         self.cur_id().into_iter().chain(others).collect()
     }
 
-    /// Hace actual la ventana `id`. False si no existe.
+    /// Makes window `id` the current one. Returns false if it does not exist.
     pub(super) fn switch_to(&mut self, id: WindowId) -> bool {
         if self.cur_id() == Some(id) {
             return true;
@@ -184,7 +184,7 @@ impl App {
         true
     }
 
-    /// Hace actual la ventana que tiene el panel. False si no está en ninguna.
+    /// Makes the window containing the pane the current one. Returns false if not in any.
     pub(super) fn switch_to_pane(&mut self, pid: usize) -> bool {
         if self.tabs.iter().any(|t| t.root.contains(pid)) {
             return true;
@@ -197,7 +197,7 @@ impl App {
         id.is_some_and(|id| self.switch_to(id))
     }
 
-    /// Hace actual la ventana cuyo panel de cambios espera la carga `gen` (o lo que aplica).
+    /// Makes the window whose diff panel awaits load `gen` (or its apply) the current one.
     pub(super) fn switch_to_diff(&mut self, gen: u64) -> bool {
         let waits = |d: &crate::diffview::DiffView| d.gen == gen || d.applying == Some(gen);
         if [&self.diff, &self.file_panel].into_iter().flatten().any(waits) {
@@ -211,7 +211,7 @@ impl App {
         id.is_some_and(|id| self.switch_to(id))
     }
 
-    /// Hace actual la ventana cuyo árbol de ficheros espera este trabajo. false si ninguna.
+    /// Makes the window whose file tree awaits this job the current one. Returns false if none.
     pub(super) fn switch_to_files(&mut self, gen: u64) -> bool {
         if self.sidebar.files_expects(gen) {
             return true;
@@ -224,7 +224,7 @@ impl App {
         id.is_some_and(|id| self.switch_to(id))
     }
 
-    /// Hace actual la ventana que espera esta vista previa (si no es la actual).
+    /// Makes the window awaiting this preview the current one (if it is not already).
     pub(super) fn switch_to_peek(&mut self, l: &crate::peek::Loaded) {
         if self.peek.expects(l) {
             return;
@@ -235,7 +235,7 @@ impl App {
         }
     }
 
-    /// Hace actual la ventana enfocada o más reciente (para acciones de la barra de menús).
+    /// Makes the focused or most recent window the current one (for menu bar actions).
     pub(super) fn switch_to_front(&mut self) {
         if self.focused {
             return;
@@ -260,7 +260,7 @@ impl App {
         }
     }
 
-    /// Repinta la ventana en la que se ve el panel, si se ve en alguna.
+    /// Redraws the window where the pane is visible, if it is visible in any.
     pub(super) fn redraw_pane(&self, pid: usize) {
         if self.pane_visible(pid) {
             self.redraw();
@@ -272,13 +272,13 @@ impl App {
         }
     }
 
-    /// Orden en que se han activado las ventanas: la más reciente está encima.
+    /// Order in which windows have been activated: the most recent one is on top.
     pub(super) fn next_stamp(&mut self) -> u64 {
         self.stamp_seq += 1;
         self.stamp_seq
     }
 
-    /// Posición y tamaño del contenido de la ventana actual en pantalla, en puntos.
+    /// Position and content size of the current window on screen, in points.
     pub(super) fn screen_frame(&self) -> Option<(LogicalPosition<f64>, LogicalSize<f64>)> {
         let g = self.gfx.as_ref()?;
         let s = g.window.scale_factor();
@@ -286,8 +286,8 @@ impl App {
         Some((pos, g.window.inner_size().to_logical(s)))
     }
 
-    /// Abre una ventana sin pestañas y la deja como actual. Si no se puede, avisa en la de antes
-    /// (que sigue siendo la actual) y devuelve false.
+    /// Opens a window without tabs and makes it current. On failure, notifies in the previous
+    /// window (which remains current) and returns false.
     pub(super) fn open_bare_window(
         &mut self,
         el: &ActiveEventLoop,
@@ -314,8 +314,8 @@ impl App {
         true
     }
 
-    /// Abre una ventana y la deja como actual. Devuelve false si no se ha podido (la pestaña,
-    /// si la había, vuelve a la ventana de antes).
+    /// Opens a window and makes it current. Returns false on failure (any transferred tab returns
+    /// to the previous window).
     pub(super) fn open_window(&mut self, el: &ActiveEventLoop, req: NewWindow) -> bool {
         if !self.open_bare_window(el, req.pos, req.size, req.zoom) {
             if let Some(tab) = req.tab {
@@ -337,15 +337,15 @@ impl App {
         true
     }
 
-    /// Esquina para una ventana nueva: un poco más abajo y a la derecha que la actual.
+    /// Top-left corner for a new window: slightly below and to the right of the current one.
     pub(super) fn cascade(&self) -> Option<LogicalPosition<f64>> {
         let g = self.gfx.as_ref()?;
         let p = g.window.outer_position().ok()?.to_logical::<f64>(g.window.scale_factor());
         Some(LogicalPosition::new(p.x + 24.0, p.y + 24.0))
     }
 
-    /// Cierra la ventana actual y sus shells (se suelta en `reap_windows`). Los agentes en marcha
-    /// se archivan antes (ver `archive_on_close`).
+    /// Closes the current window and its shells (dropped in `reap_windows`). Running agents are
+    /// archived beforehand (see `archive_on_close`).
     pub(super) fn close_window(&mut self) {
         if let Err(message) = self.save_window_edits() {
             self.toast(message);
@@ -370,7 +370,7 @@ impl App {
         self.peek.clear();
     }
 
-    /// Paleta: la tarjeta flotante enfocada pasa a una ventana nueva (si hay dos o más).
+    /// Palette: moves the focused floating card into a new window (if there are two or more).
     pub(super) fn tab_to_new_window(&mut self) {
         let Some(focused) = self.focused_id() else { return };
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
@@ -393,10 +393,10 @@ impl App {
         self.new_windows.push(NewWindow { cwd: None, tab: Some(moved), pos, size, zoom });
     }
 
-    /// Suelta las ventanas que se han quedado sin paneles. Sin ninguna, se sale.
+    /// Drops windows that have no panes left. Exits when none remain.
     pub(super) fn reap_windows(&mut self) {
-        // También se llega aquí al salir la última shell por su cuenta. Si hay
-        // un conflicto, mantener la ventana y el editor hasta resolverlo.
+        // Also reached when the last shell exits on its own. If there is a
+        // conflict, keep the window and editor open until resolved.
         if self.tabs.is_empty() || self.others.iter().any(|w| w.tabs.is_empty()) {
             let current = self.cur_id();
             for id in self.window_ids() {

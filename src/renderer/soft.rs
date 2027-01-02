@@ -1,19 +1,19 @@
-//! Pintado por CPU de un `Frame`: hace lo mismo que los shaders de Metal (`macos.rs`), píxel a
-//! píxel, en una memoria BGRA cualquiera (`Target`).
+//! CPU painting of a `Frame`: matches the Metal shaders (`macos.rs`), pixel for pixel,
+//! into any BGRA buffer (`Target`).
 //!
-//! En macOS existe por la memoria: en cuanto hay un command buffer de Metal, su driver reserva
-//! unos 200 MB que no suelta hasta varios segundos después del último, pinte lo que pinte. Los
-//! frames sueltos (un spinner, teclear, un panel que se refresca) se pintan aquí, en superficies
-//! (`IOSurface`) que enseña Core Animation, y solo las baldosas de la ventana que han cambiado;
-//! Metal queda para las ráfagas. En Linux se pinta todo aquí (ver `linux.rs`).
+//! On macOS this exists for memory: as soon as a Metal command buffer is submitted, its driver
+//! reserves ~200 MB that it does not release until several seconds after the last one, regardless
+//! of what was drawn. Standalone frames (a spinner, typing, a refreshing pane) are painted here,
+//! into `IOSurface`s displayed by Core Animation, repainting only changed tiles; Metal is
+//! reserved for bursts. On Linux everything is painted here (see `linux.rs`).
 
 use super::{Frame, Sprites, GLYPH_STRIDE, L_CURSOR, RECT_STRIDE};
 
-/// Alto y ancho, en píxeles, de las baldosas en las que se mira qué ha cambiado.
+/// Height and width, in pixels, of the tiles checked for changes.
 pub const BAND: usize = 32;
 pub const TILE: usize = 128;
 
-/// Dónde se pinta: `w`×`h` píxeles BGRA premultiplicados, con `stride` bytes por fila.
+/// Paint destination: `w`×`h` premultiplied BGRA pixels, with `stride` bytes per row.
 pub struct Target<'a> {
     pub px: &'a mut [u8],
     pub stride: usize,
@@ -22,20 +22,20 @@ pub struct Target<'a> {
 }
 
 impl Target<'_> {
-    /// Los bytes de los píxeles `x0..x1` de la fila `y`.
+    /// The bytes of pixels `x0..x1` in row `y`.
     #[inline(always)]
     fn span(&mut self, y: usize, x0: usize, x1: usize) -> &mut [u8] {
         let at = y * self.stride;
         &mut self.px[at + x0 * 4..at + x1 * 4]
     }
 
-    /// Los cuatro bytes del píxel `x, y`.
+    /// The four bytes of pixel `x, y`.
     #[inline(always)]
     fn pixel(&mut self, x: usize, y: usize) -> &mut [u8; 4] {
         &mut self.span(y, x, x + 1).as_chunks_mut::<4>().0[0]
     }
 
-    /// La fila `y` entera.
+    /// The entire row `y`.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn row(&self, y: usize) -> &[u8] {
         let at = y * self.stride;
@@ -43,27 +43,27 @@ impl Target<'_> {
     }
 }
 
-/// Rellena los píxeles de `span` con `px` (B G R A en memoria).
+/// Fills the pixels in `span` with `px` (B G R A in memory).
 #[inline(always)]
 fn fill(span: &mut [u8], px: u32) {
     span.as_chunks_mut::<4>().0.fill(px.to_le_bytes());
 }
 
-/// Lo que hay que pintar: el frame, los atlas de glifos (bytes y lado) y el color de fondo.
+/// What to paint: the frame, the glyph atlases (bytes and side length), and the background color.
 pub struct Scene<'a> {
     pub frame: &'a Frame,
     pub mask: (&'a [u8], usize),
     pub color: (&'a [u8], usize),
-    /// La imagen de `Frame::image` (RGBA premultiplicado, ancho y alto), si este sistema la pinta
-    /// por CPU (Linux). macOS pinta por Metal los frames que llevan imagen.
+    /// The image for `Frame::image` (premultiplied RGBA, width and height), if this platform
+    /// paints it on CPU (Linux). macOS paints frames containing an image via Metal.
     pub image: Option<(&'a [u8], usize, usize)>,
     pub clear: [f32; 4],
 }
 
-/// Resumen de lo que se pinta en cada baldosa de `TILE`×`BAND` píxeles de una ventana de `w`×`h`,
-/// por filas (`w.div_ceil(TILE)` en cada una): dos frames con el mismo resumen en una baldosa
-/// pintan allí lo mismo. `seed` cambia con todo lo demás que afecta al resultado (fondo, atlas,
-/// tamaño). Reutiliza el buffer `out`.
+/// Hash of what is painted in each `TILE`×`BAND` tile of a `w`×`h` window, row by row
+/// (`w.div_ceil(TILE)` per row): two frames with the same tile hash paint the same pixels
+/// there. `seed` changes with everything else affecting output (background, atlas, size).
+/// Reuses the `out` buffer.
 pub fn tiles_into(out: &mut Vec<u64>, frame: &Frame, w: usize, h: usize, seed: u64, cursor: bool) {
     let (cols, rows) = (w.div_ceil(TILE), h.div_ceil(BAND));
     out.clear();
@@ -76,8 +76,8 @@ pub fn tiles_into(out: &mut Vec<u64>, frame: &Frame, w: usize, h: usize, seed: u
         if i == L_CURSOR && !cursor {
             continue;
         }
-        // La longitud constante permite desenrollar el hash de cada instancia. En Linux
-        // cuentan también la posición, el color y la forma del paso visible de cada indicador.
+        // Constant length lets the per-instance hash unroll. On Linux, the position, color, and
+        // shape of each indicator's visible step also contribute.
         let mut add = |inst: &[f32]| {
             let (x0, x1) = (inst[0], inst[0] + inst[2]);
             let (y0, y1) = (inst[1], inst[1] + inst[3]);
@@ -111,17 +111,17 @@ pub fn tiles_into(out: &mut Vec<u64>, frame: &Frame, w: usize, h: usize, seed: u
     }
 }
 
-/// Baldosas que hay que repintar para pasar de un frame a otro.
+/// Tiles that must be repainted to transition from one frame to another.
 pub struct Damage<'a> {
     cols: usize,
     dirty: &'a [bool],
     bounds: [f32; 4],
-    /// Cuántas son.
+    /// How many tiles changed.
     pub changed: usize,
 }
 
-/// Las baldosas en las que `new` no resume lo mismo que `old` (lo que ya hay pintado),
-/// reutilizando el buffer `dirty`.
+/// Computes the tiles where `new` differs from `old` (what is currently painted),
+/// reusing the `dirty` buffer.
 pub fn damage_into<'a>(dirty: &'a mut Vec<bool>, old: &[u64], new: &[u64], cols: usize) -> Damage<'a> {
     dirty.clear();
     dirty.reserve(new.len());
@@ -131,7 +131,7 @@ pub fn damage_into<'a>(dirty: &'a mut Vec<bool>, old: &[u64], new: &[u64], cols:
         dirty.push(d);
         changed += d as usize;
     }
-    // Una sola caja para descartar de golpe el texto que queda lejos del cambio.
+    // Single bounding box to quickly reject text far from the changed area.
     let mut bounds = [usize::MAX, usize::MAX, 0, 0];
     for (b, row) in dirty.chunks_exact(cols.max(1)).enumerate() {
         if let Some(first) = row.iter().position(|&d| d) {
@@ -153,8 +153,8 @@ pub fn damage(old: &[u64], new: &[u64], cols: usize) -> (Vec<bool>, usize) {
 }
 
 impl Damage<'_> {
-    /// Llama a `f` con cada tramo de baldosas seguidas (x0, y0, x1, y1 en píxeles de una
-    /// superficie de `w`×`h`) que hay que repintar en la zona del frame `x0..x1` × `y0..y1`.
+    /// Calls `f` for each contiguous run of dirty tiles (x0, y0, x1, y1 in pixels of a `w`×`h`
+    /// surface) intersecting the frame region `x0..x1` × `y0..y1`.
     pub(super) fn each(&self, (w, h): (usize, usize), [x0, y0, x1, y1]: [f32; 4], mut f: impl FnMut([usize; 4])) {
         let [left, top, right, bottom] = self.bounds;
         if x1 <= left || y1 <= top || x0 >= right || y0 >= bottom {
@@ -164,7 +164,7 @@ impl Damage<'_> {
         if rows == 0 || y1 <= 0.0 || y0 >= h as f32 || x1 <= 0.0 || x0 >= w as f32 {
             return;
         }
-        // Las mismas baldosas en las que `tiles` cuenta lo que ocupa esa zona.
+        // The same tiles `tiles` hashes for that region.
         let b0 = (y0.max(0.0) as usize / BAND).min(rows - 1);
         let b1 = (y1.max(0.0) as usize / BAND).min(rows - 1);
         let c0 = (x0.max(0.0) as usize / TILE).min(self.cols - 1);
@@ -187,10 +187,10 @@ impl Damage<'_> {
     }
 }
 
-/// Repinta en `t` las baldosas de `dmg` con lo que el frame tiene en ellas, como `paint`: el
-/// fondo y las capas en orden. El resto de `t` no se toca: con un panel al lado de otro, lo que
-/// pasa en uno no repinta el otro, y las zonas vacías que siguen vacías tampoco se rellenan. De
-/// los dibujos animados, lo que diga `sprites` (en macOS, ninguno: van en sus capas).
+/// Repaints the tiles in `dmg` on `t` with the frame's contents, like `paint`: background
+/// first, then layers in order. The rest of `t` is untouched: with side-by-side panes, activity
+/// in one does not repaint the other, and empty areas stay untouched. Animated sprites are
+/// drawn according to `sprites` (on macOS, none: they live in their own layers).
 pub fn repaint(t: &mut Target, dmg: &Damage, sc: &Scene, cursor: bool, sprites: Sprites) {
     if dmg.changed == 0 {
         return;
@@ -214,7 +214,7 @@ pub fn repaint(t: &mut Target, dmg: &Damage, sc: &Scene, cursor: bool, sprites: 
             continue;
         }
         for r in l.rects.as_chunks::<RECT_STRIDE>().0 {
-            // La tabla del color, solo si el rectángulo toca algo que se repinta.
+            // Build the color LUT only if the rectangle touches a dirty tile.
             let mut flat = None;
             dmg.each(size, area(r), |clip| rect(t, clip, [0.0, 0.0], r, flat.get_or_insert_with(|| Flat::of(r))));
         }
@@ -227,14 +227,14 @@ pub fn repaint(t: &mut Target, dmg: &Damage, sc: &Scene, cursor: bool, sprites: 
     }
 }
 
-/// Un valor entre 0 y 1 como byte, con el redondeo de la GPU: al más cercano, sobre el producto
-/// exacto (por eso en `f64`).
+/// Converts a value in 0..=1 to a byte with GPU rounding: round-to-nearest on the exact
+/// product (hence `f64`).
 #[inline(always)]
 fn quant(v: f32) -> u8 {
     (v as f64 * 255.0 + 0.5) as u8
 }
 
-/// Un byte como lo lee la GPU de una textura: entre 0 y 1.
+/// A byte as sampled by the GPU from a texture: in 0..=1.
 const UNORM: [f32; 256] = {
     let mut t = [0.0; 256];
     let mut i = 0;
@@ -245,9 +245,9 @@ const UNORM: [f32; 256] = {
     t
 };
 
-/// Mezcla `src` (r, g, b, a premultiplicados) sobre el píxel con la misma aritmética que la GPU
-/// (comprobado bit a bit con `MIDTERM_RENDER=check`): `dst·(1 − a) + src` en una sola operación
-/// (`mul_add`) de `f32`.
+/// Blends `src` (premultiplied r, g, b, a) over the pixel using the same arithmetic as the GPU
+/// (verified bit-for-bit with `MIDTERM_RENDER=check`): `dst·(1 − a) + src` in a single `f32`
+/// `mul_add` operation.
 #[inline(always)]
 fn blend(p: &mut [u8; 4], src: [f32; 4]) {
     let k = 1.0 - src[3];
@@ -257,16 +257,16 @@ fn blend(p: &mut [u8; 4], src: [f32; 4]) {
     p[3] = quant(UNORM[p[3] as usize].mul_add(k, src[3]));
 }
 
-/// Primer píxel cuyo centro queda a la derecha de `v` (o debajo): la regla de la GPU para
-/// decidir qué píxeles cubre un rectángulo.
+/// First pixel whose center lies to the right of (or below) `v`: the GPU rule for
+/// deciding which pixels a rectangle covers.
 #[inline]
 fn edge(v: f32, lo: usize, hi: usize) -> usize {
     ((v - 0.5).ceil().max(lo as f32) as usize).min(hi)
 }
 
-/// Pinta en la zona `clip` (x0, y0, x1, y1) de `t` lo que el frame tiene ahí, siendo `origin`
-/// el punto del frame que cae en la esquina de `t`: primero el fondo y luego las capas en orden.
-/// El cursor de `L_CURSOR`, solo con `cursor`; de los dibujos animados, lo que diga `sprites`.
+/// Paints region `clip` (x0, y0, x1, y1) of `t` with what the frame has there, where `origin`
+/// is the frame point mapped to `t`'s top-left corner: background first, then layers in order.
+/// `L_CURSOR` is drawn only when `cursor` is true; animated sprites according to `sprites`.
 pub fn paint(t: &mut Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, cursor: bool, sprites: Sprites) {
     let clip = [clip[0].min(t.w), clip[1].min(t.h), clip[2].min(t.w), clip[3].min(t.h)];
     if clip[0] >= clip[2] || clip[1] >= clip[3] {
@@ -277,7 +277,7 @@ pub fn paint(t: &mut Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, cur
     for y in clip[1]..clip[3] {
         fill(t.span(y, clip[0], clip[2]), bg);
     }
-    // Zona del frame que se ve, para saltarse lo que cae fuera.
+    // Visible frame area, to skip out-of-bounds instances.
     let (fy0, fy1) = (clip[1] as f32 + origin[1], clip[3] as f32 + origin[1]);
     let (fx0, fx1) = (clip[0] as f32 + origin[0], clip[2] as f32 + origin[0]);
     let visible = |i: &[f32]| i[1] < fy1 && i[1] + i[3] > fy0 && i[0] < fx1 && i[0] + i[2] > fx0;
@@ -299,19 +299,19 @@ pub fn paint(t: &mut Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, cur
     }
 }
 
-/// Un color (r, g, b, a premultiplicados) listo para mezclarlo sobre muchos píxeles seguidos con
-/// el mismo resultado que `blend` en cada uno: opaco es un valor fijo y, si no, lo que sale solo
-/// depende del byte que había, así que se calcula una vez para los 256 de cada canal. Mezclar
-/// píxel a píxel el velo de un panel sin foco era lo que más CPU gastaba al pintar.
+/// A premultiplied color (r, g, b, a) ready to blend over many contiguous pixels with the
+/// same result as per-pixel `blend`: opaque colors are a fixed value, and translucent ones
+/// depend only on the destination byte, so a 256-entry LUT per channel is built once.
+/// Per-pixel blending of an unfocused pane's dim overlay was the top CPU hotspot.
 struct Flat {
     src: [f32; 4],
     solid: Option<u32>,
-    /// Por canal, en el orden de la memoria (B G R A): el byte que queda sobre cada byte.
+    /// Per channel, in memory order (B G R A): resulting byte for each destination byte.
     lut: Option<[[u8; 256]; 4]>,
 }
 
 impl Flat {
-    /// El color de un rectángulo (x y w h r g b a radio). Con pocos píxeles no compensa la tabla.
+    /// Color of a rectangle (x y w h r g b a radius). For small areas the LUT is not worth it.
     fn of(r: &[f32]) -> Flat {
         let a = r[7];
         let src = [r[4] * a, r[5] * a, r[6] * a, a];
@@ -333,7 +333,7 @@ impl Flat {
         Flat { src, solid: None, lut }
     }
 
-    /// Mezcla el color sobre los píxeles `x0..x1` de la fila `py`.
+    /// Blends the color over pixels `x0..x1` of row `py`.
     fn span(&self, t: &mut Target, py: usize, x0: usize, x1: usize) {
         if x0 >= x1 {
             return;
@@ -342,7 +342,7 @@ impl Flat {
         if let Some(px) = self.solid {
             row.fill(px.to_le_bytes());
         } else if let Some(lut) = &self.lut {
-            // Casi todo son tramos del mismo color (el fondo): se aprovecha el último.
+            // Most spans are solid runs of the same color (the background): reuse the last result.
             let (mut last, mut out) = ([0u8; 4], [0u8; 4]);
             let mut known = false;
             for d in row {
@@ -366,7 +366,7 @@ impl Flat {
     }
 }
 
-/// Un rectángulo (x y w h r g b a radio), como `rect_fs`; `flat` es su color (`Flat::of`).
+/// A rectangle (x y w h r g b a radius), matching `rect_fs`; `flat` is its color (`Flat::of`).
 fn rect(t: &mut Target, clip: [usize; 4], origin: [f32; 2], r: &[f32], flat: &Flat) {
     let (x, y, w, h) = (r[0] - origin[0], r[1] - origin[1], r[2], r[3]);
     let (x0, x1) = (edge(x, clip[0], clip[2]), edge(x + w, clip[0], clip[2]));
@@ -385,7 +385,7 @@ fn rect(t: &mut Target, clip: [usize; 4], origin: [f32; 2], r: &[f32], flat: &Fl
     let (hx, hy) = (w * 0.5, h * 0.5);
     for py in y0..y1 {
         let qy = (py as f32 + 0.5 - y - hy).abs() - hy + radius;
-        // Cuánto cubre el rectángulo el píxel `px` de esta fila: 1 dentro, menos en el borde.
+        // How much the rectangle covers pixel `px` in this row: 1 inside, less at the edge.
         let cov = |px: usize| {
             let qx = (px as f32 + 0.5 - x - hx).abs() - hx + radius;
             let (mx, my) = (qx.max(0.0), qy.max(0.0));
@@ -397,8 +397,8 @@ fn rect(t: &mut Target, clip: [usize; 4], origin: [f32; 2], r: &[f32], flat: &Fl
                 blend(t.pixel(px, py), src.map(|v| v * c));
             }
         };
-        // La cobertura crece hasta el centro de la fila y luego baja: los píxeles cubiertos del
-        // todo van seguidos, y ahí no hay cuentas por píxel (cubrir 1 deja el color tal cual).
+        // Coverage rises toward the middle of the row and then falls: fully covered pixels are
+        // contiguous, needing no per-pixel math (coverage 1 leaves the color unchanged).
         let mut xa = x0;
         while xa < x1 {
             let c = cov(xa);
@@ -421,9 +421,9 @@ fn rect(t: &mut Target, clip: [usize; 4], origin: [f32; 2], r: &[f32], flat: &Fl
     }
 }
 
-/// Cuando se repite el color del texto, basta con mezclar cada cobertura de la máscara una
-/// vez sobre el mismo fondo. La esquina del glifo solo propone un fondo: se comprueba cada
-/// píxel por si cae sobre una selección, un borde u otra letra.
+/// When text color repeats, each mask coverage only needs to be blended once over the same
+/// background. The glyph's corner only hints at a background: every pixel is still checked
+/// in case it lands on a selection, border, or another glyph.
 struct Ink {
     fg: [f32; 4],
     bg: [u8; 4],
@@ -439,7 +439,7 @@ impl Default for Ink {
 
 impl Ink {
     fn prepare(&mut self, fg: [f32; 4], bg: [u8; 4], mask: impl Fn(&mut [u8; 4], u8)) -> bool {
-        // En tramos cortos de colores distintos cuesta más preparar la tabla que mezclar.
+        // For short runs of varying colors, building the table costs more than blending.
         const MIN: usize = 6;
         if self.fg != fg {
             self.fg = fg;
@@ -457,8 +457,8 @@ impl Ink {
     }
 }
 
-/// Un glifo (x y w h u0 v0 u1 v1 r g b a tipo a_derecha), como `glyph_fs`. Las imágenes (tipo 2)
-/// se pintan si la escena trae una (`Scene::image`).
+/// A glyph (x y w h u0 v0 u1 v1 r g b a kind alpha_right), matching `glyph_fs`. Images
+/// (kind 2) are painted if the scene provides one (`Scene::image`).
 fn glyph(t: &mut Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, g: &[f32], ink: &mut Ink) {
     let (x, y, w, h) = (g[0] - origin[0], g[1] - origin[1], g[2], g[3]);
     let (x0, x1) = (edge(x, clip[0], clip[2]), edge(x + w, clip[0], clip[2]));
@@ -481,8 +481,8 @@ fn glyph(t: &mut Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, g: &[f3
     let (a0, a1) = (g[11], g[13]);
     let rgb = [g[8], g[9], g[10]];
     let texel = |v: f32| (v.max(0.0) as usize).min(size - 1);
-    // Lo normal: un glifo sin girar ni desvanecer, en píxeles enteros y a su tamaño. Cada píxel
-    // es un texel y se recorre por filas, sin cuentas por píxel (da lo mismo que el caso general).
+    // Fast path: unrotated, non-fading glyph at integer pixels and 1:1 scale. Each pixel is
+    // one texel, walked row by row with no per-pixel math (identical to the general path).
     let whole = |v: f32| (v - v.round()).abs() < 1e-3;
     if !rotated
         && a0 == a1
@@ -572,8 +572,8 @@ fn glyph(t: &mut Target, clip: [usize; 4], origin: [f32; 2], sc: &Scene, g: &[f3
     }
 }
 
-/// La imagen `img` (RGBA premultiplicado) entre `uv`, estirada a `rect` y con opacidad `alpha`,
-/// en los píxeles `x0..x1`, `y0..y1`: con filtro bilineal, como el `sampler` del shader.
+/// Draws `img` (premultiplied RGBA) from `uv`, stretched to `rect` with opacity `alpha`,
+/// over pixels `x0..x1`, `y0..y1`, using bilinear filtering like the shader's `sampler`.
 fn image(
     t: &mut Target,
     [x0, y0, x1, y1]: [usize; 4],
@@ -616,12 +616,12 @@ fn image(
 mod tests {
     use super::*;
 
-    /// Un rectángulo sobre un lienzo con todos los bytes posibles debajo.
+    /// A canvas containing all possible destination byte values underneath.
     fn canvas(w: usize, h: usize) -> Vec<u8> {
         (0..w * h * 4).map(|i| (i * 37 % 256) as u8).collect()
     }
 
-    /// El rectángulo como se pintaba antes: mezclando píxel a píxel.
+    /// Reference rectangle painter: per-pixel blending.
     fn reference(px: &mut [u8], w: usize, h: usize, r: &[f32]) {
         let a = r[7];
         let src = [r[4] * a, r[5] * a, r[6] * a, a];
@@ -647,12 +647,12 @@ mod tests {
     fn rects_match_per_pixel_blending() {
         let (w, h) = (96, 64);
         let rects: [[f32; 9]; 6] = [
-            [3.0, 2.0, 80.0, 50.0, 0.1, 0.5, 0.9, 0.38, 0.0], // translúcido grande: con tabla
-            [3.5, 2.25, 9.0, 7.0, 0.9, 0.2, 0.3, 0.6, 0.0],   // translúcido pequeño: sin tabla
-            [0.0, 0.0, 96.0, 64.0, 0.2, 0.3, 0.4, 1.0, 0.0],  // opaco
-            [4.0, 3.0, 70.0, 40.0, 0.7, 0.1, 0.2, 0.5, 9.0],  // redondeado translúcido
-            [10.5, 8.5, 60.0, 30.0, 0.3, 0.8, 0.1, 1.0, 15.0], // redondeado opaco (píldora)
-            [-20.0, -10.0, 60.0, 40.0, 0.5, 0.5, 0.5, 0.25, 6.0], // recortado por el borde
+            [3.0, 2.0, 80.0, 50.0, 0.1, 0.5, 0.9, 0.38, 0.0], // large translucent: with LUT
+            [3.5, 2.25, 9.0, 7.0, 0.9, 0.2, 0.3, 0.6, 0.0],   // small translucent: without LUT
+            [0.0, 0.0, 96.0, 64.0, 0.2, 0.3, 0.4, 1.0, 0.0],  // opaque
+            [4.0, 3.0, 70.0, 40.0, 0.7, 0.1, 0.2, 0.5, 9.0],  // rounded translucent
+            [10.5, 8.5, 60.0, 30.0, 0.3, 0.8, 0.1, 1.0, 15.0], // rounded opaque (pill)
+            [-20.0, -10.0, 60.0, 40.0, 0.5, 0.5, 0.5, 0.25, 6.0], // clipped at edge
         ];
         for r in &rects {
             let (mut got, mut want) = (canvas(w, h), canvas(w, h));
@@ -664,7 +664,7 @@ mod tests {
 
     #[test]
     fn repeated_glyphs_match_uncached_pixels() {
-        // Todas las coberturas, letras solapadas, fondos distintos y cambios de opacidad.
+        // All coverages, overlapping letters, varying backgrounds, and opacity changes.
         let atlas: Vec<_> = (0..=255u8).collect();
         let f = Frame::new();
         let sc = Scene { frame: &f, mask: (&atlas, 16), color: (&[], 0), image: None, clear: [0.0; 4] };
@@ -729,7 +729,7 @@ mod tests {
         let mut runs = Vec::new();
         d.each((3 * TILE, 2 * BAND), [0.0, 0.0, (3 * TILE) as f32, (2 * BAND) as f32], |c| runs.push(c));
         assert_eq!(runs, [[TILE, 0, 3 * TILE, BAND], [2 * TILE, BAND, 3 * TILE, 2 * BAND]]);
-        // Sin nada pintado antes (o con otro tamaño), todo.
+        // Nothing painted before (or different size): everything is dirty.
         assert_eq!(damage(&[], &new, 3).1, 6);
     }
 }

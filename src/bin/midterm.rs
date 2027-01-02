@@ -1,10 +1,10 @@
-//! El ejecutable: pone la versión y lo demás es la biblioteca (`src/lib.rs`). Así, al sacar una
-//! release, que solo cambia la versión, se compila este fichero y se reutiliza todo el resto.
+//! The executable: injects the version and delegates everything else to the library (`src/lib.rs`).
+//! When cutting a release that only bumps the version, only this file recompiles and the rest is reused.
 #![forbid(unsafe_code)]
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-/// La de `[package.metadata]`. En `[package]` cambiaría el identificador de la biblioteca en cada
-/// versión, y habría que volver a compilarla.
+/// Read from `[package.metadata]`. Putting it in `[package]` would change the library crate's
+/// metadata hash on every version bump and force a full rebuild.
 const VERSION: &str = {
     let toml = include_str!("../../Cargo.toml");
     let mut start = 0;

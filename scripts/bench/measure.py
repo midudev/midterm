@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""measure.py PID ETIQUETA DIR → fila con el footprint y su desglose (MB), y volcados en DIR.
-Columnas: etiqueta, footprint, pool de Metal, bloques de 8 MB, IOSurface, malloc sucio, malloc vivo, resto."""
+"""measure.py PID LABEL DIR → row with footprint and its breakdown (MB), plus dumps in DIR.
+Columns: label, footprint, Metal pool, 8 MB blocks, IOSurface, dirty malloc, live malloc, other."""
 import re, subprocess, sys
 pid, label, out = sys.argv[1:4]
 def run(*a):

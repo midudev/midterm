@@ -1,5 +1,5 @@
-# Las pruebas de interfaz se ejecutan en el binario de producción con otro perfil.
-# La prueba del MSI solo se permite en una máquina desechable de Actions.
+# UI tests run against the production binary with a separate profile.
+# The MSI test is only allowed on a disposable Actions runner.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidateSet('x64','arm64')][string]$Arch,
@@ -20,7 +20,7 @@ function Invoke-MidtermCli([string]$Exe, [string]$Option, [int]$ExpectedCode = 0
     $psi.RedirectStandardError = $true
     $p = [Diagnostics.Process]::Start($psi)
     try {
-        # Leer mientras escribe el proceso. Las licencias superan el tamaño de la tubería.
+        # Read while the process writes. The licenses output exceeds the pipe buffer size.
         $stdout = $p.StandardOutput.ReadToEndAsync()
         $stderr = $p.StandardError.ReadToEndAsync()
         if (!$p.WaitForExit(10000)) { $p.Kill(); throw "$Option timed out" }
@@ -44,8 +44,8 @@ function Test-Cli([string]$Exe) {
 }
 
 function Remove-TestProfile([string]$Root) {
-    # ConPTY cierra la shell en otro hilo. Puede seguir usando su carpeta de trabajo
-    # unos instantes despues de que WaitForExit confirme el cierre de la ventana.
+    # ConPTY closes the shell on another thread. It may still hold its working directory
+    # briefly after WaitForExit confirms the window has closed.
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while (Test-Path -LiteralPath $Root) {
         try {
@@ -65,7 +65,7 @@ function Test-Window([string]$Mode, [string]$Shell) {
     @("agent_tools = $tools", 'update_agents = false', 'check_updates = false', 'restore_session = false', 'animations = false') |
         Set-Content -Encoding ascii "$conf\config.toml"
     $shot = "$root\screen.ppm"
-    # Git Bash y su cliente MCP prueban una ruta relativa con espacios.
+    # Git Bash and its MCP client test a relative path containing spaces.
     $cwd = if ($mcp) { Split-Path -Leaf $root } else { $root }
     $psi = [Diagnostics.ProcessStartInfo]::new("$base.exe", "--shell $Shell --cwd ""$cwd""")
     $psi.WorkingDirectory = Split-Path -Parent $root
@@ -75,7 +75,7 @@ function Test-Window([string]$Mode, [string]$Shell) {
         $psi.EnvironmentVariables[$name] = $root
     }
     if ($mcp) {
-        # Un cliente real de la app desde la shell de ConPTY, en un HOME desechable.
+        # A real client of the app from the ConPTY shell, in a disposable HOME.
         $psi.EnvironmentVariables['MIDTERM_TEST_EXE'] = "$base.exe"
         $profileText = @'
 bridge="$(cygpath -u "$MIDTERM_TEST_EXE")"
@@ -131,7 +131,7 @@ unset bridge
             if ($reply.result.content[0].text -notmatch 'midterm-bridge-42') { throw "MCP read failed: $reply" }
             Write-Host "MCP listed and read terminal $($listing.you) through named pipes"
         }
-        # Cada frame reescribe el PPM. Comprobar el ultimo cuando termine el proceso.
+        # Each frame rewrites the PPM. Check the last one once the process exits.
         if (!$p.CloseMainWindow()) { throw "Closing the terminal failed ($Mode, $Shell)" }
         if (!$p.WaitForExit(10000)) { throw 'Closing the terminal timed out' }
         if ($p.ExitCode -ne 0) { throw "Window exited with $($p.ExitCode)" }
@@ -163,7 +163,7 @@ unset bridge
 }
 
 function Test-PortableUpdate {
-    # La instalacion, la cache y la configuracion solo existen en esta carpeta temporal.
+    # The installation, cache, and config exist only in this temporary folder.
     $name = "midterm-test-$([guid]::NewGuid().ToString('N'))"
     $root = Join-Path ([IO.Path]::GetTempPath()) "Midterm update $name"
     $stage = "$root\midterm\Cache\Update\midterm-test01"
@@ -206,12 +206,12 @@ function Test-PortableUpdate {
         if ($app.Path -ne $exe -or !(Test-Path $shot) -or (Get-Item $shot).Length -le 30000) {
             throw 'Updated app did not open a window'
         }
-        # Get-Process necesita mantener el identificador abierto para consultar el codigo de salida.
+        # Get-Process needs the handle kept open to query the exit code.
         $null = $app.Handle
         if (!$app.CloseMainWindow()) { throw 'Updated app did not accept a window close request' }
         if (!$app.WaitForExit(10000) -or $app.ExitCode -ne 0) { throw 'Updated app did not close normally' }
-        # La primera imagen puede llegar mientras PowerShell aun esta arrancando.
-        # Si queda viva tras cerrar la ventana, retiene el directorio del perfil.
+        # The first frame may arrive while PowerShell is still starting up.
+        # If it stays alive after the window closes, it keeps the profile directory locked.
         if ($env:GITHUB_ACTIONS -eq 'true') {
             $shells = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($app.Id)" |
                 Where-Object { $_.Name -in 'powershell.exe','pwsh.exe','cmd.exe' })
@@ -229,7 +229,7 @@ function Test-PortableUpdate {
             $proc.Dispose()
         }
         try { Remove-TestProfile $root } catch {
-            # Un bloqueo del directorio no debe ocultar el fallo de la aplicacion.
+            # A directory lock must not mask the application failure.
             if (!$failure) { throw }
             Write-Warning $_.Exception.Message
         }
@@ -238,7 +238,7 @@ function Test-PortableUpdate {
 
 function Invoke-Msi([string]$Action) {
     $log = "$env:RUNNER_TEMP\midterm-$Action.log"
-    # Tarda 2 s, pero a veces se queda esperando a su servicio: se corta y se repite una vez.
+    # Usually takes 2 s, but occasionally stalls waiting on its service: kill and retry once.
     foreach ($attempt in 1, 2) {
         $p = Start-Process msiexec.exe -ArgumentList "/$Action ""$base.msi"" /qn /norestart /l*v ""$log""" -PassThru
         $null = $p.Handle
@@ -278,7 +278,7 @@ if ($Installer) {
     Test-Cli "$base.exe"
     Test-Window 'warp' 'powershell'
     Test-Window 'cpu' 'cmd'
-    # Cubrir tanto el primer arranque en frio como los siguientes.
+    # Cover both the first cold start and subsequent launches.
     Test-PortableUpdate
     if ($env:GITHUB_ACTIONS -eq 'true') { Test-PortableUpdate }
     if ($env:GITHUB_ACTIONS -eq 'true') { Test-Window 'auto' 'git-bash' }

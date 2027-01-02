@@ -1,6 +1,6 @@
-//! Las conversaciones archivadas en la barra lateral (los datos están en `crate::archive`):
-//! agrupadas por carpeta como los agentes, la más reciente arriba, con lo que se haya buscado.
-//! Cada fila se recupera (clic, ⏎ o su botón) o se borra (su papelera, ⌫).
+//! Archived conversations view in the sidebar (data lives in `crate::archive`): grouped by folder
+//! like agents, newest first, filtered by the search query. Each row can be restored (click, ⏎, or
+//! its restore button) or deleted (trash button or ⌫).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -26,7 +26,7 @@ enum Hit {
     Delete(u64),
 }
 
-/// Lo que pide la lista.
+/// Action requested by the list.
 #[derive(Debug, PartialEq)]
 pub(super) enum Act {
     None,
@@ -38,19 +38,19 @@ pub(super) enum Act {
 #[derive(Default)]
 pub(super) struct List {
     scroll: f32,
-    /// Hay que asegurarse de que la fila elegida se ve (tras moverse con el teclado).
+    /// Ensure the selected row is scrolled into view (after keyboard navigation).
     reveal: bool,
     selected: Option<u64>,
     hover: Option<Hit>,
     hits: Vec<(Rect, Hit)>,
-    /// Las filas, en el orden en que se ven: su entrada, dónde empieza y su alto.
+    /// Visible rows in display order: entry id, top offset, and height.
     rows: Vec<(u64, f32, f32)>,
     body: Rect,
     content_h: f32,
 }
 
-/// Las entradas que pasan la búsqueda, juntas las de cada carpeta: primero la carpeta con la
-/// archivada más reciente y, dentro de cada una, de la más nueva a la más vieja.
+/// Entries matching the search query, grouped by folder: ordered by each folder's most recently
+/// archived entry, and newest-to-oldest within each folder.
 fn grouped<'a>(entries: &'a [Entry], query: &str) -> Vec<&'a Entry> {
     let key = |e: &'a Entry| e.cwd.as_deref().unwrap_or(e.project.as_str());
     let mut order: HashMap<&'a str, usize> = HashMap::new();
@@ -65,7 +65,7 @@ fn grouped<'a>(entries: &'a [Entry], query: &str) -> Vec<&'a Entry> {
 }
 
 impl List {
-    /// Vuelve arriba y sin fila elegida (ha cambiado lo que se busca o la vista).
+    /// Scrolls back to the top and clears selection (search query or view changed).
     pub(super) fn reset(&mut self) {
         self.selected = None;
         self.scroll = 0.0;
@@ -103,7 +103,7 @@ impl List {
     }
 
     fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
-        // Los botones van detrás de su fila.
+        // Action buttons are pushed after their row.
         self.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, h)| *h)
     }
 
@@ -137,7 +137,7 @@ impl List {
         moved
     }
 
-    /// El botón de una fila bajo el ratón y qué hace (para su etiqueta).
+    /// Hovered row action button and its tooltip label.
     pub(super) fn tip(&self) -> Option<(Rect, &'static str)> {
         let hover = self.hover?;
         let label = match hover {
@@ -148,7 +148,7 @@ impl List {
         self.hits.iter().find(|(_, h)| *h == hover).map(|(r, _)| (*r, t(label)))
     }
 
-    /// Coloca el desplazamiento para que se vea la fila elegida y lo limita al contenido.
+    /// Adjusts scroll offset to reveal the selected row and clamps it to content bounds.
     fn settle_scroll(&mut self) {
         let max = (self.content_h - self.body.h).max(0.0);
         if std::mem::take(&mut self.reveal) {
@@ -163,7 +163,7 @@ impl List {
         self.scroll = self.scroll.clamp(0.0, max);
     }
 
-    /// Dibuja la lista en `body`. `now`: segundos desde 1970.
+    /// Draws the list inside `body`. `now`: seconds since 1970.
     pub(super) fn draw(&mut self, ctx: &mut Ctx, body: Rect, focused: bool, entries: &[Entry], query: &str, now: u64) {
         self.hits.clear();
         self.rows.clear();
@@ -186,8 +186,8 @@ impl List {
             self.selected = None;
         }
 
-        // Las mismas medidas que la lista de agentes (`SmartPane::draw_agents`), con filas de una
-        // línea, como las de los agentes parados.
+        // Same metrics as the agents list (`SmartPane::draw_agents`), using single-line rows like
+        // stopped agents.
         let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
         let (ui, small) = (ctx.fonts.cell(font::UI), ctx.fonts.cell(font::UI | font::SMALL));
         let pad_v = (ch * 0.35).round();
@@ -251,7 +251,7 @@ impl List {
             let line1 = y + pad_v;
             let mid = line1 + ui.h / 2.0;
 
-            // El logo del agente o, si no se reconoció, un punto.
+            // Agent logo, or a dot if unrecognized.
             let (lx, ly) = (body.x + pad, (mid - logo_px / 2.0).round());
             if !smart::draw_logo(ctx, e.agent(), lx, ly, logo_px as u32, theme.fg) {
                 let d = (ch * 0.4).round();
@@ -259,8 +259,8 @@ impl List {
                 ctx.rounded(L_TERM, Rect::new(mx - d / 2.0, my - d / 2.0, d, d), d / 2.0, theme.muted.alpha(0.6));
             }
 
-            // Con el ratón encima o elegida: recuperar (a la derecha, donde está archivar en la
-            // lista de agentes) y borrar. Si no, cuánto hace que se archivó.
+            // When hovered or selected: restore (on the right, matching archive in the agents list)
+            // and delete buttons. Otherwise show how long ago it was archived.
             let mut text_end = right_edge;
             if hovered || (selected && focused) {
                 let by = (mid - bs / 2.0).round();

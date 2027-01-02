@@ -1,5 +1,5 @@
-//! Análisis del texto en memoria. Una sola instantánea pendiente por editor, sin colas de
-//! pulsaciones. La generación identifica al fichero y la revisión a su contenido y consulta.
+//! In-memory text analysis. A single pending snapshot per editor, with no keystroke queues.
+//! Generation identifies the file and revision identifies its content and query.
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
@@ -34,7 +34,7 @@ pub struct Report {
 struct Job {
     revision: u64,
     text: String,
-    /// Línea y byte del cursor, solo si hay una consulta de autocompletado.
+    /// Cursor line and byte offset, only when there is a completion request.
     cursor: Option<(usize, usize)>,
 }
 
@@ -57,7 +57,7 @@ impl Worker {
                 let mut service = None;
                 let mut try_ts = matches!(ext.as_str(), "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs");
                 while rx.recv().is_ok() {
-                    // Dar tiempo para terminar la palabra. Si se cierra la vista se suelta el proceso.
+                    // Give time to finish typing the word. Dropping the view stops the thread.
                     loop {
                         match rx.recv_timeout(Duration::from_millis(95)) {
                             Ok(()) => continue,

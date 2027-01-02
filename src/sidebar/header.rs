@@ -1,14 +1,14 @@
-//! La cabecera de la barra: tres piezas apiladas, todas con la caja del resaltado de las filas de
-//! la lista (de lado a lado menos su margen), para que bloque y lista caigan en las mismas
-//! columnas: los iconos en el canal de los logos y los textos donde empiezan los títulos.
+//! Sidebar header: three stacked blocks, all matching the list row highlight box
+//! (edge-to-edge minus margin), so header blocks and list items share the same columns:
+//! icons in the logo lane and labels where titles start.
 //!
-//! - Arriba, la acción principal: sesión nueva, un botón sin fondo (solo se resalta bajo el
-//!   ratón) con su atajo; al lado, cuadrado, proyecto nuevo. Viendo las archivadas: volver (con
-//!   `esc`) y la papelera; viendo los ficheros: volver y plegar las carpetas.
-//! - En medio, el buscador: un campo hundido, con el atajo que lo abre (`⇧⌘F`) a la derecha y `esc`
-//!   mientras se escribe.
-//! - Debajo, los filtros: un control segmentado con la marca de estado de la lista en cada uno
-//!   (el punto amarillo de los que te esperan, el anillo de los que trabajan) y cuántos hay.
+//! - Top, primary action: new session, a borderless button (only highlighted on hover) with
+//!   its shortcut; beside it, a square new-project button. In Archived view: back (`esc`) and
+//!   trash; in Files view: back and fold all folders.
+//! - Middle, search input: a sunken field, with its open shortcut (`⇧⌘F`) on the right and
+//!   `esc` while typing.
+//! - Bottom, filters: a segmented control showing each list state indicator (the yellow dot
+//!   for waiting agents, the spinning ring for working agents) and counts.
 
 use super::{Filter, Hit, Sidebar, View, FILTERS};
 use crate::agentstatus::State;
@@ -21,14 +21,14 @@ use crate::layout::Rect;
 use crate::renderer::{L_CURSOR, L_PANE_UI, L_TERM};
 use crate::smart;
 
-/// Las columnas de la lista (ver `SmartPane::draw_agents`), con las que se alinea la cabecera.
+/// List columns (see `SmartPane::draw_agents`) that the header aligns with.
 struct Cols {
-    /// Los bordes de las piezas: los del resaltado de las filas.
+    /// Block edges, matching the row highlight bounds.
     left: f32,
     right: f32,
-    /// El centro de los logos: el canal de los iconos.
+    /// Center of the logos: the icon lane.
     axis: f32,
-    /// Donde empiezan los títulos.
+    /// Where titles start.
     text: f32,
 }
 
@@ -48,21 +48,21 @@ impl Cols {
     }
 }
 
-/// Cómo se ve una pieza: el relleno y el borde, como mezcla del fondo de la barra con el color
-/// del texto (o, en `Sunken`, con el fondo del terminal, que la hunde).
+/// Visual style of a block: fill and border as a blend of the sidebar background with text
+/// color (or, for `Sunken`, with the terminal background to recess it).
 #[derive(Clone, Copy)]
 enum Look {
-    /// Con relieve: el filtro elegido.
+    /// Raised: the active filter segment.
     Raised { over: bool },
-    /// Hundido: el buscador y la pista de los filtros.
+    /// Sunken: the search field and the filter track.
     Sunken { over: bool, focus: bool },
-    /// En un color (la papelera armada).
+    /// Tinted with a specific color (the armed trash button).
     Tinted(Color),
 }
 
 impl Sidebar {
-    /// Dibuja la cabecera desde `y` (bajo la franja de los botones de la ventana) y devuelve
-    /// dónde empieza la lista. `archived`: cuántas conversaciones archivadas hay.
+    /// Draws the header starting at `y` (below the window button strip) and returns where the
+    /// list starts. `archived`: number of archived conversations.
     pub(super) fn draw_header(
         &mut self,
         ctx: &mut Ctx,
@@ -88,8 +88,8 @@ impl Sidebar {
         (tabs.y + tabs.h + u * 0.2).round()
     }
 
-    /// Dibuja el fondo de una pieza en `layer` y devuelve su relleno (lo que hay debajo de lo
-    /// que lleve dentro: las teclas son opacas).
+    /// Draws a block's background on `layer` and returns its fill color (what sits behind its
+    /// contents, since keycaps are opaque).
     fn surface(ctx: &mut Ctx, layer: usize, r: Rect, radius: f32, bg: Color, look: Look) -> Color {
         let theme = ctx.theme;
         let fg = theme.fg;
@@ -117,8 +117,8 @@ impl Sidebar {
         fill
     }
 
-    /// Atajo compacto de la cabecera, sobre la misma línea base que la etiqueta. Devuelve
-    /// el espacio que queda para el texto, dando prioridad a `min_text` en barras estrechas.
+    /// Compact header shortcut aligned to the label's baseline. Returns the remaining width
+    /// for the label, prioritizing `min_text` in narrow sidebars.
     fn shortcut(ctx: &mut Ctx, row: Rect, left: f32, min_text: f32, keys: &str, over: bool) -> f32 {
         let ui = ctx.fonts.cell(font::UI);
         let style = font::UI | font::SMALL;
@@ -135,8 +135,8 @@ impl Sidebar {
         x - ui.h - left
     }
 
-    /// Un botón: el icono en el canal (centrado si el botón es cuadrado), el texto en la columna
-    /// de los títulos y, si caben, las teclas de su atajo al final.
+    /// Header button: icon in the icon lane (centered if square), label in the title column,
+    /// and shortcut keys at the right if they fit.
     #[allow(clippy::too_many_arguments)]
     fn button(
         &mut self,
@@ -154,7 +154,7 @@ impl Sidebar {
         let u = ctx.fonts.cell(font::UI).h;
         let over = self.hover == Some(hit);
         let radius = (7.0 * ctx.scale).round();
-        // Sin fondo: solo un relleno suave bajo el ratón (o el color de la papelera armada).
+        // No background: only a subtle fill on hover (or the armed trash tint).
         match tint {
             Some(c) => {
                 Self::surface(ctx, L_PANE_UI, r, radius, bg, Look::Tinted(c));
@@ -179,8 +179,8 @@ impl Sidebar {
         self.hits.push((r, hit));
     }
 
-    /// La línea de arriba. Con los agentes: sesión nueva y, a la derecha, proyecto nuevo. Con las
-    /// archivadas: volver a los agentes y la papelera (en rojo tras el primer clic).
+    /// Top row. In Agents view: new session and, on the right, new project. In Archived view:
+    /// back to agents and the trash button (tinted red after the first click).
     fn draw_actions(&mut self, ctx: &mut Ctx, c: &Cols, row: Rect, archived: usize, bg: Color) {
         let gap = (ctx.fonts.cell(font::UI).h * 0.4).round();
         let (icon, label, keys, hit) = match self.view {
@@ -205,8 +205,8 @@ impl Sidebar {
         self.button(ctx, c, r, icon, label, keys, hit, None, bg);
     }
 
-    /// El buscador: la lupa en el canal y lo buscado donde van los títulos. A la derecha, la
-    /// tecla que lo abre; mientras se escribe, `esc` (borra lo buscado; sin nada, sale).
+    /// Search field: magnifying glass in the icon lane and query text in the title column.
+    /// Shows the open shortcut on the right, or `esc` while typing (clears query, or exits if empty).
     fn draw_search(&mut self, ctx: &mut Ctx, c: &Cols, row: Rect, bg: Color) {
         let theme = ctx.theme;
         let ui = ctx.fonts.cell(font::UI);
@@ -215,7 +215,7 @@ impl Sidebar {
         let active = self.searching && self.focused;
         let over = matches!(self.hover, Some(Hit::Search | Hit::Clear));
         let radius = (7.0 * ctx.scale).round();
-        // Por debajo de `L_CURSOR` (el relleno es opaco): si no, tapa el cursor.
+        // Below `L_CURSOR` (the fill is opaque); otherwise it would cover the caret.
         let fill = Self::surface(ctx, L_TERM, row, radius, bg, Look::Sunken { over, focus: active });
 
         let isz = (ui.h * 0.8).round();
@@ -253,7 +253,7 @@ impl Sidebar {
             q
         };
         if active {
-            // En la capa del cursor del terminal y con su celda: parpadea igual (ver `crate::blink`).
+            // Drawn on the terminal cursor layer using its cell so it blinks identically (see `crate::blink`).
             let cx = (c.text + ctx.text_width_in(&shown, font::UI)).round();
             let caret_h = (ui.h * 1.05).round();
             let cy = (mid - caret_h / 2.0).round();
@@ -262,9 +262,9 @@ impl Sidebar {
         }
     }
 
-    /// Los filtros: una pista hundida partida en tres, con el elegido en relieve. Cada uno lleva
-    /// la marca de estado de la lista y, en pequeño, cuántos agentes hay; si no caben, primero
-    /// se van las cuentas y luego las marcas.
+    /// Filters: a sunken track split in three, with the active segment raised. Each shows the
+    /// list state indicator and a small agent count; if space is tight, counts drop first, then
+    /// indicators.
     fn draw_filters(&mut self, ctx: &mut Ctx, row: Rect, data: &smart::Data, bg: Color) {
         let theme = ctx.theme;
         let (ui, small) = (ctx.fonts.cell(font::UI), ctx.fonts.cell(font::UI | font::SMALL));
@@ -278,7 +278,7 @@ impl Sidebar {
         let seg_w = ((row.w - 2.0 * lip) / segs).floor();
         let (mark, mark_gap, num_gap) = ((u * 0.62).round(), (u * 0.35).round(), (u * 0.3).round());
         let small_font = font::UI | font::SMALL;
-        // Las etiquetas, un punto más pequeñas que el resto de la interfaz.
+        // Labels are one size smaller than the rest of the UI.
         let label_font = font::UI | font::COMPACT;
         let label = ctx.fonts.cell(label_font);
         let items: Vec<(Filter, usize, f32, String, f32)> = FILTERS
@@ -312,7 +312,7 @@ impl Sidebar {
         let mid = row.y + row.h / 2.0;
         for (i, (f, n, lw, num, nw)) in items.iter().enumerate() {
             let x0 = row.x + lip + i as f32 * seg_w;
-            // El último llega hasta el final (por el redondeo de `seg_w`).
+            // Last segment extends to the end (compensating for `seg_w` rounding).
             let w = if i + 1 == FILTERS.len() { row.x + row.w - lip - x0 } else { seg_w };
             let seg = Rect::new(x0.round(), row.y + lip, w.round(), row.h - 2.0 * lip);
             let (on, over) = (self.filter == *f, self.hover == Some(Hit::Tab(i)));
@@ -328,8 +328,7 @@ impl Sidebar {
                 let (cx, cy) = (x + mark / 2.0, mid.round());
                 match f {
                     Filter::Waiting => {
-                        // El amarillo de las filas que te esperan (`smart::state_color`); apagado
-                        // si no hay ninguna.
+                        // Same yellow as waiting rows (`smart::state_color`); dimmed when empty.
                         let d = (mark * 0.7).round();
                         let dc = if *n > 0 { theme.ansi[3] } else { theme.muted.alpha(0.5) };
                         ctx.rounded(

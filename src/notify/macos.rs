@@ -1,7 +1,7 @@
-//! macOS: el Centro de notificaciones, con UserNotifications (`objc2-user-notifications`; el
-//! delegado, en `ffi::notify`). Solo funciona dentro de Midterm.app: el sistema pide un
-//! identificador de bundle (con `cargo run` no hay, y `UNUserNotificationCenter` lanzaría una
-//! excepción), así que sin él no se hace nada.
+//! macOS: Notification Center via UserNotifications (`objc2-user-notifications`; delegate in
+//! `ffi::notify`). Only works inside Midterm.app: the system requires a bundle identifier (`cargo
+//! run` has none, and `UNUserNotificationCenter` would throw an exception), so without one this is
+//! a no-op.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -15,7 +15,7 @@ use objc2_user_notifications::{
     UNUserNotificationCenter,
 };
 
-/// Avisos mostrados de cada panel, para poder quitarlos.
+/// Notifications shown per pane, so they can be dismissed.
 static SHOWN: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
 static SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -39,7 +39,7 @@ pub fn init() -> bool {
 
 pub fn request_permission() {
     autoreleasepool(|_| {
-        // La respuesta no hace falta.
+        // The response is not needed.
         let done = RcBlock::new(|_granted: Bool, _error: *mut NSError| {});
         let options = UNAuthorizationOptions::Sound | UNAuthorizationOptions::Alert;
         center().requestAuthorizationWithOptions_completionHandler(options, &done);
@@ -60,7 +60,7 @@ pub fn send(pane: usize, title: &str, body: &str) {
     });
     let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
     shown.push((pane, id));
-    // Solo importan los recientes: el Centro de notificaciones ya agrupa y caduca los viejos.
+    // Only recent ones matter: Notification Center already groups and expires older ones.
     let excess = shown.len().saturating_sub(64);
     shown.drain(..excess);
 }
@@ -81,7 +81,7 @@ pub fn clear(pane: usize) {
     });
 }
 
-/// Identificador de cada aviso: `midterm.<panel>.<número>`.
+/// Identifier for each notification: `midterm.<pane>.<seq>`.
 fn identifier(pane: usize, seq: u64) -> String {
     format!("midterm.{pane}.{seq}")
 }
@@ -103,7 +103,7 @@ mod tests {
 
     #[test]
     fn nothing_happens_without_a_bundle() {
-        // `cargo test` no corre dentro de un .app: no hay avisos y no pasa nada al pedirlos.
+        // `cargo test` does not run inside a .app: notifications are unavailable and calls are no-ops.
         assert!(!super::super::init(|_| {}));
         super::super::send(1, "a", "b");
         super::super::clear(1);

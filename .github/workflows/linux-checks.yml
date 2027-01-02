@@ -1,4 +1,4 @@
-# Las pruebas en Linux, en x86_64 y arm64. Lo que se distribuye se compila en packages.yml.
+# Linux tests on x86_64 and arm64. Distributed binaries are built in packages.yml.
 name: Linux checks
 
 on:
@@ -28,15 +28,15 @@ jobs:
     timeout-minutes: 30
     env:
       CARGO_PROFILE_TEST_DEBUG: "0"
-      # Cargo la desactiva en CI, pero aquí lo compilado se conserva entre ejecuciones.
+      # Cargo disables this in CI, but here compiled artifacts are preserved across runs.
       CARGO_INCREMENTAL: "1"
-      # Casi todas las pruebas esperan a otros procesos: caben más que núcleos.
+      # Most tests wait on child processes: more threads than cores fit comfortably.
       RUST_TEST_THREADS: "6"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Los pasos en paralelo la comparten: así se descarga una vez, al preparar el trabajo.
+      # Shared by the parallel steps so the action is downloaded once while setting up the job.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: false
         with:

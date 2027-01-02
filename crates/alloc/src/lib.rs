@@ -1,9 +1,9 @@
-//! El reservador de memoria del sistema, el mismo que Rust usa de serie.
+//! The system memory allocator, the same one Rust uses by default.
 //!
-//! Sin declararlo, rustc genera sus funciones al compilar `midterm`, con un nombre propio de ese
-//! crate. Como las usan casi todas las dependencias, obligaba a optimizar de nuevo la mitad de ellas
-//! en cada cambio (`target/lto-cache`, ver .github/workflows/packages.yml). Desde un crate que no
-//! cambia, no.
+//! Without declaring it, rustc generates its functions when compiling `midterm`, mangled under that
+//! crate. Because almost every dependency calls them, half of them had to be re-optimized on every
+//! change (`target/lto-cache`, see .github/workflows/packages.yml). In a crate that does not change,
+//! they do not.
 #![forbid(unsafe_code)]
 
 #[global_allocator]

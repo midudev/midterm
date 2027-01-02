@@ -1,12 +1,12 @@
-// Service worker: la web abre al momento aunque la red vaya mal, y los avisos de tu equipo llegan
-// con la app cerrada. El contenido del aviso viene cifrado de punta a punta; aquí se descifra con
-// la clave guardada al vincular.
+// Service worker: the web app opens instantly even on a poor network, and alerts from your
+// computer arrive when the app is closed. Alert content is end-to-end encrypted and decrypted
+// here using the key saved during pairing.
 
 importScripts('crypto.js');
 const { MTC } = self;
 
 const CACHE = 'midterm-v5';
-const PUSH_FRESH_MS = 3_900_000; // TTL de 1 h + margen de reloj de 5 min.
+const PUSH_FRESH_MS = 3_900_000; // 1 h TTL + 5 min clock skew margin.
 const seenPushes = new Map();
 const SHELL = [
   './',
@@ -28,7 +28,7 @@ self.addEventListener('install', (e) => {
       .then(() => caches.open(CACHE))
       .then((c) => c.addAll(SHELL))
       .catch((err) => {
-        // Sin almacenamiento se puede arrancar en línea. Conserva el worker anterior si falla la descarga.
+        // Without storage it can still boot online. Keep the previous worker if fetching fails.
         if (err.name !== 'SecurityError' && err.name !== 'QuotaExceededError') throw err;
       })
       .then(() => self.skipWaiting()),
@@ -40,13 +40,13 @@ self.addEventListener('activate', (e) => {
     Promise.resolve()
       .then(() => caches.keys())
       .then((keys) => Promise.all(keys.filter((k) => k.startsWith('midterm-') && k !== CACHE).map((k) => caches.delete(k))))
-      .catch(() => {}) // El navegador puede haber revocado el acceso al almacenamiento.
+      .catch(() => {}) // The browser may have revoked storage access.
       .then(() => self.clients.claim()),
   );
 });
 
-// Lo de la red si llega pronto (siempre la última versión); si tarda o no hay red, lo guardado,
-// que abre al instante. Lo que llega tarde se guarda para la próxima vez.
+// Prefer network if it arrives quickly (always the latest version); if slow or offline, serve the
+// cached copy for instant startup. Late responses are cached for the next visit.
 const PATIENCE = 1200;
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
@@ -56,7 +56,7 @@ self.addEventListener('fetch', (e) => {
   const cache = Promise.resolve().then(() => caches.open(CACHE)).catch(() => null);
   const cached = cache.then((c) => c?.match(key, { ignoreSearch: true })).catch(() => null);
   const fresh = fetch(e.request);
-  // Mantén vivo el worker hasta guardar la respuesta tardía. Si falta espacio, la red sigue funcionando.
+  // Keep the worker alive until the late response is cached. If out of quota, the network still works.
   e.waitUntil(
     fresh.then((res) => {
       if (!res.ok || res.type !== 'basic' || res.redirected || url.search) return;
@@ -77,14 +77,14 @@ self.addEventListener('fetch', (e) => {
 });
 
 /**
- * Midterm 0.2.0 cifra los avisos como el resto de mensajes al móvil, sin hora ni identificador. Se
- * aceptan hasta que llega el primero de los de ahora: desde ahí, uno de esos solo puede ser antiguo
- * y repetido.
+ * Midterm 0.2.0 encrypts alerts like regular messages to the phone, without a timestamp or ID.
+ * They are accepted until the first new-format alert arrives: after that, any legacy alert can
+ * only be an old replay.
  */
 async function oldPush(key, sealed, now) {
   if (await MTC.idbGet('dated')) return null;
   const d = await MTC.open(key, 'h', sealed);
-  // Las pantallas y el estado de las sesiones también van así, pero llevan su tipo.
+  // Screens and session state also use this direction, but they include a `t` field.
   if (!d || 't' in d) return null;
   return { ...d, old: true, t: 'push', ts: now, n: MTC.b64url(crypto.getRandomValues(new Uint8Array(9))) };
 }
@@ -102,7 +102,7 @@ self.addEventListener('push', (e) => {
         const sealed = MTC.unb64url(msg.d);
         const now = Date.now();
         const d = (await MTC.open(pair.key, 'n', sealed).catch(() => null)) ?? (await oldPush(pair.key, sealed, now));
-        // La hora del aviso es la del equipo. La página apunta cuánto se aparta el reloj del móvil.
+        // The alert timestamp comes from the host. The page records how far off the phone's clock is.
         const skew = Number(await MTC.idbGet('skew')) || 0;
         const fresh = (at) => Math.abs(at - d.ts) <= PUSH_FRESH_MS;
         if (
@@ -128,7 +128,7 @@ self.addEventListener('push', (e) => {
       } catch {
         return;
       }
-      // Con la app delante no hace falta (el relé ya lo evita, pero puede haberse enterado tarde).
+      // Skip if the app is in the foreground (the relay already avoids this, but may learn late).
       const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       const front = wins.some((w) => w.visibilityState === 'visible' && w.focused);
       if (front) return;

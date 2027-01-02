@@ -1,17 +1,19 @@
-//! Movimiento de la barra de espacios. Cada pestaña se sigue por su identidad (`TabInfo::key`),
-//! no por su sitio, y se dibuja con su ancho y su presencia animados:
+//! Space bar motion. Each tab is tracked by its identity (`TabInfo::key`), not its position, and
+//! is drawn with animated width and presence:
 //!
-//! - Una nueva (⌘T) nace sin ancho donde le toca y crece mientras aparece; las de su derecha y el
-//!   `+` se apartan solos, porque cada una va donde acaba la anterior.
-//! - Una que se cierra encoge hasta desaparecer en su sitio, y las demás llenan el hueco.
-//! - Si cambia el ancho (otro título, otro agente), va al nuevo sin saltar.
-//! - El resaltado de la activa se desliza de la que lo tenía a la nueva, y el texto y los iconos
-//!   pasan de apagados a encendidos con él.
-//! - Bajo el ratón, el fondo y el botón de cerrar se encienden con un fundido.
-//! - Al arrastrar, las vecinas abren hueco sin cambiar el orden real hasta soltar.
+//! - A new tab (⌘T) spawns at zero width in its slot and grows as it appears; tabs to its right
+//!   and the `+` button shift out of the way automatically because each starts where the previous
+//!   one ends.
+//! - A closing tab shrinks until it disappears in place, and the remaining tabs close the gap.
+//! - If a tab's width changes (different title, different agent), it transitions smoothly without
+//!   jumping.
+//! - The active highlight glides from the previous tab to the new one, and text and icons fade
+//!   between inactive and active alongside it.
+//! - Under the pointer, the background and close button fade in smoothly.
+//! - While dragging, neighbors open a gap without changing the actual order until release.
 //!
-//! Lo que se pulsa se calcula con la distribución final (`TabBar`): durante una transición no
-//! cambia lo que hay bajo el ratón al soltarlo.
+//! Hit testing uses the final layout (`TabBar`): during a transition, what is under the pointer
+//! on release does not shift.
 
 use std::time::{Duration, Instant};
 
@@ -19,32 +21,32 @@ use crate::anim::{self, Tween};
 use crate::draw::{TabBar, TabInfo};
 use crate::layout::Rect;
 
-/// Lo que tarda en irse una pestaña cerrada (encoger y apagarse).
+/// Duration for a closed tab to leave (shrink and fade out).
 const LEAVE: Duration = Duration::from_millis(220);
-/// Lo que tardan el texto y los iconos en encenderse o apagarse al cambiar de pestaña activa.
+/// Duration for text and icons to fade in/out when switching the active tab.
 const ACTIVATE: Duration = Duration::from_millis(200);
 
-/// Una pestaña tal como se dibuja en este frame.
+/// A tab as drawn on this frame.
 pub struct ShownTab {
-    /// Su índice en la lista de ahora (`None`: es una que se está yendo).
+    /// Its index in the current list (`None` if it is leaving).
     pub index: Option<usize>,
     pub info: TabInfo,
-    /// La píldora, con el ancho de este frame.
+    /// The pill, with this frame's width.
     pub pill: Rect,
-    /// Cuánto está (0: aún no ha llegado o ya se ha ido).
+    /// Presence amount (0: not yet arrived or already gone).
     pub alpha: f32,
-    /// Cuánto está bajo el ratón y cuánto es la activa (0 a 1).
+    /// Hover and active amounts (0 to 1).
     pub hover: f32,
     pub active: f32,
 }
 
 pub struct Shown {
     pub tabs: Vec<ShownTab>,
-    /// El resaltado de la activa, donde va en este frame.
+    /// The active highlight, at its position on this frame.
     pub highlight: Option<Rect>,
-    /// El `+` de espacio nuevo, tras la última.
+    /// The `+` button for a new space, after the last tab.
     pub new_space: Rect,
-    /// La activa pasa por encima de sus vecinas hasta que aterriza en su sitio.
+    /// The active tab renders above its neighbors until it settles into place.
     pub lifted: bool,
     pub placeholder: Option<Rect>,
 }
@@ -64,8 +66,8 @@ struct Preview {
 }
 
 impl Drag {
-    /// Usa la geometría sin animar para que apartar una vecina no cambie el destino.
-    /// El borde que avanza tiene que cruzar el centro de la vecina, sea cual sea su ancho.
+    /// Uses unanimated geometry so shifting a neighbor does not change the drop target.
+    /// The leading edge must cross the neighbor's center, regardless of width.
     fn preview(&self, bar: &TabBar, from: usize, key: u64) -> Option<Preview> {
         if self.key != key || bar.tabs.len() < 2 {
             return None;
@@ -98,7 +100,7 @@ struct Slot {
     leaving: bool,
 }
 
-/// El resaltado yendo hacia la pestaña `key` desde `from`.
+/// The highlight gliding toward tab `key` from `from`.
 struct Glide {
     key: u64,
     from: Rect,
@@ -111,10 +113,10 @@ pub struct TabMotion {
     drag: Option<Drag>,
     lifted: Option<u64>,
     glide: Option<Glide>,
-    /// Dónde se dibujó el resaltado en el último frame: de ahí sale si cambia la activa.
+    /// Where the highlight was drawn on the last frame: the starting point if active changes.
     last_highlight: Option<Rect>,
-    /// Dónde empieza y acaba la tira: si cambia (otro tamaño de ventana, la barra lateral), todo
-    /// va a su sitio sin animar, que lo que se mueve es la ventana.
+    /// Strip start and end: if it changes (window resize, sidebar toggle), everything snaps into
+    /// place without animating, since the window itself is moving.
     frame: Option<Rect>,
 }
 
@@ -153,9 +155,9 @@ impl TabMotion {
         self.drag.take()?.preview(bar, from, key).map(|p| p.to)
     }
 
-    /// Pone al día las pestañas con las de `tabs` (y su distribución final, `bar`) y dice dónde
-    /// se dibuja cada una en este frame. `hovered`: el índice de la que está bajo el ratón.
-    /// `still`: sin animaciones (reducir movimiento, o la ventana no se ve).
+    /// Updates tabs from `tabs` (and their final layout `bar`) and returns where each is drawn
+    /// on this frame. `hovered`: index of the tab under the pointer.
+    /// `still`: no animations (reduce motion, or window is not visible).
     pub fn update(
         &mut self,
         bar: &TabBar,
@@ -178,7 +180,7 @@ impl TabMotion {
         self.frame = Some(frame);
         let gap = bar.gap;
 
-        // Las de ahora en su orden; las que se van, tras la que tenían delante.
+        // Current tabs in order; leaving tabs after whichever tab preceded them.
         let target = |i: usize| bar.tabs.iter().find(|h| h.index == i).map_or(0.0, |h| h.pill.w);
         let mut old = std::mem::take(&mut self.slots);
         let mut order: Vec<(f32, Slot)> = Vec::with_capacity(tabs.len() + old.len());
@@ -209,7 +211,7 @@ impl TabMotion {
             if order.iter().any(|(_, s)| s.key == t.key) {
                 continue;
             }
-            // Nueva: sin ancho y sin estar, y de ahí a su sitio.
+            // New tab: starts at zero width and presence, then animates to its slot.
             let mut s = Slot {
                 key: t.key,
                 info: t.clone(),
@@ -236,7 +238,7 @@ impl TabMotion {
             self.glide = None;
         }
 
-        // Cada una, donde acaba la anterior.
+        // Each tab starts where the previous one ends.
         let mut x = inset;
         let mut shown = Vec::with_capacity(self.slots.len());
         for s in &mut self.slots {
@@ -273,7 +275,7 @@ impl TabMotion {
             bar.new_space
         };
 
-        // El resaltado va con la activa; si la activa cambia, se desliza desde donde estaba.
+        // The highlight follows the active tab; when the active tab changes, it glides from where it was.
         if self.lifted.is_some() && preview.is_none() && !self.slots.iter().any(|s| s.x.moving(now)) {
             self.lifted = None;
             self.last_highlight = None;
@@ -313,7 +315,7 @@ impl TabMotion {
         s.active.set(if s.info.active { 1.0 } else { 0.0 }, now, ACTIVATE);
     }
 
-    /// Algo se sigue moviendo: hace falta otro frame.
+    /// Something is still moving: another frame is needed.
     pub fn moving(&self, now: Instant) -> bool {
         let glide = self
             .glide
@@ -347,7 +349,7 @@ mod tests {
         }
     }
 
-    /// Una barra con pestañas de 100 de ancho y 4 entre ellas, desde x = 10.
+    /// A bar with 100-wide tabs and a 4 gap between them, starting at x = 10.
     fn bar(n: usize) -> TabBar {
         let tabs = (0..n)
             .map(|i| {
@@ -386,7 +388,7 @@ mod tests {
         assert!(!m.dragging());
         assert_eq!(m.release(&b, 1, 2), None);
 
-        // Si cambia la activa antes de soltar, no se mueve la que ocupa su lugar.
+        // If the active tab changes before release, do not move the one taking its slot.
         m.press(2, 160.0, b.tabs[1].pill);
         m.drag_to(400.0, 1.0);
         assert_eq!(m.release(&b, 1, 99), None);
@@ -402,7 +404,7 @@ mod tests {
         let mut m = TabMotion::default();
         let now = Instant::now();
         m.press(2, 124.0, b.tabs[1].pill);
-        // La primera acaba en 110 y tiene el centro en 60.
+        // The first tab ends at 110 and its center is at 60.
         for (x, left, slot) in [(71.0, 61.0, 114.0), (69.0, 59.0, 10.0), (-50.0, 10.0, 10.0), (600.0, 218.0, 218.0)] {
             m.drag_to(x, 1.0);
             let shown = m.update(&b, &tabs, None, true, now);
@@ -453,7 +455,7 @@ mod tests {
         let two = [info(1, false), info(2, true)];
         let t1 = t0 + Duration::from_millis(16);
         let s = m.update(&bar(2), &two, None, false, t1);
-        // Recién creada: aún sin ancho, no se dibuja; el `+` sigue donde estaba.
+        // Newly created: still zero width, not drawn; the `+` stays where it was.
         assert_eq!(s.tabs.len(), 1);
         assert_eq!(s.new_space.x, 114.0);
         let mid = m.update(&bar(2), &two, None, false, t1 + Duration::from_millis(60));
@@ -462,7 +464,7 @@ mod tests {
         assert_eq!(new.pill.x, 114.0);
         assert!(new.alpha > 0.0 && new.alpha < 1.0);
         assert!(mid.new_space.x > 114.0 && mid.new_space.x < 218.0);
-        // El resaltado va de la primera hacia la nueva.
+        // The highlight moves from the first tab toward the new one.
         let h = mid.highlight.unwrap();
         assert!(h.x > 10.0 && h.x < 114.0, "{h:?}");
         assert!(m.moving(t1 + Duration::from_millis(60)));

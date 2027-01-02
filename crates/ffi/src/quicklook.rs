@@ -1,4 +1,4 @@
-//! Quick Look, CoreGraphics y LaunchServices: miniaturas y el tipo de un fichero.
+//! Quick Look, CoreGraphics, and LaunchServices: thumbnails and file kind strings.
 
 use std::ffi::c_void;
 
@@ -60,16 +60,16 @@ extern "C" {
     fn LSCopyKindStringForURL(url: CFURLRef, out: *mut CFStringRef) -> i32;
 }
 
-/// kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big: bytes R G B A.
+/// `kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big`: R G B A byte order.
 const RGBA_PREMULTIPLIED: u32 = 1 | (4 << 12);
 
-/// Miniatura RGBA premultiplicada (ancho, alto y bytes, fila de arriba primero) que cabe en
-/// `max_w`×`max_h`. `icon`: el icono del Finder en lugar del contenido (apps, .zip…).
+/// Premultiplied RGBA thumbnail (width, height, and top-down bytes) fitting within
+/// `max_w`×`max_h`. `icon`: requests the Finder icon instead of content (apps, `.zip`, etc.).
 pub fn thumbnail(url: &CFURL, max_w: u32, max_h: u32, icon: bool) -> Option<(u32, u32, Vec<u8>)> {
     use core_foundation::boolean::CFBoolean;
     use core_foundation::dictionary::CFDictionary;
     let max = CGSize { width: max_w as f64, height: max_h as f64 };
-    // SAFETY: llamadas C con punteros que poseemos; cada objeto creado se libera abajo.
+    // SAFETY: C calls with pointers we own; every created object is released below.
     unsafe {
         let options = icon.then(|| {
             let key = CFString::wrap_under_get_rule(kQLThumbnailOptionIconModeKey);
@@ -81,7 +81,7 @@ pub fn thumbnail(url: &CFURL, max_w: u32, max_h: u32, icon: bool) -> Option<(u32
             return None;
         }
         let (iw, ih) = (CGImageGetWidth(image) as f64, CGImageGetHeight(image) as f64);
-        // Quick Look devuelve como mucho `max`, pero por si acaso se encaja.
+        // Quick Look returns at most `max`, but clamp just in case.
         let k = (max_w as f64 / iw).min(max_h as f64 / ih).min(1.0);
         let (w, h) = ((iw * k).round().max(1.0) as usize, (ih * k).round().max(1.0) as usize);
         let mut rgba = vec![0u8; w * h * 4];
@@ -100,10 +100,10 @@ pub fn thumbnail(url: &CFURL, max_w: u32, max_h: u32, icon: bool) -> Option<(u32
     }
 }
 
-/// Tipo del fichero en el idioma del sistema («Imagen PNG», «Carpeta»…).
+/// Localized file kind description in the system language (e.g. "PNG image", "Folder").
 pub fn kind(url: &CFURL) -> Option<String> {
     let mut out: CFStringRef = std::ptr::null();
-    // SAFETY: `out` recibe un CFString con +1 de retención (regla Copy) que pasa a CFString.
+    // SAFETY: `out` receives a +1 retained `CFString` (Copy rule) whose ownership transfers to `CFString`.
     unsafe {
         if LSCopyKindStringForURL(url.as_concrete_TypeRef(), &mut out) != 0 || out.is_null() {
             return None;

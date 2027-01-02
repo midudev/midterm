@@ -1,4 +1,4 @@
-// Coordenadas en píxeles físicos. Mezcla premultiplicada en UNORM como en CPU y Metal.
+// Coordinates in physical pixels. Premultiplied UNORM blending matching CPU and Metal.
 cbuffer View : register(b0) { float2 viewport; };
 Texture2D<float> maskAtlas : register(t0);
 Texture2D<float4> colorAtlas : register(t1);

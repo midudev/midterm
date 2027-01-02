@@ -1,5 +1,5 @@
-//! Linux: carpetas XDG y `xdg-open`. Dentro de WSL (Linux en Windows) no suele haber escritorio
-//! de Linux, así que los enlaces y ficheros se abren en Windows (ver `wsl`).
+//! Linux: XDG directories and `xdg-open`. Inside WSL (Linux on Windows) there is usually no
+//! Linux desktop, so links and files are opened in Windows (see `wsl`).
 
 mod wsl;
 
@@ -11,23 +11,23 @@ pub use wsl::{is_wsl, windows_exe};
 
 use crate::{home_dir, launch};
 
-/// `$XDG_DATA_HOME/midterm` (`~/.local/share/midterm` si no está).
+/// `$XDG_DATA_HOME/midterm` (`~/.local/share/midterm` if unset).
 pub fn data_dir() -> PathBuf {
     xdg_dir(std::env::var_os("XDG_DATA_HOME"), ".local/share").join("midterm")
 }
 
-/// `$XDG_CACHE_HOME/midterm` (`~/.cache/midterm` si no está).
+/// `$XDG_CACHE_HOME/midterm` (`~/.cache/midterm` if unset).
 pub fn cache_dir() -> PathBuf {
     xdg_dir(std::env::var_os("XDG_CACHE_HOME"), ".cache").join("midterm")
 }
 
-/// Una carpeta XDG: la de la variable si es absoluta (la especificación manda ignorarla si no) o
-/// la de siempre en tu carpeta.
+/// Resolves an XDG directory: uses the env var if absolute (the spec requires ignoring relative
+/// paths), otherwise falls back to the default path under the home directory.
 fn xdg_dir(var: Option<std::ffi::OsString>, fallback: &str) -> PathBuf {
     var.map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home_dir().join(fallback))
 }
 
-/// ¿Es una URL web o correo permitida (sin espacios, controles ni metacaracteres peligrosos)?
+/// Whether `target` is an allowed web or mail URL (no whitespace, control chars, or unsafe metacharacters).
 fn safe_url(target: &str) -> bool {
     let scheme_ok = ["http://", "https://", "mailto:"]
         .iter()
@@ -35,12 +35,12 @@ fn safe_url(target: &str) -> bool {
     scheme_ok && target.chars().all(|c| !c.is_whitespace() && !c.is_control() && !"\"'<>`{}|^\\$;".contains(c))
 }
 
-/// Dónde se abren las cosas.
+/// Where links and files are opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Desktop {
-    /// Un escritorio de Linux, con `xdg-open`.
+    /// A Linux desktop, using `xdg-open`.
     Linux,
-    /// WSL: en Windows, con `wslview` (del paquete `wslu`) si está.
+    /// WSL: open on Windows, using `wslview` (from `wslu`) if available.
     Wsl { wslview: bool },
 }
 
@@ -52,7 +52,7 @@ fn desktop() -> Desktop {
     }
 }
 
-/// ¿Hay un programa ejecutable con este nombre en una carpeta absoluta del `PATH`?
+/// Checks whether an executable with this name exists in an absolute `PATH` directory.
 pub fn in_path(program: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
     if program.is_empty() || program.contains('/') {
@@ -64,21 +64,21 @@ pub fn in_path(program: &str) -> bool {
     })
 }
 
-/// Abre una URL o un fichero con la app por defecto.
+/// Opens a URL or file with the default application.
 pub fn open(target: &str) {
     if let Some(cmd) = open_cmd(target, desktop()) {
         launch(cmd);
     }
 }
 
-/// Abre un fichero de texto en el editor de texto.
+/// Opens a text file in the default text editor.
 pub fn open_text(path: &Path) {
     if let Some(cmd) = open_text_cmd(path, desktop()) {
         launch(cmd);
     }
 }
 
-/// Enseña el fichero en el gestor de ficheros.
+/// Reveals the file in the file manager.
 pub fn reveal(path: &Path) {
     if let Some(cmd) = reveal_cmd(path, desktop()) {
         launch(cmd);
@@ -91,7 +91,7 @@ fn command<S: AsRef<OsStr>>(program: impl AsRef<OsStr>, args: impl IntoIterator<
     cmd
 }
 
-/// Un programa de Windows, por su nombre si no se encuentra (y fallará al lanzarlo).
+/// Resolves a Windows executable, falling back to its bare name if not found (which will fail on spawn).
 fn windows(name: &str) -> PathBuf {
     windows_exe(name).unwrap_or_else(|| PathBuf::from(name))
 }
@@ -104,8 +104,8 @@ fn open_cmd(target: &str, d: Desktop) -> Option<Command> {
     if safe_url(target) {
         return match d {
             Desktop::Linux => Some(command("xdg-open", [target])),
-            // Evitamos pasar URLs no confiables por el wrapper bash `wslview`: directo a explorer.exe
-            // siempre que no contenga comas (que Explorer usa como separador de opciones).
+            // Avoid passing untrusted URLs through the `wslview` bash wrapper: invoke explorer.exe
+            // directly as long as there are no commas (which Explorer treats as option separators).
             Desktop::Wsl { .. } if !target.contains(',') => Some(command(windows("explorer.exe"), [target])),
             Desktop::Wsl { .. } => Some(command(windows("explorer.exe"), [target.replace(',', "%2C")])),
         };
@@ -129,8 +129,8 @@ fn open_text_cmd(path: &Path, d: Desktop) -> Option<Command> {
     }
     match d {
         Desktop::Linux => Some(command("xdg-open", [path])),
-        // El Bloc de notas está siempre y abre las rutas `\\wsl.localhost\…`; una extensión sin
-        // app asociada (`.toml`) haría que Windows preguntara con qué abrirla.
+        // Notepad is always available and opens `\\wsl.localhost\…` paths; an unassociated
+        // extension (like `.toml`) would make Windows prompt for which app to use.
         Desktop::Wsl { .. } => Some(command(windows("notepad.exe"), [wsl::windows_path(path)?])),
     }
 }
@@ -140,15 +140,15 @@ fn reveal_cmd(path: &Path, d: Desktop) -> Option<Command> {
         return None;
     }
     match d {
-        // Sin una forma común de seleccionar el fichero: se abre su carpeta.
+        // No standard cross-desktop way to select a file: open its parent directory instead.
         Desktop::Linux => {
             let dir = if path.is_dir() { path } else { path.parent().unwrap_or(path) };
             Some(command("xdg-open", [dir]))
         },
         Desktop::Wsl { .. } => {
             let win = wsl::windows_path(path)?;
-            // `explorer.exe` divide argumentos por `,`: si la ruta contiene coma o `\` dentro
-            // de un componente Linux, abrimos su carpeta padre en vez de pasar `/select,`.
+            // `explorer.exe` splits arguments on `,`: if the path contains a comma or `\` inside
+            // a Linux path component, open its parent directory instead of passing `/select,`.
             if path.to_string_lossy().contains([',', '\\']) {
                 let parent = path.parent().filter(|p| !p.to_string_lossy().contains([',', '\\']))?;
                 return Some(command(windows("explorer.exe"), [wsl::windows_path(parent)?]));

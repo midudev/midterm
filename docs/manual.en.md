@@ -14,7 +14,7 @@ The built-in prompt shows your directory above the cursor. Git runs in the backg
 
 #### Edit a command
 
-Click anywhere in the command to move the cursor. Use `⌥←` and `⌥→` to move by word, `⌘←` and `⌘→` to jump to either end, `⌘⌫` to clear the line and `⇧↩` to insert a newline, including in Claude Code. Recognized commands, aliases, functions and built-ins turn green. If you use zsh-syntax-highlighting, its colors take precedence.
+Click anywhere in the command to move the cursor. Use `⌥←` and `⌥→` to move by word and `⌥⌫` to delete one, including in full-screen agents. Use `⌘←` and `⌘→` to jump to either end, `⌘⌫` to clear the line and `⇧↩` to insert a newline, including in Claude Code. Recognized commands, aliases, functions and built-ins turn green. If you use zsh-syntax-highlighting, its colors take precedence.
 
 #### Search your history
 
@@ -49,7 +49,7 @@ The start screen fills the window until you open a terminal or agent. Each pane 
 
 #### Restore your session
 
-**Session restore** saves window positions and sizes, tabs, splits, tool panes, terminal output, colors and command blocks on quit, shutdown or logout. Each terminal reopens in its directory with a dated divider above the new prompt. Commands stop on quit. Claude Code conversations resume with `claude --resume` using the session ID in `~/.claude/sessions`. Closing the last window discards the session but remembers its position. The first running instance saves and restores your session in the `session/` folder inside your system’s data directory (see Configuration). Set `restore_session = false` to turn restoration off.
+**Session restore** saves window positions and sizes, tabs, splits, tool panes, terminal output, colors and command blocks on quit, shutdown or logout. Each terminal reopens in its directory with a dated divider above the new prompt. Commands stop on quit. Claude Code, Codex and Antigravity conversations resume with `claude --resume`, `codex resume` and `agy --resume` using their session IDs. Codex conversations resume only when there is no doubt which one it is: Codex reports it (`OSC 7577`) or, when it doesn’t (with full disk access, for example), it is the only one in that folder with the name shown in the title. Unnamed conversations, or a customized Codex title, may not resume. Closing the last window discards the session but remembers its position. The first running instance saves and restores your session in the `session/` folder inside your system’s data directory (see Configuration). Set `restore_session = false` to turn restoration off.
 
 **Quitting on macOS closes everything** (closing the last window quits too), including processes you detached from the terminal: `tmux` and `screen` servers, anything started with `nohup` or `setsid`, and agent daemons. They receive SIGTERM, and whatever is still running after 3 seconds receives SIGKILL. This is deliberate: while one of them is alive, the Dock shows the app as running in the background. To keep something running after you quit, start it outside Midterm (with `launchd`, for example) or on another machine. Closing a tab, a pane or any window but the last leaves detached processes alone. On Linux, detached processes keep running after you quit.
 
@@ -205,6 +205,7 @@ Click a folder to change directory or, while a command runs, open it in Finder. 
 - If something can’t be saved when you quit, Midterm stays open and says why. Quit again to leave anyway. Your edits are kept as a copy in the `recovered/` folder inside the data directory, and Midterm tells you the next time it opens. The same happens if the computer shuts down.
 - A symbolic link is edited at its target when that is in the same repository (or, outside one, in the same folder). Otherwise it opens read-only.
 - Use `⌘`-click to reveal a path in Finder or `⌘⌥`-click to open it with the default app. Clicks within your current command still move the cursor.
+- Programs that use the mouse, such as many agents and editors, receive plain clicks. Hold `⌘` there to preview a path, and `⌘`-click a path or file link to open it inside Midterm at its line. Use `⌘⌥`-click to open it with the default app.
 
 #### Disable previews
 
@@ -275,7 +276,7 @@ Turn on Stream mode in Preferences, from the command palette or with `stream_mod
 
 ### Preferences and terminal support
 
-Open Preferences with `⌘,`. Choose English or Spanish, preview a theme or installed monospace font with `↑↓`, confirm with `↩` or cancel with `Esc`. Changes apply immediately. Midterm edits individual lines in `config.toml` to preserve comments and reloads the file when you return to the window.
+Open Preferences with `⌘,`. Midterm starts in your system language if it is English or Spanish, and in English otherwise. Choose either one, preview a theme or installed monospace font with `↑↓`, confirm with `↩` or cancel with `Esc`. Changes apply immediately. Midterm edits individual lines in `config.toml` to preserve comments and reloads the file when you return to the window.
 
 #### Terminal support
 
@@ -310,7 +311,7 @@ Midterm supports 24-bit color, bold, italics, colored and wavy underlines, CJK, 
 | `⌘J` | Jump to the agent waiting for you |
 | `⌘L` / `⌘R` in the browser | Edit address / reload |
 | Click a path | Change directory or open file |
-| `⌘`-click a path | Reveal in Finder. Use `⌘⌥`-click to open in the default app. |
+| `⌘`-click a path | Reveal in Finder. Use `⌘⌥`-click to open in the default app. In programs that use the mouse, `⌘`-click opens it inside Midterm. |
 | `↑` at the prompt | Open history. Press `↩` to run, `⇥` to edit or `Esc` to close. |
 | `⇥` or `→` with a suggestion | Accept it. Use `⌥→` for one word. |
 | `⌘F`, `↩` / `⇧↩` | Search pane, previous / next match |
@@ -528,7 +529,7 @@ Midterm tries hardware Vulkan through wgpu when opening a Linux window. Without 
 | Clipboard | Text, files and images | Text over Wayland or X11 |
 | Idle time for remote control | Whole desktop | Midterm only |
 | Reduced motion | System accessibility settings | GNOME `gsettings` |
-| System language | `AppleLocale` | `LANG` from `/etc/default/locale` or `/etc/locale.conf` |
+| System language | `AppleLocale` | `LC_ALL`, `LC_MESSAGES` or `LANG`, then `LANG` from `/etc/default/locale` or `/etc/locale.conf` |
 | Translucency | Supported | Opaque windows |
 | Quit | Stops remaining pane processes | Closing each terminal sends SIGHUP to its processes |
 

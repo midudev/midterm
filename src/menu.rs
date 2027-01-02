@@ -1,8 +1,8 @@
-//! Los menús de la app (Midterm, File, Edit, View, Shell, Window, Help) con sus atajos, y el panel
-//! «Acerca de». La lista es la misma en todos los sistemas (`menus`); cada uno la enseña a su
-//! manera: macOS, en la barra de menús (`macos.rs`), que se reconstruye en vivo al cambiar de
-//! idioma; Linux, que no tiene una barra común, con los mismos atajos de teclado (`linux.rs`) y
-//! el resto desde la paleta de órdenes.
+//! The app menus (Midterm, File, Edit, View, Shell, Window, Help) with their shortcuts, plus the
+//! "About" panel. The list is the same across all systems (`menus`); each platform presents it in
+//! its own way: macOS in the menu bar (`macos.rs`), rebuilt live on language changes; Linux,
+//! which has no unified menu bar, via the same keyboard shortcuts (`linux.rs`) and the rest from
+//! the command palette.
 
 use crate::i18n::S;
 
@@ -163,8 +163,7 @@ impl MenuAction {
     }
 }
 
-/// Modificadores de un atajo, tal como se escriben en macOS (⌘ ⇧ ⌥ ⌃). Linux los traduce
-/// (ver `linux.rs`).
+/// Shortcut modifiers as written on macOS (⌘ ⇧ ⌥ ⌃). Linux translates them (see `linux.rs`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Mods {
     pub cmd: bool,
@@ -181,13 +180,13 @@ const CMD_CTRL: Mods = Mods { cmd: true, shift: false, alt: false, ctrl: true };
 const CTRL: Mods = Mods { cmd: false, shift: false, alt: false, ctrl: true };
 const CTRL_SHIFT: Mods = Mods { cmd: false, shift: true, alt: false, ctrl: true };
 
-/// Teclas de los atajos que no son un carácter: las flechas. Las demás van tal cual (`"t"`,
-/// `"\t"`, `"\r"`).
+/// Shortcut keys that are not regular characters: the arrow keys. Other keys are written literally
+/// (`"t"`, `"\t"`, `"\r"`).
 pub const UP: &str = "↑";
 pub const DOWN: &str = "↓";
 
-/// Lo que hace la orden estándar del sistema si hay un campo de texto con el foco (el navegador
-/// integrado, un diálogo) antes que la de midterm.
+/// Standard system command executed when a text field has focus (the embedded browser, a dialog)
+/// before midterm's own action.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum Responder {
@@ -199,19 +198,20 @@ pub enum Responder {
     SelectAll,
 }
 
-/// Qué dispara una entrada al pulsarla o con su atajo.
+/// What a menu entry triggers when clicked or invoked via its shortcut.
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum Target {
     Action(MenuAction),
-    /// Una orden de la ventana o la app que en macOS hace el sistema (`hide:`,
-    /// `performMiniaturize:`…). En Linux no hay.
+    /// A window or app command handled by the OS on macOS (`hide:`, `performMiniaturize:`…).
+    /// Not applicable on Linux.
     System(&'static str),
-    /// La del campo de texto con el foco si lo hay (ver `Responder`); si no, la de midterm.
+    /// Dispatches to the focused text field if there is one (see `Responder`); otherwise midterm's
+    /// action.
     Responder(Responder, MenuAction),
 }
 
-/// El nombre de un menú: el de la app o un texto traducido.
+/// Menu title: either the app name or a localized string.
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum Title {
@@ -219,8 +219,7 @@ pub enum Title {
     Text(S),
 }
 
-/// Menús que el sistema completa con lo suyo (Servicios, la lista de ventanas, la búsqueda de
-/// la Ayuda).
+/// Menus populated automatically by the system (Services, window list, Help search).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum Role {
@@ -247,7 +246,7 @@ pub struct Menu {
 }
 
 impl Menu {
-    /// Las entradas con atajo, también las de los submenús: (tecla, modificadores, qué hace).
+    /// Entries with shortcuts, including those in submenus: (key, modifiers, target).
     #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     fn shortcuts(&self, out: &mut Vec<(&'static str, Mods, Target)>) {
         for e in &self.items {
@@ -260,7 +259,7 @@ impl Menu {
     }
 }
 
-/// Todos los menús, en orden.
+/// All menus, in order.
 fn menus() -> Vec<Menu> {
     let act = |title: S, key: &'static str, mods: Mods, a: MenuAction| Entry::Item {
         title,
@@ -440,7 +439,7 @@ mod tests {
         assert!(menus.iter().any(|m| m.role == Role::Help));
     }
 
-    /// Cada atajo hace una sola cosa.
+    /// Each shortcut maps to a single action.
     #[test]
     fn shortcuts_are_unique() {
         let mut all = Vec::new();

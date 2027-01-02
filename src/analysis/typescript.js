@@ -1,4 +1,4 @@
-// Solo lectura. El LanguageService resuelve tipos e imports, sin cargar plugins ni ejecutar el proyecto.
+// Read-only. LanguageService resolves types and imports without loading plugins or running the project.
 const ts = require(process.argv[1])
 const file = process.argv[2]
 const dir = require('node:path').dirname(file)
@@ -13,7 +13,7 @@ const options = {
 if (config) {
   const json = ts.readConfigFile(config, ts.sys.readFile).config
   if (json) {
-    // Solo el fichero abierto y sus dependencias, sin enumerar el proyecto entero.
+    // Only the open file and its dependencies, without enumerating the entire project.
     const host = { ...ts.sys, readDirectory: () => [] }
     Object.assign(options, ts.parseJsonConfigFileContent(json, host, require('node:path').dirname(config)).options)
   }
@@ -51,7 +51,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   let completions
   if (cursor) {
     const start = src.getLineStarts()[cursor[0]]
-    // Las columnas de Midterm son bytes UTF-8. El servicio trabaja en unidades UTF-16.
+    // Midterm columns are UTF-8 bytes; the service works in UTF-16 code units.
     const pos = start + Buffer.from(text.slice(start, start + cursor[1])).subarray(0, cursor[1]).toString().length
     const typed = text.slice(start, pos).match(/[\p{L}\p{N}_$]*$/u)[0]
     const prefix = typed.toLowerCase()

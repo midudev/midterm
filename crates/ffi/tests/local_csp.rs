@@ -1,5 +1,5 @@
-//! Prueba de extremo a extremo de la CSP de los servidores locales con `WKWebView` real (ver
-//! `local_csp/macos.rs`). Solo existe en macOS: en los demás sistemas no hace nada.
+//! End-to-end test for local server CSP handling with a real `WKWebView` (see
+//! `local_csp/macos.rs`). Only runs on macOS; does nothing on other platforms.
 
 #[cfg(target_os = "macos")]
 #[path = "local_csp/macos.rs"]

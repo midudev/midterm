@@ -1,22 +1,21 @@
 #!/usr/bin/env bash
-# Compila midterm para Linux (también WSL2) y lo instala para el usuario, sin root:
+# Builds midterm for Linux (including WSL2) and installs it for the current user, without root:
 #
-#   ~/.local/bin/midterm                          el programa
-#   ~/.local/share/midterm/fonts/                 Hack, la fuente por defecto (la busca ahí)
-#   ~/.local/share/applications/midterm.desktop   para el menú de aplicaciones
-#   ~/.local/share/icons/hicolor/…/midterm.png    el icono
+#   ~/.local/bin/midterm                          the binary
+#   ~/.local/share/midterm/fonts/                 Hack, the default font (looked up there)
+#   ~/.local/share/applications/midterm.desktop   for the application menu
+#   ~/.local/share/icons/hicolor/…/midterm.png    the icon
 #
-#   ./scripts/install-linux.sh                     perfil release en ~/.local
+#   ./scripts/install-linux.sh                     release profile in ~/.local
 #   PREFIX=/usr/local sudo -E ./scripts/install-linux.sh
 #   ./scripts/install-linux.sh --uninstall
 #
-# En WSL, el menú Inicio de Windows (WSLg) solo lee las entradas de /usr/share/applications y
-# /usr/local/share/applications, y los iconos de /usr/share/icons o con ruta absoluta: la entrada
-# se copia además a /usr/local/share/applications (con sudo) y lleva la ruta del icono.
+# On WSL, the Windows Start menu (WSLg) only reads entries from /usr/share/applications and
+# /usr/local/share/applications, and icons from /usr/share/icons or via an absolute path: the entry
+# is also copied to /usr/local/share/applications (with sudo) and uses the full icon path.
 #
-# Para compilar hacen falta Rust y las cabeceras de fontconfig, FreeType y OpenSSL (en Debian y
-# Ubuntu: build-essential pkg-config libfontconfig-dev libfreetype-dev libssl-dev). Ver
-# docs/linux.md.
+# Building requires Rust and the fontconfig, FreeType, and OpenSSL headers (on Debian and Ubuntu:
+# build-essential pkg-config libfontconfig-dev libfreetype-dev libssl-dev). See docs/linux.md.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Linux ] || { echo "Esto es para Linux (en macOS: scripts/install.sh)" >&2; exit 1; }
@@ -33,12 +32,12 @@ ICONS="$SHARE/icons/hicolor"
 START_MENU=/usr/local/share/applications/midterm.desktop
 WSL=
 if [ -n "${WSL_DISTRO_NAME:-}" ] || grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then WSL=1; fi
-# ¿Hace falta copiar la entrada para el menú Inicio? (en WSL y fuera de las carpetas que lee)
+# Do we need to copy the entry for the Start menu? (on WSL and outside the directories it reads)
 COPY_START=
 case "$DESKTOP" in /usr/share/applications/* | /usr/local/share/applications/*) ;; *) COPY_START=$WSL ;; esac
 
-# Exec se interpreta dos veces: primero como valor .desktop y luego como argumentos.
-# Un % literal se escribe %%, para que no se convierta en un código de campo.
+# Exec is parsed twice: first as a .desktop value and then as arguments.
+# A literal % is written as %% so it is not interpreted as a field code.
 EXEC=$BIN
 if [[ "$BIN" == *[!a-zA-Z0-9_./-]* ]]; then
   escaped=$(printf '%s' "$BIN" | sed -e 's/["\\`$]/\\&/g' -e 's/\\/\\\\/g' -e 's/%/%%/g')
@@ -47,7 +46,7 @@ fi
 
 if [ "${1:-}" = --uninstall ]; then
   rm -f "$BIN" "$DESKTOP"
-  # ~/.local/share/midterm también contiene las sesiones y los datos del usuario.
+  # ~/.local/share/midterm also holds user sessions and data.
   for font in assets/fonts/*.ttf assets/fonts/LICENSE-Hack.md; do
     rm -f "$SHARE/midterm/fonts/${font##*/}"
   done
@@ -64,8 +63,8 @@ if [ "${1:-}" = --uninstall ]; then
 fi
 
 export PATH="$HOME/.cargo/bin:$PATH"
-# Con sudo (para instalar en /usr/local), se compila como tu usuario: como root correrían los
-# build.rs y las macros de todas las dependencias, y target/ y ~/.cargo quedarían de root.
+# Under sudo (to install into /usr/local), build as your user: as root, build.rs scripts and
+# macros from all dependencies would run as root, leaving target/ and ~/.cargo owned by root.
 if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
   sudo -u "$SUDO_USER" env PATH="$PATH" HOME="$(getent passwd "$SUDO_USER" | cut -d: -f6)" \
     ${CARGO_TARGET_DIR:+CARGO_TARGET_DIR="$CARGO_TARGET_DIR"} cargo build --release --locked
@@ -84,7 +83,7 @@ install -m644 assets/fonts/*.ttf assets/fonts/LICENSE-Hack.md "$SHARE/midterm/fo
 install -Dm644 LICENSE "$SHARE/licenses/midterm/LICENSE"
 install -Dm644 assets/file-icons/LICENSE "$SHARE/licenses/midterm/LICENSE-File-Icons.txt"
 
-# El icono a los tamaños de siempre si hay ImageMagick; si no, el grande (los escritorios lo escalan).
+# Standard icon sizes if ImageMagick is available; otherwise the large one (desktops scale it).
 if command -v convert >/dev/null 2>&1; then
   for s in 512 256 128 64 48; do
     mkdir -p "$ICONS/${s}x$s/apps"
@@ -95,11 +94,11 @@ else
   install -Dm644 assets/icon-1024.png "$ICONS/512x512/apps/midterm.png"
   ICON_FILE="$ICONS/512x512/apps/midterm.png"
 fi
-# WSLg no busca en el tema de iconos de ~/.local ni de /usr/local: la ruta entera.
+# WSLg does not search the icon theme in ~/.local or /usr/local: use the full path.
 ICON=midterm
 [ -n "$WSL" ] && ICON="$ICON_FILE"
 
-# La entrada de los paquetes, con la ruta del programa y la del icono.
+# Desktop entry from packaging assets, with the binary and icon paths filled in.
 mkdir -p "$(dirname "$DESKTOP")"
 while IFS= read -r line; do
   case "$line" in

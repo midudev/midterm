@@ -1,4 +1,4 @@
-//! Preferencias del control remoto bajo DPAPI del usuario y espera no activa con WinSock.
+//! Remote control settings protected with user-scoped DPAPI and idle waiting via WinSock.
 use std::io::{self, Error};
 use std::net::{TcpStream, UdpSocket};
 use std::os::windows::io::AsRawSocket;
@@ -20,8 +20,8 @@ fn transform(bytes: &[u8], save: bool) -> io::Result<Vec<u8>> {
     let len = u32::try_from(bytes.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
     let source = CRYPT_INTEGER_BLOB { cbData: len, pbData: bytes.as_ptr().cast_mut() };
     let mut result = CRYPT_INTEGER_BLOB::default();
-    // SAFETY: DPAPI trata la entrada como solo lectura y devuelve un bloque LocalAlloc.
-    // Se usa el perfil que ejecuta la aplicación, nunca el ámbito de toda la máquina.
+    // SAFETY: DPAPI treats the input as read-only and returns a LocalAlloc block.
+    // Uses the current user's profile, never machine-wide scope.
     unsafe {
         let ok = if save {
             CryptProtectData(&source, null(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut result)
@@ -46,14 +46,14 @@ fn transform(bytes: &[u8], save: bool) -> io::Result<Vec<u8>> {
     }
 }
 
-/// El datagrama solo sirve para despertar al hilo: los datos viajan por el canal de Rust.
+/// The datagram only wakes the thread; actual data travels over the Rust channel.
 pub fn wait(wake: &UdpSocket, relay: Option<(&TcpStream, bool)>, timeout: Duration) -> (bool, bool) {
     let mut fds = [WSAPOLLFD { fd: wake.as_raw_socket() as _, events: POLLRDNORM, revents: 0 }, WSAPOLLFD::default()];
     if let Some((tcp, write)) = relay {
         fds[1].fd = tcp.as_raw_socket() as _;
         fds[1].events = POLLRDNORM | if write { POLLOUT } else { 0 };
     }
-    // SAFETY: los dos sockets son prestados y el array tiene sitio para ambos.
+    // SAFETY: both sockets are borrowed and the array has room for both.
     let ready = unsafe {
         WSAPoll(fds.as_mut_ptr(), if relay.is_some() { 2 } else { 1 }, timeout.as_millis().min(i32::MAX as u128) as i32)
     };

@@ -1,13 +1,13 @@
-//! El navegador de midterm: una página web en un panel, encima de lo que pinta midterm. En macOS
-//! es un `WKWebView` (el motor de Safari, que ya viene con el sistema; ver `macos.rs`). En Linux
-//! aún no hay navegador integrado (`AVAILABLE`): las páginas se abren en el del sistema.
+//! Midterm's built-in browser: a web page in a pane, layered on top of what midterm draws. On
+//! macOS it is a `WKWebView` (Safari's engine, built into the OS; see `macos.rs`). On Linux there
+//! is no integrated browser yet (`AVAILABLE`): pages open in the system browser instead.
 //!
-//! Lo que pasa en una vista llega a la App como `Event`, por el aviso de `set_notify`.
+//! Events from a view reach the App as `Event`, via the callback registered with `set_notify`.
 //!
-//! Para los agentes (`crate::mcp`): cada página lleva un script que copia su consola a midterm
-//! (`console`), y se puede capturar (`snapshot`) y ejecutar JavaScript en ella (`eval`).
+//! For agents (`crate::mcp`): each page gets a script that forwards its console to midterm
+//! (`console`), and it can be captured (`snapshot`) and have JavaScript executed in it (`eval`).
 
-// En Linux no hay dictado ni navegador integrado (`linux.rs`, de relleno): sus tipos sobran.
+// On Linux and Windows there is no dictation or built-in browser (`desktop.rs` stub): their types are unused.
 #![cfg_attr(any(windows, target_os = "linux"), allow(dead_code))]
 
 use std::path::Path;
@@ -25,7 +25,7 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{host_view, set_notify, Awake, WebView, AVAILABLE};
 
-/// Datos recogidos por el selector visual «Apunta y pide» (Click-to-Prompt) en la página.
+/// Data collected by the visual Click-to-Prompt picker on the page.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct PickPayload {
     #[serde(default)]
@@ -54,24 +54,24 @@ pub struct PickPayload {
     pub styles: String,
 }
 
-/// Lo que cuenta una vista a la App.
+/// Events reported by a view to the App.
 #[derive(Debug)]
 pub enum Event {
-    /// Han cambiado el título, la dirección, la carga o el error (varios seguidos llegan como uno:
-    /// ver `WebView::ack`).
+    /// Title, URL, loading state, or error changed (multiple rapid updates coalesce into one:
+    /// see `WebView::ack`).
     Changed,
-    /// La página ha tomado el foco (un clic en ella).
+    /// The page took focus (clicked inside it).
     Focused,
-    /// La página quiere abrir otra ventana (`target="_blank"`, `window.open`).
+    /// The page wants to open another window (`target="_blank"`, `window.open`).
     Popup(String),
-    /// El usuario ha seleccionado un elemento o área con «Apunta y pide».
+    /// The user selected an element or region with Click-to-Prompt.
     Picked(PickPayload),
-    /// El usuario ha cancelado el selector visual (Esc).
+    /// The user cancelled the visual picker (Esc).
     PickCancelled,
 }
 
-/// Un mensaje de la consola de la página: cuándo, su nivel (`log`, `warn`, `error`…, o `page`
-/// al cargar otra página) y el texto.
+/// A page console message: timestamp, level (`log`, `warn`, `error`…, or `page` when navigating
+/// to another page), and text.
 #[derive(Clone)]
 pub struct ConsoleLine {
     pub at: Instant,
@@ -79,19 +79,19 @@ pub struct ConsoleLine {
     pub text: String,
 }
 
-/// Una petición de la página (`fetch` o `XMLHttpRequest`) ya acabada, o la marca de otra página
-/// (`kind == "page"`, con su dirección en `url`).
+/// A completed page request (`fetch` or `XMLHttpRequest`), or a navigation marker
+/// (`kind == "page"`, with the destination in `url`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct NetLine {
     pub at: Instant,
-    /// `fetch`, `xhr` o `page`.
+    /// `fetch`, `xhr`, or `page`.
     pub kind: String,
     pub method: String,
     pub url: String,
-    /// 0 sin respuesta (fallo de red, cancelada) o con una opaca (`no-cors`).
+    /// 0 when no response was received (network error, aborted) or opaque (`no-cors`).
     pub status: u16,
     pub ms: u64,
-    /// Por qué no hubo respuesta.
+    /// Why no response was received.
     pub error: String,
 }
 
@@ -105,7 +105,7 @@ impl NetLine {
     }
 }
 
-/// Una petición que aún no ha acabado.
+/// A request that has not completed yet.
 #[derive(Clone, Debug)]
 pub struct NetPending {
     pub since: Instant,
@@ -114,17 +114,16 @@ pub struct NetPending {
     pub url: String,
 }
 
-/// Algo que tapa una página desde encima: su caja (en puntos de la ventana) y el radio de sus
-/// esquinas.
+/// Something covering a page from above: its box (in window points) and corner radius.
 pub type Hole = ([f64; 4], f64);
 
-/// Color de fondo por defecto del navegador (negro): evita destellos blancos al abrirlo o
-/// mientras carga la página.
+/// Default browser background color (black): avoids white flashes when opening or while the page
+/// is loading.
 pub const DEFAULT_BG: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
-/// Formatea los datos de «Apunta y pide» en un bloque listo para enviar al agente. Salvo la nota,
-/// todo sale de la página: cada dato va en una sola línea y recortado, para que no pueda añadir
-/// otras (una «Nota:» que el usuario no ha escrito) desde un identificador o un atributo.
+/// Formats Click-to-Prompt data into a block ready to send to the agent. Apart from the note,
+/// everything comes from the page: each field is flattened to a single line and truncated so it
+/// cannot inject extra lines (such as a fake "Nota:" the user never wrote) via an ID or attribute.
 pub fn format_pick_prompt(p: &PickPayload, screenshot: Option<&Path>) -> String {
     let line = |s: &str| -> String {
         let one = s.split_whitespace().collect::<Vec<_>>().join(" ");

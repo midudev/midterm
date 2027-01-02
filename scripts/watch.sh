@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Reinstala Midterm.app en /Applications cada vez que cambia el código.
+# Reinstalls Midterm.app in /Applications whenever the code changes.
 #
-#   ./scripts/watch.sh          vigila en primer plano (Ctrl+C para salir)
-#   ./scripts/watch.sh start    vigila en segundo plano, también tras reiniciar (LaunchAgent)
-#   ./scripts/watch.sh stop     deja de vigilar
-#   ./scripts/watch.sh status   ¿está activo?
-#   ./scripts/watch.sh log      sigue el log del modo en segundo plano
+#   ./scripts/watch.sh          watch in the foreground (Ctrl+C to quit)
+#   ./scripts/watch.sh start    watch in the background, including after reboot (LaunchAgent)
+#   ./scripts/watch.sh stop     stop watching
+#   ./scripts/watch.sh status   check whether it is active
+#   ./scripts/watch.sh log      follow the background mode log
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -40,8 +40,8 @@ build() {
   log "Cambios detectados → compilando…"
   local t0=$SECONDS
   if ./scripts/install.sh --dev; then
-    # Con Midterm abierta no se toca /Applications (macOS le quitaría los permisos): queda
-    # pendiente y se instala sola al cerrarla
+    # While Midterm is open, /Applications is not modified (macOS would strip its permissions):
+    # it stays pending and installs automatically on quit
     if [ -d target/pending/Midterm.app ]; then
       log "✓ Compilada en $((SECONDS - t0)) s; se instalará al cerrar Midterm"
       notify "Nueva versión lista: se instala al cerrar Midterm."

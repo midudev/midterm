@@ -1,9 +1,9 @@
-//! La conexión con el relé: un cliente WebSocket mínimo (RFC 6455) sobre TCP o el TLS del
-//! sistema, y el cifrado de punta a punta con el móvil.
+//! Relay connection: a minimal WebSocket client (RFC 6455) over TCP or system TLS, plus
+//! end-to-end encryption with the phone.
 //!
-//! El WebSocket se abre en modo bloqueante (TLS y saludo HTTP) y después pasa a no bloqueante:
-//! el hilo de `remote` espera con `poll` a que lleguen datos o a que la App le pida algo, sin
-//! despertarse para nada mientras no pasa nada.
+//! The WebSocket opens in blocking mode (TLS and HTTP handshake) and then switches to
+//! non-blocking: the `remote` thread uses `poll` to wait for incoming data or App commands,
+//! staying completely asleep while idle.
 
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -18,21 +18,21 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD as B64};
 use base64::Engine;
 use sha2::{Digest, Sha256};
 
-/// Dirección y dominio de cada mensaje, como dato asociado del cifrado: el relé no puede
-/// devolverle a uno lo que él mismo mandó ni mezclar avisos push con tramas del WebSocket.
+/// Direction and domain tag used as AEAD associated data: prevents the relay from reflecting
+/// a sender's own messages back or mixing push notifications with WebSocket frames.
 pub const TO_PHONE: &[u8] = b"h";
 pub const TO_HOST: &[u8] = b"p";
 pub const TO_PUSH: &[u8] = b"n";
 
 const CONNECT_WAIT: Duration = Duration::from_secs(8);
-/// Lo más que se acepta de un mensaje (las órdenes del móvil son pequeñas).
+/// Maximum accepted message size (phone commands are small).
 const MAX_MESSAGE: usize = 1 << 20;
 const MAX_PENDING: usize = 8 << 20;
 const MAX_HEADERS: usize = 16 << 10;
 
-// ───────────────────────── Cifrado ─────────────────────────
+// ───────────────────────── Encryption ─────────────────────────
 
-/// La clave que comparten tu Mac y tus móviles (32 bytes aleatorios, en el QR).
+/// Shared key between host and phones (32 random bytes, embedded in the QR code).
 #[derive(Clone)]
 pub struct Key {
     raw: [u8; 32],
@@ -62,7 +62,7 @@ impl Key {
         B64.encode(self.raw)
     }
 
-    /// La sala del relé: un resumen de la clave, así quien no la tiene no sabe dónde está.
+    /// Relay room ID: a hash of the key, so anyone without the key cannot locate the room.
     pub fn room(&self) -> String {
         let mut h = Sha256::new();
         h.update(b"midterm-remote/room");
@@ -74,8 +74,8 @@ impl Key {
         Aes256Gcm::new_from_slice(&self.raw).expect("32 bytes")
     }
 
-    /// [12 bytes de nonce][AES-256-GCM con su etiqueta]. `None` si el sistema no da números
-    /// aleatorios: repetir un nonce con la misma clave permitiría falsificar mensajes.
+    /// `[12-byte nonce][AES-256-GCM ciphertext + tag]`. Returns `None` if OS randomness fails:
+    /// reusing a nonce under the same key would allow forging messages.
     pub fn seal(&self, dir: &[u8], plain: &[u8]) -> Option<Vec<u8>> {
         let mut nonce = [0u8; 12];
         getrandom::fill(&mut nonce).ok()?;
@@ -150,14 +150,14 @@ pub struct Ws {
     stream: Stream,
     rbuf: Vec<u8>,
     wbuf: Vec<u8>,
-    // Tras el saludo o al agotar el turno de lectura puede haber bytes ya fuera del socket.
+    // After the handshake or hitting the per-turn read cap, bytes may already be buffered.
     buffered: bool,
-    /// Mensaje troceado a medio recibir: su tipo (1 texto, 2 binario) y lo que va llegando.
+    /// Partially received fragmented message: opcode (1 text, 2 binary) and accumulated bytes.
     partial: Option<(u8, Vec<u8>)>,
     closed_with: Option<u16>,
 }
 
-/// Lo que hace falta de una URL `http(s)://` o `ws(s)://`.
+/// Parsed components of an `http(s)://` or `ws(s)://` URL.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Url {
     pub tls: bool,
@@ -200,12 +200,12 @@ pub fn parse_url(url: &str) -> Option<Url> {
     Some(Url { tls, host, port, path: path.to_string() })
 }
 
-/// El QR solo apunta al origen que sirve la PWA. HTTP se reserva para desarrollo local.
+/// QR links only point to the origin serving the PWA. Plain HTTP is restricted to local dev.
 pub fn valid_relay(relay: &str) -> bool {
     (relay.starts_with("https://") || relay.starts_with("http://")) && parse_url(relay).is_some_and(|u| u.path == "/")
 }
 
-/// RFC 6455 §4.1. No se piden extensiones ni subprotocolos.
+/// RFC 6455 §4.1. No extensions or subprotocols are requested.
 fn valid_upgrade(head: &str, key: &str) -> bool {
     let mut lines = head.lines();
     let mut status = lines.next().unwrap_or_default().split_ascii_whitespace();
@@ -230,7 +230,7 @@ fn valid_upgrade(head: &str, key: &str) -> bool {
     upgrade && connection && accept == Some(STANDARD.encode(digest).as_str())
 }
 
-/// Lo que ha contestado el relé en vez de abrir el WebSocket («HTTP 429» si limita).
+/// Formats a non-upgrade HTTP response from the relay (e.g. `"HTTP 429"` when rate-limited).
 fn http_error(head: &[u8]) -> String {
     let code = head.strip_prefix(b"HTTP/1.1 ").and_then(|h| std::str::from_utf8(h.get(..3)?).ok());
     match code {
@@ -240,7 +240,7 @@ fn http_error(head: &[u8]) -> String {
 }
 
 impl Ws {
-    /// Abre el WebSocket (`url` con su ruta y consulta) y lo deja sin bloquear.
+    /// Opens the WebSocket (`url` including path and query) and switches it to non-blocking mode.
     pub fn connect(url: &str) -> io::Result<Ws> {
         let u = parse_url(url).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "URL"))?;
         let addrs: Vec<_> = (u.host.as_str(), u.port).to_socket_addrs()?.take(8).collect();
@@ -294,7 +294,7 @@ impl Ws {
             key,
         );
         stream.write_all(req.as_bytes())?;
-        // La respuesta, hasta la línea en blanco; lo que venga detrás ya es del WebSocket.
+        // Read response headers up to the blank line; anything after belongs to the WebSocket stream.
         let mut buf = Vec::new();
         let mut chunk = [0u8; 1024];
         let end = loop {
@@ -344,7 +344,7 @@ impl Ws {
         self.buffered
     }
 
-    /// El código con que ha cerrado el servidor, si ha dicho alguno.
+    /// Close status code sent by the server, if any.
     pub fn closed_with(&self) -> Option<u16> {
         self.closed_with
     }
@@ -359,7 +359,7 @@ impl Ws {
 
     fn send_frame(&mut self, op: u8, data: &[u8]) -> io::Result<()> {
         if data.len() > MAX_PENDING.saturating_sub(self.wbuf.len() + 14) {
-            // Una pantalla incompleta deja las siguientes diferencias fuera de sincronía.
+            // A partial screen update would leave subsequent diffs out of sync.
             let _ = self.stream.tcp().shutdown(std::net::Shutdown::Both);
             return Err(io::Error::other("cola de salida llena"));
         }
@@ -367,8 +367,8 @@ impl Ws {
         self.flush()
     }
 
-    /// Escribe lo pendiente que quepa. Con TLS, tras un `WouldBlock` hay que repetir los mismos
-    /// bytes: por eso no se quitan del búfer hasta que se escriben.
+    /// Flushes as much pending output as possible. With TLS, after `WouldBlock` the exact same
+    /// bytes must be retried, so they stay in the buffer until actually written.
     pub fn flush(&mut self) -> io::Result<()> {
         while !self.wbuf.is_empty() {
             match self.stream.write(&self.wbuf) {
@@ -384,21 +384,29 @@ impl Ws {
         Ok(())
     }
 
-    /// Lee todo lo que haya llegado y devuelve los mensajes completos junto con si hubo tráfico
-    /// real del servidor. `Err` si se ha cerrado.
+    /// Reads available data and returns complete messages along with whether real server traffic
+    /// arrived. Returns `Err` if the connection closed.
     pub fn read(&mut self) -> io::Result<(Vec<Msg>, bool)> {
         let mut chunk = [0u8; 16 * 1024];
         let mut used = 0;
+        // If the connection ended, process any buffered trailing frames first (usually the close reason).
+        let mut end = None;
         while used < 64 * 1024 {
             match self.stream.read(&mut chunk) {
-                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(0) => {
+                    end = Some(io::ErrorKind::UnexpectedEof.into());
+                    break;
+                },
                 Ok(n) => {
                     used += n;
                     self.rbuf.extend_from_slice(&chunk[..n]);
                 },
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {},
-                Err(e) => return Err(e),
+                Err(e) => {
+                    end = Some(e);
+                    break;
+                },
             }
         }
         self.buffered = used >= 64 * 1024;
@@ -411,8 +419,8 @@ impl Ws {
                     self.closed_with = payload.first_chunk().map(|code| u16::from_be_bytes(*code));
                     return Err(io::ErrorKind::ConnectionAborted.into());
                 },
-                0x9 => self.send_frame(0xA, &payload)?,
-                0xA => {},
+                0x9 if end.is_none() => self.send_frame(0xA, &payload)?,
+                0x9 | 0xA => {},
                 0x0 => {
                     let Some((_, buf)) = self.partial.as_mut() else { return Err(io::ErrorKind::InvalidData.into()) };
                     if buf.len().saturating_add(payload.len()) > MAX_MESSAGE {
@@ -429,6 +437,9 @@ impl Ws {
                 1 | 2 => out.push(message(op, payload)?),
                 _ => return Err(io::ErrorKind::InvalidData.into()),
             }
+        }
+        if let Some(e) = end {
+            return Err(e);
         }
         self.rbuf.drain(..offset);
         self.flush()?;
@@ -448,7 +459,7 @@ fn message(kind: u8, data: Vec<u8>) -> io::Result<Msg> {
     }
 }
 
-/// Una trama del cliente: siempre enmascarada (lo pide el protocolo).
+/// Encodes a client frame: always masked as required by the protocol.
 fn frame(op: u8, payload: &[u8]) -> io::Result<Vec<u8>> {
     let mut out = Vec::with_capacity(payload.len() + 14);
     out.push(0x80 | op);
@@ -469,9 +480,8 @@ fn frame(op: u8, payload: &[u8]) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Una trama del servidor (sin máscara): `(fin, opcode, datos, bytes usados)`, o `None` si aún
-/// no ha llegado entera.
-/// Un frame entero: (fin, opcode, carga, bytes que ocupa).
+/// A server frame (unmasked): `(fin, opcode, payload, bytes_consumed)`, or `None` when
+/// `parse_frame` has not received it in full yet.
 type Frame = (bool, u8, Vec<u8>, usize);
 
 fn parse_frame(buf: &[u8]) -> io::Result<Option<Frame>> {
@@ -575,12 +585,35 @@ mod tests {
         assert!(message(1, vec![0xff]).is_err());
     }
 
+    /// The close code must survive even when EOF arrives in the same read; otherwise a replaced
+    /// host would reconnect.
+    #[test]
+    fn the_close_code_survives_the_end_of_the_connection() {
+        let ended_after = |frames: &[u8]| {
+            let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            // Blocking mode so the read always drains to EOF.
+            let stream = Stream::Plain(TcpStream::connect(server.local_addr().unwrap()).unwrap());
+            server.accept().unwrap().0.write_all(frames).unwrap();
+            let mut ws =
+                Ws { stream, rbuf: Vec::new(), wbuf: Vec::new(), buffered: false, partial: None, closed_with: None };
+            let error = ws.read().err().map(|e| e.kind());
+            (ws.closed_with(), error)
+        };
+        let close = [0x88, 2, 0x0f, 0xa1];
+        assert_eq!(ended_after(&close), (Some(4001), Some(io::ErrorKind::ConnectionAborted)));
+        assert_eq!(ended_after(&[&[0x81, 1, b'a', 0x89, 0][..], &close].concat()).0, Some(4001));
+        // Without a close reason, or with a truncated one, treat as a plain disconnect.
+        for cut in [&[][..], &close[..3], &[0x81, 1, b'a']] {
+            assert_eq!(ended_after(cut), (None, Some(io::ErrorKind::UnexpectedEof)));
+        }
+    }
+
     #[test]
     fn frames_round_trip() {
         for n in [0usize, 5, 125, 126, 300, 70_000] {
             let data: Vec<u8> = (0..n).map(|i| i as u8).collect();
             let mut f = frame(2, &data).unwrap();
-            assert!(parse_frame(&f).is_err()); // El servidor nunca usa máscara.
+            assert!(parse_frame(&f).is_err()); // Servers never mask frames.
             let offset = f.len() - n - 4;
             let mask: Vec<_> = f.drain(offset..offset + 4).collect();
             f[1] &= 0x7f;
@@ -592,7 +625,7 @@ mod tests {
             assert_eq!(op, 2);
             assert_eq!(payload, data);
             assert_eq!(used, f.len());
-            // A medias no sale nada.
+            // Incomplete frame yields None.
             assert_eq!(parse_frame(&f[..f.len() - 1]).unwrap(), None);
         }
     }
@@ -602,7 +635,7 @@ mod tests {
         let k = Key::random().unwrap();
         let sealed = k.seal(TO_PHONE, b"hola").unwrap();
         assert_eq!(k.open(TO_PHONE, &sealed).as_deref(), Some(&b"hola"[..]));
-        // Lo que va al móvil no vale como si viniera de él ni como aviso push.
+        // Phone-bound ciphertext must not decrypt as host-bound or push.
         assert_eq!(k.open(TO_HOST, &sealed), None);
         assert_eq!(k.open(TO_PUSH, &sealed), None);
         let push = k.seal(TO_PUSH, b"aviso").unwrap();
@@ -617,17 +650,17 @@ mod tests {
         assert_eq!(k.room().len(), 22);
     }
 
-    /// El mismo cálculo que `crypto.js` en el móvil (la sala sale de la clave).
+    /// Matches `crypto.js` on the phone (room ID derived from the key).
     #[test]
     fn room_matches_the_phone() {
         let k = Key::from_b64("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8").unwrap();
         assert_eq!(k.room(), ROOM_OF_0_TO_31);
     }
 
-    /// Calculado en el navegador (WebCrypto, `crypto.js`) con la clave 0..31.
+    /// Computed in the browser (WebCrypto, `crypto.js`) using key `0..31`.
     const ROOM_OF_0_TO_31: &str = "miHtJthUSvysc1B0wH3Jcg";
 
-    /// Un mensaje cifrado por `crypto.js` en el móvil se abre aquí.
+    /// A message sealed by `crypto.js` on the phone decrypts here.
     #[test]
     fn opens_what_the_phone_seals() {
         let k = Key::from_b64("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8").unwrap();

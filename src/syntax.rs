@@ -1,4 +1,4 @@
-//! Resaltado de sintaxis respaldado por `midterm-syntax`, convertido al tipo `Color` de la app.
+//! Syntax highlighting backed by `midterm-syntax`, converted to the app's `Color` type.
 
 pub use midterm_syntax::{advance, detect, highlight, Lang, Tok, NORMAL, PLAIN};
 

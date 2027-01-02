@@ -1,11 +1,11 @@
-//! El terminal que se ve en el móvil: las filas de la rejilla como texto con tramos de estilo, y
-//! solo lo que cambia de una vez a otra.
+//! Terminal view mirrored to the phone: grid rows encoded as text with style runs, sending only
+//! what changed since the last frame.
 //!
-//! Cada fila va como su texto o como `[texto, [largo, color, fondo, marcas]…]` (largo en
-//! unidades UTF-16, que es como cuenta JavaScript; color y fondo en `0xRRGGBB` o `-1` si son los
-//! del tema). El móvil guarda historial + pantalla: las últimas `rows` filas son la pantalla.
-//! Cuando el texto sube, se dice cuántas filas (`scroll`) y se mandan las que han cambiado, con
-//! índices desde la primera fila de la pantalla (negativos: las que acaban de pasar al historial).
+//! Each row is either plain text or `[text, [len, fg, bg, flags]…]` (`len` in UTF-16 code units,
+//! matching JavaScript string indexing; `fg` and `bg` as `0xRRGGBB` or `-1` for theme defaults).
+//! The phone stores history + screen, where the last `rows` lines are the screen. When content
+//! scrolls up, we report how many lines (`scroll`) and send only changed rows indexed from the
+//! top of the screen (negative indices are lines that just scrolled into history).
 
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -22,19 +22,19 @@ use serde_json::{json, Value};
 use crate::config::{Color, Theme};
 use crate::pane::Shared;
 
-/// Historial que se manda al abrir (el resto, al subir en el móvil).
+/// Initial history lines sent on open (the rest is fetched on scroll up).
 const FIRST_HISTORY: usize = 300;
-/// Lo que se manda cada vez que el móvil pide más historial.
+/// Number of history lines sent per older-history request.
 pub const OLDER_PAGE: usize = 300;
-/// Si el texto sube más que esto entre dos vistazos, se empieza de cero.
+/// Trigger a full reset if the screen scrolls more than this between snapshots.
 const MAX_SCROLL: usize = 400;
-/// Lo que puede ocupar un mensaje, entre filas de la pantalla e historial. El relé y el móvil
-/// cortan la conexión con los de más de 8 MiB, y al volver se mandaría otra vez lo mismo. Una
-/// pantalla de 500 × 200 con un color en cada celda ocupa unos 3 MB.
+/// Byte budgets for screen rows and history in a single message. Both the relay and the phone
+/// drop connections on messages over 8 MiB, which would cause an infinite resend loop on
+/// reconnect. A 500 × 200 screen with unique colors per cell takes ~3 MB.
 const SCREEN_BYTES: usize = 4 << 20;
 const HISTORY_BYTES: usize = 1 << 20;
-/// Marcas que se mandan de cada celda (tildes sueltas, uniones de emojis). Las que se usan de
-/// verdad no pasan de diez; un programa puede amontonar miles.
+/// Maximum combining marks sent per cell (diacritics, emoji joiners). Real-world clusters stay
+/// under ten; a program can pile up thousands.
 const MAX_MARKS: usize = 16;
 
 const BOLD: u8 = 1;
@@ -44,18 +44,18 @@ const DIM: u8 = 8;
 const STRIKE: u8 = 16;
 const CURSOR: u8 = 64;
 
-/// Un panel que mira un móvil.
+/// A pane currently being mirrored to a phone.
 pub struct Mirror {
     pub pane: usize,
     pub shared: Arc<FairMutex<Shared>>,
     pub theme: Theme,
-    /// El panel se ha ajustado al ancho del móvil.
+    /// Whether the pane was resized to fit the phone width.
     pub fit: bool,
     cols: usize,
     rows: usize,
     alt: bool,
     hist: usize,
-    /// Resumen de cada fila de la pantalla tal y como la tiene el móvil.
+    /// Hash of each screen row currently held by the phone.
     prev: Vec<u64>,
     seen: Option<Option<Instant>>,
 }
@@ -65,7 +65,7 @@ impl Mirror {
         Mirror { pane, shared, theme, fit, cols: 0, rows: 0, alt: false, hist: 0, prev: Vec::new(), seen: None }
     }
 
-    /// Lo que hay que mandarle al móvil desde la última vez, o `None` si nada ha cambiado.
+    /// Diff to send to the phone since the last snapshot, or `None` if nothing changed.
     pub fn frame(&mut self) -> Option<Value> {
         let shared = self.shared.clone();
         let s = shared.lock();
@@ -86,15 +86,15 @@ impl Mirror {
         }
         let mut k = hist - self.hist;
         if k == 0 && hist > 0 {
-            // El historial ya está lleno: no crece aunque el texto suba. Se busca el desplazamiento
-            // en el que la pantalla de antes encaja con la de ahora.
+            // Scrollback is full so history_size no longer grows as text scrolls. Find the shift
+            // where the previous screen aligns with the current one.
             k = shifted(&self.prev, &hashes, empty_hash());
         }
         if k > MAX_SCROLL || k > hist {
             return Some(self.reset(term, cols, rows, alt, hist, cursor, hashes));
         }
         let mut changed = Vec::new();
-        // Las que acaban de pasar al historial (de la más antigua a la más reciente).
+        // Lines that just scrolled into history (oldest to newest).
         for j in (1..=k).rev() {
             let line = Line(-(j as i32));
             let before = (k - j < rows).then(|| self.prev.get(k - j).copied()).flatten();
@@ -138,7 +138,7 @@ impl Mirror {
         })
     }
 
-    /// Las filas de encima de las `have` que ya tiene el móvil (de la más antigua a la más nueva).
+    /// History rows older than the `have` lines the phone already holds (oldest to newest).
     pub fn older(&self, have: usize) -> Value {
         let s = self.shared.lock();
         let term = &s.term;
@@ -151,8 +151,8 @@ impl Mirror {
     }
 }
 
-/// Las filas que han cambiado, con su índice. Si juntas ocupan demasiado, las últimas van sin
-/// colores ni marcas.
+/// Encodes changed rows with their line index. If the total exceeds the budget, remaining rows
+/// fall back to plain text without colors or combining marks.
 fn screen_rows<T>(
     term: &Term<T>,
     theme: &Theme,
@@ -170,8 +170,9 @@ fn screen_rows<T>(
     rows.into_iter().map(row).collect()
 }
 
-/// Las filas `from..=to` del historial (1 es la última), de la más antigua a la más nueva. Si
-/// ocupan demasiado van menos, pero siempre alguna: el móvil pide el resto al seguir subiendo.
+/// Encodes history rows `from..=to` (1 is the most recent), ordered oldest to newest. Stops
+/// early if the byte budget is exceeded (always sending at least one row); the phone fetches
+/// the rest as the user scrolls up.
 fn history_rows<T>(term: &Term<T>, theme: &Theme, from: usize, to: usize) -> Vec<Value> {
     let mut left = HISTORY_BYTES;
     let mut out = Vec::new();
@@ -188,13 +189,13 @@ fn history_rows<T>(term: &Term<T>, theme: &Theme, from: usize, to: usize) -> Vec
     out
 }
 
-/// Lo que ocupa una fila en el mensaje, más o menos.
+/// Approximate serialized byte size of an encoded row.
 fn size(row: &Value) -> usize {
     let text = |v: &Value| v.as_str().map_or(0, str::len) + 8;
     row.as_array().map_or_else(|| text(row), |parts| text(&parts[0]) + (parts.len() - 1) * 28)
 }
 
-/// Dónde está el cursor (fila, columna) si se ve.
+/// Visible cursor position as `(row, col)`, if shown.
 fn cursor<T>(term: &Term<T>) -> Option<(usize, usize)> {
     if !term.mode().contains(TermMode::SHOW_CURSOR) {
         return None;
@@ -203,8 +204,8 @@ fn cursor<T>(term: &Term<T>) -> Option<(usize, usize)> {
     (p.line.0 >= 0).then_some((p.line.0 as usize, p.column.0))
 }
 
-/// El desplazamiento `k` (1..filas) con el que las filas de antes, subidas `k`, coinciden con
-/// las de ahora; 0 si no hay ninguno claro. Hacen falta al menos tres filas con algo escrito.
+/// Finds the shift `k` (`1..rows`) where the previous rows shifted up by `k` match the current
+/// rows, or `0` if ambiguous. Requires at least three non-blank matching rows.
 fn shifted(prev: &[u64], now: &[u64], blank: u64) -> usize {
     let n = prev.len().min(now.len());
     if prev[..n] == now[..n] {
@@ -229,8 +230,8 @@ fn empty_hash() -> u64 {
     std::hash::DefaultHasher::new().finish()
 }
 
-/// Resumen de una fila (texto, colores sin resolver y marcas), para saber si ha cambiado. Una
-/// fila en blanco da lo mismo que `empty_hash`, que es como la tiene el móvil al añadirla.
+/// Hashes a row (text, raw colors, flags, and combining marks) to detect changes. A blank row
+/// hashes to `empty_hash`, matching how the phone initializes newly scrolled-in rows.
 fn row_hash<T>(term: &Term<T>, line: Line, cursor: Option<(usize, usize)>) -> u64 {
     let row = &term.grid()[line];
     let cols = term.columns();
@@ -264,7 +265,7 @@ fn hash_color(c: alacritty_terminal::vte::ansi::Color, h: &mut impl Hasher) {
     }
 }
 
-/// Las marcas que acompañan al carácter de la celda.
+/// Zero-width combining marks attached to the cell's base character.
 fn marks(cell: &alacritty_terminal::term::cell::Cell) -> &[char] {
     let all = cell.zerowidth().unwrap_or_default();
     &all[..all.len().min(MAX_MARKS)]
@@ -277,7 +278,7 @@ fn blank_cell(cell: &alacritty_terminal::term::cell::Cell) -> bool {
         && !cell.flags.intersects(Flags::INVERSE | Flags::UNDERLINE | Flags::STRIKEOUT)
 }
 
-/// Una fila para el móvil.
+/// Encodes a single row for the phone.
 fn encode<T>(term: &Term<T>, line: Line, theme: &Theme, colors: &Colors, cursor: Option<(usize, usize)>) -> Value {
     use alacritty_terminal::vte::ansi::{Color as AnsiColor, NamedColor};
     let row = &term.grid()[line];
@@ -346,7 +347,7 @@ fn encode<T>(term: &Term<T>, line: Line, theme: &Theme, colors: &Colors, cursor:
     Value::Array(out)
 }
 
-/// Una fila sin colores ni marcas.
+/// Encodes a row as plain text without colors or combining marks.
 fn plain<T>(term: &Term<T>, line: Line) -> Value {
     let row = &term.grid()[line];
     let mut text = String::new();
@@ -410,8 +411,8 @@ mod tests {
 
     #[test]
     fn a_screen_full_of_marks_fits_in_one_message() {
-        // Cada celda lleva cientos de tildes sueltas: la pantalla entera pasaba de 8 MiB, que es
-        // donde el relé y el móvil cortan.
+        // Hundreds of combining marks per cell: the full screen used to exceed 8 MiB, where the
+        // relay and phone drop the connection.
         let cell = format!("a{}", "\u{301}".repeat(400));
         let input = cell.repeat(100 * 120);
         let t = term(100, 40, &input);
@@ -422,7 +423,7 @@ mod tests {
         let history = history_rows(&t, &th, 1, 80);
         assert_eq!((set.len(), history.len()), (40, 80));
         assert!(bytes(&set) + bytes(&history) < 1 << 20);
-        // Los emojis compuestos y las tildes de verdad llegan enteros.
+        // Real combining diacritics and compound emojis arrive intact.
         let t = term(20, 1, "e\u{301} 👩\u{200d}\u{1f3fd} 🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}");
         let row = encode(&t, Line(0), &th, t.colors(), None);
         let text = row.as_str().unwrap_or_else(|| row[0].as_str().unwrap());
@@ -431,7 +432,7 @@ mod tests {
 
     #[test]
     fn a_huge_screen_loses_its_colours_before_the_connection() {
-        // Un color distinto en cada celda de un terminal enorme.
+        // Distinct foreground/background colors on every cell of a huge terminal.
         let (cols, rows) = (500, 500);
         let mut input = String::new();
         for i in 0..cols * rows * 2 {
@@ -444,7 +445,7 @@ mod tests {
         assert_eq!(set.len(), rows);
         assert!(set[0][1].is_array());
         assert_eq!(set[rows - 1][1], json!("x".repeat(cols)));
-        // El historial va por partes: las más nuevas primero y luego el resto.
+        // History is paginated: newest rows first, then the rest.
         let first = history_rows(&t, &th, 1, FIRST_HISTORY);
         assert!(!first.is_empty() && first.len() < FIRST_HISTORY);
         assert!(!history_rows(&t, &th, first.len() + 1, rows).is_empty());
@@ -457,7 +458,7 @@ mod tests {
         let b = 0;
         assert_eq!(shifted(&[1, 2, 3, 4, 5], &[1, 2, 3, 4, 5], b), 0);
         assert_eq!(shifted(&[1, 2, 3, 4, 5], &[3, 4, 5, 6, 7], b), 2);
-        // Solo filas en blanco no cuentan como desplazamiento.
+        // Blank-only matches do not count as a scroll shift.
         assert_eq!(shifted(&[1, 0, 0, 0, 0], &[0, 0, 0, 0, 9], b), 0);
     }
 
@@ -469,7 +470,7 @@ mod tests {
         p.advance(&mut t, b"h0\r\nl1\r\nl2\r\nl3\r\nl4\r\nl5\r\nl6");
         assert_eq!(t.grid().history_size(), 1);
         let prev: Vec<u64> = (0..6).map(|r| row_hash(&t, Line(r), None)).collect();
-        // Dos líneas nuevas con historial limitado a 1: la pantalla sube 2 filas pero `hist` sigue en 1.
+        // Two new lines with scrollback capped at 1: screen shifts by 2 while `hist` stays at 1.
         p.advance(&mut t, b"\r\nl7\r\nl8");
         assert_eq!(t.grid().history_size(), 1);
         let now: Vec<u64> = (0..6).map(|r| row_hash(&t, Line(r), None)).collect();

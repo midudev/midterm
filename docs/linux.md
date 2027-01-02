@@ -109,7 +109,7 @@ Al abrir la ventana, midterm busca una GPU con Vulkan mediante wgpu. Si solo enc
 | Portapapeles | `NSPasteboard` (texto, ficheros, imágenes) | Texto, por Wayland o X11 (copypasta, el de Alacritty) |
 | Tiempo sin usar el equipo (control remoto) | El de toda la sesión | El de midterm: no hay una forma común de saberlo en X11, Wayland y WSLg |
 | «Reducir movimiento» | Accesibilidad de macOS | `gsettings` de GNOME |
-| Idioma del sistema | `AppleLocale` | `LANG` de `/etc/default/locale` o `/etc/locale.conf` |
+| Idioma del sistema | `AppleLocale` | `LC_ALL`, `LC_MESSAGES` o `LANG` y, sin ellas, el `LANG` de `/etc/default/locale` o `/etc/locale.conf` |
 | Ventana translúcida | Sí | No |
 | Al salir | Cierra lo que quede de los paneles (`os/macos/coalition.rs`) | Nada: cerrar cada terminal manda SIGHUP a sus procesos |
 

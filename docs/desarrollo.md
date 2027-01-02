@@ -47,7 +47,7 @@ Con `./scripts/test-watch.sh` puedes probar los guardados en ráfaga y durante u
 
 ## Web de presentación
 
-La carpeta [`web/`](../web/) contiene el sitio estático en inglés y español. Abre `web/index.html` o `web/es.html`, o usa `python3 -m http.server 4182 --bind 127.0.0.1 --directory web` y visita [localhost](http://127.0.0.1:4182/). No necesita instalar paquetes.
+La carpeta [`web/`](../web/) contiene el sitio estático en inglés y español. Abre `web/index.html` o `web/es.html`, o usa `python3 -m http.server 4182 --bind 127.0.0.1 --directory web` y visita [localhost](http://127.0.0.1:4182/). No necesita instalar paquetes. [`web/tour/`](../web/tour/) es un recorrido en inglés por las funciones que avanza con el scroll.
 
 Ejecuta `./scripts/web.sh` con Pandoc después de cambiar los manuales en Markdown, las instrucciones de Linux, la plantilla `scripts/manual.html` o la lista de agentes de las portadas. Regenera `web/manual.html` y `web/manual.es.html` y actualiza las copias de la licencia y la captura principal.
 

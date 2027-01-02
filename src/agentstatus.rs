@@ -1,9 +1,9 @@
-//! Estado de los agentes de programación de cada panel, para el panel de agentes y sus avisos.
+//! Status of coding agents in each pane, for the agents panel and its notifications.
 //!
-//! Claude Code y Codex cuentan lo que hacen (`OSC 7501`: trabajando, esperando un permiso, turno
-//! terminado…). Los demás (Gemini CLI, opencode…) se reconocen
-//! por su proceso (`agents::detect`) y su estado se deduce de la salida: si su interfaz se mueve
-//! (el indicador de que piensa), trabaja; si lleva un rato quieta, te espera.
+//! Claude Code and Codex report what they are doing (`OSC 7501`: working, waiting for permission,
+//! turn finished…). Others (Gemini CLI, opencode…) are recognized by their process
+//! (`agents::detect`) and their state is inferred from output: if their UI is updating (the
+//! thinking indicator), they are working; if quiet for a while, they are waiting on you.
 
 use std::time::{Duration, Instant};
 
@@ -12,22 +12,22 @@ use crate::i18n::{t, S};
 use crate::pane::Shared;
 use crate::scanner::ProgramState;
 
-/// Sin salida durante este tiempo, un agente que no cuenta su estado se da por parado.
+/// Without output for this duration, an agent that does not report status is considered idle.
 pub const QUIET: Duration = Duration::from_millis(2500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     Working,
-    /// Necesita al usuario: un permiso, una respuesta…
+    /// Needs the user: a permission, an answer…
     Waiting,
-    /// Ha terminado su turno: `true` si fue bien.
+    /// Finished its turn: `true` if it succeeded.
     Done(bool),
-    /// En marcha, esperando tu siguiente mensaje (o sin actividad, si no cuenta su estado).
+    /// Running, waiting for your next message (or inactive, if it does not report status).
     Idle,
 }
 
 impl State {
-    /// Orden en la lista: lo que te necesita, arriba.
+    /// List sort order: items needing you come first.
     pub fn rank(self) -> u8 {
         match self {
             State::Waiting => 0,
@@ -41,24 +41,24 @@ impl State {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Status {
     pub name: String,
-    /// El agente reconocido por su proceso (para su logo).
+    /// The agent recognized from its process (for its logo).
     pub agent: Option<Agent>,
     pub state: State,
-    /// Desde cuándo está en ese estado (si se sabe).
+    /// When it entered this state (if known).
     pub since: Option<Instant>,
-    /// Si ha terminado su turno, cuánto trabajó en él (si se le vio empezar).
+    /// If its turn finished, how long it worked on it (if we saw it start).
     pub turn: Option<Duration>,
-    /// Lo que dice que hace («Leyendo ficheros»…), si lo cuenta.
+    /// What it says it is doing ("Reading files"…), if reported.
     pub msg: Option<String>,
-    /// Qué espera, si espera: `permission`, `question`…
+    /// What it is waiting for, if waiting: `permission`, `question`…
     pub kind: Option<String>,
-    /// Subagentes trabajando en segundo plano.
+    /// Subagents working in the background.
     pub background: usize,
-    /// Cuenta su estado (OSC 7501); si no, el estado es una suposición.
+    /// Reports its own status (OSC 7501); otherwise the state is a guess.
     pub precise: bool,
 }
 
-/// El agente del panel, si hay uno en marcha. `agent`: el que se ha reconocido por su proceso.
+/// The pane's agent, if one is running. `agent`: the one recognized from its process.
 pub fn status(s: &Shared, agent: Option<Agent>, now: Instant) -> Option<Status> {
     if !s.program.is_empty() {
         let main = s.program.iter().find(|(t, _)| t.is_empty()).map(|(_, st)| *st);
@@ -113,7 +113,7 @@ pub fn status(s: &Shared, agent: Option<Agent>, now: Instant) -> Option<Status> 
     })
 }
 
-/// Nombre de un agente según el `app=` de `OSC 7501`.
+/// Agent display name from `OSC 7501`'s `app=` field.
 pub fn display_name(app: &str) -> String {
     if app == "claude-code" || app == "claude" {
         return "Claude Code".into();
@@ -136,7 +136,7 @@ pub fn display_name(app: &str) -> String {
     }
 }
 
-/// Nombre con que se presenta cada agente.
+/// Display name used for each agent.
 pub fn agent_name(a: Agent) -> String {
     match a {
         Agent::Claude => "Claude Code",
@@ -165,15 +165,15 @@ pub fn agent_name(a: Agent) -> String {
     .into()
 }
 
-/// ¿`msg` describe una pregunta al usuario (`AskUserQuestion`, entrada MCP…) en vez de un permiso?
+/// Whether `msg` describes a user question (`AskUserQuestion`, MCP input…) rather than a permission.
 pub fn is_question_msg(msg: Option<&str>) -> bool {
     let Some(m) = msg.map(str::trim) else { return false };
     let low = m.to_ascii_lowercase();
     low.starts_with("answer:") || low == "answer question" || low == "input needed" || low.starts_with("mcp input:")
 }
 
-/// Limpia el `msg` que manda el agente en espera: quita prefijos redundantes (`approve `,
-/// `answer: `) y descarta marcadores genéricos (`permission prompt`, `input needed`…).
+/// Cleans the `msg` sent by a waiting agent: strips redundant prefixes (`approve `,
+/// `answer: `) and discards generic placeholders (`permission prompt`, `input needed`…).
 pub fn clean_msg(msg: &str) -> Option<&str> {
     let m = msg.trim();
     if m.is_empty() {
@@ -189,12 +189,12 @@ pub fn clean_msg(msg: &str) -> Option<&str> {
     (!m.is_empty()).then_some(m)
 }
 
-/// Lo que se cuenta del estado, para el panel y los avisos.
+/// Human-readable status text for the panel and notifications.
 pub fn state_text(st: &Status) -> &'static str {
     match st.state {
         State::Waiting => match st.kind.as_deref() {
             Some("permission") if !is_question_msg(st.msg.as_deref()) => t(S::AgentNeedsPermission),
-            // Codex, Grok y Antigravity, en su pantalla de inicio de sesión.
+            // Codex, Grok, and Antigravity on their sign-in screen.
             Some("auth") => t(S::AgentNeedsLogin),
             _ => t(S::AgentNeedsAnswer),
         },
@@ -207,7 +207,7 @@ pub fn state_text(st: &Status) -> &'static str {
     }
 }
 
-/// Duración lo más corta posible: `52s`, `3m`, `2h`, `4d`.
+/// Shortest possible duration format: `52s`, `3m`, `2h`, `4d`.
 pub fn duration(d: Duration) -> String {
     let s = d.as_secs();
     match s {
@@ -226,7 +226,7 @@ mod tests {
     fn names_from_osc() {
         assert_eq!(display_name("claude-code"), "Claude Code");
         assert_eq!(display_name("codex"), "Codex");
-        // Los `app=` que mandan Grok y el CLI de Antigravity.
+        // The `app=` values sent by Grok and the Antigravity CLI.
         assert_eq!(display_name("grok"), "Grok");
         assert_eq!(display_name("antigravity"), "Antigravity");
         assert_eq!(display_name("my-agent"), "My Agent");

@@ -1,20 +1,20 @@
-//! Logos de los agentes (Claude Code, Codex, Antigravity…) que salen en su pestaña. Son los
-//! trazados SVG oficiales en una caja de 24×24 (los de lobe-icons), rellenados aquí mismo con
-//! antialiasing para no añadir dependencias: un lector de `d` (M L H V C S Q T A Z), un relleno
-//! por barrido con subfilas, degradados lineales y desenfoque gaussiano (el de Antigravity).
+//! Agent logos (Claude Code, Codex, Antigravity…) shown on their tabs. These are the official
+//! SVG paths in a 24×24 viewBox (from lobe-icons), rasterized here with antialiasing to avoid
+//! extra dependencies: a `d` path reader (M L H V C S Q T A Z), scanline fill with subrows,
+//! linear gradients, and Gaussian blur (for Antigravity).
 //!
-//! Cada logo da hasta dos mapas: la tinta, un alfa que se tiñe con el color del título (los
-//! logos monocromos, que así siguen al tema), y el color, RGBA premultiplicado.
+//! Each logo produces up to two maps: ink, an alpha mask tinted with the title color (for
+//! monochrome logos so they follow the theme), and color, premultiplied RGBA.
 
-/// Cómo se pinta una capa.
+/// How a layer is painted.
 #[derive(Clone, Copy)]
 pub(crate) enum Paint {
-    /// Color del título de la pestaña.
+    /// Tab title color.
     Ink,
-    /// Color fijo (0xRRGGBB).
+    /// Fixed color (0xRRGGBB).
     Solid(u32),
-    /// Un color que se desvanece de `from` (opaco) hacia `to`; en `fade` (de 0 a 1 sobre el
-    /// recorrido) ya es transparente.
+    /// A color that fades from `from` (opaque) toward `to`; at `fade` (0 to 1 along the span) it
+    /// becomes transparent.
     Fade { from: (f32, f32), to: (f32, f32), color: u32, fade: f32 },
 }
 
@@ -23,18 +23,18 @@ pub(crate) struct Layer {
     d: &'static str,
     evenodd: bool,
     paint: Paint,
-    /// Desviación del desenfoque gaussiano, en unidades de la caja.
+    /// Gaussian blur standard deviation, in viewBox units.
     blur: f32,
 }
 
 pub struct Logo {
     layers: &'static [Layer],
-    /// Máscara que recorta todas las capas. Dentro de ella el color es opaco: las manchas
-    /// desenfocadas de Antigravity no llegan a tapar del todo y el logo se transparentaría.
+    /// Mask that clips all layers. Inside it the color is opaque: Antigravity's blurred blobs
+    /// do not fully cover the area and the logo would otherwise look translucent.
     clip: Option<&'static str>,
 }
 
-/// Los logos monocromos de lobe-icons se rellenan con `evenodd`.
+/// Monochrome logos from lobe-icons are filled with `evenodd`.
 const fn ink(d: &'static str) -> Layer {
     Layer { d, evenodd: true, paint: Paint::Ink, blur: 0.0 }
 }
@@ -43,7 +43,7 @@ const fn solid(d: &'static str, rgb: u32) -> Layer {
     Layer { d, evenodd: true, paint: Paint::Solid(rgb), blur: 0.0 }
 }
 
-/// Capa de las versiones en color, que usan la regla por defecto (`nonzero`).
+/// Layer for color versions, which use the default fill rule (`nonzero`).
 pub(crate) const fn colored(d: &'static str, paint: Paint, blur: f32) -> Layer {
     Layer { d, evenodd: false, paint, blur }
 }
@@ -52,13 +52,13 @@ pub(crate) const fn logo(layers: &'static [Layer]) -> Logo {
     Logo { layers, clip: None }
 }
 
-/// Un trazado monocromo con la regla por defecto (`nonzero`), teñido con el color de quien lo
-/// dibuja: los logos de Simple Icons cuyo color de marca es el negro.
+/// Monochrome path using the default fill rule (`nonzero`), tinted by the caller's color:
+/// used for Simple Icons logos whose brand color is black.
 pub(crate) const fn mono(d: &'static str) -> Layer {
     Layer { d, evenodd: false, paint: Paint::Ink, blur: 0.0 }
 }
 
-/// El destello de Claude.
+/// Claude's sparkle.
 pub static CLAUDE_LOGO: Logo = logo(&[colored(CLAUDE, Paint::Solid(0xD97757), 0.0)]);
 pub static CODEX_LOGO: Logo = logo(&[ink(OPENAI)]);
 pub static GEMINI_LOGO: Logo = logo(&[
@@ -67,7 +67,7 @@ pub static GEMINI_LOGO: Logo = logo(&[
     colored(GEMINI, Paint::Fade { from: (8.0, 5.5), to: (11.5, 11.0), color: 0xF94543, fade: 1.0 }, 0.0),
     colored(GEMINI, Paint::Fade { from: (3.5, 13.5), to: (17.5, 12.0), color: 0xFABC12, fade: 0.46 }, 0.0),
 ]);
-/// El arco recorta unas manchas de color muy desenfocadas, como en el SVG original.
+/// The arch clips heavily blurred color blobs, matching the original SVG.
 pub static ANTIGRAVITY_LOGO: Logo = Logo {
     clip: Some(ANTIGRAVITY),
     layers: &[
@@ -90,7 +90,7 @@ pub static AMP_LOGO: Logo = logo(&[solid(AMP_0, 0xF34E3F), solid(AMP_1, 0xF34E3F
 pub static GROK_LOGO: Logo = logo(&[ink(GROK)]);
 pub static QWEN_LOGO: Logo = logo(&[ink(QWEN)]);
 pub static KIRO_LOGO: Logo = logo(&[solid(KIRO, 0x9046FF)]);
-/// Mistral Vibe: las franjas del logo de Mistral.
+/// Mistral Vibe: the stripes of the Mistral logo.
 pub static MISTRAL_LOGO: Logo = logo(&[
     colored(MISTRAL_0, Paint::Solid(0xFFD700), 0.0),
     colored(MISTRAL_1, Paint::Solid(0xFFAF00), 0.0),
@@ -103,16 +103,16 @@ pub static CLINE_LOGO: Logo = logo(&[ink(CLINE_0), ink(CLINE_1)]);
 pub static KIMI_LOGO: Logo = logo(&[colored(KIMI_0, Paint::Solid(0x1783FF), 0.0), ink(KIMI_1)]);
 pub static JUNIE_LOGO: Logo = logo(&[solid(JUNIE, 0x47E054)]);
 pub static KILO_LOGO: Logo = logo(&[ink(KILO)]);
-/// El degradado de izquierda a derecha del original (de #E2167E a #FE603C): el naranja debajo y,
-/// encima, el rosa, que se desvanece hacia la derecha.
+/// Left-to-right gradient from the original (#E2167E to #FE603C): orange underneath and pink
+/// on top, fading out toward the right.
 pub static MINIMAX_LOGO: Logo = logo(&[
     colored(MINIMAX, Paint::Solid(0xFE603C), 0.0),
     colored(MINIMAX, Paint::Fade { from: (0.0, 12.0), to: (24.0, 12.0), color: 0xE2167E, fade: 1.0 }, 0.0),
 ]);
 pub static PI_LOGO: Logo = logo(&[ink(PI_0), ink(PI_1)]);
 pub static HERMES_LOGO: Logo = logo(&[ink(HERMES_0), ink(HERMES_1), ink(HERMES_2)]);
-/// La langosta: el cuerpo y las pinzas con su degradado (de #FF4D4D a #991B1B: el rojo oscuro debajo
-/// y el claro encima, desvaneciéndose), las antenas, los ojos y las pupilas.
+/// The lobster: body and claws with their gradient (#FF4D4D to #991B1B: dark red underneath
+/// and light red on top, fading out), antennae, eyes, and pupils.
 pub static OPENCLAW_LOGO: Logo = logo(&[
     colored(OPENCLAW_BODY, Paint::Solid(0x991B1B), 0.0),
     colored(
@@ -135,7 +135,7 @@ pub static OPENCLAW_LOGO: Logo = logo(&[
 pub static DEEPSEEK_LOGO: Logo = logo(&[colored(DEEPSEEK, Paint::Solid(0x4D6BFE), 0.0)]);
 pub static META_LOGO: Logo = logo(&[colored(META, Paint::Solid(0x0081FB), 0.0)]);
 
-// Trazados (viewBox 0 0 24 24).
+// Paths (viewBox 0 0 24 24).
 const CLAUDE: &str = "M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z";
 const OPENAI: &str = "M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z";
 const GEMINI: &str = "M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z";
@@ -192,11 +192,11 @@ const ANTIGRAVITY_BLOB_8: &str = "M28.71 17.471c-1.413 1.649-5.1.808-8.236-1.878
 const ANTIGRAVITY_BLOB_9: &str = "M18.163 9.077c5.81 3.93 12.502 4.19 14.946.577 2.443-3.612-.287-9.727-6.098-13.658-5.81-3.931-12.502-4.19-14.946-.577-2.443 3.612.287 9.727 6.098 13.658z";
 const ANTIGRAVITY_BLOB_10: &str = "M-.915 2.684c-1.44 3.473-.97 6.967 1.05 7.804 2.02.837 4.824-1.3 6.264-4.772 1.44-3.473.97-6.967-1.05-7.804-2.02-.837-4.824 1.3-6.264 4.772z";
 
-/// Mapas de un logo de `size`×`size`.
+/// Maps for a `size`×`size` logo.
 pub struct Art {
-    /// Alfa por píxel de lo que se tiñe con el color del título.
+    /// Per-pixel alpha for parts tinted with the title color.
     pub ink: Option<Vec<u8>>,
-    /// RGBA premultiplicado, fila de arriba primero.
+    /// Premultiplied RGBA, top row first.
     pub color: Option<Vec<u8>>,
 }
 
@@ -205,8 +205,8 @@ pub fn rasterize(logo: &Logo, size: u32) -> Art {
     let k = size as f32 / 24.0;
     let mut ink: Option<Vec<f32>> = None;
     let mut color: Option<Vec<[f32; 4]>> = None;
-    // Varias capas seguidas comparten el mismo trazo y desenfoque (Gemini, Antigravity): se
-    // reutiliza la cobertura sin volver a rellenar ni desenfocar.
+    // Consecutive layers may share the same path and blur (Gemini, Antigravity): reuse the
+    // coverage without re-filling or re-blurring.
     let mut prev: Option<(&str, bool, u32, Vec<f32>)> = None;
     for layer in logo.layers {
         let key = (layer.d, layer.evenodd, layer.blur.to_bits());
@@ -255,8 +255,8 @@ pub fn rasterize(logo: &Logo, size: u32) -> Art {
     }
 }
 
-/// Cobertura de una capa en el cuadro de `n`×`n` px. Si va desenfocada se rellena en un lienzo
-/// más grande (lo que queda fuera también se difumina hacia dentro) y luego se recorta.
+/// Layer coverage in an `n`×`n` px box. When blurred, it is filled onto a larger canvas
+/// (since out-of-bounds shapes still bleed inward) and then cropped.
 fn layer_coverage(layer: &Layer, n: usize, k: f32) -> Vec<f32> {
     if layer.blur <= 0.0 {
         return fill(&flatten(layer.d, k, 0.0), n, n, layer.evenodd);
@@ -273,7 +273,7 @@ fn rgb(c: u32) -> [f32; 3] {
     [(c >> 16) as u8, (c >> 8) as u8, c as u8].map(|v| v as f32 / 255.0)
 }
 
-/// Color (sin premultiplicar) y opacidad de la pintura en un punto de la caja de 24.
+/// Unpremultiplied color and opacity of the paint at a point in the 24×24 viewBox.
 fn paint_at(paint: Paint, (x, y): (f32, f32)) -> ([f32; 3], f32) {
     match paint {
         Paint::Ink => ([1.0; 3], 1.0),
@@ -286,9 +286,9 @@ fn paint_at(paint: Paint, (x, y): (f32, f32)) -> ([f32; 3], f32) {
     }
 }
 
-/// Lector de los números y órdenes de un `d`, que admite la forma compacta de los SVG
-/// optimizados: `.5.5` son dos números, `-1-2` también, y los indicadores de los arcos van
-/// pegados (`a1 1 0 00-.9 0`).
+/// Reader for numbers and commands in a `d` attribute, supporting compact optimized SVG
+/// syntax: `.5.5` is two numbers, `-1-2` as well, and arc flags can be concatenated
+/// (`a1 1 0 00-.9 0`).
 struct Lexer<'a> {
     s: &'a [u8],
     i: usize,
@@ -311,7 +311,7 @@ impl Lexer<'_> {
         Some(c)
     }
 
-    /// Viene otro número (repetición implícita de la última orden).
+    /// Another number follows (implicit repetition of the previous command).
     fn more(&mut self) -> bool {
         self.peek().is_some_and(|c| c.is_ascii_digit() || matches!(c, b'-' | b'+' | b'.'))
     }
@@ -361,8 +361,8 @@ impl Lexer<'_> {
     }
 }
 
-/// Convierte el trazado en bordes rectos, en píxeles (`k` px por unidad, desplazados `off`).
-/// Los horizontales no hacen falta para rellenar.
+/// Converts the path into straight edges in pixels (`k` px per unit, offset by `off`).
+/// Horizontal edges are not needed for filling.
 struct Pen {
     edges: Vec<[f32; 4]>,
     k: f32,
@@ -371,7 +371,7 @@ struct Pen {
     cur: (f32, f32),
 }
 
-/// Tramos rectos por curva: sobra para logos de unas decenas de píxeles.
+/// Straight segments per curve: more than enough for logos a few dozen pixels wide.
 const CURVE_STEPS: usize = 12;
 
 impl Pen {
@@ -384,7 +384,7 @@ impl Pen {
         self.cur = p;
     }
 
-    /// Cierra el subtrazado (al rellenar, todos se cierran solos).
+    /// Closes the subpath (when filling, all subpaths are implicitly closed).
     fn close(&mut self) {
         self.line_to(self.start);
     }
@@ -415,7 +415,7 @@ impl Pen {
         }
     }
 
-    /// Arco elíptico con la notación de SVG: se pasa a centro y ángulos (apéndice F.6.5).
+    /// Elliptical arc in SVG notation: converted to center parameterization (appendix F.6.5).
     fn arc(&mut self, radii: (f32, f32), rot: f32, large: bool, sweep: bool, p: (f32, f32)) {
         let p0 = self.cur;
         let (mut rx, mut ry) = (radii.0.abs(), radii.1.abs());
@@ -460,7 +460,7 @@ fn flatten(d: &str, k: f32, off: f32) -> Vec<[f32; 4]> {
     let mut lx = Lexer { s: d.as_bytes(), i: 0 };
     let mut pen = Pen { edges: Vec::new(), k, off, start: (0.0, 0.0), cur: (0.0, 0.0) };
     let mut cmd = 0u8;
-    // Último punto de control y si era de una cúbica (para S y T).
+    // Last control point and whether it came from a cubic curve (for S and T).
     let mut last: Option<((f32, f32), bool)> = None;
     loop {
         match lx.command() {
@@ -479,7 +479,7 @@ fn flatten(d: &str, k: f32, off: f32) -> Vec<[f32; 4]> {
             b'M' => {
                 let p = lx.point(base);
                 pen.move_to(p);
-                // Los pares que siguen a una M son líneas.
+                // Coordinate pairs following M are treated as lines.
                 cmd = if cmd == b'm' { b'l' } else { b'L' };
             },
             b'L' => {
@@ -525,7 +525,7 @@ fn flatten(d: &str, k: f32, off: f32) -> Vec<[f32; 4]> {
             },
             b'Z' => {
                 pen.close();
-                // Una Z no tiene argumentos: si siguen números, el trazado está mal.
+                // Z takes no arguments: any trailing numbers mean a malformed path.
                 cmd = 0;
             },
             _ => break,
@@ -536,16 +536,16 @@ fn flatten(d: &str, k: f32, off: f32) -> Vec<[f32; 4]> {
     pen.edges
 }
 
-/// Subfilas por fila de píxeles: el antialiasing vertical. El horizontal es exacto (cada tramo
-/// suma la parte de cada píxel que cubre).
+/// Subrows per pixel row for vertical antialiasing. Horizontal coverage is exact (each span
+/// accumulates the exact fraction of every pixel it covers).
 const SUBROWS: usize = 16;
 
-/// Cobertura (0–1) de los bordes en un lienzo de `w`×`h`.
+/// Edge coverage (0–1) on a `w`×`h` canvas.
 fn fill(edges: &[[f32; 4]], w: usize, h: usize, evenodd: bool) -> Vec<f32> {
     let mut out = vec![0.0f32; w * h];
     let weight = 1.0 / SUBROWS as f32;
     let h_f = h as f32;
-    // Precalcula la pendiente y descarta bordes horizontales o fuera del lienzo.
+    // Precompute slope and discard horizontal or out-of-canvas edges.
     struct Edge {
         y_min: f32,
         y_max: f32,
@@ -637,7 +637,7 @@ fn span(row: &mut [f32], a: f32, b: f32, weight: f32) {
     }
 }
 
-/// Desenfoque gaussiano separable de un lienzo cuadrado; fuera de él no hay nada.
+/// Separable Gaussian blur on a square canvas; outside the canvas is zero.
 fn blur(buf: &mut [f32], w: usize, sigma: f32) {
     let r = (3.0 * sigma).ceil() as usize;
     let mut kernel: Vec<f32> =
@@ -665,8 +665,8 @@ fn blur_pass(src: &[f32], dst: &mut [f32], w: usize, kernel: &[f32], horizontal:
     }
 }
 
-/// El logo como SVG (caja de 24×24), para la web del control remoto (`crate::remote`): lo que
-/// se tiñe con el color del título va en `currentColor`.
+/// The logo as an SVG (24×24 viewBox) for the remote control web UI (`crate::remote`):
+/// parts tinted with the title color use `currentColor`.
 pub fn svg(logo: &Logo) -> String {
     let mut defs = String::new();
     let mut body = String::new();
@@ -712,21 +712,21 @@ mod tests {
 
     #[test]
     fn fills_rects_holes_and_arcs() {
-        // Cuadrado: dentro entero, fuera nada y el borde a medias.
+        // Square: full coverage inside, zero outside, and half at the edge.
         let sq = cover("M2 2h20v20H2z", 24, false);
         assert_eq!(sq[12 * 24 + 12], 1.0);
         assert_eq!(sq[0], 0.0);
         let half = cover("M2.5 2h20v20h-20z", 24, false);
         assert!((half[12 * 24 + 2] - 0.5).abs() < 0.01);
-        // El hueco de opencode solo existe con evenodd.
+        // The opencode cutout only appears with evenodd.
         let opencode = cover(OPENCODE, 24, true);
         assert_eq!(opencode[12 * 24 + 12], 0.0);
         assert_eq!(opencode[12 * 24 + 6], 1.0);
-        // Círculo con arcos compactos: área ≈ π·r².
+        // Circle with compact arcs: area ≈ π·r².
         let circle = cover("M12 2a10 10 0 110 20 10 10 0 110-20z", 48, false);
         let area: f32 = circle.iter().sum::<f32>() / 4.0;
         assert!((area - std::f32::consts::PI * 100.0).abs() < 2.0, "{area}");
-        // Números pegados (".5.5", "-1-2") y repetición implícita tras la M.
+        // Concatenated numbers (".5.5", "-1-2") and implicit repetition after M.
         let a = cover("M2 2 22 2 22 22 2 22z", 24, false);
         let b = cover("M2 2l20 0 0 20-20 0z", 24, false);
         assert_eq!(a, b);

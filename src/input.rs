@@ -1,4 +1,4 @@
-//! Traducción de teclas a secuencias de bytes para el PTY.
+//! Translation of key events to byte sequences for the PTY.
 
 use alacritty_terminal::term::TermMode;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -7,7 +7,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 pub struct KeyMods {
     pub shift: bool,
     pub ctrl: bool,
-    /// Alt actuando como Meta (prefijo ESC).
+    /// Alt acting as Meta (ESC prefix).
     pub meta: bool,
 }
 
@@ -21,8 +21,24 @@ impl KeyMods {
     }
 }
 
-/// `key`: tecla lógica; `plain`: tecla sin modificadores (para Ctrl/Alt + letra);
-/// `text`: texto producido por la pulsación (con Option ya compuesto si no es Meta).
+/// macOS-style word editing: with ⌥ alone, ←/→ jump a word and ⌫/⌦ delete one, regardless of
+/// `option_as_alt` (those keys produce no characters with Option). Full-screen programs receive
+/// their keys as-is, except agents (`agent`), whose input is a text field.
+pub fn word_edit(key: &Key, mods: ModifiersState, mode: TermMode, agent: bool) -> Option<&'static [u8]> {
+    if mods != ModifiersState::ALT || mode.contains(TermMode::ALT_SCREEN) && !agent {
+        return None;
+    }
+    match key {
+        Key::Named(NamedKey::ArrowLeft) => Some(b"\x1bb"),
+        Key::Named(NamedKey::ArrowRight) => Some(b"\x1bf"),
+        Key::Named(NamedKey::Backspace) => Some(b"\x1b\x7f"),
+        Key::Named(NamedKey::Delete) => Some(b"\x1bd"),
+        _ => None,
+    }
+}
+
+/// `key`: logical key; `plain`: key without modifiers (for Ctrl/Alt + letter);
+/// `text`: text produced by the keypress (with Option already composed if not Meta).
 pub fn key_bytes(key: &Key, plain: &Key, text: Option<&str>, m: KeyMods, mode: TermMode) -> Option<Vec<u8>> {
     if let Key::Named(named) = key {
         if let Some(b) = named_key(*named, m, mode) {
@@ -30,7 +46,7 @@ pub fn key_bytes(key: &Key, plain: &Key, text: Option<&str>, m: KeyMods, mode: T
         }
     }
 
-    // Ctrl + carácter.
+    // Ctrl + character.
     if m.ctrl {
         let ch = match plain {
             Key::Character(s) => s.chars().next(),
@@ -47,7 +63,7 @@ pub fn key_bytes(key: &Key, plain: &Key, text: Option<&str>, m: KeyMods, mode: T
         }
     }
 
-    // Alt como Meta: ESC + carácter sin componer.
+    // Alt as Meta: ESC + uncomposed character.
     if m.meta {
         if let Key::Character(s) = plain {
             let s = if m.shift { s.to_uppercase() } else { s.to_string() };
@@ -115,7 +131,7 @@ fn named_key(k: NamedKey, m: KeyMods, mode: TermMode) -> Option<Vec<u8>> {
     };
     Some(match k {
         NamedKey::Enter => {
-            // Shift+Enter → ESC CR: nueva línea en zsh, Claude Code, etc.
+            // Shift+Enter → ESC CR: newline in zsh, Claude Code, etc.
             if m.shift {
                 b"\x1b\r".to_vec()
             } else {
@@ -170,17 +186,17 @@ fn named_key(k: NamedKey, m: KeyMods, mode: TermMode) -> Option<Vec<u8>> {
     })
 }
 
-/// Lo que se puede mandar al PTY de un texto que no se ha tecleado (pegado, soltado, un prompt):
-/// sin caracteres de control, salvo saltos de línea (siempre «\n») y tabuladores. Un ESC cerraría
-/// el pegado antes de tiempo («\e[201~») y un ^C lo corta aunque vaya entre sus marcas (el terminal
-/// lo convierte en SIGINT antes de que la shell lo lea): en los dos casos, lo que sigue llegaría
-/// como tecleado, con su Enter.
+/// What can be sent to the PTY from untyped text (pasted, dropped, or a prompt): no control
+/// characters except newlines (always `\n`) and tabs. An ESC would close bracketed paste early
+/// (`\e[201~`) and a ^C aborts it even inside its markers (the terminal turns it into SIGINT
+/// before the shell reads it): in both cases, whatever follows would arrive as typed input,
+/// including its Enter.
 pub fn plain_text(text: &str) -> String {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
 }
 
-/// Pegado: con "bracketed paste" si la aplicación lo pide.
+/// Paste: with bracketed paste if requested by the application.
 pub fn paste_bytes(text: &str, mode: TermMode) -> Vec<u8> {
     let text = plain_text(text);
     if mode.contains(TermMode::BRACKETED_PASTE) {
@@ -190,8 +206,8 @@ pub fn paste_bytes(text: &str, mode: TermMode) -> Vec<u8> {
     }
 }
 
-/// Sustituir la línea de edición sin enviar Ctrl+U como texto a la consola de
-/// Windows. Fin y Ctrl+Inicio borran también lo que queda a la derecha del cursor.
+/// Clear the edit line without sending Ctrl+U as literal text to the Windows console.
+/// End and Ctrl+Home also delete anything to the right of the cursor.
 pub fn clear_command(_shell: &str) -> &'static [u8] {
     #[cfg(windows)]
     if matches!(_shell, "pwsh" | "powershell" | "cmd") {
@@ -200,10 +216,11 @@ pub fn clear_command(_shell: &str) -> &'static [u8] {
     b"\x15"
 }
 
-/// Bytes que dejan `cmd` escrita en el prompt, en lugar de lo que hubiera, y con `run` la ejecutan.
-/// Si lleva saltos de línea o tabuladores (que tecleados serían un Enter y un completado) va como
-/// pegado. `None` si no puede llegar tal cual: con otros caracteres de control, con letras que se
-/// perdieron al leerla o sin bracketed paste en la shell. Otra orden parecida no se ejecuta nunca.
+/// Bytes that place `cmd` on the prompt in place of whatever was there, and execute it if `run`
+/// is true. If it contains newlines or tabs (which would act as Enter or completion if typed),
+/// it is sent as a paste. Returns `None` if it cannot arrive verbatim: other control characters,
+/// replacement characters lost while reading, or no bracketed paste in the shell. A modified
+/// command is never executed.
 pub fn command_bytes(shell: &str, cmd: &str, run: bool, mode: TermMode) -> Option<Vec<u8>> {
     if cmd.contains('\u{fffd}') || plain_text(cmd) != cmd {
         return None;
@@ -222,8 +239,8 @@ pub fn command_bytes(shell: &str, cmd: &str, run: bool, mode: TermMode) -> Optio
     Some(bytes)
 }
 
-/// Rutas escapadas y separadas por espacios (ficheros soltados o copiados en Finder).
-/// Omite rutas con caracteres de control para evitar inyección de órdenes en PTY sin bracketed paste.
+/// Escaped, space-separated paths (dropped files or files copied in Finder).
+/// Skips paths containing control characters to prevent command injection in PTYs without bracketed paste.
 pub fn quote_paths(paths: &[std::path::PathBuf], _shell: &str) -> String {
     #[cfg(windows)]
     if matches!(_shell, "pwsh" | "powershell" | "cmd" | "bash" | "wsl") {
@@ -243,7 +260,7 @@ pub fn quote_paths(paths: &[std::path::PathBuf], _shell: &str) -> String {
         .join(" ")
 }
 
-/// Escapa una ruta para pegarla en la shell (arrastrar y soltar ficheros).
+/// Escapes a path for pasting into the shell (drag-and-drop files).
 pub fn shell_quote(path: &str) -> String {
     if path.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+,:@%".contains(c)) {
         path.to_string()
@@ -252,9 +269,9 @@ pub fn shell_quote(path: &str) -> String {
     }
 }
 
-/// Un argumento entre comillas simples que sh, bash, zsh y fish leen igual. En fish la barra
-/// invertida escapa también dentro de las comillas (`'a\'` se queda sin cerrar y lo de detrás pasa a ser
-/// parte de la orden), así que va fuera de ellas, como el apóstrofo.
+/// A single-quoted argument parsed identically by sh, bash, zsh, and fish. In fish, backslashes
+/// also escape inside single quotes (`'a\'` stays unclosed and what follows becomes part of the
+/// command), so backslashes are placed outside the quotes just like apostrophes.
 pub fn quoted(s: &str) -> String {
     let parts: Vec<String> = s.split('\'').map(|p| p.replace('\\', r"'\\'")).collect();
     format!("'{}'", parts.join(r"'\''"))
@@ -280,12 +297,32 @@ mod tests {
     }
 
     #[test]
+    fn option_edits_by_words_in_shells_and_agents() {
+        let (alt, full) = (ModifiersState::ALT, TermMode::ALT_SCREEN);
+        let word = |k, mods, mode, agent| word_edit(&Key::Named(k), mods, mode, agent);
+        for (k, seq) in [
+            (NamedKey::ArrowLeft, b"\x1bb".as_slice()),
+            (NamedKey::ArrowRight, b"\x1bf"),
+            (NamedKey::Backspace, b"\x1b\x7f"),
+            (NamedKey::Delete, b"\x1bd"),
+        ] {
+            assert_eq!(word(k, alt, TermMode::empty(), false), Some(seq));
+            assert_eq!(word(k, alt, full, true), Some(seq), "un agente a pantalla completa");
+            assert_eq!(word(k, alt, full, false), None, "vim o less reciben su tecla");
+            assert_eq!(word(k, ModifiersState::empty(), full, true), None);
+            assert_eq!(word(k, alt | ModifiersState::SHIFT, TermMode::empty(), true), None);
+        }
+        assert_eq!(word(NamedKey::ArrowUp, alt, full, true), None);
+        assert_eq!(word_edit(&ch("m"), alt, full, true), None);
+    }
+
+    #[test]
     fn ctrl_and_meta() {
         let ctrl = KeyMods { ctrl: true, ..Default::default() };
         assert_eq!(key_bytes(&ch("c"), &ch("c"), Some("c"), ctrl, TermMode::empty()).unwrap(), vec![3]);
         let meta = KeyMods { meta: true, ..Default::default() };
         assert_eq!(key_bytes(&ch("b"), &ch("b"), Some("b"), meta, TermMode::empty()).unwrap(), b"\x1bb");
-        // Option sin Meta (teclado español): Option+2 = "@"
+        // Option without Meta (Spanish keyboard): Option+2 = "@"
         let none = KeyMods::default();
         assert_eq!(key_bytes(&ch("@"), &ch("2"), Some("@"), none, TermMode::empty()).unwrap(), b"@");
     }
@@ -304,7 +341,7 @@ mod tests {
         let go = |cmd: &str, mode| command_bytes("zsh", cmd, true, mode);
         assert_eq!(go("ls -la", plain).unwrap(), b"\x15ls -la\r");
         assert_eq!(command_bytes("zsh", "ls", false, bracketed).unwrap(), b"\x15ls");
-        // Varias líneas: solo como pegado, que la shell no interpreta. Nunca unidas en una.
+        // Multiple lines: only as a paste, which the shell does not execute. Never joined into one.
         let two = "rm -rf build\ncp -r src out";
         assert_eq!(go(two, bracketed).unwrap(), b"\x15\x1b[200~rm -rf build\ncp -r src out\x1b[201~\r");
         assert_eq!(go(two, plain), None);
@@ -318,11 +355,11 @@ mod tests {
     fn paste() {
         assert_eq!(paste_bytes("a\nb", TermMode::empty()), b"a\rb");
         assert_eq!(paste_bytes("x\x1by", TermMode::BRACKETED_PASTE), b"\x1b[200~xy\x1b[201~");
-        // Un ^C cortaría el pegado y lo de detrás se ejecutaría. Ni C0, ni DEL, ni C1.
+        // A ^C would break out of paste and execute what follows. Strip C0, DEL, and C1.
         let evil = "a\x03b\x1b[201~\x00\x04\x15\x7f\u{9b}201~\tc\r\nd\re";
         assert_eq!(paste_bytes(evil, TermMode::BRACKETED_PASTE), b"\x1b[200~ab[201~201~\tc\nd\ne\x1b[201~");
         assert_eq!(paste_bytes(evil, TermMode::empty()), b"ab[201~201~\tc\rd\re");
-        // Pegado vacío: Claude Code lo toma como «hay una imagen en el portapapeles».
+        // Empty paste: Claude Code treats this as "there is an image in the clipboard".
         assert_eq!(paste_bytes("", TermMode::BRACKETED_PASTE), b"\x1b[200~\x1b[201~");
         let paths = ["/tmp/ok.png".into(), "/tmp/Captura ñ.png".into(), "/tmp/evil\r\nid".into()];
         assert_eq!(quote_paths(&paths, "bash"), "/tmp/ok.png '/tmp/Captura ñ.png'");

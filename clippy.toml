@@ -2,8 +2,8 @@ disallowed-macros = [
     { path = "std::eprintln", reason = "usa elog!: con la salida de errores cerrada, `eprintln!` cierra la app" },
 ]
 
-# Cada llamada a los `sort*` de la biblioteca estándar deja en el binario su propia copia del
-# algoritmo (3–6 KB). `crate::sort` lo tiene una sola vez.
+# Each call to the standard library's `sort*` emits its own copy of the algorithm
+# into the binary (3–6 KB). `crate::sort` keeps a single copy.
 disallowed-methods = [
     { path = "slice::sort", reason = "usa crate::sort::ascending (tamaño del binario)" },
     { path = "slice::sort_unstable", reason = "usa crate::sort::ascending (tamaño del binario)" },

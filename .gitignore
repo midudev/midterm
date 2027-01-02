@@ -1,6 +1,6 @@
 target/
 
-# Configuración local y credenciales de distribución
+# Local configuration and distribution credentials
 .env
 .env.*
 !.env.example

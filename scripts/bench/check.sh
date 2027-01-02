@@ -1,6 +1,6 @@
 #!/bin/bash
-# check.sh BIN → pinta cada frame por Metal y por CPU (MIDTERM_RENDER=check) recorriendo las
-# pantallas de la app y cuenta los píxeles que no coinciden. No enseña nada en la ventana.
+# check.sh BIN → renders each frame via both Metal and CPU (MIDTERM_RENDER=check) across all
+# app screens and counts mismatched pixels. Displays nothing in the window.
 . "$(dirname "$0")/lib.sh"
 BENCH_ENV="MIDTERM_RENDER=check" launch "$1" scene || exit 1
 step() { sleep 1; n=$(wc -l < "$O/stderr"); cmd "$@"; sleep 1.5

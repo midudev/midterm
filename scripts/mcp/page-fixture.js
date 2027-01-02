@@ -13,7 +13,7 @@ const load = new Function(
   "return (" + source + ")",
 );
 
-// Cada archivo registra su propia limpieza, incluso si Bun los ejecuta en el mismo proceso.
+// Each file registers its own cleanup, even when Bun runs them in the same process.
 export function setupPage() {
   let window;
   afterEach(async () => {

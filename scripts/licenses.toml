@@ -1,4 +1,4 @@
-# cargo-about. Los binarios de los cinco destinos comparten los avisos.
+# cargo-about. Binaries for all five targets share the same notices.
 accepted = [
     "MIT", "Apache-2.0", "BSL-1.0", "BSD-2-Clause", "BSD-3-Clause",
     "Unicode-3.0", "Zlib", "ISC", "MPL-2.0", "GPL-3.0-only",

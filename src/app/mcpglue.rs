@@ -1,9 +1,9 @@
-//! Las herramientas de midterm para los agentes (ver `crate::mcp`), en la App: qué paneles hay,
-//! qué muestra un terminal (sus bloques de comandos) y el navegador (cargar, describir, capturar,
-//! consola y JavaScript).
+//! Midterm's tools for agents (see `crate::mcp`), wired into the App: listing panes, reading a
+//! terminal's output (its command blocks), and driving the browser (navigate, snapshot,
+//! screenshot, console, and JavaScript).
 //!
-//! Llegan como `UserEvent::Mcp` al hilo principal y se contestan por su `Reply`: al momento o,
-//! lo que espera a WebKit, desde su bloque de respuesta.
+//! Calls arrive on the main thread as `UserEvent::Mcp` and answer through their `Reply`:
+//! immediately, or from WebKit's completion handler when waiting on the page.
 
 use std::collections::VecDeque;
 
@@ -13,19 +13,19 @@ use super::*;
 use crate::mcp::{self, secs, Call, Client, CommandMark, Log, Outcome, Reply, TerminalView, TEXT_MAX};
 use crate::web::{ConsoleLine, NetLine, NetPending, WebView};
 
-/// Lo más de la salida de cada bloque.
+/// Maximum output length per command block.
 const BLOCK_MAX: usize = 20_000;
-/// Presupuesto por defecto para lecturas explícitas. Las acciones usan límites menores en mcp.rs.
+/// Default character budget for explicit reads. Actions use smaller limits in `mcp.rs`.
 const READ_DEFAULT: usize = 6_000;
 const LOG_DEFAULT: usize = 3_000;
-/// Filas que devuelve `read_pane` de un terminal sin bloques.
+/// Number of lines returned by `read_pane` for a terminal without blocks.
 const SCREEN_LINES: i32 = 200;
 
 fn budget(args: &Value, default: usize) -> usize {
     args["max_chars"].as_u64().map_or(default, |n| n.clamp(1, TEXT_MAX as u64) as usize)
 }
 
-/// Mantén la orden y su estado aunque su salida llene por sí sola el presupuesto.
+/// Keep the command and its status even if its output alone fills the budget.
 fn command_block(cmd: &str, status: &str, output: &str, max: usize) -> String {
     let head = format!("$ {}\n[{status}]\n", mcp::clip(cmd, max / 3));
     let room = max.saturating_sub(head.chars().count()).clamp(1, BLOCK_MAX);
@@ -33,8 +33,8 @@ fn command_block(cmd: &str, status: &str, output: &str, max: usize) -> String {
     head + &output
 }
 
-/// Solo repite la cabecera si cambia el estado. Que el proceso termine no obliga al
-/// agente a leer la salida entera por segunda vez.
+/// Only repeat the header when the status changes. A process exiting does not force the agent
+/// to read the entire output a second time.
 fn command_update(
     previous: Option<CommandMark>,
     mark: CommandMark,
@@ -57,7 +57,7 @@ fn command_update(
     command_block(cmd, status, output, max)
 }
 
-/// Convierte el valor de `browser_eval` en texto: JSON, con los elementos del DOM como su HTML.
+/// Converts the return value of `browser_eval` to text: JSON, with DOM elements as their HTML.
 const SERIALIZE_JS: &str = r#"const __midtermSerialize = (v) => {
   if (v === undefined) return 'undefined';
   if (typeof v === 'string') return v;
@@ -82,7 +82,7 @@ const SERIALIZE_JS: &str = r#"const __midtermSerialize = (v) => {
   } catch (e) { return String(v); }
 };"#;
 
-/// WebKit instala el ayudante una vez por documento (ver `web/macos.rs`).
+/// WebKit installs the helper once per document (see `web/macos.rs`).
 const PAGE_JS: &str = "window.__midtermPage";
 
 impl App {
@@ -91,10 +91,10 @@ impl App {
             return;
         }
         let Call { client, tool, args, reply, .. } = call;
-        // El panel del agente: el de la shell más cercana entre sus antecesores.
+        // The agent's pane: the nearest ancestor shell process.
         let caller =
             client.chain.iter().find_map(|pid| self.panes.iter().find(|(_, p)| p.pid() == *pid).map(|(id, _)| *id));
-        // Al conectarse, aunque las herramientas estén desactivadas: se pueden activar después.
+        // Allowed on connect even when tools are disabled: they can be enabled later.
         if tool == "_pane" {
             return reply.send(Ok(vec![json!({ "pane": caller })]));
         }
@@ -123,12 +123,12 @@ impl App {
         reply.send(r);
     }
 
-    /// El panel está a la vista: en la pestaña activa de su ventana y sin plegar.
+    /// Whether the pane is visible: in its window's active tab and not folded.
     fn mcp_on_screen(&self, id: usize) -> bool {
         self.windows().any(|w| w.tabs.get(w.active).is_some_and(|t| t.root.contains(id) && !t.root.is_folded(id)))
     }
 
-    // ───────────────────────── Terminales ─────────────────────────
+    // ───────────────────────── Terminals ─────────────────────────
 
     fn mcp_list(&self, caller: usize) -> String {
         let mut list = Vec::new();
@@ -158,7 +158,7 @@ impl App {
                             v["title"] = t.into();
                         }
                     } else {
-                        // Paneles inteligentes (agentes, puertos, procesos): nada que leer.
+                        // Smart panes (agents, ports, processes): nothing to read.
                         continue;
                     }
                     let on_screen = ti == w.active && !tab.root.is_folded(id);
@@ -195,7 +195,7 @@ impl App {
         let term = &s.term;
         let alt = term.mode().contains(TermMode::ALT_SCREEN);
         let lines = args["lines"].as_u64().map(|n| n.clamp(1, 3000) as i32);
-        // Lo escrito acaba en el cursor (debajo solo hay filas vacías), salvo a pantalla completa.
+        // Written output ends at the cursor (only empty lines below), except on the alt screen.
         let screen = |n: i32| {
             let bottom = if alt { term.bottommost_line().0 } else { term.grid().cursor.point.line.0 };
             let top = (bottom - n + 1).max(term.topmost_line().0);
@@ -225,7 +225,7 @@ impl App {
             }
             let info = s.block(span.id);
             let cmd = info.and_then(|b| b.command.clone()).filter(|c| !c.trim().is_empty());
-            // El prompt de ahora, aún sin comando.
+            // The current prompt, with no command yet.
             if cmd.is_none() && !info.is_some_and(|b| b.started.is_some()) {
                 continue;
             }
@@ -254,7 +254,7 @@ impl App {
                 left = left.saturating_sub(block.chars().count() + 2);
                 parts.push(block);
             }
-            // Los bloques anteriores al último comando visto ya habían terminado.
+            // Blocks before the last seen command had already finished.
             if previous.is_some_and(|p| p.id == span.id) || parts.len() >= want || left < 80 {
                 break;
             }
@@ -269,9 +269,9 @@ impl App {
         Ok(vec![mcp::text(if parts.is_empty() { "No changes.".into() } else { parts.join("\n\n") })])
     }
 
-    // ───────────────────────── Navegador ─────────────────────────
+    // ───────────────────────── Browser ─────────────────────────
 
-    /// El navegador de la pestaña del panel `caller`, si tiene.
+    /// The browser pane in `caller`'s tab, if any.
     fn mcp_browser_in_tab(&self, caller: usize) -> Option<usize> {
         self.windows().find_map(|w| {
             let tab = w.tabs.iter().find(|t| t.root.contains(caller))?;
@@ -279,7 +279,7 @@ impl App {
         })
     }
 
-    /// El navegador de la herramienta: el de `pane`, el de la pestaña del agente o el único.
+    /// Target browser for the tool: explicit `pane`, the agent's tab browser, or the only one.
     fn mcp_browser(&self, caller: usize, args: &Value) -> Result<usize, String> {
         if let Some(id) = args.get("pane").and_then(Value::as_u64) {
             let id = id as usize;
@@ -298,14 +298,14 @@ impl App {
         }
     }
 
-    /// Empieza a cargar (o recarga) y devuelve el panel; `mcp::run` espera a que termine.
+    /// Starts loading (or reloading) and returns the pane; `mcp::run` waits for completion.
     fn mcp_navigate(&mut self, caller: usize, args: &Value) -> Outcome {
         let target = match args.get("pane") {
             Some(_) => Some(self.mcp_browser(caller, args)?),
             None => self.mcp_browser_in_tab(caller),
         };
         let current = target.and_then(|id| self.webs.get(&id)).map(|w| w.url.clone()).unwrap_or_default();
-        // Para que `mcp::run` sepa cuándo ha llegado la página nueva (su marca en el registro de red).
+        // So `mcp::run` can tell when the new page has arrived (via its network log mark).
         let view = target.and_then(|id| self.webs.get(&id)?.view.as_ref());
         let mark = view.map_or(0, WebView::network_mark);
         let console = view.map_or(0, WebView::console_mark);
@@ -335,7 +335,7 @@ impl App {
                 }
                 id
             },
-            // Sin navegador en su pestaña: uno nuevo a su derecha, sin quitarle el foco a nadie.
+            // No browser in this tab: open a new one to the right without stealing focus.
             (None, Some(url)) => {
                 if !self.switch_to_pane(caller) {
                     return Err("Your pane is not in any window.".into());
@@ -349,19 +349,19 @@ impl App {
             },
             (None, None) => return Err("There is no browser in your tab to reload: pass a url.".into()),
         };
-        // Aunque su pestaña no se vea, que cargue y pinte (`web_drive`).
+        // Even if its tab is hidden, ensure it loads and paints (`web_drive`).
         self.web_drive(id);
         let view = self.webs.get(&id).and_then(|w| w.view.as_ref()).ok_or("WebKit could not open the browser.")?;
         let inflight = view.inflight();
         Ok(vec![json!({ "pane": id, "network": mark, "console": console, "inflight": inflight })])
     }
 
-    /// Para `mcp::run`: si la página sigue cargando y cómo ha quedado.
+    /// For `mcp::run`: whether the page is still loading and its current state.
     fn mcp_browser_state(&self, args: &Value) -> Outcome {
         let id = args["pane"].as_u64().unwrap_or(u64::MAX) as usize;
         let Some(w) = self.webs.get(&id) else { return Err(format!("Browser pane {id} was closed.")) };
         let v = w.view.as_ref();
-        // Sin vista aún, se crea en el próximo frame si el panel se ve.
+        // Without a view yet, one will be created on the next frame if the pane is visible.
         let busy = match v {
             Some(v) => v.loading(),
             None => !w.failed && self.mcp_on_screen(id),
@@ -375,8 +375,7 @@ impl App {
             "title": v.and_then(|v| v.title()),
             "error": v.and_then(|v| v.error()),
         });
-        // Tras una acción (`mcp::run`): los errores y peticiones fallidas que han llegado desde
-        // sus marcas.
+        // After an action (`mcp::run`): console errors and failed requests since its marks.
         if let Some(v) = v {
             state["inflight"] = v.inflight().into();
             if let Some(mark) = args["console"].as_u64() {
@@ -387,7 +386,7 @@ impl App {
             if let Some(mark) = args["network"].as_u64() {
                 let lines = v.network_lines();
                 let since = since(&lines, v.network_mark(), mark);
-                // Páginas nuevas desde la marca: una carga tan rápida que no se ha visto en curso.
+                // New pages since the mark: catches a load too fast to observe in progress.
                 state["pages"] = since.clone().filter(|l| l.page()).count().into();
                 let failed = since.filter(|l| l.failed());
                 state["failed"] = failed.take(5).map(|l| net_desc(l, &url)).collect::<Vec<_>>().into();
@@ -398,7 +397,7 @@ impl App {
 
     fn mcp_page(&self, id: usize, client: &Client, tool: &str, args: &Value, reply: Reply) {
         let Some(w) = self.webs.get(&id) else { return reply.send(Err(format!("Browser pane {id} was closed."))) };
-        // `web_drive` la ha creado: sin vista es que no hay WebKit.
+        // `web_drive` created it: if there is still no view, WebKit is unavailable.
         let Some(v) = w.view.as_ref() else {
             return reply.send(Err(format!("Browser pane {id} could not create its page (WebKit is not available).")));
         };
@@ -427,15 +426,15 @@ impl App {
                 reply.send(Ok(vec![mcp::text(text)]));
             },
             "browser_screenshot" => {
-                // Se ve o está aparcada (`web_drive`): solo falla con la ventana minimizada o la app
-                // oculta.
+                // Either visible or parked (`web_drive`): only fails when the window is minimized
+                // or the app is hidden.
                 if !v.drawable() {
                     return reply.send(Err(format!(
                         "Browser pane {id} cannot be drawn right now: midterm's window is minimized or the app is hidden. Use browser_snapshot meanwhile."
                     )));
                 }
-                // Solo un trozo (`mcp::run` lo pide a la página con `_browser_rect`) o más pequeña:
-                // menos píxeles, menos tokens.
+                // Either a sub-rect (`mcp::run` queries the page via `_browser_rect`) or scaled
+                // down: fewer pixels, fewer tokens.
                 let rect = args["rect"].as_array().and_then(|r| {
                     let v: Vec<f64> = r.iter().filter_map(Value::as_f64).collect();
                     <[f64; 4]>::try_from(v).ok()
@@ -474,8 +473,8 @@ impl App {
                     Ok(c) => c,
                     Err(e) => return reply.send(Err(e)),
                 };
-                // Para que `mcp::run` vea después qué ha pasado: si carga otra página (la página
-                // dice si la ha empezado), y los errores y peticiones que lleguen desde ahora.
+                // So `mcp::run` can see what happened afterwards: whether navigation started
+                // (reported by the page), and errors/requests arriving from now on.
                 let mut meta = json!({
                     "pane": id,
                     "url": v.url().unwrap_or_default(),
@@ -489,8 +488,8 @@ impl App {
                 });
             },
             "_browser_check" => wait_check(v, id, args, reply),
-            // Para `mcp::run`, tras una acción o una carga: lo que ha cambiado desde la última
-            // mirada o, en una página nueva, sus controles.
+            // For `mcp::run`, after an action or load: what changed since the last look, or on a
+            // new page, its interactive controls.
             "_browser_look" => {
                 let refs = v.refs();
                 let max = args["max"].as_u64().unwrap_or(mcp::LIST_MAX as u64);
@@ -547,17 +546,17 @@ impl App {
     }
 }
 
-// ───────────────────────── Acciones en la página ─────────────────────────
+// ───────────────────────── Page actions ─────────────────────────
 
-/// El cuerpo que llama a `call` de `PAGE_JS` (`M.click({…})`) y devuelve su texto; lo que lance
-/// vuelve marcado con `EVAL_THREW`.
+/// Wrapper that calls `call` on `PAGE_JS` (`M.click({…})`) and returns its text; anything thrown
+/// comes back prefixed with `EVAL_THREW`.
 fn page_body(call: &str) -> Vec<String> {
     vec![format!(
         "const M = {PAGE_JS};\ntry {{\nreturn String(await {call});\n}} catch (e) {{\nreturn '{EVAL_THREW}' + (e && e.message ? e.message : String(e));\n}}"
     )]
 }
 
-/// Como `page_body`, para una acción que puede cargar otra página: devuelve `{text, nav}` en JSON
+/// Like `page_body`, for an action that may trigger navigation: returns `{text, nav}` as JSON
 /// (`M.watch`).
 fn action_body(call: &str) -> Vec<String> {
     vec![format!(
@@ -565,18 +564,18 @@ fn action_body(call: &str) -> Vec<String> {
     )]
 }
 
-/// Lo más que avanza el contador de referencias con una respuesta (un esquema da una por control).
+/// Maximum advance of the ref counter per response (an outline assigns one per control).
 const REFS_STEP: u64 = 1_000_000;
 
-/// La siguiente referencia libre, según la página. El número lo pone ella, y el contador sigue en
-/// las siguientes: cerca de 2^53 JavaScript ya no distingue un número del siguiente, y en otro
-/// sitio la referencia de un botón señalaría a otro. Nunca baja.
+/// Next free ref according to the page. The page assigns the number and the counter continues on
+/// subsequent calls: near 2^53 JavaScript loses integer precision, and elsewhere a button's ref
+/// would point to another element. Never decreases.
 fn advance_refs(refs: &std::cell::Cell<u64>, n: u64) {
     refs.set(n.clamp(refs.get(), refs.get().saturating_add(REFS_STEP)));
 }
 
-/// El texto de `action_body`; apunta en `meta` si ha empezado a cargar otra página (`nav`: null
-/// si la página no lo sabe) y guarda la siguiente referencia libre (la acción puede dar una).
+/// Parses `action_body` output; records in `meta` whether navigation started (`nav`: null if the
+/// page cannot tell) and updates the next free ref (the action may assign one).
 fn action_text(json: &str, meta: &mut Value, refs: &std::cell::Cell<u64>) -> Result<String, String> {
     let v: Value = serde_json::from_str(json).map_err(|e| format!("Bad answer from the page: {e}"))?;
     meta["nav"] = v["nav"].clone();
@@ -586,10 +585,10 @@ fn action_text(json: &str, meta: &mut Value, refs: &std::cell::Cell<u64>) -> Res
     Ok(v["text"].as_str().unwrap_or("").to_string())
 }
 
-/// Lo que se enseña de un error de la página, que lo escribe ella.
+/// Maximum length shown for a page-provided error message.
 const ERROR_MAX: usize = 1_000;
 
-/// El texto de una llamada de `page_body`, o lo que ha lanzado.
+/// Result text of a `page_body` call, or the error it threw.
 fn page_result(r: Result<String, String>) -> Result<String, String> {
     let t = r.map_err(|e| mcp::clip(&e, ERROR_MAX))?;
     match t.strip_prefix(EVAL_THREW) {
@@ -598,13 +597,13 @@ fn page_result(r: Result<String, String>) -> Result<String, String> {
     }
 }
 
-/// Lo que devuelve la página ya viene recortado a `max` caracteres, con una nota de lo que falta.
-/// Pero lo recorta código que se ejecuta en ella, y puede cambiarlo: aquí se le pone el tope.
+/// Page output is already truncated to `max` chars with a note of what's missing, but page code
+/// does that truncation and could alter it: enforce an upper cap here.
 fn page_clip(t: &str, max: usize) -> String {
     mcp::clip(t, max + 1_000)
 }
 
-/// Lo que devuelve `M.snapshot`. Cada conexión recuerda la URL y el título de su última vista.
+/// Output of `M.snapshot`. Each connection remembers the URL and title of its last view.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Snapshot {
@@ -618,7 +617,7 @@ struct Snapshot {
 
 impl Snapshot {
     fn report(self, head: &str, status_at: usize) -> String {
-        // Los avisos de carga, consola y red siguen siendo relevantes aunque la URL no cambie.
+        // Load, console, and network notices remain relevant even when the URL has not changed.
         let diff = self.mode == "diff";
         let head = if diff && self.same_page { head[status_at..].trim_start() } else { head };
         let text = if self.text.is_empty() && diff { "No changes.".into() } else { self.text };
@@ -637,8 +636,8 @@ fn snapshot_parse(json: &str, refs: &std::cell::Cell<u64>, max: usize) -> Result
     Ok(s)
 }
 
-/// Qué esquema pide `browser_snapshot`: lo cambiado (`changes`), los controles (`interactive`) o
-/// todo.
+/// Which outline mode `browser_snapshot` requests: changes only (`changes`), interactive controls
+/// (`interactive`), or everything.
 fn snapshot_mode(args: &Value) -> &'static str {
     if args["changes"].as_bool() == Some(true) {
         "diff"
@@ -649,7 +648,7 @@ fn snapshot_mode(args: &Value) -> &'static str {
     }
 }
 
-/// `@e12`, `e12` o `ref=e12` → `e12`.
+/// `@e12`, `e12`, or `ref=e12` → `e12`.
 fn ref_id(s: &str) -> Option<&str> {
     let t = s.trim();
     let t = t.strip_prefix("[ref=").and_then(|t| t.strip_suffix(']')).or_else(|| t.strip_prefix("ref=")).unwrap_or(t);
@@ -658,9 +657,9 @@ fn ref_id(s: &str) -> Option<&str> {
     (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some(t)
 }
 
-/// El elemento de una herramienta, para `PAGE_JS`: `{"ref": "e3"}`, `{"selector": "…"}` o
-/// `{"text": "…"}` (por su nombre visible), en ese orden. Se perdona una referencia en `selector`
-/// (`@e3`) y un selector en `ref`.
+/// Target element for a tool, formatted for `PAGE_JS`: `{"ref": "e3"}`, `{"selector": "…"}`, or
+/// `{"text": "…"}` (by visible name), in that order. Accepts a ref passed in `selector` (`@e3`)
+/// and a selector passed in `ref`.
 fn target(args: &Value) -> Option<Value> {
     let get = |k: &str| args[k].as_str().map(str::trim).filter(|s| !s.is_empty());
     if let Some(r) = get("ref") {
@@ -679,8 +678,8 @@ fn target(args: &Value) -> Option<Value> {
 const NEED_TARGET: &str =
     "Pass `ref` (an @eN ref from browser_snapshot), `text` (the element's visible label) or a CSS `selector`.";
 
-/// La llamada a `PAGE_JS` de una acción. `start`: la primera referencia libre, por si la acción da
-/// una nueva (a un elemento buscado por texto o selector).
+/// Builds the `PAGE_JS` call for an action. `start`: first free ref, in case the action assigns
+/// a new one (for an element matched by text or selector).
 fn action_call(tool: &str, args: &Value, start: u64) -> Result<String, String> {
     let t = target(args);
     let mut a = t.clone().unwrap_or_else(|| json!({}));
@@ -699,7 +698,7 @@ fn action_call(tool: &str, args: &Value, start: u64) -> Result<String, String> {
         },
         "browser_fill" => {
             t.ok_or(NEED_TARGET)?;
-            // Por texto, solo campos (el de la etiqueta «Email», no un botón que lo diga).
+            // When matching by text, match fields only (the "Email" input, not a button saying it).
             a["field"] = true.into();
             a["value"] = match &args["value"] {
                 v @ (Value::String(_) | Value::Array(_)) => v.clone(),
@@ -738,7 +737,7 @@ fn action_call(tool: &str, args: &Value, start: u64) -> Result<String, String> {
     Ok(format!("M.{f}({a})"))
 }
 
-/// Una tecla de `browser_press` (`Enter`, `Shift+Tab`, `Meta+a`…) como la quiere `PAGE_JS`.
+/// Parses a `browser_press` key spec (`Enter`, `Shift+Tab`, `Meta+a`…) for `PAGE_JS`.
 fn parse_key(spec: &str) -> Result<Value, String> {
     let spec = if spec.trim().is_empty() && !spec.is_empty() { "Space" } else { spec.trim() };
     if spec.is_empty() {
@@ -776,7 +775,7 @@ fn parse_key(spec: &str) -> Result<Value, String> {
     )
 }
 
-/// `key`, `code` y `keyCode` de una tecla por su nombre o su carácter (teclado de EE. UU.).
+/// `key`, `code`, and `keyCode` for a key by name or character (US keyboard layout).
 fn key_names(name: &str, shift: bool) -> Option<(String, String, u32)> {
     const NAMED: &[(&[&str], &str, &str, u32)] = &[
         (&["enter", "return"], "Enter", "Enter", 13),
@@ -832,9 +831,9 @@ fn key_names(name: &str, shift: bool) -> Option<(String, String, u32)> {
     Some((c.to_string(), code.to_string(), kc))
 }
 
-/// Una comprobación de `browser_wait` (las repite `mcp::run`): `{pane, ok, info}`. La dirección y
-/// si carga los sabe WebKit; el resto, la página (`M.check`). Si la página está cambiando (el
-/// JavaScript no llega), no se cumple aún; un selector inválido es un error.
+/// A single `browser_wait` check (polled by `mcp::run`): `{pane, ok, info}`. WebKit knows the
+/// URL and loading state; the page handles the rest (`M.check`). If the page is transitioning
+/// (JS cannot run), it is not satisfied yet; an invalid selector is an error.
 fn wait_check(v: &WebView, id: usize, args: &Value, reply: Reply) {
     let mut native: Vec<(bool, String)> = Vec::new();
     let gone = args["gone"] == true;
@@ -885,15 +884,15 @@ fn url_check(now: &str, want: &str, gone: bool) -> (bool, String) {
     (has != gone, format!("URL {} {condition} {:?}", mcp::clip(now, 300), mcp::clip(want, 100)))
 }
 
-/// Cuerpos para `browser_eval`: primero como expresión (`document.title`) y, si no lo es, como
-/// cuerpo de función (con `return`). El valor sale ya en texto (`SERIALIZE_JS`).
+/// Bodies for `browser_eval`: first as an expression (`document.title`), then as a function body
+/// (with `return`). The return value is serialized to text (`SERIALIZE_JS`).
 ///
-/// Lo que lanza el script al ejecutarse vuelve como texto marcado con `EVAL_THREW`: así un error
-/// de WebKit es siempre de sintaxis (no se ha ejecutado nada) y probar el siguiente cuerpo no
-/// repite nada (un clic, un `fetch`).
+/// Exceptions thrown by the script come back prefixed with `EVAL_THREW`: that way a WebKit error
+/// is always a syntax error (nothing executed) and trying the second body never repeats side
+/// effects (a click, a `fetch`).
 fn eval_bodies(script: &str, max: usize) -> Vec<String> {
-    // Recortar antes de cruzar el proceso de WebKit. Dos unidades UTF-16 por carácter como
-    // máximo y uno extra para que eval_result pueda detectar e indicar el recorte exacto.
+    // Truncate before crossing the WebKit IPC boundary. At most two UTF-16 code units per char
+    // plus one extra so `eval_result` can detect and report truncation accurately.
     let units = 2 * (max + 1);
     let wrap = |inner: &str| {
         format!(
@@ -914,10 +913,10 @@ return __midtermSerialize(__midtermValue).slice(0, {units}).toWellFormed();"#
     vec![wrap(&format!("return (\n{expr}\n);")), wrap(script)]
 }
 
-/// Marca el texto de `browser_eval` que es una excepción del script (ver `eval_bodies`).
+/// Marks `browser_eval` output that represents a thrown script exception (see `eval_bodies`).
 const EVAL_THREW: &str = "\u{1}";
 
-/// Lo que devuelve `browser_eval`, con pistas para lo que suele confundir.
+/// Formats `browser_eval` output, with hints for common pitfalls.
 fn eval_result(script: &str, r: Result<String, String>, max: usize) -> Outcome {
     let text = r.map_err(|e| match (mcp::clip(&e, max), e.contains("SyntaxError")) {
         (e, true) => format!("{e} (the script is not valid JavaScript)"),
@@ -937,7 +936,7 @@ fn eval_result(script: &str, r: Result<String, String>, max: usize) -> Outcome {
     Ok(vec![mcp::text(result)])
 }
 
-/// Entradas conservadas desde la marca, sin copiar sus cadenas en cada sondeo.
+/// Retained entries since `mark`, without cloning their strings on every poll.
 fn since<T>(q: &VecDeque<T>, total: u64, mark: u64) -> std::collections::vec_deque::Iter<'_, T> {
     let start = q.len().saturating_sub(total.saturating_sub(mark) as usize);
     q.range(start..)
@@ -974,17 +973,17 @@ fn log_read<T>(
     }
 }
 
-/// Errores de consola desde la última carga de página.
+/// Console errors since the last page load.
 fn errors_since_load<'a>(lines: impl DoubleEndedIterator<Item = &'a ConsoleLine>) -> usize {
     lines.rev().take_while(|l| l.level != "page").filter(|l| l.level == "error").count()
 }
 
-/// Peticiones fallidas desde la última carga de página.
+/// Failed requests since the last page load.
 fn failed_since_load<'a>(lines: impl DoubleEndedIterator<Item = &'a NetLine>) -> usize {
     lines.rev().take_while(|l| !l.page()).filter(|l| l.failed()).count()
 }
 
-/// `url` sin el origen de `page` (la dirección de la página) si es del mismo sitio.
+/// `url` without the origin of `page` (the page URL) when same-origin.
 fn short_url(url: &str, page: &str) -> String {
     let origin = |u: &str| {
         let (scheme, rest) = u.split_once("://")?;
@@ -1005,12 +1004,12 @@ fn short_url(url: &str, page: &str) -> String {
     mcp::clip(shown, 200)
 }
 
-/// Una petición en una línea: `POST /api/save → 500 (120 ms)`.
+/// Single request formatted on one line: `POST /api/save → 500 (120 ms)`.
 fn net_desc(l: &NetLine, page: &str) -> String {
     net_run(&[l], page)
 }
 
-/// Un sondeo repetido conserva la cantidad, el estado y el intervalo de latencias.
+/// Repeated polling requests keep the count, status, and latency range.
 fn net_run(group: &[&NetLine], page: &str) -> String {
     let l = group[0];
     let outcome = match (l.status, l.error.as_str()) {
@@ -1032,7 +1031,7 @@ fn network_text<'a, 'b>(
     failed_only: bool,
 ) -> String {
     let mut out = Vec::new();
-    // Con `failed_only`, la marca de una página solo si le sigue algo.
+    // With `failed_only`, emit a page marker only if something follows it.
     let mut mark = None;
     let done: Vec<_> = done.into_iter().collect();
     for group in done.chunk_by(|a, b| {
@@ -1175,11 +1174,11 @@ mod tests {
 
         assert_eq!(target(&json!({ "ref": "@e4" })), Some(json!({ "ref": "e4" })));
         assert_eq!(target(&json!({ "selector": "#go" })), Some(json!({ "selector": "#go" })));
-        // Se perdona el campo equivocado; `ref` gana si vienen los dos.
+        // Forgive the wrong field; `ref` wins if both are provided.
         assert_eq!(target(&json!({ "selector": "@e9" })), Some(json!({ "ref": "e9" })));
         assert_eq!(target(&json!({ "ref": "button.primary" })), Some(json!({ "selector": "button.primary" })));
         assert_eq!(target(&json!({ "ref": "e1", "selector": "#x" })), Some(json!({ "ref": "e1" })));
-        // Un elemento llamado `e5` no es una referencia sin su `@`.
+        // An element named `e5` is not a ref without its leading `@`.
         assert_eq!(target(&json!({ "selector": "e5" })), Some(json!({ "selector": "e5" })));
         assert_eq!(target(&json!({ "selector": " " })), None);
         assert_eq!(target(&json!({ "text": " Sign in " })), Some(json!({ "text": "Sign in" })));
@@ -1191,7 +1190,7 @@ mod tests {
     fn action_calls() {
         let call = action_call("browser_click", &json!({ "ref": "@e2", "double": true }), 7).unwrap();
         assert_eq!(call, r#"M.click({"double":true,"ref":"e2","start":7})"#);
-        // El número de intento llega a la página (el primero marca desde cuándo esperar).
+        // The attempt number reaches the page (the first marks when waiting began).
         assert!(action_call("browser_click", &json!({ "ref": "e2", "attempt": 3 }), 0)
             .unwrap()
             .contains(r#""attempt":3"#));
@@ -1201,7 +1200,7 @@ mod tests {
 
         let call = action_call("browser_fill", &json!({ "selector": "#q", "value": "hola" }), 0).unwrap();
         assert!(call.starts_with("M.fill(") && call.contains(r#""value":"hola""#) && call.contains(r#""clear":true"#));
-        // Por texto, solo campos.
+        // When matching by text, fields only.
         assert!(action_call("browser_fill", &json!({ "text": "Email", "value": "a" }), 0)
             .unwrap()
             .contains(r#""field":true"#));
@@ -1277,14 +1276,14 @@ mod tests {
         assert_eq!(parsed.text, "@e11 button \"Go\"");
         assert_eq!(parsed.mode, "diff");
         assert_eq!(refs.get(), 11);
-        // La cuenta no baja (otro esquema de una página nueva, que empezó en la nuestra).
+        // Counter never decreases (another outline from a new page that started at ours).
         snapshot_parse(r#"{"text":"","n":3}"#, &refs, 1_000).unwrap();
         assert_eq!(refs.get(), 11);
         assert!(snapshot_parse("not json", &refs, 1_000).is_err());
-        // El recorte de la página no es de fiar.
+        // Truncation done by the page cannot be trusted.
         let long = format!(r#"{{"text":"{}","n":3}}"#, "ñ".repeat(5_000));
         assert_eq!(snapshot_parse(&long, &refs, 1_000).unwrap().text.chars().count(), 2_001);
-        // Una página no puede llevarlo a donde JavaScript deja de contar de uno en uno.
+        // A page cannot push it to where JavaScript stops counting by 1.
         let poisoned = std::cell::Cell::new(10);
         for _ in 0..1000 {
             snapshot_parse(r#"{"text":"","n":9007199254740991}"#, &poisoned, 1_000).unwrap();
@@ -1301,7 +1300,7 @@ mod tests {
         assert_eq!(snapshot_mode(&json!({ "interactive": true })), "interactive");
         assert_eq!(snapshot_mode(&json!({})), "full");
         assert!(action_body("M.click({})")[0].contains("M.watch()"));
-        // El JavaScript de la página es una expresión con todas las funciones que se llaman.
+        // The page JavaScript is an expression exposing all functions we call.
         let page = include_str!("mcppage.js");
         assert!(page.trim_end().ends_with("})()"));
         for f in ["snapshot", "html", "click", "fill", "press", "scroll", "check", "watch"] {
@@ -1368,7 +1367,7 @@ mod tests {
         let all = network_text(&lines, [].iter(), page, false);
         assert_eq!(all.lines().count(), 5);
         assert!(all.contains("Page -") && all.contains("GET /ok → 200"));
-        // Solo las fallidas, con la marca de su página (la de la que no falló nada no sale).
+        // Failed requests only, with their page marker (pages with no failures are omitted).
         let failed = network_text(&lines, [].iter(), page, true);
         let failed: Vec<&str> = failed.lines().collect();
         assert_eq!(failed.len(), 3);

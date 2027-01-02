@@ -1,7 +1,6 @@
-//! Lo que sale de un panel por encargo de su programa: las respuestas del terminal (al PTY) y los
-//! avisos para el hilo principal. Las dos colas tienen tope, porque quien las llena es la salida
-//! del programa: un fichero con millones de preguntas no puede acabar con la memoria ni dejar la
-//! interfaz atendiendo títulos viejos.
+//! Outbound traffic from a pane triggered by its program: terminal replies (to the PTY) and
+//! notices for the main thread. Both queues are bounded because they are fed by program output:
+//! a file with millions of queries must not exhaust memory or leave the UI processing stale titles.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -9,14 +8,14 @@ use std::sync::{mpsc, Arc, Mutex};
 
 use alacritty_terminal::event::Event;
 
-/// Bytes sin escribir a partir de los que se dejan de contestar preguntas: el programa no lee su
-/// entrada. Lo que escribe el usuario va siempre.
+/// Unwritten byte threshold above which terminal queries stop being answered: the program is not
+/// reading its input. User input is always sent.
 const MAX_REPLIES: usize = 256 * 1024;
-/// Preguntas pendientes que contesta el hilo principal (colores, tamaño…). De sobra para la paleta
-/// entera pedida de golpe.
+/// Pending queries answered by the main thread (colors, size…). Plenty for querying the entire
+/// palette at once.
 const MAX_QUERIES: usize = 1024;
 
-/// Entrada del PTY. La vacía el hilo `pty-write`.
+/// PTY input queue. Drained by the `pty-write` thread.
 #[derive(Clone)]
 pub struct PtyInput {
     tx: mpsc::Sender<Vec<u8>>,
@@ -30,7 +29,7 @@ impl PtyInput {
         (PtyInput { tx, pending: pending.clone() }, Writer { rx, pending })
     }
 
-    /// Lo que escribe o pega el usuario. `false` si el panel ya se ha cerrado.
+    /// Bytes typed or pasted by the user. Returns `false` if the pane is already closed.
     pub fn send(&self, bytes: Vec<u8>) -> bool {
         let n = bytes.len();
         self.pending.fetch_add(n, Ordering::AcqRel);
@@ -41,7 +40,7 @@ impl PtyInput {
         sent
     }
 
-    /// Una respuesta del terminal a una secuencia del programa.
+    /// A terminal reply to a query sequence from the program.
     pub fn reply(&self, bytes: impl Into<Vec<u8>>) {
         if self.pending.load(Ordering::Acquire) < MAX_REPLIES {
             self.send(bytes.into());
@@ -55,7 +54,7 @@ pub struct Writer {
 }
 
 impl Writer {
-    /// Escribe lo que llega hasta que se cierra el panel o falla el PTY.
+    /// Writes incoming bytes until the pane closes or the PTY write fails.
     pub fn run(self, mut out: impl std::io::Write) {
         while let Ok(buf) = self.rx.recv() {
             if out.write_all(&buf).is_err() {
@@ -66,13 +65,13 @@ impl Writer {
     }
 }
 
-/// Eventos del emulador que necesitan al hilo principal. De lo que solo importa lo último (el
-/// título, lo copiado, el timbre) queda uno.
+/// Emulator events that need the main thread. For events where only the latest matters (title,
+/// clipboard store, bell), only one entry is kept.
 #[derive(Default)]
 pub struct Mailbox(Mutex<VecDeque<Event>>);
 
 impl Mailbox {
-    /// Guarda el evento. Devuelve `true` si no había ninguno: hay que despertar al hilo principal.
+    /// Enqueues the event. Returns `true` if the queue was empty, meaning the main thread must be woken.
     pub fn push(&self, event: Event) -> bool {
         let mut q = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let first = q.is_empty();
@@ -110,7 +109,7 @@ mod tests {
         assert_eq!(q.len(), 3);
         assert!(q.iter().any(|e| matches!(e, Event::Title(t) if t == "4999")));
         assert!(q.iter().any(|e| matches!(e, Event::ClipboardStore(_, t) if t == "4999")));
-        // Vacío otra vez: el siguiente vuelve a despertar. Y quitar el título cuenta como título.
+        // Empty again: the next push wakes up again. Resetting the title counts as a title update.
         assert!(m.push(Event::Title("a".into())));
         assert!(!m.push(Event::ResetTitle));
         assert!(matches!(m.take().make_contiguous(), [Event::ResetTitle]));
@@ -127,7 +126,7 @@ mod tests {
         for _ in 0..100_000 {
             m.push(ask(0));
         }
-        // Lleno de preguntas, el título sigue llegando.
+        // Even when full of queries, title updates still get through.
         m.push(Event::Title("fin".into()));
         assert_eq!(m.take().len(), MAX_QUERIES + 1);
     }

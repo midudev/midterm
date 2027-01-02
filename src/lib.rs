@@ -1,12 +1,12 @@
-//! midterm — una terminal mínima para macOS, Linux y Windows escrita en Rust. El ejecutable, que solo
-//! pone la versión, es `src/bin/midterm.rs`.
+//! midterm — a minimal terminal for macOS, Linux, and Windows written in Rust. The executable,
+//! which only sets the version, lives in `src/bin/midterm.rs`.
 
-// Lo que necesita C u Objective-C sin versión segura va en `crates/ffi`, detrás de funciones
-// seguras: aquí el compilador no deja escribir código inseguro.
+// Anything requiring unsafe C or Objective-C lives in `crates/ffi` behind safe wrappers:
+// the compiler forbids unsafe code in this crate.
 #![forbid(unsafe_code)]
 
-/// `eprintln!` sin el pánico (que cierra la app y todas sus sesiones) cuando no se puede escribir:
-/// la terminal desde la que se abrió midterm puede haberse cerrado.
+/// `eprintln!` without panicking (which would close the app and all its sessions) if writing
+/// fails: the terminal that launched midterm may have already closed.
 macro_rules! elog {
     ($($arg:tt)*) => {{
         use std::io::Write as _;
@@ -28,6 +28,7 @@ mod blocks;
 mod boxdraw;
 mod branches;
 mod clipboard;
+mod codexresume;
 mod config;
 mod dialog;
 mod diff;
@@ -115,7 +116,7 @@ use winit::event_loop::{ControlFlow, EventLoop};
 
 static VERSION: OnceLock<&str> = OnceLock::new();
 
-/// La de `Cargo.toml`. La da el ejecutable, para que cambiarla no recompile nada de aquí.
+/// Version from `Cargo.toml`. Provided by the executable so bumping it does not recompile the library.
 fn version() -> &'static str {
     VERSION.get().copied().unwrap_or("0.0.0")
 }
@@ -132,8 +133,8 @@ fn cli_error(message: impl std::fmt::Display) -> ! {
     std::process::exit(2);
 }
 
-// ConPTY necesita una ruta absoluta. Una carpeta explícita inválida debe fallar
-// antes de abrir la ventana, sin aplicar la ruta alternativa de una sesión antigua.
+// ConPTY requires an absolute path. An invalid explicit directory must fail
+// before opening the window, without falling back to a previous session's path.
 fn cli_directory(dir: &std::path::Path) -> std::io::Result<PathBuf> {
     let path = std::path::absolute(dir)?;
     if !path.metadata()?.is_dir() {
@@ -146,25 +147,24 @@ pub fn run(version: &'static str) {
     let _ = VERSION.set(version);
     #[cfg(windows)]
     ffi::win32::harden_dll_search();
-    // `midterm mcp`: el servidor MCP que lanzan los agentes (ver `mcp`), sin ventanas. Antes de
-    // quitar `MIDTERM_SOCKET`, que es donde se conecta.
+    // `midterm mcp`: the MCP server spawned by agents (see `mcp`), headless. Checked before
+    // removing `MIDTERM_SOCKET`, which it connects to.
     let first = std::env::args_os().nth(1);
     if first.as_deref() == Some("mcp".as_ref()) {
         std::process::exit(mcp::bridge());
     }
-    // `midterm --finish-update <pid> <kind> <staged> <target>`: termina una actualización al salir.
+    // `midterm --finish-update <pid> <kind> <staged> <target>`: finishes an update on exit.
     if first.as_deref() == Some(appupdate::FINISH_FLAG.as_ref()) {
         let args: Vec<_> = std::env::args_os().collect();
         std::process::exit(appupdate::finish(&args));
     }
-    // Viene del Info.plist (LSEnvironment): con ella, malloc devuelve al sistema la memoria que se
-    // libera (scrollback que se vacía, pestañas cerradas, la vista de cambios), que en macOS 27 si
-    // no se queda en el proceso. Ya la ha leído al arrancar: se quita para que no la hereden las
-    // shells ni lo que se ejecute en ellas.
+    // Set in Info.plist (LSEnvironment): makes malloc return freed memory to the OS (cleared
+    // scrollback, closed tabs, diff view), which on macOS 27 otherwise stays resident in the
+    // process. Already read at startup, so remove it to avoid leaking into child shells and commands.
     std::env::remove_var("MallocSpaceEfficient");
-    // Si Midterm se abre desde una sesión de Claude Code (su Bash), hereda las marcas de esa
-    // sesión y todo `claude` que se lance en sus pestañas se cree hijo de ella: no guarda
-    // transcripciones («inherited CLAUDE_CODE_CHILD_SESSION marker») y apunta a un socket muerto.
+    // If Midterm is launched from a Claude Code session (its Bash tool), it inherits that session's
+    // markers and every `claude` started in its tabs thinks it is a child session: it skips saving
+    // transcripts ("inherited CLAUDE_CODE_CHILD_SESSION marker") and points at a dead socket.
     for v in [
         "CLAUDECODE",
         "CLAUDE_PID",
@@ -177,7 +177,7 @@ pub fn run(version: &'static str) {
         "CLAUDE_CODE_EXECPATH",
         "CLAUDE_CODE_MESSAGING_SOCKET",
         "CLAUDE_CODE_MESSAGING_TOKEN",
-        // El socket de la midterm desde la que se ha abierto esta.
+        // Socket of the parent midterm instance that launched this one.
         mcp::ENV,
     ] {
         std::env::remove_var(v);
@@ -251,12 +251,12 @@ pub fn run(version: &'static str) {
                 println!("  --shell   pwsh | powershell | cmd | git-bash | wsl[:distro] | <.exe>");
                 return;
             },
-            // macOS añade -psn_* al abrir desde el Finder en versiones antiguas.
+            // macOS passes -psn_* when launched from Finder on older versions.
             _ => {},
         }
     }
 
-    // Las fuentes se cargan en otro hilo mientras AppKit crea la aplicación y la ventana.
+    // Fonts are loaded on a background thread while AppKit creates the application and window.
     app::App::preload_fonts();
     let mut builder = EventLoop::<pane::UserEvent>::with_user_event();
     os::event_loop(&mut builder, app::background());

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Comprueba la instalación local y que desinstalar no borra el perfil ni fuentes ajenas.
+# Verifies local installation and that uninstalling does not delete the profile or external fonts.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ "$(uname -s)" == Linux ]] || exit 1

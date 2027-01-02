@@ -1,12 +1,12 @@
-//! Copias de lo que se podría perder: lo editado a mano que no se ha podido guardar al salir y lo
-//! que había en un fichero que se reescribe en su sitio. Van en `recovered/`, dentro de la carpeta
-//! de datos, y midterm nunca las borra: al arrancar avisa de las que no has visto.
+//! Backups of data that could otherwise be lost: manual edits that failed to save on exit and
+//! previous contents of a file rewritten in place. Stored in `recovered/` inside the data
+//! directory, and midterm never deletes them: on startup it notifies you about unseen ones.
 
 use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-/// Su fecha es la de la última vez que se avisó.
+/// Its mtime records the last time the user was notified.
 const SEEN: &str = ".seen";
 
 pub fn dir() -> PathBuf {
@@ -16,7 +16,7 @@ pub fn dir() -> PathBuf {
     crate::config::data_dir().join("recovered")
 }
 
-/// Guarda `data` en un fichero nuevo, que solo puedes leer tú: la fecha y el nombre de `path`.
+/// Saves `data` to a new private file named with the timestamp and `path`'s filename.
 pub fn keep(path: &Path, data: &[u8]) -> io::Result<PathBuf> {
     keep_in(&dir(), path, data)
 }
@@ -44,7 +44,7 @@ fn keep_in(dir: &Path, path: &Path, data: &[u8]) -> io::Result<PathBuf> {
     Err(io::ErrorKind::AlreadyExists.into())
 }
 
-/// Las copias que han aparecido desde la última vez que se preguntó.
+/// Backup files that have appeared since the last check.
 pub fn unseen() -> Vec<PathBuf> {
     unseen_in(&dir())
 }
@@ -82,7 +82,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         let c = keep_in(&dir, Path::new("otra.txt"), b"tres").unwrap();
         assert_eq!(unseen_in(&dir), vec![c]);
-        // Siguen ahí: solo se dejan de anunciar.
+        // Still there: they just stop being announced.
         assert!(a.exists() && b.exists());
     }
 }

@@ -1,14 +1,14 @@
-//! Deshacer un cierre: vuelve la última pestaña o tarjeta cerrada a mano. Con ⌘Z solo con el ratón
-//! sobre la franja de las pestañas (`undo_close`): en el resto de la ventana, ⌘Z es de lo que tiene
-//! el foco (el programa del terminal, la pantalla de inicio…). Desde la paleta, siempre.
+//! Undo close: restore the most recently manually closed tab or card. With ⌘Z only when the mouse
+//! is over the tab strip (`undo_close`); elsewhere in the window ⌘Z belongs to whatever has focus
+//! (the terminal program, the start screen…). Always available from the command palette.
 //!
-//! Lo cerrado no muere en el acto: sus procesos siguen vivos `LIVE` (como en iTerm2), fuera de las
-//! pestañas, y deshacer en ese margen lo devuelve tal cual, con el agente a medio turno o el
-//! servidor en marcha. Pasado el margen se suelta (SIGHUP, ver `Drop for Pane`) y queda una foto
-//! de lo que se veía en cada terminal: deshacer reabre entonces la distribución, las carpetas y la
-//! salida, y reanuda la conversación de los agentes (como al recuperar la sesión). Los agentes en
-//! marcha se archivan al soltarlos, no al cerrar (`archive_on_close` se los salta): si se deshace
-//! a tiempo, no pasan por el archivo.
+//! Closed items do not die immediately: their processes stay alive for `LIVE` (as in iTerm2),
+//! outside the tab list, and undoing within that window brings them back intact—mid-turn agent or
+//! running server included. Once the grace period expires, they are dropped (SIGHUP, see
+//! `Drop for Pane`), leaving a snapshot of each terminal's screen: undoing then reopens the layout,
+//! directories, and output, and resumes agent conversations (as on session restore). Running agents
+//! are archived when dropped rather than on close (`archive_on_close` skips them), so undoing in
+//! time avoids archiving them.
 
 use super::sessionglue::kind_of;
 use super::*;
@@ -18,59 +18,58 @@ use crate::restore::{self, BlockState, NodeState, Restored, TabState};
 use crate::smart::SmartPane;
 use crate::webpane::WebPane;
 
-/// Lo que siguen vivos los procesos de lo cerrado.
+/// How long processes of closed items stay alive.
 const LIVE: Duration = Duration::from_secs(5);
-/// Cuántos cierres se pueden deshacer.
+/// Maximum number of closed items retained for undo.
 const KEEP: usize = 10;
 
-/// Lo cerrado a mano, del más antiguo al último (de todas las ventanas).
+/// Manually closed items, oldest to newest (across all windows).
 #[derive(Default)]
 pub(super) struct Closed {
     list: Vec<Gone>,
 }
 
-/// Una pestaña o una tarjeta cerrada.
+/// A closed tab or card.
 struct Gone {
     spot: Spot,
-    /// La pestaña tal como estaba al cerrar (con la tarjeta, si solo se cerró esa).
+    /// The tab as it was on close (including the card if only that card was closed).
     root: Root,
     focused: usize,
     maximized: Option<usize>,
-    /// Los paneles cerrados, en el orden de las hojas de `shape`.
+    /// Closed pane ids, in the leaf order of `shape`.
     ids: Vec<usize>,
-    /// Su forma: el árbol, la carpeta de cada terminal, la página de cada navegador…
+    /// Layout shape: tree, each terminal's directory, each browser's URL…
     shape: TabState,
-    /// Hasta cuándo siguen vivos sus procesos (`None`: ya solo queda la foto).
+    /// Deadline until processes stay alive (`None`: only the snapshot remains).
     until: Option<Instant>,
-    /// Sus terminales y pantallas de inicio mientras siguen vivos.
+    /// Terminals and start screens while still alive.
     panes: HashMap<usize, Pane>,
     homes: HashMap<usize, Home>,
-    /// La foto, por hoja: lo que se veía en el terminal y sus bloques.
+    /// Per-leaf snapshot: visible terminal output and its blocks.
     shots: HashMap<usize, (Vec<u8>, Vec<BlockState>)>,
-    /// Por hoja, el agente que se archivó al soltarlo.
+    /// Per-leaf archived agent id created on drop.
     archived: HashMap<usize, u64>,
-    /// Cuándo se cerró (segundos desde 1970), para el aviso de la foto.
+    /// Close timestamp (Unix seconds), used for the restore banner.
     at: u64,
 }
 
-/// Dónde estaba lo cerrado.
+/// Where the closed item lived.
 enum Spot {
-    /// Una pestaña entera, en ese sitio de la barra, y su `uid`: vuelve con el mismo, así las
-    /// tarjetas que se cerraron de ella antes vuelven a ella.
+    /// A full tab at this bar index, with its `uid` so cards closed from it earlier can return to it.
     Tab(usize, u64),
-    /// Una tarjeta de la pestaña `tab` (su `uid`), que quedó como `after`; estaba junto a
-    /// `beside` (panel, en fila, iba antes) o flotaba (`float`).
+    /// A card from tab `tab` (`uid`), which was left with layout `after`; it sat next to `beside`
+    /// (neighbor pane, horizontal split, was before) or floated (`float`).
     Card { tab: u64, after: Root, beside: Option<(usize, bool, bool)>, float: Option<Float> },
 }
 
 impl Closed {
-    /// El panel `id` está cerrado pero sigue vivo, por si se deshace.
+    /// Whether pane `id` is closed yet still alive for undo.
     pub(super) fn holds(&self, id: usize) -> bool {
         self.list.iter().any(|g| g.until.is_some() && g.ids.contains(&id))
     }
 
-    /// Un terminal (y su pantalla de inicio) que se suelta al cerrarlo: si es de algo cerrado que
-    /// sigue vivo, se queda ahí; si no, se suelta (y su shell recibe SIGHUP).
+    /// Take ownership of a terminal (and its start screen) being closed: keep it if it belongs to a
+    /// still-live closed entry; otherwise drop it (sending SIGHUP to its shell).
     pub(super) fn adopt(&mut self, id: usize, pane: Option<Pane>, home: Option<Home>) {
         let Some(g) = self.list.iter_mut().find(|g| g.until.is_some() && g.ids.contains(&id)) else { return };
         if let Some(p) = pane {
@@ -82,12 +81,12 @@ impl Closed {
     }
 }
 
-/// Las hojas de `t` en orden: las del árbol y luego las que flotan (como `Root::panes`).
+/// Leaves of `t` in order: tree leaves first, then floating panes (matching `Root::panes`).
 fn leaf_states(t: &TabState) -> Vec<&NodeState> {
     t.nodes.iter().filter(|n| n.kind != "split").chain(t.floats.iter().map(|f| &f.node)).collect()
 }
 
-/// El panel junto al que estaba `id` en el árbol: (panel, en fila, `id` iba antes).
+/// Neighbor pane next to `id` in the tree: (pane, horizontal, `id` came before).
 fn beside(n: &Node, id: usize) -> Option<(usize, bool, bool)> {
     let Node::Split { horizontal, a, b, .. } = n else { return None };
     let is = |n: &Node| matches!(n, Node::Leaf { id: x, .. } if *x == id);
@@ -103,7 +102,7 @@ fn beside(n: &Node, id: usize) -> Option<(usize, bool, bool)> {
     beside(a, id).or_else(|| beside(b, id))
 }
 
-/// `r` con el panel `old` llamado `new`.
+/// Return `r` with pane `old` renamed to `new`.
 fn renamed(mut r: Root, old: usize, new: usize) -> Root {
     if old != new {
         r.tree.replace(old, new);
@@ -119,7 +118,7 @@ fn blank() -> Restored {
 }
 
 impl App {
-    /// ⌘W, la × de una tarjeta: cierra el panel `id` de la ventana actual (se puede deshacer).
+    /// ⌘W or card ×: close pane `id` in the current window (undoable).
     pub(super) fn close_pane_by_hand(&mut self, id: usize) {
         if !self.can_close_terminal(id) {
             return;
@@ -129,7 +128,7 @@ impl App {
         self.close_pane(id);
     }
 
-    /// ⇧⌘W, la × de una pestaña: la cierra (se puede deshacer).
+    /// ⇧⌘W or tab ×: close the tab (undoable).
     pub(super) fn close_tab_by_hand(&mut self, ti: usize) {
         if ti >= self.tabs.len() || !self.can_close_last_tab() {
             return;
@@ -138,10 +137,10 @@ impl App {
         self.close_tab(ti);
     }
 
-    /// Apunta la tarjeta `id` antes de cerrarla. Si con ella se va la pestaña (era lo único, o lo
-    /// que queda no se queda solo: `close_orphan_tab`), apunta la pestaña entera.
+    /// Record card `id` before closing it. If closing it also closes the tab (it was the last pane,
+    /// or the remaining panes cannot stay alone: `close_orphan_tab`), record the whole tab instead.
     fn remember_pane(&mut self, id: usize) {
-        // Una pantalla de inicio sin usar no tiene nada que recuperar.
+        // An unused start screen has nothing to recover.
         if self.homes.contains_key(&id) {
             return;
         }
@@ -204,8 +203,8 @@ impl App {
         }
     }
 
-    /// Suelta lo cerrado `g` (se le acabó el margen, su shell ha terminado o midterm se cierra):
-    /// archiva sus agentes en marcha como al cerrar, toma la foto de sus terminales y los cierra.
+    /// Drop live closed entry `g` (grace period expired, its shell exited, or midterm is closing):
+    /// archive running agents as on close, snapshot its terminals, and release them.
     fn let_go(&mut self, mut g: Gone) -> Gone {
         if g.until.take().is_none() {
             return g;
@@ -217,7 +216,7 @@ impl App {
             }
         }
         g.homes.clear();
-        // Vuelven un momento a `panes` para archivarlos (ver `archive_snapshot`).
+        // Temporarily put them back into `panes` to archive them (see `archive_snapshot`).
         let live: Vec<usize> = panes.keys().copied().collect();
         self.panes.extend(panes);
         for (pane, n) in self.archive_on_close(&live) {
@@ -228,8 +227,8 @@ impl App {
         let leaves = leaf_states(&g.shape);
         for (k, id) in g.ids.iter().enumerate() {
             let Some(p) = self.panes.remove(id) else { continue };
-            // Lo que se va a reanudar vuelve a contarse solo: su bloque no se guarda.
-            let resume = leaves.get(k).is_some_and(|n| n.claude.is_some())
+            // Resumed agents re-render themselves: skip saving their block.
+            let resume = leaves.get(k).is_some_and(|n| n.resume().is_some())
                 || self.archived_command(g.archived.get(&k).copied()).is_some();
             let shot = restore::capture(&mut p.shared.lock(), resume);
             g.shots.insert(k, shot);
@@ -237,14 +236,14 @@ impl App {
         g
     }
 
-    /// Un panel cerrado que aún se dibuja mientras se va: se queda fuera de la animación.
+    /// Take a closing pane that is still animating out, removing it from the fade-out list.
     fn take_dying(&mut self, id: usize) -> (Option<Pane>, Option<Home>) {
         let Some(i) = self.dying.iter().position(|d| d.id == id) else { return (None, None) };
         let d = self.dying.remove(i);
         (d.pane, d.home)
     }
 
-    /// La orden para reanudar el agente archivado `id`, si sigue en el archivo.
+    /// Resume command for archived agent `id`, if it is still in the archive.
     fn archived_command(&self, id: Option<u64>) -> Option<String> {
         let id = id?;
         self.archive.entries.iter().find(|e| e.id == id)?.command()
@@ -256,7 +255,7 @@ impl App {
         self.closed.list.insert(i, g);
     }
 
-    /// Suelta lo cerrado cuyo margen ha pasado. Devuelve cuándo toca el siguiente.
+    /// Release any closed entries whose grace period has expired. Returns the next deadline.
     pub(super) fn closed_tick(&mut self) -> Option<Instant> {
         let now = Instant::now();
         for i in 0..self.closed.list.len() {
@@ -267,30 +266,30 @@ impl App {
         self.closed.list.iter().filter_map(|g| g.until).min()
     }
 
-    /// La shell del panel `id`, cerrado pero vivo, ha terminado: ya no hay nada vivo que devolver.
+    /// The shell of a still-live closed pane `id` has exited: nothing live left to restore.
     pub(super) fn closed_exited(&mut self, id: usize) {
         if let Some(i) = self.closed.list.iter().position(|g| g.until.is_some() && g.ids.contains(&id)) {
             self.let_go_at(i);
         }
     }
 
-    /// Al salir de midterm: lo cerrado que sigue vivo se suelta ya (sus agentes, al archivo).
+    /// On midterm exit: immediately release all live closed entries (archiving their agents).
     pub(super) fn flush_closed(&mut self) {
         for i in 0..self.closed.list.len() {
             self.let_go_at(i);
         }
     }
 
-    /// ⌘Z (Edición › Deshacer): el último cierre, si el ratón está sobre la franja de las pestañas
-    /// (la misma que enseña la barra en la pantalla inicial, `show_top_tools`). Seguidos, van
-    /// reabriendo los anteriores.
+    /// ⌘Z (Edit › Undo): reopen the last closed item when the mouse is over the tab strip (the same
+    /// region that reveals top controls on the start screen, `show_top_tools`). Repeated presses
+    /// keep reopening older entries.
     pub(super) fn undo_close(&mut self) -> bool {
         let Some(g) = &self.gfx else { return false };
         let over_tabs = !self.mouse.outside && self.mouse.pos.1 < draw::bar_height(&g.fonts, g.scale) * 1.4;
         over_tabs && self.reopen_closed()
     }
 
-    /// Deshace el último cierre, en la ventana actual. false si no había nada que deshacer.
+    /// Undo the last close in the current window. Returns false if there is nothing to reopen.
     pub(super) fn reopen_closed(&mut self) -> bool {
         if self.gfx.is_none() {
             return false;
@@ -304,8 +303,8 @@ impl App {
         ok
     }
 
-    /// Lo cerrado aún vivo vuelve tal cual: sus terminales y pantallas de inicio; las páginas y los
-    /// paneles inteligentes se vuelven a crear (con los mismos ids).
+    /// Restore a still-live closed entry intact: its terminals and start screens; web and smart
+    /// panes are recreated with the same ids.
     fn reopen_live(&mut self, mut g: Gone) -> bool {
         let leaves = leaf_states(&g.shape);
         let mut back = Vec::new();
@@ -351,8 +350,8 @@ impl App {
         }
     }
 
-    /// Lo cerrado que ya se soltó vuelve de su foto: terminales nuevos con lo que se veía, un aviso
-    /// de cuándo se cerró y la conversación de sus agentes reanudada.
+    /// Restore a dropped closed entry from its snapshot: new terminals with the saved screen, a
+    /// banner noting when it was closed, and resumed agent conversations.
     fn reopen_shot(&mut self, mut g: Gone) -> bool {
         let when = restore::local_time(g.at, i18n::t(S::SessionDate));
         let text = i18n::tf(S::ClosedRestored, &[&when]);
@@ -361,7 +360,7 @@ impl App {
         for (k, n) in leaves.iter().enumerate() {
             let (mut screen, mut blocks) = g.shots.remove(&k).unwrap_or_default();
             let run = match g.archived.get(&k).copied() {
-                // Si ya se recuperó del archivo (o se borró), no se reanuda otra vez.
+                // If already restored from the archive (or deleted), don't resume it again.
                 Some(id) => {
                     let cmd = self.archived_command(Some(id));
                     if cmd.is_some() {
@@ -369,9 +368,7 @@ impl App {
                     }
                     cmd
                 },
-                None => {
-                    n.claude.as_deref().filter(|id| restore::valid_id(id)).map(|id| format!(" claude --resume {id}"))
-                },
+                None => n.resume(),
             };
             let banner = (!screen.is_empty()).then(|| restore::add_banner(&mut screen, &mut blocks, &text));
             gifts.push(Some(Restored { screen, blocks, run, banner }));
@@ -393,7 +390,7 @@ impl App {
                 if !here {
                     self.clear_blank_start();
                 }
-                // Una página o un panel inteligente no necesitan nada más; un terminal, su foto.
+                // Web and smart panes need nothing else; terminals restore from their snapshot.
                 let id = if n.kind == "web" || kind_of(&n.kind).is_some() {
                     let id = self.next_id;
                     self.next_id += 1;
@@ -413,9 +410,9 @@ impl App {
         }
     }
 
-    /// Vuelve a poner la tarjeta `id` (antes `old`) en la pestaña `tab`: como estaba si la pestaña
-    /// no ha cambiado desde que se cerró (`after`); si no, junto a su vecino o flotando donde
-    /// flotaba. Sin la pestaña, en una nueva.
+    /// Reinsert card `id` (formerly `old`) into tab `tab`: restore the original layout if the tab
+    /// has not changed since close (`after`); otherwise place it next to its neighbor or floating
+    /// where it used to float. If the tab is gone, open it in a new tab.
     #[allow(clippy::too_many_arguments)]
     fn put_card(
         &mut self,
@@ -464,7 +461,7 @@ impl App {
         true
     }
 
-    /// Pone `tab` en el sitio `index` de la barra (o al final) y la deja como activa.
+    /// Insert `tab` at `index` in the tab bar (or at the end) and make it active.
     fn insert_tab(&mut self, index: usize, tab: Tab) {
         let i = index.min(self.tabs.len());
         self.tabs.insert(i, tab);
@@ -479,8 +476,7 @@ impl App {
         self.select_tab(i);
     }
 
-    /// Lo que dejó al cerrar lo último (una pantalla de inicio en blanco) deja su sitio a lo que
-    /// vuelve.
+    /// Replace a blank start screen left behind after closing the last item with the restored one.
     fn clear_blank_start(&mut self) {
         if self.tabs.len() != 1 || !self.home_only_tab(0) {
             return;

@@ -1,4 +1,4 @@
-//! Configuración (TOML) y temas.
+//! Configuration (TOML) and themes.
 
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -9,80 +9,80 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// Idioma de la interfaz: "en" (por defecto) o "es". Ver `i18n`.
+    /// Interface language: "en" or "es". Defaults to the system language. See `i18n`.
     pub language: String,
-    /// Familia de la fuente. Por defecto, Hack en macOS y Linux o Cascadia Mono y Consolas en Windows.
+    /// Font family. Defaults to Hack on macOS and Linux, or Cascadia Mono and Consolas on Windows.
     pub font_family: Option<String>,
-    /// Tamaño en puntos.
+    /// Font size in points.
     pub font_size: f32,
-    /// Multiplicador del alto de línea (1.0 = el de la fuente).
+    /// Line height multiplier (1.0 = font's own height).
     pub line_height: f32,
-    /// Margen interior de cada panel, en puntos.
+    /// Inner padding of each pane, in points.
     pub padding: f32,
-    /// Líneas de historial por panel (la memoria solo se reserva cuando se usan).
+    /// Scrollback lines per pane (memory is only allocated as lines are used).
     pub scrollback: usize,
-    /// "dark" o "light" (Geist de Vercel: «Vercel Dark» / «Vercel Light»).
+    /// "dark" or "light" (Vercel's Geist: "Vercel Dark" / "Vercel Light").
     pub theme: String,
-    /// Qué tecla Option actúa como Alt/Meta: "none", "left", "right" o "both".
-    /// Con teclado español conviene "none" (Option escribe @ # | \ [ ] { } ~).
+    /// Which Option key acts as Alt/Meta: "none", "left", "right", or "both".
+    /// For Spanish keyboards "none" is recommended (Option types @ # | \ [ ] { } ~).
     pub option_as_alt: String,
-    /// Shell a lanzar. Por defecto, $SHELL.
+    /// Shell to launch. Defaults to $SHELL.
     pub shell: Option<String>,
-    /// Integración automática con zsh (bloques de comandos).
+    /// Automatic zsh integration (command blocks).
     pub shell_integration: bool,
-    /// "midterm": prompt propio con chips (carpeta, rama y cambios de git).
-    /// "shell": el de tu configuración (starship, p10k…). Se aplica en los paneles nuevos.
+    /// "midterm": built-in prompt with chips (folder, git branch, and git status).
+    /// "shell": your own prompt setup (starship, p10k…). Applied to new panes.
     pub prompt: String,
-    /// Atenuar los paneles que no tienen el foco.
+    /// Dim unfocused panes.
     pub dim_inactive_panes: bool,
-    /// Copiar automáticamente al seleccionar.
+    /// Automatically copy text on selection.
     pub copy_on_select: bool,
-    /// Lectura del portapapeles por programas de la terminal (`OSC 52`): "ask", "allow" o "deny".
+    /// Clipboard reads by terminal programs (`OSC 52`): "ask", "allow", or "deny".
     pub clipboard_read: String,
-    /// ↑ en el prompt abre el menú de historial (necesita la integración con zsh).
+    /// ↑ at the prompt opens the history menu (requires zsh integration).
     pub history_menu: bool,
-    /// Sugerencia semitransparente del historial mientras escribes; ⇥ o → la aceptan (zsh).
+    /// Semitransparent history suggestion while typing; ⇥ or → accepts it (zsh).
     pub autosuggest: bool,
-    /// Vista previa de ficheros al pasar el ratón por una ruta.
+    /// File preview when hovering over a path.
     pub file_preview: bool,
-    /// "block", "beam" o "underline".
+    /// "block", "beam", or "underline".
     pub cursor_style: String,
-    /// "theme": el color propio de cada tema. O un color "#rrggbb" / "#rgb" para todos.
+    /// "theme": each theme's own color. Or a "#rrggbb" / "#rgb" color for all themes.
     pub cursor_color: String,
-    /// El cursor parpadea con un fundido suave (salvo que el programa lo pida fijo).
+    /// Cursor blinks with a smooth fade (unless the program requests a steady cursor).
     pub cursor_blink: bool,
-    /// Animaciones de la interfaz. Con false, ninguna: ni transiciones ni fundidos, hover,
-    /// títulos que se deslizan o la apertura de las ventanas (ver `anim::off`); el cursor
-    /// parpadea sin fundido. Los indicadores de actividad siguen girando: son un estado.
+    /// UI animations. When false, none: no transitions, fades, hover effects, sliding titles,
+    /// or window open animations (see `anim::off`); the cursor blinks without fading.
+    /// Activity spinners still spin since they indicate live state.
     pub animations: bool,
-    /// Avisar (rebote en el Dock) cuando termina un comando largo sin la ventana enfocada.
+    /// Notify (Dock bounce) when a long command finishes while the window is unfocused.
     pub notify_after_secs: f32,
-    /// Aviso de macOS cuando un agente (Claude Code…) te necesita o termina con la app en
-    /// segundo plano. Con la app delante, el aviso sale dentro de la ventana.
+    /// macOS notification when an agent (Claude Code…) needs you or finishes while the app is
+    /// in the background. When the app is in front, the notification appears inside the window.
     pub agent_notifications: bool,
-    /// Consultar las cuentas y cuotas de los agentes para la barra lateral, por separado de MCP y las actualizaciones.
+    /// Query agent accounts and quotas for the sidebar, independent of MCP and updates.
     pub agent_quotas: bool,
-    /// Cada pocas horas, en segundo plano, cada agente instalado se actualiza con su propia
-    /// orden (`claude update`, `codex update`…). Ver `updates`.
+    /// Every few hours, in the background, each installed agent updates via its own command
+    /// (`claude update`, `codex update`…). See `updates`.
     pub update_agents: bool,
-    /// Buscar versiones nuevas de Midterm en GitHub al abrir y cada pocas horas.
+    /// Check GitHub for new Midterm releases on startup and every few hours.
     pub check_updates: bool,
-    /// Herramientas de midterm para los agentes (ver `mcp`): el socket y registrarse solo en los
-    /// agentes instalados (`mcpsetup`).
+    /// Midterm tools for agents (see `mcp`): the socket and registering only with installed
+    /// agents (`mcpsetup`).
     pub agent_tools: bool,
-    /// Al salir se guardan las ventanas (y su sitio), las pestañas, los paneles y lo que se veía
-    /// en cada terminal, y al abrir se recupera todo; las conversaciones de Claude Code se reanudan.
+    /// On quit, save windows (and their positions), tabs, panes, and visible terminal contents,
+    /// restoring everything on launch; Claude Code conversations resume.
     pub restore_session: bool,
-    /// Opacidad del fondo de la ventana (0.3–1.0).
+    /// Window background opacity (0.3–1.0).
     pub background_opacity: f32,
-    /// Desenfocar lo que hay detrás de la ventana cuando el fondo es translúcido.
+    /// Blur what is behind the window when the background is translucent.
     pub background_blur: bool,
-    /// Modo directo, para vídeos y directos: tapa los secretos (claves de API, valores de un
-    /// .env, claves privadas), usa `stream_font_size` y enseña las teclas que pulsas.
+    /// Stream mode, for videos and livestreams: masks secrets (API keys, .env values, private
+    /// keys), uses `stream_font_size`, and shows pressed keys.
     pub stream_mode: bool,
-    /// Con el modo directo, enseñar las teclas que pulsas (el visor de abajo en el centro).
+    /// With stream mode, display pressed keys (the overlay at bottom center).
     pub stream_keys: bool,
-    /// Tamaño del texto con el modo directo, en puntos (en lugar de `font_size`).
+    /// Text size in stream mode, in points (replaces `font_size`).
     pub stream_font_size: f32,
     pub colors: ColorOverrides,
 }
@@ -95,14 +95,26 @@ pub struct ColorOverrides {
     pub cursor: Option<String>,
     pub selection: Option<String>,
     pub accent: Option<String>,
-    /// 16 colores ANSI (normal 0‑7 + brillantes 8‑15).
+    /// 16 ANSI colors (normal 0‑7 + bright 8‑15).
     pub palette: Option<Vec<String>>,
+}
+
+/// System language if midterm supports it; otherwise English. Default when none is chosen.
+fn system_language() -> &'static str {
+    static LANG: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
+    LANG.get_or_init(|| language_of(crate::os::ui_locale().as_deref()))
+}
+
+/// Midterm language for a locale like `es_ES`, `es-419`, or `es_ES.UTF-8`.
+fn language_of(locale: Option<&str>) -> &'static str {
+    let locale = locale.and_then(|l| l.split(['.', '@']).next()).unwrap_or_default();
+    crate::i18n::Lang::from_id(locale).id()
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            language: "en".into(),
+            language: system_language().into(),
             font_family: None,
             font_size: 13.0,
             line_height: 1.05,
@@ -188,17 +200,23 @@ stream_font_size = 18.0   # text size while stream_mode is on
 #            "#8f8f8f", "#fe7573", "#83e293", "#ffc983", "#97c9fe", "#d7a4ff", "#4be6d3", "#ffffff"]
 "##;
 
-/// La primera edición desde Preferencias y la apertura manual crean la misma plantilla.
+/// First edit from Preferences and manual opening create the same template, using the language
+/// currently being displayed.
 pub fn default_text() -> String {
+    template(system_language())
+}
+
+fn template(language: &str) -> String {
+    let text = DEFAULT_CONFIG.replacen("language = \"en\"", &format!("language = \"{language}\""), 1);
     #[cfg(windows)]
-    return DEFAULT_CONFIG
+    return text
         .replace(
             "# shell = \"/bin/zsh\"",
             "# shell = \"pwsh\"  # powershell, cmd, git-bash, wsl, wsl:Ubuntu or an absolute .exe path",
         )
         .replace("command blocks in zsh and bash", "command blocks in PowerShell and Git Bash");
     #[cfg(unix)]
-    DEFAULT_CONFIG.to_owned()
+    text
 }
 
 pub fn config_dir() -> PathBuf {
@@ -215,8 +233,8 @@ pub fn config_path() -> PathBuf {
     config_dir().join("config.toml")
 }
 
-/// Datos de Midterm en `~/Library/Application Support/midterm` en macOS,
-/// `~/.local/share/midterm` (XDG) en Linux y `%LOCALAPPDATA%\midterm` en Windows.
+/// Midterm data in `~/Library/Application Support/midterm` on macOS,
+/// `~/.local/share/midterm` (XDG) on Linux, and `%LOCALAPPDATA%\midterm` on Windows.
 pub fn data_dir() -> PathBuf {
     platform::data_dir()
 }
@@ -231,7 +249,7 @@ pub fn config_mtime() -> Option<SystemTime> {
 
 const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 
-/// El arranque y Preferencias leen el fichero en el hilo de la interfaz.
+/// Startup and Preferences read the file on the UI thread.
 pub fn read_text(path: &std::path::Path) -> std::io::Result<String> {
     use std::io::{ErrorKind, Read};
     let mut options = std::fs::File::options();
@@ -242,7 +260,7 @@ pub fn read_text(path: &std::path::Path) -> std::io::Result<String> {
         options.custom_flags(libc::O_NONBLOCK);
     }
     let f = match options.open(path) {
-        // Un enlace roto a los dotfiles no es un perfil nuevo. No restablecer permisos por defecto.
+        // A broken symlink to dotfiles is not a fresh profile. Do not reset default permissions.
         Err(e) if e.kind() == ErrorKind::NotFound && path.is_symlink() => {
             return Err(std::io::Error::new(ErrorKind::InvalidData, "missing symlink target"));
         },
@@ -260,8 +278,8 @@ pub fn read_text(path: &std::path::Path) -> std::io::Result<String> {
     Ok(text)
 }
 
-/// Nunca exponer un TOML vacío mientras lo leen los agentes en segundo plano.
-/// Si el usuario enlaza sus dotfiles se sustituye el destino, no el enlace.
+/// Never expose an empty TOML while background agents are reading it.
+/// If the user symlinks their dotfiles, replace the target rather than the symlink.
 pub(crate) fn replace_text(path: &std::path::Path, previous: Option<&str>, new: &str) -> std::io::Result<()> {
     use std::io::{ErrorKind, Write};
     if new.len() as u64 > MAX_CONFIG_BYTES {
@@ -290,18 +308,18 @@ pub(crate) fn replace_text(path: &std::path::Path, previous: Option<&str>, new: 
     Ok(())
 }
 
-/// Con 9 pt la primera columna queda bajo el icono de la cabecera.
+/// At 9 pt the first column aligns under the header icon.
 pub const MIN_PADDING: f32 = 9.0;
 
 impl Config {
-    /// Margen del texto en píxeles. Es independiente del proceso para que detectar un agente
-    /// no redimensione el PTY ni recoloque las líneas que ya se veían.
+    /// Text margin in pixels. Independent of the running process so detecting an agent
+    /// does not resize the PTY or reflow lines already on screen.
     pub fn grid_pad(&self, scale: f32) -> f32 {
         (self.padding * scale).round()
     }
 
-    /// Si no existe se usan los valores por defecto. Un error no debe volver
-    /// a activar integraciones que el usuario pudo haber deshabilitado.
+    /// Uses defaults if the file does not exist. An error must not re-enable
+    /// integrations the user may have disabled.
     pub fn load() -> (Config, Option<String>) {
         Self::from_file(read_text(&config_path()))
     }
@@ -329,7 +347,7 @@ impl Config {
         }
     }
 
-    /// Crea el fichero con los valores por defecto si no existe.
+    /// Creates the file with default values if it does not exist.
     pub fn ensure_file() -> PathBuf {
         let path = config_path();
         if !path.exists() {
@@ -338,7 +356,7 @@ impl Config {
         path
     }
 
-    /// Tamaño del texto sin el zoom de ⌘+ y ⌘-: el del modo directo si está activo.
+    /// Text size without ⌘+ / ⌘- zoom: uses stream mode size when active.
     pub fn text_size(&self) -> f32 {
         if self.stream_mode {
             self.stream_font_size
@@ -347,7 +365,7 @@ impl Config {
         }
     }
 
-    /// Si se enseñan las teclas pulsadas: modo directo con `stream_keys`.
+    /// Whether pressed keys are displayed: stream mode with `stream_keys`.
     pub fn show_keys(&self) -> bool {
         self.stream_mode && self.stream_keys
     }
@@ -373,7 +391,7 @@ impl Color {
         Color([r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0])
     }
 
-    /// "#rrggbb" o la forma corta "#rgb".
+    /// "#rrggbb" or the short form "#rgb".
     pub fn hex(s: &str) -> Option<Color> {
         let s = s.trim().trim_start_matches('#');
         let long: String;
@@ -389,13 +407,13 @@ impl Color {
         Some(Color::rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
     }
 
-    /// Luminancia relativa (WCAG).
+    /// Relative luminance (WCAG).
     fn luminance(self) -> f32 {
         let l = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
         0.2126 * l(self.0[0]) + 0.7152 * l(self.0[1]) + 0.0722 * l(self.0[2])
     }
 
-    /// Relación de contraste (WCAG), de 1 a 21.
+    /// Contrast ratio (WCAG), from 1 to 21.
     fn contrast(self, other: Color) -> f32 {
         let (a, b) = (self.luminance(), other.luminance());
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
@@ -428,7 +446,7 @@ pub struct Theme {
     pub cursor_text: Color,
     pub selection: Color,
     pub ansi: [Color; 16],
-    // Interfaz
+    // UI
     pub chrome: Color,
     pub chrome_hover: Color,
     pub border: Color,
@@ -453,11 +471,11 @@ impl Theme {
         if let Some(c) = o.foreground.as_deref().and_then(Color::hex) {
             t.fg = c;
         }
-        // `cursor_color` manda sobre `[colors] cursor` (que se sigue aceptando).
+        // `cursor_color` takes precedence over `[colors] cursor` (which is still accepted).
         let cursor = Some(cfg.cursor_color.as_str()).filter(|c| !c.trim().eq_ignore_ascii_case("theme"));
         if let Some(c) = cursor.or(o.cursor.as_deref()).and_then(Color::hex) {
             t.cursor = c;
-            // El texto bajo el cursor de bloque: fondo o texto del tema, el que mejor se lea.
+            // Text under a block cursor: theme background or foreground, whichever contrasts better.
             t.cursor_text = if c.contrast(t.bg) >= c.contrast(t.fg) { t.bg } else { t.fg };
         }
         if let Some(c) = o.selection.as_deref().and_then(Color::hex) {
@@ -476,12 +494,12 @@ impl Theme {
         t
     }
 
-    /// Borde de lo seleccionado: la pestaña activa y la tarjeta con el foco llevan el mismo.
+    /// Border for selected items: the active tab and the focused card share the same color.
     pub fn selected_border(&self) -> Color {
         self.border.mix(self.fg, 0.35)
     }
 
-    /// Geist — «Vercel Dark» (https://vercel.com/geist/terminal).
+    /// Geist — "Vercel Dark" (https://vercel.com/geist/terminal).
     pub fn dark() -> Theme {
         let h = |s| Color::hex(s).unwrap();
         Theme {
@@ -521,7 +539,7 @@ impl Theme {
         }
     }
 
-    /// Geist — «Vercel Light» (https://vercel.com/geist/terminal).
+    /// Geist — "Vercel Light" (https://vercel.com/geist/terminal).
     pub fn light() -> Theme {
         let h = |s| Color::hex(s).unwrap();
         Theme {
@@ -561,7 +579,7 @@ impl Theme {
         }
     }
 
-    /// Color de la paleta de 256 colores (sin aplicar sobrescrituras OSC 4).
+    /// Color from the 256-color palette (without OSC 4 overrides).
     pub fn indexed(&self, i: u8) -> Color {
         match i {
             0..=15 => self.ansi[i as usize],
@@ -591,6 +609,33 @@ mod tests {
         assert_eq!(cfg.font_size, 13.0);
         assert!(cfg.shell_integration);
         assert!(cfg.update_agents && cfg.agent_tools && cfg.agent_quotas && cfg.check_updates);
+    }
+
+    #[test]
+    fn the_system_language_is_used_until_one_is_chosen() {
+        for (locale, lang) in [
+            (Some("es_ES"), "es"),
+            (Some("es-419"), "es"),
+            (Some("es_MX.UTF-8"), "es"),
+            (Some("es"), "es"),
+            (Some("en_ES"), "en"),
+            (Some("fr_FR"), "en"),
+            (Some("est_EE"), "en"),
+            (Some("C.UTF-8"), "en"),
+            (Some(""), "en"),
+            (None, "en"),
+        ] {
+            assert_eq!(language_of(locale), lang, "{locale:?}");
+        }
+        for lang in ["en", "es"] {
+            // The written template pins the active language, and the chosen value overrides the system.
+            let (cfg, err) = Config::from_file(Ok(template(lang)));
+            assert!(err.is_none());
+            assert_eq!(cfg.language, lang);
+            let (cfg, _) = Config::from_file(Ok(format!("language = \"{lang}\"")));
+            assert_eq!(cfg.language, lang);
+        }
+        assert_eq!(Config::from_file(Ok("font_size = 14.0".into())).0.language, system_language());
     }
 
     #[test]
@@ -694,20 +739,20 @@ mod tests {
         let with = |theme: &str, cursor: &str| {
             Theme::from_config(&Config { theme: theme.into(), cursor_color: cursor.into(), ..Config::default() })
         };
-        // "theme": cada tema con el suyo.
+        // "theme": each theme uses its own.
         assert_eq!(with("dark", "theme").cursor.to_rgb(), Color::hex("#0099ff").unwrap().to_rgb());
         assert_eq!(with("nord", "theme").cursor.to_rgb(), Color::hex("#d8dee9").unwrap().to_rgb());
         assert_eq!(with("light", "theme").cursor.to_rgb(), Color::hex("#24292f").unwrap().to_rgb());
-        // Uno a medida vale para todos los temas, también en forma corta.
+        // A custom color applies to every theme, including short hex form.
         let pink = with("nord", "#f0f");
         assert_eq!(pink.cursor.to_rgb(), Rgb { r: 255, g: 0, b: 255 });
-        // Blanco sobre el tema claro: el texto del cursor de bloque pasa a ser el oscuro.
+        // White on the light theme: block cursor text switches to the dark foreground.
         let white = with("light", "#ffffff");
         assert_eq!(white.cursor_text.to_rgb(), white.fg.to_rgb());
         assert_eq!(with("dark", "#ffffff").cursor_text.to_rgb(), Rgb { r: 0, g: 0, b: 0 });
-        // Un valor que no es un color se ignora.
+        // A non-color value is ignored.
         assert_eq!(with("dark", "azul").cursor.to_rgb(), Color::hex("#0099ff").unwrap().to_rgb());
-        // `[colors] cursor` sigue funcionando si `cursor_color` es "theme".
+        // `[colors] cursor` still works when `cursor_color` is "theme".
         let mut cfg = Config::default();
         cfg.colors.cursor = Some("#00ff00".into());
         assert_eq!(Theme::from_config(&cfg).cursor.to_rgb(), Rgb { r: 0, g: 255, b: 0 });

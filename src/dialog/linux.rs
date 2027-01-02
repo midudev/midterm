@@ -1,18 +1,18 @@
-//! Linux: el diálogo de quien lo tenga, en otro hilo: `zenity` (GNOME y casi todos), `kdialog`
-//! (KDE) o, si no hay ninguno, el del portal de escritorio por D-Bus no se puede pedir sin una
-//! dependencia más, así que no sale nada. En WSL, `zenity` se instala con `apt install zenity`.
+//! Linux: whichever native dialog is available, run on a background thread: `zenity` (GNOME and
+//! most desktops), `kdialog` (KDE), or nothing if neither is installed (requesting the desktop
+//! portal over D-Bus would require an extra dependency). On WSL, install via `apt install zenity`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use winit::window::Window;
 
-/// Ficheros (varios) o una carpeta, empezando en `dir`. `done` se llama desde otro hilo.
+/// Pick files (multiple) or a folder, starting in `dir`. `done` is called from another thread.
 pub fn pick(_window: Option<&Window>, folder: bool, dir: Option<&Path>, done: impl Fn(Vec<PathBuf>) + Send + 'static) {
     let Some(mut cmd) = command(folder, dir, platform::in_path) else { return };
     let _ = std::thread::Builder::new().name("pick".into()).spawn(move || {
         let Ok(out) = cmd.stdin(Stdio::null()).stderr(Stdio::null()).output() else { return };
-        // Cancelar sale con 1 y sin nada.
+        // Cancelling exits with status 1 and no output.
         if !out.status.success() {
             return;
         }
@@ -23,7 +23,7 @@ pub fn pick(_window: Option<&Window>, folder: bool, dir: Option<&Path>, done: im
     });
 }
 
-/// La orden del diálogo. Las dos separan los ficheros con un salto de línea.
+/// Dialog command. Both tools separate selected files with a newline.
 fn command(folder: bool, dir: Option<&Path>, has: impl Fn(&str) -> bool) -> Option<Command> {
     let start = dir.map(|d| format!("{}/", d.display()));
     if has("zenity") {

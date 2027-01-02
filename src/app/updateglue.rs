@@ -1,6 +1,5 @@
-//! Integración de las actualizaciones de Midterm con la interfaz: búsqueda automática y manual,
-//! botón animado en la barra superior con barra de progreso y tooltip con novedades, y tarjeta de
-//! «Qué hay de nuevo» al estrenar una versión.
+//! UI integration for Midterm app updates: automatic and manual checks, animated top-bar button
+//! with progress fill and changelog tooltip, and the "What's new" card after upgrading.
 
 use std::time::{Duration, Instant};
 
@@ -11,11 +10,11 @@ use crate::font;
 use crate::icons::Icon;
 use crate::renderer::{L_TOP, L_UI};
 
-/// Primera búsqueda tras abrir la app, para no competir con el arranque.
+/// Delay before the first check after launch, so it does not compete with startup.
 const FIRST_CHECK: Duration = Duration::from_secs(10);
-/// Cada cuánto se vuelve a buscar con la app abierta.
+/// Interval between periodic update checks while the app is open.
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
-/// Duración de los 3 latidos al aparecer el botón (como en Midulive).
+/// Duration of the 3 entrance pulses when the button appears (as in Midulive).
 const PULSE_DURATION: Duration = Duration::from_millis(3600);
 
 fn simulated_version() -> Option<Version> {
@@ -27,15 +26,15 @@ fn simulated_version() -> Option<Version> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Phase {
-    /// Sin versión nueva o sin buscar todavía.
+    /// No new version or not checked yet.
     Idle,
-    /// Hay una versión nueva: el botón la ofrece.
+    /// A new version is available and offered by the button.
     Available,
-    /// Descargando y verificando (0.0 ..= 1.0).
+    /// Downloading and verifying (0.0 ..= 1.0).
     Downloading(f32),
-    /// Instalando al cerrar: la app se está reiniciando.
+    /// Installing on exit: the app is restarting.
     Installing,
-    /// Falló la descarga o verificación: el botón permite reintentar.
+    /// Download or verification failed: the button allows retrying.
     Failed(String),
 }
 
@@ -48,7 +47,7 @@ pub(super) struct UpdateState {
     pub(super) appeared: Option<Instant>,
     pub(super) next_check: Option<Instant>,
     pub(super) whats_new: Option<WhatsNewCard>,
-    /// Pid del ayudante que instala la actualización cuando se cierra la app.
+    /// PID of the helper process that installs the update once the app exits.
     pub(super) helper: Option<u32>,
 }
 
@@ -69,12 +68,12 @@ impl Default for UpdateState {
 }
 
 impl UpdateState {
-    /// ¿Puede descargarse e instalarse automáticamente desde la app?
+    /// Whether the update can be downloaded and installed automatically in-app.
     pub(super) fn can_auto_install(&self) -> bool {
         self.blocker.is_none() && self.target.is_some() && self.release.as_ref().is_some_and(|r| r.package.is_some())
     }
 
-    /// ¿El botón acepta clic en el estado actual?
+    /// Whether the update button accepts clicks in the current phase.
     pub(super) fn clickable(&self) -> bool {
         match self.phase {
             Phase::Available | Phase::Failed(_) => self.release.is_some(),
@@ -82,7 +81,7 @@ impl UpdateState {
         }
     }
 
-    /// Texto del botón de la barra superior (`None` si no hay versión nueva).
+    /// Label for the top-bar button (`None` when no update is shown).
     pub(super) fn button_label(&self) -> Option<String> {
         let _ = self.release.as_ref()?;
         Some(match &self.phase {
@@ -115,8 +114,8 @@ impl UpdateState {
     }
 
     fn download_url_for_browser<'a>(&self, release: &'a Release) -> &'a str {
-        // En paquetes del sistema de Linux (apt/dnf/pacman) conviene abrir la página de la
-        // release con todos los formatos e instrucciones; en el resto, el enlace directo si existe.
+        // For Linux system packages (apt/dnf/pacman), open the release page with all formats and
+        // instructions; elsewhere, use the direct download link when available.
         if self.target.as_ref().is_some_and(|t| t.kind == InstallKind::LinuxPackage)
             || self.blocker == Some(S::UpdateBlockerVerifier)
             || release.package.is_none()
@@ -154,8 +153,8 @@ impl WhatsNewCard {
 }
 
 impl App {
-    /// Arranca el sistema de actualizaciones: limpia restos, avisa si falló la instalación
-    /// anterior, comprueba si acabamos de subir de versión y programa la búsqueda periódica.
+    /// Start the update subsystem: clean leftovers, surface any previous install failure, check
+    /// whether we just upgraded, and schedule periodic checks.
     pub(super) fn start_app_updates(&mut self) {
         if cfg!(feature = "bench") {
             return;
@@ -175,7 +174,7 @@ impl App {
                 .spawn(move || appupdate::clean_leftovers(&target));
         }
 
-        // Novedades si acabamos de estrenar versión.
+        // Show release highlights if we just upgraded to a new version.
         if let Some(from) = appupdate::check_upgraded_from().filter(|_| self.cfg.check_updates && target.is_some()) {
             let proxy = self.proxy.clone();
             let to = Version::current();
@@ -185,7 +184,7 @@ impl App {
                         let _ = proxy.send_event(UserEvent::AppUpdate(Event::WhatsNew { from, changes }));
                     },
                     Err(_) => {
-                        // Sin red: reintentar la próxima vez que se abra.
+                        // Offline: retry next time the app launches.
                         appupdate::restore_last_version(&from);
                     },
                     Ok(_) => {},
@@ -193,7 +192,7 @@ impl App {
             });
         }
 
-        // Búsqueda automática: solo en la app instalada, o si se ensaya con MIDTERM_UPDATE_FROM.
+        // Automatic checks: only in an installed app, or when testing with MIDTERM_UPDATE_FROM.
         let forced = simulated_version().is_some();
         if self.cfg.check_updates && (target.is_some() || forced) {
             let delay = if forced { Duration::from_secs(1) } else { FIRST_CHECK };
@@ -211,14 +210,14 @@ impl App {
         }
     }
 
-    /// Busca una versión nueva en GitHub. Con `manual`, avisa también si ya estás al día o si
-    /// falló la consulta.
+    /// Check GitHub for a newer release. With `manual`, also notify if already up to date or if
+    /// the check failed.
     pub(super) fn check_app_updates(&mut self, manual: bool) {
         if self.update.checking || matches!(self.update.phase, Phase::Downloading(_) | Phase::Installing) {
             return;
         }
         self.update.checking = true;
-        // `MIDTERM_UPDATE_FROM=0.1.0` simula esa versión para ensayar actualizaciones.
+        // `MIDTERM_UPDATE_FROM=0.1.0` simulates that version for testing updates.
         let current = simulated_version().unwrap_or_else(Version::current);
         let kind = self.update.target.as_ref().map(|t| t.kind);
         let proxy = self.proxy.clone();
@@ -297,8 +296,8 @@ impl App {
         }
     }
 
-    /// Clic en el botón de la barra superior: descarga e instala (si puede) o abre la descarga en
-    /// el navegador para bajarla en un clic.
+    /// Click handler for the top-bar button: download and install if supported, or open the
+    /// download in the browser for a one-click grab.
     pub(super) fn activate_app_update(&mut self) {
         let Some(release) = self.update.release.clone() else { return };
         if !self.update.can_auto_install() {
@@ -353,7 +352,7 @@ impl App {
         self.update.phase = Phase::Installing;
         self.relayout();
         self.redraw_all();
-        // Cierre limpio: `App::exiting` guarda la sesión y el ayudante instala y reabre Midterm.
+        // Clean exit: `App::exiting` saves the session, then the helper installs and relaunches Midterm.
         self.exit = true;
     }
 
@@ -364,7 +363,7 @@ impl App {
         self.toast(i18n::tf(S::UpdateFailedToast, &[&err]));
     }
 
-    /// Temporizadores de las actualizaciones: próxima consulta periódica y latido inicial del botón.
+    /// Update timers: next periodic check and initial button pulse animation.
     pub(super) fn update_wake(&mut self) -> Option<Instant> {
         let now = Instant::now();
         let mut wake = None;
@@ -385,7 +384,7 @@ impl App {
         wake
     }
 
-    // ───────────────────────── Tarjeta «Qué hay de nuevo» ─────────────────────────
+    // ───────────────────────── "What's new" card ─────────────────────────
 
     pub(super) fn whats_new_key(&mut self, ev: &KeyEvent) {
         if matches!(&ev.logical_key, Key::Named(NamedKey::Escape | NamedKey::Enter)) {
@@ -489,10 +488,10 @@ impl App {
     }
 }
 
-// ───────────────────────── Dibujo del botón y tooltip ─────────────────────────
+// ───────────────────────── Button and tooltip rendering ─────────────────────────
 
-/// Botón píldora animado en la barra superior (como en Midulive): icono de descarga, etiqueta,
-/// relleno de progreso al descargar y 3 latidos suaves al aparecer.
+/// Animated pill button in the top bar (as in Midulive): download icon, label, progress fill while
+/// downloading, and 3 subtle entrance pulses on appearance.
 pub(super) fn draw_bar_button(ctx: &mut Ctx, r: Rect, update: &UpdateState, over: f32, now: Instant) {
     if r.w <= 0.0 {
         return;
@@ -506,7 +505,7 @@ pub(super) fn draw_bar_button(ctx: &mut Ctx, r: Rect, update: &UpdateState, over
     let radius = (r.h / 2.0).round();
     let line = s.round().max(1.0);
 
-    // Latido de entrada (3 pulsos en 3,6 s, como en Midulive).
+    // Entrance pulse (3 beats over 3.6 s, as in Midulive).
     let (appear, glow) = if update.pulse_active(now) {
         let t =
             now.saturating_duration_since(update.appeared.unwrap_or(now)).as_secs_f32() / PULSE_DURATION.as_secs_f32();
@@ -525,14 +524,14 @@ pub(super) fn draw_bar_button(ctx: &mut Ctx, r: Rect, update: &UpdateState, over
         ctx.rounded(L_UI, halo, radius + spread, color.alpha(0.28 * glow));
     }
 
-    // Borde + relleno suave.
+    // Border + subtle fill.
     ctx.rounded(L_UI, r, radius, color.alpha(0.45 * alpha));
     let inner = Rect::new(r.x + line, r.y + line, (r.w - 2.0 * line).max(0.0), (r.h - 2.0 * line).max(0.0));
     let inner_r = (radius - line).max(0.0);
     let fill_a = if enabled { 0.16 + 0.10 * over } else { 0.14 };
     ctx.rounded(L_UI, inner, inner_r, theme.chrome.mix(color, fill_a).alpha(alpha));
 
-    // Progreso de descarga rellenando el botón de izquierda a derecha.
+    // Download progress filling the button from left to right.
     if let Phase::Downloading(frac) = update.phase {
         let frac = frac.clamp(0.0, 1.0);
         let pw = (inner.w * frac).round();
@@ -557,7 +556,7 @@ pub(super) fn draw_bar_button(ctx: &mut Ctx, r: Rect, update: &UpdateState, over
     ctx.text(L_UI, (ix + icon_px + icon_gap).round(), ty, &label, color.alpha(alpha), style);
 }
 
-/// Tooltip multilínea bajo el botón: versión, primeras novedades y qué pasará al pulsarlo.
+/// Multiline tooltip below the button: version, top highlights, and what clicking will do.
 pub(super) fn draw_tooltip(ctx: &mut Ctx, anchor: Rect, update: &UpdateState, win_w: f32) {
     let Some(release) = update.release.as_ref() else { return };
     let theme = ctx.theme;
@@ -622,7 +621,7 @@ pub(super) fn draw_tooltip(ctx: &mut Ctx, anchor: Rect, update: &UpdateState, wi
     }
 }
 
-// ───────────────────────── Dibujo de «Qué hay de nuevo» ─────────────────────────
+// ───────────────────────── "What's new" rendering ─────────────────────────
 
 pub(super) fn draw_whats_new(ctx: &mut Ctx, card: &mut WhatsNewCard, win: (f32, f32), top: f32, now: Instant) {
     let Some(newest) = card.changes.first() else { return };
@@ -650,7 +649,7 @@ pub(super) fn draw_whats_new(ctx: &mut Ctx, card: &mut WhatsNewCard, win: (f32, 
         i18n::t(S::WhatsNewLeadOne).into()
     };
 
-    // Preparamos las líneas visibles de las versiones (limitado al alto de la ventana).
+    // Prepare visible release rows (capped to fit the window height).
     let max_body_h = (win.1 - top - 2.0 * pad - btn_h - 120.0 * s).max(120.0 * s);
     struct Row {
         version: String,
@@ -695,7 +694,7 @@ pub(super) fn draw_whats_new(ctx: &mut Ctx, card: &mut WhatsNewCard, win: (f32, 
     let card_bg = if theme.dark { theme.bg.mix(theme.fg, 0.04) } else { theme.bg };
     ctx.rounded(L_TOP, panel, radius, card_bg);
 
-    // Cabecera y tecla Esc.
+    // Header and Esc key cap.
     let mut cy = y + pad;
     ctx.text(L_TOP, x + pad, cy, &title, theme.fg, BOLD);
     let close_w = ctx.keys_width_in("esc", SMALL);
@@ -709,7 +708,7 @@ pub(super) fn draw_whats_new(ctx: &mut Ctx, card: &mut WhatsNewCard, win: (f32, 
     ctx.text(L_TOP, x + pad, cy, &lead, theme.muted, SMALL);
     cy += small_lh + (14.0 * s).round();
 
-    // Línea de tiempo de versiones.
+    // Version timeline.
     let dot_d = (8.0 * s).round();
     let tx = x + pad + (18.0 * s).round();
     for row in &rows {
@@ -740,7 +739,7 @@ pub(super) fn draw_whats_new(ctx: &mut Ctx, card: &mut WhatsNewCard, win: (f32, 
         cy += (10.0 * s).round();
     }
 
-    // Botones inferiores.
+    // Footer buttons.
     let by = y + h - pad - btn_h;
     let notes_label = i18n::t(S::WhatsNewNotes);
     let ok_label = i18n::t(S::WhatsNewClose);
@@ -823,7 +822,7 @@ mod tests {
         assert_eq!(st.button_label(), None);
         assert!(!st.clickable());
 
-        // Instalación actualizable (macOS app, Windows MSI/exe, Linux AppImage/tarball).
+        // Auto-updatable install (macOS app, Windows MSI/exe, Linux AppImage/tarball).
         st.target = Some(Target { kind: InstallKind::MacApp, path: PathBuf::from("/Applications/Midterm.app") });
         st.blocker = None;
         st.release = Some(sample_release(true));
@@ -846,7 +845,7 @@ mod tests {
         assert!(st.clickable());
         assert_eq!(st.button_label().as_deref(), Some(i18n::t(S::UpdateButtonRetry)));
 
-        // Paquete del sistema en Linux: ofrece botón «Download» y abre la página de la release.
+        // Linux system package: shows "Download" button and opens the release page.
         st.target = Some(Target { kind: InstallKind::LinuxPackage, path: PathBuf::from("/usr/bin/midterm") });
         st.blocker = Some(S::UpdateBlockerSystemPkg);
         st.phase = Phase::Available;
@@ -856,7 +855,7 @@ mod tests {
         let rel = st.release.as_ref().unwrap();
         assert_eq!(st.download_url_for_browser(rel), rel.page);
 
-        // Carpeta sin permisos en macOS/Windows: ofrece «Download» con enlace directo al paquete.
+        // Non-writable install dir on macOS/Windows: shows "Download" with direct package link.
         st.target = Some(Target { kind: InstallKind::WindowsMsi, path: PathBuf::from("C:\\Midterm\\midterm.exe") });
         st.blocker = Some(S::UpdateBlockerPermission);
         assert_eq!(st.download_url_for_browser(rel), "https://example.com/Midterm-0.3.0.zip");

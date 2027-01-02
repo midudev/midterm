@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pixdiff.py A.ppm B.ppm → píxeles distintos, diferencia máxima y dónde."""
+"""pixdiff.py A.ppm B.ppm → differing pixels, maximum difference, and bounding box."""
 import sys
 def load(p):
     d = open(p, 'rb').read()

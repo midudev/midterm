@@ -111,7 +111,7 @@
 </section>
 <section id="edit-a-command" class="level4">
 <h4>Edit a command</h4>
-<p>Click anywhere in the command to move the cursor. Use <code>⌥←</code> and <code>⌥→</code> to move by word, <code>⌘←</code> and <code>⌘→</code> to jump to either end, <code>⌘⌫</code> to clear the line and <code>⇧↩︎</code> to insert a newline, including in Claude Code. Recognized commands, aliases, functions and built-ins turn green. If you use zsh-syntax-highlighting, its colors take precedence.</p>
+<p>Click anywhere in the command to move the cursor. Use <code>⌥←</code> and <code>⌥→</code> to move by word and <code>⌥⌫</code> to delete one, including in full-screen agents. Use <code>⌘←</code> and <code>⌘→</code> to jump to either end, <code>⌘⌫</code> to clear the line and <code>⇧↩︎</code> to insert a newline, including in Claude Code. Recognized commands, aliases, functions and built-ins turn green. If you use zsh-syntax-highlighting, its colors take precedence.</p>
 </section>
 <section id="search-your-history" class="level4">
 <h4>Search your history</h4>
@@ -157,7 +157,7 @@
 </section>
 <section id="restore-your-session" class="level4">
 <h4>Restore your session</h4>
-<p><strong>Session restore</strong> saves window positions and sizes, tabs, splits, tool panes, terminal output, colors and command blocks on quit, shutdown or logout. Each terminal reopens in its directory with a dated divider above the new prompt. Commands stop on quit. Claude Code conversations resume with <code>claude --resume</code> using the session ID in <code>~/.claude/sessions</code>. Closing the last window discards the session but remembers its position. The first running instance saves and restores your session in the <code>session/</code> folder inside your system’s data directory (see Configuration). Set <code>restore_session = false</code> to turn restoration off.</p>
+<p><strong>Session restore</strong> saves window positions and sizes, tabs, splits, tool panes, terminal output, colors and command blocks on quit, shutdown or logout. Each terminal reopens in its directory with a dated divider above the new prompt. Commands stop on quit. Claude Code, Codex and Antigravity conversations resume with <code>claude --resume</code>, <code>codex resume</code> and <code>agy --resume</code> using their session IDs. Codex conversations resume only when there is no doubt which one it is: Codex reports it (<code>OSC 7577</code>) or, when it doesn’t (with full disk access, for example), it is the only one in that folder with the name shown in the title. Unnamed conversations, or a customized Codex title, may not resume. Closing the last window discards the session but remembers its position. The first running instance saves and restores your session in the <code>session/</code> folder inside your system’s data directory (see Configuration). Set <code>restore_session = false</code> to turn restoration off.</p>
 <p><strong>Quitting on macOS closes everything</strong> (closing the last window quits too), including processes you detached from the terminal: <code>tmux</code> and <code>screen</code> servers, anything started with <code>nohup</code> or <code>setsid</code>, and agent daemons. They receive SIGTERM, and whatever is still running after 3 seconds receives SIGKILL. This is deliberate: while one of them is alive, the Dock shows the app as running in the background. To keep something running after you quit, start it outside Midterm (with <code>launchd</code>, for example) or on another machine. Closing a tab, a pane or any window but the last leaves detached processes alone. On Linux, detached processes keep running after you quit.</p>
 <p>If Midterm cannot read your session or detects an incompatible version, it warns you and leaves the saved folder intact. To start fresh, quit Midterm and move <code>session/</code> to a private location. The backup may contain sensitive terminal output. If two starts in a row crash right after restoring your session, the next one sets it aside as <code>session.failed-&lt;date&gt;</code> in the same directory, tells you and starts clean.</p>
 </section>
@@ -336,6 +336,7 @@
 <li>If something can’t be saved when you quit, Midterm stays open and says why. Quit again to leave anyway. Your edits are kept as a copy in the <code>recovered/</code> folder inside the data directory, and Midterm tells you the next time it opens. The same happens if the computer shuts down.</li>
 <li>A symbolic link is edited at its target when that is in the same repository (or, outside one, in the same folder). Otherwise it opens read-only.</li>
 <li>Use <code>⌘</code>-click to reveal a path in Finder or <code>⌘⌥</code>-click to open it with the default app. Clicks within your current command still move the cursor.</li>
+<li>Programs that use the mouse, such as many agents and editors, receive plain clicks. Hold <code>⌘</code> there to preview a path, and <code>⌘</code>-click a path or file link to open it inside Midterm at its line. Use <code>⌘⌥</code>-click to open it with the default app.</li>
 </ul>
 </section>
 <section id="disable-previews" class="level4">
@@ -432,7 +433,7 @@
 </section>
 <section id="preferences-and-terminal-support" class="level3">
 <h3>Preferences and terminal support</h3>
-<p>Open Preferences with <code>⌘,</code>. Choose English or Spanish, preview a theme or installed monospace font with <code>↑↓</code>, confirm with <code>↩︎</code> or cancel with <code>Esc</code>. Changes apply immediately. Midterm edits individual lines in <code>config.toml</code> to preserve comments and reloads the file when you return to the window.</p>
+<p>Open Preferences with <code>⌘,</code>. Midterm starts in your system language if it is English or Spanish, and in English otherwise. Choose either one, preview a theme or installed monospace font with <code>↑↓</code>, confirm with <code>↩︎</code> or cancel with <code>Esc</code>. Changes apply immediately. Midterm edits individual lines in <code>config.toml</code> to preserve comments and reloads the file when you return to the window.</p>
 <section id="terminal-support" class="level4">
 <h4>Terminal support</h4>
 <p>By default, Midterm asks before a program reads the clipboard via OSC 52. <strong>Approve</strong> shares the contents once with the pane shown in the prompt. Reject or dismiss the prompt to keep the clipboard private.</p>
@@ -537,7 +538,7 @@
 </tr>
 <tr>
 <td><code>⌘</code>-click a path</td>
-<td>Reveal in Finder. Use <code>⌘⌥</code>-click to open in the default app.</td>
+<td>Reveal in Finder. Use <code>⌘⌥</code>-click to open in the default app. In programs that use the mouse, <code>⌘</code>-click opens it inside Midterm.</td>
 </tr>
 <tr>
 <td><code>↑</code> at the prompt</td>
@@ -821,7 +822,7 @@ sudo apt install libx11-6 libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxkbcommon
 <tr>
 <td>System language</td>
 <td><code>AppleLocale</code></td>
-<td><code>LANG</code> from <code>/etc/default/locale</code> or <code>/etc/locale.conf</code></td>
+<td><code>LC_ALL</code>, <code>LC_MESSAGES</code> or <code>LANG</code>, then <code>LANG</code> from <code>/etc/default/locale</code> or <code>/etc/locale.conf</code></td>
 </tr>
 <tr>
 <td>Translucency</td>

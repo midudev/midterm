@@ -1,28 +1,28 @@
-//! El asignador que cuenta la memoria que reserva la app (`memstats`).
+//! Global allocator that counts memory allocated by the app (`memstats`).
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicIsize, Ordering};
 
-/// Bytes reservados ahora y como mucho, desde el arranque.
+/// Bytes currently allocated and peak allocated since startup.
 pub static ALLOCATED: AtomicIsize = AtomicIsize::new(0);
 pub static PEAK: AtomicIsize = AtomicIsize::new(0);
 
-/// El del sistema, contando lo que se reserva y se suelta. Para usarlo:
+/// Wraps the system allocator, tracking allocations and deallocations. Usage:
 /// `#[global_allocator] static A: Counting = Counting;`.
 pub struct Counting;
 
-// SAFETY: cada operación pasa tal cual al asignador del sistema; solo se suman los tamaños.
+// SAFETY: every operation forwards directly to the system allocator; only sizes are tracked.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         let n = ALLOCATED.fetch_add(l.size() as isize, Ordering::Relaxed) + l.size() as isize;
         PEAK.fetch_max(n, Ordering::Relaxed);
-        // SAFETY: lo que pide quien llama a `alloc`, con el mismo `Layout`.
+        // SAFETY: forwards the caller's request to `System::alloc` with the same `Layout`.
         unsafe { System.alloc(l) }
     }
 
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         ALLOCATED.fetch_sub(l.size() as isize, Ordering::Relaxed);
-        // SAFETY: `p` y `l` vienen de `alloc`/`realloc` de este mismo asignador, que es `System`.
+        // SAFETY: `p` and `l` come from `alloc`/`realloc` on this same allocator, which is `System`.
         unsafe { System.dealloc(p, l) }
     }
 
@@ -30,7 +30,7 @@ unsafe impl GlobalAlloc for Counting {
         let d = new as isize - l.size() as isize;
         let n = ALLOCATED.fetch_add(d, Ordering::Relaxed) + d;
         PEAK.fetch_max(n, Ordering::Relaxed);
-        // SAFETY: como en `dealloc`; `new` lo garantiza quien llama a `realloc`.
+        // SAFETY: same as `dealloc`; `new` is upheld by the caller of `realloc`.
         unsafe { System.realloc(p, l, new) }
     }
 }

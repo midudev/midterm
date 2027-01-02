@@ -1,20 +1,20 @@
-//! ¿Hay una pregunta en pantalla? Para los agentes que no cuentan su estado (`OSC 7501`): sin esto,
-//! un mensaje mandado desde el móvil mientras opencode o Kimi piden un permiso lo contestaría con
-//! su Enter.
+//! Is there a question on screen? For agents that do not report their state (`OSC 7501`):
+//! without this, a message sent from mobile while opencode or Kimi is asking for permission
+//! would answer it with its Enter.
 //!
-//! Es una suposición a partir de lo que se ve, así que quien pregunta deja insistir (ver
+//! This is a heuristic based on what is visible, so the caller lets the user insist (see
 //! `App::prompt_agent`).
 
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::Term;
 
-/// Filas con texto que se miran, desde abajo: el permiso sale al final, con su ayuda debajo.
+/// Non-empty rows inspected from the bottom up: the permission prompt appears at the end, with help below it.
 const ROWS: usize = 16;
-/// Entre la primera y la última opción de un mismo menú.
+/// Distance between the first and last option of the same menu.
 const MENU: usize = 8;
-/// Un `[y/n]` más arriba ya está contestado.
+/// A `[y/n]` higher up has already been answered.
 const INLINE: usize = 4;
-/// Más largo es una frase, no una opción.
+/// Anything longer is a sentence, not an option.
 const OPTION_LEN: usize = 90;
 
 const YES: [&str; 15] = [
@@ -41,7 +41,7 @@ pub fn on_screen<T>(term: &Term<T>) -> bool {
     question(&crate::blocks::rows_text(term, 0, term.screen_lines() as i32 - 1))
 }
 
-/// Un menú con una opción que acepta y otra que rechaza, o un `[y/n]` al final.
+/// A menu with an accepting option and a rejecting option, or a `[y/n]` at the end.
 fn question(screen: &str) -> bool {
     let rows: Vec<&str> = screen.lines().rev().filter(|l| !l.trim().is_empty()).take(ROWS).collect();
     if rows.iter().take(INLINE).any(|l| inline(l)) {
@@ -50,7 +50,7 @@ fn question(screen: &str) -> bool {
     let (mut yes, mut no, mut marks) = (None, None, None);
     for (i, row) in rows.iter().enumerate() {
         let options = || row.split("  ").flat_map(|c| c.split(['│', '┃', '║', '|'])).filter_map(option);
-        // Botones en una misma fila.
+        // Buttons on the same row.
         if options().any(|o| o.yes) && options().any(|o| !o.yes) {
             return true;
         }
@@ -69,11 +69,11 @@ fn question(screen: &str) -> bool {
 
 struct Choice {
     yes: bool,
-    /// Lleva número o el señalador de la elegida: sin ninguno en todo el menú, puede ser texto.
+    /// Has a number or selection marker: without any in the whole menu, it may just be prose.
     marked: bool,
 }
 
-/// Lee `❯ 1. Yes, allow once`, `○ Deny`, `Reject`…
+/// Parses `❯ 1. Yes, allow once`, `○ Deny`, `Reject`…
 fn option(cell: &str) -> Option<Choice> {
     let cell = cell.trim();
     let text = cell.trim_start_matches(|c: char| "❯›>▶▸→●○◉◯◆◇ ".contains(c));
@@ -107,15 +107,15 @@ mod tests {
     #[test]
     fn permission_requests_are_recognized() {
         for screen in [
-            // opencode: botones, con una barra lateral.
+            // opencode: buttons, with a sidebar.
             "  △ Permission required\n\n  $ rm -rf build\n\n   Allow once   Always allow   Reject        ctrl+f fullscreen\n",
-            // Kimi: solo la elegida lleva señal.
+            // Kimi: only the selected option has a marker.
             "│ Shell is requesting approval\n│ → Approve once\n│   Approve for this session\n│   Reject\n│   Reject with feedback\n",
-            // Gemini y Qwen.
+            // Gemini and Qwen.
             "│ Allow execution of: 'rm'?   │\n│ ● 1. Yes, allow once        │\n│   2. Yes, allow always      │\n│   3. No, suggest changes (esc) │\n╰─────╯\n",
-            // Copilot, con la ayuda debajo.
+            // Copilot, with help below.
             "Do you want to run this command?\n❯ 1. Yes\n  2. Yes, and don't ask again for `git push`\n  3. No, and tell Copilot what to do differently (Esc)\n\n↑↓ to navigate · Enter to select\n",
-            // Goose y Kiro.
+            // Goose and Kiro.
             "◆  Do you approve?\n│  ● Allow\n│  ○ Always Allow\n│  ○ Deny\n└\n",
             "Allow this action? Use 't' to trust this tool for the session. [y/n/t]:\n\n> \n",
             "¿Continuar? (yes/no)",
@@ -128,13 +128,13 @@ mod tests {
     fn ordinary_screens_are_not_questions() {
         for screen in [
             "",
-            // El campo del agente, con una respuesta encima.
+            // Agent input field, with a reply above.
             "He cambiado el botón.\n\nNo he tocado los tests.\n\n┃ Escribe un mensaje…\n┃\n  build  claude-opus  ctrl+p commands\n",
             "Yes, that works.\nNo changes were needed in the parser.\n> \n",
             "1. Run the tests\n2. Commit the result\n\n> \n",
             "- Yes: se guarda\n- Nothing else\n",
             "Los permisos [rw] (n/a) y/o nada\n> ",
-            // Contestada hace rato.
+            // Answered a while ago.
             "Allow? [y/n] y\nuno\ndos\ntres\ncuatro\n> \n",
         ] {
             assert!(!question(screen), "{screen}");

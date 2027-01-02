@@ -1,4 +1,4 @@
-//! Logos de los agentes y familias de modelos, respaldados por el rasterizador SVG de `midterm-icons`.
+//! Logos for agents and model families, backed by the SVG rasterizer in `midterm-icons`.
 
 use crate::agents::Agent;
 use midterm_icons::logos::*;
@@ -64,7 +64,7 @@ mod tests {
                             .as_ref()
                             .map_or(0, |v| v.as_chunks::<4>().0.iter().filter(|px| px[3] > 128).count());
                         let total = ink + color;
-                        // Se ve, pero no es un cuadrado lleno (salvo los logos que lo son de por sí).
+                        // Visible, but not a filled square (except logos that are inherently square).
                         assert!(total > 32 && total < 24 * 24 - 32, "{agent:?}: {total}");
                         match agent {
                             Agent::Codex => assert!(art.color.is_none()),
@@ -80,26 +80,26 @@ mod tests {
         });
     }
 
-    /// Rosa a la izquierda y naranja a la derecha, en los trazos verticales de cada extremo.
+    /// Pink on the left and orange on the right, on the vertical strokes at each edge.
     fn check_minimax_gradient(art: &[u8]) {
         let px = |x: usize, y: usize| &art[(y * 24 + x) * 4..][..4];
         let (left, right) = (px(3, 11), px(23, 11));
         assert!(left[3] == 255 && right[3] == 255, "{left:?} {right:?}");
-        // Rosa: más azul que verde; naranja: más verde que azul.
+        // Pink: more blue than green; orange: more green than blue.
         assert!(left[2] > left[1] && right[1] > right[2], "{left:?} {right:?}");
     }
 
     fn check_colored_arch(art: &[u8]) {
         let px = |x: usize, y: usize| &art[(y * 24 + x) * 4..][..4];
-        // Dentro del arco, opaco; debajo de él y en las esquinas, nada.
+        // Inside the arch, opaque; below it and in the corners, transparent.
         for (x, y) in [(12, 2), (12, 8), (3, 20), (21, 20)] {
             assert_eq!(px(x, y)[3], 255, "{x} {y}");
         }
         assert_eq!(px(12, 21)[3], 0);
         assert_eq!(px(1, 2)[3], 0);
-        // Premultiplicado: ningún canal pasa del alfa.
+        // Premultiplied: no channel exceeds alpha.
         assert!(art.as_chunks::<4>().0.iter().all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));
-        // Cálido arriba (amarillo, naranja) y azul en las patas.
+        // Warm at the top (yellow, orange) and blue on the legs.
         let (top, l, r) = (px(12, 2), px(3, 20), px(21, 20));
         assert!(top[0] > top[2] && l[2] > l[0] && r[2] > r[0], "{top:?} {l:?} {r:?}");
     }

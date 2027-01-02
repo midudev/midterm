@@ -1,4 +1,4 @@
-//! Paleta de comandos: tareas del proyecto + acciones + historial de la shell, con búsqueda difusa.
+//! Command palette: project tasks + actions + shell history, with fuzzy search.
 
 use std::path::Path;
 
@@ -107,17 +107,17 @@ pub const ACTIONS: &[(Action, S, &str)] = &[
     (Action::Quit, S::ActQuit, "⌘Q"),
 ];
 
-/// Una tarea ejecutable descubierta en el directorio del proyecto (`package.json`, `Makefile`,
-/// `justfile` o aliases de Cargo).
+/// An executable task discovered in the project directory (`package.json`, `Makefile`,
+/// `justfile`, or Cargo aliases).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectTask {
-    /// Nombre corto de la tarea (`dev`, `build`, `test`…).
+    /// Short task name (`dev`, `build`, `test`…).
     pub name: String,
-    /// Runner que la ejecuta (`pnpm`, `npm`, `yarn`, `bun`, `make`, `just`, `cargo`).
+    /// Runner that executes it (`pnpm`, `npm`, `yarn`, `bun`, `make`, `just`, `cargo`).
     pub runner: &'static str,
-    /// Comando completo que se lanzará en la shell (`pnpm dev`, `make build`…).
+    /// Full command to run in the shell (`pnpm dev`, `make build`…).
     pub command: String,
-    /// Pista opcional (cuerpo del script o expansión del alias).
+    /// Optional hint (script body or alias expansion).
     pub detail: Option<String>,
 }
 
@@ -156,7 +156,7 @@ pub struct Palette {
     default_count: usize,
     pub results: Vec<usize>,
     pub selected: usize,
-    /// Cuándo se abrió (entra con `anim::opening`).
+    /// When it was opened (enters with `anim::opening`).
     pub opened: std::time::Instant,
 }
 
@@ -211,7 +211,7 @@ impl Palette {
         for (i, it) in self.items.iter().enumerate() {
             match it {
                 Item::Task(task) => {
-                    // Busca por nombre, comando completo o cuerpo del script (con prioridad al nombre).
+                    // Match by name, full command, or script body (prioritizing the name).
                     let name_s = q.score(&task.name).map(|s| s + 10);
                     let cmd_s = q.score(&task.command).map(|s| s + 4);
                     let det_s = task.detail.as_deref().and_then(|d| q.score(d));
@@ -231,8 +231,8 @@ impl Palette {
                 },
             }
         }
-        // El desempate por índice conserva el orden original, incluso al descartar los que
-        // no caben antes de ordenar. Las tareas del proyecto van siempre primero y separadas.
+        // Breaking ties by index preserves the original order, even when dropping excess items
+        // before sorting. Project tasks always come first and stay grouped separately.
         let cmp = |a: &(i32, usize), b: &(i32, usize)| b.0.cmp(&a.0).then(a.1.cmp(&b.1));
         crate::sort::by(&mut task_scored, cmp);
         if other_scored.len() > 200 {
@@ -254,7 +254,7 @@ impl Palette {
     }
 }
 
-/// Coincidencia difusa por subsecuencia. Premia letras consecutivas y comienzos de palabra.
+/// Subsequence fuzzy matching. Rewards consecutive letters and word starts.
 pub struct Fuzzy(Vec<char>);
 
 impl Fuzzy {
@@ -303,7 +303,7 @@ impl Fuzzy {
     }
 }
 
-/// Lee el historial de zsh/bash (lo más reciente primero, sin duplicados).
+/// Reads zsh/bash history (most recent first, deduplicated).
 #[cfg(unix)]
 fn load_history(_shell: &str, limit: usize) -> Vec<String> {
     let home = crate::config::home_dir();
@@ -317,7 +317,7 @@ fn load_history(_shell: &str, limit: usize) -> Vec<String> {
     candidates.iter().find_map(|p| recent_file(p, limit).ok()).unwrap_or_default()
 }
 
-/// No mezclar órdenes de PowerShell con las de Bash, CMD ni una distribución WSL.
+/// Do not mix PowerShell commands with Bash, CMD, or a WSL distribution.
 #[cfg(windows)]
 fn load_history(shell: &str, limit: usize) -> Vec<String> {
     match shell {
@@ -344,8 +344,8 @@ fn powershell_history(path: &Path, limit: usize) -> std::io::Result<Vec<String>>
     let mut bytes = Vec::new();
     file.take(TAIL).read_to_end(&mut bytes)?;
     let text = String::from_utf8_lossy(&bytes);
-    // PSReadLine termina con acento grave cada línea que continúa en la
-    // siguiente. Descarta la entrada completa si el corte cae en medio.
+    // PSReadLine ends each line continued onto the next with a backtick.
+    // Discard the entire entry if the cutoff falls in the middle.
     let mut skip = offset != 0;
     let mut complete = Vec::new();
     for line in text.trim_start_matches('\u{feff}').lines() {
@@ -362,8 +362,8 @@ fn powershell_history(path: &Path, limit: usize) -> std::io::Result<Vec<String>>
     Ok(complete.into_iter().rev().filter(|cmd| seen.insert(*cmd)).take(limit).map(str::to_owned).collect())
 }
 
-/// Prueba primero con el final. Un historial lleno de duplicados puede necesitar entradas mucho
-/// más antiguas: en ese caso se lee entero y se conserva exactamente el mismo resultado.
+/// Try reading just the tail first. A history full of duplicates may need much older entries:
+/// in that case read the entire file and preserve the exact same result.
 fn recent_file(path: &std::path::Path, limit: usize) -> std::io::Result<Vec<String>> {
     use std::io::{Read, Seek, SeekFrom};
     const TAIL: u64 = 256 * 1024;
@@ -372,9 +372,9 @@ fn recent_file(path: &std::path::Path, limit: usize) -> std::io::Result<Vec<Stri
     let len = file.metadata().map_or(0, |m| m.len());
     if len > TAIL && file.seek(SeekFrom::Start(len - TAIL)).is_ok() {
         file.read_to_end(&mut bytes)?;
-        // Empieza tras una entrada completa. Los dos bytes anteriores al LF (o CRLF)
-        // permiten saber que el último es literal, incluso si el corte cayó dentro de un
-        // escape 0x83 de zsh. Un LF tras una barra continúa la misma entrada.
+        // Start after a complete entry. The two bytes before LF (or CRLF) tell us the last
+        // byte is literal, even if the cutoff landed inside a zsh 0x83 escape. An LF after
+        // a backslash continues the same entry.
         let boundary = memchr::memchr_iter(b'\n', &bytes).find(|&i| {
             let prefix = &bytes[..i];
             let line = prefix.strip_suffix(b"\r").unwrap_or(prefix);
@@ -412,8 +412,8 @@ fn recent_commands(text: &str, limit: usize) -> Vec<String> {
                     part = body;
                 }
             }
-            // Tras recortar los extremos, solo se admite una línea con texto. Así se pueden
-            // saltar las continuaciones sin reconstruir una entrada que acabaríamos descartando.
+            // After trimming the ends, only a single non-empty line is allowed. This lets us
+            // skip continuations without rebuilding an entry we would discard anyway.
             let value = part.strip_suffix('\\').unwrap_or(part).trim();
             if !value.is_empty() && cmd.replace(value).is_some() {
                 multiline = true;
@@ -432,13 +432,13 @@ fn recent_commands(text: &str, limit: usize) -> Vec<String> {
     out
 }
 
-// ───────────────────────── Tareas del proyecto ─────────────────────────
+// ───────────────────────── Project tasks ─────────────────────────
 
 const MAX_TASKS: usize = 100;
 const MAX_TASK_FILE: u64 = 512 * 1024;
 
-/// Lee sin lanzar procesos las tareas del directorio activo:
-/// `package.json` (scripts), `Makefile`, `justfile` y `[alias]` de Cargo.
+/// Reads tasks from the active directory without spawning processes:
+/// `package.json` (scripts), `Makefile`, `justfile`, and Cargo `[alias]` entries.
 #[cfg(test)]
 fn load_project_tasks(cwd: &Path) -> Vec<ProjectTask> {
     load_project_tasks_for_shell(cwd, "")
@@ -474,7 +474,7 @@ fn detect_js_runner(cwd: &Path, pkg: &serde_json::Value) -> (&'static str, &'sta
             return ("yarn", "yarn");
         }
     }
-    // Busca lockfile en cwd y hasta 2 carpetas hacia arriba (monorepos).
+    // Look for a lockfile in cwd and up to 2 parent directories (monorepos).
     for dir in cwd.ancestors().take(3) {
         if dir.join("bun.lock").exists() || dir.join("bun.lockb").exists() {
             return ("bun", "bun run");
@@ -664,14 +664,14 @@ mod tests {
         let path = std::env::temp_dir().join(format!("midterm-palette-history-{}", std::process::id()));
         let mut bytes = b"oldest\r\nprevious\r\n".to_vec();
         bytes.extend(b"echo duplicate\r\n".repeat(20_000));
-        // 0x83 seguido de "|" representa una barra. Ni esta línea ni su continuación
-        // pueden convertirse en comandos independientes.
+        // 0x83 followed by "|" represents a backslash. Neither this line nor its continuation
+        // should turn into standalone commands.
         bytes.extend_from_slice(b"continued\x83|\r\nbody\r\nrecent\r\n");
         std::fs::write(&path, &bytes).unwrap();
         assert_eq!(recent_file(&path, 2).unwrap(), ["recent", "echo duplicate"]);
         assert_eq!(recent_file(&path, 4).unwrap(), ["recent", "echo duplicate", "previous", "oldest"]);
-        // La ventana de 256 KiB arranca en mitad del primer comando. Su continuación
-        // («fragmento») tampoco debe aparecer cuando toca buscar más atrás.
+        // The 256 KiB window starts in the middle of the first command. Its continuation
+        // ("fragmento") must not appear either when we fall back to reading further back.
         let mut tail = b"abc\x83|\r\nfragmento\r\n".to_vec();
         tail.push(b'#');
         tail.resize(256 * 1024 - b"\nlast\n".len(), b'x');
@@ -738,9 +738,9 @@ mod tests {
         assert!(tasks.iter().any(|t| t.name == "fast" && t.runner == "cargo" && t.command == "cargo fast"));
 
         let mut pal = Palette::new(Some(&dir), false, "");
-        // Sin filtro, las tareas aparecen primero.
+        // Without a filter, tasks appear first.
         assert!(pal.item(0).unwrap().is_task());
-        // Al filtrar, las tareas que coinciden siguen agrupadas arriba.
+        // When filtering, matching tasks remain grouped at the top.
         pal.query = "build".into();
         pal.refilter();
         assert!(pal.item(0).unwrap().is_task());

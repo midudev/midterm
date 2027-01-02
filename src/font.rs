@@ -1,6 +1,6 @@
-//! Carga de fuentes y rasterizado: las del terminal con crossfont y la de la interfaz con la del
-//! sistema. Lo que cambia de un sistema a otro (la fuente de la interfaz, las familias por defecto,
-//! las fuentes que viajan con la app) está en `macos.rs` y `linux.rs`.
+//! Font loading and rasterization: terminal fonts via crossfont and UI font via the system font.
+//! Platform-specific details (UI font, default families, bundled fonts) live in `macos.rs` and
+//! `linux.rs`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -33,38 +33,37 @@ mod system;
 pub const REGULAR: u8 = 0;
 pub const BOLD: u8 = 1;
 pub const ITALIC: u8 = 2;
-/// Bit de estilo para la fuente pequeña de la interfaz (títulos de las pestañas). Solo regular.
+/// Style bit for the small monospace UI font (tab titles). Regular weight only.
 pub const SMALL: u8 = 4;
-/// Bit de estilo para los números de las insignias (los agentes que esperan). Solo negrita.
+/// Style bit for badge numbers (waiting agents). Bold only.
 pub const BADGE: u8 = 8;
 
-/// Bit de estilo para la fuente del sistema (San Francisco, proporcional): pestañas, títulos y
-/// textos de los paneles. Sola es la normal; con `BOLD`, la enfatizada; con `SMALL`, la pequeña
-/// (la de los tooltips), y con `SMALL | BOLD`, la pequeña enfatizada.
-/// Sus caracteres no miden todos lo mismo: el avance de cada uno lo da `Fonts::advance`.
+/// Style bit for the proportional system font (San Francisco on macOS): tabs, titles, and panel
+/// text. Alone it is regular; with `BOLD`, emphasized; with `SMALL`, small (tooltips); and with
+/// `SMALL | BOLD`, small emphasized.
+/// Characters have variable widths; per-character advance is returned by `Fonts::advance`.
 pub const UI: u8 = 16;
 
-/// Con `UI`, la fuente del sistema en grande: el título de la pantalla de inicio. Sola es la
-/// normal; con `BOLD`, la enfatizada.
+/// With `UI`, the large system font: the home screen title. Alone it is regular; with `BOLD`,
+/// emphasized.
 pub const HERO: u8 = 32;
 
-/// Con `UI`, la fuente del sistema un punto más pequeña que la normal: los filtros de la barra
-/// lateral.
+/// With `UI`, the system font one point smaller than regular: sidebar filters.
 pub const COMPACT: u8 = 64;
 
-/// Tamaño de la fuente del sistema respecto a la del terminal: la normal y la pequeña.
+/// System font sizes relative to the terminal font: regular and small.
 const UI_RATIO: f32 = 0.96;
 const UI_SMALL_RATIO: f32 = 0.86;
-/// Tamaño del título de la pantalla de inicio respecto a la del terminal.
+/// Home screen title size relative to the terminal font.
 const HERO_RATIO: f32 = 2.15;
 
-/// Tamaño de la fuente pequeña respecto a la del terminal.
+/// Small font size relative to the terminal font.
 const SMALL_RATIO: f32 = 0.88;
-/// Tamaño de la fuente de las insignias respecto a la del terminal.
+/// Badge font size relative to the terminal font.
 const BADGE_RATIO: f32 = 0.62;
 
-/// Medidas de una fuente en píxeles físicos: avance de cada carácter, alto de línea y distancia
-/// desde la parte superior de la línea hasta la línea base.
+/// Font metrics in physical pixels: character advance, line height, and distance from the top of
+/// the line to the baseline.
 #[derive(Clone, Copy, Debug)]
 pub struct Cell {
     pub w: f32,
@@ -78,20 +77,20 @@ pub struct Fonts {
     keys: [FontKey; 4],
     small_key: FontKey,
     small_size: Size,
-    /// La fuente pequeña, sin el interlineado del terminal.
+    /// Small font metrics, without terminal line-height scaling.
     pub small: Cell,
     badge_key: FontKey,
     badge_size: Size,
     badge: Cell,
-    /// La fuente del sistema: normal, enfatizada, pequeña, la grande (normal y enfatizada), la
-    /// compacta y la pequeña enfatizada.
+    /// System font faces: regular, emphasized, small, hero (regular and emphasized), compact, and
+    /// small emphasized.
     ui: [system::Face; 7],
-    /// Avances ya medidos de la fuente del sistema, por carácter y cara.
+    /// Cached system font advances, keyed by character and face.
     advances: RefCell<HashMap<(char, u8), f32>>,
-    /// Medidas de celda en píxeles físicos.
+    /// Cell metrics in physical pixels.
     pub cell_w: f32,
     pub cell_h: f32,
-    /// Distancia desde la parte superior de la celda hasta la línea base.
+    /// Distance from the top of the cell to the baseline.
     pub baseline: f32,
     pub underline_y: f32,
     pub underline_h: f32,
@@ -99,8 +98,8 @@ pub struct Fonts {
 }
 
 impl Fonts {
-    /// Como `new`, pero aprovecha las fuentes que `preload` haya dejado cargadas en otro hilo si
-    /// se pidieron con estos mismos parámetros (el arranque normal).
+    /// Like `new`, but reuses fonts preloaded on a background thread by `preload` if they were
+    /// requested with the exact same parameters (the normal startup path).
     pub fn load(family: Option<&str>, size_pt: f32, scale: f32, line_height: f32) -> Result<Fonts, String> {
         match preload::take(family, size_pt, scale, line_height) {
             Some(fonts) => Ok(fonts),
@@ -108,7 +107,7 @@ impl Fonts {
         }
     }
 
-    /// `size_pt` en puntos, `scale` = factor de escala de la pantalla (2.0 en Retina).
+    /// `size_pt` in points, `scale` = display scale factor (2.0 on Retina).
     pub fn new(family: Option<&str>, size_pt: f32, scale: f32, line_height: f32) -> Result<Fonts, String> {
         sys::register_bundled();
         let mut rasterizer = Rasterizer::new().map_err(|e| e.to_string())?;
@@ -121,8 +120,8 @@ impl Fonts {
             rasterizer.load_font(&desc, size).ok().map(|key| (name.to_owned(), key))
         };
         let chosen = family.into_iter().chain(sys::DEFAULT_FAMILIES.iter().copied()).find_map(&mut try_family);
-        // En instalaciones reducidas de Windows pueden faltar incluso las fuentes
-        // habituales. Solo enumerar DirectWrite si han fallado todas.
+        // Minimal Windows installations may even lack the common fonts. Only enumerate
+        // DirectWrite if all defaults failed.
         #[cfg(windows)]
         let chosen = chosen.or_else(|| sys::monospace_families().iter().find_map(|name| try_family(name)));
         let (family, regular) = chosen.ok_or_else(|| crate::i18n::t(crate::i18n::S::NoMonospaceFont).to_string())?;
@@ -134,7 +133,7 @@ impl Fonts {
         let italic = load(Slant::Italic, Weight::Normal);
         let bold_italic = load(Slant::Italic, Weight::Bold);
 
-        // Asegura que la métrica de avance se calcula con un glifo cargado.
+        // Ensure advance metrics are computed with a loaded glyph.
         let _ = rasterizer.get_glyph(GlyphKey { character: '0', font_key: regular, size });
         let m: Metrics = rasterizer.metrics(regular, size).map_err(|e| e.to_string())?;
 
@@ -159,7 +158,7 @@ impl Fonts {
             baseline: (sm.line_height as f32 + sm.descent).round(),
         };
 
-        // Sin bajar de 8 pt, que las cifras se lean también sin Retina.
+        // Floor at 8 pt so digits remain legible on non-Retina displays.
         let badge_px = (px * BADGE_RATIO).max(8.0 * scale).round().max(1.0);
         let badge_size = sys::size(badge_px);
         let badge_desc = FontDesc::new(family.as_str(), style(Slant::Normal, Weight::Bold));
@@ -201,7 +200,7 @@ impl Fonts {
         })
     }
 
-    /// Medidas de la fuente con la que se dibuja `style`.
+    /// Metrics of the font used to render `style`.
     pub fn cell(&self, style: u8) -> Cell {
         if style & UI != 0 {
             self.ui[ui_face(style)].cell
@@ -214,8 +213,8 @@ impl Fonts {
         }
     }
 
-    /// Lo que avanza la pluma tras `c`: en las fuentes del terminal, sus celdas; en la del
-    /// sistema, lo que mida cada carácter (puede no ser un número entero de píxeles).
+    /// Pen advance after `c`: cell multiples for terminal fonts; actual character width for the
+    /// system font (may be fractional pixels).
     pub fn advance(&self, c: char, style: u8) -> f32 {
         if style & UI == 0 {
             let cells = if c.is_ascii() {
@@ -242,7 +241,7 @@ impl Fonts {
             map.clear();
         }
         *map.entry((c, face as u8)).or_insert_with(|| {
-            // Lo que no tiene la fuente del sistema (emojis, CJK…) sale con la pequeña del terminal.
+            // Characters missing from the system font (emoji, CJK…) fall back to the small terminal font.
             self.ui[face].advance(c).unwrap_or(cells * self.small.w)
         })
     }
@@ -263,14 +262,14 @@ impl Fonts {
         };
         match self.rasterizer.get_glyph(key) {
             Ok(g) => g,
-            // Glifo ausente en todas las fuentes de reserva: dibuja el "tofu" que devuelve la fuente.
+            // Glyph missing across all fallback fonts: draw the "tofu" box returned by the font.
             Err(crossfont::Error::MissingGlyph(g)) => g,
             Err(_) => RasterizedGlyph::default(),
         }
     }
 }
 
-/// Cara de la fuente del sistema con la que se dibuja `style`.
+/// System font face index used to render `style`.
 fn ui_face(style: u8) -> usize {
     if style & HERO != 0 {
         3 + (style & BOLD) as usize
@@ -290,12 +289,12 @@ fn ui_face(style: u8) -> usize {
 pub use preload::start as preload;
 pub use sys::{main_display_scale, monospace_families};
 
-/// Carga de las fuentes en otro hilo mientras AppKit arranca: son unos 45 ms que, hechos en el
-/// hilo principal, retrasan el primer frame.
+/// Loads fonts on a background thread while AppKit initializes: saves ~45 ms that would otherwise
+/// delay the first frame on the main thread.
 #[cfg(windows)]
 mod preload {
-    // Los objetos de DirectWrite de crossfont no son Send. El DPI lo da la
-    // ventana, así que las fuentes se crean en su hilo, una sola vez.
+    // crossfont's DirectWrite objects are not Send. DPI comes from the window,
+    // so fonts are created once on its thread.
     pub fn start(_spec: impl FnOnce() -> Option<(Option<String>, f32, f32, f32)> + Send + 'static) {}
     pub fn take(_: Option<&str>, _: f32, _: f32, _: f32) -> Option<super::Fonts> {
         None
@@ -309,18 +308,18 @@ mod preload {
 
     use super::Fonts;
 
-    /// Familia, tamaño en puntos, escala y alto de línea: los argumentos de `Fonts::new`.
+    /// Family, point size, scale, and line height: the arguments to `Fonts::new`.
     pub type Spec = (Option<String>, f32, f32, f32);
 
     struct Ready(Spec, Fonts);
 
     static PENDING: Mutex<Option<JoinHandle<Option<Ready>>>> = Mutex::new(None);
 
-    /// Empieza a cargar las fuentes con lo que devuelva `spec` (se evalúa ya en el otro hilo).
+    /// Starts loading fonts using the result of `spec` (evaluated on the background thread).
     pub fn start(spec: impl FnOnce() -> Option<Spec> + Send + 'static) {
         let load = move || {
             let spec = spec()?;
-            // Si falla, se vuelve a intentar en el hilo principal, que es quien da el error.
+            // On failure, retry on the main thread, which is responsible for reporting the error.
             let fonts = Fonts::new(spec.0.as_deref(), spec.1, spec.2, spec.3).ok()?;
             Some(Ready(spec, fonts))
         };
@@ -330,7 +329,8 @@ mod preload {
         }
     }
 
-    /// Las fuentes precargadas, si las hay y son las que se piden (espera a que terminen).
+    /// Returns the preloaded fonts if available and matching the requested parameters (blocking
+    /// until ready).
     pub fn take(family: Option<&str>, size_pt: f32, scale: f32, line_height: f32) -> Option<Fonts> {
         let handle = PENDING.lock().ok()?.take()?;
         let Ready(spec, fonts) = handle.join().ok()??;

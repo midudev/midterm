@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""stats.py A.txt B.txt → mediana de cada columna numérica y p de Mann-Whitney (dos colas) entre A y B.
-Cada línea: «caudal fps=… espera=…% espera_max=…ms sin_drawable=…» (lo que escribe tp.sh)."""
+"""stats.py A.txt B.txt → median of each numeric column and two-tailed Mann-Whitney p-value between A and B.
+Each line: `<throughput> fps=… espera=…% espera_max=…ms sin_drawable=…` (written by tp.sh)."""
 import math, re, statistics, sys
 def load(p):
     rows = []
@@ -8,7 +8,7 @@ def load(p):
         rows.append([float(x) for x in re.findall(r'(?:^|=)(-?\d+(?:\.\d+)?)', line)])
     return rows
 def mwu(a, b):
-    """U de Mann-Whitney con aproximación normal y corrección por empates y continuidad."""
+    """Mann-Whitney U test with normal approximation, tie correction, and continuity correction."""
     allv = sorted([(v, 0) for v in a] + [(v, 1) for v in b])
     ranks, i, ties = [0.0] * len(allv), 0, 0.0
     while i < len(allv):

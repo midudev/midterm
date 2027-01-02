@@ -1,5 +1,5 @@
-// Cola serial para que dos compilaciones nunca se pisen. Los eventos recibidos durante
-// una compilación se agrupan en otra al terminar, incluso con guardados atómicos.
+// Serial queue so two builds never overlap. Events received during a build are
+// coalesced into another once it finishes, even with atomic saves.
 import CoreServices
 import Foundation
 

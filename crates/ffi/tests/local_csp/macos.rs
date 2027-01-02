@@ -1,9 +1,9 @@
-//! Prueba de extremo a extremo con `WKWebView` real en el hilo principal: verifica que un
-//! servidor local `http://localhost` / `http://127.0.0.1` que envía `upgrade-insecure-requests`
-//! en `Content-Security-Policy` (y opcionalmente en `<meta>`) carga sus scripts sin saltar a
-//! `https://`, conserva las cookies `HttpOnly`, recarga bien, y hace **una sola petición** en
-//! las cargas siguientes del mismo origen (caché `UIR_ORIGINS`), además de olvidarlo cuando el
-//! servidor deja de enviar la directiva.
+//! End-to-end test with a real `WKWebView` on the main thread: verifies that a local
+//! `http://localhost` / `http://127.0.0.1` server sending `upgrade-insecure-requests` in
+//! `Content-Security-Policy` (and optionally in `<meta>`) loads its scripts without upgrading
+//! to `https://`, preserves `HttpOnly` cookies, reloads properly, and makes **only one request**
+//! on subsequent loads of the same origin (`UIR_ORIGINS` cache), while also forgetting the
+//! origin when the server stops sending the directive.
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -15,14 +15,14 @@ use core_foundation::runloop::{kCFRunLoopDefaultMode, CFRunLoop};
 
 fn pump_until(timeout: Duration, cond: impl Fn() -> bool) -> bool {
     let deadline = Instant::now() + timeout;
-    // SAFETY: constante de CoreFoundation. Con harness = false estamos en el hilo principal.
+    // SAFETY: CoreFoundation constant. With harness = false we are on the main thread.
     let mode = unsafe { kCFRunLoopDefaultMode };
     while !cond() {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return false;
         }
-        // Volver en cuanto haya un evento de WebKit, sin agotar el intervalo en cada navegación.
+        // Return as soon as a WebKit event arrives, without burning the full interval per navigation.
         CFRunLoop::run_in_mode(mode, remaining.min(Duration::from_millis(20)), true);
     }
     true
@@ -88,9 +88,9 @@ pub fn main() {
                     )
                 } else if first.contains("GET /strict ") || first.contains("GET /frame") || first.contains("GET /hop ")
                 {
-                    // `/strict`: el título dice si ha llegado la cookie `SameSite=Strict`. `/frame`: una
-                    // página con un iframe de origen opaco que se la lleva a `/strict` (`/framehop`, por
-                    // una redirección).
+                    // `/strict`: the title reports whether the `SameSite=Strict` cookie arrived. `/frame`: a
+                    // page with an opaque-origin iframe that navigates top to `/strict` (`/framehop` via
+                    // a redirect).
                     let strict =
                         req.lines().any(|l| l.to_ascii_lowercase().starts_with("cookie:") && l.contains("strict=ok"));
                     let body = if first.contains("/frame") {
@@ -106,7 +106,7 @@ pub fn main() {
                         body.len()
                     )
                 } else if first.contains("GET /ua ") {
-                    // El título es el User-Agent que ha llegado al servidor.
+                    // The title is the User-Agent received by the server.
                     let ua = req.lines().find_map(|l| l.strip_prefix("User-Agent: ")).unwrap_or("");
                     let body = format!("<!doctype html><html><head><title>{ua}</title></head><body></body></html>");
                     format!(
@@ -135,8 +135,8 @@ pub fn main() {
     let view = ffi::web::View::new([0.0, 0.0, 0.0], "", "midtermConsole").expect("main thread View");
     assert!(!view.painted(), "fresh view must not draw white background before a real page paints");
     view.load("about:blank");
-    // Solo la primera carga espera también el arranque de los procesos de WebKit.
-    // Con el sistema ocupado puede superar los 5 s incluso para una página vacía.
+    // Only the first load also waits for WebKit's processes to start up.
+    // Under heavy system load it can exceed 5 s even for an empty page.
     assert!(
         pump_until(Duration::from_secs(15), || {
             assert!(!view.painted(), "about:blank must stay on the default black backdrop");
@@ -147,7 +147,7 @@ pub fn main() {
         view.loading()
     );
 
-    // 1. Primera carga en http://localhost (+ fija cookie HttpOnly y memoriza el origen).
+    // 1. First load on http://localhost (also sets HttpOnly cookie and caches the origin).
     view.load(&format!("http://localhost:{port}/header"));
     assert!(
         pump_until(Duration::from_secs(5), || view.title().as_deref() == Some("JS_OK_/header")),
@@ -159,7 +159,7 @@ pub fn main() {
         "view should reveal its background once a real page has painted"
     );
 
-    // 2. Segunda carga en el mismo origen: conserva cookie HttpOnly y hace UNA sola petición.
+    // 2. Second load on the same origin: preserves HttpOnly cookie and makes only ONE request.
     view.load(&format!("http://localhost:{port}/auth"));
     assert!(
         pump_until(Duration::from_secs(5), || view.title().as_deref() == Some("AUTH_YES_JS_OK_/auth")),
@@ -168,7 +168,7 @@ pub fn main() {
     );
     assert_eq!(auth_hits.load(Ordering::SeqCst), 1, "cached UIR origin must only hit server once");
 
-    // 3. Cabecera CSP + <meta> CSP y recarga (`⌘R`): una sola petición por carga.
+    // 3. CSP header + <meta> CSP and reload (`⌘R`): a single request per load.
     view.load(&format!("http://localhost:{port}/both"));
     assert!(
         pump_until(Duration::from_secs(5), || view.title().as_deref() == Some("H1_JS_OK_/both")),
@@ -185,7 +185,7 @@ pub fn main() {
     );
     assert_eq!(both_hits.load(Ordering::SeqCst), 2, "reload on cached UIR origin must only hit server once");
 
-    // 4. Cabecera CSP en http://127.0.0.1.
+    // 4. CSP header on http://127.0.0.1.
     view.load(&format!("http://127.0.0.1:{port}/ip"));
     assert!(
         pump_until(Duration::from_secs(5), || view.title().as_deref() == Some("JS_OK_/ip")),
@@ -193,8 +193,8 @@ pub fn main() {
         view.title()
     );
 
-    // Las cookies `SameSite=Strict` van si lo pide midterm, aunque haya otra web abierta o el servidor
-    // redirija, pero no si viene de otro sitio: tampoco de un iframe de origen opaco (sin host).
+    // `SameSite=Strict` cookies are sent when requested by midterm, even if another site was open or
+    // the server redirects, but not when initiated by another site or an opaque-origin iframe (no host).
     let titled = |what: &str, title: &str| {
         let ok = pump_until(Duration::from_secs(5), || view.title().as_deref() == Some(title));
         assert!(ok, "{what}: expected {title}, got {:?}", view.title());
@@ -215,7 +215,7 @@ pub fn main() {
         titled(&format!("an opaque frame in {host}/{path}"), "STRICT_NO");
     }
 
-    // 5. Página sin upgrade-insecure-requests: olvida el origen y nunca hace doble petición.
+    // 5. Page without upgrade-insecure-requests: forgets the origin and never double-fetches.
     view.load(&format!("http://localhost:{port}/plain"));
     assert!(
         pump_until(Duration::from_secs(5), || view.title().as_deref() == Some("JS_OK_/plain")),
@@ -224,7 +224,7 @@ pub fn main() {
     );
     assert_eq!(plain_hits.load(Ordering::SeqCst), 1, "plain local page must only be fetched once");
 
-    // 6. El User-Agent es el del Safari instalado.
+    // 6. The User-Agent matches the installed Safari version.
     let safari = safari_version.join().expect("safari version");
     let ua = format!(
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{safari} Safari/605.1.15"

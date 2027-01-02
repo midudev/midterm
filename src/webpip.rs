@@ -1,11 +1,11 @@
-//! Visor flotante (Picture-in-Picture) para `agent-browser`: sale compacto en una esquina sin
-//! partir la ventana, con la cabecera de las tarjetas de los paneles (moverlo, ampliarlo, abrirlo
-//! fuera o cerrarlo), se puede redimensionar desde cualquier borde o esquina, y se cierra solo en
-//! cuanto deja de tener sesiones activas o el servidor termina.
+//! Floating Picture-in-Picture viewer for `agent-browser`: appears compactly in a corner without
+//! splitting the window, with the same card header as pane cards (move, expand, open externally,
+//! or close), can be resized from any edge or corner, and closes automatically once it has no
+//! active sessions or the server terminates.
 //!
-//! Dentro no va el panel de `agent-browser` (pestañas, registro, barra de estado) sino una página
-//! propia, `webpip.html`: solo la imagen en directo de su navegador, a todo el tamaño, que sigue
-//! aceptando el ratón y el teclado. Su panel completo se abre fuera con el botón de la cabecera.
+//! Inside it does not render the `agent-browser` panel (tabs, logs, status bar), but rather a
+//! custom page, `webpip.html`: only the live browser image at full size, still accepting mouse and
+//! keyboard input. Its full panel can be opened externally via the header button.
 
 use std::time::{Duration, Instant};
 
@@ -21,27 +21,26 @@ use crate::renderer::L_TOP;
 use crate::web::WebView;
 use crate::webpane::{short_url, Info};
 
-/// La página del visor (se carga con el origen del servidor de `agent-browser`).
+/// The viewer page (loaded with the `agent-browser` server origin).
 pub const VIEWER: &str = include_str!("webpip.html");
 
-/// Radio de las esquinas y alto de la cabecera, en puntos: los de las tarjetas de los paneles
-/// (`app::floatglue`).
+/// Corner radius and header height, in points: matches the pane cards (`app::floatglue`).
 pub const RADIUS_PT: f32 = 9.0;
 const HEADER_PT: f32 = 34.0;
-/// Tamaño mínimo del PiP en puntos lógicos.
+/// Minimum PiP size in logical points.
 const MIN_W: f32 = 220.0;
 const MIN_H: f32 = 150.0;
-/// Margen mínimo desde los bordes del área de contenido, en puntos.
+/// Minimum margin from the edges of the content area, in points.
 const EDGE_PAD: f32 = 8.0;
-/// Margen inicial desde la esquina inferior derecha, en puntos.
+/// Initial margin from the bottom-right corner, in points.
 const DEFAULT_MARGIN: f32 = 16.0;
-/// Halo exterior e interior de agarre para redimensionar, en puntos.
+/// Outer and inner resize grab halo, in points.
 const RESIZE_OUTER: f32 = 7.0;
 const RESIZE_INNER: f32 = 4.0;
-/// Zona de esquina a lo largo de cada borde para agarre diagonal, en puntos.
+/// Corner zone along each edge for diagonal resizing, in points.
 const CORNER_SIZE: f32 = 16.0;
 
-/// Lo que la App tiene que hacer tras un evento del PiP.
+/// Action the App should take after a PiP event.
 #[derive(Debug, PartialEq)]
 pub enum Intent {
     None,
@@ -53,7 +52,7 @@ pub enum Intent {
     FocusPage,
 }
 
-/// Un botón del PiP (los de la cabecera se encienden con el fundido de las tarjetas).
+/// A PiP button (header buttons highlight with the card hover fade).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
     ToggleExpand,
@@ -62,7 +61,7 @@ pub enum Hit {
     Retry,
 }
 
-/// Los botones de la cabecera, de derecha a izquierda.
+/// Header buttons, from right to left.
 pub const BUTTONS: [Hit; 3] = [Hit::Close, Hit::ToggleExpand, Hit::External];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,53 +112,52 @@ struct ResizeDrag {
 
 #[derive(Clone, Copy, Debug)]
 enum Interaction {
-    /// Arrastrando la barra superior para mover el PiP.
+    /// Dragging the top bar to move the PiP.
     Move {
-        /// Posición del ratón relativa a la esquina superior izquierda del PiP al empezar.
+        /// Mouse position relative to the top-left corner of the PiP at drag start.
         grab: (f32, f32),
-        /// Posición inicial del ratón (píxeles), para detectar umbral al desprender de ampliado.
+        /// Initial mouse position (pixels), to detect the detach threshold when expanded.
         start: (f32, f32),
-        /// Ya está en modo libre (inmediato en compacto; tras umbral si empezó ampliado).
+        /// Already in free mode (immediate when compact; after threshold if started expanded).
         detached: bool,
     },
-    /// Redimensionando desde un borde o esquina.
+    /// Resizing from an edge or corner.
     Resize(ResizeDrag),
 }
 
 pub struct WebPip {
-    /// Panel terminal que lanzó `agent-browser`.
+    /// Terminal pane that launched `agent-browser`.
     pub owner: usize,
-    /// Proceso del servidor `agent-browser`.
+    /// `agent-browser` server process ID.
     pub pid: u32,
-    /// Puerto TCP en el que escucha.
+    /// TCP port it listens on.
     pub port: u16,
-    /// Dirección del panel (`http://localhost:PORT`).
+    /// Panel address (`http://localhost:PORT`).
     pub url: String,
-    /// La vista de WebKit. Se crea la primera vez que el PiP se dibuja.
+    /// The WebKit view. Created the first time the PiP is drawn.
     pub view: Option<WebView>,
     pub failed: bool,
-    /// Ampliado (grande y centrado con fondo atenuado) o compacto (flotante, movible y redimensionable).
+    /// Expanded (large and centered with dimmed backdrop) or compact (floating, movable, and resizable).
     pub expanded: bool,
-    /// El foco del teclado está dentro de la página del PiP.
+    /// Keyboard focus is inside the PiP page.
     pub focused: bool,
-    /// Desde cuándo no tiene sesiones activas (para cerrarlo solo tras un margen).
+    /// Since when it has had no active sessions (to auto-close after a grace period).
     pub idle_since: Option<Instant>,
-    /// El servidor de `agent-browser` ya dejó de escuchar mientras estaba ampliado: se cerrará al
-    /// desexpandirlo.
+    /// The `agent-browser` server stopped listening while expanded: will close on unexpand.
     pub server_gone: bool,
-    /// Posición personalizada: distancia desde la esquina inferior derecha de `area`, en puntos.
+    /// Custom position: distance from the bottom-right corner of `area`, in points.
     offset: Option<(f32, f32)>,
-    /// Tamaño personalizado al redimensionar, en puntos `(ancho, alto)`.
+    /// Custom size after resizing, in points `(width, height)`.
     size: Option<(f32, f32)>,
-    /// Interacción de ratón en curso (mover o redimensionar).
+    /// Ongoing mouse interaction (moving or resizing).
     interaction: Option<Interaction>,
-    /// Último clic en la barra superior, para ampliar/reducir con doble clic.
+    /// Last click on the top bar, for toggling expand on double click.
     last_bar_click: Option<Instant>,
-    /// Último rectángulo total dibujado (píxeles).
+    /// Last total drawn rectangle (pixels).
     pub rect: Rect,
-    /// Área de la barra superior (píxeles).
+    /// Top bar area (pixels).
     bar: Rect,
-    /// Área donde va la página (`WKWebView`), en píxeles.
+    /// Area where the page (`WKWebView`) sits, in pixels.
     pub body: Rect,
     hits: Vec<(Rect, Hit)>,
     hover: Option<Hit>,
@@ -210,19 +208,19 @@ impl WebPip {
         }
     }
 
-    /// Carga el visor (otra vez, si ya estaba).
+    /// Loads the viewer (reloading if already loaded).
     pub fn load(&self) {
         if let Some(v) = &self.view {
             v.load_html(VIEWER, &self.url);
         }
     }
 
-    /// El botón que tiene el ratón encima.
+    /// The button currently under the mouse.
     pub fn hovered(&self) -> Option<Hit> {
         self.hover
     }
 
-    /// Hay un movimiento o redimensionado en curso con el ratón.
+    /// A mouse move or resize interaction is in progress.
     pub fn interacting(&self) -> bool {
         self.interaction.is_some()
     }
@@ -243,18 +241,18 @@ impl WebPip {
         self.interaction = None;
     }
 
-    /// El punto `(x, y)` cae sobre el PiP, su halo de redimensionado o su fondo atenuado.
+    /// Whether `(x, y)` falls on the PiP, its resize halo, or its dimmed backdrop.
     pub fn contains_hit(&self, x: f32, y: f32, scale: f32) -> bool {
         self.interacting() || self.expanded || self.rect.contains(x, y) || self.resize_edge_at(x, y, scale).is_some()
     }
 
-    /// El ratón está sobre un borde o esquina redimensionable (fuera del `WKWebView`).
+    /// Whether the mouse is over a resizable edge or corner (outside the `WKWebView`).
     pub fn on_resize_edge(&self) -> bool {
         self.hover_edge.is_some() || matches!(self.interaction, Some(Interaction::Resize(_)))
     }
 
-    /// Calcula la posición y el tamaño del PiP dentro de `area` (contenido de la ventana sin barra
-    /// de pestañas ni barra lateral).
+    /// Computes the position and size of the PiP inside `area` (window content excluding tab bar
+    /// and sidebar).
     pub fn frame(&self, area: Rect, scale: f32) -> Rect {
         if area.w <= 0.0 || area.h <= 0.0 {
             return Rect::default();
@@ -299,7 +297,7 @@ impl WebPip {
         Rect::new(x, y, w, h)
     }
 
-    // ───────────────────────── Ratón ─────────────────────────
+    // ───────────────────────── Mouse ─────────────────────────
 
     fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
         self.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, h)| *h)
@@ -398,7 +396,7 @@ impl WebPip {
         self.rect = self.frame(area, scale);
     }
 
-    /// Ratón sobre el PiP (o moviéndolo / redimensionándolo). Devuelve `(repintar, cursor)`.
+    /// Mouse over the PiP (or moving/resizing it). Returns `(needs_redraw, cursor)`.
     pub fn mouse_move(&mut self, x: f32, y: f32, area: Rect, scale: f32) -> (bool, CursorIcon) {
         if let Some(interaction) = self.interaction {
             match interaction {
@@ -484,9 +482,9 @@ impl WebPip {
         Intent::None
     }
 
-    // ───────────────────────── Dibujo ─────────────────────────
+    // ───────────────────────── Drawing ─────────────────────────
 
-    /// Dibuja el PiP en `area`. `glow`: lo encendido que está cada botón de la cabecera (0 a 1).
+    /// Draws the PiP in `area`. `glow`: hover intensity of each header button (0 to 1).
     pub fn draw(&mut self, ctx: &mut Ctx, area: Rect, info: &Info, glow: &[(Hit, f32)]) {
         self.hits.clear();
         let rect = self.frame(area, ctx.scale);
@@ -502,20 +500,20 @@ impl WebPip {
         let radius = (RADIUS_PT * s).round();
         let opaque = |c: Color| Color([c.0[0], c.0[1], c.0[2], 1.0]);
 
-        // Fondo atenuado detrás del PiP ampliado para destacar la vista y permitir reducir al pulsar fuera.
+        // Dimmed backdrop behind the expanded PiP to highlight the view and allow collapsing on outside click.
         if self.expanded {
             ctx.rect(L_TOP, area, Color([0.0, 0.0, 0.0, 0.38]));
         }
 
-        // Sombra suave alrededor de la tarjeta flotante.
+        // Soft shadow around the floating card.
         for (spread, alpha) in [(6.0 * s, 0.14), (2.0 * s, 0.22)] {
             let sp = spread.round();
             let sh = Rect::new(rect.x - sp, rect.y - sp * 0.4 + sp * 0.6, rect.w + 2.0 * sp, rect.h + 2.0 * sp);
             ctx.rounded(L_TOP, sh, radius + sp * 0.5, Color([0.0, 0.0, 0.0, alpha]));
         }
 
-        // El marco de las tarjetas (`floatglue::draw_chrome`): borde, cabecera y debajo
-        // el contenido con el fondo del terminal y las esquinas de abajo redondeadas.
+        // Card chrome (`floatglue::draw_chrome`): border, header, and below it
+        // the content area with the terminal background and rounded bottom corners.
         let edge = if self.focused { theme.selected_border() } else { theme.border };
         let head = opaque(theme.chrome.mix(theme.fg, if theme.dark { 0.03 } else { 0.035 }));
         let bg = opaque(theme.bg);
@@ -532,11 +530,11 @@ impl WebPip {
             ctx.rect(L_TOP, Rect::new(body.x, body.y, body.w, radius.min(body.h)), bg);
             ctx.rect(L_TOP, Rect::new(body.x, body.y, body.w, line), theme.border.mix(head, 0.5));
         }
-        // La página, bajo la raya de la cabecera.
+        // The page area, beneath the header divider.
         self.body = Rect::new(body.x, body.y + line, body.w, (body.h - line).max(0.0));
 
-        // Botones a la derecha, como los de las tarjetas: cerrar, ampliar o reducir y abrir fuera
-        // (el panel completo de `agent-browser`), si cabe.
+        // Right-aligned buttons, matching pane cards: close, expand/collapse, and open externally
+        // (the full `agent-browser` panel), if there is room.
         let size = (bar.h - (12.0 * s).round()).max(1.0);
         let gap = (2.0 * s).round();
         let by = (bar.y + (bar.h - size) / 2.0).round();
@@ -562,7 +560,7 @@ impl WebPip {
         }
         let left = left - (6.0 * s).round();
 
-        // Izquierda: el icono de `agent-browser` y el título de la página que tiene abierta.
+        // Left: the `agent-browser` icon and the title of its active page.
         let ink = if self.focused { theme.fg } else { theme.fg.mix(theme.muted, 0.5) };
         let iy = (bar.y + (bar.h - px) / 2.0).round();
         if let Some(g) = ctx.renderer.icon(Icon::Bot, px as u32) {
@@ -611,8 +609,8 @@ impl WebPip {
     }
 }
 
-/// Un botón de la cabecera, como los de las tarjetas: con el ratón encima (`over`, 0 a 1) se
-/// enciende un fondo (rojizo el de cerrar) y el icono pasa de apagado a claro.
+/// A header button, matching pane cards: on hover (`over`, 0 to 1) a background fades in
+/// (reddish for close) and the icon brightens from muted to lit.
 fn draw_button(ctx: &mut Ctx, r: Rect, icon: Icon, over: f32, danger: bool) {
     let theme = ctx.theme;
     let s = ctx.scale;
@@ -655,7 +653,7 @@ mod tests {
         let big = pip.frame(area, 1.0);
         assert!(big.w > compact.w);
         assert!(big.h > compact.h);
-        // Centrado dentro del área.
+        // Centered within the area.
         assert!(((big.x - area.x) - ((area.x + area.w) - (big.x + big.w))).abs() <= 2.0);
     }
 
@@ -668,13 +666,13 @@ mod tests {
         let orig_right = initial.x + initial.w;
         let orig_bottom = initial.y + initial.h;
 
-        // Agarrar esquina superior izquierda (incluso ligeramente fuera del borde).
+        // Grab top-left corner (even slightly outside the border).
         let (sx, sy) = (initial.x - 2.0, initial.y - 2.0);
         assert_eq!(pip.resize_edge_at(sx, sy, 1.0), Some(ResizeEdge::NW));
         assert_eq!(pip.press(sx, sy, area, 1.0, &info), Intent::Redraw);
         assert!(pip.interacting());
 
-        // Agrandar arrastrando hacia arriba-izquierda.
+        // Grow by dragging up-left.
         let (changed, icon) = pip.mouse_move(sx - 120.0, sy - 80.0, area, 1.0);
         assert!(changed);
         assert_eq!(icon, CursorIcon::NwseResize);
@@ -683,7 +681,7 @@ mod tests {
         assert!(((pip.rect.x + pip.rect.w) - orig_right).abs() <= 1.0);
         assert!(((pip.rect.y + pip.rect.h) - orig_bottom).abs() <= 1.0);
 
-        // Encoger por debajo del mínimo: debe sujetarse a MIN_W×MIN_H sin mover el borde opuesto.
+        // Shrink below minimum: must clamp to MIN_W×MIN_H without moving the opposite edge.
         pip.mouse_move(sx + 600.0, sy + 600.0, area, 1.0);
         assert!((pip.rect.w - MIN_W).abs() <= 1.0);
         assert!((pip.rect.h - MIN_H).abs() <= 1.0);
@@ -693,7 +691,7 @@ mod tests {
         assert!(pip.release());
         assert!(!pip.interacting());
 
-        // Al ampliar y restaurar, conserva el tamaño personalizado.
+        // Preserves custom size across expand and restore.
         let custom = pip.rect;
         pip.toggle_expand();
         let expanded = pip.frame(area, 1.0);
@@ -722,7 +720,7 @@ mod tests {
         assert!(pip.rect.x >= area.x + EDGE_PAD - 1.0);
         assert!(pip.rect.y >= area.y + EDGE_PAD - 1.0);
 
-        // Arrastrar fuera del borde izquierdo no deja salir el PiP de `area`.
+        // Dragging past the left edge keeps the PiP clamped inside `area`.
         pip.mouse_move(-500.0, -500.0, area, 1.0);
         assert!((pip.rect.x - (area.x + EDGE_PAD)).abs() <= 1.0);
         assert!((pip.rect.y - (area.y + EDGE_PAD)).abs() <= 1.0);
@@ -737,7 +735,7 @@ mod tests {
         pip.rect = pip.frame(area, 1.0);
         let initial = pip.rect;
 
-        // Agarrar borde derecho estando ampliado.
+        // Grab right edge while expanded.
         let (sx, sy) = (initial.x + initial.w + 1.0, initial.y + initial.h / 2.0);
         assert_eq!(pip.resize_edge_at(sx, sy, 1.0), Some(ResizeEdge::E));
         assert_eq!(pip.press(sx, sy, area, 1.0, &info), Intent::Redraw);
@@ -768,7 +766,7 @@ mod tests {
         assert!(pip.contains_hit(r.x - 5.0, my, 1.0));
         assert!(!pip.contains_hit(r.x - 20.0, my, 1.0));
 
-        // Un botón registrado en la barra gana sobre el borde de redimensionado.
+        // A registered bar button takes priority over the resize edge.
         let close_btn = Rect::new(r.x + r.w - 24.0, r.y + 4.0, 20.0, 20.0);
         pip.hits.push((close_btn, Hit::Close));
         let info = Info::default();
@@ -787,7 +785,7 @@ mod tests {
         assert!(pip.release());
         assert_eq!(pip.press(bx, by, area, 1.0, &info), Intent::ToggleExpand);
 
-        // En ampliado, arrastrar la barra más allá del umbral lo desprende y mueve.
+        // While expanded, dragging the bar past the threshold detaches and moves it.
         pip.toggle_expand();
         pip.rect = pip.frame(area, 1.0);
         pip.bar = Rect::new(pip.rect.x + 1.0, pip.rect.y + 1.0, pip.rect.w - 2.0, 28.0);

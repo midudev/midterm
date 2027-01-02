@@ -1,54 +1,53 @@
-//! Transiciones de la distribución de la pestaña: al dividir, cerrar, ampliar, plegar o abrir
-//! un panel, cada uno va de donde estaba a donde le toca en vez de saltar. Arrastrar un divisor
-//! o cambiar el tamaño de la ventana no se anima (se sigue al ratón).
+//! Tab layout transitions: when splitting, closing, zooming, folding, or opening a pane, each
+//! pane animates from its previous rect to its new one instead of snapping. Dragging a divider
+//! or resizing the window is not animated (it tracks the pointer directly).
 //!
-//! El programa ya tiene su tamaño nuevo desde el primer frame: lo que se mueve es la caja en la
-//! que se ve, con el contenido anclado arriba a la izquierda y recortado a ella (`Frame::set_clip`).
-//! Un panel que se pliega se funde con su tira, y uno que aparece, entra con un fundido.
-//! Con «Reducir movimiento» en Accesibilidad, no se anima nada.
+//! The program already runs at its new size from the first frame: what moves is the viewport box
+//! it is shown in, with content anchored top-left and clipped to that box (`Frame::set_clip`).
+//! A folding pane crossfades with its strip, and a newly appearing pane fades in.
+//! With "Reduce motion" enabled in Accessibility, nothing animates.
 
 use super::*;
 
-/// Lo que dura una transición (`anim::MOVE`; a cámara lenta con `MIDTERM_ANIM_MS`).
+/// Duration of a transition (`anim::MOVE`; slowed down with `MIDTERM_ANIM_MS`).
 fn duration() -> Duration {
     crate::anim::MOVE.mul_f32(crate::anim::slow())
 }
 use crate::anim::{ease_out, FRAME};
 
-/// Lo que se desplaza el contenido al cambiar de espacio, en puntos: lo justo para que se note
-/// hacia dónde se va.
+/// Horizontal shift when switching spaces, in points: just enough to convey direction.
 const SPACE_SHIFT_PT: f32 = 36.0;
-/// Al cambiar de espacio, el que se deja se va en el primer tramo (hasta `SPACE_OUT` del tiempo)
-/// y el nuevo entra a partir de `SPACE_IN`: solo coinciden cuando los dos están casi apagados.
-/// Fundidos a la vez, se leían dos terminales uno encima de otro.
+/// When switching spaces, the outgoing space leaves in the first stretch (up to `SPACE_OUT` of
+/// the duration) and the incoming one enters starting at `SPACE_IN`: they only overlap while both
+/// are nearly faded out. Crossfading simultaneously made two terminals legible on top of each other.
 const SPACE_OUT: f32 = 0.4;
 const SPACE_IN: f32 = 0.25;
 
-/// Cambiando de espacio: el que se deja se va hacia un lado y se apaga, y el nuevo entra desde
-/// el otro encendiéndose (`SpaceAnim::shift`).
+/// Switching spaces: the outgoing one slides out and fades away while the incoming one slides in
+/// from the opposite side and fades in (`SpaceAnim::shift`).
 pub(super) struct SpaceAnim {
-    /// Cómo se veían los paneles del que se deja, y sus tarjetas y flotantes.
+    /// How the outgoing space's panes looked, plus its cards and floats.
     from: Vec<PaneJob>,
     pub(super) cards: Vec<floatglue::FloatGeom>,
     pub(super) floats: Vec<floatglue::FloatGeom>,
-    /// 1: el nuevo está a la derecha en la barra (entra por la derecha); -1: a la izquierda.
+    /// 1: the new space is to the right on the bar (enters from the right); -1: to the left.
     dir: f32,
-    /// Donde se ve lo que se mueve (bajo la barra de pestañas y a la derecha de la lateral): no
-    /// se sale de ahí.
+    /// Stage where moving content is visible (below the tab bar and right of the sidebar):
+    /// nothing spills outside it.
     pub(super) stage: Rect,
     start: Instant,
 }
 
 impl SpaceAnim {
-    /// Avance (0 a 1, sin suavizar).
+    /// Raw progress (0 to 1, un-eased).
     fn progress(&self) -> f32 {
         self.start.elapsed().as_secs_f32() / duration().as_secs_f32()
     }
 
-    /// Mueve y funde `to` (los paneles del espacio nuevo) y pone delante, para que queden debajo,
-    /// los del viejo que aún existen (`exists`). Los que están en los dos (los fijados en todos
-    /// los espacios) se quedan quietos; los de `fixed` (páginas web: vistas de AppKit, encima de
-    /// todo, que se saldrían del escenario) solo se funden. Devuelve cuántos del viejo van delante.
+    /// Shifts and fades `to` (the new space's panes) and prepends the outgoing space's still-live
+    /// panes (`exists`) so they draw underneath. Panes present in both (pinned across all spaces)
+    /// stay put; panes matching `fixed` (web pages: AppKit views drawn on top of everything that
+    /// would escape the stage) only fade. Returns how many outgoing panes were prepended.
     fn shift(
         &self,
         to: &mut Vec<PaneJob>,
@@ -91,62 +90,62 @@ impl SpaceAnim {
         n
     }
 
-    /// ¿Se veía `id` en el espacio que se deja?
+    /// Was `id` visible in the outgoing space?
     pub(super) fn left(&self, id: usize) -> bool {
         self.from.iter().any(|j| j.id == id)
     }
 
-    /// Las tarjetas y flotantes del espacio que se deja, para dibujar sus marcos.
+    /// Cards and floats of the outgoing space, so their frames can still be drawn.
     pub(super) fn left_behind(&self) -> impl Iterator<Item = &floatglue::FloatGeom> {
         self.cards.iter().chain(&self.floats)
     }
 }
 
-/// Un panel recién cerrado mientras se va (ver `jobs` y `SpaceAnim`): su terminal, si lo era
-/// (el proceso ya ha recibido el cierre al soltarlo), su tarjeta y lo que enseñaba su cabecera.
+/// A recently closed pane while it animates away (see `jobs` and `SpaceAnim`): its terminal, if
+/// any (the process has already been closed when detached), its card, and its header label.
 pub(super) struct Dying {
     pub(super) id: usize,
     pub(super) pane: Option<Pane>,
-    /// Su pantalla de inicio, si la tenía: se va con ella (no con la terminal de debajo).
+    /// Its home screen, if any: animates away with it (rather than revealing the terminal below).
     pub(super) home: Option<crate::home::Home>,
-    /// Su página, si era un navegador (`web_closed`): la vista sigue a la tarjeta que se va.
+    /// Its web page, if it was a browser pane (`web_closed`): the view follows the closing card.
     pub(super) web: Option<crate::webpane::WebPane>,
     pub(super) card: Option<floatglue::FloatGeom>,
     pub(super) label: (String, Option<crate::agents::Agent>, crate::icons::Icon),
 }
 
 pub(super) struct LayoutAnim {
-    /// Cómo se veía cada panel al empezar: caja y si estaba plegado.
+    /// How each pane looked at the start: its rect and whether it was folded.
     from: Vec<(usize, Rect, bool)>,
-    /// Los que flotaban al empezar: si vuelven a la cuadrícula, van por encima de las demás
-    /// tarjetas mientras llegan (`lifted`).
+    /// Panes that were floating at the start: when returning to the grid, they stay above other
+    /// cards until they settle (`lifted`).
     floated: Vec<usize>,
     start: Instant,
 }
 
-/// Abriendo o cerrando la barra lateral: su borde y el principio de la barra de pestañas van de
-/// donde estaban a donde les toca, con la misma curva que los paneles (`animate_layout`).
+/// Opening or closing the sidebar: its edge and the tab bar start animate from their old
+/// positions to their new ones using the same curve as the panes (`animate_layout`).
 pub(super) struct SideAnim {
     from_w: f32,
     from_inset: f32,
     start: Instant,
 }
 
-/// Un panel tal como se dibuja en este frame. Mientras se pliega o se abre hay dos: el
-/// contenido y la tira, cada uno con su opacidad.
+/// A pane as drawn in this frame. While folding or unfolding there are two entries: the content
+/// and the strip, each with its own alpha.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct PaneJob {
     pub(super) id: usize,
-    /// Donde se dibuja: el tamaño es el del programa y la esquina, la de la caja de ahora.
+    /// Where it is drawn: size is the program's size, and origin is the current box's top-left.
     pub(super) rect: Rect,
     pub(super) folded: bool,
-    /// Caja de ahora, a la que se recorta (`None`: sin animación).
+    /// Current box to clip against (`None`: not animating).
     pub(super) clip: Option<Rect>,
     pub(super) alpha: f32,
 }
 
-/// Lo que hay del marco de una tarjeta (`floatglue::FloatGeom::card`) a su contenido: la
-/// cabecera arriba y el borde a los lados y abajo. Sin tarjetas (la pantalla de inicio), `None`.
+/// Distance from a card frame (`floatglue::FloatGeom::card`) to its content: header on top and
+/// border on the sides and bottom. Without cards (the home screen), `None`.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Inset {
     pub(super) head: f32,
@@ -169,9 +168,9 @@ fn lerp(a: Rect, b: Rect, t: f32) -> Rect {
     Rect::new(m(a.x, b.x), m(a.y, b.y), m(a.w, b.w), m(a.h, b.h))
 }
 
-/// De dónde sale un panel nuevo que acaba en `end`: una franja sin grosor en el borde que da hacia
-/// él del panel que le cede el sitio (el que antes ocupaba más de su caja y sigue estando). `None`
-/// si no se lo quita a nadie.
+/// Where a newly created pane ending at `end` emerges from: a zero-thickness edge on the side of
+/// the pane yielding space to it (the still-present pane that previously overlapped most of `end`).
+/// `None` if it did not take space from any pane.
 fn seed(from: &[(usize, Rect, bool)], to: &[(usize, Rect, bool)], end: Rect, folded: bool) -> Option<Rect> {
     let overlap = |a: Rect, b: Rect| {
         let w = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
@@ -185,7 +184,7 @@ fn seed(from: &[(usize, Rect, bool)], to: &[(usize, Rect, bool)], end: Rect, fol
         .filter(|(o, ..)| *o > 0.0)
         .max_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, r, after)| (r, after))?;
-    // Una tira plegada solo cambia de ancho: crece desde su sitio.
+    // A folded strip only changes width: it grows out from its edge.
     let (cx, cy) = (end.x + end.w / 2.0, end.y + end.h / 2.0);
     let beside = folded || cx >= after.x + after.w || cx <= after.x;
     Some(if beside {
@@ -197,8 +196,8 @@ fn seed(from: &[(usize, Rect, bool)], to: &[(usize, Rect, bool)], end: Rect, fol
     })
 }
 
-/// Adónde va un panel que se cierra y estaba en `start`: una franja sin grosor en el borde lejano
-/// del panel que se queda con su sitio (al revés que `seed`). `None` si nadie lo ocupa.
+/// Where a closing pane that was at `start` collapses to: a zero-thickness edge on the far side of
+/// the pane taking over its space (the inverse of `seed`). `None` if no pane takes its space.
 fn sink(from: &[(usize, Rect, bool)], to: &[(usize, Rect, bool)], start: Rect) -> Option<Rect> {
     let overlap = |a: Rect, b: Rect| {
         let w = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
@@ -224,24 +223,23 @@ fn sink(from: &[(usize, Rect, bool)], to: &[(usize, Rect, bool)], start: Rect) -
     })
 }
 
-/// Los paneles de `to` (con su caja final y si quedan plegados) a la altura `t` (0 a 1, ya
-/// suavizada) de la transición desde `from`. Lo que se mueve tiene ya su tamaño final, y lo que
-/// no cubre de su caja es de su color de fondo, salvo lo que diga `fit` (las páginas web, `Fit`).
-/// `card`: lo que va del marco
-/// de una tarjeta a su contenido (las tiras plegadas no tienen: su caja es el marco). `pills`:
-/// los que flotan plegados en píldora, con la caja de contenido (sin alto) que le toca a su marco.
-/// El tamaño de un panel mientras se mueve (`jobs`).
+/// Panes of `to` (with their final rect and folded flag) at eased progress `t` (0 to 1) of the
+/// transition from `from`. Moving panes already use their final size and fill any uncovered box
+/// area with their background color, unless overridden by `fit` (for web pages, see `Fit`).
+/// `card`: inset from a card frame to its content (folded strips have none: their rect is the
+/// frame). `pills`: floats collapsed to a pill, with the zero-height content rect of their frame.
+/// How a pane is sized while moving (`jobs`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Fit {
-    /// Ya el final: terminales, y páginas con color de fondo que no se pueden maquetar a otro
-    /// tamaño que el de la vista (lo que no cubren de su caja se pinta de su color).
+    /// Final size right away: terminals, and web pages with a background color that cannot be
+    /// laid out at a different size than the view (uncovered box area is filled with that color).
     End,
-    /// El mayor de los dos, recortado a lo que se ve: páginas que se maquetan ya al tamaño final
-    /// dentro de esa caja (`WebView::fix_layout`), con lo que sobra de su color.
+    /// Larger of start and end, clipped to what is visible: web pages already laid out at the
+    /// final size inside that box (`WebView::fix_layout`), with excess filled by their color.
     Larger,
-    /// Creciendo, ya el final; encogiendo, el que se ve en cada momento (WebKit vuelve a maquetar
-    /// en cada frame, como Safari al cambiar el tamaño de la ventana; encogiendo nunca deja hueco).
-    /// Páginas sin color de fondo (una imagen, un degradado): no se puede pintar lo que sobra.
+    /// Final size when growing; current visible size when shrinking (WebKit re-layouts each
+    /// frame like Safari on window resize, so shrinking never leaves a gap). Used for pages
+    /// without a solid background color (an image or gradient) where excess cannot be painted.
     Live,
 }
 
@@ -255,8 +253,8 @@ fn jobs(
 ) -> Vec<PaneJob> {
     let shared = to.iter().any(|(id, ..)| from.iter().any(|(f, ..)| f == id));
     let mut out = Vec::with_capacity(to.len() + 2);
-    // Los que se van (cerrados), delante para quedar debajo: se pliegan hacia el borde del que
-    // ocupa su sitio, con los bordes juntos, y se apagan; sin nadie que lo ocupe, solo se apagan.
+    // Closing panes go first so they draw underneath: they fold toward the edge of the pane
+    // taking their space, keeping edges flush, and fade out; if no pane replaces them, just fade.
     if shared && t < 1.0 {
         let gone = |f: usize| !to.iter().any(|(id, ..)| *id == f) && !pills.iter().any(|(id, _)| *id == f);
         for &(id, start, was_folded) in from.iter().filter(|(f, _, folded)| !*folded && gone(*f)) {
@@ -272,9 +270,9 @@ fn jobs(
             continue;
         }
         let Some(&(_, start, was_folded)) = from.iter().find(|(f, ..)| *f == id) else {
-            // Nuevo (si no es otra pestaña entera, que sale sin más): nace en el borde del panel
-            // que le cede el sitio y crece mientras ese encoge, con los bordes siempre juntos; si
-            // no le quita sitio a nadie (flota), entra con un fundido.
+            // New pane (unless switching to another whole tab, which appears immediately): spawns
+            // at the edge of the pane yielding space and grows as that pane shrinks, keeping edges
+            // flush; if it takes space from nobody (a float), it simply fades in.
             if !shared {
                 out.push(still);
             } else if let Some(seed) = seed(from, to, end, folded) {
@@ -296,10 +294,10 @@ fn jobs(
             };
             out.push(PaneJob { id, rect: at(size), folded, clip: Some(now), alpha: 1.0 });
         } else {
-            // Se pliega o se abre: la tarjeta se encoge hasta ser la tira (o crece desde ella) y
-            // las dos se funden, con la misma caja. El contenido (con el tamaño que tiene el
-            // programa: el de antes si se pliega, que plegado no cambia) se apaga antes y se
-            // enciende después, para no verlo apretado en la tira.
+            // Folding or unfolding: the card shrinks into the strip (or grows out of it) and the
+            // two crossfade within the same rect. Content (at the program's size: previous size
+            // when folding, since folded panes do not resize) fades out earlier and in later so
+            // it is never seen squished inside the strip.
             let content = if folded { start } else { end };
             let shown = if folded { 1.0 - t } else { t };
             let frame_of = |r: Rect, strip: bool| card.filter(|_| !strip).map_or(r, |c| c.outer(r));
@@ -310,9 +308,8 @@ fn jobs(
             out.push(PaneJob { id, rect: frame, folded: true, clip: Some(frame), alpha: 1.0 - shown });
         }
     }
-    // Los que pasan a píldora se encogen hasta ella (su marco acaba siendo la píldora) mientras
-    // el contenido se apaga. Al abrirla es al revés, como cualquier panel que se mueve: el que
-    // estaba en píldora viene de ella (`from`).
+    // Panes collapsing to a pill shrink down to it (their frame becomes the pill) while their
+    // content fades out. Expanding is the reverse, handled like any moving pane via `from`.
     for &(id, pill) in pills.iter().filter(|_| shared && t < 1.0) {
         let Some(&(_, start, _)) = from.iter().find(|(f, ..)| *f == id) else { continue };
         if start == pill {
@@ -326,14 +323,14 @@ fn jobs(
 }
 
 impl App {
-    /// Antes de un cambio de la distribución que se debe animar: apunta cómo se ve ahora (si ya
-    /// había una transición, donde iba, para seguir desde ahí sin saltos).
+    /// Before a layout change that should animate: snapshot current visuals (if a transition is
+    /// already running, snapshot its in-flight state so we continue smoothly without jumping).
     pub(super) fn animate_layout(&mut self) {
         if self.occluded || self.gfx.is_none() || crate::anim::reduced() {
             self.layout_anim = None;
             return;
         }
-        // De un panel que se funde con su tira, lo que más se ve.
+        // For a pane crossfading with its strip, pick whichever is more visible.
         let mut from: Vec<(usize, Rect, bool)> = Vec::new();
         let mut seen: Vec<(usize, f32)> = Vec::new();
         for j in self.pane_jobs() {
@@ -355,9 +352,9 @@ impl App {
                 from.push((id, pill, false));
             }
         }
-        // La pantalla de inicio que se va no tenía tarjeta (va a todo lo ancho, desde la barra):
-        // la del terminal sale de una que llena ese sitio, con la cabecera justo debajo de la
-        // barra (y no encima de ella, tapando la pestaña).
+        // The departing home screen had no card (it spans full width right below the bar):
+        // start the terminal card filling that area with its header just below the bar (rather
+        // than above it, overlapping the tab).
         let homeless = self
             .home_leaving
             .as_ref()
@@ -374,7 +371,7 @@ impl App {
         self.layout_anim_pending = true;
     }
 
-    /// Tras `relayout`: si la transición apuntada no mueve nada, se olvida.
+    /// After `relayout`: discard the pending transition if nothing actually moved.
     pub(super) fn settle_layout_anim(&mut self) {
         if !std::mem::take(&mut self.layout_anim_pending) {
             return;
@@ -384,9 +381,9 @@ impl App {
         let to = self.layout.panes.iter().map(|(id, r)| (*id, *r, self.layout.folded.contains(id)));
         let changed = to.clone().any(|(id, r, f)| anim.from.iter().any(|&(i, fr, ff)| i == id && (fr != r || ff != f)));
         let added = to.clone().any(|(id, ..)| !anim.from.iter().any(|(i, ..)| *i == id));
-        // Uno que pasa a píldora (o una píldora que cambia de sitio).
+        // A pane collapsing into a pill (or a pill changing position).
         let pilled = pills.into_iter().any(|(id, r)| anim.from.iter().any(|&(i, fr, _)| i == id && fr != r));
-        // Otra pestaña entera (aunque se traiga un panel fijado que flota) sale sin transición.
+        // Switching to a whole other tab (even carrying a pinned float) skips the transition.
         let floating = |id: usize| self.layout.floats.iter().any(|g| g.id == id);
         let tiled = to.clone().any(|(id, ..)| !floating(id) && anim.from.iter().any(|(i, ..)| *i == id));
         if tiled && (changed || added || pilled) {
@@ -396,27 +393,28 @@ impl App {
         }
     }
 
-    /// Las tarjetas que dejaron de flotar en esta transición: pasan por encima de las otras
-    /// hasta su sitio, como cuando flotaban (si no, el texto de las de debajo se pinta encima).
+    /// Cards that stopped floating in this transition: render above other cards until they arrive
+    /// at their grid slot, just like floats (otherwise lower cards' text would paint on top).
     pub(super) fn lifted(&self) -> Vec<usize> {
         let Some(anim) = &self.layout_anim else { return Vec::new() };
         anim.floated.iter().copied().filter(|id| self.layout.cards.iter().any(|g| g.id == *id)).collect()
     }
 
-    /// Los paneles que flotan en píldora, con la caja de contenido que corresponde a su marco
-    /// (sin alto, al pie de la cabecera): de ahí salen al abrirla y ahí acaban al plegarla.
+    /// Floating panes collapsed to a pill, with the content rect matching their frame (zero
+    /// height, right below the header): they grow out of it when expanded and shrink into it when
+    /// collapsed.
     fn pill_bodies(&self) -> Vec<(usize, Rect)> {
         let inset = self.card_inset();
         let floats = self.layout.floats.iter().filter(|g| g.pill);
         floats.map(|g| (g.id, inset.map_or(g.frame, |c| c.inner(g.frame)))).collect()
     }
 
-    /// Lo que se dibuja de cada panel en este frame (ver `PaneJob`).
+    /// What to draw for each pane in this frame (see `PaneJob`).
     pub(super) fn pane_jobs(&self) -> Vec<PaneJob> {
         self.pane_jobs_split().0
     }
 
-    /// Como `pane_jobs`, y cuántos de delante son del espacio que se deja (`SpaceAnim`).
+    /// Like `pane_jobs`, plus how many leading entries belong to the outgoing space (`SpaceAnim`).
     pub(super) fn pane_jobs_split(&self) -> (Vec<PaneJob>, usize) {
         let to: Vec<_> = self.layout.panes.iter().map(|(id, r)| (*id, *r, self.layout.folded.contains(id))).collect();
         let t = self.layout_anim.as_ref().map(|a| ease_out(a.start.elapsed().as_secs_f32() / duration().as_secs_f32()));
@@ -434,7 +432,7 @@ impl App {
                 to.into_iter().map(|(id, rect, folded)| PaneJob { id, rect, folded, clip: None, alpha: 1.0 }).collect()
             },
         };
-        // Los que se van al cerrarlos van delante (`jobs`).
+        // Closing panes are placed first (`jobs`).
         let leaving = out.iter().take_while(|j| self.layout.rect_of(j.id).is_none()).count();
         let Some(sa) = &self.space_anim else { return (out, leaving) };
         let shift = (SPACE_SHIFT_PT * self.scale()).round();
@@ -449,13 +447,13 @@ impl App {
         (out, n + leaving)
     }
 
-    /// Antes de cambiar al espacio `to`: apunta cómo se ve el de ahora para irse de él.
+    /// Before switching to space `to`: snapshot the current space so it can animate out.
     pub(super) fn animate_space(&mut self, to: usize) {
         if to == self.active || self.occluded || self.gfx.is_none() || crate::anim::reduced() {
             self.space_anim = None;
             return;
         }
-        // Lo que se ve ahora del espacio actual (sin lo que quedara del anterior), donde se ve.
+        // Only what is currently visible in this space (excluding remnants of the previous one).
         let here = |id: usize| self.layout.panes.iter().any(|(p, _)| *p == id);
         let from = self.pane_jobs().into_iter().filter(|j| here(j.id)).collect();
         let dir = if to > self.active { 1.0 } else { -1.0 };
@@ -468,7 +466,7 @@ impl App {
         self.layout_anim = None;
     }
 
-    /// Antes de quitar el panel `id` (que se cierra), lo guarda para dibujarlo mientras se va.
+    /// Before removing closing pane `id`, stash it so it can still be drawn while animating away.
     pub(super) fn bury(&mut self, id: usize) {
         if self.occluded || self.gfx.is_none() || crate::anim::reduced() || self.layout.rect_of(id).is_none() {
             return;
@@ -480,8 +478,8 @@ impl App {
         self.dying.push(Dying { id, pane, home, web: None, card, label });
     }
 
-    /// Suelta los paneles cerrados cuando ya no se dibujan (los que se pueden recuperar con
-    /// deshacer siguen vivos un rato: ver `reopenglue`).
+    /// Release closed panes once they are no longer being drawn (reopenable ones stay alive a bit
+    /// longer for undo: see `reopenglue`).
     pub(super) fn prune_dying(&mut self) {
         if self.layout_anim.is_none() && self.space_anim.is_none() {
             for d in std::mem::take(&mut self.dying) {
@@ -490,7 +488,7 @@ impl App {
         }
     }
 
-    /// Abre o cierra la barra lateral con `change`, animándolo (`SideAnim`).
+    /// Open or close the sidebar via `change`, animating it (`SideAnim`).
     pub(super) fn animate_sidebar(&mut self, change: impl FnOnce(&mut App)) {
         let from = self.side_shown().map_or((self.sidebar_width(), self.space_bar_inset()), |(w, inset, _)| (w, inset));
         self.animate_layout();
@@ -501,8 +499,8 @@ impl App {
             (!still && moved).then(|| SideAnim { from_w: from.0, from_inset: from.1, start: Instant::now() });
     }
 
-    /// Con la barra lateral abriéndose o cerrándose: el ancho que se ve, dónde empieza la barra
-    /// de pestañas y el ancho que tiene abierta.
+    /// While the sidebar is opening or closing: its visible width, where the tab bar starts, and
+    /// its full open width.
     pub(super) fn side_shown(&self) -> Option<(f32, f32, f32)> {
         let a = self.side_anim.as_ref()?;
         let t = ease_out(a.start.elapsed().as_secs_f32() / duration().as_secs_f32());
@@ -514,7 +512,7 @@ impl App {
         Some((at(a.from_w, w).round(), at(a.from_inset, inset).round(), a.from_w.max(w)))
     }
 
-    /// Una sola petición de frame aunque se muevan a la vez la barra, los paneles y la pestaña.
+    /// Schedule a single frame even if sidebar, panes, and space transition are all running at once.
     pub(super) fn tick_motion(&mut self) {
         if self.space_anim.is_none() && self.layout_anim.is_none() && self.side_anim.is_none() {
             return;
@@ -554,7 +552,7 @@ mod tests {
         let to = [(1, r(0.0, 200.0), false)];
         let half = jobs(&from, &to, &[], 0.5, &|_| Fit::End, None);
         assert_eq!(half.len(), 2);
-        // Crece de 100 a 200: a medio camino se ve hasta 150, con el contenido ya a 200.
+        // Grows from 100 to 200: halfway through it is visible up to 150, with content already at 200.
         let one = half.iter().find(|j| j.id == 1).unwrap();
         assert_eq!(one.clip, Some(r(0.0, 150.0)));
         assert_eq!(one.rect, r(0.0, 200.0));
@@ -568,12 +566,12 @@ mod tests {
         let from = [(1, r(0.0, 100.0), false), (2, r(101.0, 99.0), false)];
         let to = [(1, r(0.0, 200.0), false)];
         let j = jobs(&from, &to, &[], 0.5, &|_| Fit::End, None);
-        // Va delante (debajo) y su borde izquierdo sigue al derecho del que crece (150).
+        // Goes first (underneath) and its left edge tracks the growing pane's right edge (150).
         assert_eq!(j[0].id, 2);
         assert_eq!(j[0].clip, Some(r(150.5, 49.5)));
         assert_eq!(j[0].rect.w, 99.0, "el contenido con su tamaño");
         assert_eq!(j[0].alpha, 0.75);
-        // Arriba de otro: se pliega hacia abajo.
+        // Below another pane: folds downward.
         let from = [(1, Rect::new(0.0, 0.0, 100.0, 50.0), false), (2, Rect::new(0.0, 51.0, 100.0, 49.0), false)];
         let to = [(1, Rect::new(0.0, 0.0, 100.0, 100.0), false)];
         let j = jobs(&from, &to, &[], 0.5, &|_| Fit::End, None);
@@ -587,11 +585,11 @@ mod tests {
         let j = jobs(&from, &to, &[], 0.25, &|_| Fit::End, None);
         let one: Vec<_> = j.iter().filter(|j| j.id == 1).collect();
         assert_eq!(one.len(), 2);
-        // El contenido conserva el tamaño del programa (plegado no cambia) y se va apagando.
+        // Content keeps the program's size (folded panes do not resize) and fades out.
         let content = one.iter().find(|j| !j.folded).unwrap();
         assert_eq!(content.rect.w, 100.0);
         assert!((content.alpha - 0.421_875).abs() < 1e-6, "antes que la tira: {}", content.alpha);
-        // La tira tiene la caja de ahora (de 100 a 8: 77 de ancho) y se va encendiendo.
+        // The strip uses the current box (from 100 to 8: width 77) and fades in.
         let strip = one.iter().find(|j| j.folded).unwrap();
         assert_eq!(strip.rect.w, 77.0);
         assert_eq!(strip.clip, Some(strip.rect));
@@ -601,7 +599,7 @@ mod tests {
     #[test]
     fn a_folding_card_shrinks_into_its_strip() {
         let card = Some(Inset { head: 10.0, line: 1.0 });
-        // Tarjeta con el contenido en (1, 10, 98, 89): su marco es (0, 0, 100, 100).
+        // Card with content at (1, 10, 98, 89): its outer frame is (0, 0, 100, 100).
         let from = [(1, Rect::new(1.0, 10.0, 98.0, 89.0), false), (2, Rect::new(102.0, 10.0, 97.0, 89.0), false)];
         let to = [(1, r(0.0, 8.0), true), (2, Rect::new(10.0, 10.0, 189.0, 89.0), false)];
         let start = jobs(&from, &to, &[], 0.0, &|_| Fit::End, card);
@@ -635,7 +633,7 @@ mod tests {
         let j = jobs(&from, &to, &[], 0.4, &|_| Fit::End, None);
         let new = j.iter().find(|j| j.id == 2).unwrap();
         assert_eq!(new.alpha, 0.8);
-        // Nace en el borde derecho del que le cede el sitio (200) y va hacia su caja (101).
+        // Spawns at the right edge of the yielding pane (200) and moves to its box (101).
         let clip = new.clip.unwrap();
         assert!((clip.x - 160.4).abs() < 1e-3 && (clip.w - 39.6).abs() < 1e-3, "{clip:?}");
         assert!((new.rect.x - 160.4).abs() < 1e-3 && new.rect.w == 99.0, "{:?}", new.rect);
@@ -650,16 +648,16 @@ mod tests {
         let float = Rect::new(101.0, 60.0, 80.0, 30.0);
         let pill = Rect::new(121.0, 90.0, 60.0, 0.0);
         let tiled = (1, Rect::new(1.0, 10.0, 198.0, 89.0), false);
-        // A píldora: ya no está en `to`, pero no se cierra; va hacia la píldora y se apaga.
+        // Collapsing to a pill: no longer in `to`, not closed; shrinks toward the pill and fades out.
         let j = jobs(&[tiled, (2, float, false)], &[tiled], &[(2, pill)], 0.5, &|_| Fit::End, card);
         let two = j.iter().find(|j| j.id == 2).unwrap();
         assert_eq!(two.clip, Some(Rect::new(111.0, 75.0, 70.0, 15.0)));
         assert_eq!(two.rect.w, 80.0);
         assert_eq!(two.alpha, 0.25);
-        // Una que ya estaba en píldora no se dibuja como panel.
+        // One that was already a pill is not drawn as a pane.
         let j = jobs(&[tiled, (2, pill, false)], &[tiled], &[(2, pill)], 0.5, &|_| Fit::End, card);
         assert!(j.iter().all(|j| j.id != 2));
-        // Al abrirla, crece desde ella.
+        // When expanded, grows back out from the pill.
         let j = jobs(&[tiled, (2, pill, false)], &[tiled, (2, float, false)], &[], 0.5, &|_| Fit::End, card);
         let two = j.iter().find(|j| j.id == 2).unwrap();
         assert_eq!(two.clip, Some(Rect::new(111.0, 75.0, 70.0, 15.0)));
@@ -668,15 +666,15 @@ mod tests {
 
     #[test]
     fn web_pages_keep_the_larger_size_while_moving() {
-        // Maquetándose ya al final, encogiendo, la página sigue con el tamaño de antes,
-        // recortada a lo que se ve.
+        // Already laid out at the end size: while shrinking, the page keeps its previous size,
+        // clipped to what is visible.
         let larger = |id| if id == 1 { Fit::Larger } else { Fit::End };
         let from = [(1, r(0.0, 200.0), false)];
         let to = [(1, r(50.0, 100.0), false)];
         let j = jobs(&from, &to, &[], 0.5, &larger, None);
         assert_eq!(j[0].rect, Rect::new(25.0, 0.0, 200.0, 100.0));
         assert_eq!(j[0].clip, Some(Rect::new(25.0, 0.0, 150.0, 100.0)));
-        // Creciendo, ya con el de después; al acabar, el suyo.
+        // While growing, already at the final size; when done, settled on its own rect.
         let j = jobs(&to, &from, &[], 0.5, &larger, None);
         assert_eq!(j[0].rect.w, 200.0);
         let j = jobs(&to, &from, &[], 1.0, &larger, None);
@@ -686,13 +684,13 @@ mod tests {
 
     #[test]
     fn pages_without_a_color_follow_the_pane_while_shrinking() {
-        // Sin color de fondo, encogiendo, la página tiene en cada momento el tamaño que se ve.
+        // Without a background color, while shrinking, the page matches the visible size each frame.
         let live = |id| if id == 1 { Fit::Live } else { Fit::End };
         let from = [(1, r(0.0, 200.0), false)];
         let to = [(1, r(50.0, 100.0), false)];
         let j = jobs(&from, &to, &[], 0.5, &live, None);
         assert_eq!(j[0].rect, Rect::new(25.0, 0.0, 150.0, 100.0));
-        // Creciendo, ya con el final (no deja hueco a la derecha).
+        // While growing, already at the final size (leaves no gap on the right).
         let j = jobs(&to, &from, &[], 0.5, &live, None);
         assert_eq!(j[0].rect.w, 200.0);
     }

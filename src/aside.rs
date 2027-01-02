@@ -1,8 +1,9 @@
-//! Preguntas al disco desde el hilo de la interfaz, con un plazo.
+//! Disk queries from the UI thread, with a deadline.
 //!
-//! Un `stat` tarda microsegundos salvo que la ruta esté en un disco de red caído o dormido:
-//! entonces puede no volver en minutos, y con él la ventana. Aquí la hace otro hilo; si no llega a
-//! tiempo se sigue sin la respuesta, y mientras ese hilo no vuelva no se le pregunta nada más.
+//! A `stat` takes microseconds unless the path is on a downed or sleeping network drive:
+//! then it may not return for minutes, taking the window with it. Here another thread runs it;
+//! if it does not arrive in time we proceed without an answer, and while that thread has not
+//! returned no further queries are sent to it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -13,7 +14,7 @@ type Job = Box<dyn FnOnce() + Send>;
 
 pub struct Aside {
     name: &'static str,
-    /// El hilo, que se crea con la primera pregunta y se queda esperando la siguiente.
+    /// The worker thread, spawned on the first query and waiting for subsequent ones.
     jobs: Mutex<Option<Sender<Job>>>,
     busy: AtomicBool,
 }
@@ -23,7 +24,7 @@ impl Aside {
         Aside { name, jobs: Mutex::new(None), busy: AtomicBool::new(false) }
     }
 
-    /// Lo que devuelva `work`, o `None` si tarda más de `wait` (o sigue con una pregunta anterior).
+    /// Returns what `work` yields, or `None` if it takes longer than `wait` (or a previous query is still running).
     pub fn ask<T: Send + 'static>(
         &'static self,
         wait: Duration,
@@ -69,16 +70,16 @@ mod tests {
         let long = Duration::from_secs(10);
         assert_eq!(DISK.ask(long, || 1), Some(1));
         assert_eq!(DISK.ask(long, || 2), Some(2));
-        // Un disco que no responde.
+        // An unresponsive disk.
         let (free, stuck) = mpsc::channel::<()>();
         let start = Instant::now();
         assert_eq!(DISK.ask(Duration::from_millis(20), move || stuck.recv().is_ok()), None);
-        // Las siguientes ni se encolan ni esperan.
+        // Subsequent queries are neither queued nor waited on.
         for _ in 0..100 {
             assert_eq!(DISK.ask(long, || 3), None);
         }
         assert!(start.elapsed() < Duration::from_secs(5));
-        // Al volver, sirve otra vez.
+        // Once it returns, it works again.
         free.send(()).unwrap();
         while DISK.busy.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_millis(1));

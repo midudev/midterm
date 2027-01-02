@@ -1,4 +1,4 @@
-//! DirectWrite, a través del mismo rasterizador de crossfont que usa Alacritty en Windows.
+//! DirectWrite, via the same crossfont rasterizer that Alacritty uses on Windows.
 use std::sync::OnceLock;
 
 pub const DEFAULT_FAMILIES: &[&str] =
@@ -8,7 +8,7 @@ pub fn size(px: f32) -> crossfont::Size {
     crossfont::Size::from_px(px)
 }
 
-// DirectWrite usa la colección del usuario, sin instalar fuentes en el equipo.
+// DirectWrite uses the user's font collection without installing fonts on the system.
 pub fn register_bundled() {}
 
 pub fn monospace_families() -> Vec<String> {
@@ -27,6 +27,6 @@ pub fn monospace_families() -> Vec<String> {
 }
 
 pub fn main_display_scale() -> Option<f32> {
-    // winit da la escala del monitor en el que se crea cada ventana.
+    // winit provides the scale of the monitor on which each window is created.
     None
 }

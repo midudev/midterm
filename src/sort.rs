@@ -1,41 +1,42 @@
-//! Ordenar sin repetir el algoritmo en cada llamada.
+//! Sorting without monomorphizing the sort algorithm at every call site.
 //!
-//! Los `sort*` de la biblioteca estándar son genéricos sobre el tipo y sobre el cierre: cada
-//! llamada deja en el binario su propia copia del algoritmo (3–6 KB; con 23 llamadas, 120 KB).
-//! Aquí se ordena siempre lo mismo, una lista de posiciones con un comparador `dyn`, y después
-//! se colocan los elementos en ese orden: el algoritmo está una sola vez. Es algo más lento, pero
-//! solo se ordenan listas de la interfaz. `clippy.toml` avisa si se usan los de la biblioteca.
+//! Standard library `sort*` methods are generic over both the element type and closure, so each
+//! call leaves its own copy of the algorithm in the binary (3–6 KB each; across 23 calls, 120 KB).
+//! Here we always sort a `Vec<usize>` of indices via a `dyn` comparator and then permute the
+//! elements into place, keeping a single copy of the sort code. It is slightly slower, but only
+//! used for UI lists. `clippy.toml` disallows the standard library sort methods.
 //!
-//! Todas las funciones son estables: lo que empata queda en el orden en que estaba.
+//! All functions are stable: equal elements keep their original relative order.
 
 use std::cmp::Ordering;
 
-/// Ordena con `cmp`.
+/// Sorts using `cmp`.
 pub fn by<T>(v: &mut [T], mut cmp: impl FnMut(&T, &T) -> Ordering) {
     let idx = order(v.len(), &mut |a, b| cmp(&v[a], &v[b]));
     place(v, idx);
 }
 
-/// Ordena por la clave que da `key`, que se calcula en cada comparación.
+/// Sorts by the key returned by `key`, recomputed on every comparison.
 pub fn by_key<T, K: Ord>(v: &mut [T], mut key: impl FnMut(&T) -> K) {
     by(v, |a, b| key(a).cmp(&key(b)));
 }
 
-/// Ordena por la clave que da `key`, que se calcula una sola vez por elemento: para claves caras,
-/// como un `to_lowercase`.
+/// Sorts by the key returned by `key`, computed once per element (for expensive keys like
+/// `to_lowercase`).
 pub fn by_cached_key<T, K: Ord>(v: &mut [T], key: impl FnMut(&T) -> K) {
     let keys: Vec<K> = v.iter().map(key).collect();
     let idx = order(v.len(), &mut |a, b| keys[a].cmp(&keys[b]));
     place(v, idx);
 }
 
-/// Ordena de menor a mayor.
+/// Sorts in ascending order.
 pub fn ascending<T: Ord>(v: &mut [T]) {
     by(v, T::cmp);
 }
 
-/// El orden de `0..len` según `cmp`: en la posición `k`, cuál de los elementos va ahí. Es el único
-/// sitio con el algoritmo; sin `inline(never)`, LTO podría copiarlo en cada llamada.
+/// Computes the sorted permutation of `0..len` according to `cmp`: `idx[k]` is the element that
+/// belongs at position `k`. This is the single instantiation of the sort algorithm; without
+/// `inline(never)`, LTO could duplicate it across call sites.
 #[inline(never)]
 fn order(len: usize, cmp: &mut dyn FnMut(usize, usize) -> Ordering) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..len).collect();
@@ -44,11 +45,11 @@ fn order(len: usize, cmp: &mut dyn FnMut(usize, usize) -> Ordering) -> Vec<usize
     idx
 }
 
-/// Coloca `v` según `idx` (lo que va en cada posición) con intercambios, sin copiar elementos.
+/// Permutes `v` in place according to `idx` using swaps, without cloning elements.
 fn place<T>(v: &mut [T], mut idx: Vec<usize>) {
     for start in 0..v.len() {
-        // Se recorre el ciclo que empieza en `start`: el elemento que estaba ahí va avanzando hasta
-        // su sitio. Cada posición colocada se marca apuntando a sí misma.
+        // Follow the cycle starting at `start`, swapping each element into place and marking
+        // settled indices as self-pointing.
         let mut cur = start;
         loop {
             let src = idx[cur];
@@ -67,7 +68,7 @@ fn place<T>(v: &mut [T], mut idx: Vec<usize>) {
 mod tests {
     use super::*;
 
-    /// Números pseudoaleatorios, con muchas repeticiones para probar la estabilidad.
+    /// Pseudorandom numbers with many duplicates to test stability.
     fn data(n: usize, seed: u64) -> Vec<(u8, usize)> {
         let mut x = seed;
         (0..n)

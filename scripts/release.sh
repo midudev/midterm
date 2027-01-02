@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Publica Midterm desde el Mac del mantenedor. Las credenciales de Apple se quedan en el llavero.
+# Publishes Midterm from the maintainer's Mac. Apple credentials stay in the keychain.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/macos.sh
@@ -39,7 +39,7 @@ dist=target/dist
 preview=false
 if [[ "$version" = *-* ]]; then preview=true; fi
 
-# Clonar en un directorio temporal permite crear el primer cask y reintentar sin cambios.
+# Cloning into a temp dir allows creating the initial cask and retrying idempotently.
 update_tap() (
   tap=$(mktemp -d)
   trap 'rm -rf "$tap"' EXIT
@@ -54,10 +54,10 @@ update_tap() (
   echo "✓ $TAP_REPO apunta a Midterm $version"
 )
 
-# El cask debe apuntar exactamente al archivo que descargará Homebrew. Se comprueba
-# de nuevo la firma, incluso al retomar una publicación desde otro Mac.
+# The cask must point to the exact archive Homebrew will download. Re-verify the
+# signature even when resuming a release from another Mac.
 verify_download() (
-  # Bash 3 desactiva errexit en las sustituciones de comando.
+  # Bash 3 disables errexit inside command substitutions.
   set -e
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
@@ -70,8 +70,8 @@ verify_download() (
   echo "${sum%% *}"
 )
 
-# A veces una máquina de Actions deja de responder, y GitHub tarda más de diez minutos en darla por
-# perdida. Ningún trabajo llega a seis: el que se pasa se corta y se repite una vez.
+# Occasionally an Actions runner stops responding, and GitHub takes over ten minutes to mark it
+# lost. No job takes six minutes: any run exceeding that is cancelled and retried once.
 watch_run() {
   local run=$1 state retried=false
   while true; do
@@ -104,7 +104,7 @@ watch_run() {
 wait_for_workflow() {
   local workflow=$1 ref=$2 run
   echo "Esperando a GitHub Actions ($workflow, $ref)…"
-  # La ejecución puede tardar unos segundos en aparecer después del push.
+  # The workflow run can take a few seconds to appear after pushing.
   for _ in {1..75}; do
     run=$(gh run list --workflow "$workflow" --event push --commit "$release_commit" \
       --limit 10 --json databaseId,headBranch --jq "map(select(.headBranch == \"$ref\"))[0].databaseId // empty")
@@ -141,8 +141,8 @@ check_packages() (
   scripts/verify-packages.sh "$version" "$tmp"
 )
 
-# Se arma antes de tocar la versión. Tras subir la etiqueta, el borrador se puede retomar
-# con --publish y ya no se reescribe el historial local.
+# Armed before bumping the version. After pushing the tag, the draft can be resumed with
+# --publish and local history is no longer rewritten.
 undo() {
   # shellcheck disable=SC2046
   kill $(jobs -p) 2>/dev/null || true
@@ -180,8 +180,8 @@ create_draft() {
   git commit --quiet --allow-empty -m "chore(release): $tag"
   release_commit=$(git rev-parse HEAD)
 
-  # GitHub compila y prueba este commit mientras aquí se prueba, se firma y se notariza. La
-  # etiqueta, que ya no se puede mover, solo se crea si sale bien todo.
+  # GitHub builds and tests this commit while we test, sign, and notarize locally. The tag,
+  # which cannot be moved afterward, is only created if everything succeeds.
   building=true
   git push --quiet --force origin "$release_commit:refs/heads/$branch"
   local tests tests_log
@@ -189,7 +189,7 @@ create_draft() {
   cargo test --locked --workspace --no-fail-fast >"$tests_log" 2>&1 &
   tests=$!
   NO_BUILD=0 NO_NOTARIZE=0 ./scripts/package-macos.sh
-  # Compilar a la vez puede agotar el plazo de alguna prueba: si falla, se repiten solas.
+  # Compiling concurrently can cause a test timeout: if it fails, rerun them on their own.
   if ! wait "$tests"; then
     grep -E '^test .* FAILED$|panicked at|^error' "$tests_log" >&2 || tail -40 "$tests_log" >&2
     cargo test --locked --workspace --no-fail-fast
@@ -200,7 +200,7 @@ create_draft() {
     die "ha cambiado el código durante la compilación"
   local workflow workflows=(checks.yml) waits=()
   [ "$macos_only" = true ] || workflows+=(linux-checks.yml windows-checks.yml packages.yml)
-  # A la vez: cuando el Mac acaba suelen estar todos, y preguntar por cada uno cuesta casi dos segundos.
+  # In parallel: by the time the Mac finishes they are usually done, and polling each takes almost two seconds.
   for workflow in "${workflows[@]}"; do
     wait_for_workflow "$workflow" "$branch" &
     waits+=("$!")
@@ -210,7 +210,7 @@ create_draft() {
   git push --quiet --atomic origin main "refs/tags/$tag" ":refs/heads/$branch"
   trap - EXIT INT TERM
 
-  # release.yml puede crear el borrador entre la consulta y el alta.
+  # release.yml may create the draft between the check and creation.
   if ! gh release view "$tag" >/dev/null 2>&1; then
     gh release create "$tag" --draft --verify-tag --title "Midterm $version" --notes-file "$dist/release-notes.md" ||
       gh release view "$tag" >/dev/null
@@ -231,7 +231,7 @@ if [ "$mode" = --tap ] && [ "$private" != false ]; then
   die "Homebrew necesita una URL de descarga pública. El repositorio es privado."
 fi
 if [ "$mode" != --draft ] && [ "$mode" != release ]; then
-  # También puede haber un borrador marcado como preliminar desde la interfaz web.
+  # A draft may also have been marked as a prerelease from the web UI.
   prerelease=$(gh release view "$tag" --json isPrerelease --jq .isPrerelease)
   if [ "$prerelease" = true ]; then preview=true; fi
 fi
@@ -252,14 +252,14 @@ packages=
 draft=$(gh release view "$tag" --json isDraft --jq .isDraft)
 if [ "$draft" = true ]; then
   [ "$mode" != --tap ] || die "primero publica el borrador con ./scripts/release.sh --publish $version"
-  # Al retomar un borrador, main o la copia local pueden apuntar a otro commit.
-  # Usar el commit de la etiqueta remota, también si es una etiqueta anotada.
+  # When resuming a draft, main or the local checkout may point to another commit.
+  # Use the remote tag's commit, including when it is an annotated tag.
   if [ "$mode" = --publish ]; then
     release_commit=$(git ls-remote --exit-code --tags origin "refs/tags/$tag" "refs/tags/$tag^{}" |
       awk 'NR == 1 || /\^\{\}$/ {sha = $1} END {print sha}') || die "no se pudo consultar la etiqueta $tag"
     [ -n "$release_commit" ] || die "falta la etiqueta $tag"
   fi
-  # release.yml firma y adjunta los paquetes solo si los demás flujos han pasado en la rama.
+  # release.yml only signs and attaches packages if the other workflows passed on the branch.
   if [ "$macos_only" = true ]; then
     wait_for_workflow checks.yml "$branch"
   else

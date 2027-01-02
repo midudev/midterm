@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Ensayo desde un --dry-run notarizado. Usa Git local y el ZIP real. Ni push a GitHub
-# ni envíos a Apple. El doble de gh rechaza cualquier llamada que no esté prevista.
+# Dry-run test from a notarized --dry-run. Uses local Git and the real ZIP. No push to GitHub
+# or submissions to Apple. The mock gh rejects any unexpected call.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -33,7 +33,7 @@ case "$1 $2" in
   'api repos/midudev/homebrew-tap') [ "${NO_TAP:-0}" != 1 ] && echo true ;;
   'run list')
     [ "$5 $6 $7" = '--event push --commit' ]
-    # Solo release.yml corre en la etiqueta. Los demás, antes de que exista, en la rama.
+    # Only release.yml runs on the tag. The others run on the branch before it exists.
     ref=release/v$VERSION
     [ "$4" != release.yml ] || ref=v$VERSION
     case "${14}" in *"== \"$ref\""*) ;; *) exit 1 ;; esac
@@ -110,7 +110,7 @@ echo '  2) BBB "Developer ID Application: Test (P4DNBM9D8V)"'
 MOCK
 cat >bin/xcrun <<'MOCK'
 #!/bin/sh
-# El ZIP ya incluye un ticket real. Simular solo el envío, la espera y el grapado.
+# The ZIP already includes a real ticket. Only simulate submission, waiting, and stapling.
 case "$1 $2" in
   'notarytool history'|'stapler staple') exit 0 ;;
   'notarytool submit') test -s "$3" || exit 1; echo '{"id":"test"}' ;;
@@ -138,8 +138,8 @@ source scripts/macos.sh
 [ "$(signing_identity local)" = BBB ]
 [ "$(signing_identity)" = BBB ]
 
-# La CLI conserva el nombre con espacios y empaqueta una copia que pasa Gatekeeper.
-# No toca Git ni el resto del ensayo: corre en paralelo mientras se prueban los flujos de release.
+# The CLI preserves the name with spaces and packages a copy that passes Gatekeeper.
+# Does not touch Git or the rest of the test: runs in parallel while testing release flows.
 mkdir -p "prueba de firma"
 (
   cd "prueba de firma"
@@ -153,7 +153,7 @@ mkdir -p "prueba de firma"
 ) &
 sign_pid=$!
 
-# Ambos remotos son repositorios bare dentro del directorio temporal.
+# Both remotes are bare repositories inside the temporary directory.
 git init -q --bare -b main tap.git
 git init -q --bare -b main origin.git
 mkdir src
@@ -170,7 +170,7 @@ base=$(git rev-parse HEAD)
 expect_failure() {
   if ./scripts/release.sh "$@" >log 2>&1; then echo "Éxito inesperado: $*" >&2; exit 1; fi
 }
-# Un fallo antes de la etiqueta no deja nada: ni commit, ni rama en GitHub, ni versión gastada.
+# A failure before tagging leaves nothing behind: no commit, no remote branch, no burned version.
 untouched() {
   [ "$(git rev-parse HEAD)" = "$base" ]
   git diff --exit-code HEAD
@@ -186,7 +186,7 @@ for run in 41 42 43 44; do
   grep -q "Viendo $run" log || { cat log; exit 1; }
   untouched
 done
-# Si al repetirla se vuelve a colgar, no se espera más.
+# If it hangs again on retry, stop waiting.
 STUCK_RUN=42 STUCK_AGAIN=1 expect_failure "$VERSION"
 grep -q '42 ha vuelto a quedarse colgada' log && [ -e relaunched-42 ] || { cat log; exit 1; }
 untouched
@@ -194,11 +194,11 @@ rm watched-* cancelled-* relaunched-*
 
 echo SHA256SUMS >packages
 echo SHA256SUMS.asc >>packages
-# Una subida incompleta no debe publicar aunque ya existan las sumas.
+# An incomplete upload must not publish even if checksums already exist.
 NO_BUILD=1 NO_NOTARIZE=1 expect_failure "$VERSION"
 [ "$(echo watched-*)" = 'watched-41 watched-42 watched-43 watched-44 watched-45' ] && [ -e draft ] && [ ! -e published ] ||
   { cat log; exit 1; }
-# Al crear la etiqueta se borra la rama donde se ha compilado.
+# Creating the tag deletes the branch used to build it.
 [ "$(git ls-remote --heads origin | cut -f2)" = refs/heads/main ]
 expect_failure --tap "$VERSION"
 for arch in aarch64 x86_64; do
@@ -208,13 +208,13 @@ for arch in aarch64 x86_64; do
     "midterm-$VERSION-1-$arch.pkg.tar.zst"{,.sig} "Midterm-$VERSION-$arch.AppImage" \
     "midterm-$VERSION-linux-$arch.tar.gz" >>packages
 done
-# Un instalador ausente también impide publicar.
+# A missing installer also prevents publishing.
 printf '%s\n' SHA256SUMS-windows{,.asc} "Midterm-$VERSION-windows-"{x64,arm64}.exe \
   "Midterm-$VERSION-windows-x64.msi" >>packages
 expect_failure --publish "$VERSION"
 grep -q 'windows-arm64.msi' log
 echo "Midterm-$VERSION-windows-arm64.msi" >>packages
-# Clave efímera y paquetes de prueba. Nunca usar el llavero del mantenedor.
+# Ephemeral key and test packages. Never use the maintainer's keyring.
 export GNUPGHOME="$sandbox/gnupg"
 mkdir -m 700 "$GNUPGHOME"
 mkdir -p assets/linux fixtures
@@ -233,8 +233,8 @@ git commit -qm "Test public key"
   shasum -a 256 -- *.exe *.msi >SHA256SUMS-windows
   for sums in SHA256SUMS SHA256SUMS-windows; do gpg --batch --armor --detach-sign "$sums"; done
 )
-# Cada rechazo usa su propio borrador, paquetes y log. Solo se consulta el Git
-# del directorio padre, donde main ya no apunta al commit de la etiqueta.
+# Each rejection uses its own draft, packages, and log. Only the parent directory's Git
+# is queried, where main no longer points to the tag commit.
 check_rejection() (
   local dir="$sandbox/reject-$1" sums=fixtures/SHA256SUMS-windows
   mkdir -p "$dir/target/dist"
@@ -246,7 +246,7 @@ check_rejection() (
     signature) echo bad >>fixtures/SHA256SUMS ;;
     zip) echo bad >"target/dist/$ZIP.sha256" ;;
     missing|duplicate)
-      # Manifiestos bien firmados pero incompletos o ambiguos.
+      # Properly signed but incomplete or ambiguous manifests.
       if [ "$1" = missing ]; then
         tail -n +2 "$sums" >changed
       else
@@ -285,13 +285,13 @@ for i in "${!checks[@]}"; do
   fi
 done
 [ "$failed" = 0 ] || exit 1
-# El modo de emergencia debe poder terminar con Linux pendiente y sin los demás paquetes.
+# Emergency mode must be able to finish with Linux pending and without the other packages.
 mv packages pending
 PREVIEW=true FAIL_RUN=45 ./scripts/release.sh --publish "$VERSION" --macos-only
 [ -e published ] && [ ! -e draft ]
 mv pending packages
 mv published draft
-# Un borrador preliminar, incluso con etiqueta numérica, nunca debe actualizar el cask estable.
+# A prerelease draft, even with a numeric tag, must never update the stable cask.
 PREVIEW=true NO_TAP=1 ./scripts/release.sh --publish "$VERSION"
 [ -e published ] && [ -z "$(git -C tap.git branch --list)" ]
 PREVIEW=true expect_failure --tap "$VERSION"
@@ -307,7 +307,7 @@ grep -q 'distribución pública de Linux en pkg.midudev.com' private-log
 git -C tap.git show main:Casks/midterm.rb >midterm.rb
 grep -Fq "$(cut -d' ' -f1 "target/dist/$ZIP.sha256")" midterm.rb
 grep -Fq "version \"$VERSION\"" midterm.rb
-# Con Linux y Windows rotos, --macos-only deja el borrador con la app de macOS.
+# With Linux and Windows failing, --macos-only leaves the draft with the macOS app.
 git init -q --bare -b main mac.git
 git remote set-url origin "$sandbox/mac.git"
 git tag -d "v$VERSION" >/dev/null
@@ -316,8 +316,8 @@ mv published before-mac
 FAIL_RUN=44 ./scripts/release.sh --draft "$VERSION" --macos-only
 [ -e draft ] && [ ! -e published ]
 mv draft published
-# Ensayo completo de la orden única, incluida la actualización idempotente del tap. La máquina de
-# Windows se queda colgada, así que se repite.
+# Full end-to-end test of the single command, including idempotent tap updates. The Windows
+# runner hangs, so it gets retried.
 git init -q --bare -b main auto.git
 git remote set-url origin "$sandbox/auto.git"
 git tag -d "v$VERSION" >/dev/null
@@ -326,7 +326,7 @@ mv published previous
 STUCK_RUN=43 ./scripts/release.sh "$VERSION"
 [ -e published ] && [ -e relaunched-43 ]
 [ "$(git -C tap.git rev-list --count main)" = 1 ]
-# Nunca editar notas ni sobrescribir el ZIP si se publicó durante la compilación.
+# Never edit release notes or overwrite the ZIP if it was published during the build.
 git init -q --bare -b main raced.git
 git remote set-url origin "$sandbox/raced.git"
 git tag -d "v$VERSION" >/dev/null

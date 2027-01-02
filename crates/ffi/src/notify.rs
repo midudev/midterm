@@ -1,4 +1,4 @@
-//! UserNotifications: el delegado que cuenta qué aviso se ha pulsado.
+//! UserNotifications: the delegate that reports which notification was clicked.
 
 use std::sync::OnceLock;
 
@@ -13,15 +13,15 @@ type OnClick = Box<dyn Fn(&str) + Send + Sync>;
 static ON_CLICK: OnceLock<OnClick> = OnceLock::new();
 
 define_class!(
-    // SAFETY: NSObject no pide nada a sus subclases, y esta no implementa `Drop`.
+    // SAFETY: NSObject has no subclassing invariants, and this class does not implement `Drop`.
     #[unsafe(super(NSObject))]
     #[name = "MidtermNotificationDelegate"]
     struct Delegate;
 
-    // SAFETY: lo cumple cualquier subclase de NSObject.
+    // SAFETY: satisfied by any NSObject subclass.
     unsafe impl NSObjectProtocol for Delegate {}
 
-    // SAFETY: el método tiene la firma del protocolo.
+    // SAFETY: the method signature matches the protocol.
     unsafe impl UNUserNotificationCenterDelegate for Delegate {
         #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
         fn did_receive(
@@ -38,15 +38,15 @@ define_class!(
     }
 );
 
-/// Al pulsar un aviso de `center`, `on_click` recibe su identificador. Solo vale la primera vez.
+/// When a notification in `center` is clicked, `on_click` receives its identifier. Only the first call takes effect.
 pub fn set_delegate(center: &UNUserNotificationCenter, on_click: impl Fn(&str) + Send + Sync + 'static) {
     if ON_CLICK.set(Box::new(on_click)).is_err() {
         return;
     }
-    // SAFETY: `init` de una subclase de NSObject sin nada que inicializar.
+    // SAFETY: `init` on an NSObject subclass with no fields to initialize.
     let delegate: Retained<Delegate> = unsafe { msg_send![Delegate::alloc(), init] };
     center.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-    // El centro guarda el delegado como referencia débil: este no se suelta nunca.
+    // The center holds the delegate as a weak reference, so leak it for the lifetime of the process.
     std::mem::forget(delegate);
 }
 

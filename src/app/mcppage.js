@@ -1,16 +1,15 @@
-// Lo que hacen dentro de la página las herramientas del navegador para los agentes (ver
-// `app/mcpglue.rs`): el esquema con referencias `@eN` (`snapshot`), `click`, `fill`, `press`,
-// `scroll` y las comprobaciones de `browser_wait` (`check`).
+// What the browser tools for agents do inside the page (see `app/mcpglue.rs`): the outline with
+// `@eN` refs (`snapshot`), `click`, `fill`, `press`, `scroll`, and `browser_wait` checks (`check`).
 //
-// WebKit la instala una vez por documento y la inicializa al usarla. Las referencias se comparten
-// entre agentes, pero cada conexión compara con su propia última vista. Las peticiones se cuentan
-// en `__midtermNet` (ver `CONSOLE_JS` en `web/macos.rs`).
+// WebKit installs it once per document and initializes it on first use. Refs are shared across
+// agents, while each connection diffs against its own last view. Requests are counted in
+// `__midtermNet` (see `CONSOLE_JS` in `web/macos.rs`).
 //
-// Los errores (`throw new Error(…)`) le llegan al agente tal cual: deben decirle qué hacer. Los que
-// pueden arreglarse solos esperando (no existe aún, no se ve, está desactivado) van con `retry`:
-// midterm repite la acción un rato antes de darlos por buenos.
-// Los eventos son sintéticos (`isTrusted` falso): lo que el navegador haría por su cuenta con uno
-// de verdad (mover el foco, escribir, enviar el formulario) se hace aquí a mano.
+// Errors (`throw new Error(…)`) reach the agent verbatim: they must tell it what to do. Those that
+// may resolve on their own by waiting (does not exist yet, not visible, disabled) use `retry`:
+// midterm retries the action for a while before accepting the error.
+// Events are synthetic (`isTrusted` is false): what the browser would do natively for a real event
+// (move focus, type, submit the form) is performed manually here.
 (() => {
   const boundary = (s, i) => i > 0 && i < s.length && /[\uDC00-\uDFFF]/.test(s[i]) ? i - 1 : i;
   const clip = (s, n) => {
@@ -24,10 +23,10 @@
   const tick = async () => { await Promise.resolve(); await Promise.resolve(); };
   const norm = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
   const RETRY = '\u0002', GAVE_UP = '\u0003';
-  // Lo quieta que tiene que estar la página para dejar de esperar a un elemento (ms).
+  // How long the page must stay idle before giving up on waiting for an element (ms).
   const IDLE_GIVE_UP = 800;
-  // El último cambio del DOM (lo vigila un MutationObserver que se pone la primera vez que hace
-  // falta esperar) y el principio de la acción en curso (`find`).
+  // Last DOM mutation (watched by a MutationObserver attached the first time we need to wait)
+  // and the start of the current action (`find`).
   const dom = () => {
     let D = window.__midtermDom;
     if (!D) {
@@ -37,8 +36,8 @@
     }
     return D;
   };
-  // Algo que aún no está listo: midterm lo reintenta (`RETRY`) mientras la página cambie o espere
-  // peticiones; si lleva un rato quieta, ya no va a llegar (`GAVE_UP`) y se falla sin agotar el plazo.
+  // Something not ready yet: midterm retries it (`RETRY`) while the page is mutating or waiting on
+  // requests; if it has been idle for a while, it will not arrive (`GAVE_UP`) and fails early.
   const retry = (msg) => {
     const D = dom(), N = window.__midtermNet;
     const busy = (N && N.inflight > 0) || document.readyState !== 'complete';
@@ -61,7 +60,7 @@
   const AGAIN = 'call browser_snapshot again to get fresh refs';
 
   const roleOf = (el) => (el.getAttribute('role') || '').trim().split(/\s+/)[0].toLowerCase();
-  // `display: contents` no tiene caja (checkVisibility dice que no), pero sus hijos se ven.
+  // `display: contents` has no box (checkVisibility returns false), but its children are visible.
   const visible = (el) => !el.checkVisibility || el.checkVisibility({ visibilityProperty: true }) || css(el).display === 'contents';
   const disabled = (el) => {
     if (el.matches(':disabled')) return true;
@@ -75,10 +74,9 @@
   const flat = (el) => [...el.children].every((c) => INLINE.has(c.tagName) && !c.hasAttribute('role') && !c.hasAttribute('tabindex') && !c.isContentEditable && flat(c));
   const frameDoc = (el) => { try { return el.contentDocument; } catch { return null; } };
 
-  // ───────────── Buscar elementos ─────────────
+  // ───────────── Finding elements ─────────────
 
-  // Las raíces abiertas a las que no llega `querySelectorAll`: shadow DOM abierto e iframes del
-  // mismo origen.
+  // Open roots unreachable by `querySelectorAll`: open shadow DOM and same-origin iframes.
   const roots = (top) => {
     const out = [];
     const scan = (root) => {
@@ -101,8 +99,8 @@
     return found;
   };
 
-  // `start`: la primera referencia libre (sigue de página en página); las de hasta `base` son de
-  // páginas anteriores.
+  // `start`: first free ref number (carries over across pages); refs up to `base` belong to
+  // previous pages.
   const registry = (start = 0) => {
     let R = window.__midtermRefs;
     if (!R) {
@@ -111,7 +109,7 @@
     } else if (start > R.n) R.n = start;
     return R;
   };
-  // El mismo elemento conserva su referencia entre esquemas; uno nuevo (re-renderizado) recibe otra.
+  // The same element keeps its ref across snapshots; a new (re-rendered) one gets a fresh ref.
   const refFor = (R, el) => {
     const old = R.byEl.get(el);
     if (old && R.byRef.get(old)?.deref() === el) return old;
@@ -121,8 +119,8 @@
     return r;
   };
 
-  // El control (o, si no hay, el texto) cuyo nombre es `text`: exacto antes que el principio, y
-  // el principio antes que una parte; con `field`, solo campos.
+  // The control (or, if none, the text) whose name matches `text`: exact before prefix, and prefix
+  // before substring; with `field`, form fields only.
   const byText = (text, field) => {
     const want = norm(text);
     if (!want) throw new Error('`text` is empty.');
@@ -138,7 +136,7 @@
       }
       if (seen.has(el)) continue;
       seen.add(el);
-      // Un primer filtro barato, antes de calcular su nombre.
+      // Cheap pre-filter before computing its accessible name.
       const raw = norm([el.textContent, el.getAttribute('aria-label'), el.getAttribute('placeholder'), el.title, el.tagName === 'INPUT' ? el.value : '', el.labels ? [...el.labels].map((l) => l.textContent).join(' ') : '', el.getAttribute('aria-labelledby') ? nameOf(el) : ''].join(' '));
       if (!raw.includes(want) && !norm(el.name).includes(want) && !el.querySelector('img[alt],[aria-label]')) continue;
       const styledToggle = field && ['checkbox', 'radio'].includes(el.type) && el.labels && [...el.labels].some(visible);
@@ -148,8 +146,8 @@
       if (score) scored.push({ el, score });
     }
     if (!scored.length && !field) {
-      // Sin control con ese nombre: el elemento más pequeño con ese texto (los manejadores de un
-      // `div` lo reciben igual).
+      // No control with that name: fall back to the smallest element containing that text
+      // (handlers on an ancestor `div` still receive events).
       let partial = null;
       for (const root of [document.body, ...nested]) {
         if (!root) continue;
@@ -171,10 +169,10 @@
     return { el: best[0].el, how: `text ${q(text)}`, note, exact: best[0].score === 3 };
   };
 
-  // `{ref}`, `{text}` o `{selector}` → el elemento (entre varios, el primero visible). `start`: la
-  // primera referencia libre, por si hay que dar una nueva.
+  // `{ref}`, `{text}`, or `{selector}` → the element (among multiple, the first visible one).
+  // `start`: first free ref number, in case a new one needs to be issued.
   const find = (t) => {
-    // Primer intento de una acción: lo quieta que esté la página se cuenta desde ahora.
+    // First attempt of an action: measure page idleness starting from now.
     if (!t.attempt && window.__midtermDom) window.__midtermDom.from = performance.now();
     const R = registry(t.start);
     if (t.ref) {
@@ -206,9 +204,9 @@
     return a || document.body;
   };
 
-  // ───────────── Describir elementos ─────────────
+  // ───────────── Describing elements ─────────────
 
-  // El texto de una etiqueta sin el de su campo (un <select> dentro traería todas sus opciones).
+  // Label text excluding its control (a nested <select> would otherwise include all its options).
   const labelText = (label, control) => {
     if (!label.contains(control)) return textOf(label);
     let s = '';
@@ -220,7 +218,7 @@
     return s;
   };
 
-  // Su nombre accesible, aproximado.
+  // Approximate accessible name.
   const nameOf = (el) => {
     const by = el.getAttribute('aria-labelledby');
     if (by) {
@@ -248,7 +246,7 @@
     return el.title || el.getAttribute('alt') || '';
   };
 
-  // Para lo que no tiene nombre (botones con solo un icono): id, atributos de test o clases.
+  // Fallback for unnamed elements (icon-only buttons): id, test attributes, or classes.
   const hint = (el) => {
     if (el.id) return '#' + el.id;
     for (const a of ['data-testid', 'data-test', 'data-cy', 'name']) {
@@ -260,7 +258,7 @@
     return cls && cls.trim() ? '.' + cls.trim().split(/\s+/).slice(0, 2).join('.') : '';
   };
 
-  // Qué es, si se puede usar; '' si no.
+  // What kind of interactive control it is, or '' if not interactive.
   const kindOf = (el, tag = el.tagName.toUpperCase(), role = roleOf(el)) => {
     if (ROLES.has(role)) return role;
     if (tag === 'A') return el.hasAttribute('href') ? 'link' : '';
@@ -270,11 +268,11 @@
     if (tag === 'TEXTAREA') return 'textarea';
     if (tag === 'SUMMARY') return 'summary';
     if (isEditRoot(el)) return 'editable';
-    // Una etiqueta cuyo campo está escondido (casillas con otro dibujo): se usa la etiqueta.
+    // A label whose control is hidden (custom-styled checkboxes): interact with the label.
     if (tag === 'LABEL') { const c = el.control; return c && !visible(c) ? kindOf(c) : ''; }
     if (tag === 'BODY' || tag === 'HTML' || tag === 'OPTION' || tag === 'IFRAME') return '';
     if (el.hasAttribute('onclick') || (el.hasAttribute('tabindex') && el.tabIndex >= 0)) return 'clickable';
-    // Un `div` con cursor de mano suele ser un botón hecho a mano (si su padre no lo tiene ya).
+    // A `div` with pointer cursor is usually a custom button (unless its parent already has it).
     if (css(el).cursor === 'pointer') {
       const p = el.parentElement;
       if (!p || css(p).cursor !== 'pointer') return 'clickable';
@@ -289,7 +287,7 @@
     const h = clip(hint(el), 60);
     return h ? `${kind} ${h}` : kind;
   };
-  // Para los mensajes, con su referencia (nueva si no la tenía) para usarla después.
+  // Format an element for messages, with its ref (newly assigned if needed) for reuse.
   const who = (el, how) => {
     if (how.startsWith('@')) return `${how} ${short(el)}`;
     const r = '@' + refFor(registry(), el);
@@ -313,7 +311,7 @@
     if (ctl.readOnly && isText(ctl)) s.push('readonly');
     if (ctl.required) s.push('required');
     let bad = el.getAttribute('aria-invalid') === 'true';
-    try { bad = bad || ctl.matches(':user-invalid'); } catch { /* Sin :user-invalid. */ }
+    try { bad = bad || ctl.matches(':user-invalid'); } catch { /* No :user-invalid support. */ }
     if (bad) s.push('invalid');
     if (ctl === active) s.push('focused');
     return s.length ? ` (${s.join(', ')})` : '';
@@ -359,14 +357,14 @@
 
   // ───────────── browser_snapshot ─────────────
 
-  // Lo más que se recorre de una página enorme. Se cuenta la estructura antes de darle
-  // formato para que las vistas completa, compacta y de cambios cubran los mismos nodos.
+  // Maximum budget walked on a huge page. Count structure before formatting so full, compact,
+  // and diff views cover the same set of nodes.
   const LIMIT = 300000;
 
-  // El esquema como entradas en orden: cajas (`box`: nav, form, filas…), encabezados (`head`),
-  // texto (`line`) y controles (`ctl`, con su referencia). `sig` es lo que se compara entre
-  // miradas: sin el valor de los campos (lo escrito no es un cambio que contar). `range`: dónde
-  // empieza y acaba `modal`, si está.
+  // The outline as ordered entries: containers (`box`: nav, form, rows…), headings (`head`),
+  // text (`line`), and controls (`ctl`, with their ref). `sig` is compared across snapshots,
+  // omitting field values (typed input is not a structural change). `range`: start and end of
+  // `modal`, if present.
   const outline = (root, R, active, modal, brief, known) => {
     const out = [];
     let size = 0, range = null;
@@ -382,15 +380,15 @@
       const placeholder = el.getAttribute('placeholder') || el.getAttribute('aria-placeholder') || (el.isContentEditable && el.getAttribute('data-placeholder'));
       const ph = placeholder && norm(placeholder) !== norm(name) ? clip(placeholder, 60) : '';
       const href = el.tagName === 'A' && el.hasAttribute('href') ? ` → ${clip(el.getAttribute('href'), 150)}` : '';
-      // El foco cambia con cada clic: no cuenta como cambio.
+      // Focus changes on every click: do not count it as a diff.
       const same = st.replace(/(, )?focused/, '').replace(' ()', '');
       const label = `@${r} ${kind} ${name || ph}${same}`;
       const selection = el.tagName === 'SELECT' ? `#${el.options.length}:${selectedOptions(el).map(o => o.index).join(',')}` : '';
       const sig = label + (name && ph ? ' placeholder ' + ph : '') + href + selection;
-      // Si ya estaba, no se va a imprimir en las diferencias. Evita leer campos y listas
-      // enteras solo para descartarlos. Los filtros sí necesitan la línea completa.
+      // If already seen, it will not be printed in diffs. Avoids reading entire fields and option
+      // lists only to discard them. Filters still need the full line.
       const line = known?.has(sig) ? label : `@${r} ${describe(el, kind, name, ph, brief)}${st}`;
-      // Las direcciones se conservan en la vista completa y al cambiar un enlace.
+      // URLs are kept in the full view and when a link changes.
       const entry = add('ctl', d, line + href, sig, href && name ? line : null);
       if (entry) {
         entry.ref = '@' + r;
@@ -432,7 +430,7 @@
         const title = clip(textOf(el), 120);
         const head = add('head', d, `heading ${level}: ${title}`);
         const controls = controlsIn(el, d + 1);
-        // En los listados de noticias el propio título suele ser el enlace.
+        // In news listings the heading itself is often just a single link.
         if (controls.length === 1 && title && controls[0].name === title) {
           const link = out[out.length - 1];
           head.compact = '';
@@ -443,15 +441,15 @@
       const kind = kindOf(el, tag, role);
       if (kind) {
         control(el, kind, d);
-        // Un control nativo es una línea; un widget hecho con otros elementos (una tarjeta
-        // pulsable, una opción con estructura) puede llevar más dentro.
+        // A native control is a single line; a widget built from other elements (a clickable card
+        // or structured option) may contain more inside.
         const native = /^(A|BUTTON|INPUT|SELECT|TEXTAREA|SUMMARY|LABEL)$/.test(tag) || kind === 'editable';
         if (!native && el.children.length && !flat(el)) for (const c of kids(el)) walk(c, d + 1);
         return;
       }
       if (tag === 'INPUT') return;
-      // Una confirmación puede ser la única señal del resultado de un lote. Se conserva
-      // también al listar los controles, sin duplicar los que contiene una región dinámica.
+      // A status message may be the only signal of a batch result. Keep it when listing controls
+      // as well, without duplicating controls inside a live region.
       if ((tag === 'OUTPUT' || role === 'status' || role === 'alert' || /^(polite|assertive)$/.test(el.getAttribute('aria-live'))) && !el.shadowRoot && flat(el)) {
         const message = clip(textOf(el), 240);
         if (message) add('status', d, `${role || 'status'}: ${message}`);
@@ -464,7 +462,7 @@
         const row = add('row', d, '| ' + cells.join(' | ') + ' |');
         const controls = controlsIn(el, d + 1);
         row.controls = controls.length;
-        // Los botones al final de una fila se describen debajo con su referencia.
+        // Trailing row buttons are described underneath with their ref.
         for (let i = controls.length - 1; i >= 0 && cells.length > 1; i--) {
           const { el: c, name } = controls[i];
           if (!name || name !== cells[cells.length - 1] || !el.cells[cells.length - 1].contains(c)) break;
@@ -475,7 +473,7 @@
       }
       if (tag === 'LABEL' && el !== root && el.control && visible(el.control) && !el.contains(el.control) && flat(el) && norm(textOf(el)) === norm(nameOf(el.control))) return;
       if (el.children.length && flat(el) && !el.shadowRoot) { add('line', d, clip(textOf(el), 300)); return; }
-      // Una etiqueta con su campo: el nombre ya sale en la línea del campo.
+      // A label wrapping its field: the name is already printed on the field line.
       if (tag === 'LABEL' && el.querySelector('input, select, textarea')) { for (const c of el.children) walk(c, d); return; }
       if (BOX.has(tag) || BOX_ROLES.has(role)) {
         const by = el.getAttribute('aria-labelledby');
@@ -493,8 +491,8 @@
     return { entries: out, range, huge: size > LIMIT };
   };
 
-  // Las entradas en texto: todas (`full`), los controles (`interactive`) o lo que no está en
-  // `seen` (`diff`); en los dos últimos, con las cajas y encabezados que los contienen.
+  // Render entries as text: all (`full`), controls only (`interactive`), or entries absent from
+  // `seen` (`diff`); the latter two include their enclosing containers and headings.
   const render = (entries, mode, seen, max, base = 0) => {
     const lines = [], stack = [];
     let size = 0, cut = false, count = 0, texts = 0;
@@ -508,13 +506,13 @@
     const flush = () => { for (const c of stack) if (!c.shown) { put(c); c.shown = true; } };
     for (const e of entries) {
       if (cut && mode !== 'diff') break;
-      // Lo que ya no contiene a `e`: cajas que acaban, el encabezado anterior del mismo nivel.
+      // Pop containers no longer enclosing `e`: ended boxes and previous same-level headings.
       while (stack.length) {
         const t = stack[stack.length - 1];
         if (t.d > e.d || (t.d === e.d && (t.t !== 'head' || e.t === 'head'))) stack.pop();
         else break;
       }
-      // Las líneas repetidas también cuentan: añadir una segunda fila igual es un cambio.
+      // Repeated lines still count: adding a second identical row is a change.
       const remaining = seen?.get(e.sig) || 0;
       if (remaining) seen.set(e.sig, remaining - 1);
       const fresh = !e.skip && (mode === 'full' || (mode === 'diff' ? !remaining : e.t === 'ctl' || e.t === 'status'));
@@ -533,8 +531,8 @@
     return { text: lines.join('\n'), cut, count, texts };
   };
 
-  // Al mover una fila al principio, las posiciones de las demás también cambian. Describe
-  // solo el bloque movido y su destino. Si hay altas o bajas ya las describe el esquema.
+  // Moving a row to the top shifts every other row too. Describe only the moved slice and its
+  // destination. Additions and removals are already described by the outline diff.
   const orderChange = (old, now, max) => {
     if (old.size !== now.size || now.size < 2) return '';
     const before = old.keys();
@@ -547,7 +545,7 @@
     const a = [...old.keys()], b = [...now.keys()];
     let end = b.length;
     while (a[end - 1] === b[end - 1]) end--;
-    // Un traslado intercambia dos tramos contiguos. El más corto basta para describirlo.
+    // A move swaps two adjacent slices. Describing the shorter one is enough.
     const pivot = a.indexOf(b[start], start);
     if (pivot < 0) return '';
     let rotation = true, pos = pivot;
@@ -569,8 +567,8 @@
     return text;
   };
 
-  // Sin referencias (p. ej. una tabla de datos) también se puede ordenar la página.
-  // Muestra el inicio del tramo que cambió, sin volver a exponer valores de campos.
+  // Pages without refs (e.g. a data table) can also be reordered.
+  // Show the start of the changed span without re-exposing field values.
   const reordered = (entries, a, b, start, max) => {
     let end = b.length;
     while (end > start && a[end - 1] === b[end - 1]) end--;
@@ -584,7 +582,7 @@
     return clip('Order changed: ' + preview.join(' → '), Math.min(max, 200));
   };
 
-  // Lo que ha cambiado desde la última mirada (`old`) a la de ahora (`now`).
+  // What changed between the previous snapshot (`old`) and the current one (`now`).
   const changes = (entries, old, now, max) => {
     const a = old.sequence, b = now.sequence;
     let first = 0;
@@ -607,7 +605,7 @@
       if (now.refs.has(ref)) continue;
       if (++gone <= 5) parts.push(clip(label, 80));
     }
-    // Un texto que cambia sale como nuevo: solo cuentan las líneas que se van sin otra en su lugar.
+    // Changed text shows up as new: only count lines removed without a replacement.
     let lost = -r.texts;
     for (const [s, n] of old.sigs) if (s.startsWith('line:') || s.startsWith('head:') || s.startsWith('status:') || s.startsWith('row:')) lost += n;
     if (gone > 5) parts.push(`${gone - 5} more controls`);
@@ -617,7 +615,7 @@
     return { text: text.length > max || r.cut ? text.slice(0, boundary(text, max)) + '\n… (more: browser_snapshot)' : text };
   };
 
-  // El offset es opaco para el agente. Evita partir un par UTF-16 y prefiere líneas completas.
+  // Offset is opaque to the agent. Avoid splitting UTF-16 surrogate pairs and prefer whole lines.
   const chunk = (s, o, more = false) => {
     const start = boundary(s, o.offset || 0);
     if (start >= s.length) return start ? '(end)' : '';
@@ -631,8 +629,8 @@
     return s.slice(start, end) + `\n… ${same ? 'keep ' + same + ', ' : ''}browser_snapshot(${mode}offset:${end})`;
   };
 
-  // La vista de una parte no reemplaza la del documento. Mantener pocas vistas por página
-  // limita la memoria aunque se conecten muchos agentes o se consulten muchos selectores.
+  // A scoped view does not replace the document view. Keeping only a few views per page bounds
+  // memory even if many agents connect or query many selectors.
   const snapshot = (o) => {
     const R = registry(o.start);
     for (const [k, w] of R.byRef) if (!w.deref()) R.byRef.delete(k);
@@ -647,15 +645,15 @@
     const old = R.views.get(key);
     if (mode === 'auto') mode = old ? 'diff' : 'interactive';
     if (mode === 'diff' && !old) mode = 'full';
-    if (mode === 'interactive' && !part) { try { modal = document.querySelector('dialog:modal'); } catch { /* Sin :modal. */ } }
+    if (mode === 'interactive' && !part) { try { modal = document.querySelector('dialog:modal'); } catch { /* No :modal support. */ } }
     const known = mode === 'diff' && !filter ? old.sigs : null;
     const { entries, range, huge } = outline(root, R, deepActive(), modal, mode === 'interactive' || o.mode === 'auto', known);
     const refs = new Map(), sigs = new Map(), sequence = [];
     let rowControls = 0;
     for (const e of entries) {
-      // Se dejan en su sitio para conservar los encabezados que rodean cada coincidencia.
+      // Keep them in place to preserve the headings surrounding each match.
       if (filter) {
-        // Al buscar una fila por su texto hacen falta las referencias de sus botones.
+        // When matching a table row by text, include the refs of its buttons.
         if (rowControls) rowControls--;
         else if (!norm(e.text).includes(filter)) { e.skip = true; continue; }
         else rowControls = e.controls || 0;
@@ -700,13 +698,13 @@
     } catch (e) { throw new Error(plain(e.message), { cause: e }); }
   };
 
-  // ───────────── Ratón ─────────────
+  // ───────────── Mouse ─────────────
 
   const into = (el) => {
     try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); } catch { el.scrollIntoView({ block: 'center', inline: 'center' }); }
   };
 
-  // Lo pone a la vista y devuelve su centro, y qué lo tapa (un aviso de cookies, un modal).
+  // Scroll into view and return its center plus whatever covers it (cookie banner, modal, etc.).
   const pointAt = (el) => {
     into(el);
     const r = el.getBoundingClientRect();
@@ -721,9 +719,9 @@
     return { x, y, by };
   };
 
-  // Da el foco a `to`, o se lo quita a quien lo tenga si es nulo. El teclado sigue en el terminal
-  // (ver `become_first_responder` en `ffi::web`), y a una página que no lo tiene WebKit solo le
-  // manda `focusin` y `focusout`: los `focus` y `blur` que falten se ponen aquí.
+  // Move focus to `to`, or blur the active element if null. Keyboard focus stays in the terminal
+  // (see `become_first_responder` in `ffi::web`), and WebKit only sends `focusin`/`focusout` to an
+  // unfocused page, so any missing `focus`/`blur` events are dispatched here.
   const moveTo = (to, options = { preventScroll: true }) => {
     const old = deepActive(), from = old && old !== old.ownerDocument.body && old !== to ? old : null;
     const got = new Set(), note = (e) => got.add(e.type);
@@ -742,8 +740,7 @@
     if (to && to === now && old !== to && !got.has('focus')) fire(to, 'focus', from);
   };
 
-  // Lo que hace el navegador al pulsar con el ratón: dar el foco a lo enfocable más cercano o
-  // quitárselo a quien lo tenga.
+  // Browser mouse-down focus behavior: focus the nearest focusable ancestor, or blur current focus.
   const focusFor = (el) => {
     const f = el.closest(FOCUSABLE);
     if (!f || disabled(f)) moveTo(null);
@@ -767,7 +764,7 @@
       },
       click(detail) {
         const down = fire(P, 'pointerdown', ptr({ buttons: 1, pressure: 0.5 }));
-        // Si la página cancela `pointerdown`, no hay `mousedown` ni `mouseup` (pero sí `click`).
+        // If the page cancels `pointerdown`, skip `mousedown` and `mouseup` (but still fire `click`).
         const md = down && fire(M, 'mousedown', { ...base, buttons: 1, detail });
         if (md) focusFor(el);
         fire(P, 'pointerup', ptr({ buttons: 0, pressure: 0 }));
@@ -779,14 +776,14 @@
   };
 
   const invalidField = (form) => [...form.elements].find((e) => e.willValidate && e.validity && !e.validity.valid);
-  // El lote ya confirma cuántos pasos completó. Las coincidencias parciales, ambigüedades
-  // y avisos siempre se describen para que el agente pueda comprobar lo que ha ocurrido.
+  // Batch mode already reports how many steps completed. Partial matches, ambiguities, and
+  // warnings are always reported so the agent can verify what happened.
   const done = (a, f, verb, name, notes) => {
     if (notes.length) return `${verb} ${name} — ${notes.join('; ')}.`;
     if (a.batch && f.exact) return '';
     return `${verb} ${a.ref ? '@' + a.ref : name}.`;
   };
-  // Si enviar el formulario desde `el` lo va a parar la validación del navegador.
+  // Whether submitting the form from `el` will be blocked by browser constraint validation.
   const submitIssue = (el, implicit = false) => {
     const form = el.form;
     if (!form || form.noValidate || el.formNoValidate) return '';
@@ -820,10 +817,10 @@
     return done(a, f, a.double ? 'Double-clicked' : 'Clicked', name, notes);
   };
 
-  // ───────────── Escribir ─────────────
+  // ───────────── Typing ─────────────
 
-  // Con el setter nativo (no el de la instancia, que React y otros vigilan) y luego `input`: así
-  // el framework se entera del valor nuevo.
+  // Use the native prototype setter (not the instance one tracked by React et al.) followed by
+  // `input` so frameworks detect the new value.
   const nativeSet = (el, prop, v) => {
     const w = win(el);
     const proto = el.tagName === 'TEXTAREA' ? w.HTMLTextAreaElement.prototype : el.tagName === 'SELECT' ? w.HTMLSelectElement.prototype : w.HTMLInputElement.prototype;
@@ -841,13 +838,13 @@
   };
   const changeEvent = (el) => el.dispatchEvent(new (win(el).Event)('change', { bubbles: true }));
   const selection = (el) => {
-    try { if (el.selectionStart != null) return [el.selectionStart, el.selectionEnd]; } catch { /* Campo sin selección. */ }
+    try { if (el.selectionStart != null) return [el.selectionStart, el.selectionEnd]; } catch { /* Field does not support selection. */ }
     return [el.value.length, el.value.length];
   };
-  const caretTo = (el, a, b = a, dir = 'none') => { try { el.setSelectionRange(a, b, dir); } catch { /* Campo sin selección. */ } };
+  const caretTo = (el, a, b = a, dir = 'none') => { try { el.setSelectionRange(a, b, dir); } catch { /* Field does not support selection. */ } };
 
-  // El navegador mueve el cursor por grafemas, no por unidades UTF-16. Un emoji con un
-  // modificador o una letra con acento combinado se borran juntos.
+  // Browsers move the caret by grapheme clusters, not UTF-16 code units, so an emoji with a
+  // modifier or a letter with a combining accent is deleted as one unit.
   let segmenter;
   const stepText = (s, i, back, word) => {
     if (back && !i || !back && i >= s.length) return i;
@@ -857,7 +854,7 @@
     return back ? part.index : part.index + part.segment.length;
   };
 
-  // Escribe `s` donde está el cursor, como una tecla.
+  // Insert `s` at the caret, as if typed.
   const insert = (el, s) => {
     if (el.isContentEditable) { el.ownerDocument.execCommand('insertText', false, s); return ''; }
     const v = el.value, [a, b] = selection(el);
@@ -891,7 +888,7 @@
     if (el.isContentEditable) {
       const dir = /Left|Up|Home/.test(k.key) ? 'backward' : 'forward';
       const unit = /Up|Down/.test(k.key) ? 'line' : /Home|End/.test(k.key) ? 'lineboundary' : k.alt ? 'word' : 'character';
-      try { win(el).getSelection().modify(k.shift ? 'extend' : 'move', dir, unit); } catch { /* Sin Selection.modify. */ }
+      try { win(el).getSelection().modify(k.shift ? 'extend' : 'move', dir, unit); } catch { /* No Selection.modify support. */ }
       return;
     }
     const [a, b] = selection(el), value = el.value;
@@ -921,10 +918,10 @@
     if (!clear) range.collapse(false);
     sel.removeAllRanges();
     sel.addRange(range);
-    // `execCommand` pasa por `beforeinput`/`input` como al escribir: los editores (ProseMirror,
-    // Lexical, Slate…) se enteran.
+    // `execCommand` routes through `beforeinput`/`input` like typing, so rich editors
+    // (ProseMirror, Lexical, Slate…) observe the edit.
     let ok = false;
-    try { ok = v ? doc.execCommand('insertText', false, v) : !clear || doc.execCommand('delete', false); } catch { /* Se escribe a mano abajo. */ }
+    try { ok = v ? doc.execCommand('insertText', false, v) : !clear || doc.execCommand('delete', false); } catch { /* Fall back to manual edit below. */ }
     if (!ok) {
       if (clear) root.textContent = v;
       else root.append(v);
@@ -948,8 +945,8 @@
       const o = pick(w);
       if (!o) {
         const m = `${name} has no option ${q(clip(w, 60))}. Options: ${opts.slice(0, 8).map((o) => q(clip(optionName(o), 40))).join(', ')}${opts.length > 8 ? `, … (${opts.length} total)` : ''}.`;
-        // Con sus opciones ya puestas no va a aparecer otra: se falla ya. Solo se espera si aún
-        // está vacío (o con solo un «Elige…»), o la página dice que las está cargando.
+        // Once options are populated, no new one is coming: fail immediately. Only wait if it is
+        // still empty (or only has a placeholder like "Choose…"), or marked `aria-busy`.
         const loading = !opts.some((x) => !disabledOption(x) && x.value !== '') || el.getAttribute('aria-busy') === 'true';
         throw loading ? retry(m) : new Error(m);
       }
@@ -987,7 +984,7 @@
     if (disabled(el)) throw retry(`${name} is disabled.`);
     const raw = a.value;
 
-    // Casillas y botones de opción (nativos o ARIA): se pulsan si hace falta.
+    // Checkboxes and radio buttons (native or ARIA): click them if needed.
     const native = tag === 'INPUT' && (type === 'checkbox' || type === 'radio');
     if (native || (!isField(el) && !el.isContentEditable)) {
       const want = BOOL[String(raw).trim().toLowerCase()];
@@ -1030,13 +1027,13 @@
     return done(a, f, a.clear === false ? 'Appended to' : 'Filled', name, notes);
   };
 
-  // ───────────── Teclas ─────────────
+  // ───────────── Keys ─────────────
 
   const ENTER = { key: 'Enter', code: 'Enter', keyCode: 13, shift: false, ctrl: false, alt: false, meta: false };
 
   const moveFocus = (el, dir) => {
-    // Recorre el orden compuesto: los controles de un componente van en la posición
-    // de su anfitrión, y los de un iframe accesible, en la del marco.
+    // Walk composed tab order: shadow controls appear at their host's position, and controls
+    // inside an accessible iframe appear at the frame's position.
     const all = [], groups = new Map();
     const radio = (e) => e.tagName === 'INPUT' && e.type === 'radio' && e.name;
     const scope = (e) => e.form || e.getRootNode();
@@ -1060,7 +1057,7 @@
       for (const child of kids(e)) visit(child);
     };
     let modal;
-    try { modal = el.ownerDocument.querySelector('dialog:modal') || document.querySelector('dialog:modal'); } catch { /* Sin :modal. */ }
+    try { modal = el.ownerDocument.querySelector('dialog:modal') || document.querySelector('dialog:modal'); } catch { /* No :modal support. */ }
     visit(modal || document.body);
     const list = all.filter((e) => !radio(e) || groups.get(scope(e)).get(e.name) === e);
     const rank = (e) => e.tabIndex > 0 ? e.tabIndex : Infinity;
@@ -1072,7 +1069,7 @@
     return next;
   };
 
-  // Enter en un campo de texto de un formulario: lo envía (con su botón, si tiene).
+  // Pressing Enter in a form text input: submit the form (via its submit button, if any).
   const implicitSubmit = (el) => {
     const form = el.form;
     const btn = [...form.elements].find((e) => (e.tagName === 'BUTTON' && e.type === 'submit') || (e.tagName === 'INPUT' && (e.type === 'submit' || e.type === 'image')));
@@ -1089,8 +1086,8 @@
   };
 
   const canScroll = (e) => e.scrollHeight > e.clientHeight + 1 && /(auto|scroll|overlay)/.test(css(e).overflowY);
-  // Lo que se desplaza «la página»: el documento o, en las apps que lo bloquean y desplazan una
-  // caja, la caja desplazable más grande a la vista.
+  // What "the page" scrolls: the scrolling document, or in apps that lock document scroll and
+  // scroll an inner box, the largest visible scrollable container.
   const pageScroller = () => {
     const se = document.scrollingElement || document.documentElement;
     if (se.scrollHeight > se.clientHeight + 1) return se;
@@ -1116,7 +1113,7 @@
     return `${isPage(s) ? 'the page' : short(s)} is at y=${top} of ${max}${end}, ${Math.round(h)} px tall view`;
   };
 
-  // Lo que haría el navegador con la tecla (si la página no la ha cancelado). Devuelve qué ha hecho.
+  // Default browser action for a key (if not cancelled by the page). Returns what happened.
   const act = (el, k, printable) => {
     const tag = el.tagName, type = (el.type || '').toLowerCase(), doc = el.ownerDocument;
     const mod = k.ctrl || k.meta || k.alt, text = isText(el), edit = el.isContentEditable;
@@ -1126,7 +1123,7 @@
     }
     if (k.key === 'Escape') {
       let d = null, p = null;
-      try { d = doc.querySelector('dialog:modal'); p = doc.querySelector('[popover]:popover-open'); } catch { /* Sin popovers. */ }
+      try { d = doc.querySelector('dialog:modal'); p = doc.querySelector('[popover]:popover-open'); } catch { /* No popover support. */ }
       if (p) { p.hidePopover(); return 'closed the popover'; }
       if (d) {
         if (!d.dispatchEvent(new (win(d).Event)('cancel', { cancelable: true }))) return 'close cancelled';
@@ -1173,7 +1170,7 @@
       return `selected ${q(clip(optionName(el.options[i]), 60))}`;
     }
     if (mod) return '';
-    // Teclas de desplazamiento, sin un campo con el foco.
+    // Scroll keys when no text field has focus.
     const s = el === doc.body || el === doc.documentElement ? pageScroller() : scrollParent(el);
     const h = viewOf(s) * 0.875;
     const to = { ArrowDown: s.scrollTop + 40, ArrowUp: s.scrollTop - 40, PageDown: s.scrollTop + h, PageUp: s.scrollTop - h, ' ': s.scrollTop + (k.shift ? -h : h), Home: 0, End: s.scrollHeight }[k.key];
@@ -1188,8 +1185,8 @@
     const fire = (type, extra) => {
       const i = { ...init, ...extra };
       const e = new w.KeyboardEvent(type, i);
-      // `keyCode`/`which` (que aún miran muchas librerías) no siempre se pueden poner al crearlo.
-      for (const p of ['keyCode', 'which', 'charCode']) if (e[p] !== i[p]) { try { Object.defineProperty(e, p, { get: () => i[p] }); } catch { /* Propiedad de solo lectura. */ } }
+      // `keyCode`/`which` (still read by many libraries) cannot always be set via constructor.
+      for (const p of ['keyCode', 'which', 'charCode']) if (e[p] !== i[p]) { try { Object.defineProperty(e, p, { get: () => i[p] }); } catch { /* Read-only property. */ } }
       const target = type === 'keyup' && k.key === 'Tab' ? deepActive() : el;
       return target.dispatchEvent(e);
     };
@@ -1252,14 +1249,14 @@
 
   // ───────────── browser_wait ─────────────
 
-  // Basta con que el documento principal contenga el texto. Solo se buscan otras raíces
-  // si hace falta, sin recorrer toda la página al acertar de primeras.
+  // Checking the main document is enough when it matches. Only scan nested roots if needed,
+  // avoiding a full traversal on an immediate hit.
   const hasText = (want) => {
     if (document.body && norm(document.body.innerText).includes(want)) return true;
     return roots(document).some((r) => norm(r.body ? r.body.innerText : [...r.children].map(textOf).join('\n')).includes(want));
   };
 
-  // Una comprobación de `browser_wait` (las repite midterm hasta que se cumple o se acaba el tiempo).
+  // A single `browser_wait` check (repeated by midterm until satisfied or timed out).
   const check = (a) => {
     const parts = [];
     let ok = true;
@@ -1288,8 +1285,8 @@
     return JSON.stringify({ ok, info: parts.join('; ') });
   };
 
-  // Mientras dura una acción: si empieza a cargar otra página (Navigation API). Así midterm solo
-  // espera a una carga cuando la hay. `nav` es null si este WebKit no tiene la API.
+  // Track whether an action starts navigating to another page (Navigation API), so midterm only
+  // waits for a page load when one happens. `nav` is null if this WebKit lacks the API.
   const watch = () => {
     const N = window.navigation, seen = [];
     const on = (e) => seen.push(e);
@@ -1303,13 +1300,13 @@
 
   // ───────────── browser_screenshot ─────────────
 
-  // Lo que ocupa el elemento en la vista (a la vista y con un margen), para capturar solo eso.
+  // Bounding rect of the element in the viewport (scrolled into view + padding) for element capture.
   const rect = (a) => {
     const f = find(a);
     if (!visible(f.el)) throw retry(`${who(f.el, f.how)} is not visible, so there is nothing to capture.`);
     into(f.el);
     let r = f.el.getBoundingClientRect(), x = r.left, y = r.top;
-    // Dentro de un iframe, sus coordenadas son las del iframe.
+    // Inside an iframe, coordinates are relative to the iframe.
     for (let w = win(f.el); w !== window && w.frameElement; w = w.parent) {
       const fr = w.frameElement.getBoundingClientRect();
       x += fr.left + w.frameElement.clientLeft;

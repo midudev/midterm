@@ -1,11 +1,11 @@
-# Abre una shell real de WSL 1 y 2 por ConPTY. Crea y borra las distribuciones, así que solo se
-# ejecuta en una máquina desechable de Actions.
+# Opens a real WSL 1 and 2 shell via ConPTY. Creates and deletes distributions, so it only
+# runs on a disposable Actions runner.
 #
-# wsl.exe se queda a veces esperando a su servicio, y ni el límite del paso lo corta: sus procesos
-# heredan la salida del runner. Por eso cada orden lleva su propio plazo y escribe en un fichero, y
-# si se pasa se reinicia el servicio y se repite una vez.
+# wsl.exe sometimes hangs waiting on its service, and even the step timeout cannot kill it: its
+# processes inherit the runner's output handles. Each command therefore gets its own timeout and
+# writes to a file; on timeout the service is restarted and the command retried once.
 #
-# Con -Prepare solo crea las distribuciones, a la vez que se compilan las pruebas.
+# With -Prepare, only creates the distributions while tests are being compiled.
 param([switch]$Prepare)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -19,7 +19,7 @@ $image = 'https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/alpine-min
 
 class TimedOut : Exception { TimedOut([string]$m) : base($m) {} }
 
-# Con ShellExecute el proceso no hereda los canales del runner.
+# With ShellExecute the process does not inherit the runner's handles.
 function Invoke-Limited([string]$Name, [int]$Seconds, [string]$Command) {
     $out = "$root-out.txt"
     $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -62,7 +62,7 @@ if ($Prepare) {
     foreach ($version in 1, 2) {
         try { Import-Distribution $version } catch [TimedOut] { Write-Host "::warning::$_"; Reset-Wsl; Remove-Distribution $version }
     }
-    # La máquina virtual de WSL 2 tarda 5 s en arrancar. Se queda encendida para la prueba.
+    # The WSL 2 VM takes 5 s to boot. Keep it running for the test.
     Start-Process wsl.exe -ArgumentList '-d MidtermCI-2 -e sleep 600' -WindowStyle Hidden
     exit
 }

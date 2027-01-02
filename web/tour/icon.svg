@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 825 825">
+  <style>@keyframes blink{50%{opacity:0}}@media(prefers-reduced-motion:no-preference){.c{animation:blink 1.1s steps(1) infinite}}</style>
+  <rect width="825" height="825" fill="#0a0a0a" rx="182"/>
+  <path fill="#eceef1" d="M182 251h41v41h-41zM228 297h41v41h-41zM274 343h41v41h-41zM320 389h41v41h-41zM274 435h41v41h-41zM228 481h41v41h-41zM182 527h41v41h-41z"/>
+  <path class="c" fill="#52a7ff" d="M412 527h41v41h-41zM458 527h41v41h-41zM504 527h41v41h-41zM550 527h41v41h-41zM596 527h41v41h-41z"/>
+</svg>

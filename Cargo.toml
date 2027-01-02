@@ -1,12 +1,12 @@
 [package]
 name = "midterm"
 edition = "2021"
-# La mínima compatible con las dependencias de Cargo.lock, incluida tree-sitter-language.
+# Minimum version compatible with Cargo.lock dependencies, including tree-sitter-language.
 rust-version = "1.90"
 description = "Una terminal mínima, rápida y ligera para macOS, Linux y Windows"
 license = "GPL-3.0-only"
 
-# La de midterm. No va en [package] para poder reutilizar lo compilado entre versiones (ver src/bin/midterm.rs).
+# Midterm's own version. Kept out of [package] so compiled artifacts can be reused across versions (see src/bin/midterm.rs).
 [package.metadata]
 version = "0.3.0"
 
@@ -39,37 +39,37 @@ jiff = { version = "1.2", default-features = false, features = ["std", "tz-syste
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 libc = "0.2"
-# Todo el código `unsafe` (llamadas a C y Objective-C) va en este crate, tras funciones seguras.
+# All `unsafe` code (C and Objective-C calls) lives in this crate behind safe wrappers.
 midterm-ffi = { path = "crates/ffi" }
 midterm-alloc = { path = "crates/alloc" }
-# Lo que cambia de un sistema a otro sin `unsafe` (abrir enlaces, carpetas, WSL): un fichero por sistema.
+# Platform-specific code without `unsafe` (opening links, folders, WSL): one file per OS.
 midterm-platform = { path = "crates/platform" }
-# Subsistemas estables en crates propios para paralelizar compilaciones limpias y evitar recompilarlos en incrementales.
+# Stable subsystems in dedicated crates to parallelize clean builds and avoid recompiling them incrementally.
 midterm-i18n = { path = "crates/i18n" }
 midterm-icons = { path = "crates/icons" }
 midterm-scanner = { path = "crates/scanner" }
 midterm-syntax = { path = "crates/syntax" }
 memchr = "2"
 unicode-width = "0.2"
-# Control remoto desde el móvil (`remote`): TLS del sistema (Security.framework en macOS, OpenSSL
-# en Linux) para hablar con el relé, AES-256-GCM de punta a punta y el QR para vincular. Sin tokio
-# ni rustls.
+# Mobile remote control (`remote`): system TLS (Security.framework on macOS, OpenSSL
+# on Linux) to talk to the relay, end-to-end AES-256-GCM, and QR pairing. No tokio
+# or rustls.
 native-tls = "0.2"
 aes-gcm = "0.11"
 sha2 = "0.11"
 getrandom = "0.4"
 base64 = "0.23"
 qrcode = { version = "0.15", default-features = false }
-# Solo para el saludo WebSocket de RFC 6455 (Sec-WebSocket-Accept).
+# Only for the RFC 6455 WebSocket handshake (Sec-WebSocket-Accept).
 sha1 = "0.11"
 tempfile = "3"
 
-# Cada sistema compila solo lo suyo.
+# Each OS compiles only its own dependencies.
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process", "termios", "fs", "event"] }
 
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
-# Vista segura de los píxeles de softbuffer como bytes BGRA. Ya viene con winit.
+# Safe view of softbuffer pixels as BGRA bytes. Already pulled in by winit.
 bytemuck = "1"
 
 [target.'cfg(windows)'.dependencies]
@@ -77,24 +77,24 @@ softbuffer = { version = "0.4", default-features = false }
 windows = { version = "0.101", features = ["Data_Xml_Dom", "UI_Notifications", "Foundation"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Vulkan únicamente. Sin Metal, DX12, navegador ni compiladores de otros lenguajes.
+# Vulkan only. No Metal, DX12, browser backends, or other shader compilers.
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "wgsl"] }
 pollster = "1.0"
-# Wayland y X11 se cargan al arrancar (dlopen).
+# Wayland and X11 are loaded dynamically at startup (dlopen).
 softbuffer = { version = "0.4", default-features = false, features = ["wayland", "wayland-dlopen", "x11", "x11-dlopen"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Renderizado con Metal. winit 0.30 y crossfont siguen en objc2 0.5 (winit 0.31 ya usa esta):
-# hasta entonces conviven las dos, sin coste medible en el binario.
+# Metal rendering. winit 0.30 and crossfont are still on objc2 0.5 (winit 0.31 uses this version):
+# until then both coexist with no measurable binary size cost.
 objc2 = "0.6"
-# Bloques de Objective-C: la respuesta del diálogo para elegir ficheros (`NSOpenPanel`).
+# Objective-C blocks: completion handler for the file picker dialog (`NSOpenPanel`).
 block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std", "NSArray", "NSBundle", "NSError", "NSFileManager", "NSProcessInfo", "NSString", "NSURL", "NSUserDefaults", "NSValue",
     "objc2-core-foundation",
 ] }
-# AppKit con tipos: los mensajes van comprobados al compilar y la mayoría son seguros.
-# `setLayer:` vive en `midterm-ffi` para que `objc2-app-kit` compile en paralelo con Metal y QuartzCore.
+# Typed AppKit bindings: message sends are type-checked at compile time and most are safe.
+# `setLayer:` lives in `midterm-ffi` so `objc2-app-kit` compiles in parallel with Metal and QuartzCore.
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std", "bitflags", "block2", "NSApplication", "NSButton", "NSColor", "NSColorSpace", "NSControl", "NSEvent",
     "NSOpenPanel", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSScreen", "NSView",
@@ -121,7 +121,7 @@ objc2-metal = { version = "0.3", default-features = false, features = [
     "MTLResource",
     "MTLTexture",
     "MTLTypes",
-    # `MTLDrawable::presentedTime` (el relevo de la CPU a Metal en `renderer`).
+    # `MTLDrawable::presentedTime` (CPU-to-Metal handoff in `renderer`).
     "objc2-core-foundation",
 ] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = [
@@ -137,25 +137,25 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = [
     "objc2-core-graphics",
     "objc2-metal",
 ] }
-# Tipos de CoreFoundation para las pocas llamadas directas a CoreText, Quick Look y las
-# preferencias del sistema. Ya viene con crossfont, en esta misma versión.
+# CoreFoundation types for the few direct calls to CoreText, Quick Look, and system
+# preferences. Already pulled in by crossfont at this same version.
 core-foundation = "0.10"
-# La fuente del sistema de la interfaz (pestañas, títulos), que crossfont no sabe cargar. También
-# vienen ya con crossfont, en estas versiones.
+# System UI font (tabs, titles), which crossfont cannot load. Also already
+# pulled in by crossfont at these versions.
 core-text = "22"
 core-graphics = "0.25"
 
-# Las pruebas imprimen fichero y línea del fallo sin DWARF; omitirlo acelera compilar y enlazar.
+# Tests print failure file and line without DWARF; omitting it speeds up compiling and linking.
 [profile.test]
 debug = 0
 
-# El test del catálogo rasteriza todos los SVG. Optimizar solo este crate
-# reduce el trabajo por icono y conserva las comprobaciones de depuración.
+# The catalog test rasterizes every SVG. Optimizing only this crate
+# reduces per-icon work while keeping debug assertions.
 [profile.test.package.midterm-icons]
 opt-level = 1
 codegen-units = 128
 
-# ThinLTO paraleliza el enlace de las compilaciones locales optimizadas.
+# ThinLTO parallelizes linking for local optimized builds.
 [profile.release]
 opt-level = 3
 lto = "thin"
@@ -163,19 +163,19 @@ codegen-units = 16
 panic = "abort"
 strip = true
 
-# La descarga de macOS lleva LTO completa; las unidades de `release` paralelizan la fase previa
-# antes de fundir todo el programa en un solo módulo. Las de Linux y Windows, la fina (packages.yml).
+# Distributed macOS builds use full LTO; `release` codegen units parallelize the earlier phase
+# before merging the whole program into a single module. Linux and Windows use thin LTO (packages.yml).
 [profile.production]
 inherits = "release"
 lto = "fat"
 
-# Las proc-macros y los build scripts no se recortan: en macOS 27 `strip` deja sus dylib
-# inservibles («mis-aligned LINKEDIT string pool») y una compilación limpia falla.
+# Do not strip proc-macros and build scripts: on macOS 27 `strip` corrupts their dylibs
+# ("mis-aligned LINKEDIT string pool") and causes clean builds to fail.
 [profile.release.build-override]
 strip = false
 
-# Las dependencias se reutilizan entre guardados. Las unidades más pequeñas limitan
-# el trabajo de LLVM al cambiar un módulo de la aplicación.
+# Dependencies are reused across edits. Smaller codegen units limit
+# LLVM work when changing an application module.
 [profile.dev-fast]
 inherits = "release"
 opt-level = 2
@@ -187,7 +187,7 @@ incremental = true
 opt-level = 1
 codegen-units = 128
 
-# Para comprobar cambios puntuales sin instalar. La app del vigilante sigue optimizada.
+# For checking quick edits without installing. The watcher app stays optimized.
 [profile.fast]
 inherits = "dev-fast"
 strip = false
@@ -197,7 +197,7 @@ opt-level = 0
 codegen-units = 128
 
 [features]
-# Cuenta la memoria que reserva la propia app (para medir); no se usa en la build normal.
+# Tracks allocations made by the app itself (for profiling); unused in regular builds.
 memstats = []
-# Los eventos de teclado y ratón del banco de pruebas usan NSGraphicsContext en macOS.
+# Benchmark keyboard and mouse events use NSGraphicsContext on macOS.
 bench = ["objc2-app-kit/NSGraphicsContext"]

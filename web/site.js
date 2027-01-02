@@ -10,7 +10,7 @@ const chapters = Array.from(tour.querySelectorAll('article'), article => {
   return { article, link, figure: article.querySelector('figure') }
 })
 
-// En pantallas pequeñas el ejemplo acompaña al texto en el flujo normal.
+// On small screens, the example stays inline with the text in normal document flow.
 const wide = matchMedia('(width > 930px) and (height > 610px)')
 function layout() {
   if (wide.matches) tour.append(stage)
@@ -40,7 +40,7 @@ function setupGallery() {
     controls.classList.toggle('playing', playing)
   }
 
-  // La propia barra lleva el tiempo. Al salir de la pantalla conserva el punto exacto.
+  // The progress bar itself drives the timing, preserving the exact position when off-screen.
   controls.addEventListener('animationend', event => {
     if (playing && event.animationName === 'progress') show(index + 1)
   })
@@ -79,7 +79,7 @@ function setupGallery() {
     choices[index].focus()
   })
 
-  // Un toque abre la imagen. Solo interceptamos deslizamientos horizontales.
+  // A tap opens the image; only horizontal swipes are intercepted.
   let start
   frame.addEventListener('touchstart', event => {
     start = event.touches.length === 1 ? event.touches[0] : null
@@ -119,7 +119,7 @@ function update() {
     if (selected) chapter.link.setAttribute('aria-current', 'location')
     else chapter.link.removeAttribute('aria-current')
   }
-  // Desplaza solo la barra de capítulos, nunca la página.
+  // Scrolls only the chapter bar, never the page.
   nav.scrollLeft += current.link.getBoundingClientRect().left - nav.getBoundingClientRect().left
     - (nav.clientWidth - current.link.offsetWidth) / 2
 }

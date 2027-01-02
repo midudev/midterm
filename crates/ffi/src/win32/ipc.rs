@@ -1,6 +1,6 @@
-//! Canal MCP de dúplex completo. Solo acepta conexiones locales del SID de midterm.
-//! Windows proporciona el PID de cada extremo. Una lectura pendiente no debe bloquear
-//! las respuestas de otros hilos, por eso cada operación tiene su propio OVERLAPPED.
+//! Full-duplex MCP channel. Only accepts local connections from midterm's SID.
+//! Windows provides the PID of each endpoint. A pending read must not block
+//! replies from other threads, so each operation uses its own OVERLAPPED.
 
 use std::fs::OpenOptions;
 use std::io::{self, Error, ErrorKind, Read, Result, Write};
@@ -25,8 +25,8 @@ pub fn address(pid: u32) -> PathBuf {
 fn instance(name: &Path, first: bool) -> Result<OwnedHandle> {
     let path = super::wide(name.as_os_str()).ok_or(ErrorKind::InvalidInput)?;
     let sid = crate::proc::our_sid().ok_or(ErrorKind::PermissionDenied)?;
-    // SAFETY: el SID procede de TokenUser. Los dos bloques de LocalAlloc se liberan
-    // al terminar de usarlos; CreateNamedPipe copia el descriptor de seguridad.
+    // SAFETY: the SID comes from TokenUser. Both LocalAlloc blocks are freed once
+    // no longer needed; CreateNamedPipe copies the security descriptor.
     unsafe {
         let mut string = null_mut();
         if ConvertSidToStringSidW(sid.as_ptr().cast_mut().cast(), &mut string) == 0 {
@@ -74,10 +74,10 @@ fn instance(name: &Path, first: bool) -> Result<OwnedHandle> {
     }
 }
 
-/// Espera la operación antes de devolver el control: el evento, el OVERLAPPED y los
-/// buffers que tomó prestados el sistema siguen vivos hasta terminar.
+/// Waits for the operation before returning: the event, the OVERLAPPED struct, and
+/// buffers borrowed by the OS remain alive until completion.
 fn run(handle: &OwnedHandle, start: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32) -> Result<usize> {
-    // SAFETY: evento propio, único por operación y en modo de reinicio manual.
+    // SAFETY: owned manual-reset event, unique to this operation.
     unsafe {
         let event = CreateEventW(null(), 1, 0, null());
         if event.is_null() {
@@ -114,9 +114,9 @@ impl Listener {
     }
 
     pub fn accept(&mut self) -> Result<Pipe> {
-        // SAFETY: no se lee ni se escribe en la instancia hasta completar la conexión.
+        // SAFETY: no reads or writes occur on the instance until the connection completes.
         if let Err(err) = run(&self.next, |h, ov| unsafe { ConnectNamedPipe(h, ov) }) {
-            // Reemplazar la instancia fallida para que el bucle de escucha siga operativo.
+            // Replace the failed instance so the accept loop stays operational.
             if let Ok(fresh) = instance(&self.path, false) {
                 self.next = fresh;
             }
@@ -149,7 +149,7 @@ impl Pipe {
 
     pub fn peer(&self) -> Option<u32> {
         let mut pid = 0;
-        // SAFETY: el handle sigue abierto y pid apunta a un ULONG de salida.
+        // SAFETY: the handle is still open and pid points to an output ULONG.
         let ok = unsafe {
             if self.server {
                 GetNamedPipeClientProcessId(self.file.as_raw_handle(), &mut pid)
@@ -164,8 +164,8 @@ impl Pipe {
         Ok(Self { file: self.file.clone(), server: self.server })
     }
 
-    /// En modo byte no hay un cierre de un solo sentido. Un NUL aislado en su
-    /// propia línea no puede ser JSON y deja leer las respuestas pendientes.
+    /// Byte mode has no half-close. A lone NUL on its own line cannot be valid
+    /// JSON and allows pending responses to be read.
     pub fn finish(&mut self) -> Result<()> {
         self.write_all(b"\n\0\n")
     }
@@ -176,7 +176,7 @@ impl Read for Pipe {
         if buf.is_empty() {
             return Ok(0);
         }
-        // SAFETY: run espera a que el sistema deje de escribir en buf.
+        // SAFETY: run waits until the OS stops writing to buf.
         let read = run(&self.file, |h, ov| unsafe {
             ReadFile(h, buf.as_mut_ptr(), buf.len().min(u32::MAX as usize) as u32, null_mut(), ov)
         });
@@ -192,7 +192,7 @@ impl Write for Pipe {
         if buf.is_empty() {
             return Ok(0);
         }
-        // SAFETY: run espera a que el sistema deje de leer buf.
+        // SAFETY: run waits until the OS stops reading from buf.
         run(&self.file, |h, ov| unsafe {
             WriteFile(h, buf.as_ptr(), buf.len().min(u32::MAX as usize) as u32, null_mut(), ov)
         })

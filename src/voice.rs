@@ -1,24 +1,25 @@
-//! Dictado por voz de la pantalla de inicio. En macOS, el micrófono (`AVAudioEngine`) y el
-//! reconocimiento de voz del sistema (`Speech`, en `macos.rs`): si el idioma lo permite, se
-//! reconoce en el propio equipo, sin red, sin mandar el audio a nadie y sin el minuto de límite
-//! del servidor. En Linux no hay un reconocimiento de voz del sistema: no se dicta
-//! (`AVAILABLE`) y el botón del micrófono no sale.
+//! Voice dictation for the home screen. On macOS, uses the microphone (`AVAudioEngine`) and
+//! system speech recognition (`Speech`, in `macos.rs`): when the language supports it, recognition
+//! runs on-device, offline, without sending audio anywhere and without the server's one-minute
+//! limit. On Linux there is no system speech recognizer: dictation is disabled (`AVAILABLE`) and
+//! the microphone button is hidden.
 //!
-//! La App tiene como mucho una sesión (`Voice`). Al empezar se piden los permisos que falten (la
-//! primera vez pregunta macOS), se abre el micrófono y lo reconocido llega, entero cada vez, como
-//! `UserEvent::Voice` en el hilo principal (`Voice::event` dice qué hacer con ello). El nivel del
-//! micrófono lo deja el hilo del audio en un atómico que la pantalla lee al dibujar el botón.
+//! The App holds at most one session (`Voice`). On start, any missing permissions are requested
+//! (macOS prompts on the first run), the microphone is opened, and recognized text arrives in full
+//! each time as `UserEvent::Voice` on the main thread (`Voice::event` decides what to do with it).
+//! The audio thread writes the microphone level into an atomic read by the UI when drawing the
+//! button.
 //!
-//! El reconocedor parte el dictado en frases: tras una pausa, según la versión de macOS, la frase
-//! siguiente llega sola o detrás de las anteriores. Las frases cerradas se guardan aparte
-//! (`Transcript`) y de cada resultado se quita lo que ya estaba, así no se pierde ni se repite
-//! nada. Si la tarea acaba sola (el límite del servidor, un silencio largo), se abre otra con el
-//! micrófono en marcha.
+//! The recognizer splits dictation into phrases: after a pause, depending on the macOS version,
+//! the next phrase arrives on its own or appended to the previous ones. Closed phrases are stored
+//! separately (`Transcript`) and already-captured text is stripped from each result so nothing is
+//! lost or duplicated. If the task ends on its own (server limit, long silence), a new one is
+//! opened while keeping the microphone running.
 
-// En Linux no hay dictado ni navegador integrado (`linux.rs`, de relleno): sus tipos sobran.
+// On Linux and Windows there is no dictation or built-in browser (`desktop.rs` stub): their types are unused.
 #![cfg_attr(any(windows, target_os = "linux"), allow(dead_code))]
 
-/// Trazas del dictado en el banco de pruebas (`MIDTERM_VOICE_LOG`); en la app, nada.
+/// Dictation traces in the test bench (`MIDTERM_VOICE_LOG`); disabled in the app.
 macro_rules! vlog {
     ($($t:tt)*) => {
         #[cfg(feature = "bench")]
@@ -39,35 +40,35 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{open_url, Voice, AVAILABLE};
 
-/// Lo que llega del reconocedor, del audio y de macOS, en el hilo principal.
+/// Events arriving from the recognizer, audio engine, and macOS on the main thread.
 #[derive(Debug)]
 pub enum Event {
-    /// macOS ha contestado a una petición de permiso (sea cual sea la respuesta).
+    /// macOS answered a permission request (regardless of the outcome).
     Permission,
-    /// Lo oído por la tarea `task`: el texto que da el reconocedor, si es el definitivo y si
-    /// cierra una frase.
+    /// Audio recognized by task `task`: the text returned by the recognizer, whether it is final,
+    /// and whether it closes a phrase.
     Heard { task: u32, text: String, last: bool, closes: bool },
-    /// La tarea `task` ha acabado con un error (también si se ha cancelado).
+    /// Task `task` ended with an error (including cancellation).
     Failed { task: u32, code: isize, domain: String, message: String },
-    /// Toca mirar los plazos.
+    /// Time to check deadlines.
     Tick,
 }
 
-/// Por qué no se puede dictar (o se ha dejado de poder).
+/// Why dictation cannot start (or stopped working).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Problem {
-    /// El binario suelto, sin el Info.plist de Midterm.app: macOS lo cerraría al pedir permiso.
+    /// Standalone binary without Midterm.app's Info.plist: macOS would crash when requesting permission.
     NotBundled,
     SpeechDenied,
     MicDenied,
     NoMic,
-    /// No hay reconocimiento de voz para el idioma, o está desactivado.
+    /// No speech recognition available for the language, or it is disabled.
     Unavailable,
     Failed(String),
 }
 
 impl Problem {
-    /// Dónde se arregla, en Ajustes del Sistema.
+    /// Where to fix it in System Settings.
     pub fn settings_url(&self) -> Option<&'static str> {
         match self {
             Problem::SpeechDenied => {
@@ -81,21 +82,21 @@ impl Problem {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
-    /// Esperando a que macOS dé los permisos.
+    /// Waiting for macOS to grant permissions.
     Asking,
     Listening,
-    /// Ya no se oye; esperando a que el reconocedor dé lo último.
+    /// No longer listening; waiting for the recognizer's final result.
     Finishing,
 }
 
-/// Qué tiene que hacer la App tras un evento.
+/// What the App needs to do after an event.
 #[derive(Debug, Default, PartialEq)]
 pub struct Update {
-    /// Todo lo dictado en la sesión hasta ahora (sustituye a lo anterior).
+    /// Everything dictated in the session so far (replaces the previous text).
     pub text: Option<String>,
-    /// Ha cambiado la fase (para dibujar el botón).
+    /// The phase changed (for redrawing the button).
     pub phase: Option<Phase>,
-    /// Se ha acabado, con el motivo si ha sido un problema.
+    /// The session ended, with the reason if it was a problem.
     pub end: Option<Option<Problem>>,
 }
 
@@ -105,8 +106,8 @@ impl Update {
     }
 }
 
-/// Palabras que conviene que el reconocedor espere: los agentes, el proyecto y términos de
-/// programación que dichos en español saldrían mal escritos.
+/// Words the recognizer should expect: agent names, the project name, and programming terms that
+/// would otherwise be misspelled when spoken in Spanish.
 pub fn context_words(project: Option<&str>) -> Vec<String> {
     const WORDS: &[&str] = &[
         "Claude",
@@ -152,7 +153,7 @@ pub fn context_words(project: Option<&str>) -> Vec<String> {
     let mut out: Vec<String> = WORDS.iter().map(|w| w.to_string()).collect();
     if let Some(p) = project.map(str::trim).filter(|p| !p.is_empty()) {
         out.push(p.to_string());
-        // `mi-proyecto` también como «mi proyecto», que es como se dice.
+        // `my-project` also as "my project", which is how it is spoken.
         let spoken = p.replace(['-', '_', '.'], " ");
         if spoken != p {
             out.push(spoken);

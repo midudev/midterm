@@ -1,21 +1,21 @@
-//! Git sobre repositorios que pueden no ser de fiar.
+//! Git over repositories that may be untrusted.
 //!
-//! midterm pregunta a git sin que nadie lo pida (el árbol de ficheros, el panel de cambios, las
-//! ramas) y la configuración del repo la escribe quien lo hizo: en un `.git/config` que venga en un
-//! zip, o en un repo «bare» metido como ficheros normales dentro de otro que se clona. Ahí caben
-//! órdenes que `git status` y `git diff` ejecutan solos. Todas las llamadas a git pasan por aquí, y
-//! el prompt de zsh hace lo mismo (`_midterm_git_query` en `assets/shell/midterm.zsh`):
+//! midterm queries git automatically (the file tree, the diff panel, branches), and the repo
+//! config is written by whoever created it: in a `.git/config` shipped inside a zip, or in a bare
+//! repo placed as regular files inside another cloned repo. Those can contain commands that
+//! `git status` and `git diff` run on their own. All git invocations go through here, and the zsh
+//! prompt does the same (`_midterm_git_query` in `assets/shell/midterm.zsh`):
 //!
-//! - Ningún hook: preparar un cambio desde el panel lanzaría `post-index-change`.
-//! - `core.fsmonitor`, fuera; los repos «bare» sin pedirlos, también (`safe.bareRepository`).
-//! - Nada de red: con un objeto que falta, un clon parcial lo pediría con `core.sshCommand`.
-//! - Los filtros (`filter.*`) que define el propio repo se anulan. Los de tu configuración
-//!   (Git LFS) siguen, salvo que el repo les cuelgue extensiones suyas (`lfs.extension.*`) o, al
-//!   escribir en la carpeta, diga con qué programa se descarga lo que falte.
-//! - Un submódulo tiene su propia configuración, que no se mira: nunca se entra en él
+//! - No hooks: staging a change from the panel would run `post-index-change`.
+//! - `core.fsmonitor` disabled; implicit bare repos disabled as well (`safe.bareRepository`).
+//! - No network: for a missing object, a partial clone would fetch it via `core.sshCommand`.
+//! - Filters (`filter.*`) defined by the repo itself are disabled. Filters from your own config
+//!   (Git LFS) stay enabled, unless the repo attaches extensions (`lfs.extension.*`) or, when
+//!   writing to the working tree, specifies a program to download missing files.
+//! - A submodule has its own config, which is never inspected: we never recurse into it
 //!   (`diff.submodule`).
 //!
-//! Las lecturas tienen además un plazo (`read`).
+//! Reads also have a timeout (`read`).
 
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -23,16 +23,16 @@ use std::time::Duration;
 
 use crate::i18n::{t, S};
 
-/// Con un disco de red caído git no vuelve nunca, y con él se quedarían el árbol o el panel de
-/// cambios. De sobra para un repo enorme que aún no está en la caché del disco.
+/// On a stalled network drive git never returns, which would freeze the tree or diff panel.
+/// Plenty of headroom for a huge cold repo.
 const LIMIT: Duration = Duration::from_secs(60);
 
-/// Lo que un repo puede usar para colgar órdenes de `status`, `diff`, `add` o `apply`.
+/// Keys a repo can use to hook commands into `status`, `diff`, `add`, or `apply`.
 const FILTER_KEYS: &str = r"^(filter|lfs\.extension)\.";
 
-/// Además, lo que Git LFS ejecuta para bajarse un fichero que no tiene: solo lo pide al escribirlo
-/// en la carpeta (`apply` sin `--cached`). Una clave de ssh propia del repo es normal, así que no
-/// cuenta para lo demás.
+/// Additionally, what Git LFS runs to download a missing file: only needed when writing to the
+/// working tree (`apply` without `--cached`). A repo-specific ssh key is normal, so it does not
+/// count for other commands.
 const WRITE_KEYS: &str = r"^((filter|lfs\.extension|lfs\.customtransfer|credential)\.|lfs\.(.*\.)?standalonetransferagent$|core\.(sshcommand|askpass)$)";
 
 fn keys(writes: bool) -> &'static str {
@@ -43,8 +43,8 @@ fn keys(writes: bool) -> &'static str {
     }
 }
 
-/// Git en `dir` con `args`, sin nada que el repo pueda ejecutar. Falla si no se puede comprobar
-/// qué filtros define.
+/// Git in `dir` with `args`, disabling anything the repo could execute. Fails if the repo's
+/// defined filters cannot be checked.
 pub(crate) fn command(bin: &str, dir: &Path, args: &[&str]) -> Result<Command, String> {
     let mut cmd = base(bin, dir);
     if let Some(writes) = filters_in(args) {
@@ -54,16 +54,16 @@ pub(crate) fn command(bin: &str, dir: &Path, args: &[&str]) -> Result<Command, S
     Ok(cmd)
 }
 
-/// Si la orden lee ficheros del disco, que es cuando actúan los filtros: ¿los escribe también?
+/// Whether the command reads files from disk (when filters run): does it also write them?
 fn filters_in(args: &[&str]) -> Option<bool> {
-    // Lo que va tras `--` son rutas: un fichero puede llamarse `apply`.
+    // Everything after `--` is a path: a file might be named `apply`.
     let args = args.split(|a| *a == "--").next().unwrap_or_default();
     let reads = args.iter().any(|a| matches!(*a, "status" | "diff" | "add" | "apply"));
     reads.then(|| args.contains(&"apply") && !args.contains(&"--cached"))
 }
 
-/// Ejecuta una orden de `command` que solo lee, con un plazo. Las que escriben (`add`, `apply`) no
-/// van por aquí: cortadas a medias dejarían el índice bloqueado.
+/// Runs a read-only command from `command` with a timeout. Writing commands (`add`, `apply`) do
+/// not go through here: killing them mid-flight would leave the index locked.
 pub(crate) fn read(cmd: &mut Command, input: Option<Vec<u8>>) -> Result<Output, String> {
     crate::os::output_within(cmd, input, LIMIT).map_err(|e| match e.kind() {
         std::io::ErrorKind::TimedOut => t(S::GitTimeout).into(),
@@ -71,9 +71,9 @@ pub(crate) fn read(cmd: &mut Command, input: Option<Vec<u8>>) -> Result<Output, 
     })
 }
 
-/// ¿Pasa `path` por un filtro que aquí se anula? Lo que se vería (o se guardaría en el índice)
-/// sería el fichero sin filtrar: en un repo con `git-crypt`, el secreto en claro. `writes`: se va a
-/// escribir en la carpeta, no en el índice.
+/// Does `path` go through a filter disabled here? What would be shown (or staged in the index)
+/// would be the unfiltered file: in a `git-crypt` repo, the plaintext secret. `writes`: whether
+/// writing to the working tree rather than the index.
 pub(crate) fn filtered(bin: &str, dir: &Path, path: &str, writes: bool) -> Result<bool, String> {
     let off = repo_filters(bin, dir, keys(writes))?;
     if off.is_empty() {
@@ -83,7 +83,7 @@ pub(crate) fn filtered(bin: &str, dir: &Path, path: &str, writes: bool) -> Resul
     if !out.status.success() {
         return Err("git check-attr".into());
     }
-    // «ruta NUL filter NUL valor NUL»
+    // "path NUL filter NUL value NUL"
     let value = out.stdout.split(|&b| b == 0).nth(2).unwrap_or_default();
     Ok(off.iter().any(|f| f.strip_prefix("filter.").is_some_and(|n| n.as_bytes() == value)))
 }
@@ -98,18 +98,18 @@ fn base(bin: &str, dir: &Path) -> Command {
         .arg(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
-        // Para los git que no conocen la anterior: ningún transporte vale.
+        // For git versions that do not support the previous variable: disallow all transports.
         .env("GIT_ALLOW_PROTOCOL", "none")
         .env("LC_ALL", "C")
         .stdin(Stdio::null());
     cmd
 }
 
-/// Los filtros que hay que anular en `dir` (`filter.<nombre>`) si el repo define alguna de `keys`.
+/// Filters to disable in `dir` (`filter.<name>`) if the repo defines any of `keys`.
 fn repo_filters(bin: &str, dir: &Path, keys: &str) -> Result<Vec<String>, String> {
     let out = read(base(bin, dir).args(["config", "--show-scope", "--name-only", "--get-regexp", keys]), None)?;
     match out.status.code() {
-        // Un nombre que no es UTF-8 no se podría anular tal cual: mejor no seguir.
+        // A non-UTF-8 name could not be disabled verbatim: better not proceed.
         Some(0) => String::from_utf8(out.stdout).map(|s| parse_filters(&s)).map_err(|_| "git config".into()),
         Some(1) => Ok(Vec::new()),
         _ => {
@@ -119,9 +119,9 @@ fn repo_filters(bin: &str, dir: &Path, keys: &str) -> Result<Vec<String>, String
     }
 }
 
-/// Lee «ámbito TAB clave» por línea. Lo que no es tuyo (`global`, `system`, `command`) es del repo:
-/// `local`, `worktree` y lo que incluyan con `include.path`. Como `unknown` sale la configuración que
-/// trae el git de Apple (`credential.helper`), así que sola no cuenta como del repo.
+/// Parses "scope TAB key" per line. Anything not yours (`global`, `system`, `command`) belongs to
+/// the repo: `local`, `worktree`, and whatever they pull in via `include.path`. Apple's bundled
+/// git config (`credential.helper`) reports scope `unknown`, so alone it does not count as repo.
 fn parse_filters(out: &str) -> Vec<String> {
     let (mut own, mut all, mut extended) = (Vec::new(), Vec::new(), false);
     for (scope, key) in out.lines().filter_map(|l| l.split_once('\t')) {
@@ -140,7 +140,7 @@ fn parse_filters(out: &str) -> Vec<String> {
     off
 }
 
-/// Por el entorno y no con `-c`: `-c` corta por el primer `=`, y un filtro puede llamarse `a=b`.
+/// Via env vars instead of `-c`: `-c` splits on the first `=`, and a filter can be named `a=b`.
 fn disable(cmd: &mut Command, filters: &[String]) {
     let mut n: usize = std::env::var("GIT_CONFIG_COUNT").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     for f in filters {
@@ -157,7 +157,8 @@ pub(crate) mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    /// Un repo con un commit y `a.txt` cambiado (del mismo tamaño, para que git tenga que leerlo), sin la configuración de quien lanza los tests.
+    /// A repo with one commit and `a.txt` modified (same size, so git must read it), without the
+    /// test runner's git config.
     pub(crate) fn repo(dir: &Path) -> Option<&'static str> {
         let bin = crate::diff::git_bin()?;
         std::fs::create_dir_all(dir).unwrap();
@@ -174,12 +175,12 @@ pub(crate) mod tests {
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
 
-    /// Un filtro que deja `mark` si llega a ejecutarse.
+    /// A filter that creates `mark` if it ever runs.
     fn trap(mark: &Path) -> String {
         format!("touch '{}'; cat", mark.to_string_lossy().replace('\\', "/"))
     }
 
-    /// Ni la app ni el prompt de zsh ejecutan nada en `dir`.
+    /// Neither the app nor the zsh prompt executes anything in `dir`.
     fn probe(bin: &str, dir: &Path, mark: &Path) {
         #[cfg(unix)]
         if Path::new("/bin/zsh").exists() {
@@ -205,25 +206,25 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (dir, mark) = (tmp.path().join("r"), tmp.path().join("mark"));
         let Some(bin) = repo(&dir) else { return };
-        // El nombre lleva `=` y punto, y la definición está en otro fichero.
+        // The name contains `=` and a dot, and its definition lives in another file.
         std::fs::write(dir.join(".git/info/attributes"), "*.txt filter=x=y.z\n").unwrap();
         run(bin, &dir, &["config", "--file", ".git/otro", "filter.x=y.z.clean", &trap(&mark)]);
         run(bin, &dir, &["config", "--file", ".git/otro", "filter.x=y.z.required", "true"]);
         run(bin, &dir, &["config", "include.path", "otro"]);
-        // Sin la protección se ejecuta: si no, la prueba no probaría nada.
+        // Without protection it runs; otherwise the test would not test anything.
         let _ = crate::os::command(bin).arg("-C").arg(&dir).args(["diff", "HEAD", "--"]).output();
         assert!(mark.exists());
         std::fs::remove_file(&mark).unwrap();
         probe(bin, &dir, &mark);
-        // Y el diff sigue saliendo.
+        // And the diff still works.
         let out = command(bin, &dir, &["diff", "HEAD", "--"]).unwrap().output().unwrap();
         assert!(String::from_utf8_lossy(&out.stdout).contains("+dos"));
         assert!(filtered(bin, &dir, "a.txt", false).unwrap());
         assert!(!filtered(bin, &dir, "b.rs", false).unwrap());
     }
 
-    /// Con `diff.submodule = diff`, git lanza otro `git diff` dentro del submódulo, con la
-    /// configuración de este y sin `--no-ext-diff`.
+    /// With `diff.submodule = diff`, git spawns another `git diff` inside the submodule, using
+    /// its config and without `--no-ext-diff`.
     #[test]
     fn commands_of_a_submodule_never_run() {
         let tmp = tempfile::tempdir().unwrap();
@@ -233,7 +234,7 @@ pub(crate) mod tests {
         let commit = ["-c", "user.name=a", "-c", "user.email=a@example.invalid", "commit", "-q", "-m", "s"];
         run(bin, &dir, &["add", "sub"]);
         run(bin, &dir, &commit);
-        // Otro commit en el submódulo: ya no es el que apunta el repo.
+        // Another commit in the submodule: it no longer matches the commit pointed to by the repo.
         run(bin, &sub, &["add", "."]);
         run(bin, &sub, &commit);
         run(bin, &sub, &["config", "diff.evil.command", &trap(&mark)]);
@@ -248,7 +249,7 @@ pub(crate) mod tests {
         assert!(set.files.iter().any(|f| f.path == "sub"), "{:?}", set.error);
     }
 
-    /// Git LFS baja lo que le falta al escribir en la carpeta, con el programa que diga el repo.
+    /// Git LFS downloads missing files when writing to the working tree using the repo's program.
     #[test]
     fn downloads_of_the_repo_turn_off_lfs_when_writing() {
         let tmp = tempfile::tempdir().unwrap();
@@ -260,7 +261,7 @@ pub(crate) mod tests {
             .chain(["lfs.customtransfer.x.path", "credential.helper", "core.askPass"])
         {
             run(bin, &dir, &["config", key, "x"]);
-            // Solo la del repo: la de quien lanza los tests puede tener Git LFS.
+            // Only the repo's config: the test runner's environment may have Git LFS configured.
             let found = |writes| {
                 let out = base(bin, &dir)
                     .args(["config", "--local", "--name-only", "--get-regexp", keys(writes)])
@@ -271,7 +272,7 @@ pub(crate) mod tests {
             assert!(found(true) && !found(false), "{key}");
             run(bin, &dir, &["config", "--unset", key]);
         }
-        // Las que Git LFS deja en cualquier clon no cuentan.
+        // Keys that Git LFS leaves in any clone do not count.
         run(bin, &dir, &["config", "lfs.repositoryformatversion", "0"]);
         run(bin, &dir, &["config", "lfs.https://a.b/c/info/lfs.access", "basic"]);
         assert!(repo_filters(bin, &dir, WRITE_KEYS).unwrap().is_empty());
@@ -279,7 +280,7 @@ pub(crate) mod tests {
         assert_eq!(parse_filters(lfs), ["filter.lfs"]);
         let apple = "unknown\tcredential.helper\nglobal\tfilter.lfs.smudge\n";
         assert!(parse_filters(apple).is_empty());
-        // Preparar un fichero que se llama `apply` no es escribir en la carpeta.
+        // Staging a file named `apply` does not write to the working tree.
         assert_eq!(filters_in(&["add", "--", "apply"]), Some(false));
         assert_eq!(filters_in(&["apply", "--reverse", "-"]), Some(true));
         assert_eq!(filters_in(&["apply", "--cached", "-"]), Some(false));
@@ -297,7 +298,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
         std::fs::write(&hook, format!("#!/bin/sh\n{}\n", trap(&mark))).unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // Sin la protección se ejecuta.
+        // Without protection it runs.
         run(bin, &dir, &["add", "a.txt"]);
         assert!(mark.exists());
         std::fs::remove_file(&mark).unwrap();
@@ -306,7 +307,7 @@ pub(crate) mod tests {
         assert!(!mark.exists());
     }
 
-    /// Un repo «bare» metido como ficheros normales en otro: es lo que llega con un `git clone`.
+    /// A bare repo placed as regular files inside another repo: this is what comes in a `git clone`.
     #[test]
     fn a_bare_repo_inside_a_clone_is_not_used() {
         let tmp = tempfile::tempdir().unwrap();
@@ -326,7 +327,7 @@ pub(crate) mod tests {
         probe(bin, &evil, &mark);
     }
 
-    /// Un objeto que falta en un clon parcial se pediría con la orden que diga el repo.
+    /// A missing object in a partial clone would be fetched with the command specified by the repo.
     #[test]
     fn missing_objects_are_not_fetched() {
         let tmp = tempfile::tempdir().unwrap();
@@ -361,7 +362,7 @@ pub(crate) mod tests {
         assert!(parse_filters(lfs).is_empty());
         assert_eq!(parse_filters(&format!("{lfs}local\tfilter.a=b.c.clean\n")), ["filter.a=b.c"]);
         assert_eq!(parse_filters(&format!("{lfs}worktree\tfilter.x.process\n")), ["filter.x"]);
-        // Con una extensión del repo, el filtro global de LFS la ejecutaría.
+        // With a repo extension, the global LFS filter would execute it.
         assert_eq!(parse_filters(&format!("{lfs}local\tlfs.extension.foo.clean\n")), ["filter.lfs"]);
         assert!(parse_filters(&format!("{lfs}global\tlfs.extension.foo.clean\n")).is_empty());
     }

@@ -1,5 +1,5 @@
-//! El diálogo del sistema para elegir ficheros o una carpeta. No bloquea el bucle de eventos: lo
-//! elegido llega a `done` (nada si se cancela). Un fichero por sistema con la misma función.
+//! System dialog for choosing files or a folder. Does not block the event loop: the selection
+//! is delivered to `done` (not called if cancelled). One file per platform with the same function.
 
 #[cfg(target_os = "linux")]
 mod linux;

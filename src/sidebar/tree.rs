@@ -1,14 +1,14 @@
-//! Los ficheros en la barra lateral: el árbol de la carpeta del proyecto del panel activo (la del
-//! repositorio o, fuera de uno, la del terminal), que lo sigue al cambiar de panel o de carpeta.
-//! Los datos y lo que se lee en otro hilo están en `crate::filetree`.
+//! Sidebar file tree: displays the active pane's project directory (the repository root or,
+//! outside a repo, the terminal's working directory), following pane and directory switches.
+//! Data structures and background I/O live in `crate::filetree`.
 //!
-//! Cada fila lleva el logo de su tecnología (o un icono) y lo que dice git: el nombre en el color
-//! de su cambio con la letra del panel de cambios a la derecha (M, A, U, R), un punto en las
-//! carpetas con cambios dentro y lo ignorado apagado. Con algo en el buscador, en vez del árbol,
-//! los ficheros de todo el proyecto que casan.
+//! Each row shows its technology logo (or a generic icon) and git status: the filename colored
+//! by its change with the diff status letter on the right (M, A, U, R), a dot on folders
+//! containing changes, and dimmed ignored entries. When searching, shows matching files across
+//! the entire project instead of the tree.
 //!
-//! Clic en una carpeta la despliega; en un fichero, lo abre en el visor (⌘ clic: en el Finder).
-//! Arrastrar una fila a un terminal escribe su ruta, como soltar un fichero del Finder.
+//! Clicking a folder toggles it; clicking a file opens it in the viewer (⌘-click reveals it in
+//! Finder). Dragging a row into a terminal inserts its path, just like dropping from Finder.
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
@@ -33,16 +33,16 @@ use crate::layout::Rect;
 use crate::renderer::{L_TERM, L_TOP};
 use crate::smart;
 
-/// Mientras se ve, cada cuánto se relee lo desplegado y lo que dice git (más si tarda: ver
+/// Refresh interval for expanded folders and git status while visible (backs off if slow; see
 /// `Tree::loaded`).
 const POLL: Duration = Duration::from_secs(3);
-/// Un trabajo que no vuelve en este tiempo se da por perdido.
+/// A background job that does not return within this window is considered lost.
 const LOST: Duration = Duration::from_secs(30);
-/// La lista del buscador se vuelve a pedir al buscar si tiene más de esto.
+/// The search file list is re-fetched when searching if older than this.
 const LIST_AGE: Duration = Duration::from_secs(10);
-/// Lo que hay que mover el ratón con el botón pulsado para que cuente como arrastrar (en puntos).
+/// Pointer movement threshold while pressed before starting a drag (in points).
 const DRAG_SLOP: f32 = 4.0;
-/// Resultados del buscador, como mucho.
+/// Maximum number of search results.
 const MAX_RESULTS: usize = 300;
 
 static GEN: AtomicU64 = AtomicU64::new(1);
@@ -51,16 +51,16 @@ fn next_gen() -> u64 {
     GEN.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Lo que pide el árbol.
+/// Action requested by the file tree.
 #[derive(Debug)]
 pub(super) enum Act {
     None,
     Redraw,
-    /// Volver a leer ya (se ha desplegado una carpeta: falta saber qué ignora git de ella).
+    /// Re-read immediately (a folder was expanded and we need its git-ignored state).
     Sync,
     Open(PathBuf),
     Reveal(PathBuf),
-    /// Se ha soltado una fila fuera de la barra.
+    /// A row was dropped outside the sidebar.
     Drop(PathBuf),
 }
 
@@ -68,7 +68,7 @@ pub(super) enum Act {
 enum Kind {
     File,
     Dir,
-    /// Una carpeta que no se ha podido leer: la fila lo dice.
+    /// An unreadable folder; the row displays an error message.
     Error,
 }
 
@@ -91,7 +91,7 @@ impl Row {
     }
 }
 
-/// El botón pulsado sobre una fila, aún sin soltar.
+/// Mouse button pressed on a row, not yet released.
 struct Press {
     icon: EntryIcon,
     path: PathBuf,
@@ -101,38 +101,37 @@ struct Press {
 
 #[derive(Default)]
 pub(super) struct Tree {
-    /// La carpeta que se enseña.
+    /// Currently displayed root folder.
     root: Option<PathBuf>,
     dirs: HashMap<PathBuf, Result<Vec<Entry>, String>>,
     git: Option<Git>,
-    /// Las carpetas desplegadas (de todos los proyectos: al volver a uno siguen igual).
+    /// Expanded folders (across all projects, so returning to one preserves state).
     expanded: HashSet<PathBuf>,
-    /// El trabajo de releer que está en marcha (su número y desde cuándo) y si hay que repetirlo
-    /// al acabar.
+    /// In-flight refresh job (generation and start time) and whether to run again on completion.
     pending: Option<(u64, Instant)>,
     again: bool,
-    /// Cuándo toca el siguiente repaso, y cada cuánto.
+    /// Next scheduled poll deadline and current poll interval.
     due: Option<Instant>,
     poll: Duration,
-    /// Todos los ficheros (relativos) para el buscador, y desde cuándo.
+    /// All relative file paths for search, and when they were collected.
     files: Option<(Vec<String>, Instant)>,
     listing: Option<(u64, Instant)>,
     rows: Vec<Row>,
-    /// Hay que rehacer `rows` (y con qué búsqueda se hicieron).
+    /// Whether `rows` must be rebuilt (and the query it was built for).
     stale: bool,
     built_for: String,
     selected: Option<PathBuf>,
     hover: Option<usize>,
     scroll: f32,
-    /// Hay que asegurarse de que se ve la fila elegida (tras moverse con el teclado).
+    /// Ensure the selected row is scrolled into view (after keyboard navigation).
     reveal: bool,
     body: Rect,
-    /// Alto de cada fila y dónde empiezan (bajo la cabecera con la raíz).
+    /// Row height and vertical start offset (below the root header).
     row_h: f32,
     first_y: f32,
     content_h: f32,
     press: Option<Press>,
-    /// La fila que se arrastra y dónde está el ratón.
+    /// Row currently being dragged and pointer position.
     drag: Option<(PathBuf, EntryIcon, f32, f32)>,
 }
 
@@ -141,26 +140,26 @@ impl Tree {
         self.root.as_deref()
     }
 
-    /// Lo buscado ha cambiado: arriba del todo y sin fila elegida.
+    /// Search query changed: scroll to top and clear selection.
     pub(super) fn reset(&mut self) {
         self.selected = None;
         self.scroll = 0.0;
         self.stale = true;
     }
 
-    /// Espera el resultado de este trabajo.
+    /// Returns true if waiting for this job's result.
     pub(super) fn expects(&self, gen: u64) -> bool {
         self.pending.is_some_and(|(g, _)| g == gen) || self.listing.is_some_and(|(g, _)| g == gen)
     }
 
-    /// Cuándo toca releer (para despertar a tiempo).
+    /// Next scheduled refresh time (used to schedule wakeups).
     pub(super) fn due(&self) -> Option<Instant> {
         self.due
     }
 
-    /// Sigue al panel activo, que está en `cwd`: si es otro proyecto, el árbol pasa a él (y su raíz
-    /// se lee ya). Devuelve el trabajo de releer si toca: con `force` (algo ha podido cambiar: un
-    /// comando que acaba, volver a la ventana…) o porque ya es la hora del repaso.
+    /// Follows the active pane at `cwd`: switches the tree if it belongs to another project
+    /// (reading its root immediately). Returns a refresh job when `force` is set (something may
+    /// have changed: command finished, window refocused, etc.) or when the poll deadline is due.
     pub(super) fn sync(&mut self, cwd: Option<&Path>, force: bool, now: Instant) -> Option<Job> {
         let mut force = force;
         if let Some(cwd) = cwd {
@@ -187,7 +186,8 @@ impl Tree {
         Some(Job::Refresh { gen, root, dirs })
     }
 
-    /// Una carpeta desplegada de `root` cuyas carpetas de arriba también lo están (se ve).
+    /// Returns true if `d` is an expanded folder under `root` whose ancestor folders are also
+    /// expanded (i.e., currently visible).
     fn shown_dir(&self, root: &Path, d: &Path) -> bool {
         d != root
             && d.starts_with(root)
@@ -206,7 +206,7 @@ impl Tree {
         self.press = None;
         self.drag = None;
         self.reset();
-        // Lo que se va a ver, ya: git llega enseguida.
+        // Read visible directories immediately; git status arrives shortly after.
         let shown: Vec<PathBuf> = self.expanded.iter().filter(|d| self.shown_dir(&root, d)).cloned().collect();
         for d in std::iter::once(root.clone()).chain(shown) {
             let r = filetree::read_dir(&d);
@@ -215,8 +215,8 @@ impl Tree {
         self.root = Some(root);
     }
 
-    /// Ha llegado algo de otro hilo. Devuelve si hay que repintar y, si mientras tanto se pidió
-    /// releer, el trabajo.
+    /// Handles a background result. Returns whether a redraw is needed and an optional follow-up
+    /// job if a refresh was requested while this one was in flight.
     pub(super) fn loaded(&mut self, l: Loaded, now: Instant) -> (bool, Option<Job>) {
         match l {
             Loaded::Refresh(snap) => {
@@ -225,7 +225,7 @@ impl Tree {
                     return (false, None);
                 }
                 self.pending = None;
-                // Si es caro (un repo enorme), se repasa menos.
+                // Back off polling if expensive (e.g., a huge repo).
                 self.poll = POLL.max(snap.took * 10);
                 self.due = Some(now + self.poll);
                 let mut changed = false;
@@ -260,7 +260,7 @@ impl Tree {
         }
     }
 
-    /// Para el buscador: pide la lista de todos los ficheros si no la tiene (o es vieja).
+    /// For search: requests the full file list if missing or stale.
     pub(super) fn list_job(&mut self, now: Instant) -> Option<Job> {
         let root = self.root.clone()?;
         if self.listing.is_some_and(|(_, since)| now.duration_since(since) < LOST) {
@@ -274,10 +274,9 @@ impl Tree {
         Some(Job::List { gen, root })
     }
 
-    // ───────────────────────── Filas ─────────────────────────
+    // ───────────────────────── Rows ─────────────────────────
 
-    /// Rehace las filas si algo ha cambiado: el árbol con lo desplegado o, buscando, los ficheros
-    /// que casan.
+    /// Rebuilds the row list if stale: either the expanded tree or matching files when searching.
     fn build(&mut self, query: &str) {
         if !self.stale && self.built_for == query {
             return;
@@ -315,7 +314,7 @@ impl Tree {
         Act::Redraw
     }
 
-    /// Despliega o pliega la carpeta `path`.
+    /// Expands or collapses the folder at `path`.
     fn toggle(&mut self, path: &Path) -> Act {
         self.stale = true;
         if self.expanded.remove(path) {
@@ -327,7 +326,7 @@ impl Tree {
         Act::Sync
     }
 
-    /// Hay algo desplegado (para el botón de plegarlo todo).
+    /// Whether any folder under the current root is expanded (for the fold-all button).
     pub(super) fn any_expanded(&self) -> bool {
         self.root.as_ref().is_some_and(|root| self.expanded.iter().any(|d| d.starts_with(root)))
     }
@@ -340,7 +339,7 @@ impl Tree {
         self.reveal = true;
     }
 
-    // ───────────────────────── Teclado ─────────────────────────
+    // ───────────────────────── Keyboard ─────────────────────────
 
     pub(super) fn key(&mut self, ev: &KeyEvent, mods: ModifiersState, query: &str) -> Act {
         if mods.control_key() || mods.alt_key() {
@@ -370,7 +369,7 @@ impl Tree {
             NamedKey::End => self.select(n - 1),
             NamedKey::PageDown => self.select(cur.map_or(0, |i| (i + 10).min(n - 1))),
             NamedKey::PageUp => self.select(cur.map_or(0, |i| i.saturating_sub(10))),
-            // → despliega la carpeta; desplegada, baja a lo primero de dentro.
+            // → expands the folder; if already expanded, moves to its first child.
             NamedKey::ArrowRight => {
                 let Some(i) = cur else { return self.select(0) };
                 let row = &self.rows[i];
@@ -387,7 +386,7 @@ impl Tree {
                 let path = row.path.clone();
                 self.toggle(&path)
             },
-            // ← pliega la carpeta; plegada (o en un fichero), sube a la de arriba.
+            // ← collapses the folder; if already collapsed (or on a file), moves to its parent.
             NamedKey::ArrowLeft => {
                 let Some(i) = cur else { return Act::None };
                 let row = &self.rows[i];
@@ -402,7 +401,7 @@ impl Tree {
                 }
             },
             NamedKey::Enter => {
-                // Buscando, sin elegir nada: el primero.
+                // When searching with no selection, activate the first match.
                 let i = match cur {
                     Some(i) => i,
                     None if !query.is_empty() => 0,
@@ -414,8 +413,8 @@ impl Tree {
         }
     }
 
-    /// Lo que hace un clic (o ⏎) en la fila `i`: una carpeta se despliega o se pliega; un fichero
-    /// se abre (`cmd`: en el Finder).
+    /// Handles a click (or ⏎) on row `i`: toggles a folder or opens a file (`cmd`: reveal in
+    /// Finder).
     fn activate(&mut self, i: usize, cmd: bool) -> Act {
         let Some(row) = self.rows.get(i) else { return Act::None };
         let path = row.path.clone();
@@ -428,7 +427,7 @@ impl Tree {
         }
     }
 
-    // ───────────────────────── Ratón ─────────────────────────
+    // ───────────────────────── Mouse ─────────────────────────
 
     fn row_at(&self, x: f32, y: f32) -> Option<usize> {
         if !self.body.contains(x, y) || self.row_h <= 0.0 {
@@ -452,7 +451,7 @@ impl Tree {
         Act::Redraw
     }
 
-    /// El botón sigue pulsado sobre una fila (puede acabar en arrastre).
+    /// Mouse button is still held on a row (may turn into a drag).
     pub(super) fn holding(&self) -> bool {
         self.press.is_some()
     }
@@ -461,14 +460,14 @@ impl Tree {
         self.drag.is_some()
     }
 
-    /// Olvida la fila pulsada sin hacer nada (no llegó el soltar).
+    /// Clears the pressed row without triggering an action (release never arrived).
     pub(super) fn cancel_press(&mut self) {
         self.press = None;
         self.drag = None;
     }
 
-    /// El ratón se mueve con el botón pulsado sobre una fila: pasado un poco, se arrastra.
-    /// true si hay que repintar.
+    /// Pointer moved while holding a row: starts dragging once past the slop threshold.
+    /// Returns true if a redraw is needed.
     pub(super) fn drag_move(&mut self, x: f32, y: f32, scale: f32) -> bool {
         if let Some((_, _, dx, dy)) = self.drag.as_mut() {
             (*dx, *dy) = (x, y);
@@ -484,13 +483,13 @@ impl Tree {
         true
     }
 
-    /// Se suelta el botón. `inside`: sobre la barra.
+    /// Mouse button released. `inside`: whether the cursor is over the sidebar.
     pub(super) fn release(&mut self, inside: bool) -> Act {
         let press = self.press.take();
         if let Some((path, ..)) = self.drag.take() {
             return if inside { Act::Redraw } else { Act::Drop(path) };
         }
-        // Por su ruta: las filas pueden haber cambiado mientras (un repaso que llega).
+        // Look up by path, since rows may have changed while held (e.g., from a refresh).
         match press.and_then(|p| Some((self.index_of(&p.path)?, p.cmd))) {
             Some((i, cmd)) => self.activate(i, cmd),
             None => Act::Redraw,
@@ -516,10 +515,10 @@ impl Tree {
         moved
     }
 
-    // ───────────────────────── Dibujo ─────────────────────────
+    // ───────────────────────── Drawing ─────────────────────────
 
-    /// Dibuja el árbol en `body`. `focused`: la barra tiene el teclado (la fila elegida se ve en
-    /// el color de acento). `open`: el fichero abierto en el visor (se resalta).
+    /// Draws the tree in `body`. `focused`: the sidebar has keyboard focus (selected row uses the
+    /// accent color). `open`: the file currently open in the viewer (highlighted).
     pub(super) fn draw(&mut self, ctx: &mut Ctx, body: Rect, focused: bool, query: &str, open: Option<&Path>) {
         self.body = body;
         if body.w <= 0.0 || body.h <= 0.0 {
@@ -537,7 +536,7 @@ impl Tree {
         let (ui, small) = (ctx.fonts.cell(font::UI), ctx.fonts.cell(font::UI | font::SMALL));
         let searching = !query.is_empty();
         self.row_h = (ui.h * 1.6).round();
-        // Arriba, la carpeta (y la rama): como las cabeceras de grupo de las otras listas.
+        // Top header with folder name (and branch), matching group headers in the other lists.
         let head_h = if searching { (ch * 0.3).round() } else { (small.h + ch * 0.95).round() };
         self.first_y = head_h;
         self.content_h = head_h + self.rows.len() as f32 * self.row_h + (ch * 0.6).round();
@@ -576,7 +575,7 @@ impl Tree {
             }
         }
 
-        // Nada que enseñar: lo dice en el sitio de las filas.
+        // Nothing to show: display the message in the row area.
         let empty = match (searching, self.rows.is_empty()) {
             (true, true) if self.files.is_none() => Some(t(S::SideFilesLoading)),
             (true, true) => Some(t(S::SideNoFileMatches)),
@@ -628,8 +627,8 @@ impl Tree {
             let dirty = row.kind == Kind::Dir && !ignored && git.is_some_and(|g| g.dirty(&rel));
             let mark_color = mark.map(|m| status_color(m, theme.success, modified, theme.accent));
 
-            // La flecha (en las carpetas) y el icono. Buscando no hay flechas, pero el icono y el
-            // nombre siguen en su columna (el nombre, en la de lo buscado).
+            // Disclosure chevron (for folders) and icon. Search results omit chevrons, keeping
+            // the icon and filename aligned in their columns (name aligned with the search field).
             let ix = x0 + chev + (cw * 0.25).round();
             if row.kind == Kind::Dir && !searching {
                 let icon = if self.expanded.contains(&row.path) { Icon::ChevronDown } else { Icon::ChevronRight };
@@ -643,7 +642,7 @@ impl Tree {
                 row.icon().draw(ctx, L_TERM, ix.round(), iy, isz, dim);
             }
 
-            // A la derecha, lo que dice git: la letra del cambio o, en una carpeta, un punto.
+            // Right side, git status: change letter for files or a dot for dirty folders.
             let mut text_end = right;
             if let (Some(m), Some(c)) = (mark, mark_color) {
                 let letter = m.letter();
@@ -674,7 +673,7 @@ impl Tree {
             };
             let shown = ctx.fit(&name, (text_end - tx).max(cw), font::UI);
             let after = ctx.text(L_TERM, tx, ty, &shown, color, font::UI);
-            // Buscando: la carpeta donde está, detrás y apagada.
+            // When searching, show the parent directory dimmed after the filename.
             if searching {
                 if let Some(dir) = rel.rsplit_once('/').map(|(d, _)| d) {
                     let dx = (after + cw * 0.8).round();
@@ -688,7 +687,7 @@ impl Tree {
         ctx.frame.set_clip(prev_clip);
     }
 
-    /// Lo que se arrastra, junto al ratón: su icono y su nombre en una pastilla.
+    /// Dragged item pill drawn next to the cursor with its icon and name.
     pub(super) fn draw_drag(&self, ctx: &mut Ctx, bg: Color) {
         let Some((path, icon, x, y)) = &self.drag else { return };
         let theme = ctx.theme;
@@ -711,7 +710,7 @@ impl Tree {
         ctx.text(L_TOP, (ix + isz + cw * 0.6).round(), (mid - ui.h / 2.0).round(), &name, theme.fg, font::UI);
     }
 
-    /// Coloca el desplazamiento para que se vea la fila elegida y lo limita al contenido.
+    /// Adjusts scroll offset to keep the selected row visible and clamps to content bounds.
     fn settle_scroll(&mut self) {
         let max = (self.content_h - self.body.h).max(0.0);
         if std::mem::take(&mut self.reveal) {
@@ -728,7 +727,7 @@ impl Tree {
     }
 }
 
-/// Las filas de lo que hay en `dir` y, dentro de cada carpeta desplegada, lo suyo.
+/// Appends rows for entries in `dir` and recursively for each expanded subfolder.
 fn push_children(
     rows: &mut Vec<Row>,
     dirs: &HashMap<PathBuf, Result<Vec<Entry>, String>>,
@@ -752,7 +751,7 @@ fn push_children(
     }
 }
 
-/// El color de cada cambio, como en el panel de cambios.
+/// Color for each git status, matching the diff panel.
 fn status_color(st: Status, add: Color, modified: Color, accent: Color) -> Color {
     match st {
         Status::Added | Status::Untracked => add,
@@ -761,7 +760,7 @@ fn status_color(st: Status, add: Color, modified: Color, accent: Color) -> Color
     }
 }
 
-/// En el arrastre se conserva el icono de la fila, aunque se recorte el nombre.
+/// Preserves the row's icon during drag even if the displayed name is truncated.
 #[derive(Clone, Copy)]
 struct EntryIcon {
     folder: bool,
@@ -830,7 +829,7 @@ mod tests {
         t.build("");
         assert_eq!(names(&t), ["src", "src/inner", "src/main.rs", "README.md"]);
         assert_eq!(t.rows[2].depth, 1);
-        // Se recuerda al volver al proyecto.
+        // Expansion state is remembered when returning to the project.
         t.sync(Some(&std::env::temp_dir()), false, Instant::now());
         t.sync(Some(&tmp), false, Instant::now());
         t.build("");

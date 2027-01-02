@@ -1,14 +1,13 @@
-//! Pestañas de Espacios: cada `Tab` es un espacio de trabajo con su propio conjunto de tarjetas
-//! (agentes, terminales, navegador y paneles inteligentes). Cada pestaña enseña los logos de los
-//! agentes y/o el icono de terminal presentes en el espacio junto con los nombres de los proyectos
-//! que se usan dentro de él.
+//! Space tabs: each `Tab` is a workspace with its own set of cards (agents, terminals, browser,
+//! and smart panes). Each tab displays the agent logos and/or terminal icon present in the space
+//! along with the names of the projects used inside it.
 
 use super::*;
 use crate::agents::Agent;
 use crate::draw::{SpaceIcon, TabInfo};
 use crate::icons::Icon;
 
-/// Compone la lista de iconos y la etiqueta de proyectos de un espacio a partir de sus paneles.
+/// Build the icon list and project label for a space from its panes.
 fn summarize_space(
     agents: Vec<Agent>,
     has_terminal: bool,
@@ -34,8 +33,8 @@ fn summarize_space(
     (icons, label)
 }
 
-/// Alinea las pestañas con las tarjetas hasta que alcanzan el botón fijo de la barra lateral.
-/// Al seguir arrastrando el borde, la tira ya está en su posición de barra plegada.
+/// Align tabs with cards until they reach the fixed sidebar toggle button.
+/// When dragging the border further, the tab strip stays at its collapsed-sidebar position.
 fn tabs_start(side: f32, toggle: Rect, scale: f32) -> f32 {
     let cards = side + (floatglue::CARD_MARGIN_PT * scale).round();
     let controls = toggle.x + toggle.w + (6.0 * scale).round();
@@ -51,14 +50,14 @@ impl App {
         tabs_start(side, t, g.scale)
     }
 
-    /// Resumen de todos los espacios de la ventana actual para dibujarlos en la franja superior.
+    /// Summary of all spaces in the current window for rendering in the top bar.
     pub(super) fn space_infos(&self) -> Vec<TabInfo> {
         (0..self.tabs.len()).filter_map(|i| self.space_info(i)).collect()
     }
 
     fn space_info(&self, i: usize) -> Option<TabInfo> {
         let t = self.tabs.get(i)?;
-        // Orden de visita: el panel con el foco va primero para que su agente y proyecto lideren.
+        // Visit order: the focused pane goes first so its agent and project lead.
         let mut ids = Vec::new();
         ids.push(t.focused);
         t.root.visit_panes(&mut |id| {
@@ -105,7 +104,7 @@ impl App {
         Some(TabInfo { key: t.uid, label, active: i == self.active, activity: t.activity, status, icons })
     }
 
-    /// Abre un espacio nuevo (en la pantalla de inicio si procede, o con una terminal) y cambia a él.
+    /// Open a new space (on the start screen if configured, or with a terminal) and switch to it.
     pub(super) fn new_space(&mut self, cwd: Option<PathBuf>) {
         let cwd = cwd.or_else(|| self.term_pane().and_then(|p| p.cwd()));
         let dims = self.content_rect().map(|r| self.dims_for(r)).unwrap_or(Dims { cols: 80, rows: 24 });
@@ -120,7 +119,7 @@ impl App {
         self.structure_changed();
     }
 
-    /// Cambia al espacio `i` y limpia el aviso de actividad terminada mientras no se veía.
+    /// Switch to space `i` and clear any unseen completion activity indicator.
     pub(super) fn select_tab(&mut self, i: usize) {
         if i < self.tabs.len() && (i != self.active || self.stats.is_some()) {
             self.animate_space(i);
@@ -133,7 +132,7 @@ impl App {
         }
     }
 
-    /// La pestaña ya quedó activa al pulsarla. Moverla entera conserva sus paneles y el foco.
+    /// The tab was already activated on press. Moving it preserves all of its panes and focus.
     pub(super) fn finish_tab_drag(&mut self, commit: bool) -> bool {
         if !self.space_motion.pressed() {
             return false;
@@ -197,7 +196,7 @@ mod tests {
         assert_eq!(icons, vec![SpaceIcon::Agent(Agent::Claude), SpaceIcon::Agent(Agent::Antigravity)]);
         assert_eq!(label, "midterm");
 
-        // Mezcla de agente y terminal + varios proyectos.
+        // Mix of agent and terminal + multiple projects.
         let (icons, label) = summarize_space(
             vec![Agent::Codex],
             true,
@@ -209,12 +208,12 @@ mod tests {
         assert_eq!(icons, vec![SpaceIcon::Agent(Agent::Codex), SpaceIcon::Icon(Icon::Terminal)]);
         assert_eq!(label, "midterm · web");
 
-        // Solo terminal sin agentes.
+        // Terminal only, no agents.
         let (icons, label) = summarize_space(vec![], true, vec!["dotfiles".into()], None, None, "Nuevo espacio");
         assert_eq!(icons, vec![SpaceIcon::Icon(Icon::Terminal)]);
         assert_eq!(label, "dotfiles");
 
-        // Espacio vacío en pantalla de inicio.
+        // Empty space on the start screen.
         let (icons, label) = summarize_space(vec![], false, vec![], None, None, "Nuevo espacio");
         assert_eq!(icons, vec![SpaceIcon::Icon(Icon::Bot)]);
         assert_eq!(label, "Nuevo espacio");

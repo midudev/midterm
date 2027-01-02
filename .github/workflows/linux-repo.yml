@@ -1,12 +1,12 @@
-# Sube los paquetes de una release a los repositorios de apt, dnf/zypper y pacman, en
-# https://pkg.midudev.com/midterm (el bucket R2 midterm-packages), para que se actualicen con el
-# gestor de paquetes. Ver scripts/linux-repo.sh y docs/linux.md.
+# Publishes release packages to the apt, dnf/zypper, and pacman repositories at
+# https://pkg.midudev.com/midterm (R2 bucket midterm-packages) so users can update via their
+# package manager. See scripts/linux-repo.sh and docs/linux.md.
 #
-# - Al publicar una release en GitHub (las marcadas como prerelease no).
-# - A mano, con la etiqueta de una release ya publicada: para rehacer los índices.
+# - Triggered when a GitHub release is published (prereleases are skipped).
+# - Manually, with an already-published release tag, to rebuild repository indexes.
 #
-# Secretos: PACKAGES_SIGNING_KEY (la clave privada de assets/linux/midterm.asc), R2_ACCOUNT_ID,
-# R2_ACCESS_KEY_ID y R2_SECRET_ACCESS_KEY (un token que solo puede escribir en el bucket).
+# Secrets: PACKAGES_SIGNING_KEY (private key for assets/linux/midterm.asc), R2_ACCOUNT_ID,
+# R2_ACCESS_KEY_ID, and R2_SECRET_ACCESS_KEY (a token scoped to write only to this bucket).
 name: Linux repositories
 
 on:
@@ -21,7 +21,7 @@ on:
 permissions:
   contents: read
 
-# De uno en uno: cada run parte de lo que dejó el anterior en el bucket.
+# One at a time: each run builds on the state left in the bucket by the previous one.
 concurrency:
   group: linux-repositories
   cancel-in-progress: false
@@ -31,13 +31,13 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    # La clave de firma y el token de R2, en los secretos de este entorno (ver release.yml).
+    # Signing key and R2 token live in this environment's secrets (see release.yml).
     environment: release
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
       BUCKET: s3://midterm-packages/midterm
       AWS_DEFAULT_REGION: auto
-      # Las sumas que la AWS CLI manda por defecto desde la 2.23, que R2 no siempre acepta.
+      # AWS CLI 2.23+ sends default checksums that Cloudflare R2 does not always accept.
       AWS_REQUEST_CHECKSUM_CALCULATION: when_required
       AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
     steps:
@@ -48,7 +48,7 @@ jobs:
       - parallel:
           - name: Install the repository tools
             run: |
-              # Sin rehacer el índice de los manuales, que tarda más que la instalación.
+              # Skip rebuilding the man-db index, which takes longer than the install itself.
               sudo rm -f /var/lib/man-db/auto-update
               sudo apt-get update -qq
               sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
@@ -95,8 +95,8 @@ jobs:
       - name: Update the repositories
         run: scripts/linux-repo.sh update dist repo
 
-      # En tres pasadas, para que nadie vea un índice que nombre algo que aún no está: primero los
-      # paquetes, luego los índices (sin caché en Cloudflare) y al final se borra lo viejo.
+      # Three passes so nobody sees an index referencing a file not yet uploaded: packages first,
+      # then indexes (with no-cache for Cloudflare), and finally delete stale files.
       - name: Upload the repositories
         env: *storage
         run: |

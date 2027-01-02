@@ -1,6 +1,6 @@
-//! Codex marca los formularios como `blocked:kind=question`, pero una pregunta en
-//! texto libre termina en `done`. Esperamos al último repintado antes de publicar
-//! ese fin de turno (también es la señal para enviar el siguiente prompt en cola).
+//! Codex marks forms as `blocked:kind=question`, but a free-text question ends
+//! in `done`. Wait for the final repaint before publishing that end-of-turn
+//! (it is also the signal to dispatch the next queued prompt).
 
 use std::time::{Duration, Instant};
 
@@ -68,8 +68,8 @@ fn line<T>(term: &Term<T>, row: i32) -> String {
     term.bounds_to_string(Point::new(Line(row), Column(0)), Point::new(Line(row), term.last_column()))
 }
 
-/// Solo la última intervención de Codex, justo encima del editor. No se busca
-/// un «?» en todo el historial: podría ser del usuario, del código o de un turno anterior.
+/// Only Codex's last reply, right above the composer. We do not scan the whole
+/// history for a "?": it could come from the user, code, or an earlier turn.
 fn final_question<T>(term: &Term<T>) -> Option<String> {
     let cursor = term.grid().cursor.point.line.0;
     if !line(term, cursor).trim_start().starts_with('›') {
@@ -117,10 +117,10 @@ fn final_question<T>(term: &Term<T>) -> Option<String> {
     None
 }
 
-/// El formulario de Codex no incluye la pregunta en el OSC. Puede llegar
-/// después, o cambiar al pasar a la siguiente pregunta sin un OSC nuevo.
+/// Codex's form does not include the question text in the OSC. It may arrive
+/// later, or change when advancing to the next question without a new OSC.
 pub(super) fn dialog<T>(term: &Term<T>) -> Option<String> {
-    // Con el editor normal activo, una cabecera anterior ya no pertenece al formulario.
+    // With the normal composer active, an earlier header no longer belongs to the form.
     if line(term, term.grid().cursor.point.line.0).trim_start().starts_with('›') {
         return None;
     }
@@ -215,7 +215,7 @@ mod tests {
         let term = screen("• Listo.\r\n› ");
         let mut batch = events(DONE);
         turn.update(&mut batch, false, &term, false, now);
-        assert_eq!(batch, events(DONE)); // Sesión reanudada, sin turno nuevo.
+        assert_eq!(batch, events(DONE)); // Resumed session, no new turn.
         turn.update(&mut batch, true, &term, false, now);
         turn.update(&mut batch, true, &term, false, now + REPAINT);
         assert_eq!(batch, events(DONE));

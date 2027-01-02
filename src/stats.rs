@@ -1,11 +1,11 @@
-//! Uso de los agentes: tokens de entrada y salida, modelos, tareas y tiempo de trabajo, sacados
-//! de los registros que cada agente guarda en este Mac (Claude Code en `~/.claude/projects`, Codex
-//! en `~/.codex/sessions`…). Nada sale del equipo.
+//! Agent usage: input and output tokens, models, tasks, and working time, extracted from the
+//! logs each agent stores on this Mac (Claude Code in `~/.claude/projects`, Codex in
+//! `~/.codex/sessions`…). Nothing leaves the machine.
 //!
-//! Cada fichero se lee una sola vez: lo que se saca de él se guarda en `stats.json` (en la carpeta
-//! de datos) con su tamaño y su fecha, y solo se vuelve a leer si cambia. Los ficheros nuevos se
-//! leen en paralelo. Este módulo junta los datos y los resume por periodo (`Summary`); la vista
-//! está en `view`.
+//! Each file is read only once: what is extracted from it is saved in `stats.json` (in the data
+//! directory) along with its size and modification date, and is only re-read if it changes. New
+//! files are read in parallel. This module aggregates the data and summarizes it by period
+//! (`Summary`); the view is in `view`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -26,77 +26,77 @@ mod view;
 pub use summary::WeekUsage;
 pub use view::{draw_bar_button, Intent, StatsView};
 
-/// Entre dos registros de una tarea separados por más de esto, el agente no estaba trabajando
-/// (esperaba al usuario o la sesión estaba cerrada): ese hueco no cuenta como tiempo de agente.
+/// Between two records of a task separated by more than this, the agent was not working (waiting
+/// for the user or the session was closed): that gap does not count as agent time.
 pub const IDLE: u64 = 10 * 60;
 
-/// Versión del formato de `stats.json`: si cambia lo que se saca de cada fichero, se vuelve a leer
-/// todo.
+/// Format version of `stats.json`: if what is extracted from each file changes, everything is
+/// re-read.
 const CACHE_VERSION: u32 = 5;
 
-/// Tokens de un modelo en una hora de una tarea.
+/// Tokens for one model in one hour of a task.
 #[derive(Clone, Copy, Default, Serialize, Deserialize, Debug, PartialEq)]
 pub struct Use {
-    /// Horas desde 1970 (UTC).
+    /// Hours since 1970 (UTC).
     #[serde(rename = "h")]
     pub hour: u32,
-    /// Posición del modelo en `Task::models`.
+    /// Index of the model in `Task::models`.
     #[serde(rename = "m")]
     pub model: u16,
-    /// Respuestas del modelo.
+    /// Model responses.
     #[serde(rename = "n")]
     pub calls: u32,
-    /// Entrada que no venía de la caché (incluida la que se escribe en ella).
+    /// Input that did not come from cache (including cache writes).
     #[serde(rename = "i")]
     pub input: u64,
-    /// Entrada leída de la caché del proveedor.
+    /// Input read from the provider's cache.
     #[serde(rename = "r")]
     pub cached: u64,
-    /// Salida, con el razonamiento.
+    /// Output, including reasoning.
     #[serde(rename = "o")]
     pub output: u64,
 }
 
-/// Una tarea: una conversación con un agente (una sesión de Claude Code, un hilo de Codex…).
+/// A task: a conversation with an agent (a Claude Code session, a Codex thread…).
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Task {
     #[serde(with = "agent_name")]
     pub agent: Agent,
     pub id: String,
-    /// Carpeta donde se lanzó.
+    /// Directory where it was launched.
     #[serde(default)]
     pub cwd: String,
-    /// Título que le puso el agente o, si no, el principio del primer mensaje.
+    /// Title assigned by the agent or, otherwise, the start of the first message.
     #[serde(default)]
     pub title: String,
     #[serde(default)]
     pub models: Vec<String>,
     #[serde(default)]
     pub uses: Vec<Use>,
-    /// Tramos de trabajo (segundos desde 1970): registros seguidos sin huecos de más de `IDLE`.
+    /// Work spans (seconds since 1970): consecutive records with no gaps longer than `IDLE`.
     #[serde(default)]
     pub spans: Vec<(u64, u64)>,
-    /// Mensajes del usuario (turnos).
+    /// User messages (turns).
     #[serde(default)]
     pub turns: u32,
-    /// Llamadas a herramientas, por nombre.
+    /// Tool calls, by name.
     #[serde(default)]
     pub tools: Vec<(String, u32)>,
-    /// Llamadas a herramientas que fallaron.
+    /// Tool calls that failed.
     #[serde(default)]
     pub tool_errors: u32,
-    /// Veces que se compactó el contexto.
+    /// Number of times the context was compacted.
     #[serde(default)]
     pub compactions: u32,
-    /// Subagentes que lanzó.
+    /// Subagents spawned.
     #[serde(default)]
     pub subagents: u32,
-    /// Líneas añadidas y quitadas (si el agente lo apunta).
+    /// Lines added and removed (if recorded by the agent).
     #[serde(default)]
     pub added: u64,
     #[serde(default)]
     pub removed: u64,
-    /// Coste que calcula el propio agente a precio de API, en dólares (si lo apunta).
+    /// Cost calculated by the agent itself at API prices, in USD (if recorded).
     #[serde(default)]
     pub cost: f64,
 }
@@ -126,7 +126,7 @@ impl Task {
         self.spans.first().map_or(0, |s| s.0)
     }
 
-    /// Junta otra parte de la misma tarea (un subagente, una sesión reanudada en otro fichero).
+    /// Merges another part of the same task (a subagent, a session resumed in another file).
     fn merge(&mut self, o: Task) {
         if self.cwd.is_empty() {
             self.cwd = o.cwd;
@@ -176,7 +176,7 @@ fn model_index(models: &mut Vec<String>, name: &str) -> u16 {
     }
 }
 
-/// Junta los tramos que se tocan o están a menos de `IDLE`.
+/// Merges spans that touch or are less than `IDLE` apart.
 pub fn merge_spans(mut spans: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
     crate::sort::by_key(&mut spans, |s| s.0);
     let mut out: Vec<(u64, u64)> = Vec::with_capacity(spans.len());
@@ -189,7 +189,7 @@ pub fn merge_spans(mut spans: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
     out
 }
 
-/// Junta solo los tramos que se solapan: el tiempo con algún agente trabajando.
+/// Merges only overlapping spans: time with at least one agent working.
 pub fn merge_spans_tight(mut spans: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
     crate::sort::by_key(&mut spans, |s| s.0);
     let mut out: Vec<(u64, u64)> = Vec::with_capacity(spans.len());
@@ -202,7 +202,7 @@ pub fn merge_spans_tight(mut spans: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
     out
 }
 
-/// Va juntando lo que se lee de un fichero.
+/// Accumulates data read from a file.
 pub(crate) struct Builder {
     task: Task,
     times: Vec<u64>,
@@ -219,19 +219,19 @@ impl Builder {
         &mut self.task
     }
 
-    /// Hubo actividad en `t` (segundos desde 1970).
+    /// Activity occurred at `t` (seconds since 1970).
     pub fn at(&mut self, t: u64) {
         if t > 0 {
             self.times.push(t);
         }
     }
 
-    /// Una respuesta del modelo en `t`.
+    /// A model response at `t`.
     pub fn add(&mut self, t: u64, model: &str, input: u64, cached: u64, output: u64) {
         self.add_calls(t, model, input, cached, output, 1);
     }
 
-    /// `calls` respuestas del modelo que acabaron en `t` (los agentes que apuntan por turno).
+    /// `calls` model responses that finished at `t` (for agents that log per turn).
     pub fn add_calls(&mut self, t: u64, model: &str, input: u64, cached: u64, output: u64, calls: u32) {
         if t == 0 || model.is_empty() || input + cached + output == 0 {
             return;
@@ -276,7 +276,7 @@ impl Builder {
     }
 }
 
-/// El título en una línea y sin pasar de 120 caracteres.
+/// The title on a single line, capped at 120 characters.
 pub(crate) fn clean_title(s: &str) -> String {
     let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
     match one.char_indices().nth(120) {
@@ -285,19 +285,19 @@ pub(crate) fn clean_title(s: &str) -> String {
     }
 }
 
-/// Segundos desde 1970 de una fecha RFC 3339 («2026-11-20T23:11:30.152Z»).
+/// Seconds since 1970 from an RFC 3339 timestamp ("2026-11-20T23:11:30.152Z").
 pub fn rfc3339(s: &str) -> u64 {
     s.parse::<jiff::Timestamp>().map_or(0, |d| d.as_second().max(0) as u64)
 }
 
-/// El texto entre comillas que sigue a `key` (con sus comillas: `"cwd":"`), sin desescapar.
+/// The quoted text following `key` (including its quotes: `"cwd":"`), without unescaping.
 pub fn raw_str<'a>(line: &'a [u8], key: &[u8]) -> Option<&'a str> {
     let at = memchr::memmem::find(line, key)? + key.len();
     let len = memchr::memchr(b'"', &line[at..])?;
     std::str::from_utf8(&line[at..at + len]).ok()
 }
 
-/// Como `raw_str`, con la última aparición de `key`.
+/// Like `raw_str`, using the last occurrence of `key`.
 pub fn raw_str_last<'a>(line: &'a [u8], key: &[u8]) -> Option<&'a str> {
     let at = memchr::memmem::rfind(line, key)? + key.len();
     let len = memchr::memchr(b'"', &line[at..])?;
@@ -308,8 +308,8 @@ pub fn has(line: &[u8], needle: &[u8]) -> bool {
     memchr::memmem::find(line, needle).is_some()
 }
 
-/// Las líneas de un fichero JSONL (sin las vacías), de una en una y en el mismo búfer: un
-/// registro de 80 MB no se carga entero (con varios hilos leyendo a la vez, serían cientos de MB).
+/// Lines of a JSONL file (excluding blank ones), one at a time in the same buffer: an 80 MB log
+/// is not loaded in full (with several threads reading at once, that would be hundreds of MB).
 pub struct Lines<'a> {
     src: Box<dyn std::io::BufRead + Send + 'a>,
     buf: Vec<u8>,
@@ -355,17 +355,17 @@ mod agent_name {
     }
 }
 
-// ───────────────────────── Ficheros y caché ─────────────────────────
+// ───────────────────────── Files and cache ─────────────────────────
 
 type Parse = fn(&Path, &mut Lines) -> Vec<Task>;
 
-/// Qué se lee de cada agente: los ficheros y cómo sacar las tareas de uno.
+/// What is read for each agent: the files and how to extract tasks from one.
 struct Source {
     files: Vec<PathBuf>,
     parse: Parse,
 }
 
-/// Lo leído de un fichero.
+/// Data read from a single file.
 #[derive(Serialize, Deserialize, Clone)]
 struct Entry {
     len: u64,
@@ -383,12 +383,26 @@ fn cache_path() -> PathBuf {
     crate::config::data_dir().join("stats.json")
 }
 
-fn stamp(meta: &std::fs::Metadata) -> (u64, (u64, u32)) {
-    let m = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).unwrap_or_default();
-    (meta.len(), (m.as_secs(), m.subsec_nanos()))
+/// File size and modification time, to detect changes. `None` if missing.
+///
+/// For a SQLite database this also includes its `-wal`: while its app is open, the latest data
+/// lives there and the main database file does not change until checkpointed. An empty one does
+/// not count, as the query itself can create it.
+fn stamp(path: &Path) -> Option<(u64, (u64, u32))> {
+    let of = |path: &Path| {
+        let meta = std::fs::metadata(path).ok()?;
+        let m = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).unwrap_or_default();
+        Some((meta.len(), (m.as_secs(), m.subsec_nanos())))
+    };
+    let (len, modified) = of(path)?;
+    let wal = path.extension().filter(|e| *e == "db").and_then(|_| of(&path.with_extension("db-wal")));
+    Some(match wal {
+        Some((wal_len, wal_modified)) if wal_len > 0 => (len + wal_len, modified.max(wal_modified)),
+        _ => (len, modified),
+    })
 }
 
-/// Los ficheros de `dir` (y sus subcarpetas, hasta `depth` niveles) que cumplen `keep`.
+/// Files in `dir` (and its subdirectories, up to `depth` levels) matching `keep`.
 pub fn walk(dir: &Path, depth: usize, keep: &dyn Fn(&Path) -> bool, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
@@ -413,22 +427,22 @@ fn sources(home: &Path) -> Vec<Source> {
     out
 }
 
-/// Cómo va la lectura: ficheros leídos de los que hay que leer.
+/// Reading progress: files read out of the total to read.
 #[derive(Default)]
 pub struct Progress {
     pub done: AtomicUsize,
     pub total: AtomicUsize,
 }
 
-/// Todo lo leído, ya juntado por tarea.
+/// All loaded data, already merged by task.
 pub struct Data {
     pub tasks: Vec<Task>,
-    /// Cuándo se leyó (segundos desde 1970).
+    /// When it was loaded (seconds since 1970).
     pub at: u64,
 }
 
-/// Lee los registros de todos los agentes (lo que no ha cambiado sale de `stats.json`) y guarda la
-/// caché al acabar. Tarda: va en otro hilo.
+/// Reads logs from all agents (unchanged files come from `stats.json`) and saves the cache when
+/// done. Slow: runs on another thread.
 pub fn load(home: &Path, progress: &Progress) -> Data {
     load_inner(home, progress, true)
 }
@@ -455,8 +469,8 @@ fn load_inner(home: &Path, progress: &Progress, full: bool) -> Data {
         codex::titles(home, &mut tasks);
         others::antigravity_cwds(home, &mut tasks);
     } else {
-        // `WeekUsage` no usa los títulos de Codex; solo necesita `antigravity_cwds` si alguna
-        // tarea reciente de Antigravity no tiene `cwd`.
+        // `WeekUsage` does not use Codex titles; it only needs `antigravity_cwds` if some recent
+        // Antigravity task is missing its `cwd`.
         let week_ago = (now / 3600).saturating_sub(7 * 24) as u32;
         let needs_agy = tasks.iter().any(|t| {
             t.agent == crate::agents::Agent::Antigravity
@@ -470,15 +484,14 @@ fn load_inner(home: &Path, progress: &Progress, full: bool) -> Data {
     Data { tasks, at: now }
 }
 
-/// Lee los ficheros nuevos o cambiados (en paralelo, los grandes primero) y los pone en la caché.
-/// Devuelve los ficheros que hay y si ha cambiado algo.
+/// Reads new or changed files (in parallel, largest first) and inserts them into the cache.
+/// Returns the present files and whether anything changed.
 fn scan(home: &Path, cache: &mut Cache, progress: &Progress) -> (HashMap<PathBuf, ()>, bool) {
     let mut present = HashMap::new();
     let mut jobs: Vec<(PathBuf, u64, (u64, u32), Parse)> = Vec::new();
     for src in sources(home) {
         for f in src.files {
-            let Ok(meta) = std::fs::metadata(&f) else { continue };
-            let (len, modified) = stamp(&meta);
+            let Some((len, modified)) = stamp(&f) else { continue };
             let fresh = cache.files.get(&f).is_some_and(|e| e.len == len && e.modified == modified);
             if !fresh {
                 jobs.push((f.clone(), len, modified, src.parse));
@@ -515,7 +528,7 @@ fn scan(home: &Path, cache: &mut Cache, progress: &Progress) -> (HashMap<PathBuf
     (present, true)
 }
 
-/// Junta las partes de una misma tarea (mismo agente e id).
+/// Merges parts of the same task (same agent and id).
 fn join(tasks: Vec<Task>) -> Vec<Task> {
     let mut by: BTreeMap<(String, String), Task> = BTreeMap::new();
     for t in tasks {
@@ -533,7 +546,7 @@ fn join(tasks: Vec<Task>) -> Vec<Task> {
     by.into_values().collect()
 }
 
-/// Carga en segundo plano: el resultado llega como `UserEvent::Stats`.
+/// Loads in the background: the result arrives as `UserEvent::Stats`.
 pub fn spawn_load(proxy: winit::event_loop::EventLoopProxy<crate::pane::UserEvent>, progress: Arc<Progress>) {
     let home = crate::config::home_dir();
     let _ = std::thread::Builder::new().name("stats".into()).spawn(move || {
@@ -542,8 +555,8 @@ pub fn spawn_load(proxy: winit::event_loop::EventLoopProxy<crate::pane::UserEven
     });
 }
 
-/// Carga el uso de los últimos 7 días en segundo plano (para ordenar la barra lateral):
-/// el resultado llega como `UserEvent::SidebarUsage` y las tareas completas se descartan en el hilo.
+/// Loads usage for the last 7 days in the background (to sort the sidebar):
+/// the result arrives as `UserEvent::SidebarUsage` and the full tasks are discarded on the thread.
 pub fn spawn_load_week(proxy: winit::event_loop::EventLoopProxy<crate::pane::UserEvent>) {
     let home = crate::config::home_dir();
     let _ = std::thread::Builder::new().name("stats-week".into()).spawn(move || {
@@ -581,7 +594,7 @@ mod tests {
         assert_eq!((haiku.len(), haiku[0].calls, haiku[0].output), (1, 2, 3));
         assert_eq!(t.uses.iter().map(|u| u.input).sum::<u64>(), 16);
         assert_eq!(t.tools, [("Bash".to_string(), 1)]);
-        // De 10:01:10 a 11:00 hay más de `IDLE` sin nada.
+        // Between 10:01:10 and 11:00 there is more than `IDLE` with no activity.
         assert_eq!(t.spans.len(), 2);
     }
 
@@ -600,7 +613,54 @@ mod tests {
         assert_eq!(clean_title(&long).chars().count(), 121);
     }
 
-    /// Con los registros de verdad de este Mac: `cargo test stats::tests::real -- --ignored --nocapture`.
+    /// While OpenCode is open, the latest data lives in `-wal` and its database does not change
+    /// until checkpointed.
+    #[cfg(unix)]
+    #[test]
+    fn opencode_is_read_again_when_only_its_wal_changes() {
+        // Ships with macOS; on Linux, only if installed.
+        if !Path::new("/usr/bin/sqlite3").exists() {
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let db = home.path().join(".local/share/opencode/opencode.db");
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        // Without checkpointing `-wal` on close, as if OpenCode were still open.
+        let run = |sql: &str| {
+            let out = crate::os::command("/usr/bin/sqlite3")
+                .args(["-init", "/dev/null"])
+                .arg(&db)
+                .args([".dbconfig no_ckpt_on_close on", sql])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        let message =
+            |id: &str, t: u64| format!("insert into session_message values ('{id}', 's1', 'user', {t}, '{{}}');");
+        run(&format!(
+            "pragma journal_mode=wal; \
+             create table session_v2 (id text, directory text, title text, parent_id text); \
+             create table session_message (id text, session_id text, type text, time_created integer, data text); \
+             insert into session_v2 values ('s1', '/x', 'hola', null); {} pragma wal_checkpoint(truncate);",
+            message("m1", 1_796_000_000_000)
+        ));
+        let mut cache = Cache::default();
+        let mut turns = || {
+            let (_, changed) = scan(home.path(), &mut cache, &Progress::default());
+            (changed, cache.files[&db].tasks[0].turns)
+        };
+        assert_eq!(turns(), (true, 1));
+        assert_eq!(turns(), (false, 1), "sin cambios no se vuelve a leer");
+
+        let before = std::fs::metadata(&db).unwrap();
+        run(&message("m2", 1_796_000_060_000));
+        let after = std::fs::metadata(&db).unwrap();
+        assert_eq!((before.len(), before.modified().unwrap()), (after.len(), after.modified().unwrap()));
+        assert_eq!(turns(), (true, 2));
+        assert_eq!(turns(), (false, 2));
+    }
+
+    /// Against real logs on this Mac: `cargo test stats::tests::real -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn real() {

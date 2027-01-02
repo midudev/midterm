@@ -1,5 +1,5 @@
-//! Cuánto llevas sin tocar el Mac (teclado, ratón, trackpad), para no mandarte al móvil un
-//! aviso de algo que estás viendo en la pantalla.
+//! How long the Mac has been idle (keyboard, mouse, trackpad), to avoid sending mobile alerts for
+//! activity you are already watching on screen.
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
@@ -11,9 +11,9 @@ const COMBINED_SESSION: i32 = 0;
 /// `kCGAnyInputEventType`.
 const ANY_INPUT: u32 = u32::MAX;
 
-/// Segundos desde la última vez que usaste el teclado o el ratón en esta sesión.
+/// Seconds since the last keyboard or mouse input in this session.
 pub fn seconds() -> f64 {
-    // SAFETY: función de C sin punteros; acepta cualquier estado y tipo de evento.
+    // SAFETY: C function taking no pointers; accepts any state and event type.
     let s = unsafe { CGEventSourceSecondsSinceLastEventType(COMBINED_SESSION, ANY_INPUT) };
     if s.is_finite() {
         s.max(0.0)

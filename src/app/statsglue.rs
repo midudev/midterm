@@ -1,21 +1,20 @@
-//! La página del uso de los agentes dentro de la App (la vista y los datos están en
-//! `crate::stats`): abrirla y cerrarla, leer los registros en otro hilo y repartirle el teclado,
-//! el ratón y la rueda.
+//! Agent usage page integration in App (view and data in `crate::stats`): opening and closing,
+//! loading logs on a background thread, and routing keyboard, mouse, and scroll input.
 //!
-//! Es de cada ventana y tapa su contenido (la barra lateral y las pestañas siguen ahí). Si se
-//! cambia de pestaña o el foco se va a otro panel (un agente de la barra lateral, ⌘T…), se quita.
-//! Lo leído lo comparten las ventanas.
+//! Per-window overlay covering the content area (the sidebar and tabs remain visible). Switching
+//! tabs or focusing another pane (an agent from the sidebar, ⌘T…) dismisses it. Loaded data is
+//! shared across windows.
 
 use super::*;
 use std::sync::Arc;
 
 use crate::stats::{Intent as StatsIntent, Progress, StatsView};
 
-/// Cada cuánto se repinta mientras se leen los registros (la cuenta de ficheros).
+/// Repaint interval while logs are loading (to update the file count).
 const LOADING_FRAME: Duration = Duration::from_millis(120);
 
 impl App {
-    /// ⇧⌘U: abre la página o, abierta, la cierra.
+    /// ⇧⌘U: open the stats page, or close it if already open.
     pub(super) fn toggle_stats(&mut self) {
         if self.stats.take().is_some() {
             self.stats_closed();
@@ -33,14 +32,14 @@ impl App {
             view.sync(*gen, data);
         }
         self.stats = Some(view);
-        // Siempre se vuelve a leer: lo que no ha cambiado sale de la caché en un momento.
+        // Always reload: unchanged entries come straight from cache.
         self.stats_reload();
         self.set_cursor_icon(CursorIcon::Default);
         self.redraw();
     }
 
     fn stats_closed(&mut self) {
-        // Lo leído ocupa memoria: se suelta (otra ventana con la página abierta tiene su copia).
+        // Loaded data uses memory: drop it (any other open stats window holds its own Arc clone).
         self.stats_data = None;
         self.set_cursor_icon(CursorIcon::Default);
         let (x, y) = self.mouse.pos;
@@ -70,14 +69,14 @@ impl App {
             any_open = true;
         }
         any_open |= self.others.iter().any(|w| w.has_stats());
-        // Si el usuario cerró Estadísticas antes de terminar la carga, no retener `Data` en RAM.
+        // If the user closed Stats before loading finished, don't keep `Data` in memory.
         if any_open {
             self.stats_data = Some((gen, data));
         }
         self.redraw_all();
     }
 
-    /// Dónde va la página: todo el contenido, bajo las pestañas y a la derecha de la barra lateral.
+    /// Bounding rect for the stats page: full content area below the tab bar and right of the sidebar.
     fn stats_rect(&self) -> Option<Rect> {
         let g = self.gfx.as_ref()?;
         let size = g.window.inner_size();
@@ -87,8 +86,8 @@ impl App {
         Some(Rect::new(x0, top, (w - x0).max(1.0), (h - top).max(1.0)))
     }
 
-    /// Antes de pintar: la quita si se ha cambiado de pestaña o de panel, le pasa la última
-    /// lectura y devuelve dónde va.
+    /// Before painting: dismiss if the active tab or focused pane changed, sync the latest data, and
+    /// return the page rect.
     pub(super) fn stats_follow(&mut self) -> Option<Rect> {
         let anchor = (self.active, self.focused_id());
         if self.stats.as_ref().is_some_and(|s| s.anchor != anchor) {
@@ -125,7 +124,7 @@ impl App {
         }
     }
 
-    /// Las teclas sin ⌘ son de la página; con ⌘, solo ⌘W (la cierra): el resto de atajos siguen.
+    /// Non-⌘ keys go to the stats page; with ⌘, only ⌘W (close) is handled so other shortcuts work.
     pub(super) fn stats_key(&mut self, ev: &KeyEvent) -> bool {
         if self.stats.is_none() || self.sidebar.focused {
             return false;
@@ -190,7 +189,7 @@ impl App {
         true
     }
 
-    /// Mientras se lee, un frame de vez en cuando para la cuenta de ficheros.
+    /// Schedule periodic repaints while loading to update the file count.
     pub(super) fn stats_wake(&mut self) -> Option<Instant> {
         if self.stats_progress.is_none() || self.occluded {
             return None;

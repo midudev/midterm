@@ -1,8 +1,8 @@
-# Los paquetes de Linux (.deb, .rpm y el de Arch) con nFPM, desde scripts/package-linux.sh: lo
-# lanza en la carpeta donde ha montado root/usr y pone VERSION y NFPM_ARCH (amd64, arm64).
+# Linux packages (.deb, .rpm, and Arch) built with nFPM from scripts/package-linux.sh: invoked
+# inside the staging directory containing root/usr with VERSION and NFPM_ARCH (amd64, arm64) set.
 #
-# Las bibliotecas de Wayland y de X11 se cargan al arrancar (el mismo binario vale para los dos):
-# van como recomendadas, y basta con las del sistema de ventanas que se use.
+# Wayland and X11 libraries are loaded at startup (the same binary works on both):
+# listed as recommended, and only the ones for the active windowing system are needed.
 name: midterm
 arch: ${NFPM_ARCH}
 platform: linux
@@ -36,7 +36,7 @@ contents:
     dst: /usr/share/licenses/midterm/LICENSE
   - src: root/usr/share/licenses/midterm/LICENSE-File-Icons.txt
     dst: /usr/share/licenses/midterm/LICENSE-File-Icons.txt
-  # Debian lo quiere aquí y en su formato (el texto de la GPL ya lo trae en common-licenses).
+  # Debian expects it here in its own format (the GPL text is already in common-licenses).
   - src: root/usr/share/doc/midterm/copyright
     dst: /usr/share/doc/midterm/copyright
     packager: deb
@@ -63,7 +63,7 @@ overrides:
       - zenity
       - libnotify-bin
       - wslu
-  # Por soname: vale igual en Fedora, RHEL y openSUSE, que llaman distinto a los paquetes.
+  # By soname: works across Fedora, RHEL, and openSUSE despite differing package names.
   rpm:
     depends:
       - libc.so.6(GLIBC_2.35)(64bit)
@@ -86,8 +86,8 @@ overrides:
       - zenity
       - libnotify
   archlinux:
-    # OpenSSL por soname: Arch ya va por la 4 y deja la 3 en openssl-3; Arch Linux ARM aún la
-    # tiene en openssl. Las dos la ofrecen así.
+    # OpenSSL by soname: Arch is already on 4 and keeps 3 in openssl-3; Arch Linux ARM still
+    # provides it in openssl. Both satisfy this soname.
     depends:
       - glibc>=2.35
       - libssl.so=3-64

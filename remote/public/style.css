@@ -1,4 +1,4 @@
-/* midterm en el móvil. Los colores llegan del tema de tu Mac (ver `applyTheme` en app.js). */
+/* midterm on mobile. Colors come from your Mac's theme (see `applyTheme` in app.js). */
 
 :root {
   --bg: #0b0b0c;
@@ -112,7 +112,7 @@ button {
   }
 }
 
-/* ───────────── Cabeceras ───────────── */
+/* ───────────── Headers ───────────── */
 
 .head {
   flex: none;
@@ -217,7 +217,7 @@ button {
   height: 22px;
 }
 
-/* ───────────── Lista de sesiones ───────────── */
+/* ───────────── Session list ───────────── */
 
 .scroll,
 .term {
@@ -341,7 +341,7 @@ button {
   flex: none;
 }
 
-/* El logo del agente con su estado: un anillo que gira mientras trabaja. */
+/* The agent logo with its status: a spinning ring while working. */
 .badge {
   position: relative;
   width: 36px;
@@ -432,7 +432,7 @@ button {
   color: var(--waiting) !important;
 }
 
-/* ───────────── Lo que te espera ───────────── */
+/* ───────────── Waiting for you ───────────── */
 
 .ask {
   background: var(--chrome);
@@ -496,7 +496,7 @@ button {
   overflow: auto;
 }
 
-/* La orden entera se lee desplazándola: las sombras avisan de que hay más arriba o abajo. */
+/* The full command is scrollable: shadows indicate more content above or below. */
 .ask .detail.mono {
   max-height: min(16em, calc(var(--vvh) * 0.32));
   font: 13px/1.45 var(--mono);
@@ -556,7 +556,7 @@ button {
   opacity: 0.7;
 }
 
-/* ───────────── Avisos y vacíos ───────────── */
+/* ───────────── Notices and empty states ───────────── */
 
 .card {
   margin: 18px calc(var(--right) + 16px) 0 calc(var(--left) + 16px);
@@ -642,7 +642,7 @@ button {
   }
 }
 
-/* ───────────── Sesión ───────────── */
+/* ───────────── Session ───────────── */
 
 .sess-head {
   gap: 8px;
@@ -937,7 +937,7 @@ textarea::placeholder {
   background: color-mix(in srgb, var(--bg) 85%, transparent);
 }
 
-/* ───────────── Vincular ───────────── */
+/* ───────────── Pairing ───────────── */
 
 .pair {
   flex: 1;
@@ -1044,7 +1044,7 @@ textarea::placeholder {
   margin-top: 8px;
 }
 
-/* ───────────── Hoja de ajustes ───────────── */
+/* ───────────── Settings sheet ───────────── */
 
 .veil {
   position: fixed;

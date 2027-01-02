@@ -1,8 +1,9 @@
 name: Reuse the build of main
 description: Restores what packages.yml last compiled in main, and fetches the crates
-# packages.yml no usa la caché normal: cualquier job de main puede escribir en ella. Aquí solo entra
-# lo que compiló ese mismo flujo en main, de donde salen también las releases. Cargo recompila lo que
-# haya cambiado. Sin nada que reutilizar se compila todo. Lo guarda scripts/pack-release-build.sh.
+# packages.yml does not use the regular cache: any job on main can write to it. Only builds
+# produced by that same workflow on main—which releases also come from—enter here. Cargo recompiles
+# whatever changed. If nothing can be reused, everything builds from scratch. Saved by
+# scripts/pack-release-build.sh.
 inputs:
   name:
     description: Name of the artifacts
@@ -19,20 +20,20 @@ runs:
         NAME: ${{ inputs.name }}
         TARGET: ${{ inputs.target }}
       run: |
-        # Varias rutas en una llamada: en Windows arrancar cada proceso cuesta casi un segundo.
+        # Multiple paths in one call: on Windows spawning each process takes nearly a second.
         api() {
           curl -fsSL --retry 3 --connect-timeout 10 -H "Authorization: Bearer $GH_TOKEN" \
             "${@/#/$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/}"
         }
-        # fetch artefacto bytes carpeta. Si nadie lo ha bajado antes, una sola conexión no pasa de
-        # 20 MB/s: en ocho trozos tarda un segundo.
+        # fetch artifact bytes dir. If nobody has downloaded it yet, a single connection caps at
+        # 20 MB/s: in eight chunks it takes one second.
         fetch() {
           local url i part=$(($2 / 8 + 1)) pulls=()
           url=$(curl -fsS --retry 3 --connect-timeout 10 -o /dev/null -w '%{redirect_url}' \
             -H "Authorization: Bearer $GH_TOKEN" \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip") || return
           for i in {0..7}; do
-            # Alguna conexión se queda a medias: a los 8 s se empieza otra.
+            # Some connections stall mid-way: start a fresh one after 8 s.
             curl -fsS --retry 4 --retry-delay 1 --connect-timeout 5 --max-time 8 \
               --range "$((i * part))-$((i * part + part - 1))" -o "$RUNNER_TEMP/$1.$i" "$url" &
             pulls+=("$!")
@@ -41,10 +42,10 @@ runs:
           cat "$RUNNER_TEMP/$1".{0..7} | tar -C "$3" --zstd -xf -
         }
         registry=
-        # El último campo se queda con el retorno de carro que jq añade en Windows.
+        # The last field absorbs the carriage return jq appends on Windows.
         while read -r build size run sha _; do
-          # Los nombres no demuestran nada: se mira qué ejecución lo subió y que su commit esté en main.
-          # Con `main` a secas valdría también una etiqueta que se llamara igual.
+          # Artifact names prove nothing: check which run uploaded it and that its commit is on main.
+          # Plain `main` would also match a tag with the same name.
           registry=$(api "compare/refs%2Fheads%2Fmain...$sha" "actions/runs/$run" \
             "actions/runs/$run/artifacts?name=$NAME.registry.tar.zst" |
             jq -rs --arg sha "$sha" 'select((.[0].status | IN("behind", "identical")) and .[1].head_sha == $sha
@@ -57,7 +58,7 @@ runs:
           | "\(.id) \(.size_in_bytes)" as $build | .workflow_run
           | select(.head_branch == "main") | "\($build) \(.id) \(.head_sha) "][:5][]')
 
-        # Los crates ya van desempaquetados: cargo solo descarga los que falten, al compilar.
+        # The crates are already unpacked: cargo only downloads missing ones when compiling.
         crates=false
         if [ -n "$registry" ]; then
           echo "Reusing the build of ${sha:0:7} (run $run)"

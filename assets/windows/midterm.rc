@@ -1,4 +1,4 @@
-// Las macros de versión las fija package-windows.ps1 a partir de Cargo.toml.
+// Version macros are set by package-windows.ps1 from Cargo.toml.
 1 ICON "assets/windows/midterm.ico"
 1 24 "assets/windows/midterm.manifest"
 

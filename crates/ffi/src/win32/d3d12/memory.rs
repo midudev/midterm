@@ -1,5 +1,5 @@
-//! Memoria de Direct3D. Las copias de textura empiezan en múltiplos de 512 bytes,
-//! con filas de 256. Las instancias, en el mismo buffer, son contiguas.
+//! Direct3D memory. Texture copies start at 512-byte multiples, with 256-byte row
+//! pitch. Instances in the same buffer are packed contiguously.
 use std::mem::ManuallyDrop;
 use std::ptr;
 
@@ -38,8 +38,8 @@ pub(super) fn transition(
             }),
         },
     };
-    // SAFETY: el miembro activo es Transition. La referencia de este descriptor se
-    // libera al grabar la orden; el dueño conserva el recurso hasta completar el frame.
+    // SAFETY: the active union variant is Transition. This descriptor's reference is
+    // released once the command is recorded; the owner keeps the resource until the frame finishes.
     unsafe {
         cmd.ResourceBarrier(std::slice::from_ref(&barrier));
         ManuallyDrop::drop(&mut (*barrier.Anonymous.Transition).pResource);
@@ -54,7 +54,7 @@ fn allocate(
 ) -> Result<ID3D12Resource> {
     let props = D3D12_HEAP_PROPERTIES { Type: heap, CreationNodeMask: 1, VisibleNodeMask: 1, ..Default::default() };
     let mut resource = None;
-    // SAFETY: ambos descriptores son locales, el recurso devuelto tiene referencia propia.
+    // SAFETY: both descriptors are stack-local; the returned resource has its own reference.
     unsafe {
         device.CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut resource)?;
     }
@@ -91,8 +91,8 @@ impl Buffer {
 
     pub fn upload(&mut self, batches: &[super::Batch<'_>], regions: &[Copy<'_>]) -> Result<()> {
         let mut dest = ptr::null_mut();
-        // SAFETY: solo se mapea tras la señal de la GPU. El buffer no se lee desde
-        // la CPU. La comprobación de cada tramo precede a la copia, sin solapes.
+        // SAFETY: only mapped after the GPU fence signals. The buffer is never read by
+        // the CPU. Bounds are checked before each non-overlapping copy.
         unsafe {
             self.resource.Map(0, Some(&D3D12_RANGE::default()), Some(&mut dest))?;
             if dest.is_null() {
@@ -131,8 +131,8 @@ impl Buffer {
         if self.size < layout.end() {
             return Err(E_INVALIDARG.into());
         }
-        // SAFETY: se llama solo para un READBACK ya terminado; se copian las filas
-        // a memoria propia antes de desmapear, sin el relleno de cada una.
+        // SAFETY: called only on a completed READBACK buffer; rows are copied into
+        // owned memory without row padding before unmapping.
         unsafe {
             self.resource.Map(0, None, Some(&mut data))?;
             if data.is_null() {
@@ -280,8 +280,8 @@ impl Layout {
                 },
             },
         };
-        // SAFETY: las regiones se validan en prepare o cubren la captura entera.
-        // Ambas referencias temporales se liberan inmediatamente tras grabar la copia.
+        // SAFETY: regions are validated in prepare or cover the full capture.
+        // Both temporary references are released immediately after recording the copy.
         unsafe {
             match upload {
                 Some((x, y)) => cmd.CopyTextureRegion(&image, x, y, 0, &linear, None),

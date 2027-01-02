@@ -1,8 +1,8 @@
-//! Vulkan en Linux y WSLg, Direct3D 12 en Windows. Los dos comparten la ruta de CPU.
-//! La ruta por CPU repinta solo las baldosas que cambian.
+//! Vulkan on Linux and WSLg, Direct3D 12 on Windows. Both share the CPU path.
+//! The CPU path only repaints tiles that change.
 //!
-//! Lo que en macOS anima Core Animation sin frames (el parpadeo del cursor, los indicadores de
-//! actividad) aquí pide un frame en cada cambio (`settle` y `trim`).
+//! What Core Animation animates without frames on macOS (cursor blink, activity
+//! indicators) requests a frame on each change here (`settle` and `trim`).
 
 #[cfg_attr(target_os = "linux", path = "linux/gpu.rs")]
 #[cfg_attr(windows, path = "windows/gpu.rs")]
@@ -33,46 +33,46 @@ pub struct Renderer {
     glyphs: Glyphs,
     window: Arc<Window>,
     gpu: Option<Box<gpu::Gpu>>,
-    /// La GPU ya ha enseñado algún frame en esta ventana.
+    /// Whether the GPU has already presented at least one frame in this window.
     gpu_shown: bool,
-    /// El último fallo de la GPU y cuántos van seguidos.
+    /// The last GPU failure and how many consecutive failures have occurred.
     gpu_failed: Option<(Instant, u32)>,
-    /// Cuándo se vuelve a abrir la GPU perdida.
+    /// When to reopen the lost GPU.
     gpu_retry: Option<Instant>,
     surface: Option<Shown>,
     expose_full: bool,
     exposed: bool,
     requested: std::cell::Cell<bool>,
     size: (usize, usize),
-    /// Resúmenes de los dos últimos frames presentados, no de los dos últimos intentos.
+    /// Hashes of the last two presented frames, not of the last two attempts.
     tiles: Vec<u64>,
     previous: Vec<u64>,
-    /// Solo las capturas de prueba conservan una copia de la ventana.
+    /// Only test screenshots keep a copy of the window.
     capture: Option<Vec<u8>>,
     continuous_capture: bool,
     verify: bool,
     tiles_scratch: Vec<u64>,
     dirty_scratch: Vec<bool>,
-    /// Zonas cambiadas desde el último frame enseñado.
+    /// Regions changed since the last presented frame.
     damage: Vec<Rect>,
-    /// La imagen de `Frame::image`: clave, ancho, alto y RGBA premultiplicado.
+    /// The image for `Frame::image`: key, width, height, and premultiplied RGBA.
     image: Option<Image>,
-    /// Lo que se anima solo, según el último frame (ver `settle`).
+    /// Self-animating elements, according to the last frame (see `settle`).
     anim: Anim,
 }
 
 #[derive(Default)]
 struct Anim {
-    /// Desde cuándo parpadea el cursor (`Frame::blink`).
+    /// When the cursor started blinking (`Frame::blink`).
     blink: Option<Instant>,
-    /// Desde cuándo cuentan los pasos de los dibujos animados, y cada cuánto avanzan.
+    /// When animated sprite steps started counting, and how often they advance.
     sprites: Option<(Instant, u64)>,
-    /// Cuándo cambia lo que se ve: hay que pintar otro frame.
+    /// When what is visible changes: another frame must be painted.
     next: Option<Instant>,
 }
 
 impl Anim {
-    /// El siguiente cambio después de `now`.
+    /// The next change after `now`.
     fn next_after(&self, now: Instant) -> Option<Instant> {
         let blink = self.blink.and_then(|epoch| next_blink(epoch, now));
         let sprites = self.sprites.map(|(epoch, step_ms)| {
@@ -87,8 +87,8 @@ impl Anim {
     }
 }
 
-/// ¿Se ve el cursor que parpadea desde `epoch`? Sin fundidos: encendido y apagado, como `STEPS`
-/// (un fundido costaría un frame entero por paso).
+/// Is the cursor blinking since `epoch` visible? No fades: on and off, like `STEPS`
+/// (a fade would cost a whole frame per step).
 fn cursor_on(epoch: Instant, now: Instant) -> bool {
     use crate::blink::{CYCLES, PERIOD_MS, STEPS};
     let ms = now.saturating_duration_since(epoch).as_millis() as u64;
@@ -99,7 +99,7 @@ fn cursor_on(epoch: Instant, now: Instant) -> bool {
     STEPS.iter().rev().find(|&&(at, _)| at <= t).is_none_or(|&(_, v)| v > 0.5)
 }
 
-/// Cuándo se enciende o se apaga el cursor la próxima vez, si aún parpadea.
+/// When the cursor turns on or off next, if it is still blinking.
 fn next_blink(epoch: Instant, now: Instant) -> Option<Instant> {
     use crate::blink::{CYCLES, PERIOD_MS, STEPS};
     let ms = now.saturating_duration_since(epoch).as_millis() as u64;
@@ -115,7 +115,7 @@ fn next_blink(epoch: Instant, now: Instant) -> Option<Instant> {
     (at < CYCLES * PERIOD_MS).then(|| epoch + Duration::from_millis(at))
 }
 
-/// Cuánto se espera para abrir la GPU tras el fallo seguido número `n`.
+/// How long to wait before reopening the GPU after consecutive failure number `n`.
 fn gpu_delay(n: u32) -> Duration {
     Duration::from_millis(match n {
         0 | 1 => 0,
@@ -123,7 +123,7 @@ fn gpu_delay(n: u32) -> Duration {
     })
 }
 
-/// Con este tiempo sin fallar, el siguiente fallo de la GPU es otro problema.
+/// After this much time without failing, the next GPU failure is treated as a new issue.
 const GPU_STABLE: Duration = Duration::from_secs(60);
 
 impl Renderer {
@@ -166,14 +166,14 @@ impl Renderer {
         })
     }
 
-    /// El frame ya viene en píxeles físicos: no hay nada que escalar.
+    /// The frame is already in physical pixels: nothing to scale.
     pub fn set_scale(&self, _scale: f64) {}
 
-    /// Las ventanas de Linux y Windows van siempre opacas (softbuffer no lleva transparencia).
+    /// Linux and Windows windows are always opaque (softbuffer does not support transparency).
     pub fn set_opaque(&self, _opaque: bool) {}
 
-    /// Guarda la imagen que dibuja `Frame::image` (RGBA premultiplicado, fila de arriba primero).
-    /// Con la misma `key` que la última vez no hace nada.
+    /// Stores the image drawn by `Frame::image` (premultiplied RGBA, top row first).
+    /// With the same `key` as last time, does nothing.
     pub fn set_image(&mut self, key: u64, w: u32, h: u32, rgba: &[u8]) {
         let (w, h) = (w as usize, h as usize);
         if self.image.as_ref().is_some_and(|(k, ..)| *k == key) || w == 0 || h == 0 || rgba.len() < w * h * 4 {
@@ -186,21 +186,21 @@ impl Renderer {
         self.requested.set(true);
     }
 
-    /// winit también traduce Expose a RedrawRequested sin cambiar la visibilidad
-    /// (p. ej. al mover una ventana que tapa solo una parte de esta).
+    /// winit also translates Expose to RedrawRequested without changing visibility
+    /// (e.g. when moving a window that only partially covers this one).
     pub fn redraw_requested(&mut self) {
         if !self.requested.replace(false) {
             self.expose();
         }
     }
 
-    /// X11 y Win32 pueden perder el contenido de la ventana al taparla, aunque la memoria
-    /// compartida siga intacta. Al volver a verla se envía toda, sin volver a pintarla.
+    /// X11 and Win32 may lose window contents when obscured, even if shared memory
+    /// remains intact. When visible again, the whole buffer is resent without repainting.
     pub fn expose(&mut self) {
         self.exposed = self.expose_full;
     }
 
-    /// Pinta el frame y lo enseña. False si no se pudo.
+    /// Paints the frame and presents it. Returns false on failure.
     pub fn draw(&mut self, frame: &Frame, width: u32, height: u32, clear: Color, _sync: bool) -> bool {
         let now = Instant::now();
         let (Some(nw), Some(nh)) = (NonZeroU32::new(width), NonZeroU32::new(height)) else { return false };
@@ -221,7 +221,7 @@ impl Renderer {
                     self.gpu_lost(now);
                 }
             }
-            // Mientras tanto se queda lo que se veía, y `settle` pide otro frame.
+            // Meanwhile, what was visible stays on screen, and `settle` requests another frame.
             if let Some(at) = self.gpu_retry {
                 self.anim.next = Some(self.anim.next.map_or(at, |next| next.min(at)));
                 return true;
@@ -236,8 +236,8 @@ impl Renderer {
                 }
                 return shown;
             }
-            // Soltar la GPU antes de conectar otra cosa a la ventana, y dejar de acumular las
-            // regiones pendientes de subir.
+            // Drop the GPU before attaching anything else to the window, and stop accumulating
+            // dirty regions pending upload.
             self.gpu = None;
             self.glyphs.mask.dirty = None;
             self.glyphs.color.dirty = None;
@@ -271,8 +271,8 @@ impl Renderer {
             return true;
         }
 
-        // El compositor necesita saber qué cambia respecto a la ventana que está enseñando.
-        // El buffer que nos presta, en cambio, puede contener un frame anterior (Wayland).
+        // The compositor needs to know what changed relative to the window it is showing.
+        // The buffer it lends us, however, may contain an earlier frame (Wayland).
         let cols = w.div_ceil(soft::TILE);
         let full = [0.0, 0.0, w as f32, h as f32];
         let visible = soft::damage_into(&mut self.dirty_scratch, &self.tiles, hashes, cols);
@@ -301,8 +301,8 @@ impl Renderer {
             image: self.image.as_ref().map(|(_, w, h, px)| (px.as_slice(), *w, *h)),
             clear,
         };
-        // La mezcla solo lee los píxeles de las baldosas que antes ha rellenado de fondo.
-        // El byte alto de las demás ya es cero, como pide softbuffer (0RGB).
+        // Blending only reads pixels from tiles previously filled with the background.
+        // The high byte of the remaining pixels is already zero, as required by softbuffer (0RGB).
         let mut t = Target { px: bytemuck::cast_slice_mut(&mut buf), stride: w * 4, w, h };
         soft::repaint(&mut t, &repaint, &scene, cursor, Sprites::Now);
         repaint.each((w, h), full, |[x0, y0, x1, y1]| {
@@ -342,7 +342,7 @@ impl Renderer {
         true
     }
 
-    /// Apunta un fallo de la GPU y cuándo volver a abrirla.
+    /// Records a GPU failure and when to retry opening it.
     fn gpu_lost(&mut self, now: Instant) {
         let before = self.gpu_failed.filter(|(at, _)| now.saturating_duration_since(*at) < GPU_STABLE);
         let n = before.map_or(0, |(_, n)| n).saturating_add(1);
@@ -350,16 +350,16 @@ impl Renderer {
         self.gpu_retry = Some(now + gpu_delay(n));
     }
 
-    /// En Linux se elige el renderizador al crear la ventana.
+    /// On Linux, the renderer is chosen when creating the window.
     pub fn prefer_gpu(&mut self) {}
 
-    /// Cuándo hay que volver a mirar (`settle`): el próximo cambio del cursor o de un indicador.
+    /// When to check again (`settle`): the next cursor or indicator change.
     pub fn trim(&mut self) -> Option<Instant> {
         self.anim.next
     }
 
-    /// True, una vez por cambio, cuando el cursor que parpadea o un indicador de actividad tiene
-    /// que cambiar: hay que pintar otro frame.
+    /// True, once per change, when the blinking cursor or an activity indicator needs
+    /// to change: another frame must be painted.
     pub fn settle(&mut self) -> bool {
         let now = Instant::now();
         let due = self.anim.next.is_some_and(|t| now >= t);
@@ -369,7 +369,7 @@ impl Renderer {
         due
     }
 
-    /// Lee el último frame (para capturas de prueba): RGBA, fila de arriba primero.
+    /// Reads the last frame (for test screenshots): RGBA, top row first.
     pub fn read_pixels(&mut self, width: u32, height: u32) -> Vec<u8> {
         let (w, h) = (width as usize, height as usize);
         if self.size != (w, h) {
@@ -385,7 +385,7 @@ impl Renderer {
     }
 }
 
-/// Los glifos se piden al renderer (`renderer.glyph(…)`): están en su caché.
+/// Glyphs are requested from the renderer (`renderer.glyph(…)`): they live in its cache.
 impl Deref for Renderer {
     type Target = Glyphs;
     fn deref(&self) -> &Glyphs {
@@ -412,11 +412,11 @@ mod tests {
         assert!(!cursor_on(epoch, at(STEPS[1].0)));
         assert!(cursor_on(epoch, at(STEPS[2].0)));
         assert!(cursor_on(epoch, at(PERIOD_MS + 1)));
-        // El próximo cambio, del encendido al apagado y del apagado al ciclo siguiente.
+        // The next change, from on to off and from off to the next cycle.
         assert_eq!(next_blink(epoch, at(1)), Some(at(STEPS[1].0)));
         assert_eq!(next_blink(epoch, at(STEPS[2].0)), Some(at(PERIOD_MS + STEPS[1].0)));
         assert_eq!(next_blink(epoch, at((crate::blink::CYCLES - 1) * PERIOD_MS + STEPS[2].0)), None);
-        // Tras los ciclos, fijo.
+        // After the cycles, steady.
         assert_eq!(next_blink(epoch, at(crate::blink::CYCLES * PERIOD_MS)), None);
     }
 

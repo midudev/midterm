@@ -1,30 +1,29 @@
-//! La frontera de midterm con C y Objective-C.
+//! midterm's boundary with C and Objective-C.
 //!
-//! Aquí, y solo aquí, va el código `unsafe`: llamadas a funciones de C, mensajes de Objective-C
-//! que no tienen versión segura en `objc2`, clases creadas en tiempo de ejecución y memoria que
-//! comparten la CPU y la GPU. Cada función pública es segura de llamar: comprueba lo que hace
-//! falta (tamaños, nulos, hilo) antes de cruzar al otro lado. midterm tiene
-//! `#![forbid(unsafe_code)]`, así que lo que no se pueda hacer con APIs seguras se añade aquí, con
-//! su `SAFETY`.
+//! All `unsafe` code lives here and nowhere else: C function calls, Objective-C message sends
+//! without safe wrappers in `objc2`, runtime-defined classes, and memory shared between CPU and
+//! GPU. Every public function is safe to call: it validates preconditions (sizes, nulls, thread)
+//! before crossing the FFI boundary. midterm enables `#![forbid(unsafe_code)]`, so anything that
+//! cannot be expressed with safe APIs belongs here with a `SAFETY` comment.
 //!
-//! Cada sistema compila solo sus módulos: los de Apple llevan `#[cfg(target_os = "macos")]`, y
-//! los que existen en todos (`proc`) tienen una interfaz común y una versión por sistema en su
-//! carpeta (`proc/macos.rs`, `proc/linux.rs`), de la que solo se compila la del sistema.
+//! Each platform compiles only its own modules: Apple modules use `#[cfg(target_os = "macos")]`,
+//! and cross-platform ones (`proc`) expose a common interface backed by per-OS implementations
+//! (`proc/macos.rs`, `proc/linux.rs`), compiling only the current target's file.
 
-// En todos los sistemas.
+// All platforms.
 pub mod alloc;
 pub mod proc;
 
 #[cfg(windows)]
 pub mod win32;
 
-// Solo en Linux: lo que en macOS da AppKit.
+// Linux only: counterparts to what AppKit provides on macOS.
 #[cfg(target_os = "linux")]
 pub mod clipboard;
 #[cfg(target_os = "linux")]
 pub mod font;
 
-// Solo en macOS: AppKit, Metal, Core Animation, WebKit, el habla…
+// macOS only: AppKit, Metal, Core Animation, WebKit, speech…
 #[cfg(target_os = "macos")]
 pub mod appkit;
 #[cfg(target_os = "macos")]

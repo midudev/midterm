@@ -1,11 +1,11 @@
-//! Resaltado de sintaxis mínimo para el visor de cambios.
+//! Minimal syntax highlighting for the diff viewer.
 //!
-//! Un único lexer por líneas, configurable por lenguaje: palabras clave, constantes, tipos,
-//! comentarios, cadenas, números, llamadas, etiquetas y claves. No es un parser, pero acierta
-//! en lo que se ve en un diff sin cargar gramáticas (syntect o tree-sitter pesarían más que
-//! toda la app). Lo que una línea arrastra a la siguiente (comentario de bloque, cadena
-//! multilínea…) cabe en un byte: el visor guarda solo ese byte por línea y colorea al vuelo
-//! lo que hay en pantalla.
+//! A single line-oriented lexer, configurable per language: keywords, constants, types,
+//! comments, strings, numbers, function calls, tags, and keys. It is not a full parser, but it
+//! gets what matters in a diff right without loading heavy grammars (syntect or tree-sitter
+//! grammars would outweigh the entire app). Cross-line state (block comments, multi-line
+//! strings…) fits in a single byte: the viewer stores only that byte per line and highlights
+//! the visible viewport on the fly.
 
 #![forbid(unsafe_code)]
 
@@ -37,7 +37,7 @@ pub enum Tok {
     CodeKey,
 }
 
-/// Estado al empezar una línea.
+/// State at the start of a line.
 pub const NORMAL: u8 = 0;
 const S_BLOCK: u8 = 1;
 const S_TEMPLATE: u8 = 2;
@@ -61,27 +61,27 @@ pub struct Lang {
     types: &'static [&'static str],
     line_comments: &'static [&'static str],
     block: Option<(&'static str, &'static str)>,
-    /// Comillas simples como cadenas (en Rust son vidas o caracteres).
+    /// Single-quoted strings (in Rust these are lifetimes or char literals).
     single_quote: bool,
-    /// `plantillas` (JS) o sustitución de comandos (shell), pueden ocupar varias líneas.
+    /// Backtick template literals (JS) or command substitution (shell); may span multiple lines.
     backtick: bool,
-    /// `"""` y `'''` (Python).
+    /// `"""` and `'''` (Python).
     triple: bool,
-    /// Una cadena "…" puede seguir en la línea siguiente.
+    /// Double-quoted `"…"` strings may continue onto the next line.
     multiline_strings: bool,
-    /// Etiquetas `<Tag attr="…">` (HTML, JSX, Vue, Astro…).
+    /// Markup tags `<Tag attr="…">` (HTML, JSX, Vue, Astro…).
     tags: bool,
-    /// `$` forma parte de los identificadores (JS) o marca variables (shell, PHP).
+    /// `$` is part of identifiers (JS) or prefixes variables (shell, PHP).
     dollar: bool,
-    /// La primera palabra seguida de `:` o `=` es una clave (YAML, TOML, CSS, .env).
+    /// Leading word followed by `:` or `=` is a key (YAML, TOML, CSS, .env).
     keys: bool,
-    /// `-` dentro de identificadores (CSS, YAML).
+    /// `-` allowed inside identifiers (CSS, YAML).
     dash_ident: bool,
-    /// Palabras clave sin distinguir mayúsculas (SQL, Dockerfile).
+    /// Case-insensitive keywords (SQL, Dockerfile).
     ci_keywords: bool,
-    /// La primera palabra de la línea es un comando (shell).
+    /// First word on a line is a command (shell).
     commands: bool,
-    /// Identificadores en Mayúscula son tipos (y EN_MAYÚSCULAS, constantes).
+    /// Capitalized identifiers are types (and ALL_CAPS are constants).
     caps_types: bool,
 }
 
@@ -329,7 +329,7 @@ static GO: Lang = Lang {
     ..lang("go")
 };
 
-/// C, C++, Java, C#, Kotlin, Swift, Dart, Scala, Zig…: una lista común basta para un diff.
+/// C, C++, Java, C#, Kotlin, Swift, Dart, Scala, Zig…: a shared list is enough for diffs.
 static CLIKE: Lang = Lang {
     keywords: &[
         "abstract",
@@ -700,7 +700,7 @@ static YAML: Lang = Lang {
 static TOML: Lang =
     Lang { consts: &["true", "false"], line_comments: &["#"], keys: true, dash_ident: true, ..lang("toml") };
 
-/// Ficheros de configuración sencillos: `.env`, `.gitignore`, `.zshrc`…
+/// Simple config files: `.env`, `.gitignore`, `.zshrc`…
 static CONF: Lang = Lang { line_comments: &["#"], keys: true, ..lang("conf") };
 
 static DOCKER: Lang = Lang {
@@ -738,7 +738,7 @@ static MAKE: Lang = Lang {
     ..lang("make")
 };
 
-/// Lenguaje según el nombre del fichero.
+/// Detects the language from the filename.
 pub fn detect(path: &str) -> &'static Lang {
     let name = path.rsplit('/').next().unwrap_or(path);
     let lower = name.to_ascii_lowercase();
@@ -785,7 +785,7 @@ fn by_extension(ext: &str) -> &'static Lang {
     }
 }
 
-/// Segmentos `(fin, tipo)` contiguos desde el byte 0.
+/// Contiguous `(end, tok)` spans starting from byte 0.
 fn push(out: &mut Vec<(u32, Tok)>, end: usize, tok: Tok) {
     if let Some(last) = out.last_mut() {
         if last.1 == tok {
@@ -807,7 +807,7 @@ fn find(b: &[u8], from: usize, pat: &str) -> Option<usize> {
     b[from..].windows(p.len()).position(|w| w == p).map(|i| i + from)
 }
 
-/// Fin (exclusivo) de una cadena que empieza justo después de la comilla `q`.
+/// Exclusive end offset of a string starting right after the opening quote `q`.
 fn scan_string(b: &[u8], mut i: usize, q: u8) -> Option<usize> {
     while i < b.len() {
         match b[i] {
@@ -837,7 +837,7 @@ fn prev_non_space(b: &[u8], i: usize) -> Option<u8> {
     b[..i].iter().rev().copied().find(|&c| c != b' ' && c != b'\t')
 }
 
-/// Palabra que acaba justo antes de `i` (saltando espacios): `return <div>`.
+/// Word ending just before `i` (skipping spaces): e.g. `return <div>`.
 fn prev_word(line: &str, i: usize) -> &str {
     let b = line.as_bytes();
     let mut e = i;
@@ -851,11 +851,11 @@ fn prev_word(line: &str, i: usize) -> &str {
     &line[s..e]
 }
 
-/// Lo que se busca el final de unos genéricos. Se mira desde cada nombre: sin tope, una línea de
-/// `a<a<a<…` costaría su largo al cuadrado.
+/// Maximum lookahead for closing generics. Checked from each identifier: without a cap, a line
+/// of `a<a<a<…` would take quadratic time.
 const MAX_GENERICS: usize = 256;
 
-/// `foo<T>(` o `foo::<T>(`: una llamada con genéricos.
+/// `foo<T>(` or `foo::<T>(`: a generic function call.
 fn generic_call(b: &[u8], mut i: usize) -> bool {
     if b[i..].starts_with(b"::<") {
         i += 2;
@@ -882,7 +882,7 @@ fn generic_call(b: &[u8], mut i: usize) -> bool {
     false
 }
 
-/// Longitud en bytes del carácter UTF-8 que empieza con `c`.
+/// Byte length of the UTF-8 character starting with `c`.
 fn utf8_len(c: u8) -> usize {
     match c {
         0xF0..=0xFF => 4,
@@ -892,8 +892,8 @@ fn utf8_len(c: u8) -> usize {
     }
 }
 
-/// Colorea una línea que empieza en el estado `state`. Deja en `out` los segmentos y
-/// devuelve el estado con el que empieza la siguiente.
+/// Highlights a line starting in `state`. Writes spans into `out` and returns the starting
+/// state for the next line.
 pub fn highlight(lang: &Lang, line: &str, state: u8, out: &mut Vec<(u32, Tok)>) -> u8 {
     out.clear();
     match lang.family {
@@ -906,9 +906,9 @@ pub fn highlight(lang: &Lang, line: &str, state: u8, out: &mut Vec<(u32, Tok)>) 
     }
 }
 
-/// Solo el estado al final de la línea, para recorrer ficheros enteros: sigue únicamente lo que
-/// cruza líneas (comentarios y cadenas) sin clasificar palabras, varias veces más rápido que
-/// `highlight` y con el mismo resultado.
+/// Computes only the end-of-line state for scanning whole files: tracks only constructs that
+/// cross lines (comments and strings) without classifying words—several times faster than
+/// `highlight` with the exact same result.
 pub fn advance(lang: &Lang, line: &str, state: u8) -> u8 {
     match lang.family {
         Family::Plain => NORMAL,
@@ -1008,8 +1008,8 @@ fn code_state(lang: &Lang, line: &str, state: u8) -> u8 {
             i = close.or(simple.map(|e| e + 1)).unwrap_or(i + 1);
             continue;
         }
-        // `${#arr}`, `$(…)`: en `highlight` la variable entera es un token, así que lo de dentro
-        // (un `#`, comillas) no abre nada.
+        // `${#arr}`, `$(…)`: in `highlight` the entire variable is one token, so characters inside
+        // (such as `#` or quotes) do not start anything.
         if c == b'$' && lang.dollar && lang.name != "javascript" {
             i += 1;
             if b.get(i) == Some(&b'{') || b.get(i) == Some(&b'(') {
@@ -1039,7 +1039,7 @@ fn code(lang: &Lang, line: &str, state: u8, out: &mut Vec<(u32, Tok)>) -> u8 {
     let n = b.len();
     let mut i = 0;
 
-    // Lo que viene de la línea anterior.
+    // Carry-over state from the previous line.
     let close = match state {
         S_BLOCK => lang.block.map(|(_, c)| c),
         S_MARKUP_COMMENT => Some("-->"),
@@ -1073,7 +1073,7 @@ fn code(lang: &Lang, line: &str, state: u8, out: &mut Vec<(u32, Tok)>) -> u8 {
         }
     }
 
-    // TOML: [sección]
+    // TOML: [section]
     if lang.name == "toml" && i == 0 {
         let t = line.trim_start();
         if t.starts_with('[') {
@@ -1095,7 +1095,7 @@ fn code(lang: &Lang, line: &str, state: u8, out: &mut Vec<(u32, Tok)>) -> u8 {
             push(out, i, Tok::Plain);
             continue;
         }
-        // Comentarios de línea ('#' solo a comienzo de palabra: `${#arr}`, `a#b`…).
+        // Line comments (`#` only at word start: `${#arr}`, `a#b`…).
         if let Some(lc) = lang.line_comments.iter().find(|p| b[i..].starts_with(p.as_bytes())) {
             let word_start = i == 0 || matches!(b[i - 1], b' ' | b'\t' | b'(' | b';');
             if *lc != "#" || word_start {
@@ -1131,7 +1131,7 @@ fn code(lang: &Lang, line: &str, state: u8, out: &mut Vec<(u32, Tok)>) -> u8 {
                 },
             }
         }
-        // Cadenas.
+        // Strings.
         if lang.triple && (b[i..].starts_with(b"\"\"\"") || b[i..].starts_with(b"'''")) {
             let delim = if c == b'"' { "\"\"\"" } else { "'''" };
             match find(b, i + 3, delim) {
@@ -1167,7 +1167,7 @@ fn code(lang: &Lang, line: &str, state: u8, out: &mut Vec<(u32, Tok)>) -> u8 {
                 },
             }
         }
-        // Rust (y Go): 'c' es un carácter; 'a sin cierre, una vida.
+        // Rust (and Go): `'c'` is a char literal; unclosed `'a` is a lifetime.
         if c == b'\'' {
             let close = if b.get(i + 1) == Some(&b'\\') { scan_string(b, i + 1, b'\'') } else { None };
             let simple = (i + 1 < n).then(|| i + 1 + utf8_len(b[i + 1])).filter(|&e| b.get(e) == Some(&b'\''));
@@ -1183,7 +1183,7 @@ fn code(lang: &Lang, line: &str, state: u8, out: &mut Vec<(u32, Tok)>) -> u8 {
             }
             continue;
         }
-        // Números (también 0x1F, 1_000, 1.5e3, 12px).
+        // Numbers (including 0x1F, 1_000, 1.5e3, 12px).
         let starts_number = c.is_ascii_digit()
             || (c == b'.' && b.get(i + 1).is_some_and(|d| d.is_ascii_digit()) && (i == 0 || !is_ident(b[i - 1])));
         if starts_number && (i == 0 || !is_ident(b[i - 1])) {
@@ -1202,7 +1202,7 @@ fn code(lang: &Lang, line: &str, state: u8, out: &mut Vec<(u32, Tok)>) -> u8 {
                 i += 1;
             }
             if i < n && is_ident(b[i]) {
-                // No era un color sino un #id.
+                // Not a hex color, but a `#id` selector.
                 while i < n && (is_ident(b[i]) || b[i] == b'-') {
                     i += 1;
                 }
@@ -1212,7 +1212,7 @@ fn code(lang: &Lang, line: &str, state: u8, out: &mut Vec<(u32, Tok)>) -> u8 {
             }
             continue;
         }
-        // Etiquetas: `<div`, `</Foo`, pero no `a<b` ni genéricos `Array<string>`.
+        // Tags: `<div`, `</Foo`, but not `a<b` or generics like `Array<string>`.
         if lang.tags
             && c == b'<'
             && (b.get(i + 1).is_some_and(|d| d.is_ascii_alphabetic())
@@ -1251,7 +1251,7 @@ fn code(lang: &Lang, line: &str, state: u8, out: &mut Vec<(u32, Tok)>) -> u8 {
             first_word = false;
             continue;
         }
-        // Decoradores (@foo) y reglas de CSS (@media).
+        // Decorators (@foo) and CSS at-rules (@media).
         if c == b'@' && b.get(i + 1).is_some_and(|d| d.is_ascii_alphabetic()) {
             i += 1;
             while i < n && (is_ident(b[i]) || b[i] == b'-' || b[i] == b'.') {
@@ -1261,12 +1261,12 @@ fn code(lang: &Lang, line: &str, state: u8, out: &mut Vec<(u32, Tok)>) -> u8 {
             push(out, i, tok);
             continue;
         }
-        // Atributos de Rust: #[derive(...)], #![...]
+        // Rust attributes: #[derive(...)], #![...]
         if c == b'#' && lang.name == "rust" && matches!(b.get(i + 1), Some(b'[') | Some(b'!')) {
             push(out, n, Tok::Attr);
             return NORMAL;
         }
-        // Preprocesador de C: #include, #define…
+        // C preprocessor directives: #include, #define…
         if c == b'#' && lang.name == "c" && b.get(i + 1).is_some_and(|d| d.is_ascii_alphabetic()) {
             i += 1;
             while i < n && is_ident(b[i]) {
@@ -1281,7 +1281,7 @@ fn code(lang: &Lang, line: &str, state: u8, out: &mut Vec<(u32, Tok)>) -> u8 {
             push(out, i, Tok::Keyword);
             continue;
         }
-        // Identificadores.
+        // Identifiers.
         let ident_start = c.is_ascii_alphabetic()
             || c == b'_'
             || c >= 0x80
@@ -1296,7 +1296,7 @@ fn code(lang: &Lang, line: &str, state: u8, out: &mut Vec<(u32, Tok)>) -> u8 {
             {
                 i += 1;
             }
-            // `defined?` en Ruby, `.class` de CSS…
+            // `defined?` in Ruby, `.class` in CSS…
             let word = &line[s..i];
             let next = b.get(i).copied();
             let after = next_non_space(b, i);
@@ -1347,10 +1347,10 @@ fn code(lang: &Lang, line: &str, state: u8, out: &mut Vec<(u32, Tok)>) -> u8 {
             push(out, i, tok);
             continue;
         }
-        // Puntuación (un carácter completo, aunque sea multibyte).
+        // Punctuation (a full character, even if multibyte).
         i = (i + utf8_len(c)).min(n);
         if c != b'-' || !lang.keys {
-            // Una lista de YAML (`- clave: valor`) no cuenta como primera palabra.
+            // A YAML list item (`- key: value`) does not consume `first_word`.
             if !matches!(c, b'-' | b'{' | b'[' | b'(' | b'.') {
                 first_word = false;
             }
@@ -1360,12 +1360,12 @@ fn code(lang: &Lang, line: &str, state: u8, out: &mut Vec<(u32, Tok)>) -> u8 {
     NORMAL
 }
 
-// ───────────────────────── Colores ─────────────────────────
+// ───────────────────────── Colors ─────────────────────────
 
-/// Los colores del tema Geist de Vercel: las variables `--shiki-token-*` de vercel.com/geist
-/// (`gray-1000`, `gray-900`, `pink-900`, `green-900`, `blue-900`, `purple-900` y `amber-900`), claras u
-/// oscuras según el tema, repartidas como en el tema `css-variables` de Shiki. El estilo
-/// (cursiva, negrita) no es del tema: es el de siempre.
+/// Colors from Vercel's Geist theme: the `--shiki-token-*` variables from vercel.com/geist
+/// (`gray-1000`, `gray-900`, `pink-900`, `green-900`, `blue-900`, `purple-900`, and `amber-900`),
+/// light or dark depending on the theme, mapped like Shiki's `css-variables` theme. Font styles
+/// (italic, bold) are independent of the theme.
 pub fn paint_rgb(lang: &Lang, tok: Tok, dark: bool) -> (u32, u8) {
     let geist = |light: u32, night: u32| if dark { night } else { light };
     let text = geist(0x171717, 0xededed);
@@ -1380,7 +1380,7 @@ pub fn paint_rgb(lang: &Lang, tok: Tok, dark: bool) -> (u32, u8) {
         Tok::Heading(_) => geist(0x925000, 0xffb224),
         Tok::Comment | Tok::Marker => geist(0x4d4d4d, 0xa1a1a1),
         Tok::Keyword | Tok::CodeKey => keyword,
-        // Las claves de JSON y YAML van como palabras clave; los atributos de HTML, como funciones.
+        // JSON and YAML keys use keyword color; HTML attributes use function color.
         Tok::Attr if lang.keys && !lang.tags => keyword,
         Tok::Func | Tok::Type | Tok::Attr => function,
         Tok::Str | Tok::Tag => string,
@@ -1404,7 +1404,7 @@ mod tests {
         assert_eq!(kw, 0xff518d);
         let (s, _) = paint_rgb(detect("a.ts"), Tok::Str, false);
         assert_eq!(s, 0x107d32);
-        // Claves de JSON en rosa; atributos de JSX en morado.
+        // JSON keys in pink; JSX attributes in purple.
         assert_eq!(paint_rgb(detect("a.json"), Tok::Attr, true).0, kw);
         assert_ne!(paint_rgb(detect("a.tsx"), Tok::Attr, true).0, kw);
     }
@@ -1425,7 +1425,7 @@ mod tests {
         (v, st)
     }
 
-    /// Una línea enorme (un fichero minificado, o hecho a propósito) tarda según su largo.
+    /// Huge lines (minified files or adversarial input) stay linear in length.
     #[test]
     fn unfinished_generics_stay_linear() {
         let (ts, mut out) = (detect("a.ts"), Vec::new());
@@ -1464,7 +1464,7 @@ mod tests {
         assert_eq!(tok_of(&v, "Foo"), Some(Tok::Tag));
         assert_eq!(tok_of(&v, "bar"), Some(Tok::Attr));
         assert_eq!(tok_of(&v, "0"), Some(Tok::Number));
-        // Comentario de bloque y plantilla que siguen en la línea siguiente.
+        // Block comment and template literal continuing onto the next line.
         let (_, st) = toks(detect("a.js"), "let a = 1 /* empieza", NORMAL);
         assert_eq!(st, S_BLOCK);
         let (v, st) = toks(detect("a.js"), "sigue */ let b", st);
@@ -1624,7 +1624,7 @@ mod tests {
         assert_eq!(tok_of(&v, "btn"), Some(Tok::Func));
         assert_eq!(tok_of(&v, "#fff"), Some(Tok::Number));
         assert_eq!(tok_of(&v, "!important"), Some(Tok::Keyword));
-        // UTF-8: los cortes caen siempre en límites de carácter.
+        // UTF-8: span boundaries always fall on character boundaries.
         let (_, _) = toks(detect("a.ts"), "const ñandú = 'café' // ¿qué?", NORMAL);
         let (_, _) = toks(detect("a.md"), "## Título con `código` y **negrita** ñ", NORMAL);
     }

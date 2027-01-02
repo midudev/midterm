@@ -1,4 +1,4 @@
-//! Iconos del explorador: traduce las coincidencias de agente del catálogo de `midterm-icons`.
+//! Explorer icons: translates agent matches from the `midterm-icons` catalog.
 
 use std::path::Path;
 

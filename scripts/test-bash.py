@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Prueba de extremo a extremo de assets/shell/midterm.bash: un bash de verdad en un PTY, lanzado
-como lo lanza midterm (`bash --posix -l` con `ENV`, ver `bash_integration` en src/pane.rs), con
-una carpeta de usuario de mentira. Comprueba las marcas OSC 133 de cada orden, que tu
-PROMPT_COMMAND sigue viendo `$?`, la orden que se reanuda (`MIDTERM_RUN`) y la que no va al
-historial (CSI 7717 ~).
+"""End-to-end test for assets/shell/midterm.bash: a real bash in a PTY, launched the way midterm
+launches it (`bash --posix -l` with `ENV`, see `bash_integration` in src/pane.rs), using a fake
+home directory. Verifies the OSC 133 marks for each command, that user PROMPT_COMMAND still sees
+`$?`, the resumed command (`MIDTERM_RUN`), and commands omitted from history (CSI 7717 ~).
 
-Necesita bash 4.4 o posterior: en Linux, `scripts/linux.sh run python3 scripts/test-bash.py`.
+Requires bash 4.4 or newer: on Linux, `scripts/linux.sh run python3 scripts/test-bash.py`.
 """
 
 import errno
@@ -44,7 +43,7 @@ def run(argv, lines, env, *, resume=True):
             try:
                 chunk = os.read(fd, 65536)
             except OSError as exc:
-                if exc.errno != errno.EIO:  # Linux indica el cierre del PTY con EIO.
+                if exc.errno != errno.EIO:  # Linux signals PTY closure with EIO.
                     raise
                 chunk = b""
             if not chunk:
@@ -54,8 +53,8 @@ def run(argv, lines, env, *, resume=True):
             out.extend(chunk)
 
     try:
-        # MIDTERM_RUN dibuja su propio prompt. Para cada orden esperamos el
-        # siguiente A y B, sin contar como prompt un redibujado de readline (B).
+        # MIDTERM_RUN renders its own prompt. For each command wait for the
+        # next A and B, without treating a readline redraw (B) as a prompt.
         if resume:
             read_until(b"\x1b]133;D;")
         for line in [*lines, "exit"]:
@@ -84,9 +83,9 @@ def check_shell(major, minor, home):
     with open(f"{home}/.bash_profile", "w") as f:
         f.write("export FROM_PROFILE=1\n. ~/.bashrc\n")
     with open(f"{home}/.bashrc", "w") as f:
-        # Como starship: rehace PS1 en cada prompt y enseña el código de salida.
+        # Like starship: rebuilds PS1 on every prompt and displays the exit status.
         f.write("HISTCONTROL=ignorespace\nHISTFILE=~/.hist\nPROMPT_COMMAND='_u=$?; PS1=\"[u$_u]\\$ \"'\n")
-        # Ninguna prueba debe ejecutar el agente real del usuario.
+        # No test should ever execute the user's real agent binary.
         f.write('claude() { echo "resumed claude $*"; }\ncodex() { echo "resumed codex $*"; }\n')
     open(f"{home}/.sudo_as_admin_successful", "w").close()
     env = {
@@ -112,13 +111,13 @@ def check_shell(major, minor, home):
             'echo "hist=$(history | cut -c8- | tr "\\n" "|")"',
             'echo "state=$HISTFILE $(export -p | grep -c HISTFILE) $(shopt -o posix | tr -s " \\t" " ") $(shopt login_shell | tr -s " \\t" " ")"',
             'echo "key=$(env | grep -c MIDTERM_KEY)"',
-            # ^V mete el salto de línea y el tabulador en la orden, como un pegado.
+            # ^V inserts literal newline and tab into the command, like a paste.
             'echo "a\x16\nb\x16\t100%"',
         ],
         env,
     )
     marks = re.findall(r"\x1b\]133;([^\x07]*)\x07", out)
-    # Al redibujar la línea (la tecla privada), readline vuelve a pintar el prompt: otra B igual.
+    # When redrawing the line (the private key), readline repaints the prompt: another identical B.
     dedup = [m for i, m in enumerate(marks) if not (m == "B" and i > 0 and marks[i - 1] == "B")]
     text = re.sub(r"\x1b\][^\x07]*\x07|\x1b\[[0-9;?]*[A-Za-z]", "", out).replace("\r", "")
 
@@ -126,10 +125,10 @@ def check_shell(major, minor, home):
         "A", "B", "C;k=c0ffee;cmdline_url=claude --resume test-123", "D;0",
         "A", "B", "C;k=c0ffee;cmdline_url=echo profile=$FROM_PROFILE", "D;0",
         "A", "B", "C;k=c0ffee;cmdline_url=false", "D;1",
-        "A", "B",  # línea vacía: ni C ni D
-        "A", "B", "C;k=c0ffee;cmdline_url=", "D;0",  # con espacio delante: fuera del historial, sin texto
+        "A", "B",  # empty line: neither C nor D
+        "A", "B", "C;k=c0ffee;cmdline_url=", "D;0",  # leading space: excluded from history, no text
         "A", "B", "C;k=c0ffee;cmdline_url=(exit 3)", "D;3",
-        "A", "B", "C;k=c0ffee;cmdline_url= echo hidden", "D;0",  # la de midterm: con espacio, para que no salga en ↑
+        "A", "B", "C;k=c0ffee;cmdline_url= echo hidden", "D;0",  # midterm's own: leading space so it stays out of ↑
     ]
     failures = []
     if dedup[: len(expected)] != expected:

@@ -38,7 +38,7 @@ test('each session binds both directions to the greeting and orders its messages
   const s = new Session('phone_01');
   const hi = s.message({ t: 'hi' });
   const reply = { t: 'state', hello: hi.n, session: 'a'.repeat(22), seq: 1 };
-  // Rechaza mensajes sin sesión incluso antes del primer estado (sin degradación a versión vieja).
+  // Rejects sessionless messages even before the first state (no downgrade to legacy format).
   expect(s.accept({ t: 'state' })).toBe(false);
   expect(s.accept({ ...reply, hello: 'different' })).toBe(false);
   expect(s.accept(reply)).toBe(true);
@@ -60,16 +60,16 @@ test('a message missing in the middle breaks the session', () => {
   const reply = (seq) => ({ t: 'screen', hello: hi.n, session: 'a'.repeat(22), seq });
   expect(s.accept(reply(1))).toBe(true);
   expect(s.accept(reply(2))).toBe(true);
-  // Uno repetido, o de otra sesión, no la rompe.
+  // A duplicate or a message from another session does not break it.
   expect(s.accept(reply(2))).toBe(false);
   expect(s.accept({ ...reply(9), session: 'b'.repeat(22) })).toBe(false);
   expect(s.accept({ ...reply(9), hello: 'different' })).toBe(false);
   expect(s.broken).toBe(false);
   expect(s.accept(reply(4))).toBe(false);
   expect(s.broken).toBe(true);
-  // Aunque aparezca luego el que faltaba.
+  // Even if the missing message arrives later.
   expect(s.accept(reply(3))).toBe(false);
-  // También si falta el primero de todos.
+  // Also if the very first message is missing.
   const other = new Session('phone_01');
   const again = other.message({ t: 'hi' });
   expect(other.accept({ ...reply(2), hello: again.n })).toBe(false);
@@ -86,7 +86,7 @@ test('a phone with the wrong time greets again with the time of the computer', (
   expect(Math.abs(s.late - 3_600_000)).toBeLessThan(1000);
   const next = new Session('phone_01', s.late);
   expect(Math.abs(next.message({ t: 'hi' }).ts - now)).toBeLessThan(1000);
-  // Con la sesión en marcha ya no se cambia de hora.
+  // Once the session is active, clock adjustments are ignored.
   expect(s.accept({ t: 'state', hello: hi.n, session: 'a'.repeat(22), seq: 1 })).toBe(true);
   s.late = null;
   expect(s.accept({ t: 'clock', hello: hi.n, now: 0 })).toBe(false);
@@ -167,7 +167,7 @@ test('push validates stored destinations again and never follows redirects', asy
   globalThis.fetch = async (target, init) => {
     calls++;
     expect(target).toBe('https://web.push.apple.com/test');
-    // `error` solo vale en Bun: en Workers, `fetch` lo rechaza y no sale ningún aviso.
+    // `error` only works in Bun: in Workers, `fetch` rejects it and no push is sent.
     expect(init).toMatchObject({ redirect: 'manual', method: 'POST' });
     expect(init.signal).toBeInstanceOf(AbortSignal);
     expect(init.body.length).toBeGreaterThan(payload.length);

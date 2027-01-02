@@ -1,17 +1,17 @@
-// Relé del control remoto de midterm: junta tu Mac y tu móvil en una «sala» sin abrir puertos.
+// Relay for midterm remote control: connects your Mac and phone in a "room" without opening ports.
 //
-// midterm (el «host») y el móvil abren un WebSocket hacia la sala. Todo lo que se dicen va
-// cifrado con una clave que solo ellos conocen (viaja en el QR, tras el `#`, que nunca llega aquí):
-// el relé solo ve bytes. Los mensajes de texto son del relé (quién está, avisos push); los
-// binarios, de ellos dos:
-//   host  → relé: [8 bytes: id del móvil o «********» para todos] + cifrado
-//   móvil → relé: cifrado                     relé → host: [8 bytes: id del móvil] + cifrado
+// midterm (the "host") and the phone each open a WebSocket to the room. Everything they exchange
+// is encrypted with a key only they know (shared via QR after `#`, which never reaches here):
+// the relay only sees opaque bytes. Text messages belong to the relay (presence, push alerts);
+// binary frames belong to the peers:
+//   host  → relay: [8 bytes: phone id or "********" for all] + ciphertext
+//   phone → relay: ciphertext                 relay → host: [8 bytes: phone id] + ciphertext
 //
-// La sala es un Durable Object con WebSockets que hibernan: mientras nadie habla, no gasta.
+// Each room is a Durable Object with hibernatable WebSockets: idle rooms incur no cost.
 //
-// Cualquiera puede abrir una sala (el relé no sabe quién es nadie), así que todo lo que cuesta
-// tiene tope: conexiones y tráfico por IP, y mensajes, bytes y escrituras por sala y día (las
-// cifras y su porqué, en policy.js y README.md).
+// Anyone can open a room (the relay is anonymous), so every billable resource is capped:
+// connections and traffic per IP, plus messages, bytes, and writes per room per day (see
+// policy.js and README.md for the numbers and rationale).
 
 import { DurableObject } from 'cloudflare:workers';
 import { b64url, sendPush, vapidKeys, validSub } from './push.js';
@@ -23,16 +23,16 @@ const PUSH_PER_MINUTE = 30;
 const ROOM_IDLE_TTL_MS = 30 * 24 * 3600 * 1000;
 const MAX_PUSH_DATA = 3800;
 const PUSH_DATA = /^[A-Za-z0-9_-]{39,3800}$/;
-// Una conexión apunta lo que lleva gastado en cada mensaje (en su `attachment`, que no se paga): la
-// sala puede hibernar después de cualquiera. Cada cuánto se lo cuenta a su IP, y cada cuánto lo
-// guarda la sala (que sí se paga: una fila).
+// Each connection tracks its spend on every message (in its `attachment`, which is free): the
+// room can hibernate after any message. How often it bills its IP, and how often the room
+// persists usage (which is billable: one row).
 const ACCOUNT_EVERY = 128;
-// Lo que cuenta a su IP un cambio de los avisos, que escribe varias filas.
+// How many units a notification change bills to its IP, since it writes multiple rows.
 const CHANGE_UNITS = 128;
 const SAVE_EVERY = 50_000;
-// Al cerrarse una conexión se pierde su `attachment`: si llevaba esto sin guardar, se guarda.
+// Closing a connection drops its `attachment`: flush to storage if at least this much is unsaved.
 const SAVE_ON_CLOSE = 1000;
-// Un mensaje grande cuenta a su IP como uno por cada trozo de este tamaño.
+// A large message bills its IP as one unit per chunk of this size.
 const UNIT_BYTES = 32 * 1024;
 const enc = new TextEncoder();
 
@@ -43,7 +43,7 @@ export default {
     if (!m) return url.pathname.startsWith('/ws/') ? new Response(null, { status: 404 }) : env.ASSETS.fetch(req);
     if (url.protocol !== 'https:' && !['127.0.0.1', 'localhost'].includes(url.hostname)) return new Response(null, { status: 403 });
     if (!roleFor(req, url)) return new Response(null, { status: 403 });
-    // Antes de despertar la sala: reconectar sin parar o abrir salas al azar se queda aquí.
+    // Before waking the room: reconnect storms or random room probing stop here.
     if (!(await allowed(env.CONNECTS, clientKey(req.headers.get('CF-Connecting-IP'))))) return tooMany();
     return env.ROOMS.get(env.ROOMS.idFromName(m[1])).fetch(req);
   },
@@ -53,11 +53,11 @@ export class Room extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.sockets = new WeakMap();
-    // Los latidos se contestan sin despertar la sala.
+    // Heartbeats are answered without waking the room.
     ctx.setWebSocketAutoResponse(new globalThis.WebSocketRequestResponsePair('ping', 'pong'));
     ctx.blockConcurrencyWhile(async () => {
       this.usage = today(await ctx.storage.get('usage'));
-      // Al despertar de la hibernación, lo que cada conexión tenía apuntado sin guardar.
+      // On wake from hibernation, recover unsaved usage recorded on each connection.
       for (const ws of ctx.getWebSockets()) {
         const me = this.me(ws);
         if (me?.day !== this.usage.day) continue;
@@ -67,7 +67,7 @@ export class Room extends DurableObject {
     });
   }
 
-  /** Lo que se sabe de una conexión. `save` lo deja apuntado para después de hibernar. */
+  /** Per-connection state. `save` persists it across hibernation. */
   me(ws) {
     let me = this.sockets.get(ws);
     if (!me) {
@@ -84,7 +84,7 @@ export class Room extends DurableObject {
     ws.serializeAttachment(saved);
   }
 
-  /** Cuenta un mensaje. false si la sala ya ha gastado lo de hoy. */
+  /** Accounts for a message. Returns false if the room has exhausted today's budget. */
   async spend(ws, me, size) {
     this.usage = today(this.usage);
     this.usage.messages++;
@@ -104,15 +104,15 @@ export class Room extends DurableObject {
     return !over;
   }
 
-  /** Se lo cuenta a su IP, sin esperar la respuesta: el mensaje siguiente adelantaría a este. */
+  /** Reports usage to the client's IP without awaiting: the next message would otherwise overtake this one. */
   charge(ws, me, units) {
     this.ctx.waitUntil(allowed(this.env.TRAFFIC, me.ip, units).then((ok) => ok || ws.close(1008, 'limit')));
   }
 
   /**
-   * Guarda lo gastado hoy, junto con `more`. Una vez cada `SAVE_EVERY` mensajes: nunca por mensaje.
-   * Lo que llevaba apuntado cada conexión ya va en la cuenta: al despertar se sumaría otra vez. Lo
-   * que falta por contar a su IP (`units`) sigue ahí.
+   * Persists today's usage along with `more`. Runs at most once per `SAVE_EVERY` messages, never
+   * per message. Unsaved per-connection counters are now folded in so waking won't double-count
+   * them, while unbilled IP `units` remain intact.
    */
   async checkpoint(more) {
     const saved = this.ctx.storage.put({ ...more, usage: this.usage }, { allowUnconfirmed: !more });
@@ -141,7 +141,7 @@ export class Room extends DurableObject {
     const id = role === 'host' ? 'host' : uniqueId(existingIds);
     const me = { role, id, visible: true, ip: clientKey(req.headers.get('CF-Connecting-IP')) };
     if (role === 'host') {
-      // Un solo Mac por sala: el nuevo (otra ventana de midterm, una reconexión) manda.
+      // Only one Mac per room: the newest connection (another midterm window or reconnect) wins.
       for (const old of this.ctx.getWebSockets('host')) {
         me.vapid ??= this.me(old)?.vapid;
         old.close(4001, 'replaced');
@@ -204,17 +204,17 @@ export class Room extends DurableObject {
       } else if (m.t === 'sub' && validSub(m.sub)) {
         const stored = await this.ctx.storage.get('vapid');
         if (this.host() == null && !stored) return;
-        // Antes de leer la lista: crear las claves no es una operación del almacenamiento, y otro
-        // móvil podría cambiarla mientras tanto.
+        // Before reading the list: generating keys is not a storage op, and another phone could
+        // mutate the list in the meantime.
         const vapid = stored ?? (await this.vapid());
         const subs = (await this.ctx.storage.get('subs')) ?? [];
         const { endpoint, keys } = m.sub;
-        // La web la repite en cada conexión: si no cambia nada, no se escribe nada.
+        // The web app resends the subscription on every connect: skip writes if nothing changed.
         if (!subs.some((s) => s.endpoint === endpoint && s.keys.p256dh === keys.p256dh && s.keys.auth === keys.auth)) {
           if (this.usage.changes >= DAY_LIMITS.changes) return;
           this.usage.changes++;
-          // `forget` y abrir otra sala ponen la cuenta de la sala a cero; la de su IP, no. Sin
-          // esperar: otro móvil podría cambiar la lista mientras tanto.
+          // `forget` and opening another room reset the room's counter, but not the IP's. Do not
+          // await: another phone could modify the list in the meantime.
           this.charge(ws, me, CHANGE_UNITS);
           const rest = subs.filter((s) => s.endpoint !== endpoint);
           rest.unshift({ endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth } });
@@ -239,19 +239,19 @@ export class Room extends DurableObject {
     }
   }
 
-  /** La clave de esta sala ya no vale: fuera los avisos de sus móviles. */
+  /** This room's key is no longer valid: wipe push subscriptions for its phones. */
   async forget(ws, me) {
     this.keys = null;
     me.vapid = undefined;
     this.save(ws, me);
-    // Sin avisos no hay nada que borrar: la cuenta del día no dice nada de nadie.
+    // Without subscriptions there is nothing to delete: daily usage reveals nothing about anyone.
     const stored = await this.ctx.storage.get(['vapid', 'subs']);
     if (!stored.size) return;
-    // Se cuenta a su IP, pero nunca se niega.
+    // Billed to the IP, but never refused.
     this.charge(ws, me, CHANGE_UNITS);
     await this.ctx.storage.deleteAll();
-    // Repetirlo no pone la cuenta a cero: si hoy ha gastado bastante, queda la cuenta (sin nada de
-    // sus móviles) hasta que acabe el día.
+    // Repeating `forget` does not reset the daily counter: if today's spend is significant, keep
+    // the usage record (with no phone data) until the day ends.
     if (this.usage.changes < 5 && this.usage.messages < SAVE_EVERY) return;
     await this.checkpoint();
     await this.ctx.storage.setAlarm(Date.now() + DAY_MS);
@@ -259,7 +259,7 @@ export class Room extends DurableObject {
 
   async webSocketClose(ws) {
     const me = this.me(ws);
-    // Lo que le faltaba por contar a su IP se iría con la conexión.
+    // Flush any remaining unbilled IP units before the connection disappears.
     if (me?.units) this.ctx.waitUntil(allowed(this.env.TRAFFIC, me.ip, me.units));
     if (me) me.units = 0;
     if (me?.day === this.usage.day && me.messages >= SAVE_ON_CLOSE) await this.saveUsage();
@@ -300,8 +300,8 @@ export class Room extends DurableObject {
   }
 
   /**
-   * Las claves con que se firman los avisos. Hasta que un móvil los activa (`sub`) solo van en la
-   * conexión del Mac: así las salas de paso, o las de quien prueba al azar, no escriben nada.
+   * Keys used to sign push notifications. Until a phone enables alerts (`sub`), they live only on
+   * the host connection so transient or randomly probed rooms never write to storage.
    */
   vapid() {
     this.keys ??= this.findVapid().catch((err) => {
@@ -326,8 +326,8 @@ export class Room extends DurableObject {
   }
 
   /**
-   * Lo guardado se borra tras un mes sin que entre nadie. Mover la alarma cuesta una escritura: como
-   * mucho, una al día.
+   * Stored data is deleted after a month with no activity. Moving the alarm costs one write, so
+   * update it at most once per day.
    */
   async keep() {
     const due = Date.now() + ROOM_IDLE_TTL_MS;
@@ -344,7 +344,7 @@ export class Room extends DurableObject {
     }
   }
 
-  /** Si cabe otro aviso este minuto (la cuenta vive en memoria: al hibernar empieza de cero). */
+  /** Whether another push fits in this minute (tracked in memory: resets on hibernation). */
   pushAllowed() {
     const now = Date.now();
     this.pushes = (this.pushes ?? []).filter((t) => now - t < 60_000);
@@ -353,7 +353,7 @@ export class Room extends DurableObject {
     return true;
   }
 
-  /** Aviso del Mac para los móviles que no están mirando (el contenido va cifrado por midterm). */
+  /** Alert from the Mac for phones not currently viewing (payload is encrypted by midterm). */
   async push(m) {
     if (this.phones().some((p) => p.visible)) return;
     const subs = (await this.ctx.storage.get('subs')) ?? [];
@@ -372,12 +372,12 @@ export class Room extends DurableObject {
           });
           if (status === 404 || status === 410) dead.push(sub.endpoint);
         } catch {
-          // Un fallo transitorio del proveedor no invalida la suscripción.
+          // A transient push provider error does not invalidate the subscription.
         }
       }),
     );
     if (dead.length) {
-      // Puede haber cambiado la lista (incluso un "forget") mientras se enviaban los avisos.
+      // The subscription list may have changed (including via "forget") while pushes were in flight.
       const current = await this.ctx.storage.get('subs');
       if (current) {
         const next = current.filter((s) => !dead.includes(s.endpoint));
@@ -403,6 +403,6 @@ function safeSend(ws, data) {
   try {
     ws.send(data);
   } catch {
-    // El WebSocket ya se cerró.
+    // WebSocket is already closed.
   }
 }

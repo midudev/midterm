@@ -32,6 +32,11 @@ impl Lang {
         Lang::ALL.iter().find(|(_, i, _)| *i == base).map_or(Lang::En, |(l, _, _)| *l)
     }
 
+    /// Its id in config.toml.
+    pub fn id(self) -> &'static str {
+        Lang::ALL.iter().find(|(l, _, _)| *l == self).map_or("en", |(_, i, _)| i)
+    }
+
     pub fn native_name(self) -> &'static str {
         Lang::ALL.iter().find(|(l, _, _)| *l == self).map_or("English", |(_, _, n)| n)
     }
@@ -94,11 +99,11 @@ macro_rules! strings {
     ($($key:ident => $en:literal, $es:literal;)*) => {
         /// A piece of UI text. Look it up with `t()` / `tf()`.
         #[derive(Clone, Copy, PartialEq, Eq)]
-        // En Linux no hay panel «Acerca de» (ni algunos textos de macOS).
+        // Linux has no "About" panel (nor some macOS-only strings).
         #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
         pub enum S { $($key),* }
 
-        // Evita generar un `match` de cientos de brazos y guardar todos los nombres de variantes.
+        // Avoids generating a `match` with hundreds of arms and storing all variant names.
         impl std::fmt::Debug for S {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.write_str(EN[*self as usize])
@@ -142,7 +147,7 @@ strings! {
     ActMaximizePane => "Maximize or restore pane", "Ampliar o restaurar el panel";
     ActFloatPane => "Float pane or put it back", "Hacer flotar el panel o devolverlo al mosaico";
     FloatNeedsAnother => "Another pane has to stay in the space", "Tiene que quedar otro panel en el espacio";
-    // Etiquetas de los botones de la cabecera de un panel.
+    // Tooltips for pane header buttons.
     PaneTipMaximize => "Maximize pane", "Ampliar panel";
     PaneTipRestore => "Restore pane", "Restaurar panel";
     PaneTipFloat => "Float pane", "Hacer flotar el panel";
@@ -691,7 +696,7 @@ strings! {
     StatsMonths => "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", "ene feb mar abr may jun jul ago sep oct nov dic";
     StatsDayLetters => "MTWTFSS", "LMXJVSD";
     StatsToday => "today", "hoy";
-    // «Nov 19» o «19 nov».
+    // "Nov 19" vs. "19 nov".
     StatsMonthFirst => "1", "0";
     StatsThousands => ",", ".";
     StatsDecimal => ".", ",";

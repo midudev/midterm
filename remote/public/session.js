@@ -1,7 +1,7 @@
-// Cada WebSocket y cada reconexión del equipo empieza con un saludo aleatorio.
-// El primer estado devuelve el saludo y el identificador de sesión elegido por el equipo.
+// Each WebSocket and each host reconnection starts with a random greeting.
+// The first state reply echoes the greeting and the session ID chosen by the host.
 export class Session {
-  /** `skew`: lo que le falta al reloj del móvil para ir con el del equipo, en milisegundos. */
+  /** `skew`: offset needed for the phone's clock to match the host's clock, in milliseconds. */
   constructor(phone, skew = 0) {
     this.phone = phone;
     this.skew = skew;
@@ -27,7 +27,7 @@ export class Session {
 
   accept(m) {
     if (!m || typeof m !== 'object' || !this.hello) return false;
-    // El equipo no acepta el saludo porque su hora es otra, y dice cuál.
+    // The host rejected the greeting because its clock differs, and reports its current time.
     if (m.t === 'clock' && m.hello === this.hello && !this.id) {
       if (Number.isSafeInteger(m.now)) this.late = m.now - Date.now();
       return false;
@@ -35,7 +35,7 @@ export class Session {
     if (m.hello !== this.hello || typeof m.session !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(m.session)) return false;
     if (!Number.isSafeInteger(m.seq) || m.seq <= this.received) return false;
     if (this.id && this.id !== m.session) return false;
-    // El equipo numera sin saltos: falta uno, y desde ahí no vale nada de esta sesión.
+    // The host numbers sequentially without gaps: a message is missing, so the rest of this session is invalid.
     if (this.broken || m.seq !== this.received + 1) {
       this.broken = true;
       return false;

@@ -1,9 +1,9 @@
-// Web Push sin dependencias: la firma VAPID (RFC 8292) y el cifrado aes128gcm (RFC 8291) con
-// WebCrypto. Lo que se manda ya va cifrado de punta a punta por midterm: aquí solo se envuelve
-// para el servicio de avisos del navegador (Apple, Google, Mozilla).
+// Zero-dependency Web Push: VAPID signing (RFC 8292) and aes128gcm encryption (RFC 8291) using
+// WebCrypto. Payloads are already end-to-end encrypted by midterm; this only wraps them for the
+// browser push service (Apple, Google, Mozilla).
 
 const enc = new TextEncoder();
-// RFC 8291 / 8188 con un solo registro de 4096 bytes: 86 de cabecera + 1 delimitador + 16 etiqueta.
+// RFC 8291 / 8188 single 4096-byte record: 86-byte header + 1-byte delimiter + 16-byte tag.
 export const MAX_PUSH_PAYLOAD = 4096 - 86 - 17;
 
 export function b64url(bytes) {
@@ -34,7 +34,7 @@ async function hkdf(salt, ikm, info, len) {
   return new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info }, key, len * 8));
 }
 
-/** Claves VAPID nuevas: `{ publicKey, privateJwk }` (la pública, en bruto y en base64url). */
+/** Fresh VAPID key pair: `{ publicKey, privateJwk }` (public key as raw base64url). */
 export async function vapidKeys() {
   const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
   const raw = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
@@ -47,14 +47,14 @@ async function vapidHeader(endpoint, vapid, subject) {
   const exp = Math.floor(Date.now() / 1000) + 12 * 3600;
   const claims = b64url(enc.encode(JSON.stringify({ aud, exp, sub: subject })));
   const key = await crypto.subtle.importKey('jwk', vapid.privateJwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
-  // WebCrypto firma en el formato r‖s de 64 bytes, que es justo el de JWS.
+  // WebCrypto signs in 64-byte raw r||s format, which is what JWS expects.
   const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, enc.encode(`${header}.${claims}`));
   return `vapid t=${header}.${claims}.${b64url(sig)}, k=${vapid.publicKey}`;
 }
 
 /**
- * Cifra `payload` para una suscripción (RFC 8291). `test` fija la sal y las claves del servidor
- * (solo para comprobarlo con los vectores del RFC).
+ * Encrypts `payload` for a push subscription (RFC 8291). `test` pins the salt and server keys
+ * (only for verifying against RFC test vectors).
  */
 export async function encryptPayload(sub, payload, test) {
   if (payload.byteLength > MAX_PUSH_PAYLOAD) throw new RangeError('Push payload too large');
@@ -68,7 +68,7 @@ export async function encryptPayload(sub, payload, test) {
   const salt = test?.salt ?? crypto.getRandomValues(new Uint8Array(16));
   const cek = await hkdf(salt, ikm, enc.encode('Content-Encoding: aes128gcm\0'), 16);
   const nonce = await hkdf(salt, ikm, enc.encode('Content-Encoding: nonce\0'), 12);
-  // Un solo registro: los datos y el delimitador 0x02 de último registro.
+  // Single record: payload followed by the 0x02 final-record delimiter.
   const plain = concat(payload, new Uint8Array([2]));
   const key = await crypto.subtle.importKey('raw', cek, 'AES-GCM', false, ['encrypt']);
   const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, plain));
@@ -77,8 +77,8 @@ export async function encryptPayload(sub, payload, test) {
 }
 
 /**
- * Manda un aviso. Devuelve el código HTTP del servicio (404 y 410: la suscripción ya no vale).
- * `topic` sustituye al aviso pendiente del mismo tema (uno por sesión).
+ * Sends a push notification. Returns the push service HTTP status (404/410: subscription expired).
+ * `topic` replaces any pending notification with the same topic (one per session).
  */
 export async function sendPush(sub, payload, { vapid, subject, topic, urgency = 'high', ttl = 3600 }) {
   if (!validSub(sub)) throw new TypeError('Invalid push subscription');
@@ -91,13 +91,13 @@ export async function sendPush(sub, payload, { vapid, subject, topic, urgency = 
     Urgency: urgency,
   };
   if (topic) headers.Topic = topic.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32);
-  // «manual» y no «error», que Workers rechaza sin llegar a salir. Tampoco sigue la redirección: el
-  // 3xx es un envío fallido más.
+  // Use "manual" rather than "error", which Workers rejects before sending. Redirects are still
+  // not followed: a 3xx is treated as another failed delivery.
   const res = await fetch(sub.endpoint, { method: 'POST', headers, body, redirect: 'manual', signal: AbortSignal.timeout(10000) });
   return res.status;
 }
 
-// Se valida también al enviar, por si la suscripción procede de una versión anterior.
+// Re-validated on send as well, in case the subscription came from an older version.
 const PUSH_HOSTS = ['fcm.googleapis.com', 'android.googleapis.com', 'push.services.mozilla.com', 'push.apple.com', 'notify.windows.com'];
 
 export function validSub(sub) {

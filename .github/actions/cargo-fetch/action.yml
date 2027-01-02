@@ -12,7 +12,7 @@ runs:
       run: |
         echo "home=${CARGO_HOME:-$HOME/.cargo}" >>"$GITHUB_OUTPUT"
         echo "lock=$(git hash-object Cargo.lock)" >>"$GITHUB_OUTPUT"
-    # Los crates, ya desempaquetados: en Windows `cargo fetch` tarda 10 s aunque no falte ninguno.
+    # Crates already unpacked: on Windows `cargo fetch` takes 10 s even when nothing is missing.
     - id: crates
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:

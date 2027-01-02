@@ -1,5 +1,5 @@
-//! Presentación Direct3D 12. Dos buffers por ventana, una cola directa compartida.
-//! Cada frame retiene sus texturas, descriptores y memoria de subida hasta su señal.
+//! Direct3D 12 presentation. Two buffers per window, one shared direct queue.
+//! Each frame retains its textures, descriptors, and upload memory until its fence signals.
 mod memory;
 mod pipeline;
 
@@ -48,7 +48,7 @@ struct Slot {
 
 impl Slot {
     fn new(device: &ID3D12Device) -> Result<Self> {
-        // SAFETY: un asignador y descriptores exclusivos del backbuffer.
+        // SAFETY: an allocator and descriptors exclusive to this backbuffer.
         unsafe {
             let allocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
             let heap = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
@@ -62,8 +62,8 @@ impl Slot {
     }
 }
 
-/// Lo que se dibuja en una ventana. Al perderse el dispositivo lo sueltan todas a la vez (`lose`):
-/// mientras quede una que lo sujete, Direct3D no da otro para el mismo adaptador.
+/// What is drawn in a window. On device loss all surfaces release it at once (`lose`):
+/// as long as one still holds it, Direct3D will not create another for the same adapter.
 pub struct Surface {
     live: Rc<RefCell<Option<Live>>>,
     name: String,
@@ -71,11 +71,11 @@ pub struct Surface {
 
 type Slots = RefCell<Vec<Weak<RefCell<Option<Live>>>>>;
 
-/// Suelta todas las superficies de un dispositivo perdido y pide que se repinten sus ventanas.
+/// Releases all surfaces of a lost device and requests a repaint of their windows.
 fn lose(shared: &Shared) {
     for live in shared.surfaces.take().iter().filter_map(Weak::upgrade) {
         let Some(live) = live.take() else { continue };
-        // SAFETY: la ventana sigue viva (`_window`); solo se marca para repintar.
+        // SAFETY: the window is still alive (`_window`); only marking it for repaint.
         let _ = unsafe { InvalidateRect(Some(live.hwnd), None, false) };
     }
 }
@@ -95,7 +95,7 @@ impl Surface {
         &self.name
     }
 
-    /// Falla si la superficie ya no vale: hay que soltarla y abrir otra.
+    /// Fails if the surface is no longer valid: drop it and open a new one.
     pub fn draw(
         &mut self,
         size: (u32, u32),
@@ -115,15 +115,15 @@ impl Surface {
         result
     }
 
-    /// Retira el dispositivo, como al actualizar el controlador. Para las pruebas: antes espera a que
-    /// acabe lo que haya en vuelo, porque el emulado (WARP) lo sigue haciendo después de retirarlo y se
-    /// cae al soltar sus recursos.
+    /// Removes the device, as during a driver update. For tests: waits for in-flight work to finish
+    /// first, because the software adapter (WARP) keeps running it after removal and crashes when its
+    /// resources are released.
     #[doc(hidden)]
     pub fn remove_device(&self) -> Result<()> {
         let mut slot = self.live.borrow_mut();
         let live = slot.as_mut().ok_or(DXGI_ERROR_DEVICE_REMOVED)?;
         live.finish()?;
-        // SAFETY: dispositivo vivo y sin trabajo; sus señales pasan a UINT64_MAX.
+        // SAFETY: live device with no in-flight work; its fences transition to UINT64_MAX.
         unsafe { live.shared.device.cast::<ID3D12Device5>()?.RemoveDevice() };
         Ok(())
     }
@@ -140,7 +140,7 @@ struct Live {
     cmd: ID3D12GraphicsCommandList,
     fence: ID3D12Fence,
     last: u64,
-    // El HWND debe sobrevivir a DXGI.
+    // The HWND must outlive DXGI.
     _window: Arc<dyn HasWindowHandle>,
 }
 
@@ -153,7 +153,7 @@ impl Live {
         let shared = Shared::get(software)?;
         let device = &shared.device;
         let slots = [Slot::new(device)?, Slot::new(device)?];
-        // SAFETY: ventana viva, cola de este dispositivo y listas sin trabajo en vuelo.
+        // SAFETY: live window, queue from this device, and lists with no in-flight work.
         unsafe {
             let cmd: ID3D12GraphicsCommandList =
                 device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &slots[0].allocator, None)?;
@@ -200,18 +200,18 @@ impl Live {
         }
     }
 
-    /// Espera a que acabe todo, también de presentarse: la señal de cada frame va antes de
-    /// `Present`, que sigue usando la cola y los buffers de la ventana.
+    /// Waits for all work to finish, including presentation: each frame's fence is signaled before
+    /// `Present`, which continues using the queue and the window's buffers.
     fn finish(&mut self) -> Result<()> {
-        // SAFETY: cola y señal de este dispositivo.
+        // SAFETY: queue and fence belong to this device.
         unsafe { self.shared.queue.Signal(&self.fence, self.last + 1)? };
         self.last += 1;
         self.wait(self.last)
     }
 
     fn wait(&self, value: u64) -> Result<()> {
-        // SAFETY: sin evento, SetEventOnCompletion espera de forma síncrona. Un
-        // dispositivo retirado señala UINT64_MAX y se descarta la superficie.
+        // SAFETY: with no event handle, SetEventOnCompletion waits synchronously. A
+        // removed device signals UINT64_MAX and the surface is discarded.
         unsafe {
             let done = self.fence.GetCompletedValue();
             if done == u64::MAX {
@@ -237,8 +237,8 @@ impl Live {
     ) -> Result<()> {
         let (width, height) = size;
         check_size(width as usize, height as usize)?;
-        // SAFETY: los buffers de presentación solo se toman prestados en draw. Antes
-        // de redimensionar ya no queda ninguna referencia de frames anteriores.
+        // SAFETY: swapchain buffers are only borrowed inside draw. Before
+        // resizing, no references from previous frames remain.
         let (index, back) = unsafe {
             if self.size != size {
                 self.finish()?;
@@ -276,8 +276,8 @@ impl Live {
         };
 
         let cmd = &self.cmd;
-        // SAFETY: esta ranura acaba de completar su señal. Los recursos se retienen en
-        // la ranura aunque otra ventana o el siguiente frame reemplacen las texturas.
+        // SAFETY: this slot just completed its fence. Resources are retained in
+        // the slot even if another window or the next frame replaces the textures.
         unsafe {
             slot.allocator.Reset()?;
             cmd.Reset(&slot.allocator, None)?;

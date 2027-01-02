@@ -1,10 +1,10 @@
-//! Pantalla de inicio: lo primero que se ve al abrir midterm. En vez del prompt de la shell, una
-//! caja para pedirle algo a un agente (Claude Code, Codex, Grok…) en la carpeta del proyecto.
-//! Al enviarlo, el panel pasa a ser el terminal con el agente en marcha; «o abre una terminal»
-//! enseña la shell que ya esperaba debajo.
+//! Home screen: the first thing shown when opening midterm. Instead of a shell prompt, it offers
+//! an input box to ask an agent (Claude Code, Codex, Grok…) in the project folder. On submit, the
+//! pane turns into the terminal running the agent; "or open a terminal" reveals the shell already
+//! waiting underneath.
 //!
-//! Como los paneles inteligentes, este módulo es solo la vista y la edición del texto: lo que
-//! hay que hacer vuelve como `Intent` y lo hace la App (`app/homeglue.rs`).
+//! Like smart panes, this module handles only the view and text editing: actions are returned as
+//! an `Intent` and executed by the App (`app/homeglue.rs`).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -28,19 +28,19 @@ use crate::models::{self, ModelOption};
 use crate::renderer::{L_CURSOR, L_TERM, L_TOP};
 use crate::voice::Phase as VoicePhase;
 
-/// Cómo recibe cada agente el primer mensaje de una sesión interactiva.
+/// How each agent receives the initial prompt for an interactive session.
 #[derive(Clone, Copy)]
 enum PromptArg {
-    /// `claude 'mensaje'`
+    /// `claude 'message'`
     Positional,
-    /// `gemini -i 'mensaje'`
+    /// `gemini -i 'message'`
     Flag(&'static str),
 }
 
-/// Cómo recibe cada agente el modelo elegido en modo interactivo.
+/// How each agent receives the chosen model in interactive mode.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ModelFlag {
-    /// El CLI no acepta `--model` en modo interactivo.
+    /// The CLI does not accept `--model` in interactive mode.
     None,
     /// `--model 'id'`
     Space(&'static str),
@@ -48,14 +48,14 @@ enum ModelFlag {
     Equals(&'static str),
 }
 
-/// Cómo se abre cada agente (comprobado con el `--help` de cada uno).
+/// How each agent is launched (verified against each CLI's `--help`).
 struct Launcher {
     agent: Agent,
     bin: &'static str,
     prompt: PromptArg,
-    /// Opción para que actúe sin pedir permiso.
+    /// Flag to run without asking for approval.
     full: &'static str,
-    /// Opción para elegir el modelo, si el modo interactivo la admite.
+    /// Flag to select the model, if supported in interactive mode.
     model: ModelFlag,
 }
 
@@ -119,7 +119,7 @@ const LAUNCHERS: &[Launcher] = &[
 ];
 
 impl Launcher {
-    /// La orden para la shell: el agente, sus opciones y el mensaje (si hay).
+    /// Shell command to launch the agent with its flags and prompt (if any).
     fn command(&self, prompt: &str, full: bool, model: Option<&str>, shell: &str) -> String {
         #[cfg(windows)]
         let through_ps = shell == "cmd"
@@ -166,8 +166,8 @@ impl Launcher {
             cmd.push(' ');
             cmd.push_str(&quote_arg(prompt));
         }
-        // CMD expande % e ! incluso dentro de comillas. Al necesitar expresiones
-        // para datos multilínea, los únicos tokens variables son cadenas Base64.
+        // CMD expands % and ! even inside quotes. When expressions are needed for
+        // multiline data, the only variable tokens are Base64 strings.
         #[cfg(windows)]
         if through_ps {
             let ps = platform::system32().join(r"WindowsPowerShell\v1.0\powershell.exe");
@@ -177,9 +177,9 @@ impl Launcher {
     }
 }
 
-/// El mensaje como un solo argumento de la shell. Con saltos de línea (o tabuladores) va como
-/// `$'…'`: así la orden entera es una sola línea y la shell no se queda esperando el resto. fish no
-/// lo tiene: ahí `\n` y `\t` van fuera de las comillas.
+/// Quotes the prompt as a single shell argument. With newlines or tabs, uses `$'…'` so the whole
+/// command stays on one line and the shell doesn't wait for continuation. fish lacks `$'…'`, so
+/// `\n` and `\t` are placed outside quotes there.
 fn quote(s: &str, shell: &str) -> String {
     if !s.chars().any(|c| c.is_control()) {
         crate::input::quoted(s)
@@ -203,8 +203,8 @@ fn quote(s: &str, shell: &str) -> String {
     }
 }
 
-/// Carpetas donde suelen estar los agentes. La app abierta desde el Dock no tiene el `PATH` de
-/// la shell, así que además del suyo se miran las de los instaladores habituales.
+/// Directories where agent binaries are usually installed. Launching from the Dock does not inherit
+/// the shell's `PATH`, so common installer locations are checked as well.
 pub(crate) fn bin_dirs() -> Vec<PathBuf> {
     let home = config::home_dir();
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
@@ -237,8 +237,8 @@ pub(crate) fn bin_dirs() -> Vec<PathBuf> {
     if let Ok(rd) = std::fs::read_dir(home.join(".nvm/versions/node")) {
         dirs.extend(rd.flatten().map(|e| e.path().join("bin")));
     }
-    // La versión por defecto de fnm, en su carpeta según la configuración (`FNM_DIR`, XDG o la
-    // de macOS).
+    dirs.extend(version_managers(&home, |k| std::env::var_os(k).map(PathBuf::from)));
+    // fnm's default version, in its configured directory (`FNM_DIR`, XDG, or macOS default).
     let fnm = std::env::var_os("FNM_DIR").map(PathBuf::from);
     for d in
         fnm.into_iter().chain([".local/share/fnm", "Library/Application Support/fnm", ".fnm"].map(|d| home.join(d)))
@@ -248,7 +248,33 @@ pub(crate) fn bin_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// PATH para ejecutar los agentes desde la interfaz, también al abrir desde el Dock.
+/// Executable directories for mise, asdf, and Nix (including home-manager, nix-darwin, and NixOS).
+fn version_managers(home: &Path, var: impl Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
+    let dir = |k: &str| var(k).filter(|d| d.is_absolute());
+    #[cfg(windows)]
+    let data = dir("LOCALAPPDATA").unwrap_or_else(|| home.join("AppData/Local"));
+    #[cfg(unix)]
+    let data = dir("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"));
+    let mise = dir("MISE_DATA_DIR").unwrap_or_else(|| data.join("mise"));
+    #[cfg(windows)]
+    return vec![mise.join("shims")];
+    #[cfg(unix)]
+    {
+        let asdf = dir("ASDF_DATA_DIR").unwrap_or_else(|| home.join(".asdf"));
+        let mut dirs = vec![mise.join("shims"), asdf.join("shims"), home.join(".nix-profile/bin")];
+        // Nix profile with `use-xdg-base-directories`.
+        let state = dir("XDG_STATE_HOME").unwrap_or_else(|| home.join(".local/state"));
+        dirs.push(state.join("nix/profile/bin"));
+        if let Some(user) = home.file_name() {
+            dirs.push(Path::new("/etc/profiles/per-user").join(user).join("bin"));
+        }
+        dirs.push("/run/current-system/sw/bin".into());
+        dirs.push("/nix/var/nix/profiles/default/bin".into());
+        dirs
+    }
+}
+
+/// PATH for launching agents from the UI, including when opened from the Dock.
 pub(crate) fn agent_path(dirs: &[PathBuf]) -> std::ffi::OsString {
     let paths = dirs.iter().map(PathBuf::as_path);
     #[cfg(unix)]
@@ -274,7 +300,7 @@ pub(crate) fn is_exec(p: &Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-/// Lee un fichero pequeño y regular sin bloquear el hilo de interfaz (ni FIFOs ni /dev/zero).
+/// Reads a small regular file without blocking the UI thread (ignoring FIFOs and `/dev/zero`).
 fn read_small_regular(path: &Path) -> Option<String> {
     use std::io::Read;
     const LIMIT: u64 = 4096;
@@ -298,15 +324,15 @@ fn read_small_regular(path: &Path) -> Option<String> {
     String::from_utf8(buf).ok()
 }
 
-/// La rama de git de la carpeta (o el commit, abreviado, si no hay rama), leyendo `.git/HEAD`:
-/// sin lanzar git, que la pantalla se dibuja ya.
+/// Current git branch for the directory (or abbreviated commit hash if detached), read directly from
+/// `.git/HEAD` without spawning git so the screen draws immediately.
 fn git_branch(dir: &Path) -> Option<String> {
     for p in dir.ancestors() {
         let git = p.join(".git");
         let head = if git.is_dir() {
             git.join("HEAD")
         } else if git.is_file() {
-            // Un worktree: `.git` es un fichero que dice dónde está su carpeta de git.
+            // A worktree: `.git` is a file pointing to its git directory.
             let s = read_small_regular(&git)?;
             let gd = PathBuf::from(s.trim().strip_prefix("gitdir:")?.trim());
             if gd.is_absolute() { gd } else { p.join(gd) }.join("HEAD")
@@ -323,14 +349,14 @@ fn git_branch(dir: &Path) -> Option<String> {
     None
 }
 
-/// Lo que se recuerda entre sesiones: el agente elegido y si actúa sin pedir permiso.
+/// Persisted preferences across sessions: chosen agent and full-access flag.
 fn prefs_path() -> PathBuf {
     config::data_dir().join("home")
 }
 
-/// Lo que enseña el selector de modelos de `agent`: los `models::MENU_MAX` más importantes de
-/// `list` y, aunque no lo sea, el que ya se eligió (para que siga con su nombre y su marca).
-/// Antigravity, no: su lista ya llega recortada a Gemini 4 y se enseñan todos sus esfuerzos.
+/// Models shown in the picker for `agent`: the top `models::MENU_MAX` from `list`, plus whichever
+/// model is currently selected (so it keeps its label and checkmark). Antigravity is excluded since
+/// its list is already trimmed to Gemini 4 and all its effort tiers are shown.
 fn menu_models(agent: Agent, list: &[ModelOption], selected: &HashMap<String, String>) -> Vec<ModelOption> {
     if agent == Agent::Antigravity {
         return list.to_vec();
@@ -356,10 +382,10 @@ fn load_prefs() -> (Option<String>, bool, HashMap<String, String>) {
     (get("agent").map(str::to_string), get("full") == Some("1"), models)
 }
 
-/// Carpetas recientes que se recuerdan.
+/// Maximum number of recent folders remembered.
 const RECENT_MAX: usize = 10;
 
-/// Las carpetas en las que se ha trabajado, la última primero: una ruta por línea.
+/// Previously used folders, most recent first: one path per line.
 fn recent_path() -> PathBuf {
     config::data_dir().join("recent")
 }
@@ -368,20 +394,20 @@ fn parse_recent(s: &str) -> Vec<PathBuf> {
     s.lines().map(PathBuf::from).filter(|p| p.is_absolute()).collect()
 }
 
-/// `dir` pasa a ser la más reciente (sin repetirla y sin pasar de `RECENT_MAX`).
+/// Moves `dir` to the front as most recent (deduplicated and capped at `RECENT_MAX`).
 fn push_recent(list: &mut Vec<PathBuf>, dir: &Path) {
     list.retain(|p| p != dir);
     list.insert(0, dir.to_path_buf());
     list.truncate(RECENT_MAX);
 }
 
-/// Las carpetas recientes, la última primero. Puede que alguna ya no exista.
+/// Recent folders, most recent first. Some may no longer exist.
 pub fn recent_folders() -> Vec<PathBuf> {
     parse_recent(&std::fs::read_to_string(recent_path()).unwrap_or_default())
 }
 
-/// Se ha trabajado en `dir`: sube al principio de las recientes. La home no se guarda: el menú
-/// la ofrece siempre, al final.
+/// Records `dir` as the most recently used folder. The home directory is not stored since the menu
+/// always offers it at the end.
 pub fn remember_folder(dir: &Path) {
     if !dir.is_absolute() || dir == config::home_dir() || dir.to_str().is_none_or(|s| s.contains('\n')) {
         return;
@@ -392,9 +418,9 @@ pub fn remember_folder(dir: &Path) {
     let _ = crate::os::write_private_cache(&recent_path(), body.as_bytes());
 }
 
-/// Si el texto lleva un salto de línea o no cabe en una línea, ¿por dónde se parte? Devuelve el
-/// principio y el fin (sin el salto) de cada línea. Se parte por el último espacio que quepa; una
-/// palabra más larga que la línea, por donde llegue.
+/// Word-wraps `s` at explicit newlines or when exceeding `width`. Returns `(start, end)` byte
+/// ranges (excluding `\n`) for each line. Breaks at the last fitting space; words wider than
+/// `width` are broken where they overflow.
 pub fn wrap(fonts: &Fonts, s: &str, width: f32, style: u8) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut para = 0;
@@ -426,8 +452,8 @@ pub fn wrap(fonts: &Fonts, s: &str, width: f32, style: u8) -> Vec<(usize, usize)
     }
 }
 
-/// Línea (de `wrap`) en la que está la posición `i`: al partir por un espacio, la posición del
-/// corte es el principio de la siguiente.
+/// Line index (from `wrap`) containing byte offset `i`: when wrapped at a space, the break offset
+/// belongs to the start of the next line.
 fn line_of(lines: &[(usize, usize)], i: usize) -> usize {
     lines.iter().rposition(|&(s, _)| s <= i).unwrap_or(0)
 }
@@ -460,27 +486,26 @@ fn word_right(s: &str, mut i: usize) -> usize {
     i
 }
 
-/// Lo que la App tiene que hacer tras un evento de la pantalla.
+/// Action the App needs to perform after a home screen event.
 #[derive(Debug, PartialEq)]
 pub enum Intent {
     None,
     Redraw,
-    /// Abrir el agente: la orden para la shell, en la carpeta de la pantalla.
+    /// Launch the agent: run its command in the shell in the current directory.
     Launch,
-    /// Quitar la pantalla y dejar la shell que hay debajo.
+    /// Dismiss the home screen and reveal the underlying shell.
     Terminal,
-    /// Elegir ficheros: sus rutas se añaden al mensaje (`add_paths`).
+    /// Pick files: their paths are appended to the prompt (`add_paths`).
     Attach,
-    /// Empezar a dictar por voz o, si ya se está dictando, parar (`voice_begin`…).
+    /// Start voice dictation, or stop if already dictating (`voice_begin`…).
     Dictate,
-    /// Ha abierto el menú de carpetas: hay que darle las recientes y las de los paneles abiertos
-    /// (`set_projects`).
+    /// Folder menu opened: populate it with recent folders and open panes' cwds (`set_projects`).
     FolderMenu,
-    /// Hay que refrescar los modelos del agente en segundo plano (si usa subcomando CLI).
+    /// Refresh the agent's model list in the background (if fetched via CLI subcommand).
     LoadModels(Agent),
-    /// Elegir otra carpeta en el diálogo de macOS.
+    /// Open the macOS folder picker dialog.
     ChooseFolder,
-    /// Trabajar en otra carpeta: la shell de debajo se abre de nuevo allí (`set_cwd`).
+    /// Switch working directory: restart the underlying shell there (`set_cwd`).
     Cd(PathBuf),
     Copy(String),
 }
@@ -493,12 +518,12 @@ enum Hit {
     Mic,
     Agent,
     Model,
-    /// El logo del agente, que hace de prompt: también abre el menú de agentes.
+    /// The agent logo acting as the prompt: also opens the agent menu.
     Logo,
     Send,
     Folder,
     Access,
-    /// El fondo de un menú abierto (no deja pasar el clic) y cada opción.
+    /// Background of an open menu (blocks click-through) and each menu item.
     Menu,
     Item(usize),
 }
@@ -510,8 +535,8 @@ enum Menu {
     Folder,
 }
 
-/// Una línea del texto tal como se dibujó: su principio, su fin, su arriba en pantalla y la x de
-/// cada posición (para el ratón y ↑ ↓).
+/// A laid-out line of text: byte start, byte end, top y on screen, and x positions of each
+/// character boundary (for mouse hit-testing and ↑ / ↓ navigation).
 struct Line {
     start: usize,
     end: usize,
@@ -519,40 +544,39 @@ struct Line {
     xs: Vec<(usize, f32)>,
 }
 
-/// El mensaje se escribe en grande mientras ocupe estas líneas; más largo, a tamaño de lectura.
+/// Prompt uses hero font size up to this many lines; beyond that, body font size.
 const BIG_LINES: usize = 2;
-/// Líneas que se ven del mensaje a tamaño de lectura, como mucho (luego se desplaza).
+/// Maximum visible lines of the prompt at body size before scrolling.
 const MAX_LINES: usize = 10;
 
-/// La letra de la pantalla: la del sistema y, para el mensaje corto, la del título.
+/// Home screen fonts: system UI font and, for short prompts, hero title size.
 const BODY: u8 = font::UI;
 const HERO: u8 = font::UI | font::HERO;
 
-/// Lo que tarda la vista en deslizarse hasta el cursor (o lo que pide la rueda de un ratón).
+/// Duration of smooth scroll glide to the cursor (or from a notched scroll wheel).
 const GLIDE_MS: u64 = 160;
-/// Un paso de las animaciones (120 Hz).
+/// Animation step interval (120 Hz).
 const FRAME_MS: u64 = 8;
-/// La barra de desplazamiento se ve un momento tras moverse y luego se desvanece (como la de
-/// los terminales).
+/// Scrollbar stays visible briefly after scrolling, then fades out (matching terminals).
 const BAR_HOLD_MS: u64 = 700;
 const BAR_FADE_MS: u64 = 220;
 
-/// Un paso de la animación del botón del micrófono mientras se dicta (30 Hz: el nivel de la voz
-/// no necesita más y cada frame cuesta).
+/// Animation step for the mic button while dictating (30 Hz: voice level needs no faster and
+/// each frame has a cost).
 const VOICE_FRAME_MS: u64 = 33;
 
-/// El dictado por voz en marcha: dónde va lo dictado y cómo se dibuja el micrófono.
+/// Active voice dictation state: where transcribed text lives and how to animate the mic.
 struct Dictation {
     phase: VoicePhase,
     since: Instant,
-    /// El nivel del micrófono (los bits de un `f32` de 0 a 1), que deja el hilo del audio.
+    /// Microphone level (`f32` bits in 0..=1), written by the audio thread.
     level: Arc<AtomicU32>,
-    /// Lo dictado ocupa `text[at..at + len]`, con los espacios que lo separan de lo de alrededor.
+    /// Dictated text spans `text[at..at + len]`, including separating spaces around it.
     at: usize,
     len: usize,
 }
 
-/// La vista deslizándose sola de `from` a `to` (en píxeles), desde `start`.
+/// Smoothly gliding scroll view from `from` to `to` (in pixels), starting at `start`.
 #[derive(Clone, Copy)]
 struct Glide {
     from: f32,
@@ -562,16 +586,16 @@ struct Glide {
 
 pub struct Home {
     text: String,
-    /// Posición del cursor (en bytes, siempre en el límite de un carácter).
+    /// Caret position (byte offset, always on a char boundary).
     cursor: usize,
-    /// Todo el texto seleccionado (⌘A): lo siguiente que se escriba lo sustituye.
+    /// All text selected (⌘A): the next input replaces it.
     all: bool,
     cwd: PathBuf,
     branch: Option<String>,
-    /// Agentes instalados (índices de `LAUNCHERS`) y el elegido.
+    /// Installed agents (indices into `LAUNCHERS`) and the selected one.
     agents: Vec<usize>,
     agent: usize,
-    /// Modelos disponibles por agente y modelo elegido por binario (`None` = por defecto).
+    /// Available models per agent and selected model per binary (`None` = default).
     models: HashMap<Agent, Vec<ModelOption>>,
     selected_models: HashMap<String, String>,
     models_loading: HashSet<Agent>,
@@ -585,21 +609,21 @@ pub struct Home {
     hits: Vec<(Rect, Hit)>,
     hover: Option<Hit>,
     lines: Vec<Line>,
-    /// Cuánto se ha subido el mensaje, en píxeles, y la animación que lo mueve, si la hay.
+    /// Current vertical scroll offset in pixels and active glide animation, if any.
     scroll: f32,
     glide: Option<Glide>,
-    /// Lo que mide el mensaje entero, lo que se ve de él y una línea, del último dibujo.
+    /// Full content height, viewport height, and single-line height from the last draw.
     content_h: f32,
     view_h: f32,
     line_h: f32,
-    /// El cursor y el largo del texto del último dibujo: si cambian, la vista va al cursor; si
-    /// no, se queda donde la deje la rueda.
+    /// Caret offset and text length from the last draw: if they change, scroll follows the caret;
+    /// otherwise it stays where the scroll wheel left it.
     seen: (usize, usize),
-    /// Cuándo se movió con la rueda (o entró el ratón): la barra se ve un momento.
+    /// Timestamp of last scroll or mouse enter: keeps the scrollbar visible briefly.
     scrolled_at: Option<Instant>,
-    /// Columna (x) que se mantiene al subir y bajar de línea.
+    /// Preferred x column preserved across vertical arrow movement.
     goal_x: Option<f32>,
-    /// Botones de los menús, para colgarlos de ellos, y si el de agentes se abrió desde el logo.
+    /// Menu anchor rects, plus whether the agent menu was opened from the logo.
     agent_chip: Rect,
     model_chip: Rect,
     folder_chip: Rect,
@@ -613,12 +637,12 @@ impl Home {
         let dirs = bin_dirs();
         let mut agents: Vec<usize> =
             (0..LAUNCHERS.len()).filter(|&i| find_bin(&dirs, LAUNCHERS[i].bin).is_some()).collect();
-        // Si no se encuentra ninguno (instalado en otro sitio), se ofrecen todos: la shell sabrá.
+        // If none are found (installed elsewhere), offer all of them and let the shell resolve them.
         if agents.is_empty() {
             agents = (0..LAUNCHERS.len()).collect();
         }
         let (saved, full, selected_models) = load_prefs();
-        // Cursor Agent pasó a ser Grok Build: quien lo tenía elegido sigue con él.
+        // Cursor Agent was renamed to Grok Build: keep existing selections working.
         let saved = saved.map(|b| if b == "cursor-agent" { "grok".to_string() } else { b });
         let agent = saved.and_then(|b| agents.iter().copied().find(|&i| LAUNCHERS[i].bin == b)).unwrap_or(agents[0]);
         let mut models = HashMap::new();
@@ -744,7 +768,7 @@ impl Home {
         }
     }
 
-    /// Nombre del proyecto para el título: la carpeta, salvo que sea la home (o la raíz).
+    /// Project name for the placeholder title: folder name unless it is home or filesystem root.
     fn project(&self) -> Option<String> {
         if self.cwd == config::home_dir() || self.cwd.parent().is_none() {
             return None;
@@ -752,7 +776,7 @@ impl Home {
         self.cwd.file_name().map(|n| n.to_string_lossy().into_owned())
     }
 
-    /// La orden que abre el agente elegido con lo escrito.
+    /// Shell command that launches the selected agent with the current prompt.
     pub fn launch_command(&self, shell: &str) -> String {
         LAUNCHERS[self.agent].command(self.text.trim(), self.full, self.current_model_id(), shell)
     }
@@ -761,21 +785,21 @@ impl Home {
         Intent::Launch
     }
 
-    /// Dónde está el cursor del mensaje (y cuánto texto hay), si se ve: con todo seleccionado
-    /// no hay. Si cambia, el parpadeo vuelve a empezar visible.
+    /// Caret position and text length if visible (hidden when all text is selected).
+    /// When this changes, the blink cycle resets to visible.
     pub fn caret(&self) -> Option<(usize, usize)> {
         (!self.all).then_some((self.cursor, self.text.len()))
     }
 
-    /// Sin mensaje escrito ni dictado en marcha.
+    /// True when no prompt text has been entered and dictation is not active.
     pub fn is_empty(&self) -> bool {
         self.text.trim().is_empty() && !self.dictating()
     }
 
-    // ───────────────────────── Dictado ─────────────────────────
+    // ───────────────────────── Dictation ─────────────────────────
 
-    /// Empieza a dictar: lo que se diga irá donde está el cursor (o sustituirá a todo, si está
-    /// seleccionado, como lo que se escribe).
+    /// Starts dictating: spoken text inserts at the caret (or replaces everything if all is
+    /// selected, just like typing).
     pub fn voice_begin(&mut self, level: Arc<AtomicU32>) {
         if self.all {
             self.text.clear();
@@ -793,8 +817,8 @@ impl Home {
         }
     }
 
-    /// Todo lo dictado hasta ahora (sustituye a lo de antes), separado por espacios de lo que
-    /// haya alrededor. El cursor queda al final de lo dictado.
+    /// Full text dictated so far (replaces the previous partial), spaced from surrounding text.
+    /// Leaves the caret at the end of the dictated text.
     pub fn voice_text(&mut self, said: &str) {
         let Some(d) = self.dictation.as_mut() else { return };
         let said: String = said.chars().filter(|c| !c.is_control()).collect();
@@ -815,7 +839,7 @@ impl Home {
         self.goal_x = None;
     }
 
-    /// Se ha dejado de dictar: lo dictado ya es texto normal.
+    /// Dictation finished: dictated text becomes regular text.
     pub fn voice_end(&mut self) {
         self.dictation = None;
     }
@@ -824,12 +848,12 @@ impl Home {
         self.dictation.is_some()
     }
 
-    /// El botón del micrófono está en `x, y` (pulsarlo no corta el dictado: lo para él).
+    /// Whether `(x, y)` hits the mic button (clicking it stops dictation rather than cancelling).
     pub fn mic_at(&self, x: f32, y: f32) -> bool {
         self.menu.is_none() && self.hit_at(x, y) == Some(Hit::Mic)
     }
 
-    /// Lo dictado, sin los espacios de alrededor (para subrayarlo mientras se oye).
+    /// Dictated byte range without surrounding spaces (for underlining while listening).
     fn dictated(&self) -> Option<(usize, usize)> {
         let d = self.dictation.as_ref().filter(|d| d.len > 0)?;
         let s = &self.text[d.at..d.at + d.len];
@@ -838,9 +862,9 @@ impl Home {
         Some((d.at + lead, d.at + d.len - trail)).filter(|(a, b)| a < b)
     }
 
-    // ───────────────────────── Edición ─────────────────────────
+    // ───────────────────────── Editing ─────────────────────────
 
-    /// Texto escrito, pegado o dictado.
+    /// Typed, pasted, or dictated text.
     pub fn insert(&mut self, s: &str) {
         let s: String = s.chars().filter(|c| !c.is_control() || *c == '\n' || *c == '\t').collect();
         let s = s.replace('\t', "    ");
@@ -854,8 +878,8 @@ impl Home {
         self.goal_x = None;
     }
 
-    /// Ficheros adjuntos: sus rutas con `@` (relativas a la carpeta si están dentro), como las
-    /// menciona Claude Code.
+    /// Attached files: paths prefixed with `@` (relative to cwd if inside it), matching Claude
+    /// Code's mention syntax.
     pub fn add_paths(&mut self, paths: &[PathBuf]) {
         let mut s = String::new();
         if self.cursor > 0 && !self.text[..self.cursor].ends_with([' ', '\n']) {
@@ -873,7 +897,7 @@ impl Home {
         self.insert(&s);
     }
 
-    /// Con todo seleccionado, borra todo: true si lo ha hecho.
+    /// If all text is selected, clears it and returns `true`.
     fn take_all(&mut self) -> bool {
         if !std::mem::take(&mut self.all) {
             return false;
@@ -897,7 +921,7 @@ impl Home {
         Intent::Redraw
     }
 
-    /// Las líneas dibujadas, si siguen valiendo para el texto de ahora.
+    /// Laid-out lines if they are still valid for the current text.
     fn laid(&self) -> Option<&[Line]> {
         let last = self.lines.last()?;
         (last.end <= self.text.len() && self.lines.iter().all(|l| self.text.is_char_boundary(l.start)))
@@ -917,7 +941,7 @@ impl Home {
         line.xs.iter().min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs())).map_or(line.start, |(p, _)| *p)
     }
 
-    /// Principio o fin de la línea (la que se ve) del cursor.
+    /// Start or end of the caret's visual line.
     fn line_edge(&self, end: bool) -> usize {
         match self.line_index(self.cursor).and_then(|i| self.laid().map(|l| &l[i])) {
             Some(l) if end => l.end,
@@ -943,7 +967,7 @@ impl Home {
         Intent::Redraw
     }
 
-    // ───────────────────────── Teclado ─────────────────────────
+    // ───────────────────────── Keyboard ─────────────────────────
 
     pub fn key(&mut self, ev: &KeyEvent, mods: ModifiersState) -> Intent {
         if self.menu.is_some() {
@@ -1000,7 +1024,7 @@ impl Home {
             Some(NamedKey::ArrowDown) => return self.vertical(true),
             Some(NamedKey::Home) => return self.move_to(self.line_edge(false)),
             Some(NamedKey::End) => return self.move_to(self.line_edge(true)),
-            // ⇥ cambia de agente (⇧⇥, hacia atrás).
+            // ⇥ switches agent (⇧⇥ cycles backward).
             Some(NamedKey::Tab) => {
                 let n = self.agents.len();
                 let i = self.agents.iter().position(|&a| a == self.agent).unwrap_or(0);
@@ -1016,7 +1040,7 @@ impl Home {
             _ => {},
         }
         if ctrl {
-            // Los atajos de edición de la shell (emacs).
+            // Shell (emacs-style) editing shortcuts.
             let c = match ev.key_without_modifiers().as_ref() {
                 Key::Character(c) => c.to_lowercase(),
                 _ => return Intent::None,
@@ -1046,7 +1070,7 @@ impl Home {
         }
     }
 
-    /// Atajos con ⌘ de la edición: `None` si no son suyos (⌘T, ⌘W… siguen siendo de la App).
+    /// ⌘ editing shortcuts: `None` if not handled here (⌘T, ⌘W… remain App shortcuts).
     pub fn cmd_key(&mut self, ev: &KeyEvent, mods: ModifiersState) -> Option<Intent> {
         if mods.control_key() || mods.alt_key() || self.menu.is_some() {
             return None;
@@ -1085,13 +1109,13 @@ impl Home {
                 self.all = false;
                 Some(Intent::Copy(t))
             },
-            // Lo del terminal de debajo, que no se ve: copiar su selección, buscar, limpiar…
+            // Swallow shortcuts for the hidden terminal underneath (copy selection, find, clear…).
             "c" | "x" | "f" | "g" | "k" => Some(Intent::None),
             _ => None,
         }
     }
 
-    /// Acciones de edición/navegación disparadas desde la barra de menús.
+    /// Edit/navigation actions triggered from the menu bar.
     pub fn menu_edit(&mut self, cmd: &str) -> Option<Intent> {
         if self.menu.is_some() {
             return None;
@@ -1199,17 +1223,17 @@ impl Home {
         }
     }
 
-    // ───────────────────────── Ratón ─────────────────────────
+    // ───────────────────────── Mouse ─────────────────────────
 
     fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
         self.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, h)| *h)
     }
 
-    /// Ratón encima: devuelve si hay que repintar y el cursor.
+    /// Mouse hover: returns whether a redraw is needed and the cursor icon.
     pub fn mouse_move(&mut self, x: f32, y: f32) -> (bool, CursorIcon) {
         let hit = self.hit_at(x, y);
         let changed = hit != self.hover;
-        // Al entrar en el mensaje, si no cabe, la barra se asoma (como en macOS).
+        // When hovering the input and it overflows, briefly reveal the scrollbar (macOS style).
         if changed && hit == Some(Hit::Input) && self.max_scroll() > 0.0 {
             self.scrolled_at = Some(Instant::now());
         }
@@ -1280,13 +1304,13 @@ impl Home {
         }
     }
 
-    // ───────────────────────── Desplazamiento ─────────────────────────
+    // ───────────────────────── Scrolling ─────────────────────────
 
     fn max_scroll(&self) -> f32 {
         (self.content_h - self.view_h).max(0.0)
     }
 
-    /// Dónde está la vista ahora (a mitad de la animación, si la hay).
+    /// Current scroll position (mid-animation if gliding).
     fn scroll_now(&mut self, now: Instant) -> f32 {
         if let Some(g) = self.glide {
             let t = now.saturating_duration_since(g.start).as_secs_f32() * 1000.0 / GLIDE_MS as f32;
@@ -1294,7 +1318,7 @@ impl Home {
                 self.scroll = g.to;
                 self.glide = None;
             } else {
-                // Sale rápido y frena al llegar.
+                // Fast start, eases out to a stop.
                 let e = 1.0 - (1.0 - t).powi(3);
                 self.scroll = g.from + (g.to - g.from) * e;
             }
@@ -1302,16 +1326,16 @@ impl Home {
         self.scroll
     }
 
-    /// Adónde va la vista (donde está, si no se mueve).
+    /// Target scroll offset (current position if not gliding).
     fn scroll_target(&self) -> f32 {
         self.glide.map_or(self.scroll, |g| g.to)
     }
 
-    /// Lleva la vista a `to` deslizándose.
+    /// Smoothly glides the viewport to `to`.
     fn glide_to(&mut self, to: f32, now: Instant) {
         let to = to.clamp(0.0, self.max_scroll());
         let from = self.scroll_now(now);
-        // Sin animaciones, de golpe.
+        // Jump immediately when animations are disabled.
         let glide = (to - from).abs() >= 0.5 && !crate::anim::off();
         self.glide = glide.then_some(Glide { from, to, start: now });
         if self.glide.is_none() {
@@ -1319,8 +1343,8 @@ impl Home {
         }
     }
 
-    /// Rueda o trackpad sobre la pantalla: mueve el menú abierto o el mensaje si no cabe.
-    /// true si hay que repintar.
+    /// Wheel or trackpad scroll: scrolls an open menu or the prompt if it overflows.
+    /// Returns `true` if a redraw is needed.
     pub fn wheel(&mut self, delta: MouseScrollDelta) -> bool {
         if self.menu.is_some() {
             let max = self.menu_len().saturating_sub(self.menu_visible.max(1));
@@ -1360,9 +1384,9 @@ impl Home {
         }
         let now = Instant::now();
         match delta {
-            // Un ratón de los de muescas: tres líneas, deslizándose.
+            // Notched mouse wheel: glide three lines.
             MouseScrollDelta::LineDelta(_, dy) => self.glide_to(self.scroll_target() - dy * 3.0 * self.line_h, now),
-            // El trackpad ya llega suave (con la inercia de macOS): se sigue tal cual.
+            // Trackpad deltas are already smooth (with macOS momentum): follow directly.
             MouseScrollDelta::PixelDelta(p) => {
                 let from = self.scroll_now(now);
                 self.glide = None;
@@ -1373,23 +1397,23 @@ impl Home {
         true
     }
 
-    /// Opacidad de la barra de desplazamiento (0 = no se ve), con una curva que frena al final.
+    /// Scrollbar opacity (0 = hidden), with an ease-out fade curve.
     fn bar_alpha(&self, now: Instant) -> f32 {
         let Some(since) = self.scrolled_at else { return 0.0 };
         let ms = now.saturating_duration_since(since).as_millis() as u64;
         match ms.checked_sub(BAR_HOLD_MS) {
             None => 1.0,
-            // Sin animaciones se quita sin fundirse.
+            // Without animations, hide immediately without fading.
             Some(_) if crate::anim::off() => 0.0,
             Some(f) => (1.0 - (f as f32 / BAR_FADE_MS as f32).min(1.0)).powi(2),
         }
     }
 
-    /// La vista deslizándose o la barra desvaneciéndose: un número que cambia con cada paso y
-    /// cuándo toca el siguiente (como `Pane::scrollbar`). `None` si está quieta.
+    /// Active scroll glide or scrollbar fade: returns a tick value that changes per step and when
+    /// the next step is due (like `Pane::scrollbar`). `None` if idle.
     pub fn scroll_wake(&self) -> Option<(u64, Instant)> {
         let scroll = self.scroll_only_wake();
-        // Mientras se dicta, el micrófono se mueve con la voz: un frame por paso.
+        // While dictating, the mic animates with voice level: one frame per step.
         let Some(d) = &self.dictation else { return scroll };
         let ms = d.since.elapsed().as_millis() as u64;
         let step = ms / VOICE_FRAME_MS + 1;
@@ -1415,14 +1439,14 @@ impl Home {
         }
     }
 
-    // ───────────────────────── Dibujo ─────────────────────────
+    // ───────────────────────── Drawing ─────────────────────────
 
-    /// Dibuja la pantalla en `rect`. Devuelve dónde está el cursor (para el método de entrada).
+    /// Draws the home screen in `rect`. Returns the caret position (for IME positioning).
     ///
-    /// No hay caja de mensaje: el título es el mensaje. Se escribe en grande donde pone
-    /// «¿Qué construimos en …?» y el logo del agente hace de prompt, colgado a la izquierda del
-    /// texto como el `$` de la shell. Encima, dónde se trabaja (carpeta y rama) y la salida a la
-    /// terminal; debajo, cómo se lanza (agente y permisos), adjuntar, dictar y la tecla ⏎.
+    /// There is no input box: the title is the prompt. You type in hero size where "What are we
+    /// building in …?" appears, and the agent logo acts as the prompt, hanging in the left gutter
+    /// like a shell `$`. Above: working context (folder and branch) and the button to open a
+    /// terminal; below: launch controls (agent and permissions), attach, dictate, and the ⏎ key.
     pub fn draw(&mut self, ctx: &mut Ctx, rect: Rect, focused: bool, preedit: Option<&str>) -> Option<(f32, f32)> {
         self.hits.clear();
         let theme = ctx.theme;
@@ -1435,14 +1459,14 @@ impl Home {
         let u = ctx.fonts.cell(BODY).h;
         let hero = ctx.fonts.cell(HERO);
 
-        // La columna del texto, centrada; el canal del prompt (logo e iconos) cuelga a su izquierda.
+        // Centered text column; the prompt gutter (logo and icons) hangs to its left.
         let logo_big = (hero.h * 0.6).round();
         let gutter = (logo_big + u * 0.7).round();
         let margin = (cw * 3.0).round();
         let text_w = (cw * 80.0).min(rect.w - 2.0 * margin - gutter).round();
         let tx = (rect.x + (rect.w - text_w) / 2.0).max(rect.x + margin + gutter).round();
 
-        // El mensaje, con lo que se esté componiendo (acentos, el dictado…) en su sitio.
+        // Prompt text with any active composition (dead keys, dictation…) inserted at the caret.
         let pre = preedit.filter(|p| !p.is_empty());
         let shown = match pre {
             Some(p) => format!("{}{}{}", &self.text[..self.cursor], p, &self.text[self.cursor..]),
@@ -1455,7 +1479,7 @@ impl Home {
         let (gap_top, gap_bottom) = ((u * 1.3).round(), (u * 1.5).round());
         let fixed = row_h + gap_top + gap_bottom + bar_h;
         let hero_line = (hero.h * 1.1).round();
-        // En grande mientras quepa en `BIG_LINES` líneas (y en el panel); si no, a tamaño de lectura.
+        // Hero size while it fits in `BIG_LINES` lines (and inside the pane); otherwise body size.
         let big_lines = wrap(ctx.fonts, &shown, text_w, HERO);
         let big = big_lines.len() <= BIG_LINES && fixed + BIG_LINES as f32 * hero_line + u <= rect.h;
         let (style, wrapped, line_h) = if big {
@@ -1468,22 +1492,22 @@ impl Home {
         let n = wrapped.len().clamp(1, MAX_LINES.min(fit_lines));
         let input_h = n as f32 * line_h;
 
-        // Arriba queda donde estaría con una línea en grande: al escribir, crece hacia abajo (y
-        // sube solo si no cabe).
+        // Top stays anchored where a single hero line would sit: typing grows downward (and only
+        // shifts up if it runs out of room).
         let nominal = fixed + hero_line;
         let group = fixed + input_h;
         let top = rect.y + ((rect.h - nominal) * 0.42).max(u * 0.5);
         let y0 = top.min(rect.y + rect.h - u * 0.5 - group).max(rect.y + u * 0.5).round();
 
-        // El eje del canal: el centro del logo en grande.
+        // Gutter axis: center of the hero-sized logo.
         let axis = tx - (gutter - logo_big) - logo_big / 2.0;
         self.draw_context(ctx, tx, text_w, axis, y0, row_h);
         let iy = y0 + row_h + gap_top;
         let pad = (u * 0.4).round();
         self.hits.push((Rect::new(tx - gutter, iy - pad, text_w + gutter, input_h + 2.0 * pad), Hit::Input));
 
-        // El texto, desplazado por píxeles. Si el cursor o el texto han cambiado, la vista se
-        // desliza hasta la línea del cursor; si no, se queda donde la deje la rueda.
+        // Pixel-scrolled text. If the caret or text changed, glide to keep the caret line in view;
+        // otherwise stay wherever the scroll wheel left it.
         let now = Instant::now();
         self.content_h = wrapped.len() as f32 * line_h;
         self.view_h = input_h;
@@ -1512,8 +1536,8 @@ impl Home {
         self.scroll = scroll;
 
         let dy = ((line_h - cell.h) / 2.0).round();
-        // Lo que se ve del texto y, por el lado en el que queda texto escondido, cómo se
-        // desvanece contra el borde (más cuanto más queda, hasta una línea).
+        // Visible text band and edge fade where hidden text overflows (stronger the more text is
+        // hidden, up to one line height).
         let band = ((iy - pad).round(), (iy + self.view_h + pad).round());
         let (ft, fb) = (line_h.min(scroll), line_h.min(max - scroll));
         let ease = |d: f32, w: f32| {
@@ -1534,8 +1558,8 @@ impl Home {
             Some(p) => Some((self.cursor, self.cursor + p.len(), theme.fg)),
             None => self.dictated().map(|(a, b)| (a, b, theme.muted.alpha(0.7))),
         };
-        // Con el modo directo se tapa el mensaje entero, no cada línea: una clave partida por el
-        // ajuste no se reconocería. Tiene los mismos caracteres, pero no los mismos bytes.
+        // In stream mode, redact the whole prompt rather than line-by-line so a secret split by
+        // wrapping is still matched. Same char count, though byte lengths may differ.
         let hidden = match ctx.shown(&shown) {
             std::borrow::Cow::Owned(h) => Some(h),
             std::borrow::Cow::Borrowed(_) => None,
@@ -1567,7 +1591,7 @@ impl Home {
                     None => std::borrow::Cow::Borrowed(&shown[a..b]),
                 };
                 ctx.text_band(L_TERM, tx, ly + dy, &text, theme.fg, style, band, fade);
-                // Lo que se compone, subrayado (y lo que se dicta, más suave, mientras se oye).
+                // Underline composed text (and more softly, dictated text while listening).
                 if let Some((ua, ub, ink)) = under {
                     let (pa, pb) = (ua.max(a), ub.min(b));
                     let uy = ly + dy + cell.baseline + 2.0 * line;
@@ -1607,8 +1631,8 @@ impl Home {
             }
         }
 
-        // El prompt: el logo del agente, en el canal, a la altura de las mayúsculas de la
-        // primera línea que se ve.
+        // Prompt indicator: agent logo in the gutter, aligned with the cap height of the first
+        // visible line.
         let logo = if big { logo_big } else { (u * 0.95).round() };
         let cap = ctx.renderer.glyph(ctx.fonts, 'H', style).map_or(cell.h * 0.6, |g| g.top);
         let lx = (axis - logo / 2.0).round();
@@ -1625,7 +1649,7 @@ impl Home {
         self.logo_rect = lr;
         self.hits.push((lr, Hit::Logo));
 
-        // La barra de desplazamiento: fina, a la derecha del texto y solo un momento tras moverse.
+        // Thin scrollbar to the right of the text, shown briefly after scrolling.
         let alpha = self.bar_alpha(now);
         if max > 0.0 && alpha > 0.0 {
             let w = (4.0 * s).round();
@@ -1642,7 +1666,7 @@ impl Home {
         caret_at.map(|(x, y)| (x, y + dy))
     }
 
-    /// «¿Qué construimos en proyecto?», con el nombre recortado si no cabe.
+    /// "What are we building in <project>?", truncating the name if needed.
     fn placeholder(&self, ctx: &Ctx, w: f32, style: u8) -> String {
         if let Some(name) = self.project() {
             let (before, after) = (t(S::HomeTitleBefore), t(S::HomeTitleAfter));
@@ -1654,7 +1678,7 @@ impl Home {
         ctx.fit(t(S::HomeTitleAlone), w, style)
     }
 
-    /// Fondo de un botón bajo el ratón.
+    /// Hover background for a button.
     fn hover_bg(&self, ctx: &mut Ctx, r: Rect, hit: Hit) -> bool {
         let over = self.hover == Some(hit) && self.menu.is_none();
         if over {
@@ -1663,13 +1687,13 @@ impl Home {
         over
     }
 
-    /// El micrófono. Mientras se dicta deja de ser un icono: una tecla roja encendida con las
-    /// ondas de lo que oye (se mueven con la voz) y un pulso que sale de ella. Pidiendo permiso,
-    /// las ondas esperan; al acabar, se aplanan.
+    /// Microphone button. While dictating, it becomes a lit red key showing voice-reactive bars
+    /// and an expanding pulse ring. While requesting permission, the bars idle; while finishing,
+    /// they flatten.
     fn mic_button(&mut self, ctx: &mut Ctx, r: Rect, bg: Color) {
         let Some(d) = &self.dictation else { return self.icon_button(ctx, r, Icon::Mic, Hit::Mic) };
         let theme = ctx.theme;
-        // Sin animaciones, sin pulso ni ondas que se muevan solas: las barras solo siguen la voz.
+        // Without animations, no pulse or idle wave: the bars only react to voice level.
         let still = crate::anim::off();
         let t = if still { 0.0 } else { d.since.elapsed().as_secs_f32() };
         let level = f32::from_bits(d.level.load(Ordering::Relaxed)).clamp(0.0, 1.0);
@@ -1679,13 +1703,13 @@ impl Home {
         let grow = |r: Rect, g: f32| Rect::new(r.x - g, r.y - g, r.w + 2.0 * g, r.h + 2.0 * g);
         let (fill, ink) = match d.phase {
             VoicePhase::Listening => {
-                // El pulso: un anillo que sale cada 1,6 s y se desvanece al alejarse.
+                // Pulse ring expanding every 1.6 s and fading as it travels outward.
                 if !still {
                     let p = (t / 1.6).fract();
                     let g = (r.h * 0.42 * p).round();
                     ctx.rounded(L_TERM, grow(r, g), radius + g, red.alpha(0.3 * (1.0 - p).powi(2)));
                 }
-                // Y el halo, que crece con la voz.
+                // Halo growing with voice level.
                 let g = (r.h * 0.2 * level).round();
                 if g >= 1.0 {
                     ctx.rounded(L_TERM, grow(r, g), radius + g, red.alpha(0.22));
@@ -1696,7 +1720,7 @@ impl Home {
             VoicePhase::Finishing => (bg.mix(red, 0.4), Color([1.0, 1.0, 1.0, 0.9])),
         };
         ctx.rounded(L_TERM, r, radius, fill);
-        // Cuatro barras: las de dentro más altas, cada una con su fase.
+        // Four bars: inner bars taller, each with its own phase.
         const WEIGHT: [f32; 4] = [0.62, 1.0, 0.86, 0.55];
         let bw = (r.w * 0.09).round().max(2.0);
         let gap = (bw * 0.9).round().max(1.0);
@@ -1710,7 +1734,7 @@ impl Home {
                 VoicePhase::Listening => {
                     let wobble = if still { 1.0 } else { 0.6 + 0.4 * (t * 9.0 + f * 1.7).sin() };
                     let voice = level.powf(0.8) * w * wobble;
-                    // En silencio, una ola lenta recorre las barras: se ve que espera a que hables.
+                    // In silence, a gentle wave rolls across the bars to show it is listening.
                     let idle = if still { 0.1 } else { 0.25 * (0.5 + 0.5 * (t * 4.0 - f * 1.1).sin()).powi(2) };
                     voice.max(idle)
                 },
@@ -1737,9 +1761,9 @@ impl Home {
         self.hits.push((r, hit));
     }
 
-    /// Una etiqueta con su icono (y su fondo al pasar el ratón, si se puede pulsar). `x` es donde
-    /// empieza el icono y `igap`, lo que lo separa del texto (`None`: lo de siempre); el fondo
-    /// sobresale `cp` por cada lado.
+    /// Label with optional icon (and hover background if clickable). `x` is where the icon starts
+    /// and `igap` is the gap before the text (`None` uses the default); the background extends by
+    /// `cp` on each side.
     #[allow(clippy::too_many_arguments)]
     fn chip(
         &mut self,
@@ -1774,15 +1798,15 @@ impl Home {
         r
     }
 
-    /// Ancho de lo que dibuja `chip`, sin los márgenes del fondo.
+    /// Width of what `chip` draws, excluding background padding.
     fn chip_w(ctx: &Ctx, icon: bool, text: &str) -> f32 {
         let u = ctx.fonts.cell(BODY).h;
         let iw = if icon { (u * 0.85).round() + (u * 0.35).round() } else { 0.0 };
         iw + ctx.text_width_in(text, BODY)
     }
 
-    /// Encima del mensaje: la carpeta (con el icono colgado en el canal, centrado bajo el logo,
-    /// en `axis`) y la rama; a la derecha, abrir la terminal.
+    /// Above the prompt: folder (with its icon centered in the gutter under the logo at `axis`)
+    /// and git branch; on the right, open terminal.
     fn draw_context(&mut self, ctx: &mut Ctx, tx: f32, text_w: f32, axis: f32, y: f32, h: f32) {
         let u = ctx.fonts.cell(BODY).h;
         let isz = (u * 0.85).round();
@@ -1806,15 +1830,15 @@ impl Home {
         }
     }
 
-    /// Debajo del mensaje: el agente y los permisos, alineados con el texto; adjuntar, dictar y
-    /// la tecla ⏎ (enviar), al final de la línea.
+    /// Below the prompt: agent and permissions aligned with the text; attach, dictate, and the
+    /// ⏎ (send) key at the right end.
     fn draw_controls(&mut self, ctx: &mut Ctx, tx: f32, text_w: f32, y: f32, bar_h: f32, bg: Color) {
         let theme = ctx.theme;
         let (u, s) = (ctx.fonts.cell(BODY).h, ctx.scale);
         let line = (s * 0.5).round().max(1.0);
         let right = tx + text_w;
 
-        // ⏎: una tecla. Hundida y apagada sin nada escrito; encendida cuando hay qué enviar.
+        // ⏎ keycap: recessed and muted when empty; lit up when there is text to send.
         let (kh, kw) = ((u * 1.6).round(), (u * 2.5).round());
         let key = Rect::new(right - kw, (y + (bar_h - kh) / 2.0).round(), kw, kh);
         let ready = !self.text.trim().is_empty();
@@ -1825,7 +1849,7 @@ impl Home {
             bg
         } else {
             ctx.rounded(L_TERM, key, radius, bg.mix(theme.fg, if over { 0.24 } else { 0.16 }));
-            // Borde de abajo más grueso: relieve de tecla.
+            // Thicker bottom border for keycap depth.
             let inner = Rect::new(key.x + line, key.y + line, key.w - 2.0 * line, key.h - 3.0 * line);
             ctx.rounded(L_TERM, inner, radius - line, bg.mix(theme.fg, if over { 0.1 } else { 0.05 }));
             if over {
@@ -1845,7 +1869,7 @@ impl Home {
         let ib = kh;
         let iy = key.y;
         let mic = Rect::new(key.x - (u * 0.5).round() - ib, iy, ib, ib);
-        // Sin dictado en el sistema (`voice::AVAILABLE`), el clip ocupa el sitio del micrófono.
+        // Without system dictation (`voice::AVAILABLE`), the paperclip takes the mic's slot.
         let clip = if crate::voice::AVAILABLE {
             self.mic_button(ctx, mic, bg);
             Rect::new(mic.x - (u * 0.2).round() - ib, iy, ib, ib)
@@ -1853,7 +1877,7 @@ impl Home {
             mic
         };
         self.icon_button(ctx, clip, Icon::Paperclip, Hit::Attach);
-        // Escuchando, la tecla que para (como ⇥ junto al agente).
+        // While listening, show the key that stops dictation (matching ⇥ next to the agent).
         let mut end = clip.x;
         if self.dictation.as_ref().is_some_and(|d| d.phase == VoicePhase::Listening) {
             let right = (clip.x - (u * 0.4).round()).round();
@@ -1861,7 +1885,7 @@ impl Home {
             end = right - ctx.keys_width("esc");
         }
 
-        // El agente (su nombre: el logo ya está en el prompt), su modelo y, al lado, los permisos.
+        // Agent name (logo is already in the prompt), its model, and permissions beside it.
         let ch = (u * 1.5).round();
         let cy = (y + (bar_h - ch) / 2.0).round();
         let cp = (u * 0.4).round();
@@ -1876,7 +1900,7 @@ impl Home {
         let name = crate::agentstatus::agent_name(LAUNCHERS[self.agent].agent);
         let name = ctx.fit(&name, room.max(u), BODY);
         let nw = Self::chip_w(ctx, false, &name);
-        // El fondo del agente abarca también su tecla: ⇥ cambia de agente.
+        // Agent chip background also covers its keycap: ⇥ cycles agents.
         let chip = Rect::new(tx - cp, cy, (nw + gap + tab + 2.0 * cp).round(), ch);
         let over = self.hover_bg(ctx, chip, Hit::Agent);
         let open = self.menu == Some(Menu::Agent) && !self.menu_at_logo;
@@ -1917,14 +1941,14 @@ impl Home {
         self.chip(ctx, next_x, cy, ch, Some(ai), None, access, Some(Hit::Access));
     }
 
-    /// El menú abierto (agentes, modelos o carpetas), colgado de su botón: debajo si cabe, si no encima.
+    /// Open popup menu (agents, models, or folders), anchored to its chip: below if it fits, else above.
     fn draw_menu(&mut self, ctx: &mut Ctx, area: Rect, m: Menu, bg: Color) {
         let theme = ctx.theme;
         let (u, s) = (ctx.fonts.cell(font::UI).h, ctx.scale);
         let home = config::home_dir();
         let agent = self.current_agent();
         let selected_model = self.current_model_id().map(str::to_string);
-        // (icono o logo, texto, es el elegido)
+        // (agent logo, fallback icon, label, is selected)
         let items: Vec<(Option<Agent>, Icon, String, bool)> = match m {
             Menu::Agent => self
                 .agents
@@ -1978,8 +2002,7 @@ impl Home {
             .chain(loading_models.then(|| ctx.text_width_in(t(S::HomeModelsLoading), font::UI)))
             .fold(0.0, f32::max);
         let bar_room = if max_scroll > 0 { (6.0 * s).round() } else { 0.0 };
-        // Hacia arriba: redondeada hacia abajo, a la etiqueta más ancha le faltaría medio píxel y
-        // se recortaría.
+        // Round up: rounding down would starve the widest label by half a pixel and truncate it.
         let w = (2.0 * pad + ip + icon_col + text_max + igap + check + ip + bar_room)
             .max(u * 9.0)
             .min(area.w - 2.0 * u)
@@ -2001,7 +2024,7 @@ impl Home {
         let r = Rect::new(x, y.round(), w, h);
         let radius = (u * 0.6).round();
         let line = (s * 0.5).round().max(1.0);
-        // Sombra, borde y fondo.
+        // Shadow, border, and fill.
         let shadow = Rect::new(r.x - line, r.y + (2.0 * s).round() - line, r.w + 2.0 * line, r.h + 2.0 * line);
         ctx.rounded(L_TOP, shadow, radius + line, Color([0.0, 0.0, 0.0, if theme.dark { 0.35 } else { 0.12 }]));
         ctx.rounded(L_TOP, r, radius, bg.mix(theme.fg, if theme.dark { 0.16 } else { 0.18 }));
@@ -2054,7 +2077,7 @@ impl Home {
             }
             let tx = ix + icon_col;
             let room = row.x + row.w - ip - check - igap - tx;
-            // Las rutas se recortan por delante (lo que importa es el final); «Elegir carpeta…», no.
+            // Paths truncate from the front (the end matters most); "Choose folder…" does not.
             let label = if m == Menu::Folder && i + 1 < n {
                 ctx.fit_tail(&label, room, font::UI)
             } else {
@@ -2105,9 +2128,35 @@ impl Home {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn finds_agents_installed_with_version_managers() {
+        let home = Path::new("/Users/a");
+        let dirs = version_managers(home, |_| None);
+        for d in [
+            "/Users/a/.local/share/mise/shims",
+            "/Users/a/.asdf/shims",
+            "/Users/a/.nix-profile/bin",
+            "/Users/a/.local/state/nix/profile/bin",
+            "/etc/profiles/per-user/a/bin",
+            "/run/current-system/sw/bin",
+        ] {
+            assert!(dirs.contains(&PathBuf::from(d)), "{d}");
+        }
+        let set = |k: &str| match k {
+            "MISE_DATA_DIR" => Some("/opt/mise".into()),
+            "ASDF_DATA_DIR" => Some("relativa".into()),
+            _ => None,
+        };
+        let dirs = version_managers(home, set);
+        assert!(dirs.contains(&"/opt/mise/shims".into()));
+        assert!(!dirs.contains(&"/Users/a/.local/share/mise/shims".into()));
+        assert!(dirs.contains(&"/Users/a/.asdf/shims".into()), "una ruta relativa no vale");
+    }
+
     #[test]
     fn recent_folders_are_most_recent_first() {
-        // En Windows las absolutas llevan unidad.
+        // On Windows absolute paths include a drive letter.
         let path = |s: &str| PathBuf::from(format!("{}{s}", if cfg!(windows) { "C:" } else { "" }));
         let (a, b, c) = (path("/a"), path("/b"), path("/c"));
         let mut list = parse_recent(&format!("{}\n{}\nrelativa\n\n{}\n", a.display(), b.display(), c.display()));
@@ -2158,7 +2207,7 @@ mod tests {
         h.insert("arregla el bug");
         h.cursor = "arregla".len();
         h.voice_begin(Arc::new(AtomicU32::new(0)));
-        // Cada resultado sustituye al anterior, con espacios a los lados.
+        // Each result replaces the previous one, spaced from surrounding text.
         h.voice_text("del");
         assert_eq!(h.text, "arregla del el bug");
         h.voice_text("de verdad");
@@ -2168,7 +2217,7 @@ mod tests {
         h.voice_end();
         assert_eq!(h.dictated(), None);
 
-        // Con todo seleccionado, lo dictado lo sustituye; sin nada oído, no queda nada.
+        // When all text is selected, dictation replaces it; if nothing was heard, nothing remains.
         h.all = true;
         h.voice_begin(Arc::new(AtomicU32::new(0)));
         assert_eq!(h.text, "");
@@ -2184,7 +2233,7 @@ mod tests {
         assert_eq!(quote("a\nb's\\\t", "fish"), r"'a'\n'b'\''s'\\''\t''");
     }
 
-    /// Lo que recibe el agente es lo escrito, también con una barra al final o una orden dentro.
+    /// The agent receives the exact prompt, even with a trailing backslash or embedded commands.
     #[test]
     #[cfg(unix)]
     fn shells_read_the_prompt_back_exactly() {
@@ -2192,7 +2241,7 @@ mod tests {
             [r"C:\temp\", r"a\' ; echo no", "it's \\\\ ok", "uno\n\tdos\\\n'tres' $(id)", "$HOME `id` !! *", ""];
         for shell in ["sh", "bash", "zsh", "fish"] {
             for prompt in prompts {
-                // `dash` no tiene `$'…'`, y de `sh` no se sabe cuál es.
+                // `dash` lacks `$'…'`, and we cannot know which shell `/bin/sh` is.
                 if shell == "sh" && prompt.contains('\n') {
                     continue;
                 }
@@ -2210,14 +2259,14 @@ mod tests {
         assert_eq!(word_left(s, 11), 6);
         assert_eq!(word_right(s, 0), 4);
         assert_eq!(word_right(s, 4), 10);
-        // «é» ocupa dos bytes (8 y 9).
+        // "é" takes two bytes (8 and 9).
         assert_eq!(prev_char(s, 10), 8);
         assert_eq!(next_char(s, 8), 10);
     }
 
     #[test]
     fn line_of_soft_and_hard_breaks() {
-        // «ab cd» partido tras el espacio y luego un salto de línea.
+        // "ab cd" wrapped after the space, followed by a hard newline.
         let lines = [(0, 3), (3, 5), (6, 8)];
         assert_eq!(line_of(&lines, 2), 0);
         assert_eq!(line_of(&lines, 3), 1);

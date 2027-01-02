@@ -1,6 +1,6 @@
-//! El control remoto desde el móvil (ver `crate::remote`) dentro de la App: qué sesiones ve el
-//! móvil, qué hace cada orden suya, los paneles que se ajustan a su pantalla, los avisos push y
-//! la tarjeta del Mac con el QR para vincularlo.
+//! Mobile remote control (see `crate::remote`) wired into `App`: which sessions the phone sees,
+//! how each remote command is handled, panes resized to fit the phone screen, push notifications,
+//! and the Mac pairing QR card.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -14,25 +14,25 @@ use crate::font;
 use crate::remote::{self, screen::Mirror, Event, LinkState, Remote};
 use crate::renderer::{L_TOP, L_UI};
 
-/// Sin tocar el Mac este rato, los avisos de los agentes van también al móvil.
+/// Idle threshold on the Mac after which agent alerts are also pushed to the phone.
 const AWAY_SECS: f64 = 45.0;
 
 #[derive(Default)]
 pub(super) struct RemoteState {
     pub(super) link: Option<Remote>,
-    /// Qué panel mira cada móvil, y si se ha ajustado a su pantalla.
+    /// Which pane each phone is viewing, and whether it is fitted to the phone screen.
     views: HashMap<String, (usize, bool)>,
-    /// Paneles ajustados a un móvil: el tamaño al que vuelven.
+    /// Panes fitted to a phone: the dimensions to restore afterward.
     fits: HashMap<usize, Dims>,
-    /// Logos que ya tienen los móviles.
+    /// Logos already sent to connected phones.
     logos: HashSet<String>,
     mac: String,
     pub(super) card: Option<Card>,
 }
 
 impl RemoteState {
-    /// Un panel ajustado al móvil no cambia de tamaño con la ventana: se apunta el nuevo para
-    /// cuando el móvil lo suelte. true si es uno de esos.
+    /// A pane fitted to a phone does not resize with the window: record the new dimensions for
+    /// when the phone releases it. Returns `true` if held.
     pub(super) fn holds(&mut self, pane: usize, dims: Dims) -> bool {
         match self.fits.get_mut(&pane) {
             Some(d) => {
@@ -58,7 +58,7 @@ pub(super) struct Card {
     hover: Option<Button>,
     hits: Vec<(Button, Rect)>,
     panel: Rect,
-    /// Solo existe durante la vinculación. Consultar los accesos no revela el enlace.
+    /// Only exists during pairing. Checking active connections does not reveal the link.
     qr: Option<qrcode::QrCode>,
 }
 
@@ -80,7 +80,7 @@ impl Card {
 }
 
 impl App {
-    /// Al abrir midterm: si el control remoto estaba activo, se vuelve a conectar.
+    /// On startup: reconnect automatically if remote control was enabled.
     pub(super) fn remote_boot(&mut self) {
         if let Ok(saved) = remote::load() {
             if saved.on {
@@ -102,7 +102,7 @@ impl App {
         }
     }
 
-    /// Solo se enseña un QR si se ha podido guardar la clave y arrancar la conexión.
+    /// Only show a QR code if the key was saved and the connection started successfully.
     pub(super) fn open_remote_card(&mut self) {
         if self.remote.card.is_some() {
             self.remote.card = None;
@@ -137,8 +137,8 @@ impl App {
         self.redraw_all();
     }
 
-    /// Otro equipo se quedó con la sala: se vuelve a entrar porque lo pide el usuario, con lo que
-    /// haya ahora en `remote.json`.
+    /// Another machine took over the room: rejoin on user request using whatever is currently in
+    /// `remote.json`.
     fn remote_retake(&mut self) {
         if self.remote.link.as_ref().is_some_and(|r| r.link == LinkState::Replaced) {
             self.remote.link = None;
@@ -156,8 +156,8 @@ impl App {
         self.redraw_all();
     }
 
-    /// Desactivar también revoca la clave. En ambos casos se corta el acceso actual
-    /// aunque falle la escritura, sin anunciar un cambio que no sobreviviría al reinicio.
+    /// Turning off also revokes the key. In both cases current access is cut immediately even if
+    /// saving fails, without announcing a change that would not survive a restart.
     pub(super) fn remote_revoke(&mut self, renew: bool) {
         let Some(r) = &self.remote.link else { return };
         r.forget();
@@ -207,8 +207,8 @@ impl App {
             Event::Phones(list) => {
                 let Some(r) = self.remote.link.as_mut() else { return };
                 let joined = list.iter().find(|p| !r.phones.iter().any(|q| q.id == p.id)).map(|p| p.name.clone());
-                // Un móvil que se bloquea o cambia de app suelta su panel: vuelve a su tamaño
-                // en el Mac. Al volver, el móvil lo pide otra vez.
+                // A phone that locks or switches apps releases its pane so it returns to its Mac
+                // size. When it comes back, the phone requests the view again.
                 let hidden: Vec<String> = self
                     .remote
                     .views
@@ -221,11 +221,11 @@ impl App {
                     self.remote_unview(&phone);
                 }
                 let Some(r) = self.remote.link.as_mut() else { return };
-                // Alguien nuevo: que reciba el estado aunque no haya cambiado.
+                // Newcomer: send the full state even if nothing changed.
                 if let Some(name) = joined {
                     r.sent_state.clear();
                     if let Some(card) = &mut self.remote.card {
-                        // La tarjeta ya muestra la conexión. Un aviso encima taparía sus botones.
+                        // The card already shows the connection. A toast on top would cover its buttons.
                         card.hide_qr();
                     } else {
                         self.toast(i18n::tf(S::RemoteJoined, &[&phone_name(&name)]));
@@ -244,8 +244,8 @@ impl App {
         }
     }
 
-    /// Un mensaje que no se ha enviado: el motivo y el propio texto, que el móvil devuelve a su
-    /// campo (ya lo había vaciado).
+    /// A message that could not be sent: the reason plus the text itself, which the phone puts
+    /// back into its input field (since it had already cleared it).
     fn remote_unsent(&self, phone: &str, pane: usize, why: &str, text: &str) {
         if let Some(r) = &self.remote.link {
             r.send(Some(phone), json!({ "t": "note", "text": why, "pane": pane, "unsent": text }));
@@ -322,12 +322,12 @@ impl App {
                 let working = self.panes.get(&id).is_some_and(|p| {
                     p.may_have_agent()
                         && agentstatus::status(&p.shared.lock(), p.agent, Instant::now())
-                            // La cola avanza cuando el agente dice que ha acabado: con uno que no lo
-                            // cuenta, el mensaje no saldría nunca. Casi todos tienen la suya.
+                            // The queue advances when the agent reports completion: for one that
+                            // does not report it, queued messages would never flush. Most do.
                             .is_some_and(|st| st.precise && st.state == State::Working)
                 });
                 if working {
-                    // Como en el Mac: lo que se escribe mientras el agente trabaja, a la cola.
+                    // Same as on the Mac: prompts typed while the agent is busy go to the queue.
                     if self.queue.len(id) >= crate::queue::MAX_QUEUED {
                         self.remote_unsent(phone, id, i18n::t(S::RemoteQueueFull), &text);
                     } else if self.queue.push_remote(id, text) {
@@ -336,8 +336,8 @@ impl App {
                         self.redraw_all();
                     }
                 } else if let Err(why) = self.prompt_agent(id, &text) {
-                    // Espera un permiso o una respuesta. A la cola no: solo avanza cuando acaba un
-                    // turno, y al rechazar la petición el agente pasa a `idle` sin acabarlo.
+                    // Waiting for a permission or answer. Do not queue: the queue only advances
+                    // when a turn finishes, and declining moves the agent to `idle` without one.
                     let asks = matches!(why, S::AgentAnswerFirst | S::AgentMayAsk);
                     self.remote_unsent(phone, id, i18n::t(if asks { why } else { S::RemoteClosed }), &text);
                 }
@@ -387,7 +387,7 @@ impl App {
         if let Some(r) = &self.remote.link {
             r.unview(phone);
         }
-        // El panel vuelve a su tamaño cuando ningún móvil lo tiene ajustado.
+        // Restore the pane's original size once no phone is fitting it.
         if fit && !self.remote.views.values().any(|(p, f)| *p == pane && *f) {
             if let Some(orig) = self.remote.fits.remove(&pane) {
                 let cell = self.remote_cell();
@@ -400,13 +400,13 @@ impl App {
         }
     }
 
-    /// Mientras hay móviles: si las sesiones han cambiado, se les manda el estado nuevo.
+    /// While phones are connected: push updated session state whenever it changes.
     pub(super) fn remote_tick(&mut self) {
         let Some(r) = &self.remote.link else { return };
         if r.phones.is_empty() {
             return;
         }
-        // Paneles que se miraban y ya no existen.
+        // Panes that were being viewed and no longer exist.
         let gone: Vec<(String, usize)> = self
             .remote
             .views
@@ -433,7 +433,7 @@ impl App {
         }
     }
 
-    /// Los logos de los agentes que hay abiertos (`all`) o solo los que aún no se han mandado.
+    /// Logos of all currently open agents (`all`) or only those not yet sent.
     fn remote_logos(&mut self, all: bool) -> Value {
         let mut svg = serde_json::Map::new();
         let agents: Vec<crate::agents::Agent> = self.panes.values().filter_map(|p| p.agent).collect();
@@ -446,8 +446,8 @@ impl App {
         json!({ "t": "logos", "svg": svg })
     }
 
-    /// Lo que ve el móvil en la lista: los agentes (como en la barra lateral, con lo que te
-    /// piden) y las terminales. Con su firma (ver `timed_state`).
+    /// What the phone sees in its session list: agents (as in the sidebar, including pending
+    /// prompts) and shells, along with a change-detection key (see `timed_state`).
     fn remote_state(&self) -> (Value, String) {
         let mut sessions = Vec::new();
         let mut starts = Vec::new();
@@ -539,14 +539,14 @@ impl App {
         })
     }
 
-    /// Un agente te espera o ha terminado: los móviles lo ven al momento y, si llevas un rato
-    /// sin tocar el Mac, les llega un aviso.
+    /// An agent is waiting on you or finished: phones see it right away and, if the Mac has been
+    /// idle for a while, also receive a push notification.
     pub(super) fn remote_agent_event(&mut self, pane: usize, done: Option<(bool, f32)>) {
         if self.remote.link.is_none() {
             return;
         }
         self.remote_tick();
-        // En el banco de pruebas se puede fingir que no estás delante del Mac.
+        // In benchmark builds, allow simulating being away from the Mac.
         let away = crate::os::idle_seconds() >= AWAY_SECS
             || (cfg!(feature = "bench") && std::env::var_os("MIDTERM_REMOTE_AWAY").is_some());
         if !away {
@@ -645,9 +645,9 @@ impl App {
     }
 }
 
-/// Pone en cada sesión los segundos que lleva (`since`) y devuelve además la firma del estado, para
-/// no mandarlo si no ha cambiado. En la firma va cuándo empezó y no cuánto lleva, que cambia cada
-/// segundo: el móvil ya lo cuenta solo. Repetir un comando sí es un cambio.
+/// Populates each session's elapsed seconds (`since`) and returns a deduplication key so unchanged
+/// state is not resent. The key includes the start timestamp rather than elapsed time (which ticks
+/// every second and is counted locally on the phone); repeating a command still counts as a change.
 fn timed_state(mut state: Value, starts: &[Option<Instant>], now: Instant) -> (Value, String) {
     let key = format!("{state} {starts:?}");
     let sessions = state["sessions"].as_array_mut().into_iter().flatten();
@@ -673,7 +673,7 @@ fn connection_count(count: usize) -> Cow<'static, str> {
     }
 }
 
-/// La tarjeta del Mac: el QR para vincular el móvil, cómo está la conexión y sus botones.
+/// The Mac pairing card: QR code to link a phone, connection status, and action buttons.
 pub(super) fn draw_card(
     ctx: &mut Ctx,
     card: &mut Card,
@@ -696,7 +696,7 @@ pub(super) fn draw_card(
         card.hide_qr();
     }
     let pairing = card.qr.is_some();
-    // En ventanas bajas el QR y la explicación van en paralelo, con los botones debajo.
+    // In short windows place the QR and explanation side by side, with buttons underneath.
     let beside = pairing && win.1 - top < 430.0 * s;
     let compact = beside || win.1 - top < 250.0 * s;
     let pad = (if compact { 10.0 } else { 24.0 } * s).round();
@@ -747,7 +747,7 @@ pub(super) fn draw_card(
     let card_bg = if theme.dark { theme.bg.mix(theme.fg, 0.04) } else { theme.bg };
     ctx.rounded(L_TOP, panel, radius, card_bg);
 
-    // Título y la tecla para cerrar.
+    // Title and escape shortcut to close.
     let tx = x + w - pad - text_w;
     let mut cy = y + pad + ((side - text_h).max(0.0) / 2.0).round();
     ctx.text(L_TOP, tx, cy, i18n::t(S::RemoteTitle), theme.fg, BOLD);
@@ -766,7 +766,7 @@ pub(super) fn draw_card(
     }
     cy += section_gap;
 
-    // El QR: oscuro sobre claro aunque el tema sea oscuro, que es como mejor lo leen las cámaras.
+    // QR code: dark on light even in dark themes, since cameras scan it more reliably that way.
     if let Some(qr) = &card.qr {
         let qr_box = if beside { side } else { qr_space - section_gap };
         let qx = if beside { x + pad } else { (x + (w - qr_box) / 2.0).round() };
@@ -796,7 +796,7 @@ pub(super) fn draw_card(
     }
     cy += qr_space;
 
-    // Cómo está: el punto de color y su texto.
+    // Connection status: colored dot and label.
     let (dot, status) = match link.map(|r| (&r.link, &r.phones)) {
         Some((_, phones)) if !phones.is_empty() => {
             let names = phones.iter().map(|p| phone_name(&p.name)).collect::<Vec<_>>().join(", ");
@@ -818,7 +818,7 @@ pub(super) fn draw_card(
         ctx.text(L_TOP, x + pad, cy, l, theme.muted, SMALL);
         cy += (small_h * 1.35).round();
     }
-    // Botones.
+    // Buttons.
     let cy = y + h - pad - btn_h;
     let gap = (8.0 * s).round();
     let buttons = [
@@ -872,7 +872,7 @@ fn revoke_color(theme: &crate::config::Theme) -> Color {
     theme.error.mix(theme.fg, if theme.dark { 0.12 } else { 0.25 })
 }
 
-/// Por encima de la tarjeta y la paleta. Un clic invalida también el enlace guardado.
+/// Drawn above the card and command palette. Clicking also invalidates the saved link.
 pub(super) fn draw_revoke(ctx: &mut Ctx, r: Rect, over: f32) {
     let style = font::UI | font::SMALL | font::BOLD;
     let label = revoke_label(ctx, r.w, style);
@@ -883,7 +883,7 @@ pub(super) fn draw_revoke(ctx: &mut Ctx, r: Rect, over: f32) {
     ctx.text(L_TOP, x.round(), y.round(), label, revoke_color(ctx.theme), style);
 }
 
-/// El icono abre la tarjeta. El contador incluye móviles en segundo plano.
+/// The icon opens the card. The counter includes phones in the background.
 pub(super) fn draw_bar_button(ctx: &mut Ctx, r: Rect, remote: &RemoteState, over: f32) {
     if r.w <= 0.0 {
         return;
@@ -923,7 +923,7 @@ pub(super) fn draw_bar_button(ctx: &mut Ctx, r: Rect, remote: &RemoteState, over
     }
 }
 
-/// Recorta textos de avisos push por límite de caracteres (RFC 8291 impone un techo de 4 KiB).
+/// Clips push notification text by character count (RFC 8291 caps payloads at 4 KiB).
 fn clip_push(s: &str, max_chars: usize) -> String {
     let mut iter = s.chars();
     let head: String = iter.by_ref().take(max_chars).collect();
@@ -934,13 +934,13 @@ fn clip_push(s: &str, max_chars: usize) -> String {
     }
 }
 
-/// El nombre de un agente para la web (`claude`, `codex`…).
+/// Agent identifier for the web client (`claude`, `codex`…).
 fn agent_id(a: crate::agents::Agent) -> String {
     format!("{a:?}").to_lowercase()
 }
 
-/// Solo la lista permite responder sin abrir el panel. Las teclas y el texto siempre
-/// pertenecen al panel que este móvil tiene a la vista.
+/// Only the session list allows answering without opening the pane. Keystrokes and text always
+/// target the pane this phone is currently viewing.
 fn allowed(msg: &Value, visible: bool, pane: Option<usize>, current: Option<usize>) -> bool {
     match msg["t"].as_str() {
         Some("hi") => true,
@@ -951,7 +951,7 @@ fn allowed(msg: &Value, visible: bool, pane: Option<usize>, current: Option<usiz
     }
 }
 
-/// Las teclas con nombre de la fila del móvil.
+/// Named keys from the mobile shortcut row.
 fn key_bytes(key: &str, app_cursor: bool) -> Option<Vec<u8>> {
     let arrow = |c: u8| if app_cursor { vec![0x1b, b'O', c] } else { vec![0x1b, b'[', c] };
     Some(match key {
@@ -975,10 +975,10 @@ fn key_bytes(key: &str, app_cursor: bool) -> Option<Vec<u8>> {
     })
 }
 
-/// El dedo arrastrando en el móvil, como la rueda en el Mac (ver `App::on_scroll`): `n` filas
-/// (positivo, hacia arriba) en la celda `at` (columna, fila). Informes de ratón si el programa los
-/// ha pedido (Claude Code a pantalla completa); si no, en la pantalla alternativa, flechas. En la
-/// normal, nada: el historial ya lo tiene el móvil y se desplaza solo.
+/// Finger drag on mobile, matching the scroll wheel on Mac (see `App::on_scroll`): `n` lines
+/// (positive = up) at cell `at` (col, row). Emits mouse reports if the program requested them
+/// (full-screen Claude Code); otherwise arrow keys on the alternate screen. Nothing on the normal
+/// screen: the phone already has scrollback and scrolls locally.
 fn wheel_bytes(mode: TermMode, n: i64, at: (usize, usize)) -> Option<Vec<u8>> {
     if n == 0 {
         return None;
@@ -1002,7 +1002,7 @@ fn wheel_bytes(mode: TermMode, n: i64, at: (usize, usize)) -> Option<Vec<u8>> {
     }
 }
 
-/// Parte un texto en líneas de como mucho `max` de ancho.
+/// Wraps text into lines at most `max` pixels wide.
 fn wrap(ctx: &Ctx, text: &str, max: f32, style: u8) -> Vec<String> {
     let mut out = Vec::new();
     let mut line = String::new();
@@ -1069,11 +1069,11 @@ mod tests {
         let (first, key) = at(start, 5);
         assert_eq!(first["sessions"][0]["since"], 5);
         assert!(first["sessions"][1]["since"].is_null());
-        // Que pase el tiempo no es un cambio…
+        // Time passing alone is not a change…
         let (later, same) = at(start, 65);
         assert_eq!(later["sessions"][0]["since"], 65);
         assert_eq!(key, same);
-        // …pero empezar otra vez lo mismo sí, y también que cambie el estado.
+        // …but restarting the same command is, and so is a state change.
         assert_ne!(at(start + Duration::from_secs(60), 65).1, key);
         let mut done = state();
         done["sessions"][0]["state"] = "done".into();

@@ -1,10 +1,9 @@
-//! Paneles inteligentes: los agentes de todas las pestañas, los servidores web en marcha y tus
-//! procesos.
+//! Smart panes: agents across all tabs, running web servers, and user processes.
 //!
-//! Son hojas del árbol de paneles de la pestaña, como un terminal (se dividen, se redimensionan,
-//! se mueven con ⌘⌥ + flechas y se cierran con ⌘W), pero no tienen shell: los dibuja midterm con
-//! lo que sabe de todos los paneles y del sistema. Este módulo es solo la vista; los datos los
-//! prepara la App en cada frame (`Data`) y lo que hay que hacer vuelve como `Intent`.
+//! They are leaf nodes in a tab's pane tree just like terminals (splittable, resizable, navigable
+//! with ⌘⌥ + arrows, and closable with ⌘W), but have no shell: midterm renders them from what it
+//! knows about all panes and the host system. This module is strictly the view; App prepares the
+//! per-frame snapshot (`Data`) and actions come back as `Intent`.
 
 use std::time::{Duration, Instant};
 
@@ -52,65 +51,65 @@ impl Kind {
     }
 }
 
-/// Un agente, tal como lo ve el panel.
+/// An agent as seen by the smart pane.
 #[derive(Clone)]
 pub struct AgentRow {
     pub pane: usize,
     pub status: Status,
-    /// Carpeta del panel.
+    /// Pane's project folder.
     pub project: String,
-    /// De qué va: el título que el agente ha puesto a la pestaña (Claude Code resume lo que le
-    /// has pedido), si dice algo.
+    /// Current topic: the tab title set by the agent (e.g., Claude Code summarizes the task),
+    /// if meaningful.
     pub topic: Option<String>,
-    /// Se ve ahora mismo (no hace falta ir).
+    /// Currently visible on screen (no need to jump).
     pub here: bool,
-    /// Es el que tienes delante: el del panel con el foco de la pestaña activa. Con el foco en
-    /// un panel sin agente (un terminal), ninguno. Su fila va resaltada.
+    /// Currently focused agent: the focused pane in the active tab. None when focus is on a
+    /// non-agent pane (such as a plain terminal). Its row is highlighted.
     pub current: bool,
 }
 
-/// Un puerto, con el panel de midterm que lo lanzó (si lo lanzó uno).
+/// A listening port along with the midterm pane that spawned it, if any.
 pub struct PortRow<'a> {
     pub port: &'a Port,
     pub pane: Option<usize>,
-    /// Carpeta del proceso, abreviada (`~/Dev/app`).
+    /// Abbreviated working directory of the process (`~/Dev/app`).
     pub project: String,
 }
 
-/// Cuánto se ve una fila de la lista de agentes mientras entra o sale de ella (la barra lateral
-/// las funde al buscar o filtrar). Al entrar se abre primero su hueco y luego aparece; al salir,
-/// al revés: así nunca se pisa con las de al lado.
+/// Visibility of an agent list row while entering or leaving (used by the sidebar to fade rows
+/// when searching or filtering). On entry, space opens first and then opacity fades in; on exit,
+/// the reverse—so rows never overlap neighbors.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vis {
-    /// De 0 (fuera) a 1 (del todo), al ritmo del reloj.
+    /// Progress from 0 (gone) to 1 (fully visible), driven by the clock.
     pub amount: f32,
-    /// Se queda (entra o ya estaba): se puede elegir y pulsar. Las que se van, no.
+    /// Staying (entering or already present): selectable and clickable. Exiting rows are not.
     pub live: bool,
 }
 
 impl Vis {
     pub const FULL: Vis = Vis { amount: 1.0, live: true };
 
-    /// Lo que ocupa su hueco (0–1): crece en la primera mitad del camino.
+    /// Fraction of row height occupied (0–1): grows during the first half of the transition.
     pub fn room(self) -> f32 {
         smooth((self.amount / 0.5).clamp(0.0, 1.0))
     }
 
-    /// Su opacidad (0–1): en la segunda mitad, ya con el hueco abierto.
+    /// Opacity (0–1): fades in during the second half once space is open.
     pub fn alpha(self) -> f32 {
         smooth(((self.amount - 0.45) / 0.55).clamp(0.0, 1.0))
     }
 }
 
-/// Curva suave, como en el resto de la app (3x² − 2x³).
+/// Smoothstep curve matching the rest of the app (3x² − 2x³).
 fn smooth(x: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 
-/// Ordena los agentes para el panel: juntos los de cada carpeta, primero las carpetas más
-/// usadas en los últimos 7 días (tokens y tareas) y, dentro de cada una, por uso del agente y
-/// luego por estado (lo que te necesita arriba). Si empatan en uso, sube la carpeta con el agente
-/// que más te necesita. Los que no tienen carpeta van al principio (salen sin cabecera).
+/// Sorts agents for the pane: grouped by folder, most-used folders over the last 7 days (tokens
+/// and tasks) first, and within each folder by agent usage then state (most urgent on top). Ties
+/// in folder usage break by whichever folder has the most urgent agent. Agents without a folder
+/// come first (rendered without a group header).
 pub fn group_agents(rows: &mut [AgentRow], usage: &crate::stats::WeekUsage) {
     if rows.len() < 2 {
         return;
@@ -131,43 +130,42 @@ pub fn group_agents(rows: &mut [AgentRow], usage: &crate::stats::WeekUsage) {
 pub struct Data<'a> {
     pub agents: &'a [AgentRow],
     pub ports: &'a [PortRow<'a>],
-    /// Aún no ha llegado la primera lectura de puertos.
+    /// First port scan has not completed yet.
     pub ports_loading: bool,
     pub procs: &'a [ProcRow<'a>],
-    /// Aún no ha llegado la primera lectura de procesos.
+    /// First process scan has not completed yet.
     pub procs_loading: bool,
-    /// Lo que se usa de la máquina entera (CPU y memoria).
+    /// Host-wide CPU and memory usage.
     pub system: crate::procs::System,
-    /// Procesos que se están parando (su fila lo dice hasta que terminan o dejan de escuchar).
+    /// PIDs currently being stopped (their rows show "Stopping…" until they exit or close ports).
     pub stopping: &'a [u32],
     pub now: Instant,
-    /// Paso del indicador de trabajo (el mismo que el de las pestañas).
+    /// Spinner animation step (shared with the tab bar).
     pub spin: u64,
 }
 
-/// Lo que la App tiene que hacer tras un evento del panel.
+/// Action requested from App after a smart pane event.
 #[derive(Debug, PartialEq)]
 pub enum Intent {
     None,
     Redraw,
     Close,
-    /// Ir al panel: su ventana, su pestaña y el foco.
+    /// Jump to pane: focus its window, tab, and pane.
     Go(usize),
-    /// Detener lo que hace el agente del panel (Esc, como al pulsarlo en él).
+    /// Interrupt the pane's running agent (sends Esc, as if pressed directly).
     Interrupt(usize),
-    /// Archivar el agente del panel: se apunta su conversación y el panel se cierra.
+    /// Archive the pane's agent: record its conversation and close the pane.
     Archive(usize),
-    /// Sesión nueva (pestaña con la pantalla de inicio) en la carpeta del agente del panel: el
-    /// botón de la cabecera de su grupo.
+    /// Open a new session (new tab with start screen) in the agent's folder (group header button).
     NewIn(usize),
     Open(String),
     Copy(String),
-    /// Parar el proceso (sin preguntar; otra vez mientras se para, a la fuerza).
+    /// Stop the process (without prompting; a second request while stopping force-kills it).
     Kill(u32),
-    /// Parar un proceso del panel de procesos (`true`: matarlo ya, sin esperar).
+    /// Stop a process from the processes pane (`true`: kill immediately without waiting).
     StopProc(u32, bool),
     Reload,
-    /// Devolver el foco al terminal.
+    /// Return focus to the terminal.
     Unfocus,
 }
 
@@ -188,11 +186,11 @@ enum Hit {
     Others,
     Row(usize),
     Button(usize, Btn),
-    /// La cabecera de un grupo de agentes (el panel de su primer agente): enseña su botón.
+    /// Agent group header (carries its first agent's pane ID); reveals the new-session button.
     Group(usize),
-    /// Su botón: sesión nueva en esa carpeta.
+    /// Group header button: start a new session in that folder.
     GroupNew(usize),
-    /// Cabecera del panel de procesos: ordenar por una columna o escribir el filtro.
+    /// Processes pane header: sort by column or focus the filter input.
     Sort(procview::Sort),
     Filter,
 }
@@ -204,13 +202,13 @@ enum RowKey {
     Proc(u32),
 }
 
-/// Lo que se puede hacer con cada fila dibujada (para el teclado y el ratón).
+/// Action metadata for each drawn row (used by keyboard and mouse handlers).
 #[derive(Clone)]
 struct RowAct {
     key: RowKey,
     pane: Option<usize>,
     url: Option<String>,
-    /// El agente trabaja: se puede detener.
+    /// Agent is actively working and can be interrupted.
     working: bool,
     top: f32,
     h: f32,
@@ -219,21 +217,21 @@ struct RowAct {
 pub struct SmartPane {
     pub kind: Kind,
     selected: Option<RowKey>,
-    /// La fila del agente que tienes delante (`AgentRow::current`): de ahí parte el teclado.
+    /// Row of the currently focused agent (`AgentRow::current`): starting point for keyboard nav.
     current: Option<RowKey>,
-    /// Desplazamiento de la lista, en píxeles.
+    /// List scroll offset in pixels.
     scroll: f32,
-    /// Hay que asegurarse de que la fila elegida se ve (tras moverse con el teclado).
+    /// Ensure the selected row is scrolled into view (after keyboard navigation).
     reveal: bool,
     hits: Vec<(Rect, Hit)>,
     hover: Option<Hit>,
-    /// Puertos que no son web (desplegados).
+    /// Non-web ports section expanded.
     show_others: bool,
     procs: procview::ProcView,
     rows: Vec<RowAct>,
     body: Rect,
     content_h: f32,
-    /// Color de fondo de la lista cuando no es el del terminal (la barra lateral).
+    /// List background color when different from the terminal background (e.g., the sidebar).
     surface: Option<Color>,
 }
 
@@ -256,9 +254,8 @@ impl SmartPane {
         }
     }
 
-    /// Solo la lista de agentes, en `body` y sobre el fondo `bg`, sin la barra del panel ni las
-    /// pistas de abajo: la de la barra lateral (`crate::sidebar`). `vis`: cuánto se ve cada
-    /// agente de `data` (los que faltan, del todo).
+    /// Draws only the agents list in `body` over `bg`, without the pane title bar or footer hints:
+    /// used by the sidebar (`crate::sidebar`). `vis`: per-agent visibility (defaults to full).
     pub fn draw_list(&mut self, ctx: &mut Ctx, body: Rect, focused: bool, data: &Data, bg: Color, vis: &[Vis]) {
         self.hits.clear();
         self.rows.clear();
@@ -269,18 +266,18 @@ impl SmartPane {
         }
     }
 
-    /// Quita la fila elegida (la lista ha cambiado con el buscador o el filtro).
+    /// Clears the selection and resets scroll (list changed due to search or filter).
     pub fn reset_selection(&mut self) {
         self.selected = None;
         self.scroll = 0.0;
     }
 
-    /// Olvida la fila elegida con el teclado, sin moverse (se va el foco).
+    /// Clears the keyboard selection without scrolling (when focus leaves).
     pub fn clear_selection(&mut self) {
         self.selected = None;
     }
 
-    // ───────────────────────── Teclado y ratón ─────────────────────────
+    // ───────────────────────── Keyboard and mouse ─────────────────────────
 
     pub fn key(&mut self, ev: &KeyEvent, mods: ModifiersState) -> Intent {
         if mods.control_key() || mods.alt_key() {
@@ -297,7 +294,7 @@ impl SmartPane {
         };
         let n = self.rows.len();
         let cur = self.selected.and_then(|k| self.rows.iter().position(|r| r.key == k));
-        // Sin fila elegida, ↑ ↓ empiezan por el agente que tienes delante.
+        // With no row selected, ↑ ↓ start from the currently focused agent.
         let here = self.current.and_then(|k| self.rows.iter().position(|r| r.key == k));
         let select = |me: &mut SmartPane, i: usize| {
             me.selected = me.rows.get(i).map(|r| r.key);
@@ -338,7 +335,7 @@ impl SmartPane {
                 Some(RowAct { pane: Some(p), working: true, .. }) => Intent::Interrupt(p),
                 _ => Intent::None,
             },
-            // Como en el correo.
+            // Mail-style archive shortcut.
             (Kind::Agents, "e") => row.and_then(|r| r.pane).map_or(Intent::None, Intent::Archive),
             (Kind::Ports, "o") => row.and_then(|r| r.url).map_or(Intent::None, Intent::Open),
             (Kind::Ports, "c" | "y") => row.and_then(|r| r.url).map_or(Intent::None, Intent::Copy),
@@ -356,11 +353,11 @@ impl SmartPane {
     }
 
     fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
-        // Botones antes que su fila (los dos están en la lista; los botones van detrás).
+        // Check buttons before their parent row (buttons are appended after their row).
         self.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, h)| *h)
     }
 
-    /// Ratón encima: devuelve si hay que repintar y el cursor.
+    /// Mouse move handler: returns whether a redraw is needed and the cursor icon.
     pub fn mouse_move(&mut self, x: f32, y: f32) -> (bool, CursorIcon) {
         let hit = self.hit_at(x, y);
         let changed = hit != self.hover;
@@ -375,7 +372,7 @@ impl SmartPane {
         (changed, icon)
     }
 
-    /// El botón de una fila bajo el ratón y qué hace (para su etiqueta).
+    /// Hovered row button and its tooltip label.
     pub fn button_tip(&self) -> Option<(Rect, &'static str)> {
         let hover = self.hover?;
         let label = match hover {
@@ -388,7 +385,7 @@ impl SmartPane {
         self.hits.iter().find(|(_, h)| *h == hover).map(|(r, _)| (*r, t(label)))
     }
 
-    /// El ratón se ha ido del panel.
+    /// Pointer left the pane.
     pub fn leave(&mut self) -> bool {
         self.hover.take().is_some()
     }
@@ -431,7 +428,7 @@ impl SmartPane {
         }
     }
 
-    /// Clic central: en un agente (su fila o sus botones), archivarlo, como al cerrar una pestaña.
+    /// Middle-click on an agent (row or buttons) archives it, like middle-clicking a tab.
     pub fn middle_press(&mut self, x: f32, y: f32) -> Intent {
         let (Some(Hit::Row(i) | Hit::Button(i, _)), Kind::Agents) = (self.hit_at(x, y), self.kind) else {
             return Intent::None;
@@ -439,7 +436,7 @@ impl SmartPane {
         self.rows.get(i).and_then(|r| r.pane).map_or(Intent::None, Intent::Archive)
     }
 
-    /// Rueda o trackpad (píxeles). Devuelve si se ha movido.
+    /// Mouse wheel or trackpad delta (in pixels). Returns whether the scroll position changed.
     pub fn wheel(&mut self, dy: f32) -> bool {
         let max = (self.content_h - self.body.h).max(0.0);
         let new = (self.scroll - dy).clamp(0.0, max);
@@ -448,7 +445,7 @@ impl SmartPane {
         moved
     }
 
-    // ───────────────────────── Dibujo ─────────────────────────
+    // ───────────────────────── Drawing ─────────────────────────
 
     pub fn draw(&mut self, ctx: &mut Ctx, rect: Rect, focused: bool, data: &Data) {
         self.hits.clear();
@@ -484,7 +481,7 @@ impl SmartPane {
         ctx.frame.rect(L_PANE_UI, bar.x, bar.y + bar.h - line, bar.w, line, edge);
         let dim = |c: Color| if focused { c } else { c.mix(bg, 0.25) };
 
-        // Botones a la derecha: cerrar y, en el de puertos, recargar.
+        // Right-side buttons: close and, in the ports pane, reload.
         let bs = (bar.h * 0.68).round();
         let by = (bar.y + (bar.h - bs) / 2.0).round();
         let mut bx = bar.x + bar.w - bs - (8.0 * s).round();
@@ -515,13 +512,13 @@ impl SmartPane {
             ctx.frame.glyph(L_PANE_UI, &g, x, iy, dim(theme.accent));
             x += icon_px as f32 + (cw * 0.7).round();
         }
-        // Título y resumen, con la fuente del sistema: el resumen, más pequeño y sobre la misma base.
+        // Title and summary in the system UI font; summary is smaller and baseline-aligned.
         let (ui, small) = (ctx.fonts.cell(font::UI), ctx.fonts.cell(font::UI | font::SMALL));
         let ty = (bar.y + (bar.h - ui.h) / 2.0).round();
         let sy = ty + (ui.baseline - small.baseline).round();
         x = ctx.text(L_PANE_UI, x, ty, self.kind.title(), dim(theme.fg), font::UI | font::BOLD) + cw * 1.5;
 
-        // Resumen: qué te espera, qué trabaja / cuántos servidores hay.
+        // Summary: waiting/working agents, running servers, or host metrics.
         let parts: Vec<(String, Color)> = match self.kind {
             Kind::Agents => {
                 let count = |f: fn(State) -> bool| data.agents.iter().filter(|a| f(a.status.state)).count();
@@ -600,7 +597,7 @@ impl SmartPane {
         }
     }
 
-    /// Coloca el desplazamiento para que se vea la fila elegida y lo limita al contenido.
+    /// Adjusts scroll offset to keep the selected row visible and clamps to content bounds.
     fn settle_scroll(&mut self) {
         let max = (self.content_h - self.body.h).max(0.0);
         if std::mem::take(&mut self.reveal) {
@@ -623,19 +620,18 @@ impl SmartPane {
             center_text(ctx, body, t(S::SmartNoAgents), Some(t(S::SmartNoAgentsDetail)));
             return;
         }
-        // Agrupados por carpeta (llegan ya juntos, ver `group_agents`): el nombre de la carpeta
-        // en pequeño y debajo sus agentes. Cada fila: el logo, de qué va, cuánto lleva y, al
-        // final, la marca del estado; debajo, en pequeño, lo que hace o lo que necesita (si está
-        // parado no hay nada que contar y la fila es de una línea).
+        // Grouped by folder (already contiguous; see `group_agents`): small folder header with its
+        // agents below. Each row shows the logo, topic, duration, and status badge; underneath in
+        // small text, what it is doing or needs (idle rows have nothing to report and stay single-line).
         let (ui, small) = (ctx.fonts.cell(font::UI), ctx.fonts.cell(font::UI | font::SMALL));
         let pad_v = (ch * 0.35).round();
         let sub_gap = (ch * 0.12).round();
-        // La cabecera lleva encima el aire que separa un grupo del anterior; la primera no
-        // tiene grupo encima y se queda con el margen justo bajo la barra.
+        // Headers include top breathing room to separate groups; the first header has no group
+        // above it and uses just a tight margin below the bar.
         let head_h = (ch * 2.0).round();
         let head_first = (small.h + ch * 0.95).round();
         let vis = |i: usize| vis.get(i).copied().unwrap_or(Vis::FULL);
-        // Cada carpeta se ve tanto como el más visible de sus agentes.
+        // Each folder group is as visible as its most visible agent.
         let mut group: Vec<Vis> = Vec::with_capacity(data.agents.len());
         for run in data.agents.chunk_by(|a, b| a.project == b.project) {
             let at = group.len();
@@ -645,24 +641,24 @@ impl SmartPane {
             });
             group.extend(std::iter::repeat_n(most, run.len()));
         }
-        // Primero las medidas (para el desplazamiento) y luego el dibujo. Las filas que entran
-        // o salen ocupan solo parte de su hueco.
+        // Measure layout first (for scrolling), then draw. Entering/exiting rows occupy only part
+        // of their height.
         struct Place {
             top: f32,
-            /// Alto de la fila entera y lo que ocupa ahora.
+            /// Full row height and current animated height.
             full: f32,
             h: f32,
-            /// Su sitio en `rows`: las que se van no lo tienen (no se pueden elegir).
+            /// Index in `rows`: exiting rows have none (cannot be selected).
             slot: Option<usize>,
         }
-        // Cada cabecera: dónde va, su alto, la carpeta, cuánto se ve y, si se queda (no se está
-        // yendo con el filtro), el panel de su primer agente (su botón abre ahí una sesión).
+        // Each header: y offset, height, folder name, opacity, and if staying (not filtered out),
+        // the first agent's pane ID (its button opens a new session in that folder).
         let mut headers: Vec<(f32, f32, &str, f32, Option<usize>)> = Vec::new();
         let mut place: Vec<Option<Place>> = Vec::with_capacity(data.agents.len());
         self.current = None;
         let mut top = (ch * 0.3).round();
-        // Cuánto se ve la cabecera más visible de las de encima: con una del todo, la siguiente
-        // lleva el aire que separa los grupos.
+        // Visibility of the most visible header above: once one is visible, subsequent headers
+        // add inter-group spacing.
         let mut above = 0.0f32;
         for (i, a) in data.agents.iter().enumerate() {
             let g = group[i];
@@ -707,13 +703,13 @@ impl SmartPane {
         let text_x0 = body.x + pad + logo_px + (cw * 1.2).round();
         let right_edge = body.x + body.w - pad;
         let bs = (ch * 1.45).round();
-        // La marca del estado, como en las pestañas: una insignia en la esquina de arriba a la
-        // derecha del logo, del mismo tamaño respecto a él (allí, 8 y 6 px sobre un logo de 14).
+        // Status indicator, matching the tab bar: a badge in the top-right corner of the logo at
+        // the same relative scale (8 px and 6 px on a 14 px logo in tabs).
         let ring_px = (logo_px * 8.0 / 14.0).round();
         let dot_px = (logo_px * 6.0 / 14.0).round();
         let line = s.round().max(1.0);
         let opaque = self.surface.unwrap_or(Color([theme.bg.0[0], theme.bg.0[1], theme.bg.0[2], 1.0]));
-        // Lo pequeño de la primera línea, con la base alineada a la del título.
+        // Small text on the first line is baseline-aligned with the title.
         let small_dy = (ui.baseline - small.baseline).round();
 
         for (top, hh, name, alpha, pane) in headers {
@@ -722,8 +718,8 @@ impl SmartPane {
                 continue;
             }
             let ty = (y + hh - small.h - ch * 0.35).round();
-            // Con el ratón encima, el nombre se aclara y sale a la derecha (en la columna de los
-            // botones de las filas) el de abrir una sesión nueva en la carpeta.
+            // On hover, brighten the folder name and show a button on the right (aligned with row
+            // buttons) to open a new session in that folder.
             let gb = (ch * 1.25).round();
             let br = Rect::new(right_edge - gb, (ty + small.h / 2.0 - gb / 2.0).round(), gb, gb);
             let over = pane.filter(|&p| matches!(self.hover, Some(Hit::Group(q) | Hit::GroupNew(q)) if q == p));
@@ -752,26 +748,25 @@ impl SmartPane {
             if y + h <= body.y || y >= body.y + body.h || alpha <= 0.0 {
                 continue;
             }
-            // Todo lo de la fila se funde de una vez al acabar (ver `Vis`).
+            // Fade the entire row at once when finished (see `Vis`).
             let drawn = ctx.frame.mark();
             let r = Rect::new(body.x, y, body.w, h);
             let selected = self.selected == Some(RowKey::Pane(a.pane));
             let hovered = matches!(self.hover, Some(Hit::Row(j) | Hit::Button(j, _)) if Some(j) == slot);
-            // El agente que tienes delante va en relieve (como el filtro elegido de la barra
-            // lateral), también sin el foco en la lista; la fila elegida con el teclado, en el
-            // color de acento.
+            // The currently focused agent is rendered raised (like the active sidebar filter)
+            // even when the list is unfocused; the keyboard-selected row uses the accent color.
             let glow = match (selected, focused, hovered) {
                 (true, true, _) => Some((theme.accent, 0.12)),
                 (true, false, _) | (_, _, true) => Some((theme.fg, if a.current { 0.11 } else { 0.05 })),
                 _ if a.current => Some((theme.fg, 0.07)),
                 _ => None,
             };
-            // Fondo de la fila, para recortar el hueco de la insignia sobre el logo.
+            // Row background color, used to punch out the badge cutout over the logo.
             let row_bg = glow.map_or(opaque, |(c, k)| opaque.mix(c, k));
             let (boxr, radius) = (Rect::new(r.x + inset, y, r.w - 2.0 * inset, full), (6.0 * s).round());
             match glow {
                 Some((c, k)) if a.current => {
-                    // El borde, algo más marcado que el relleno.
+                    // Border slightly stronger than the fill.
                     let edge = if selected && focused { 0.45 } else { k + if theme.dark { 0.06 } else { 0.1 } };
                     let lip = (0.5 * s).round().max(1.0);
                     ctx.rounded(L_TERM, boxr, radius, opaque.mix(c, edge));
@@ -792,14 +787,14 @@ impl SmartPane {
             let mid = line1 + ui.h / 2.0;
             let row_mid = y + full / 2.0;
 
-            // Logo del agente (sin él, un punto: el nombre va junto al título).
+            // Agent logo (or a dot if none; the agent name is shown next to the title).
             let lx = body.x + pad;
             let ly = (row_mid - logo_px / 2.0).round();
             let has_logo = draw_logo(ctx, st.agent, lx, ly, logo_px as u32, theme.fg);
 
-            // El estado, como en las pestañas: trabajando (anillo que gira), te espera (amarillo)
-            // o ha terminado (verde si fue bien, rojo si no). Parado, nada. Sin logo, ocupa su
-            // sitio.
+            // Status indicator, matching the tab bar: working (spinning ring), waiting (yellow),
+            // or finished (green on success, red on failure). Idle shows nothing. Without a logo,
+            // it takes the logo's place.
             let mark = match st.state {
                 State::Working => Some((ring_px, None)),
                 State::Waiting | State::Done(_) => Some((dot_px, Some(color))),
@@ -812,15 +807,15 @@ impl SmartPane {
             };
             match mark {
                 Some((size, c)) => {
-                    // En la capa de encima (por debajo de la barra del panel): en la suya, el logo
-                    // taparía la insignia.
+                    // Drawn on the overlay layer (still below the pane bar); on the same layer,
+                    // the logo would cover the badge.
                     if has_logo {
-                        // Un hueco del color de la fila la separa del logo.
+                        // A row-colored cutout separates the badge from the logo.
                         let cut = size + 2.0 * (1.5 * s).round().max(1.0);
                         ctx.rounded(L_DECOR, Rect::new(mx - cut / 2.0, my - cut / 2.0, cut, cut), cut / 2.0, row_bg);
                         if c.is_none() {
-                            // El anillo gira sobre un disco oscuro (claro en los temas claros), con
-                            // un borde fino, para que no se mezcle con el logo.
+                            // The spinner rotates over a dark disc (light in light themes) with a
+                            // thin border so it does not blend into the logo.
                             let disc = if theme.dark { Color::hex("#000000") } else { Color::hex("#ffffff") };
                             let edge = cut + 2.0 * line;
                             let er = Rect::new(mx - edge / 2.0, my - edge / 2.0, edge, edge);
@@ -853,8 +848,8 @@ impl SmartPane {
             }
             let info_end = right_edge;
 
-            // Botones (con el ratón encima o la fila elegida): archivar (siempre, el de más a la
-            // derecha), ir y detener. Ocupan el sitio de cuánto lleva.
+            // Row action buttons (on hover or selection): archive (always rightmost), jump to
+            // pane, and interrupt. They take the place of the elapsed duration.
             let mut buttons: Vec<(Btn, Icon)> = vec![(Btn::Archive, Icon::Archive)];
             if !here {
                 buttons.push((Btn::Go, Icon::ArrowRight));
@@ -878,9 +873,8 @@ impl SmartPane {
                 text_end = bx + bs - cw;
             }
 
-            // Cuánto lleva trabajando o esperándote o, si ha terminado, cuánto trabajó (si cabe y
-            // no están los botones). Parado a la espera del siguiente mensaje no cuenta: ese
-            // tiempo no dice nada.
+            // How long the agent has been working/waiting, or how long the completed turn took
+            // (if it fits and buttons are hidden). Idle time is omitted as it is not meaningful.
             let took = match st.state {
                 State::Working | State::Waiting => st.since.map(|since| data.now.saturating_duration_since(since)),
                 State::Done(_) => st.turn,
@@ -895,7 +889,7 @@ impl SmartPane {
                 }
             }
 
-            // De qué va (o, si no lo dice, quién es) y, sin logo que lo diga, el nombre del agente.
+            // Topic (or agent name if none) and, when there is no logo, the agent name beside it.
             let title = a.topic.as_deref().unwrap_or(st.name.as_str());
             let title = ctx.fit(title, (text_end - text_x0).max(cw), font::UI);
             let x = ctx.text(L_TERM, text_x0, line1, &title, theme.fg, font::UI);
@@ -904,8 +898,8 @@ impl SmartPane {
                 ctx.text(L_TERM, x + cw, line1 + small_dy, &name, theme.muted, font::UI | font::SMALL);
             }
 
-            // Debajo: lo que hace si trabaja (la marca ya dice que trabaja); si no, el estado en
-            // su color y lo que cuente. Al final, los subagentes.
+            // Subtitle: current activity while working (the badge already indicates working);
+            // otherwise the colored state label and any message, followed by subagent count.
             if st.state == State::Idle {
                 ctx.frame.fade_since(drawn, alpha);
                 continue;
@@ -952,8 +946,8 @@ impl SmartPane {
         }
         let web: Vec<&PortRow> = data.ports.iter().filter(|p| p.port.is_web()).collect();
         let others: Vec<&PortRow> = data.ports.iter().filter(|p| !p.port.is_web()).collect();
-        // Con la fuente del sistema, como en los agentes: el puerto y el título y, debajo y en
-        // pequeño, el proceso y su carpeta.
+        // System UI font layout matching agents: port and title on line 1, process and folder in
+        // small text below.
         let (ui, small) = (ctx.fonts.cell(font::UI), ctx.fonts.cell(font::UI | font::SMALL));
         let small_dy = (ui.baseline - small.baseline).round();
         let pad_v = (ch * 0.5).round();
@@ -962,7 +956,7 @@ impl SmartPane {
         let toggle_h = (2.0 * ch).round();
         let empty_h = if web.is_empty() { (4.0 * ch).round() } else { 0.0 };
 
-        // Medidas: servidores web, el desplegable de los demás y, abierto, sus filas.
+        // Layout measurements: web servers, collapsible non-web toggle, and its rows when open.
         let mut top = (ch * 0.4).round() + empty_h;
         let mut list: Vec<(&PortRow, bool)> = web.iter().map(|p| (*p, true)).collect();
         for p in &web {
@@ -991,7 +985,7 @@ impl SmartPane {
         }
 
         let pad = (cw * 1.5).round();
-        // La columna del puerto, lo que mide el más ancho posible: no se mueve al cambiar la lista.
+        // Fixed port column width based on the widest possible port so it never shifts.
         let num_w = (ctx.text_width_in(":00000", font::UI | font::BOLD) + cw * 1.2).round();
         let bs = (ch * 1.45).round();
         for (i, (p, is_web)) in list.iter().enumerate() {
@@ -1009,7 +1003,7 @@ impl SmartPane {
             let line1 = y + pad_v;
             let line2 = line1 + ui.h + sub_gap;
             let right_edge = r.x + r.w - pad;
-            // Mientras se para, la fila se apaga y en lugar de los botones sale «Parando…».
+            // While stopping, dim the row and replace buttons with "Stopping…".
             let stopping = data.stopping.contains(&p.port.pid);
             let fade = if stopping {
                 0.5
@@ -1020,14 +1014,14 @@ impl SmartPane {
             };
             let faded = |c: Color| c.mix(theme.bg, fade);
 
-            // Puerto.
+            // Port number.
             let num = format!(":{}", p.port.port);
             let num_color = if *is_web && !stopping { theme.accent } else { theme.muted };
             ctx.text(L_TERM, r.x + pad, line1, &num, num_color, font::UI | font::BOLD);
             let tx = r.x + pad + num_w;
 
-            // Botones, centrados en la fila: ir a la pestaña que lo lanzó, abrir, copiar y parar.
-            // Ocupan el sitio de lo que va a la derecha de las dos líneas.
+            // Buttons, vertically centered in the row: jump to originating tab, open, copy, stop.
+            // They replace the right-aligned metadata on both lines.
             let show_buttons = !stopping && (hovered || (selected && focused));
             let busy_right = show_buttons || stopping;
             let mut right = right_edge;
@@ -1062,7 +1056,7 @@ impl SmartPane {
                 right = bx - cw;
             }
 
-            // Línea 1: título de la página (o lo que ejecuta) y, a la derecha, el framework.
+            // Line 1: page title (or command) and, on the right, detected framework/tech.
             let http = p.port.http.as_ref();
             let tag = http.and_then(|h| {
                 h.tech.clone().or_else(|| (h.status != 200 && h.status != 0).then(|| h.status.to_string()))
@@ -1081,8 +1075,8 @@ impl SmartPane {
             let title = ctx.fit(&title, (l1_right - tx).max(cw), font::UI);
             ctx.text(L_TERM, tx, line1, &title, faded(theme.fg), font::UI);
 
-            // Línea 2: proceso y carpeta; a la derecha (sin botones), si se ve en la red. La pestaña
-            // que lo lanzó no se nombra: se va a ella con la flecha.
+            // Line 2: process and directory; on the right (when buttons are hidden), LAN exposure
+            // indicator. The originating tab is not named here since the arrow button jumps to it.
             let mut l2_right = right;
             if p.port.public && !busy_right {
                 let lan = t(S::SmartOnNetwork);
@@ -1102,7 +1096,7 @@ impl SmartPane {
             ctx.text(L_TERM, tx, line2, &detail, faded(theme.muted), font::UI | font::SMALL);
         }
 
-        // Desplegable de los puertos que no son web.
+        // Collapsible section for non-web ports.
         if !others.is_empty() {
             let y = (body.y + toggle_top - self.scroll).round();
             if y + toggle_h > body.y && y < body.y + body.h {
@@ -1166,7 +1160,7 @@ fn row_background(ctx: &mut Ctx, r: Rect, selected: bool, hovered: bool, focused
     ctx.frame.rect(L_TERM, r.x + inset, r.y + r.h - line, r.w - 2.0 * inset, line, theme.border.alpha(0.6));
 }
 
-/// Botón cuadrado con un icono. `tint`: color del icono al pasar el ratón (si no, el del texto).
+/// Square icon button. `tint`: icon/fill tint on hover (defaults to foreground color).
 pub(crate) fn icon_button(
     ctx: &mut Ctx,
     layer: usize,
@@ -1195,7 +1189,7 @@ pub(crate) fn icon_button(
     }
 }
 
-/// Logo del agente en `(x, y)`; false si no hay logo que poner.
+/// Draws the agent logo at `(x, y)`; returns false if the agent has no logo.
 pub(crate) fn draw_logo(ctx: &mut Ctx, agent: Option<Agent>, x: f32, y: f32, size: u32, ink: Color) -> bool {
     let Some(agent) = agent else { return false };
     let (a, b) = ctx.renderer.logo(agent, size);
@@ -1218,8 +1212,8 @@ pub fn center_text(ctx: &mut Ctx, r: Rect, title: &str, sub: Option<&str>) {
         return;
     }
     let max = (r.w - 4.0 * cw).max(4.0 * cw).min(r.w);
-    // Los textos de ayuda de Agentes y Archivadas no caben en una línea
-    // en la barra lateral. Reservar solo las filas que caben entre cabecera y pie.
+    // Empty-state helper texts for Agents and Archived do not fit on one line in the
+    // sidebar. Reserve only the lines that fit between header and footer.
     let small = font::UI | font::SMALL;
     let offset = (1.6 * ch).round();
     let room = ((r.h - offset) / ch).floor().clamp(0.0, 4.0) as usize;
@@ -1237,22 +1231,22 @@ pub fn center_text(ctx: &mut Ctx, r: Rect, title: &str, sub: Option<&str>) {
     }
 }
 
-// ───────────────────────── Botones de la barra ─────────────────────────
+// ───────────────────────── Bar buttons ─────────────────────────
 
-/// Estado de los botones de la barra de pestañas.
+/// State of the tab bar buttons.
 pub struct BarState {
-    /// El panel está abierto en la pestaña que se ve.
+    /// Whether the corresponding smart pane is open in the active tab.
     pub agents_open: bool,
     pub ports_open: bool,
     pub procs_open: bool,
-    /// Agentes que te esperan (sale el número) y que han terminado sin que lo vieras (un punto).
+    /// Agents waiting for input (shown as a count) and unseen completions (shown as a dot).
     pub waiting: usize,
     pub unseen: bool,
-    /// Agentes trabajando (el icono se tiñe).
+    /// Whether any agent is currently working (tints the icon).
     pub working: bool,
 }
 
-/// Dibuja los botones de arriba a la derecha.
+/// Draws the top-right bar buttons.
 pub fn draw_bar_buttons(ctx: &mut Ctx, [agents, ports, procs]: [Rect; 3], st: &BarState, hover: [f32; 3]) {
     let theme = ctx.theme;
     let s = ctx.scale;
@@ -1266,8 +1260,8 @@ pub fn draw_bar_buttons(ctx: &mut Ctx, [agents, ports, procs]: [Rect; 3], st: &B
         if r.w <= 0.0 {
             continue;
         }
-        // Fondo del botón (o de la barra): el aro de la insignia lo repite para recortar el icono.
-        // Bajo el ratón se enciende con un fundido (`over`, de 0 a 1).
+        // Button (or bar) background: reused by the badge halo to knock out the icon underneath.
+        // Hovered buttons fade in smoothly (`over`, 0 to 1).
         let bar_bg = theme.chrome.mix(theme.fg, 0.04);
         let behind = if open {
             ctx.rounded(L_UI, r, radius, theme.accent.alpha(0.18));
@@ -1292,8 +1286,8 @@ pub fn draw_bar_buttons(ctx: &mut Ctx, [agents, ports, procs]: [Rect; 3], st: &B
         if let Some(g) = ctx.renderer.icon(kind.icon(), px as u32) {
             ctx.frame.glyph(L_UI, &g, ix, iy, color);
         }
-        // Insignia sobre la esquina de arriba a la derecha del icono: número de agentes que te
-        // esperan o punto de «ha terminado». Un aro del color de detrás la separa del icono.
+        // Badge in the top-right corner of the icon: waiting agent count or "done" dot.
+        // A background-colored halo separates it from the icon.
         if kind == Kind::Agents && (st.waiting > 0 || st.unseen) {
             let ring = (1.5 * s).round().max(1.0);
             let (cx, cy) = (ix + px, iy);
@@ -1301,8 +1295,7 @@ pub fn draw_bar_buttons(ctx: &mut Ctx, [agents, ports, procs]: [Rect; 3], st: &B
                 let label = if st.waiting > 9 { "9+".to_string() } else { st.waiting.to_string() };
                 let adv = ctx.fonts.cell(font::BADGE).w;
                 let glyphs: Vec<_> = label.chars().map(|c| ctx.renderer.glyph(ctx.fonts, c, font::BADGE)).collect();
-                // Se centra la tinta, no la celda: en una fuente monoespaciada el «1» no está
-                // en medio de su hueco.
+                // Center the ink bounds, not the cell: in monospace fonts "1" is off-center.
                 let (mut l, mut rr) = (f32::MAX, f32::MIN);
                 for (i, g) in glyphs.iter().enumerate() {
                     if let Some(g) = g {
@@ -1314,14 +1307,13 @@ pub fn draw_bar_buttons(ctx: &mut Ctx, [agents, ports, procs]: [Rect; 3], st: &B
                     (l, rr) = (0.0, glyphs.len() as f32 * adv);
                 }
                 let ink_w = rr - l;
-                // Alto a partir de la tinta de las cifras, para que el número respire igual con
-                // cualquier fuente.
+                // Size height from digit ink bounds so the badge has even padding in any font.
                 let digit = ctx.renderer.glyph(ctx.fonts, '0', font::BADGE);
                 let (ink_top, ink_h) =
                     digit.map_or((ctx.fonts.cell(font::BADGE).baseline, px * 0.35), |g| (g.top, g.h));
                 let h = (ink_h * 1.6).round();
                 let w = (ink_w + h * 0.75).max(h).round();
-                // Centrada en la esquina; la de «9+» puede asomar hasta media separación.
+                // Centered on the corner; "9+" may protrude up to half the gap.
                 let x = (cx - w / 2.0).min(r.x + r.w + (2.0 * s).round() - w).round();
                 let b = Rect::new(x, (cy - h / 2.0).round(), w, h);
                 let halo = Rect::new(b.x - ring, b.y - ring, b.w + 2.0 * ring, b.h + 2.0 * ring);
@@ -1345,17 +1337,16 @@ pub fn draw_bar_buttons(ctx: &mut Ctx, [agents, ports, procs]: [Rect; 3], st: &B
     }
 }
 
-/// Fuente de los tooltips: la pequeña del sistema (11 pt con el tamaño de letra por defecto),
-/// como los de macOS.
+/// Tooltip font: small system UI font (11 pt at default font size), matching macOS tooltips.
 pub const TIP_FONT: u8 = font::UI | font::SMALL;
 
-/// Alto de un tooltip, para ponerlo encima de algo (`draw_tooltip` lo pone 6 pt bajo lo que se le
-/// da).
+/// Height of a tooltip, useful for placing one above an anchor (`draw_tooltip` places it 6 pt
+/// below the anchor).
 pub fn tooltip_height(fonts: &crate::font::Fonts) -> f32 {
     (fonts.cell(TIP_FONT).h * 1.75).round()
 }
 
-/// Etiqueta bajo un botón: qué hace y su atajo (con teclas pequeñas, a juego con la letra).
+/// Label displayed under a button: description and shortcut (with small keycaps to match).
 pub fn draw_tooltip(ctx: &mut Ctx, anchor: Rect, label: &str, keys: &str, win_w: f32) {
     let theme = ctx.theme;
     let (cw, s) = (ctx.fonts.cell_w, ctx.scale);
@@ -1377,9 +1368,9 @@ pub fn draw_tooltip(ctx: &mut Ctx, anchor: Rect, label: &str, keys: &str, win_w:
     }
 }
 
-// ───────────────────────── Avisos dentro de la ventana ─────────────────────────
+// ───────────────────────── In-window notices ─────────────────────────
 
-/// Parte interactiva de un aviso de agente bajo el ratón.
+/// Interactive region of an agent notice under the cursor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoticePart {
     Card,
@@ -1389,43 +1380,42 @@ pub enum NoticePart {
     Always,
 }
 
-/// Un aviso de un agente que no se ve (arriba a la derecha, bajo los botones).
+/// In-window notification for an off-screen agent (top-right, below the bar buttons).
 pub struct Notice {
     pub pane: usize,
     pub agent: Option<Agent>,
-    /// Quién avisa ("Codex") y desde dónde (la carpeta; puede ir vacía).
+    /// Sender name ("Codex") and location (folder name; may be empty).
     pub name: String,
     pub place: String,
     pub text: String,
-    /// Si es un aviso de permiso que se puede aprobar/rechazar desde la propia tarjeta.
+    /// Whether this is a permission prompt that can be approved/rejected directly from the card.
     pub permission: bool,
-    /// Comando, ruta u opciones concretas de la decisión (si los hay).
+    /// Specific command, path, or choices for the decision, if any.
     pub detail: Option<String>,
-    /// `true` si `detail` es un comando o ruta (fuente monoespaciada); `false` si son opciones o texto (fuente UI).
+    /// `true` if `detail` is a command or path (monospace font); `false` for choices/text (UI font).
     pub detail_mono: bool,
     pub state: State,
     pub until: Instant,
-    /// Cuándo ha salido: de ahí cuenta su entrada.
+    /// Creation timestamp used to drive the entrance animation.
     pub born: Instant,
-    /// Última salida del terminal ya leída para este aviso (se refresca cuando el TUI termina de pintar).
+    /// Last terminal output timestamp read for this notice (refreshed once the TUI finishes painting).
     pub synced: Option<Instant>,
-    /// Hueco de la pila: de qué `y` viene, a cuál va y desde cuándo. Lo lleva `draw_notices`
-    /// para que, al irse o llegar otro aviso, los demás se deslicen a su sitio.
+    /// Stack slot transition: `(from_y, to_y, since)`. Managed by `draw_notices` so remaining
+    /// notices slide smoothly into place when another enters or leaves.
     pub slot: Option<(f32, f32, Instant)>,
-    /// Si es el aviso de que el agente se ha actualizado: lo que trae la versión nueva. No es de
-    /// ningún panel (`pane` es `news_key`) y pulsarlo abre las notas.
+    /// Update notice payload when an agent was updated. Not tied to any pane (`pane` is `news_key`),
+    /// and clicking it opens the release notes.
     pub news: Option<crate::updates::Updated>,
-    /// La respuesta OSC 52 pertenece al aviso. Caduca con él, incluso si otra tarjeta lo desplaza.
+    /// OSC 52 reply owned by this notice. Expires with it even if another card displaces it.
     pub clipboard: Option<(usize, crate::clipboard::Reply)>,
 }
 
-/// Clave de los avisos de versión nueva de cada agente en el sitio del panel: no choca con los
-/// de verdad, que se cuentan desde 1.
+/// Synthetic pane key for agent update notices; cannot collide with real pane IDs (which start at 1).
 pub fn news_key(agent: Agent) -> usize {
     usize::MAX / 2 + agent as usize
 }
 
-/// Clave de los avisos de permiso del portapapeles (OSC 52): no choca con paneles ni novedades.
+/// Synthetic pane key for clipboard permission notices (OSC 52); distinct from panes and news.
 pub fn clipboard_key(pane: usize) -> usize {
     usize::MAX / 4 + pane
 }
@@ -1434,7 +1424,7 @@ pub fn is_news_key(pane: usize) -> bool {
     Agent::ALL.iter().any(|&a| news_key(a) == pane)
 }
 
-/// Dónde ha caído un aviso: la tarjeta (lleva al agente), su X (lo quita) y los botones de permiso.
+/// Hit-test geometry of a rendered notice: card (jumps to agent), close button, and permission buttons.
 pub struct NoticeHit {
     pub card: Rect,
     pub close: Rect,
@@ -1446,7 +1436,7 @@ pub struct NoticeHit {
 }
 
 impl NoticeHit {
-    /// La X asoma por la esquina de la tarjeta: también es el aviso.
+    /// The close button protrudes past the card corner and still counts as part of the notice.
     pub fn contains(&self, x: f32, y: f32) -> bool {
         self.card.contains(x, y) || self.close.contains(x, y)
     }
@@ -1468,30 +1458,30 @@ impl NoticeHit {
     }
 }
 
-/// Cuánto se queda un aviso en pantalla.
+/// How long a standard notice stays on screen.
 pub const NOTICE_FOR: Duration = Duration::from_secs(8);
 
-/// Un aviso de permiso se queda más tiempo para dar margen a aprobarlo desde la tarjeta.
+/// Permission notices stay longer to give time to approve from the card.
 pub const NOTICE_PERM_FOR: Duration = Duration::from_secs(25);
 
-/// El de una versión nueva, también: hay que leerlo.
+/// Update notices also stay longer so there is time to read them.
 pub const NOTICE_NEWS_FOR: Duration = Duration::from_secs(30);
 
-/// Líneas de novedades que caben en el aviso de una versión nueva.
+/// Maximum release-note lines shown in an update notice.
 const NEWS_LINES: usize = 4;
 
-/// Con el ratón encima un aviso no caduca; al salir le queda al menos esto.
+/// A hovered notice does not expire; once unhovered, it keeps at least this much time.
 pub const NOTICE_GRACE: Duration = Duration::from_secs(2);
 
-/// Lo que tarda un aviso en entrar desde el borde, en irse por él y en cambiar de hueco.
+/// Durations for sliding in from the edge, sliding out, and shifting slots.
 const NOTICE_IN: Duration = Duration::from_millis(420);
 pub const NOTICE_OUT: Duration = Duration::from_millis(220);
 const NOTICE_MOVE: Duration = Duration::from_millis(300);
 
-/// Atajo de los avisos: el primero lo lleva.
+/// Jump shortcut displayed on the top notice.
 const NOTICE_KEYS: &str = "⌘J";
 
-/// Avance (0–1) de `since` a `since + over`. Sin animaciones, de golpe al llegar a `since`.
+/// Linear progress (0–1) from `since` to `since + over`. With animations disabled, jumps at `since`.
 fn progress(now: Instant, since: Instant, over: Duration) -> f32 {
     if crate::anim::off() {
         return if now >= since { 1.0 } else { 0.0 };
@@ -1499,7 +1489,7 @@ fn progress(now: Instant, since: Instant, over: Duration) -> f32 {
     (now.saturating_duration_since(since).as_secs_f32() / over.as_secs_f32()).clamp(0.0, 1.0)
 }
 
-/// Frena al llegar, como un muelle sin rebote.
+/// Decelerating curve, like an overdamped spring.
 fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(4)
 }
@@ -1509,7 +1499,8 @@ impl Notice {
         self.clipboard.as_ref().map(|(pane, _)| *pane)
     }
 
-    /// ¿Se está moviendo? Entra, se va (salvo con el ratón encima: `held`) o cambia de hueco.
+    /// Whether the notice is currently animating: entering, exiting (unless hovered: `held`), or
+    /// moving to a new stack slot.
     pub fn animating(&self, now: Instant, held: bool) -> bool {
         if crate::anim::off() {
             return false;
@@ -1519,14 +1510,14 @@ impl Notice {
             || self.slot.is_some_and(|(from, to, since)| from != to && now < since + NOTICE_MOVE)
     }
 
-    /// La `y` de ahora camino de `target`, su hueco en la pila.
+    /// Current `y` position interpolating toward `target` in the stack.
     fn settle(&mut self, target: f32, now: Instant) -> f32 {
         let at =
             |(from, to, since): (f32, f32, Instant)| from + (to - from) * ease_out(progress(now, since, NOTICE_MOVE));
         match self.slot {
             Some(slot) if slot.1 == target => at(slot),
-            // Arranca en este frame: donde estaba (o ya en su sitio sin animaciones, que no
-            // piden más frames para llegar).
+            // Starts this frame from its current position (or snaps immediately when animations
+            // are disabled, since no follow-up frames are requested).
             Some(slot) => {
                 let slot = (at(slot), target, now);
                 self.slot = Some(slot);
@@ -1540,17 +1531,16 @@ impl Notice {
     }
 }
 
-/// Líneas de una orden que se enseñan junto a Aprobar y Rechazar.
+/// Maximum command lines shown alongside Approve and Reject buttons.
 const COMMAND_LINES: usize = 8;
 
-/// Dibuja los avisos apilados desde `top`, pegados a `right`. Devuelve dónde ha caído cada uno.
+/// Draws stacked notices starting at `top`, aligned to `right`, and returns their hit boxes.
 ///
-/// Como un aviso de macOS: una tarjeta de cristal que flota (sombra suave que cae hacia abajo,
-/// filo de luz arriba) y entra deslizándose desde el borde. Todos con el mismo ancho, como los
-/// del sistema. A la izquierda el logo del agente, sin fondo, con el estado en su esquina de
-/// arriba a la derecha, como en las pestañas; arriba quién (en negrita) y desde dónde, y en el
-/// primero, donde macOS pone la hora, el atajo que lleva a él; debajo, qué ha pasado. La X solo
-/// asoma, por la esquina, con el ratón encima. Con la fuente del sistema.
+/// Styled like macOS notifications: floating glass cards (soft downward shadow, lit top edge)
+/// sliding in from the edge at a uniform width. On the left, the unboxed agent logo with its
+/// top-right status badge (as in tabs); top line shows sender (bold), folder, and on the first
+/// notice the jump shortcut where macOS places the timestamp; below, the message. The close button
+/// peeks out on the top-left corner only on hover. Uses the system UI font.
 pub fn draw_notices(
     ctx: &mut Ctx,
     notices: &mut [Notice],
@@ -1578,7 +1568,7 @@ pub fn draw_notices(
     let pad = (cw * 1.75).round();
     let pad_y = (ch * 0.8).round();
     let lead = (ch * 0.2).round();
-    // Altura base de dos líneas (quién + qué pasa); el logo va a esa escala en todas las tarjetas.
+    // Base two-line height (sender + message); all cards size the logo to this scale.
     let rows = head_h + lead + body_h;
     let logo = (rows * 0.9).round();
     let base_h = (2.0 * pad_y + rows).round();
@@ -1597,10 +1587,10 @@ pub fn draw_notices(
     let gap = (10.0 * s).round();
     let black = Color::rgb(0, 0, 0);
     let base = if theme.dark { theme.bg.mix(theme.fg, 0.13) } else { theme.bg.mix(Color::rgb(255, 255, 255), 0.8) };
-    // La X: un círculo montado en la esquina de arriba a la izquierda.
+    // Close button: a circle straddling the top-left corner.
     let knob = (ch * 0.5).round() * 2.0;
     let reach = (3.0 * s).round();
-    // Lo que recorre al entrar y al irse: hasta sacar la tarjeta y su sombra de la ventana.
+    // Slide distance on entry/exit: enough to move the card and its shadow off-window.
     let travel = w + (40.0 * s).round();
     let mut out = Vec::new();
     let mut slot_y = top;
@@ -1610,8 +1600,7 @@ pub fn draw_notices(
     let body_w = (w - pad - text_x).max(4.0 * cw);
     let box_inner_w = (w - 2.0 * pad - 2.0 * dpad_x).max(4.0 * cw);
     for (i, n) in notices.iter_mut().enumerate() {
-        // Una versión nueva: sus primeros cambios, con un punto cada uno, y debajo cuántos más
-        // hay y el enlace a las notas.
+        // Update notice: bulleted summary of the first changes, plus remaining count and notes link.
         let news = n.news.as_ref().map(|u| {
             let (lines, more) = news_lines(ctx, &u.notes, body_w - bullet_w, BODY, NEWS_LINES);
             let footer = more > 0 || u.url.is_some();
@@ -1637,7 +1626,7 @@ pub fn draw_notices(
             if !n.detail_mono {
                 return wrap_fit(ctx, d, box_inner_w, detail_style, 2);
             }
-            // Una orden de varias líneas, con sus saltos a la vista.
+            // Show line breaks explicitly in multi-line commands.
             let d = d.replace('\n', " ⏎ ");
             let wrap = |max| wrap_code(ctx, &d, box_inner_w, detail_style, max);
             if n.permission {
@@ -1652,8 +1641,8 @@ pub fn draw_notices(
         if detail_lines.is_none() {
             cut = body_lines.last().is_some_and(|l| l.ends_with('…')) && !n.text.trim_end().ends_with('…');
         }
-        // Aprobar y Rechazar, solo con la orden entera a la vista: si no cabe, se contesta en el
-        // panel (al que lleva un clic en la tarjeta), como en el móvil.
+        // Only show Approve/Reject when the entire command is visible; if truncated, answer in the
+        // pane (reached by clicking the card), matching mobile behavior.
         n.permission &= !cut || n.clipboard.is_some();
         let detail_box_h = detail_lines.as_ref().map_or(0.0, |dl| {
             (2.0 * dpad_y + dl.len() as f32 * detail_lh + dl.len().saturating_sub(1) as f32 * dlead).round()
@@ -1674,8 +1663,8 @@ pub fn draw_notices(
             knob + 2.0 * reach,
         );
         let over = hover.is_some_and(|(x, y)| home.contains(x, y) || home_knob.contains(x, y));
-        // Con el ratón encima no se va (ni caduca: ver `smart_wake`).
-        // Sin animaciones no sale por el borde: se quita al caducar.
+        // Hovered notices do not slide out (nor expire; see `smart_wake`).
+        // With animations disabled, they stay put until removed on expiration.
         let leaving = if over || crate::anim::off() {
             0.0
         } else {
@@ -1685,9 +1674,8 @@ pub fn draw_notices(
         let r = Rect::new(home.x + dx, home.y, w, h);
         let bg = if over { base.mix(theme.fg, 0.035) } else { base };
 
-        // Sombra difusa que cae hacia abajo, más que hacia los lados, y nunca sube (no pisa el
-        // aviso de encima); un filo oscuro la pega a la tarjeta. Capas iguales que se van
-        // abriendo: juntas dan un degradado.
+        // Soft drop shadow falling downward more than sideways, never upward (so it does not
+        // overlap the notice above), plus a dark hairline border. Layered rects build a gradient.
         let depth = if theme.dark { 0.045 } else { 0.01 };
         const SHADOW: usize = 12;
         for k in 1..=SHADOW {
@@ -1698,7 +1686,7 @@ pub fn draw_notices(
         }
         let outer = Rect::new(r.x - line, r.y - line, r.w + 2.0 * line, r.h + 2.0 * line);
         ctx.rounded(L_TOP, outer, radius + line, black.alpha(if theme.dark { 0.6 } else { 0.1 }));
-        // El cristal: con luz por arriba, el filo de arriba brilla más que el resto.
+        // Glass highlight: top-lit, so the top edge gleams brighter than the rest.
         if theme.dark {
             ctx.rounded(L_TOP, r, radius, bg.mix(theme.fg, 0.24));
             let rim = Rect::new(r.x, r.y + line, r.w, r.h - line);
@@ -1709,7 +1697,7 @@ pub fn draw_notices(
         let inner = Rect::new(r.x + line, r.y + line, r.w - 2.0 * line, r.h - 2.0 * line);
         ctx.rounded(L_TOP, inner, radius - line, bg);
 
-        // El logo (o el robot si no hay), sin fondo, alineado con el bloque superior de cabecera.
+        // Logo (or fallback icon), unboxed, aligned with the top header block.
         let (lx, ly) = (r.x + pad, (r.y + (base_h - logo) / 2.0).round());
         let (a, b) = match n.agent {
             Some(agent) => ctx.renderer.logo(agent, logo as u32),
@@ -1724,9 +1712,8 @@ pub fn draw_notices(
         for g in [a, b].into_iter().flatten() {
             ctx.frame.glyph(L_TOP, &g, lx, ly, theme.fg);
         }
-        // El estado, como en las pestañas: un punto en la esquina de arriba a la derecha del
-        // logo, con un hueco del color de la tarjeta que lo separa de él. En su capa, encima
-        // del logo.
+        // Status dot in the top-right corner of the logo (as in tabs), separated by a card-colored
+        // cutout on its own overlay layer above the logo.
         if matches!(n.state, State::Waiting | State::Done(_)) {
             let d = (logo * 0.32).round().max((8.0 * s).round());
             let ring = (2.0 * s).round();
@@ -1738,13 +1725,13 @@ pub fn draw_notices(
             ctx.rounded(L_TOP_BADGE, dot, d / 2.0, state_color(theme, n.state));
         }
 
-        // Cabecera y pregunta/estado debajo.
+        // Header and question/status below.
         let tx = r.x + text_x;
         let l1 = (r.y + pad_y).round();
         let l2 = l1 + head_h + lead;
         let end = r.x + r.w - pad;
 
-        // Arriba: quién y desde dónde; a la derecha, las teclas del atajo (⌘J) centradas con las mayúsculas.
+        // Top line: sender and folder; on the right, shortcut keycaps (⌘J) aligned with cap height.
         let keys = i == 0 && n.news.is_none() && n.clipboard.is_none();
         if keys {
             let head_base = l1 + ctx.fonts.cell(HEAD).baseline;
@@ -1755,12 +1742,12 @@ pub fn draw_notices(
         let name = ctx.fit(&n.name, head_end - tx, HEAD);
         let x = ctx.text(L_TOP, tx, l1, &name, theme.fg, HEAD);
         if !n.place.is_empty() && x < head_end - cw {
-            // Con su propia línea base: la cara normal no mide lo mismo que la negrita.
+            // Use its own baseline since regular weight metrics differ from bold.
             let y = l1 + ctx.fonts.cell(HEAD).baseline - ctx.fonts.cell(BODY).baseline;
             let place = ctx.fit(&format!(" · {}", n.place), head_end - x, BODY);
             ctx.text(L_TOP, x, y.round(), &place, theme.muted, BODY);
         }
-        // Debajo: la pregunta o lo que ha pasado.
+        // Body: question or status message.
         let color = if n.state == State::Done(false) {
             theme.error
         } else if n.state == State::Waiting {
@@ -1796,7 +1783,7 @@ pub fn draw_notices(
             },
         }
 
-        // Bloque con el comando, ruta u opciones de la decisión + botones Aprobar / Rechazar.
+        // Detail box (command, path, or decision choices) + Approve / Reject buttons.
         let mut cy = (r.y + pad_y + rows + extra_body + section_gap).round();
         if let Some(dlines) = &detail_lines {
             let box_r = Rect::new(r.x + pad, cy, r.w - 2.0 * pad, detail_box_h);
@@ -1828,7 +1815,7 @@ pub fn draw_notices(
             let over_app = hover.is_some_and(|(hx, hy)| app_r.contains(hx, hy));
             let over_rej = hover.is_some_and(|(hx, hy)| rej_r.contains(hx, hy));
 
-            // Botón Aprobar (acento con borde sutil y teclas reales a la derecha).
+            // Approve button (accent fill with subtle border and keycaps on the right).
             let app_fill_t = if over_app { 0.28 } else { 0.17 };
             let app_edge_t = if over_app { 0.55 } else { 0.32 };
             let app_surface = bg.mix(theme.accent, app_fill_t);
@@ -1854,7 +1841,7 @@ pub fn draw_notices(
                 ctx.text(L_TOP, app_r.x + ((app_r.w - lw) / 2.0).round(), app_ty, app_label, app_fg, BTN_FONT);
             }
 
-            // Botón Rechazar (neutro con borde sutil; se tiñe de rojo al pasar el ratón).
+            // Reject button (neutral with subtle border; tints red on hover).
             let rej_surface = if over_rej {
                 bg.mix(theme.error, 0.20)
             } else {
@@ -1915,7 +1902,7 @@ pub fn draw_notices(
             first_perm = false;
         }
 
-        // La X, solo con el ratón encima.
+        // Close button, shown only on hover.
         let cr = Rect::new(home_knob.x + dx, home_knob.y, home_knob.w, home_knob.h);
         if over {
             let over_close = hover.is_some_and(|(x, y)| cr.contains(x, y));
@@ -1944,9 +1931,9 @@ pub fn draw_notices(
     out
 }
 
-/// Las primeras novedades de una versión en líneas de `width`: cada cambio en dos como mucho
-/// (`true` en la primera, que lleva el punto) y `max` en total. Devuelve también cuántos cambios
-/// se quedan fuera.
+/// Wraps the first release notes into lines of at most `width`: up to two lines per item
+/// (`true` marks the first line, which gets a bullet) and `max` lines total. Also returns how
+/// many items were omitted.
 fn news_lines(ctx: &Ctx, notes: &[String], width: f32, style: u8, max: usize) -> (Vec<(bool, String)>, usize) {
     let mut out = Vec::new();
     let mut shown = 0;
@@ -1961,8 +1948,7 @@ fn news_lines(ctx: &Ctx, notes: &[String], width: f32, style: u8, max: usize) ->
     (out, notes.len() - shown)
 }
 
-/// `s` partido por palabras en `max` líneas de `width` como mucho; lo que no cabe se recorta
-/// con «…» en la última.
+/// Word-wraps `s` into at most `max` lines of width `width`, ellipsizing overflow on the last line.
 pub(crate) fn wrap_fit(ctx: &Ctx, s: &str, width: f32, style: u8, max: usize) -> Vec<String> {
     let s = ctx.shown(s);
     let mut lines = Vec::new();
@@ -1998,9 +1984,9 @@ pub(crate) fn wrap_fit(ctx: &Ctx, s: &str, width: f32, style: u8, max: usize) ->
     lines
 }
 
-/// Como `wrap_fit`, pensado para comandos y rutas: prefiere partir por espacios o tras `/` y, si
-/// una ruta larga no tiene puntos de corte y aún queda otra línea, parte al llenar el ancho.
-/// Devuelve también si no ha cabido entero.
+/// Like `wrap_fit`, tailored for commands and paths: prefers breaking at spaces or after `/` and
+/// falls back to a hard break at the width limit if another line remains. Also returns whether
+/// the text was truncated.
 fn wrap_code(ctx: &Ctx, s: &str, width: f32, style: u8, max: usize) -> (Vec<String>, bool) {
     let s = ctx.shown_command(s);
     let mut lines = Vec::new();
@@ -2039,8 +2025,7 @@ fn wrap_code(ctx: &Ctx, s: &str, width: f32, style: u8, max: usize) -> (Vec<Stri
     (lines, false)
 }
 
-/// Debajo de las novedades: cuántos cambios más hay y el enlace a las notas, del color de los
-/// enlaces para que se vea que se puede pulsar.
+/// Footer below release notes: count of remaining changes and an accent-colored release-notes link.
 fn draw_news_footer(ctx: &mut Ctx, x: f32, y: f32, more: usize, link: bool) {
     let theme = ctx.theme;
     let mut x = x;
@@ -2084,8 +2069,8 @@ mod tests {
         let at = |amount| Vis { amount, live: true };
         assert_eq!((at(0.0).room(), at(0.0).alpha()), (0.0, 0.0));
         assert_eq!((at(1.0).room(), at(1.0).alpha()), (1.0, 1.0));
-        // Mientras su hueco crece no se ve; al tenerlo entero apenas asoma (las dos fases se
-        // pisan un poco para que no haya una pausa entre ellas).
+        // Invisible while its room grows; barely visible once room is full (the two phases overlap
+        // slightly so there is no pause between them).
         assert_eq!(at(0.45).alpha(), 0.0);
         assert_eq!(at(0.5).room(), 1.0);
         assert!(at(0.5).alpha() < 0.03);

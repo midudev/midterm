@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# Los paquetes de Linux de midterm, para la arquitectura de la máquina (x86_64 o aarch64), en
+# Linux packages for midterm, for the host architecture (x86_64 or aarch64), written to
 # target/dist:
 #
-#   midterm_<v>-1_amd64.deb            Debian, Ubuntu (también en WSL)
+#   midterm_<v>-1_amd64.deb            Debian, Ubuntu (including WSL)
 #   midterm-<v>-1.x86_64.rpm           Fedora, openSUSE, RHEL 10
 #   midterm-<v>-1-x86_64.pkg.tar.zst   Arch
-#   Midterm-<v>-x86_64.AppImage        cualquier distribución con glibc 2.35 o posterior
-#   midterm-<v>-linux-x86_64.tar.gz    el programa y sus ficheros, para descomprimir y usar
+#   Midterm-<v>-x86_64.AppImage        any distro with glibc 2.35 or newer
+#   midterm-<v>-linux-x86_64.tar.gz    the binary and its files, extract and run
 #
-#   scripts/package-linux.sh              compila en production y empaqueta
-#   NO_BUILD=1 scripts/package-linux.sh   reutiliza target/production/midterm
+#   scripts/package-linux.sh              builds with the production profile and packages
+#   NO_BUILD=1 scripts/package-linux.sh   reuses target/production/midterm
 #
-# Lo usa .github/workflows/packages.yml en un Ubuntu 22.04: se compila en la glibc más
-# antigua que se admite, así vale en las posteriores. Necesita Rust, las cabeceras (ver
-# docs/linux.md), curl, file e ImageMagick; nFPM, linuxdeploy y appimagetool los baja con su
-# suma SHA-256 comprobada.
+# Used by .github/workflows/packages.yml on Ubuntu 22.04: building against the oldest
+# supported glibc ensures compatibility with newer ones. Requires Rust, dev headers (see
+# docs/linux.md), curl, file, and ImageMagick; nFPM, linuxdeploy, and appimagetool are
+# downloaded with verified SHA-256 checksums.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Linux ] || { echo "Esto es para Linux" >&2; exit 1; }
@@ -46,7 +46,7 @@ VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 TARGET=$(realpath -m "${CARGO_TARGET_DIR:-target}")
 TOOLS="$TARGET/package-tools"
 
-# Baja una herramienta si no está ya, y comprueba su suma.
+# Download a tool if not already present, and verify its checksum.
 fetch() {
   local url=$1 sha=$2 out=$3
   if [ -f "$out" ] && echo "$sha  $out" | sha256sum -c --status; then return; fi
@@ -69,7 +69,7 @@ fetch_pids+=($!)
 fetch "https://github.com/AppImage/appimagetool/releases/download/$APPIMAGETOOL_VERSION/appimagetool-$ARCH.AppImage" \
   "$APPIMAGETOOL_SHA" "$TOOLS/appimagetool" &
 fetch_pids+=($!)
-# El runtime que va delante del AppImage (appimagetool lo bajaría sin fijar la versión).
+# Runtime prepended to the AppImage (appimagetool would otherwise download an unpinned version).
 fetch "https://github.com/AppImage/type2-runtime/releases/download/$RUNTIME_VERSION/runtime-$ARCH" \
   "$RUNTIME_SHA" "$TOOLS/runtime" &
 fetch_pids+=($!)
@@ -81,10 +81,10 @@ for pid in "${fetch_pids[@]}"; do wait "$pid"; done
   exit 1
 }
 
-# Lo que se instala, como queda en /usr. Las fuentes van en share/midterm/fonts, donde las busca
-# el programa (al lado de bin/).
-# No vaciar target/dist ni target/package. Se pueden compartir con otra
-# arquitectura o con un paquete de macOS que ya se ha notarizado.
+# Installed tree, laid out as under /usr. Fonts go into share/midterm/fonts, where the binary
+# looks for them (next to bin/).
+# Do not clear target/dist or target/package. They may be shared with another
+# architecture or with an already-notarized macOS package.
 WORK=$(mktemp -d "$TARGET/midterm-package.XXXXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 STAGE="$WORK/root"
@@ -104,11 +104,11 @@ for s in 512 256 128 64 48; do
 done
 for pid in "${icon_pids[@]}"; do wait "$pid"; done
 
-# .deb, .rpm, Arch, AppImage y .tar.gz leen $STAGE y escriben salidas independientes: se generan a la vez.
+# .deb, .rpm, Arch, AppImage, and .tar.gz read $STAGE and write independent outputs: build in parallel.
 export VERSION NFPM_ARCH
 pkg_pids=()
-# nFPM adapta el sufijo de una preliminar en cada gestor (p. ej. 0.2.1~rc.1 en Debian).
-# Mantener esa versión dentro del paquete y el nombre de la etiqueta en las descargas y sumas.
+# nFPM adapts prerelease suffixes per package manager (e.g. 0.2.1~rc.1 on Debian).
+# Keep that version inside the package and use the tag name for download filenames and checksums.
 for packager in deb rpm archlinux; do
   case "$packager" in
     deb) file="midterm_${VERSION}-1_$NFPM_ARCH.deb" ;;
@@ -123,11 +123,11 @@ for packager in deb rpm archlinux; do
   pkg_pids+=($!)
 done
 
-# AppImage: linuxdeploy mete OpenSSL (que no traen todas las distribuciones con la misma versión)
-# y apunta el binario a él con RPATH, sin LD_LIBRARY_PATH que heredarían las shells de los
-# paneles. fontconfig, FreeType, Wayland y X11 son los del sistema.
+# AppImage: linuxdeploy bundles OpenSSL (since distros ship different versions) and points the
+# binary to it via RPATH, avoiding LD_LIBRARY_PATH which pane shells would inherit.
+# fontconfig, FreeType, Wayland, and X11 come from the host system.
 (
-  export APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1   # sin FUSE (contenedores); el binario ya va sin símbolos
+  export APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1   # no FUSE (containers); binary is already stripped
   APPDIR="$WORK/AppDir"
   cp -a "$STAGE" "$APPDIR"
   (cd "$WORK" && "$TOOLS/linuxdeploy" --appdir "$APPDIR" --executable "$APPDIR/usr/bin/midterm" \
@@ -140,7 +140,7 @@ done
 ) &
 pkg_pids+=($!)
 
-# .tar.gz: bin/ y share/, para descomprimir donde se quiera.
+# .tar.gz: bin/ and share/, ready to extract anywhere.
 TARBALL="midterm-$VERSION-linux-$ARCH"
 (
   mkdir -p "$WORK/$TARBALL"
@@ -151,10 +151,10 @@ pkg_pids+=($!)
 
 for pid in "${pkg_pids[@]}"; do wait "$pid"; done
 
-# Comprueba los dos formatos portátiles ya empaquetados en la máquina de destino.
+# Smoke-test both portable formats once packaged on the target machine.
 mkdir -p "$WORK/check"
 tar -C "$WORK/check" -xzf "$DIST/$TARBALL.tar.gz"
-export APPIMAGE_EXTRACT_AND_RUN=1 # Tampoco hay FUSE al probar el AppImage en CI.
+export APPIMAGE_EXTRACT_AND_RUN=1 # FUSE is also unavailable when testing the AppImage in CI.
 for bin in "$WORK/check/$TARBALL/bin/midterm" "$DIST/Midterm-$VERSION-$ARCH.AppImage"; do
   [[ "$(timeout 60 "$bin" --version)" == "midterm $VERSION" ]] || { echo "No arranca $bin" >&2; exit 1; }
   timeout 60 "$bin" --help >"$WORK/check/help"

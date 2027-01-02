@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Compila, firma, notariza y empaqueta la versión de Cargo.toml para macOS en target/dist:
+# Builds, signs, notarizes, and packages the Cargo.toml version for macOS into target/dist:
 #
-#   target/dist/Midterm.app                       la app firmada y notarizada
-#   target/dist/Midterm-X.Y.Z-macos-arm64.zip     el archivo para GitHub Releases y Homebrew
-#   target/dist/Midterm-X.Y.Z-macos-arm64.zip.sha256  su suma SHA-256
-#   target/dist/release-notes.md                  novedades desde la versión anterior
+#   target/dist/Midterm.app                       the signed and notarized app
+#   target/dist/Midterm-X.Y.Z-macos-arm64.zip     archive for GitHub Releases and Homebrew
+#   target/dist/Midterm-X.Y.Z-macos-arm64.zip.sha256  its SHA-256 checksum
+#   target/dist/release-notes.md                  changes since the previous version
 #
-#   scripts/package-macos.sh              compila, firma, notariza y empaqueta
-#   NO_BUILD=1 scripts/package-macos.sh   reutiliza target/Midterm.app si ya existe
-#   NO_NOTARIZE=1 scripts/package-macos.sh  empaqueta sin enviar a Apple (para pruebas)
+#   scripts/package-macos.sh              builds, signs, notarizes, and packages
+#   NO_BUILD=1 scripts/package-macos.sh   reuses target/Midterm.app if it already exists
+#   NO_NOTARIZE=1 scripts/package-macos.sh  packages without submitting to Apple (for testing)
 #
-# Solo NO_NOTARIZE=1 permite generar un paquete de prueba sin notarizar.
+# Only NO_NOTARIZE=1 allows producing an unnotarized test package.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -64,7 +64,7 @@ if [ "${NO_NOTARIZE:-0}" != 1 ]; then
   render_cask "$VERSION" "$(cut -d' ' -f1 "$ZIP.sha256")" > "$DIST/midterm.rb"
 fi
 
-# Notas: commits desde la etiqueta anterior, agrupados por tipo.
+# Release notes: commits since the previous tag, grouped by type.
 PREVIOUS=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude "v$VERSION" HEAD 2>/dev/null || true)
 RANGE=${PREVIOUS:+$PREVIOUS..}HEAD
 : > "$NOTES"

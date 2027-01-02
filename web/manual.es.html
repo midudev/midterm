@@ -119,7 +119,7 @@
 </section>
 <section id="editar-un-comando" class="level4">
 <h4>Editar un comando</h4>
-<p><strong>Edición tipo Warp</strong>: un clic en el comando que escribes lleva el cursor ahí; <code>⌥←/→</code> por palabras, <code>⌘←/→</code> inicio y fin, <code>⌘⌫</code> borra la línea y <code>⇧↩︎</code> añade una línea sin ejecutar (también en Claude Code). El comando se pone verde si existe (programa, alias, función o builtin); con zsh-syntax-highlighting manda el suyo.</p>
+<p><strong>Edición tipo Warp</strong>: un clic en el comando que escribes lleva el cursor ahí; <code>⌥←/→</code> por palabras (<code>⌥⌫</code> borra una; también en los agentes a pantalla completa), <code>⌘←/→</code> inicio y fin, <code>⌘⌫</code> borra la línea y <code>⇧↩︎</code> añade una línea sin ejecutar (también en Claude Code). El comando se pone verde si existe (programa, alias, función o builtin); con zsh-syntax-highlighting manda el suyo.</p>
 </section>
 <section id="buscar-en-el-historial" class="level4">
 <h4>Buscar en el historial</h4>
@@ -168,7 +168,7 @@
 <section id="recuperar-la-sesión-anterior" class="level4">
 <h4>Recuperar la sesión anterior</h4>
 <p><strong>La sesión vuelve al abrir</strong>: al salir (<code>⌘Q</code>, Dock, apagar o cerrar sesión) se guardan ventanas (sitio y tamaño), pestañas, divisiones, paneles inteligentes y lo que mostraba cada terminal (colores y bloques). Al abrir vuelve igual, cada terminal en su carpeta con lo anterior sobre el prompt y una línea tenue «Sesión recuperada · fecha».</p>
-<p>Lo que corría no sigue, pero las conversaciones de Claude Code se reanudan (<code>claude --resume</code> con su id de <code>~/.claude/sessions</code>). Cerrar la última ventana la descarta (solo se recuerda dónde estaba).</p>
+<p>Lo que corría no sigue, pero las conversaciones de Claude Code, Codex y Antigravity se reanudan (<code>claude --resume</code>, <code>codex resume</code> y <code>agy --resume</code> con su id). La de Codex, solo si no hay duda de cuál es: la comunica él mismo (<code>OSC 7577</code>) o, si no lo hace (por ejemplo, con acceso total al disco), es la única de esa carpeta con el nombre que muestra el título. Si aún no tiene nombre o has cambiado los elementos del título en la configuración de Codex, puede que no se reanude. Cerrar la última ventana la descarta (solo se recuerda dónde estaba).</p>
 <p><strong>Salir en macOS lo cierra todo</strong> (también al cerrar la última ventana), incluso lo que separaste del terminal: servidores de <code>tmux</code> y <code>screen</code>, procesos con <code>nohup</code> o <code>setsid</code> y demonios de los agentes. Reciben SIGTERM y, a los 3 segundos, SIGKILL los que sigan. Es a propósito: mientras quede alguno, el Dock enseña la app «Ejecutándose en segundo plano». Para que algo siga al salir, no lo arranques desde Midterm (por ejemplo, usa <code>launchd</code>) o déjalo en otra máquina. Cerrar una pestaña, un panel o una ventana, si queda otra, no los toca. En Linux, lo que separas del terminal sigue al salir.</p>
 <p>Se guarda en <code>session/</code>, dentro de la carpeta de datos de cada sistema (ver Configuración). Solo la primera instancia de Midterm recupera y guarda la sesión. Puedes desactivar la restauración con <code>restore_session = false</code>.</p>
 <p>Si Midterm no puede leer la sesión o la guardó una versión incompatible, te avisa y conserva la carpeta sin sobrescribirla. Para empezar de cero, cierra Midterm y mueve <code>session/</code> a un lugar privado. La copia puede contener texto sensible del terminal. Si dos arranques seguidos se cierran de golpe nada más recuperarla, el siguiente la aparta como <code>session.failed-&lt;fecha&gt;</code> en la misma carpeta, te avisa y empieza de cero.</p>
@@ -375,6 +375,7 @@
 <p>También guarda al cambiar de fichero, hacer clic en el terminal o salir. Si otro programa cambió o borró el archivo, Midterm mantiene abierto el editor y avisa. Para sobrescribir esa versión o volver a crear el archivo, pulsa Guardar (<code>⌘S</code> en macOS, <code>Ctrl+S</code> en Linux y Windows). Si vuelve a cambiar, Midterm te avisará de nuevo.</p>
 <p>Si al salir queda algo que no se puede guardar, Midterm no se cierra y dice por qué. Vuelve a salir para irte de todos modos: lo editado queda en una copia en <code>recovered/</code>, dentro de la carpeta de datos, y al abrir te avisa. Lo mismo si se apaga el equipo. Un enlace simbólico se edita en su destino si está en el mismo repositorio (o, fuera de uno, en la misma carpeta); si no, es de solo lectura.</p>
 <p>Otros ficheros se abren con su app. En lo que escribes, el clic sigue moviendo el cursor. <code>⌘</code>+clic: en el Finder; <code>⌘⌥</code>+clic: con su app.</p>
+<p>Si un programa usa el ratón (muchos agentes y editores), el clic es suyo: ahí la vista previa sale con <code>⌘</code> y <code>⌘</code>+clic abre la ruta o el enlace a un fichero en el visor, en su línea. <code>⌘⌥</code>+clic, con su app.</p>
 </section>
 <section id="desactivar-la-vista-previa" class="level4">
 <h4>Desactivar la vista previa</h4>
@@ -478,7 +479,7 @@
 </section>
 <section id="preferencias-y-terminal" class="level3">
 <h3>Preferencias y terminal</h3>
-<p><strong>Preferencias</strong> (<code>⌘,</code>): idioma (inglés por defecto o español, <code>language = "en" | "es"</code>), tema, fuente, tamaño, interlineado, margen, cursor (forma y parpadeo), opacidad y desenfoque del fondo, historial, sugerencias, Option como Alt, copiar al seleccionar, atenuar paneles, vista previa de ficheros y aviso al terminar.</p>
+<p><strong>Preferencias</strong> (<code>⌘,</code>): idioma (el del sistema, o inglés si no es español; <code>language = "en" | "es"</code> lo fija), tema, fuente, tamaño, interlineado, margen, cursor (forma y parpadeo), opacidad y desenfoque del fondo, historial, sugerencias, Option como Alt, copiar al seleccionar, atenuar paneles, vista previa de ficheros y aviso al terminar.</p>
 <p>Se aplican al momento y se guardan en <code>config.toml</code> tocando solo su línea, así que tus comentarios se quedan.</p>
 <p>En Tema y Fuente, <code>↩︎</code> abre una lista con buscador: <code>↑↓</code> prueba cada opción en vivo, <code>↩︎</code> la elige y <code>Esc</code> deja la que tenías. Las fuentes son las monoespaciadas instaladas.</p>
 <section id="compatibilidad-del-terminal" class="level4">
@@ -586,7 +587,7 @@
 </tr>
 <tr>
 <td><code>⌘</code>+clic en una ruta</td>
-<td>Mostrarla en el Finder (<code>⌘⌥</code>+clic: abrirla)</td>
+<td>Mostrarla en el Finder (<code>⌘⌥</code>+clic: abrirla). En un programa que usa el ratón, leerla en el visor</td>
 </tr>
 <tr>
 <td><code>↑</code> (en el prompt)</td>
@@ -917,7 +918,7 @@ sudo apt install libx11-6 libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxkbcommon
 <tr>
 <td>Idioma del sistema</td>
 <td><code>AppleLocale</code></td>
-<td><code>LANG</code> de <code>/etc/default/locale</code> o <code>/etc/locale.conf</code></td>
+<td><code>LC_ALL</code>, <code>LC_MESSAGES</code> o <code>LANG</code> y, sin ellas, el <code>LANG</code> de <code>/etc/default/locale</code> o <code>/etc/locale.conf</code></td>
 </tr>
 <tr>
 <td>Ventana translúcida</td>

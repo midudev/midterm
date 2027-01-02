@@ -1,9 +1,9 @@
-//! Cambios sin confirmar de un repositorio git, listos para el visor.
+//! Uncommitted changes in a git repository, ready for the diff viewer.
 //!
-//! Se piden al propio `git` (sin libgit2 ni gix): `status` para la rama y los ficheros sin
-//! seguimiento, y `diff HEAD` para el resto. Todo se hace en un hilo aparte; aquí se parsea el
-//! diff unificado, se calcula el estado de resaltado de cada línea (un byte) y qué palabras
-//! cambian dentro de cada pareja de líneas quitada/añadida.
+//! Queried directly from `git` (no libgit2 or gix): `status` for the branch and untracked
+//! files, and `diff HEAD` for the rest. Everything runs on a background thread; here we parse
+//! the unified diff, compute each line's syntax-highlight state (one byte), and find changed
+//! words within each deleted/added line pair.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -13,13 +13,13 @@ use crate::i18n::{t, tf, S};
 use crate::source::Source;
 use crate::syntax::{self, Lang};
 
-/// Hash del árbol vacío: la base de un repositorio sin ningún commit.
+/// Empty tree hash: the base of a repository with no commits yet.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-/// Más allá de esto no se lee un fichero (ni para contexto ni si está sin seguimiento).
+/// Files larger than this are not read (neither for context nor when untracked).
 const MAX_FILE: u64 = 4 << 20;
-/// Ficheros sin seguimiento que se cargan como mucho.
+/// Maximum number of untracked files to load.
 const MAX_UNTRACKED: usize = 400;
-/// Un fichero con más líneas de diff que esto empieza plegado.
+/// A file with more diff lines than this starts collapsed.
 const HEAVY_LINES: usize = 3000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -53,18 +53,18 @@ impl Status {
 #[derive(Clone, Copy, Debug)]
 pub struct Line {
     pub kind: Kind,
-    /// Número de línea antes y después (0 si no existe en ese lado).
+    /// Line numbers before and after (0 if absent on that side).
     pub old: u32,
     pub new: u32,
     start: u32,
     end: u32,
-    /// Estado del resaltado al empezar la línea.
+    /// Syntax-highlight state at the start of the line.
     pub state: u8,
-    /// La última del fichero, sin salto al final.
+    /// Last line of the file, without a trailing newline.
     no_eol: bool,
-    /// Acaba en `\r\n`: no se enseña, pero en el parche tiene que ir.
+    /// Ends with `\r\n`: not displayed, but required in patches.
     cr: bool,
-    /// No estaba en UTF-8: `text` lleva el carácter de sustitución.
+    /// Was not valid UTF-8: `text` contains the replacement character.
     lossy: bool,
     emph_start: u32,
     emph_len: u32,
@@ -76,15 +76,15 @@ pub struct Hunk {
     pub old_len: u32,
     pub new_start: u32,
     pub new_len: u32,
-    /// Líneas `first..end` del fichero.
+    /// Lines `first..end` of the file.
     pub first: usize,
     pub end: usize,
-    /// Lo que git pone tras `@@ … @@` (la función o sección en la que cae).
+    /// What git prints after `@@ … @@` (the enclosing function or section).
     pub context: String,
 }
 
 impl Hunk {
-    /// Primera línea nueva que cubre (si no añade ninguna, la siguiente a donde estaría).
+    /// First new line covered (if none added, the line after where it would be).
     pub fn new_first(&self) -> u32 {
         if self.new_len == 0 {
             self.new_start + 1
@@ -104,7 +104,7 @@ pub struct FileDiff {
     pub old_path: Option<String>,
     pub status: Status,
     pub binary: bool,
-    /// Algo que contar cuando no hay líneas (permisos, binario, demasiado grande…).
+    /// Note to show when there are no lines (permissions, binary, too large…).
     pub note: Option<String>,
     pub added: u32,
     pub removed: u32,
@@ -114,9 +114,9 @@ pub struct FileDiff {
     pub hunks: Vec<Hunk>,
     pub source: Option<Source>,
     pub lang: &'static Lang,
-    /// Empieza plegado (lockfiles, diffs enormes).
+    /// Starts collapsed (lockfiles, huge diffs).
     pub heavy: bool,
-    /// Cifras del número de línea más alto.
+    /// Number of digits in the highest line number.
     pub digits: u32,
     diff_masks: std::sync::OnceLock<Vec<Vec<std::ops::Range<usize>>>>,
     source_masks: std::sync::OnceLock<Vec<Vec<std::ops::Range<usize>>>>,
@@ -168,7 +168,7 @@ impl FileDiff {
         &self.text[l.start as usize..l.end as usize]
     }
 
-    /// Tramos (en bytes) que cambian dentro de la línea.
+    /// Byte spans that changed within the line.
     pub fn emph(&self, l: &Line) -> &[(u32, u32)] {
         &self.emph[l.emph_start as usize..(l.emph_start + l.emph_len) as usize]
     }
@@ -203,14 +203,14 @@ impl FileDiff {
 pub struct DiffSet {
     pub gen: u64,
     pub root: PathBuf,
-    /// Ruta del repositorio para mostrar (con ~).
+    /// Repository path for display (with ~).
     pub label: String,
     pub branch: String,
     pub files: Vec<FileDiff>,
     pub added: u32,
     pub removed: u32,
     pub error: Option<String>,
-    /// Ficheros sin seguimiento que no se han cargado (por haber demasiados).
+    /// Untracked files skipped because there were too many.
     pub omitted: usize,
 }
 
@@ -223,8 +223,8 @@ pub(crate) fn tilde(p: &Path) -> String {
     }
 }
 
-/// Solo rutas absolutas. En Windows Git Bash también puede estar instalado
-/// sin que el usuario haya incluido Git en el PATH de las aplicaciones.
+/// Absolute paths only. On Windows, Git Bash may also be installed
+/// without Git being added to the application PATH.
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn git_bin() -> Option<&'static str> {
     static BIN: OnceLock<Option<String>> = OnceLock::new();
@@ -246,8 +246,8 @@ pub(crate) fn git_bin() -> Option<&'static str> {
     .as_deref()
 }
 
-/// Al abrir la app desde el Finder el PATH es el mínimo, así que se prueba
-/// también Homebrew. `/usr/bin/git` sin las Command Line Tools abriría su instalador.
+/// Launching from Finder provides a minimal PATH, so we also check Homebrew.
+/// `/usr/bin/git` without Command Line Tools installed would pop up its installer.
 #[cfg(target_os = "macos")]
 pub(crate) fn git_bin() -> Option<&'static str> {
     static BIN: OnceLock<Option<&'static str>> = OnceLock::new();
@@ -282,7 +282,7 @@ fn stdout(out: std::process::Output) -> Result<Vec<u8>, String> {
     Ok(out.stdout)
 }
 
-/// Carga los cambios del repositorio que contiene `cwd`.
+/// Loads uncommitted changes for the repository containing `cwd`.
 pub fn load(gen: u64, cwd: &Path) -> DiffSet {
     let mut set = DiffSet {
         gen,
@@ -295,8 +295,8 @@ pub fn load(gen: u64, cwd: &Path) -> DiffSet {
         error: None,
         omitted: 0,
     };
-    // Todo a la vez: la raíz, la rama, el diff y los ficheros sin seguimiento. `ls-files` en vez
-    // de `status`, que volvería a leer y hashear cada fichero modificado.
+    // Run everything in parallel: repo root, branch, diff, and untracked files. Uses `ls-files`
+    // instead of `status`, which would re-read and re-hash every modified file.
     let diff_args = |base: &'static str| -> Vec<&'static str> {
         vec![
             "-c",
@@ -342,7 +342,7 @@ pub fn load(gen: u64, cwd: &Path) -> DiffSet {
     set.label = tilde(&root);
     set.branch = match branch {
         Ok(b) => String::from_utf8_lossy(&b).trim().to_string(),
-        // HEAD suelto: el commit abreviado.
+        // Detached HEAD: abbreviated commit hash.
         Err(_) => git(&root, &["rev-parse", "--short", "HEAD"])
             .map(|o| String::from_utf8_lossy(&o).trim().to_string())
             .unwrap_or_default(),
@@ -355,7 +355,7 @@ pub fn load(gen: u64, cwd: &Path) -> DiffSet {
         .collect();
     crate::sort::ascending(&mut untracked);
 
-    // Sin ningún commit todavía, la base es el árbol vacío.
+    // With no commits yet, diff against the empty tree.
     let diff = match diff {
         Err(e) if e.contains("HEAD") => git(&root, &diff_args(EMPTY_TREE)),
         other => other,
@@ -374,7 +374,7 @@ pub fn load(gen: u64, cwd: &Path) -> DiffSet {
     }
     crate::sort::by(&mut set.files, |a, b| a.path.cmp(&b.path));
 
-    // Cada fichero es independiente: se reparten entre los núcleos.
+    // Each file is independent: distribute across CPU cores.
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
     let chunk = set.files.len().div_ceil(threads).max(4);
     std::thread::scope(|sc| {
@@ -456,7 +456,7 @@ fn untracked_file(root: &Path, path: String) -> FileDiff {
     f
 }
 
-/// Contexto, estados de resaltado, palabras cambiadas y anchura del número de línea.
+/// Context, syntax-highlight states, word-level diffs, and line-number digit width.
 fn finish(root: &Path, f: &mut FileDiff) {
     if f.source.is_none() && !f.binary && !f.lines.is_empty() && f.status != Status::Deleted {
         if let Ok(text) = read_text(&root.join(&f.path)) {
@@ -498,9 +498,9 @@ fn set_digits(f: &mut FileDiff) {
     f.digits = max_line.max(1).ilog10() + 1;
 }
 
-// ───────────────────────── Edición a mano ─────────────────────────
+// ───────────────────────── Manual editing ─────────────────────────
 
-/// Una línea de un fragmento recalculado al editar: tipo, números antes y después, texto.
+/// A line in a hunk recalculated during editing: kind, old/new line numbers, text.
 pub struct EditLine<'a> {
     pub kind: Kind,
     pub old: u32,
@@ -516,14 +516,14 @@ pub struct EditHunk<'a> {
 }
 
 impl FileDiff {
-    /// El mismo fichero con el contenido editado en el panel (`source`) y sus fragmentos ya
-    /// calculados: conserva la ruta, el estado y el lenguaje.
+    /// The same file with content edited in the panel (`source`) and precomputed hunks:
+    /// preserves the path, status, and language.
     pub fn edited(&self, source: Source, hunks: Vec<EditHunk>) -> FileDiff {
         let mut f = FileDiff::new(self.path.clone(), self.status);
         f.old_path = self.old_path.clone();
         f.lang = self.lang;
         f.heavy = self.heavy;
-        // El fichero que se edita está en UTF-8, pero lo que se le quitó puede que no.
+        // The file being edited is UTF-8, though lines removed from it might not have been.
         let lossy: std::collections::HashSet<u32> = self.lines.iter().filter(|l| l.lossy).map(|l| l.old).collect();
         for h in hunks {
             let first = f.lines.len();
@@ -556,8 +556,8 @@ impl FileDiff {
     }
 }
 
-/// Estado del resaltado al principio de cada línea del diff. Las del lado nuevo lo toman del
-/// fichero en disco (exacto); las quitadas lo arrastran dentro de su fragmento.
+/// Syntax-highlight state at the start of each diff line. New-side lines take it from the
+/// file on disk (exact); deleted lines carry it forward within their hunk.
 fn highlight_states(f: &mut FileDiff) {
     let lang = f.lang;
     let src = f.source.as_ref();
@@ -573,7 +573,7 @@ fn highlight_states(f: &mut FileDiff) {
                     os = syntax::advance(lang, text, os);
                     s
                 },
-                // Con el fichero en disco el lado nuevo es exacto y no hace falta recorrerlo.
+                // With the file on disk the new side is exact and needs no scanning.
                 (Kind::Add, Some(src)) => src.state(l.new),
                 (Kind::Ctx, Some(src)) => {
                     os = src.state(l.new + 1);
@@ -596,9 +596,9 @@ fn highlight_states(f: &mut FileDiff) {
     }
 }
 
-// ───────────────────────── Palabras cambiadas ─────────────────────────
+// ───────────────────────── Word diff ─────────────────────────
 
-/// Trocea en palabras, espacios y signos sueltos (rangos de bytes).
+/// Splits into words, whitespace, and individual punctuation characters (byte ranges).
 fn tokens(s: &str, out: &mut Vec<(u32, u32)>) {
     out.clear();
     let b = s.as_bytes();
@@ -616,7 +616,7 @@ fn tokens(s: &str, out: &mut Vec<(u32, u32)>) {
         let st = i;
         let k = class(b[i]);
         i += 1;
-        // Los bytes ≥ 0x80 van siempre con las palabras: nunca se parte un carácter UTF-8.
+        // Bytes ≥ 0x80 always stay with words, so a UTF-8 character is never split.
         if k != 2 {
             while i < b.len() && class(b[i]) == k {
                 i += 1;
@@ -626,7 +626,7 @@ fn tokens(s: &str, out: &mut Vec<(u32, u32)>) {
     }
 }
 
-/// Búferes reutilizados entre parejas de líneas (sin asignar memoria por línea).
+/// Buffers reused across line pairs (no per-line allocations).
 #[derive(Default)]
 struct WordDiff {
     dt: Vec<(u32, u32)>,
@@ -637,9 +637,8 @@ struct WordDiff {
 }
 
 impl WordDiff {
-    /// Marca en `dc`/`ac` los tokens que no están en la subsecuencia común más larga. Antes
-    /// recorta el principio y el final comunes, así que lo normal (un cambio pequeño en una
-    /// línea larga) no llega a la tabla.
+    /// Marks in `dc`/`ac` the tokens not in the longest common subsequence. Trims common prefix
+    /// and suffix first, so the usual case (a small edit in a long line) never builds the DP table.
     fn run(&mut self, d: &str, a: &str) -> bool {
         tokens(d, &mut self.dt);
         tokens(a, &mut self.at);
@@ -709,7 +708,7 @@ impl WordDiff {
     }
 }
 
-/// Une los tokens cambiados en tramos (los espacios entre dos cambios también cuentan).
+/// Merges changed tokens into spans (spaces between two changes are included).
 fn ranges(s: &str, toks: &[(u32, u32)], changed: &[bool], out: &mut Vec<(u32, u32)>) -> usize {
     let start = out.len();
     for (k, &(st, en)) in toks.iter().enumerate() {
@@ -722,7 +721,7 @@ fn ranges(s: &str, toks: &[(u32, u32)], changed: &[bool], out: &mut Vec<(u32, u3
             _ => out.push((st, en)),
         }
     }
-    // Sin espacios en los bordes: se resalta lo que cambia, no el hueco de alrededor.
+    // Trim leading/trailing spaces: highlight what changed, not surrounding whitespace.
     let mut k = start;
     while k < out.len() {
         let r = out[k];
@@ -765,7 +764,7 @@ fn word_diff(f: &mut FileDiff) {
             if ds.len() > 4000 || as_.len() > 4000 || ds.trim() == as_.trim() || !wd.run(ds, as_) {
                 continue;
             }
-            // Si casi nada coincide, la línea se ha reescrito: resaltar palabras solo mete ruido.
+            // If almost nothing matches, the line was rewritten: word highlights only add noise.
             let same: usize = wd
                 .dt
                 .iter()
@@ -789,9 +788,9 @@ fn word_diff(f: &mut FileDiff) {
     }
 }
 
-// ───────────────────────── Diff unificado ─────────────────────────
+// ───────────────────────── Unified diff ─────────────────────────
 
-/// Quita las comillas de C con las que git escribe rutas con caracteres raros.
+/// Unquotes C-style quoting used by git for paths with special characters.
 fn unquote(s: &str) -> String {
     let Some(inner) = s.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else { return s.to_string() };
     let b = inner.as_bytes();
@@ -831,7 +830,7 @@ fn unquote(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Ruta de una línea `--- a/x` / `+++ b/x` (None si es /dev/null).
+/// Path from a `--- a/x` / `+++ b/x` line (`None` for `/dev/null`).
 fn header_path(rest: &str) -> Option<String> {
     let rest = rest.strip_suffix('\t').unwrap_or(rest);
     if rest == "/dev/null" {
@@ -841,14 +840,14 @@ fn header_path(rest: &str) -> Option<String> {
     Some(p.strip_prefix("a/").or_else(|| p.strip_prefix("b/")).unwrap_or(&p).to_string())
 }
 
-/// Ruta de `diff --git a/x b/x` (la cabecera es ambigua con espacios; se afina después).
+/// Path from `diff --git a/x b/x` (ambiguous when paths contain spaces; refined later).
 fn git_header_path(rest: &str) -> String {
     if let Some(quoted) = rest.strip_prefix('"') {
         if let Some(end) = quoted.find("\" ").map(|p| p + 2) {
             return header_path(rest[end..].trim()).unwrap_or_default();
         }
     }
-    // `a/x b/x`: las dos mitades iguales (con `get`, que no parte un carácter UTF-8).
+    // `a/x b/x`: both halves equal (using `get` so we never split a UTF-8 character).
     let n = rest.len();
     if n % 2 == 1 {
         let a = rest.get(..n / 2).and_then(|a| a.strip_prefix("a/"));
@@ -875,7 +874,7 @@ fn parse_unified(out: &[u8], files: &mut Vec<FileDiff>) {
     let (mut old_left, mut new_left) = (0u32, 0u32);
     for raw in out.split(|&b| b == b'\n') {
         let raw = String::from_utf8_lossy(raw);
-        // Solo copia la línea si ha tenido que cambiar algo.
+        // Only allocates a copy if replacement was needed.
         let lossy = matches!(raw, std::borrow::Cow::Owned(_));
         let raw = raw.as_ref();
         if old_left > 0 || new_left > 0 {
@@ -914,11 +913,11 @@ fn parse_unified(out: &[u8], files: &mut Vec<FileDiff>) {
                 }
                 continue;
             }
-            // Algo inesperado: se da el fragmento por terminado y la línea se trata como cabecera.
+            // Unexpected line: end the hunk and treat this line as a header.
             old_left = 0;
             new_left = 0;
         }
-        // «\ No newline at end of file», de la línea de antes.
+        // "\ No newline at end of file", referring to the previous line.
         if raw.starts_with('\\') {
             if let Some(l) = cur.as_mut().and_then(|f| f.lines.last_mut()) {
                 l.no_eol = true;
@@ -983,7 +982,7 @@ fn parse_unified(out: &[u8], files: &mut Vec<FileDiff>) {
     if let Some(f) = cur.take() {
         files.push(f);
     }
-    // Las notas de permisos solo valen si no hay nada más que enseñar.
+    // Mode-change notes only apply when there is nothing else to show.
     for f in files.iter_mut() {
         f.lang = syntax::detect(&f.path);
         if !f.lines.is_empty() && f.note.as_deref().is_some_and(|n| n.starts_with(t(S::ModeChange))) {
@@ -992,7 +991,7 @@ fn parse_unified(out: &[u8], files: &mut Vec<FileDiff>) {
     }
 }
 
-/// Un `DiffSet` a partir de un diff unificado y el contenido actual de cada fichero (tests).
+/// Builds a `DiffSet` from a unified diff and current file contents (for tests).
 #[cfg(test)]
 pub fn from_unified(text: &str, sources: &[(&str, &str)]) -> DiffSet {
     let mut files = Vec::new();
@@ -1016,7 +1015,7 @@ pub fn from_unified(text: &str, sources: &[(&str, &str)]) -> DiffSet {
     }
 }
 
-/// Construye un patch unificado válido para un único hunk de `file`.
+/// Builds a valid unified patch for a single hunk of `file`.
 pub fn hunk_patch(file: &FileDiff, hi: usize) -> Option<String> {
     let h = file.hunks.get(hi)?;
     if h.first >= h.end || file.binary {
@@ -1059,8 +1058,8 @@ pub fn hunk_patch(file: &FileDiff, hi: usize) -> Option<String> {
     Some(out)
 }
 
-/// Git no guarda nada de un fichero sin seguimiento: descartarlo es perderlo. Por eso va a la
-/// papelera (`trash`), y solo si sigue siendo el que se está viendo.
+/// Git stores nothing for an untracked file: discarding it loses it. Move it to the
+/// trash (`trash`) instead, and only if it still matches what is shown.
 fn discard_untracked(
     root: &Path,
     file: &FileDiff,
@@ -1084,16 +1083,16 @@ fn discard_untracked(
     trash(&target).map_err(|e| tf(S::DiffTrashFailed, &[&file.path, &e]))
 }
 
-/// Acepta (`stage = true`, `git apply --cached`) o descarta (`stage = false`, `git apply --reverse`)
-/// un único hunk del diff.
+/// Stages (`stage = true`, `git apply --cached`) or discards (`stage = false`, `git apply --reverse`)
+/// a single hunk from the diff.
 pub fn apply_hunk(root: &Path, file: &FileDiff, hi: usize, stage: bool) -> Result<(), String> {
     use std::io::Write;
     let bin = git_bin().ok_or_else(|| t(if cfg!(target_os = "macos") { S::GitMissingMac } else { S::GitMissing }))?;
-    // Con un filtro del repo (anulado en `gitsafe`), lo que se ve aquí no es lo que git guarda.
+    // With a repo filter (disabled in `gitsafe`), what is shown here differs from what git stores.
     if (stage || file.status != Status::Untracked) && crate::gitsafe::filtered(bin, root, &file.path, !stage)? {
         return Err(t(S::DiffRepoFilter).into());
     }
-    // Se ha leído como UTF-8: lo que no lo era ya no está, y se escribiría el sustituto.
+    // Read as UTF-8: non-UTF-8 bytes were lost and would be written back as replacement chars.
     let lossy = |h: &Hunk| file.lines[h.first..h.end].iter().any(|l| l.lossy);
     if file.status != Status::Untracked && file.hunks.get(hi).is_some_and(lossy) {
         return Err(t(S::DiffNotUtf8).into());
@@ -1101,7 +1100,7 @@ pub fn apply_hunk(root: &Path, file: &FileDiff, hi: usize, stage: bool) -> Resul
     if file.status == Status::Untracked {
         if stage {
             let mut add = crate::gitsafe::command(bin, root, &["add", "--", &file.path])?;
-            // Un fichero que se llame `*` es ese, no todos.
+            // A file named `*` means that literal file, not a glob.
             add.env("GIT_LITERAL_PATHSPECS", "1");
             return stdout(add.output().map_err(|e| format!("git: {e}"))?).map(|_| ());
         }
@@ -1156,12 +1155,12 @@ mod tests {
         let file = untracked_file(tmp.path(), "nota.txt".into());
         let bin = tempfile::tempdir().unwrap();
         let trash = |p: &Path| std::fs::rename(p, bin.path().join("nota.txt")).map_err(|e| e.to_string());
-        // Ha cambiado desde que se leyó: lo que se ve no es lo que se perdería.
+        // Changed since it was read: what is shown is not what would be lost.
         std::fs::write(&path, "uno\ndos\n").unwrap();
         assert!(discard_untracked(tmp.path(), &file, trash).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "uno\ndos\n");
         std::fs::write(&path, "uno\n").unwrap();
-        // Sin papelera no se borra.
+        // Without a trash handler, do not delete.
         assert!(discard_untracked(tmp.path(), &file, |_| Err("no".into())).unwrap_err().contains("nota.txt"));
         assert!(path.exists());
         discard_untracked(tmp.path(), &file, trash).unwrap();
@@ -1202,7 +1201,7 @@ deleted file mode 100644
 \\ No newline at end of file
 ";
 
-    /// Aceptar o descartar un cambio deja los mismos bytes que había, o no deja nada.
+    /// Staging or discarding a change preserves the exact bytes, or leaves nothing.
     #[test]
     fn hunks_keep_every_byte() {
         use crate::gitsafe::tests::run;
@@ -1238,7 +1237,7 @@ deleted file mode 100644
         let set = load(1, dir);
         let file = |name: &str| set.files.iter().find(|f| f.path == name).unwrap();
         let index = |name: &str| git(dir, &["show", &format!(":{name}")]).unwrap();
-        // El carácter de sustitución escrito en el fichero es UTF-8 como otro cualquiera.
+        // A replacement character actually present in the file is valid UTF-8 like any other.
         let mark = "uno\n\u{fffd}\n".as_bytes();
         for (name, was, now) in
             [("crlf", &b"uno\r\ndos\r\n"[..], new[0].1), ("end", b"uno\ndos", new[1].1), ("mark", mark, new[4].1)]
@@ -1254,7 +1253,7 @@ deleted file mode 100644
             }
             assert_eq!(index(name), was);
         }
-        // Un fichero nuevo entero, y uno que se llama como un patrón.
+        // A brand-new file, and one named like a glob pattern.
         #[cfg(unix)]
         {
             std::fs::write(dir.join("*"), "x\n").unwrap();
@@ -1278,11 +1277,11 @@ deleted file mode 100644
         assert_eq!((a.lines[0].old, a.lines[0].new), (1, 1));
         assert_eq!(a.text(&a.lines[1]), "import { foo } from './foo'");
         assert_eq!(a.lines[3].new, 3);
-        // Línea de contexto vacía (git escribe un espacio).
+        // Empty context line (git emits a single space).
         assert_eq!(a.text(&a.lines[4]), "");
         assert_eq!(a.hunks[1].new_first(), 12);
         assert_eq!(a.hunks[1].end - a.hunks[1].first, 2);
-        // Un nombre de fichero con salto de línea no genera parche inyectable.
+        // A filename containing a newline does not produce an injectable patch.
         let mut crafted = FileDiff::new("a\n+++ b/other.txt".into(), Status::Modified);
         crafted.push_line(Kind::Add, 0, 1, "x");
         crafted.hunks.push(Hunk {
@@ -1295,7 +1294,7 @@ deleted file mode 100644
             context: String::new(),
         });
         assert!(hunk_patch(&crafted, 0).is_none());
-        // Las claves PEM multilínea se redactan enteras en la vista de diff aunque el fichero no sea .pem.
+        // Multiline PEM keys are redacted in full in the diff view even when the file is not .pem.
         let mut pem = FileDiff::new("secrets.yaml".into(), Status::Modified);
         pem.push_line(Kind::Add, 0, 1, "-----BEGIN RSA PRIVATE KEY-----");
         pem.push_line(Kind::Add, 0, 2, "MIIEpAIBAAKCAQEA1234567890abcdef");
@@ -1331,12 +1330,12 @@ deleted file mode 100644
         assert_eq!(git_header_path("a/a b c b/a b c"), "a b c");
         assert_eq!(git_header_path("\"a/t\\303\\251\" \"b/t\\303\\251\""), "té");
         assert_eq!(unquote("\"a\\tb\""), "a\tb");
-        // Rutas no ASCII de distinta longitud (renombrados): sin partir caracteres.
+        // Non-ASCII paths of different lengths (renames): without splitting characters.
         assert_eq!(git_header_path("a/añb.rs b/x.rs"), "x.rs");
         assert_eq!(git_header_path("a/ñ b/ñ"), "ñ");
     }
 
-    /// MT_BENCH_REPO=<ruta> cargo test --release -- --ignored --nocapture bench_load
+    /// MT_BENCH_REPO=<path> cargo test --release -- --ignored --nocapture bench_load
     #[test]
     #[ignore]
     fn bench_load() {

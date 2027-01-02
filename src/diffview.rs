@@ -1,11 +1,11 @@
-//! Panel de cambios: el `git diff` del repositorio del panel activo, acoplado a la derecha de
-//! la ventana o a pantalla completa. Al arrastrar su borde hacia la derecha se pliega en una
-//! pestaña vertical, como los paneles del terminal; un clic en ella lo vuelve a abrir.
+//! Diff panel: the `git diff` of the active pane's repository, docked to the right of the window
+//! or full-screen. Dragging its edge to the right folds it into a vertical tab, just like terminal
+//! panes; clicking it opens it back up.
 //!
-//! Se dibuja con el mismo renderer que el terminal y solo las filas que se ven: abrirlo y
-//! desplazarse cuesta lo mismo con 10 líneas cambiadas que con 100 000. Las filas se guardan
-//! aplanadas (cabecera, línea, contexto plegado…) con su posición en altos de línea, así que
-//! encontrar la primera visible es una búsqueda binaria y el zoom no mueve nada de sitio.
+//! Drawn with the same renderer as the terminal and only for visible rows: opening and scrolling
+//! costs the same with 10 changed lines as with 100,000. Rows are stored flattened (header, line,
+//! collapsed context…) with their position in line heights, so finding the first visible row is a
+//! binary search and zooming does not shift anything out of place.
 
 mod code;
 
@@ -31,38 +31,38 @@ use crate::renderer::{L_DECOR, L_PANE_UI, L_TERM, L_UI};
 use crate::search::Needle;
 use crate::syntax::{self, Lang, Tok};
 
-/// Alturas, en líneas.
+/// Heights, in lines.
 const TOP: f32 = 0.75;
 const HEADER: f32 = 2.0;
 const NOTE: f32 = 2.2;
 const FOOT: f32 = 0.45;
 const SPACE: f32 = 0.9;
 const END: f32 = 4.0;
-/// Al saltar a un cambio, cuántas líneas quedan por encima.
+/// Number of lines to keep above when jumping to a change.
 const LEAD: f32 = 4.0;
 const TAB: usize = diffedit::TAB;
-/// Entre dos clics, como mucho, para que cuenten como doble o triple.
+/// Maximum interval between two clicks to count as double or triple click.
 const MULTI_CLICK: Duration = Duration::from_millis(400);
-/// Anchos mínimos, en columnas: del panel abierto y de lo que deja al terminal.
+/// Minimum widths, in columns: for the open panel and for what remains for the terminal.
 const MIN_PANEL: f32 = 60.0;
 const MIN_TERM: f32 = 36.0;
-/// El visor de ficheros edita hasta este tamaño (cada tecla vuelve a indexar el texto entero);
-/// los más grandes se quedan de solo lectura.
+/// The file viewer allows editing up to this size (each keystroke re-indexes the entire text);
+/// larger files remain read-only.
 const EDIT_LIMIT: usize = 4 << 20;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Row {
     Header(u32),
-    /// Fichero y línea del diff.
+    /// File and line in the diff.
     Line(u32, u32),
-    /// Contexto oculto: líneas nuevas `from..to`, antes del fragmento `hunk`.
+    /// Hidden context: new lines `from..to`, before `hunk`.
     Gap {
         file: u32,
         from: u32,
         to: u32,
         hunk: u32,
     },
-    /// Línea de contexto desplegada (número de línea en disco).
+    /// Expanded context line (line number on disk).
     Src(u32, u32),
     Note(u32),
     Foot(u32),
@@ -95,15 +95,15 @@ enum Hit {
     Maximize,
     Header(u32),
     Gap(u32, u32),
-    /// Una línea del lado nuevo, que se puede editar: fichero y número de línea.
+    /// A line on the new side that can be edited: file and line number.
     Code(u32, u32),
     Side(u32),
     Thumb,
     Track,
     Divider,
-    /// La pestaña vertical del panel plegado.
+    /// The vertical tab of the folded panel.
     Fold,
-    /// El buscador del visor de ficheros: un botón o (`None`) la tarjeta.
+    /// The file viewer search box: a button or (`None`) the card itself.
     Find(Option<SearchButton>),
     Suggestion(usize),
     Suggest,
@@ -116,42 +116,42 @@ enum Hit {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Drag {
-    /// `from`: la fracción al empezar a arrastrar, la que recupera al plegarse y desplegarse.
+    /// `from`: the fraction when dragging started, restored when folding and unfolding.
     Divider {
         from: f32,
     },
     Thumb {
         grab: f32,
     },
-    /// Seleccionando texto en el fichero que se edita.
+    /// Selecting text in the file being edited.
     Select,
 }
 
-/// Lo que la App tiene que hacer tras un evento del panel.
+/// What the App needs to do after a panel event.
 #[derive(Debug, PartialEq)]
 pub enum Intent {
     None,
     Redraw,
     Close,
-    /// Ha cambiado el tamaño o el modo (acoplado / pantalla completa).
+    /// Size or mode (docked / full-screen) has changed.
     Relayout,
     Copy(String),
-    /// Copiar sin avisar (lo seleccionado al editar).
+    /// Copy silently (the selection while editing).
     Clipboard(String),
     Reload,
-    /// Un aviso (no se ha podido guardar…).
+    /// A notification (failed to save…).
     Toast(String),
-    /// El diff no es de lo que hay en disco: avisar y recargar.
+    /// The diff does not match what is on disk: notify and reload.
     Stale(String),
-    /// Enviar comentarios de revisión acumulados al agente (`prompt`, cantidad).
+    /// Send accumulated review comments to the agent (`prompt`, count).
     SendReview(String, usize),
-    /// Aceptar (`stage: true`) o descartar (`stage: false`) un hunk individual.
+    /// Stage (`stage: true`) or discard (`stage: false`) an individual hunk.
     ApplyHunk {
         file: usize,
         hunk: usize,
         stage: bool,
     },
-    /// Devolver el foco al terminal.
+    /// Return focus to the terminal.
     Unfocus,
 }
 
@@ -173,7 +173,7 @@ struct CommentDraft {
     cursor: usize,
 }
 
-/// La línea señalada (por el ratón o por la vista) y el fragmento en el que cae, si cae en alguno.
+/// The targeted line (by pointer or viewport) and the hunk it falls in, if any.
 struct Target {
     file: usize,
     hunk: Option<usize>,
@@ -181,7 +181,7 @@ struct Target {
     snippet: String,
 }
 
-/// El visor de fuente comparte con el diff la navegación, el acoplamiento y el dibujo del código.
+/// The source viewer shares navigation, docking, and code rendering with the diff view.
 pub struct FilePage {
     pub pane: usize,
     pub path: PathBuf,
@@ -189,7 +189,7 @@ pub struct FilePage {
     icon: Option<crate::fileicons::Symbol>,
     focus: Option<usize>,
     content: Option<Result<crate::source::Source, String>>,
-    /// El fichero de disco en el que se guarda, si se puede editar (ver `source::edit_target`).
+    /// The file on disk to save to, if editable (see `source::edit_target`).
     target: Option<PathBuf>,
     mask: Option<PageMask>,
 }
@@ -205,14 +205,14 @@ impl FilePage {
     }
 }
 
-/// El buscador del visor de ficheros (⌘F).
+/// The file viewer search box (⌘F).
 struct Find {
     query: String,
-    /// Coincidencias de arriba abajo (línea desde 0 y bytes), como mucho `SEARCH_CAP`.
+    /// Matches from top to bottom (0-based line and byte range), at most `SEARCH_CAP`.
     hits: Vec<(usize, Range<usize>)>,
-    /// La actual, en `hits`.
+    /// The current match index in `hits`.
     current: Option<usize>,
-    /// Las teclas van al buscador (un clic en el código se las devuelve al fichero).
+    /// Keystrokes go to the search box (clicking in the code returns them to the file).
     focused: bool,
 }
 
@@ -221,52 +221,52 @@ pub struct DiffView {
     pub set: Option<DiffSet>,
     pub loading: bool,
     pub gen: u64,
-    /// Ha llegado otra petición de recarga mientras se cargaba.
+    /// Another reload request arrived while loading.
     pub pending: bool,
-    /// El fragmento que se está aceptando o descartando en otro hilo: no se empieza otro.
+    /// The hunk currently being staged or discarded on another thread: do not start another.
     pub applying: Option<u64>,
-    /// Directorio de la última carga (para seguir al panel del terminal activo).
+    /// Directory of the last load (to follow the active terminal pane).
     pub cwd: Option<PathBuf>,
     pub focused: bool,
     pub maximized: bool,
-    /// Plegado en una pestaña vertical a la derecha (nunca a la vez que `maximized`).
+    /// Folded into a vertical tab on the right (never at the same time as `maximized`).
     pub folded: bool,
-    /// Fracción del ancho que ocupa acoplado.
+    /// Fraction of the width occupied when docked.
     frac: f32,
-    /// Ancho de la pestaña plegada (lo fija `layout`).
+    /// Width of the folded tab (set by `layout`).
     fold_w: f32,
-    /// Área del panel y de todo el contenido (los fija `layout`).
+    /// Panel area and full content area (set by `layout`).
     pub rect: Rect,
     content: Rect,
-    /// Tapa todo el contenido (maximizado o ventana estrecha).
+    /// Covers the entire content area (maximized or narrow window).
     pub covers: bool,
     collapsed: HashMap<String, bool>,
-    /// Contexto desplegado: tramos `[desde, hasta)` de líneas nuevas. Un hueco se despliega si
-    /// toca alguno (al editar, los tramos se mueven con las líneas).
+    /// Expanded context: `[from, to)` ranges of new lines. A gap is expanded if it overlaps
+    /// any range (when editing, ranges shift along with the lines).
     expanded: HashMap<String, Vec<(u32, u32)>>,
-    /// El fichero que se está editando a mano. En el visor de ficheros, siempre que se pueda.
+    /// The file currently being edited manually. In the file viewer, whenever editable.
     edit: Option<Edit>,
     find: Option<Find>,
     code: code::Code,
-    /// Último clic (cuándo, dónde y cuántos seguidos), para el doble y el triple clic.
+    /// Last click (when, where, and consecutive count), for double and triple clicks.
     clicks: Option<(Instant, f32, f32, u8)>,
     rows: Vec<Row>,
     ys: Vec<f32>,
     total: f32,
-    /// Filas `[cabecera, fin)` de cada fichero.
+    /// Row range `[header, end)` for each file.
     files: Vec<(usize, usize)>,
-    /// Filas donde empieza un bloque de cambios.
+    /// Rows where a change block begins.
     changes: Vec<usize>,
     scroll: f32,
     hscroll: f32,
     side_scroll: f32,
     hits: Vec<(Rect, Hit)>,
     hover: Option<Hit>,
-    /// Dónde está el ratón, si está encima: al desplazarse, bajo él pasa a haber otra fila.
+    /// Pointer position, if hovering: when scrolling, a different row moves under it.
     pointer: Option<(f32, f32)>,
-    /// Lo último ha sido moverse con el teclado: manda la fila de arriba y no la del ratón.
+    /// Last navigation was via keyboard: the top row takes precedence over the pointer row.
     keyed: bool,
-    /// Fichero y fragmento que se descartará si se vuelve a pulsar `X`.
+    /// File and hunk that will be discarded if `X` is pressed again.
     armed: Option<(usize, usize)>,
     drag: Option<Drag>,
     body: Rect,
@@ -274,9 +274,9 @@ pub struct DiffView {
     cell: (f32, f32),
     scale: f32,
     scratch: Vec<(u32, Tok)>,
-    /// Comentarios de revisión acumulados para enviar al agente con ⌘↩.
+    /// Accumulated review comments to send to the agent with ⌘↩.
     comments: Vec<ReviewComment>,
-    /// Compositor abierto al pulsar `c` en una línea o hunk.
+    /// Composer opened by pressing `c` on a line or hunk.
     comment_draft: Option<CommentDraft>,
 }
 
@@ -335,8 +335,8 @@ impl DiffView {
         Self { file: Some(file), ..Self::new() }
     }
 
-    /// El fichero leído (al abrirlo o al recargar). Se edita directamente: lo editado sin guardar
-    /// (o lo mismo que hay en disco) se queda como está; si no, se sigue editando lo nuevo.
+    /// Loaded file content (on open or reload). Edited directly: unsaved edits (or content
+    /// matching disk) are kept as-is; otherwise, editing continues on the new content.
     pub fn source_loaded(&mut self, result: Result<crate::source::Source, String>) {
         let Some(file) = self.file.as_mut() else { return };
         let lines = result.as_ref().map_or(0, |src| src.lines() as usize);
@@ -353,7 +353,7 @@ impl DiffView {
             file.target = crate::source::edit_target(&file.path);
         }
         match &result {
-            // Si no se ha podido leer, lo que no se ha guardado tampoco se pierde.
+            // If reading failed, unsaved edits are not lost either.
             _ if dirty => {},
             Ok(src) if file.target.is_some() && src.text().len() <= EDIT_LIMIT => match self.edit.as_ref() {
                 Some(e) if e.base() == src.text() => {},
@@ -372,8 +372,8 @@ impl DiffView {
             },
             _ => self.edit = None,
         }
-        // El fichero vacío tiene una línea editable. Al guardar el primer salto final,
-        // también queda una línea vacía en el editor que el lector de disco no cuenta.
+        // An empty file has one editable line. Saving the first trailing newline also leaves
+        // an empty line in the editor that the disk reader does not count.
         file.content = Some(if let Some(e) = self.edit.as_ref().filter(|e| dirty || e.lines() != lines) {
             self.total = e.lines() as f32;
             Ok(e.source(file.lang))
@@ -384,7 +384,7 @@ impl DiffView {
         self.find_refresh();
     }
 
-    /// Es el visor de un fichero (no el panel de cambios).
+    /// True if this is a file viewer (not the diff panel).
     pub fn is_page(&self) -> bool {
         self.file.is_some()
     }
@@ -393,9 +393,9 @@ impl DiffView {
         self.set.as_ref().filter(|s| s.error.is_none()).map(|s| s.root.clone())
     }
 
-    /// Reparte `content` entre el panel y los paneles del terminal: (panel, terminal, tapa).
-    /// Si el panel lo tapa todo, el terminal conserva su tamaño (no se redimensiona al maximizar).
-    /// Plegado, se queda con `fold_w` a la derecha.
+    /// Splits `content` between the panel and terminal panes: (panel, terminal, covers).
+    /// If the panel covers everything, the terminal keeps its size (no resize on maximize).
+    /// When folded, it takes `fold_w` on the right.
     pub fn split(&self, content: Rect, cell_w: f32, fold_w: f32) -> (Rect, Rect, bool) {
         if self.folded {
             let w = fold_w.min(content.w);
@@ -404,7 +404,7 @@ impl DiffView {
         }
         let min_panel = MIN_PANEL * cell_w;
         let min_term = MIN_TERM * cell_w;
-        // Sin `clamp`: en una ventana estrecha el mínimo supera al máximo (y `clamp` haría panic).
+        // Avoid `clamp`: in a narrow window the minimum exceeds the maximum (and `clamp` would panic).
         let w = (content.w * self.frac).round().max(min_panel).min(content.w - min_term);
         if self.maximized || w < min_panel || content.w - w < min_term {
             return (content, content, true);
@@ -413,7 +413,7 @@ impl DiffView {
         (panel, Rect::new(content.x, content.y, panel.x - content.x, content.h), false)
     }
 
-    /// Coloca el panel y devuelve el área que queda para el terminal.
+    /// Positions the panel and returns the remaining area for the terminal.
     pub fn layout(&mut self, content: Rect, cell_w: f32, fold_w: f32) -> Rect {
         let (panel, term, covers) = self.split(content, cell_w, fold_w);
         self.content = content;
@@ -425,7 +425,7 @@ impl DiffView {
         term
     }
 
-    /// Lo despliega (si estaba plegado) y le da el foco.
+    /// Unfolds the panel (if folded) and focuses it.
     pub fn unfold(&mut self) -> Intent {
         self.focused = true;
         if std::mem::take(&mut self.folded) {
@@ -436,9 +436,9 @@ impl DiffView {
         }
     }
 
-    /// Al arrastrar el borde, el panel debería medir `want`: si no llega al mínimo, se pliega;
-    /// plegado, se abre en cuanto lo pasa. Salta en el punto medio entre los dos anchos, como
-    /// los paneles del terminal, así no tiembla. `from`: la fracción que recupera al plegarse.
+    /// When dragging the divider, the panel targets width `want`: below the minimum it folds;
+    /// while folded, it opens once past it. Snaps at the midpoint between the two widths, like
+    /// terminal panes, to avoid jitter. `from`: the fraction restored when folding.
     fn drag_to(&mut self, want: f32, from: f32) -> Intent {
         let c = self.content;
         if c.w <= 0.0 {
@@ -467,13 +467,13 @@ impl DiffView {
         Intent::None
     }
 
-    /// ⌘↑ / ⌘↓ con el panel enfocado.
+    /// ⌘↑ / ⌘↓ while the panel is focused.
     pub fn edge(&mut self, end: bool) -> Intent {
         self.keyed = true;
         self.scroll_to(if end { f32::MAX } else { 0.0 })
     }
 
-    /// El punto cae en el panel (o en el borde que lo redimensiona).
+    /// Whether the point falls inside the panel (or on its resize divider).
     pub fn contains(&self, x: f32, y: f32) -> bool {
         self.rect.contains(x, y) || self.divider_hit(x, y)
     }
@@ -483,17 +483,17 @@ impl DiffView {
         !self.covers && y >= self.rect.y && y < self.rect.y + self.rect.h && (x - self.rect.x).abs() <= tol
     }
 
-    // ───────────────────────── Datos ─────────────────────────
+    // ───────────────────────── Data ─────────────────────────
 
-    /// Nuevos datos de git. Si es el mismo repositorio, conserva lo plegado y la posición, y el
-    /// fichero que se está editando: lo editado sin guardar (o lo mismo que hay en disco) se
-    /// queda como está; si otro lo ha cambiado en disco y no había nada pendiente, se sigue
-    /// editando lo nuevo. Devuelve un aviso si no se ha podido guardar lo editado.
+    /// New git data. If it is the same repository, preserves collapsed state, scroll position, and
+    /// the file being edited: unsaved edits (or content matching disk) stay as-is; if modified
+    /// externally on disk with no pending changes, editing continues on the new content. Returns a
+    /// warning if unsaved edits could not be saved.
     pub fn set_data(&mut self, mut set: DiffSet) -> Option<String> {
         let same = self.set.as_ref().is_some_and(|s| s.root == set.root) && set.error.is_none();
         if !same {
             if let Err(message) = self.stop_edit() {
-                // Mantener el editor y la raíz originales hasta resolver el conflicto.
+                // Keep the original editor and root until the conflict is resolved.
                 return Some(message);
             }
         } else if let Some(e) = self.edit.as_mut() {
@@ -536,7 +536,7 @@ impl DiffView {
             self.expanded.retain(|p, _| set.files.iter().any(|f| f.path == *p));
         }
         self.set = Some(set);
-        // Las zonas de clic eran del dibujo anterior: hasta el próximo no valen.
+        // Hit regions belong to the previous frame: invalid until the next draw.
         self.hits.clear();
         self.hover = None;
         self.armed = None;
@@ -554,7 +554,7 @@ impl DiffView {
         self.set.as_ref()?.files.iter().position(|f| f.path == path)
     }
 
-    /// Fichero de arriba del todo y cuánto se ha bajado dentro de él.
+    /// Topmost file and scroll offset within it.
     fn anchor(&self) -> Option<(String, f32)> {
         let fi = self.current_file()?;
         let f = self.set.as_ref()?.files.get(fi)?;
@@ -574,7 +574,7 @@ impl DiffView {
                 let fi = i as u32;
                 let header = rows.len();
                 rows.push(Row::Header(fi));
-                // Al editar, un fichero sin cambios enseña su contenido (plegado) para seguir.
+                // While editing, an unchanged file shows its (collapsed) content to continue editing.
                 let editing = self.edit.as_ref().is_some_and(|e| e.path == f.path);
                 let src_lines = f.source.as_ref().map_or(0, |s| s.lines());
                 if !self.collapsed(f) {
@@ -630,7 +630,7 @@ impl DiffView {
         self.changes = changes;
     }
 
-    // ───────────────────────── Desplazamiento ─────────────────────────
+    // ───────────────────────── Scrolling ─────────────────────────
 
     fn view_rows(&self) -> f32 {
         if self.body.h > 0.0 {
@@ -671,12 +671,12 @@ impl DiffView {
         }
     }
 
-    /// Primera fila visible (a partir de `y` en líneas).
+    /// First visible row (starting from `y` in lines).
     fn row_at(&self, y: f32) -> usize {
         self.ys.partition_point(|&r| r <= y).saturating_sub(1)
     }
 
-    /// Fichero que se está leyendo: el de la fila justo bajo la cabecera fija.
+    /// File currently being read: the one at the row just below the sticky header.
     fn current_file(&self) -> Option<usize> {
         if self.rows.is_empty() {
             return None;
@@ -723,14 +723,14 @@ impl DiffView {
         }
     }
 
-    // ───────────────────────── Plegar y desplegar ─────────────────────────
+    // ───────────────────────── Fold and unfold ─────────────────────────
 
     fn toggle_file(&mut self, fi: usize) -> Intent {
         let Some(f) = self.set.as_ref().and_then(|s| s.files.get(fi)) else { return Intent::None };
         let path = f.path.clone();
         let now = !self.collapsed(f);
         let h = self.files[fi].0;
-        // La cabecera no se mueve de su sitio en pantalla (o queda arriba si estaba fija).
+        // Keep the header in place on screen (or at the top if it was sticky).
         let rel = (self.ys[h] - self.scroll).max(0.0);
         self.collapsed.insert(path, now);
         self.rebuild();
@@ -771,7 +771,7 @@ impl DiffView {
         Intent::Redraw
     }
 
-    /// Despliega (o vuelve a plegar) todo el contexto del fichero actual.
+    /// Expands (or collapses back) all hidden context in the current file.
     fn toggle_context(&mut self) -> Intent {
         let Some(fi) = self.current_file() else { return Intent::None };
         let Some(f) = self.set.as_ref().and_then(|s| s.files.get(fi)) else { return Intent::None };
@@ -799,7 +799,7 @@ impl DiffView {
         Intent::Redraw
     }
 
-    // ───────────────────────── Teclado ─────────────────────────
+    // ───────────────────────── Keyboard ─────────────────────────
 
     pub fn key(&mut self, ev: &KeyEvent, mods: ModifiersState) -> Intent {
         if self.comment_draft.is_some() {
@@ -811,7 +811,7 @@ impl DiffView {
         if self.edit.is_some() {
             return self.edit_key(ev, mods);
         }
-        // Una mayúscula llega tras su ⇧: por sí solo no es una tecla.
+        // An uppercase letter arrives after its ⇧: the modifier alone is not a keypress.
         if matches!(
             ev.logical_key,
             Key::Named(NamedKey::Shift | NamedKey::Control | NamedKey::Alt | NamedKey::Super | NamedKey::CapsLock)
@@ -819,7 +819,7 @@ impl DiffView {
             return Intent::None;
         }
         if ev.text.as_deref() == Some("X") && !mods.control_key() {
-            // Dejarla apretada no cuenta como confirmarlo.
+            // Holding it down does not count as confirmation.
             return if ev.repeat { Intent::None } else { self.hunk_action(false) };
         }
         let armed = self.armed.take().is_some();
@@ -919,9 +919,9 @@ impl DiffView {
         Intent::Relayout
     }
 
-    // ───────────────────────── Edición ─────────────────────────
+    // ───────────────────────── Editing ─────────────────────────
 
-    /// Se está editando un fichero a mano.
+    /// Whether a file is currently being edited manually.
     pub fn editing(&self) -> bool {
         self.edit.is_some()
     }
@@ -941,7 +941,7 @@ impl DiffView {
         Intent::Redraw
     }
 
-    /// La fila que se ve en ese punto. La cabecera fija tapa las que le pasan por debajo.
+    /// The visible row at this point. The sticky header covers rows passing underneath it.
     fn row_under(&self, x: f32, y: f32) -> Option<Row> {
         let (card_x, card_w) = self.card();
         if self.is_page() || !self.body.contains(x, y) || x < card_x || x >= card_x + card_w {
@@ -960,7 +960,7 @@ impl DiffView {
         (at >= self.ys[i] && at < self.ys[i] + row.height()).then_some(row)
     }
 
-    /// Lo que registraría el dibujo en ese punto del contenido (sin esperar a que se dibuje).
+    /// What drawing would register as a hit at this point (without waiting for a redraw).
     fn row_hit(&self, x: f32, y: f32) -> Option<Hit> {
         if self.is_page() {
             let n = (self.scroll + (y - self.body.y) / self.cell.1).floor().max(0.0) + 1.0;
@@ -981,8 +981,8 @@ impl DiffView {
         }
     }
 
-    /// La línea bajo el ratón; si no hay ninguna, o si lo último ha sido moverse con el teclado, la
-    /// primera de un fragmento que se ve. Nunca una que no esté a la vista.
+    /// The line under the pointer; if none, or if the last motion was via keyboard, the first
+    /// visible line of a hunk. Never a line outside the viewport.
     fn target(&self) -> Option<Target> {
         let set = self.set.as_ref()?;
         let at = |row: Row| match row {
@@ -994,7 +994,7 @@ impl DiffView {
                 let line = if l.new > 0 { l.new } else { l.old };
                 Some(Target { file, hunk, line, snippet: f.text(l).trim().to_owned() })
             },
-            // Contexto que no ha cambiado: se puede comentar, pero no es de ningún fragmento.
+            // Unchanged context: can be commented on, but does not belong to any hunk.
             Row::Src(fi, line) | Row::Gap { file: fi, from: line, .. } => {
                 let file = fi as usize;
                 let src = set.files.get(file)?.source.as_ref();
@@ -1015,7 +1015,7 @@ impl DiffView {
         at(self.rows[below.or_else(above)?])
     }
 
-    /// El fragmento que aceptaría `s` o descartaría `X` ahora mismo: es el que se marca al dibujar.
+    /// The hunk that `s` would stage or `X` would discard right now: highlighted when drawing.
     fn target_hunk(&self) -> Option<(usize, usize)> {
         if self.is_page() || self.edit.is_some() {
             return None;
@@ -1024,7 +1024,7 @@ impl DiffView {
         Some((t.file, t.hunk?))
     }
 
-    /// Descartar no se puede deshacer: la primera `X` solo lo marca y la segunda lo confirma.
+    /// Discarding cannot be undone: the first `X` arms it and the second confirms it.
     fn hunk_action(&mut self, stage: bool) -> Intent {
         let target = self.target_hunk();
         let armed = self.armed.take();
@@ -1038,14 +1038,14 @@ impl DiffView {
         Intent::ApplyHunk { file, hunk, stage }
     }
 
-    /// El ratón ya no está encima.
+    /// Pointer has left the panel.
     pub fn leave(&mut self) -> bool {
         let target = self.target_hunk();
         self.pointer = None;
         self.hover.take().is_some() | self.retarget(target)
     }
 
-    /// Ha cambiado lo señalado: si no es lo que se iba a descartar, hay que volver a pedirlo.
+    /// The target changed: if it differs from the armed hunk, disarm it.
     fn retarget(&mut self, before: Option<(usize, usize)>) -> bool {
         let now = self.target_hunk();
         if self.armed != now {
@@ -1127,7 +1127,7 @@ impl DiffView {
         }
     }
 
-    /// Formatea los comentarios acumulados como bloque de revisión y limpia la lista.
+    /// Formats accumulated comments as a review block and clears the list.
     pub fn take_review_prompt(&mut self) -> Option<(String, usize)> {
         if self.comments.is_empty() {
             return None;
@@ -1141,7 +1141,7 @@ impl DiffView {
         self.file_index(&self.edit.as_ref()?.path)
     }
 
-    /// Empieza a editar el fichero `fi` con el cursor en `pos` (si se editaba otro, lo guarda).
+    /// Starts editing file `fi` with the cursor at `pos` (saves any previously edited file).
     fn begin_edit(&mut self, fi: usize, pos: Pos) -> Result<(), Intent> {
         let Some(f) = self.set.as_ref().and_then(|s| s.files.get(fi)) else { return Err(Intent::None) };
         if self.edit.as_ref().is_some_and(|e| e.path == f.path) {
@@ -1182,8 +1182,8 @@ impl DiffView {
         })
     }
 
-    /// Deja de editar y guarda lo pendiente (`Ok(true)` si ha escrito algo). Si no se puede
-    /// guardar, sigue editando y devuelve el aviso.
+    /// Stops editing and saves pending changes (`Ok(true)` if written). If saving fails,
+    /// remains in edit mode and returns the error message.
     pub fn stop_edit(&mut self) -> Result<bool, String> {
         self.code.dismiss();
         if self.edit.is_none() {
@@ -1191,7 +1191,7 @@ impl DiffView {
         }
         let saved = self.save(SaveMode::Automatic)?;
         if self.file.is_some() {
-            // El visor de ficheros sigue editable.
+            // The file viewer remains editable.
             return Ok(saved);
         }
         self.edit = None;
@@ -1203,13 +1203,13 @@ impl DiffView {
         Ok(saved)
     }
 
-    /// Al salir sin haber podido guardar: una copia de lo editado en `rescue`.
+    /// On exit when saving failed: saves a backup copy of the edits in `rescue`.
     pub fn rescue(&self) -> Option<std::io::Result<PathBuf>> {
         let e = self.edit.as_ref().filter(|e| e.dirty())?;
         Some(crate::rescue::keep(std::path::Path::new(&e.path), e.disk_text().as_bytes()))
     }
 
-    /// Esc o clic fuera: guarda y deja de editar; si ha escrito, se vuelve a pedir el diff a git.
+    /// Esc or click outside: saves and exits edit mode; if written, triggers a git diff reload.
     pub fn finish_edit(&mut self) -> Intent {
         match self.stop_edit() {
             Ok(true) if self.file.is_none() => Intent::Reload,
@@ -1218,7 +1218,7 @@ impl DiffView {
         }
     }
 
-    /// `i`: a editar la primera línea añadida que se ve (o, si no hay, la primera que se pueda).
+    /// `i`: start editing the first visible added line (or, if none, the first editable line).
     fn edit_here(&mut self) -> Intent {
         let Some(set) = self.set.as_ref() else { return Intent::None };
         let first = self.row_at(self.scroll + HEADER);
@@ -1258,7 +1258,7 @@ impl DiffView {
         }
     }
 
-    /// Fila de la línea nueva `line` (desde 1) del fichero `fi`, si está a la vista.
+    /// Row index for 1-based new line `line` of file `fi`, if currently visible.
     fn line_row(&self, fi: usize, line: u32) -> Option<usize> {
         let f = self.set.as_ref()?.files.get(fi)?;
         let &(h, e) = self.files.get(fi)?;
@@ -1272,7 +1272,7 @@ impl DiffView {
         })
     }
 
-    /// Línea del cursor y a qué altura de la vista está, para dejarla en su sitio tras un cambio.
+    /// Cursor line and its vertical viewport offset, to keep it anchored after an edit.
     fn keep(&self) -> Option<(u32, f32)> {
         if self.file.is_some() {
             return None;
@@ -1282,8 +1282,8 @@ impl DiffView {
         Some((line, self.ys[r] - self.scroll))
     }
 
-    /// Tras una tecla: si ha cambiado el texto, rehace el diff del fichero y mueve lo desplegado
-    /// con las líneas; luego deja el cursor a la vista sin mover lo de alrededor.
+    /// After a keystroke: if the text changed, recomputes the file diff and shifts expanded
+    /// ranges with the lines; then keeps the cursor visible without shifting surrounding content.
     fn edited(&mut self, keep: Option<(u32, f32)>) {
         if self.file.is_some() {
             return self.page_edited(false);
@@ -1311,7 +1311,7 @@ impl DiffView {
         self.reveal();
     }
 
-    /// Deja el cursor a la vista: despliega el fichero o el contexto en el que está y desplaza.
+    /// Keeps the cursor visible: unfolds the file or context containing it and scrolls.
     fn reveal(&mut self) {
         let Some(fi) = self.edit_index() else { return };
         let Some(e) = self.edit.as_ref() else { return };
@@ -1353,9 +1353,9 @@ impl DiffView {
         }
     }
 
-    // ───────────────────────── Visor de ficheros ─────────────────────────
+    // ───────────────────────── File viewer ─────────────────────────
 
-    /// Tras una tecla en el visor: lo que se dibuja pasa a ser lo editado y el cursor, a la vista.
+    /// After a keystroke in the file viewer: updates rendered content to the edits and reveals the cursor.
     fn page_edited(&mut self, offer: bool) {
         let (Some(e), Some(file)) = (self.edit.as_mut(), self.file.as_mut()) else { return };
         let Some(Ok(src)) = &mut file.content else { return };
@@ -1371,13 +1371,13 @@ impl DiffView {
         self.reveal_page();
     }
 
-    /// Geometría del visor: como la del diff, pero sin columna para el signo.
+    /// File viewer geometry: same as the diff view, but without the sign column.
     fn page_geom(&self) -> Geom {
         let lines = self.edit.as_ref().map_or(1, Edit::lines) as u32;
         page_geom(self.body, lines, self.cell.0, self.scale)
     }
 
-    /// Deja el cursor del visor a la vista (sin taparlo con el buscador).
+    /// Keeps the file viewer cursor visible (without letting the search box cover it).
     fn reveal_page(&mut self) {
         let Some(e) = self.edit.as_ref() else { return };
         let line = e.cur.line as f32;
@@ -1400,7 +1400,7 @@ impl DiffView {
         }
     }
 
-    /// Posición en la línea `line` (desde 1) del visor que cae bajo `x`.
+    /// Position in 1-based line `line` of the file viewer under `x`.
     fn page_pos(&self, x: f32, line: u32) -> Option<Pos> {
         let e = self.edit.as_ref()?;
         let i = (line as usize).clamp(1, e.lines()) - 1;
@@ -1408,15 +1408,15 @@ impl DiffView {
         Some(Pos::new(i, diffedit::byte_at(e.line(i), col.max(0.0))))
     }
 
-    // ───────────────────────── Buscar en el fichero ─────────────────────────
+    // ───────────────────────── Find in file ─────────────────────────
 
-    /// El buscador está abierto y las teclas van a él.
+    /// Whether the search box is open and receiving keystrokes.
     pub fn finding(&self) -> bool {
         self.find.as_ref().is_some_and(|f| f.focused)
     }
 
-    /// ⌘F en el visor: abre el buscador con lo seleccionado (si es de una línea); si ya estaba
-    /// abierto, le devuelve las teclas.
+    /// ⌘F in the file viewer: opens the search box with the selection (if single-line); if already
+    /// open, returns focus to it.
     pub fn open_find(&mut self) -> Intent {
         self.code.dismiss();
         let Some(e) = self.edit.as_ref().filter(|_| self.file.is_some()) else { return Intent::None };
@@ -1435,7 +1435,7 @@ impl DiffView {
         Intent::Redraw
     }
 
-    /// Vuelve a buscar en todo el texto (al cambiar lo buscado o lo editado).
+    /// Re-runs search across the entire text (when the query or content changes).
     fn find_refresh(&mut self) {
         let (Some(f), Some(e)) = (self.find.as_mut(), self.edit.as_ref()) else { return };
         f.hits.clear();
@@ -1453,15 +1453,15 @@ impl DiffView {
         }
     }
 
-    /// La primera coincidencia que empieza en `from` o después (si no hay, la primera).
+    /// The first match starting at or after `from` (wrapping to the first if none).
     fn find_from(&self, from: Pos) -> Option<usize> {
         let f = self.find.as_ref().filter(|f| !f.hits.is_empty())?;
         let i = f.hits.partition_point(|(l, r)| Pos::new(*l, r.start) < from);
         Some(if i == f.hits.len() { 0 } else { i })
     }
 
-    /// Al escribir lo que se busca: la coincidencia desde donde empieza la selección, así la
-    /// actual no cambia mientras siga valiendo.
+    /// While typing a search query: picks the match from the start of the selection so the
+    /// current match stays put while it still matches.
     fn find_pick(&mut self) {
         let Some(e) = self.edit.as_ref() else { return };
         let from = e.selection().map_or(e.cur, |(a, _)| a);
@@ -1469,7 +1469,7 @@ impl DiffView {
         self.find_go(i);
     }
 
-    /// Selecciona la coincidencia `i` y la deja a la vista.
+    /// Selects match `i` and scrolls it into view.
     fn find_go(&mut self, i: Option<usize>) {
         let Some(f) = self.find.as_mut() else { return };
         f.current = i;
@@ -1480,12 +1480,12 @@ impl DiffView {
         self.reveal_page();
     }
 
-    /// El buscador está abierto (aunque las teclas vayan al fichero).
+    /// Whether the search box is open (even if keystrokes go to the file).
     pub fn find_open(&self) -> bool {
         self.find.is_some()
     }
 
-    /// ⏎ / ⇧⏎ (y ⌘G / ⌘⇧G): la siguiente o la anterior, dando la vuelta.
+    /// ⏎ / ⇧⏎ (and ⌘G / ⌘⇧G): next or previous match, wrapping around.
     pub fn find_step(&mut self, delta: i32) -> Intent {
         self.code.dismiss();
         let Some(f) = self.find.as_ref().filter(|f| !f.hits.is_empty()) else { return Intent::None };
@@ -1511,7 +1511,7 @@ impl DiffView {
         Intent::Redraw
     }
 
-    /// Escribir en el buscador (también lo que llega del método de entrada o de ⌘V).
+    /// Appends text to the search box (also handles IME input and ⌘V).
     pub fn find_text(&mut self, text: &str) -> Intent {
         let clean: String = text.chars().filter(|c| !c.is_control()).collect();
         let Some(f) = self.find.as_mut().filter(|f| f.focused && !clean.is_empty()) else { return Intent::None };
@@ -1548,7 +1548,7 @@ impl DiffView {
         }
     }
 
-    /// Tarjeta de los ficheros: (x, ancho).
+    /// File card bounds: (x, width).
     fn card(&self) -> (f32, f32) {
         let (cw, s) = (self.cell.0, self.scale);
         let mx = (cw * 1.5).round();
@@ -1560,7 +1560,7 @@ impl DiffView {
         Geom::new(x, w, f.digits, self.cell.0, self.scale.round().max(1.0))
     }
 
-    /// Posición en la línea nueva `line` del fichero `fi` que cae bajo `x`.
+    /// Position in new line `line` of file `fi` under `x`.
     fn pos_at(&self, x: f32, fi: usize, line: u32) -> Option<Pos> {
         let f = self.set.as_ref()?.files.get(fi)?;
         let text = f.source.as_ref()?.line(line);
@@ -1568,7 +1568,7 @@ impl DiffView {
         Some(Pos::new(line as usize - 1, diffedit::byte_at(text, col.max(0.0))))
     }
 
-    /// Posición, en el fichero que se edita, de la línea bajo el ratón (al arrastrar).
+    /// Position in the file being edited for the line under the pointer (while dragging).
     fn drag_pos(&self, x: f32, y: f32) -> Option<Pos> {
         if self.file.is_some() {
             let n = (self.scroll + (y - self.body.y) / self.cell.1).floor().max(0.0) as u32 + 1;
@@ -1587,7 +1587,7 @@ impl DiffView {
         self.pos_at(x, fi as usize, n)
     }
 
-    /// Teclas sin ⌘ mientras se edita.
+    /// Non-⌘ keys while editing.
     fn edit_key(&mut self, ev: &KeyEvent, mods: ModifiersState) -> Intent {
         let (ctrl, alt, shift) = (mods.control_key(), mods.alt_key(), mods.shift_key());
         let page = (self.view_rows() - 3.0).max(1.0) as usize;
@@ -1630,7 +1630,7 @@ impl DiffView {
             Some(NamedKey::ArrowUp | NamedKey::ArrowDown) if alt && !ctrl => {
                 e.move_lines(named == Some(NamedKey::ArrowDown), shift);
             },
-            // En el visor, Esc cierra el buscador si está abierto y si no, el visor (guardando).
+            // In the file viewer, Esc closes the search box if open; otherwise closes the viewer (saving).
             Some(NamedKey::Escape) if self.find.is_some() => return self.find_close(),
             Some(NamedKey::Escape) if self.file.is_some() => return Intent::Close,
             Some(NamedKey::Escape) => return self.finish_edit(),
@@ -1648,7 +1648,7 @@ impl DiffView {
             Some(NamedKey::End) => e.motion(Motion::LineEnd, shift),
             Some(NamedKey::Space) if !ctrl => e.insert(" "),
             _ if ctrl => {
-                // Los atajos de edición de macOS (emacs).
+                // macOS (Emacs-style) editing shortcuts.
                 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
                 let k = match ev.key_without_modifiers().as_ref() {
                     Key::Character(c) => c.to_lowercase(),
@@ -1680,8 +1680,8 @@ impl DiffView {
         Intent::Redraw
     }
 
-    /// Atajos con ⌘ mientras se edita (`key` como lo nombra la App: "s", "←", "⌫"…). `paste`:
-    /// el texto del portapapeles, para ⌘V. `None` si el atajo no es de la edición.
+    /// ⌘ shortcuts while editing (`key` as named by the App: "s", "←", "⌫"…). `paste`:
+    /// clipboard text for ⌘V. Returns `None` if the shortcut does not apply to editing.
     pub fn edit_cmd(&mut self, key: &str, shift: bool, paste: Option<String>) -> Option<Intent> {
         if self.finding() {
             return match key {
@@ -1738,13 +1738,13 @@ impl DiffView {
         Some(Intent::Redraw)
     }
 
-    /// Texto del método de entrada (acentos, dictado) mientras se edita.
+    /// IME input text (dead keys, dictation) while editing.
     pub fn edit_text(&mut self, text: &str) -> Intent {
         self.code.dismiss();
         self.type_code(text)
     }
 
-    /// Cuántos clics seguidos van en el mismo sitio (1, 2 o 3).
+    /// Consecutive click count at the same location (1, 2, or 3).
     fn click_count(&mut self, x: f32, y: f32) -> u8 {
         let now = Instant::now();
         let near = |px: f32, py: f32| (x - px).abs() < 4.0 * self.scale && (y - py).abs() < 4.0 * self.scale;
@@ -1756,7 +1756,7 @@ impl DiffView {
         n
     }
 
-    // ───────────────────────── Ratón ─────────────────────────
+    // ───────────────────────── Mouse ─────────────────────────
 
     fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
         if self.divider_hit(x, y) {
@@ -1765,7 +1765,7 @@ impl DiffView {
         self.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, h)| *h)
     }
 
-    /// Movimiento del ratón: `None` si no tiene que ver con el panel.
+    /// Mouse move: `None` if unrelated to the panel.
     pub fn mouse_move(&mut self, x: f32, y: f32) -> Option<(Intent, CursorIcon)> {
         match self.drag {
             Some(Drag::Divider { from }) => {
@@ -1779,7 +1779,7 @@ impl DiffView {
                 return Some((self.scroll_to(t * self.max_scroll()), CursorIcon::Default));
             },
             Some(Drag::Select) => {
-                // Por encima o por debajo del contenido, se desplaza para seguir seleccionando.
+                // Above or below the content area, scroll to keep extending the selection.
                 let b = self.body;
                 if y < b.y {
                     self.scroll_by(-((b.y - y) / self.cell.1).ceil());
@@ -1835,7 +1835,7 @@ impl DiffView {
             },
             _ => CursorIcon::Default,
         };
-        // El espacio tras la última línea acepta clics, pero no muestra su diagnóstico.
+        // The space after the last line accepts clicks, but does not show its diagnostic.
         let hit = hit.filter(
             |h| !matches!(h,Hit::Code(_,n) if self.is_page() && y >= self.body.y + (*n as f32-self.scroll)*self.cell.1),
         );
@@ -1848,13 +1848,13 @@ impl DiffView {
         Some((intent, icon))
     }
 
-    /// Clic (`shift`: con ⇧, que alarga la selección): `None` si no ha caído en el panel.
+    /// Mouse press (`shift`: with ⇧, extending selection): `None` if outside the panel.
     pub fn press(&mut self, x: f32, y: f32, shift: bool) -> Option<Intent> {
         if !self.contains(x, y) {
             return None;
         }
         if self.folded {
-            // Plegado: el borde se arrastra para abrirlo; un clic en la pestaña lo abre.
+            // Folded: drag the edge to open; clicking the tab opens it.
             return Some(match self.hit_at(x, y) {
                 Some(Hit::Divider) => {
                     self.drag = Some(Drag::Divider { from: self.frac });
@@ -1892,7 +1892,7 @@ impl DiffView {
                 Intent::None => focus,
                 i => i,
             },
-            // Un clic en el código: a editarlo ahí (doble, la palabra; triple, la línea).
+            // Click in code: start editing there (double-click selects word; triple-click selects line).
             Some(Hit::Code(f, n)) => {
                 let p = if self.file.is_some() { self.page_pos(x, n) } else { self.pos_at(x, f as usize, n) };
                 let Some(p) = p else { return Some(focus) };
@@ -1941,12 +1941,12 @@ impl DiffView {
             Some(Hit::Find(Some(SearchButton::Next))) => self.find_step(1),
             Some(Hit::Find(Some(SearchButton::Close))) => self.find_close(),
             Some(Hit::Find(None)) => self.open_find(),
-            // Solo se registra plegado (y plegado ya ha vuelto antes).
+            // Only registered when folded (and folded already returned above).
             Some(Hit::Fold) | None => focus,
         })
     }
 
-    /// Suelta el botón; true si estaba arrastrando algo del panel.
+    /// Releases the button; true if dragging something in the panel.
     pub fn release(&mut self) -> bool {
         self.drag.take().is_some()
     }
@@ -1955,7 +1955,7 @@ impl DiffView {
         self.drag.is_some()
     }
 
-    /// Rueda o trackpad, en píxeles (positivo = contenido hacia abajo/derecha, como winit).
+    /// Mouse wheel or trackpad, in pixels (positive = content down/right, matching winit).
     pub fn wheel(&mut self, dx: f32, dy: f32, x: f32, y: f32) -> Intent {
         let (cw, ch) = self.cell;
         if let Some(side) = self.side {
@@ -1986,7 +1986,7 @@ impl DiffView {
         }
     }
 
-    /// (y de la pista, alto de la pista, alto del pulgar) de la barra de desplazamiento.
+    /// (track y, track height, thumb height) of the scrollbar.
     fn thumb_geometry(&self) -> (f32, f32, f32) {
         let b = self.body;
         let pad = (3.0 * self.scale).round();
@@ -1996,9 +1996,9 @@ impl DiffView {
         (b.y + pad, track_h, thumb_h)
     }
 
-    // ───────────────────────── Dibujo ─────────────────────────
+    // ───────────────────────── Drawing ─────────────────────────
 
-    /// Dibuja el panel. Devuelve dónde está el cursor de edición (para el método de entrada).
+    /// Draws the panel. Returns the edit caret position (for IME).
     pub fn draw(&mut self, ctx: &mut Ctx, preedit: Option<&str>) -> Option<(f32, f32)> {
         self.hits.clear();
         self.code.redact = ctx.redact;
@@ -2028,7 +2028,7 @@ impl DiffView {
             return None;
         }
 
-        // Fondo opaco: el contenido que pasa por debajo de las barras no se transparenta.
+        // Opaque background: content scrolling behind bars does not bleed through.
         ctx.rect(L_TERM, r, pal.bg);
 
         let bar_h = (ch * 2.2).round();
@@ -2044,7 +2044,7 @@ impl DiffView {
         }
         self.body = body;
         self.clamp();
-        // Al desplazarse, plegar o recargar, el ratón se queda quieto pero lo que tiene debajo no.
+        // When scrolling, folding, or reloading, the pointer stays still while the content underneath moves.
         let on_rows = matches!(self.hover, None | Some(Hit::Code(..) | Hit::Gap(..) | Hit::Header(_)));
         if let Some((x, y)) = self.pointer.filter(|_| on_rows && self.drag.is_none()) {
             self.hover = self.row_hit(x, y);
@@ -2123,7 +2123,7 @@ impl DiffView {
             self.draw_side(ctx, &pal, side);
         }
 
-        // Filas visibles.
+        // Visible rows.
         let (card_x, card_w) = self.card();
         let radius = (6.0 * s).round();
         let top_px = body.y - self.scroll * ch;
@@ -2136,7 +2136,7 @@ impl DiffView {
         }
         let hscroll = self.hscroll.floor() as usize;
 
-        // Tarjetas (marco y cabecera) de los ficheros visibles, por debajo de las líneas.
+        // Cards (frame and header) for visible files, drawn behind the lines.
         let mut seen = None;
         for i in first..last {
             let Some(fi) = self.rows[i].file() else { continue };
@@ -2161,8 +2161,8 @@ impl DiffView {
         let focused = self.focused;
         let preedit = preedit.filter(|_| focused);
         let mut caret = None;
-        // El fragmento que recibirá `s` o `X`: una barra en el margen, y en rojo entero si la
-        // próxima `X` lo descarta.
+        // The hunk targeted by `s` or `X`: a bar in the margin, and tinted red if the next `X`
+        // will discard it.
         let armed = self.armed.is_some();
         let marked = if focused && self.comment_draft.is_none() { self.target_hunk() } else { None };
         let target = marked.and_then(|(fi, hi)| {
@@ -2210,7 +2210,7 @@ impl DiffView {
                         ctx.frame.rect(L_TERM, card_x - 2.0 * w, y, w, ch, color);
                     }
                     let (num, ncolor) = match l.kind {
-                        // Como en GitHub Desktop o Zed: las quitadas no tienen número en el lado nuevo.
+                        // Like GitHub Desktop or Zed: removed lines have no number on the new side.
                         Kind::Del => (0, pal.del),
                         Kind::Add => (l.new, pal.add.alpha(0.85)),
                         Kind::Ctx => (l.new, pal.faint),
@@ -2331,7 +2331,7 @@ impl DiffView {
             }
         }
 
-        // Cabecera fija del fichero que se está leyendo.
+        // Sticky header of the file currently being read.
         if let Some(fi) = self.rows.get(first).and_then(|r| r.file()) {
             let (h, e) = self.files[fi as usize];
             let f = &set.files[fi as usize];
@@ -2343,7 +2343,7 @@ impl DiffView {
                 let y = body.y.min(card_bot - hh);
                 if y + hh > body.y {
                     let rect = Rect::new(card_x, y, card_w, hh);
-                    // Bordes laterales de la tarjeta y fondo bajo la cabecera.
+                    // Side borders of the card and background under the header.
                     ctx.rect(L_PANE_UI, Rect::new(card_x, y, card_w, hh), theme.border);
                     let hovered = self.hover == Some(Hit::Header(fi));
                     let state = self.edit.as_ref().filter(|e| e.path == f.path).map(Edit::dirty);
@@ -2358,8 +2358,8 @@ impl DiffView {
         caret
     }
 
-    /// El fichero del visor, con lo seleccionado, el cursor y lo que encuentra el buscador.
-    /// Devuelve dónde está el cursor (para el método de entrada).
+    /// Draws the file viewer contents, with selection, caret, and search matches.
+    /// Returns the caret position (for IME).
     fn draw_source(&mut self, ctx: &mut Ctx, pal: &Pal, preedit: Option<&str>) -> Option<(f32, f32)> {
         let view_rows = self.view_rows();
         let file = self.file.as_mut().unwrap();
@@ -2418,7 +2418,7 @@ impl DiffView {
             if let Some(e) = &self.edit {
                 code::decorations(ctx, &g, (y, hscroll), text, e.indent_width(), problems);
             }
-            // Lo que encuentra el buscador, debajo del texto; la actual, más marcada.
+            // Search matches drawn behind the text; the current match is highlighted stronger.
             while let Some((_, r)) = find.and_then(|f| f.hits.get(k)).filter(|(l, _)| *l + 1 == n as usize) {
                 let x0 = x_of(diffedit::display_col(text, r.start)).max(g.code_x);
                 let x1 = x_of(diffedit::display_col(text, r.end)).min(g.clip);
@@ -2447,7 +2447,7 @@ impl DiffView {
             );
             if let Some(e) = &self.edit {
                 caret = draw_edit(ctx, e, n as usize - 1, &g, (y, hscroll, pal.bg), focused, preedit).or(caret);
-                // La última línea se alarga hasta abajo: un clic debajo del texto va al final.
+                // Extend the last line to the bottom: clicking below the text jumps to the end.
                 let h = if n == src.lines() { body.y + body.h - y } else { ch };
                 let row = clip(Rect::new(body.x, y, body.w, h), body);
                 if row.h > 0.0 {
@@ -2458,7 +2458,7 @@ impl DiffView {
         caret
     }
 
-    /// La tarjeta del buscador, arriba a la derecha del fichero (como la del terminal).
+    /// The search box card, top-right of the file (matching the terminal search box).
     fn draw_find(&mut self, ctx: &mut Ctx) {
         let Some(f) = &self.find else { return };
         let lay = crate::draw::search_layout(ctx.fonts, ctx.scale, self.body);
@@ -2498,8 +2498,7 @@ impl DiffView {
         }
     }
 
-    /// Plegado: una pestaña vertical como la de los paneles del terminal, con el icono de git y
-    /// el resumen de los cambios.
+    /// Folded: a vertical tab like terminal panes, with the git icon and diff summary.
     fn draw_folded(&mut self, ctx: &mut Ctx, divider: crate::draw::Grip) {
         let r = self.rect;
         let mut label = self.file.as_ref().map_or(i18n::t(S::DiffTitle), FilePage::name).to_string();
@@ -2530,7 +2529,7 @@ impl DiffView {
         let ty = (bar.y + (bar.h - ch) / 2.0).round();
         let dim = |c: Color| if self.focused { c } else { c.mix(pal.bg, 0.25) };
 
-        // Botones: cerrar y maximizar/restaurar.
+        // Buttons: close and maximize/restore.
         let bs = (bar.h * 0.68).round();
         let by = (bar.y + (bar.h - bs) / 2.0).round();
         let mut bx = bar.x + bar.w - bs - (8.0 * s).round();
@@ -2593,7 +2592,7 @@ impl DiffView {
             return;
         }
 
-        // Resumen a la derecha: ficheros, +añadidas −quitadas.
+        // Summary on the right: files, +added −removed.
         let mut stats: Vec<(String, Color)> = Vec::new();
         if let Some(set) = self.set.as_ref().filter(|s| s.error.is_none()) {
             let n = set.files.len();
@@ -2606,7 +2605,7 @@ impl DiffView {
         let stats_w: f32 = stats.iter().map(|(t, _)| ctx.text_width(t) + cw).sum::<f32>();
         let mut sx = right - stats_w;
 
-        // Rama y repositorio a la izquierda.
+        // Branch and repository on the left.
         let mut x = bar.x + (cw * 1.5).round();
         if let Some(set) = &self.set {
             let room = ((sx - x) / cw).floor() as i32 - 3;
@@ -2673,7 +2672,7 @@ impl DiffView {
             ("X", i18n::t(if untracked { S::DiffTrashAgain } else { S::DiffDiscardAgain })),
             ("esc", i18n::t(S::DiffKeep)),
         ];
-        // El visor de ficheros se edita directamente: sus atajos llevan ⌘.
+        // The file viewer is directly editable: its shortcuts use ⌘.
         let expand = i18n::t(if self.covers { S::DiffDock } else { S::DiffExpand });
         if self.is_page() && self.editing() && !self.finding() {
             self.draw_code_footer(ctx, pal, r);
@@ -2695,7 +2694,7 @@ impl DiffView {
             (false, false) => &browsing,
         };
         let mut x = r.x + (cw * 1.5).round();
-        // Si hay comentarios de revisión acumulados, mostramos el chip destacado a la derecha.
+        // If there are accumulated review comments, show the highlighted chip on the right.
         let mut end = r.x + r.w - cw;
         if !self.comments.is_empty() && self.file.is_none() {
             let label = if self.comments.len() == 1 {
@@ -2741,7 +2740,7 @@ impl DiffView {
         let visible = ((r.y + r.h - list_y) / row_h).floor().max(0.0) as usize;
         let n = set.files.len();
         let current = self.current_file();
-        // La selección siempre a la vista.
+        // Always keep the current file in view.
         if let Some(c) = current {
             let c = c as f32;
             if c < self.side_scroll {
@@ -2791,7 +2790,7 @@ impl DiffView {
     }
 }
 
-/// Colores del panel, derivados del tema.
+/// Panel colors derived from the theme.
 struct Pal {
     bg: Color,
     fg: Color,
@@ -2810,7 +2809,7 @@ struct Pal {
     add_em: Color,
     del_em: Color,
     accent: Color,
-    /// Los ficheros cambiados («M»), en el amarillo del tema.
+    /// Modified files ("M"), in the theme's yellow.
     modified: Color,
     dark: bool,
 }
@@ -2843,13 +2842,13 @@ impl Pal {
         }
     }
 
-    /// Color y estilo de un token: los del tema Geist (ver `syntax::paint`).
+    /// Token color and style: Geist theme palette (see `syntax::paint`).
     fn tok(&self, lang: &Lang, t: Tok) -> (Color, u8) {
         syntax::paint(lang, t, self.dark)
     }
 }
 
-/// Columnas de una fila de código dentro de la tarjeta.
+/// Columns of a code row inside the card.
 struct Geom {
     inner_x: f32,
     inner_w: f32,
@@ -2875,8 +2874,8 @@ impl Geom {
     }
 }
 
-/// Geometría del visor de ficheros en `body` para `lines` líneas: como la del diff, pero el
-/// código empieza donde iría el signo.
+/// File viewer geometry in `body` for `lines` lines: same as the diff view, but code starts
+/// where the sign column would be.
 fn page_geom(body: Rect, lines: u32, cw: f32, scale: f32) -> Geom {
     let digits = lines.max(1).ilog10() + 1;
     let mut g = Geom::new(body.x, body.w - cw, digits, cw, scale);
@@ -2884,7 +2883,7 @@ fn page_geom(body: Rect, lines: u32, cw: f32, scale: f32) -> Geom {
     g
 }
 
-/// El borde izquierdo del panel acoplado: resaltado bajo el ratón o al arrastrarlo.
+/// Left edge of the docked panel: highlighted on hover or while dragging.
 fn draw_edge(ctx: &mut Ctx, r: Rect, grip: crate::draw::Grip) {
     let line = ctx.scale.round().max(1.0);
     crate::draw::draw_grip(ctx, Rect::new(r.x, r.y, line, r.h), grip);
@@ -2913,7 +2912,7 @@ fn split_path(p: &str) -> (&str, &str) {
     }
 }
 
-/// Recorta por la izquierda: `…/actions/`.
+/// Truncates from the left: `…/actions/`.
 fn truncate_left(s: &str, max: usize) -> String {
     let w: usize = s.chars().map(|c| c.width().unwrap_or(0)).sum();
     if w <= max {
@@ -2955,7 +2954,7 @@ fn draw_number(ctx: &mut Ctx, g: &Geom, y: f32, n: u32, color: Color) {
     ctx.text(L_TERM, x, y, t, color, font::REGULAR);
 }
 
-/// `state`: (plegado, bajo el ratón, si se edita: con cambios sin guardar).
+/// `state`: (collapsed, hovered, editing: whether it has unsaved changes).
 fn draw_header(
     ctx: &mut Ctx,
     pal: &Pal,
@@ -2969,7 +2968,7 @@ fn draw_header(
     let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
     let line = s.round().max(1.0);
     let fill = if hovered { pal.header_hover } else { pal.header_bg };
-    // Banda de la cabecera: esquinas de arriba redondeadas (y las de abajo si está plegado).
+    // Header strip: top corners rounded (and bottom corners too when collapsed).
     let band = Rect::new(r.x + line, r.y + line, r.w - 2.0 * line, r.h - if collapsed { 2.0 * line } else { line });
     if radius > 0.0 {
         ctx.rounded(layer, band, (radius - line).max(0.0), fill);
@@ -2992,7 +2991,7 @@ fn draw_header(
     }
     x += icon_px as f32 + cw;
 
-    // A la derecha: estado y, si está plegado, cuántas líneas esconde.
+    // On the right: status and, if collapsed, how many lines are hidden.
     let mut right = r.x + r.w - cw * 1.5;
     let tag: Option<(String, Color)> = match f.status {
         Status::Added => Some((i18n::t(S::StatusNew).into(), pal.add)),
@@ -3023,7 +3022,7 @@ fn draw_header(
         right -= cw * 2.0;
     }
 
-    // Insignia +N −M.
+    // +N −M badge.
     let mut badge: Vec<(String, Color)> = Vec::new();
     if f.added > 0 {
         badge.push((format!("+{}", f.added), pal.add));
@@ -3038,8 +3037,8 @@ fn draw_header(
         + cw * (badge.len().saturating_sub(1) as f32)
         + 1.6 * cw;
 
-    // Ruta: carpeta atenuada y nombre; si no cabe se recorta la carpeta por la izquierda. En un
-    // renombrado, la ruta anterior va delante y ocupa como mucho un tercio.
+    // Path: muted directory and bold filename; if it doesn't fit, truncate the directory from the
+    // left. For a rename, the previous path goes first and takes at most one third.
     let end = right - badge_w - 1.5 * cw;
     let (dir, name) = split_path(&f.path);
     let bold = font::UI | font::BOLD;
@@ -3083,7 +3082,7 @@ fn group(n: usize) -> String {
     out
 }
 
-/// Dibuja una línea coloreada. `at` = (x, y, x donde se corta). Devuelve true si no ha cabido entera.
+/// Draws a syntax-highlighted line. `at` = (x, y, clip_x). Returns true if truncated.
 #[allow(clippy::too_many_arguments)]
 fn draw_code(
     ctx: &mut Ctx,
@@ -3100,8 +3099,8 @@ fn draw_code(
 ) -> bool {
     let (x0, y, clip) = at;
     let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
-    // En un .min.js una sola línea puede medir megabytes. El lexer solo necesita
-    // el prefijo visible y algo de contexto para el último token.
+    // In a .min.js file a single line can be megabytes long. The lexer only needs the
+    // visible prefix plus a bit of context for the last token.
     let columns = ((clip - x0) / cw).max(0.0) as usize;
     let until = hscroll.saturating_add(columns).saturating_add(64);
     let prefix = if text.len() > until {
@@ -3155,7 +3154,7 @@ fn draw_code(
             if c != ' ' && c != '\t' {
                 let tok = spans.get(si).map(|s| s.1).unwrap_or(Tok::Plain);
                 let (color, style) = pal.tok(lang, tok);
-                // Tapado, del mismo color: los del resaltado dirían qué forma tiene.
+                // Redacted in a uniform color: syntax highlighting would reveal its shape.
                 let (c, color) = if crate::redact::hides(hide, ci) { ('•', pal.muted) } else { (c, color) };
                 ctx.glyph(L_TERM, c, style, x, y, color);
             }
@@ -3170,8 +3169,8 @@ fn draw_code(
     cut
 }
 
-/// Selección y cursor de la línea `line` del fichero que se edita. `at` = (y, desplazamiento
-/// horizontal, fondo de la fila). Devuelve dónde está el cursor si cae en esta línea.
+/// Selection and caret for `line` of the file being edited. `at` = (y, horizontal scroll, row
+/// background). Returns the caret position if it falls on this line.
 fn draw_edit(
     ctx: &mut Ctx,
     e: &Edit,
@@ -3186,7 +3185,7 @@ fn draw_edit(
     let x_of = |col: usize| g.code_x + (col as f32 - hscroll as f32) * cw;
     if let Some((a, b)) = e.selection().filter(|(a, b)| a.line <= line && line <= b.line) {
         let c0 = if a.line == line { diffedit::display_col(text, a.col) } else { 0 };
-        // El salto de línea también va seleccionado: una celda más.
+        // Include the newline in the selection: one extra cell.
         let c1 = if b.line == line {
             diffedit::display_col(text, b.col)
         } else {
@@ -3206,7 +3205,7 @@ fn draw_edit(
         return None;
     }
     let line_w = s.round().max(1.0);
-    // Lo que se está componiendo (una tilde a la espera de su letra), subrayado y por encima.
+    // Active IME preedit (e.g., an accent waiting for its base letter), underlined on top.
     if let Some(p) = preedit.filter(|p| !p.is_empty()) {
         let w = ctx.text_width(p);
         ctx.frame.rect(L_DECOR, x, y, w, ch, bg);
@@ -3223,8 +3222,8 @@ fn draw_edit(
     }
 }
 
-/// Mueve los tramos desplegados `[desde, hasta)` (líneas desde 1) tras cambiar `gone` líneas por
-/// `added` a partir de la línea `at` (desde 0): los de después bajan o suben con ellas.
+/// Shifts expanded ranges `[from, to)` (1-based lines) after replacing `gone` lines with
+/// `added` starting at 0-based line `at`: subsequent ranges shift up or down accordingly.
 fn shift_ranges(v: &mut [(u32, u32)], at: usize, gone: usize, added: usize) {
     let (a, gone_end, new_end) = (at as i64 + 1, (at + 1 + gone) as i64, (at + 1 + added) as i64);
     let delta = added as i64 - gone as i64;
@@ -3242,7 +3241,7 @@ fn shift_ranges(v: &mut [(u32, u32)], at: usize, gone: usize, added: usize) {
     }
 }
 
-/// Degradado sobre el final de una línea que no cabe.
+/// Fade gradient over the end of a clipped line.
 fn fade(ctx: &mut Ctx, clip: f32, y: f32, ch: f32, cw: f32, bg: Color) {
     let steps = 8;
     let w = (2.5 * cw / steps as f32).ceil();
@@ -3270,7 +3269,7 @@ fn center_text(ctx: &mut Ctx, r: Rect, title: &str, sub: Option<&str>, pal: &Pal
     }
 }
 
-/// Formatea los comentarios de revisión acumulados en un prompt estructurado para el agente.
+/// Formats accumulated review comments into a structured prompt for the agent.
 pub fn format_review_comments(comments: &[ReviewComment]) -> String {
     let mut out = String::from("Revisa y aplica estos comentarios sobre el diff actual:\n");
     for (i, c) in comments.iter().enumerate() {
@@ -3292,7 +3291,7 @@ mod tests {
     use super::*;
     use crate::diff::from_unified;
 
-    /// Fichero de 30 líneas con cambios en la 10 y la 25, y otro fichero añadido.
+    /// 30-line file with changes on lines 10 and 25, plus an added file.
     fn view() -> DiffView {
         let src: String =
             (1..=30).map(|i| if i == 10 || i == 25 { format!("NUEVA {i}\n") } else { format!("l{i}\n") }).collect();
@@ -3329,7 +3328,7 @@ new file mode 100644
         let mut v = DiffView::new();
         v.cell = (8.0, 16.0);
         v.rect = Rect::new(0.0, 0.0, 800.0, 160.0);
-        v.body = Rect::new(0.0, 0.0, 800.0, 160.0); // 10 filas
+        v.body = Rect::new(0.0, 0.0, 800.0, 160.0); // 10 rows
         v.set_data(set);
         v
     }
@@ -3341,7 +3340,7 @@ new file mode 100644
             .collect()
     }
 
-    /// El visor con `path` ya leído de disco.
+    /// File viewer with `path` already loaded from disk.
     fn open(path: &std::path::Path) -> DiffView {
         let mut v = DiffView::for_source(0, path.to_path_buf(), None);
         v.source_loaded(crate::source::load(path, &syntax::PLAIN));
@@ -3358,7 +3357,7 @@ new file mode 100644
         std::fs::create_dir(repo.join(".git")).unwrap();
         std::fs::write(repo.join("AGENTS.md"), "original\n").unwrap();
         std::fs::write(&outside, "original\n").unwrap();
-        // Dentro del repositorio, el cambio va al destino y el enlace sigue siéndolo.
+        // Inside the repository, changes go to the target and the symlink remains a symlink.
         let link = repo.join("docs/CLAUDE.md");
         symlink("../AGENTS.md", &link).unwrap();
         let mut v = open(&link);
@@ -3366,13 +3365,13 @@ new file mode 100644
         assert_eq!(v.stop_edit(), Ok(true));
         assert!(link.symlink_metadata().unwrap().is_symlink());
         assert_eq!(std::fs::read_to_string(repo.join("AGENTS.md")).unwrap(), "new original\n");
-        // Uno que sale de él solo se puede leer: no queda nada sin guardar que impida cerrar.
+        // A symlink pointing outside is read-only: nothing unsaved prevents closing.
         let link = repo.join("README.md");
         symlink(&outside, &link).unwrap();
         let mut v = open(&link);
         assert!(!v.editing() && matches!(v.file.as_ref().unwrap().content, Some(Ok(_))));
         assert_eq!(v.stop_edit(), Ok(false));
-        // Fuera de un repositorio, el límite es su carpeta.
+        // Outside a repository, the boundary is its containing directory.
         let link = tmp.path().join("link.txt");
         symlink("outside.txt", &link).unwrap();
         assert!(open(&link).editing());
@@ -3386,7 +3385,7 @@ new file mode 100644
         let mut v = open(&path);
         assert!(v.rescue().is_none());
         v.edit.as_mut().unwrap().insert("new ");
-        // Otro lo cambia: guardar solo no lo pisa, ni al salir.
+        // Changed externally: automatic save does not overwrite it, not even on exit.
         std::fs::write(&path, "other\n").unwrap();
         assert!(v.stop_edit().is_err());
         let copy = v.rescue().unwrap().unwrap();
@@ -3399,7 +3398,7 @@ new file mode 100644
     #[test]
     fn rows_and_gaps() {
         let v = view();
-        // Contexto oculto: antes del primer fragmento, entre los dos y hasta el final.
+        // Hidden context: before the first hunk, between the two hunks, and through the end.
         assert_eq!(gaps(&v), vec![(1, 7), (14, 22), (29, 31)]);
         assert_eq!(v.files.len(), 2);
         assert_eq!(v.changes.len(), 3);
@@ -3414,19 +3413,19 @@ new file mode 100644
         assert_eq!(v.rows.len(), before - 1 + 8);
         assert_eq!(gaps(&v), vec![(1, 7), (29, 31)]);
         assert!(v.rows.contains(&Row::Src(0, 14)) && v.rows.contains(&Row::Src(0, 21)));
-        // `e`: todo el contexto del fichero actual, y otra vez para volver a plegarlo.
+        // `e`: expand all context in the current file, and press again to collapse it.
         v.toggle_context();
         assert!(gaps(&v).is_empty());
         v.toggle_context();
         assert_eq!(gaps(&v).len(), 3);
-        // Plegar el primer fichero deja solo su cabecera.
+        // Collapsing the first file leaves only its header.
         v.toggle_file(0);
         assert_eq!(v.files[0].1 - v.files[0].0, 1);
         v.toggle_file(0);
         assert!(v.files[0].1 - v.files[0].0 > 1);
     }
 
-    /// Y del centro de la fila que cumple `f`, con el desplazamiento actual.
+    /// Vertical center Y of the row matching `f`, at the current scroll position.
     fn y_of(v: &DiffView, f: impl Fn(Row) -> bool) -> f32 {
         let i = v.rows.iter().position(|&r| f(r)).unwrap();
         v.body.y + (v.ys[i] + 0.5 - v.scroll) * v.cell.1
@@ -3439,7 +3438,7 @@ new file mode 100644
         v.expand_gap(0, 14);
         let hunks = v.set.as_ref().unwrap().files[0].hunks.iter().map(|h| (h.first as u32, h.end as u32));
         let hunks: Vec<(u32, u32)> = hunks.collect();
-        // Cada fila del diff, también las quitadas, es de su fragmento.
+        // Every diff row, including removed lines, belongs to its hunk.
         for (hi, &(first, end)) in hunks.iter().enumerate() {
             for li in first..end {
                 let y = y_of(&v, |r| r == Row::Line(0, li));
@@ -3447,7 +3446,7 @@ new file mode 100644
                 assert_eq!(v.target_hunk(), Some((0, hi)), "línea {li}");
             }
         }
-        // El contexto de entre medias no es de ninguno, tampoco la línea pegada al primero.
+        // Context in between belongs to no hunk, not even the line adjacent to the first.
         for n in 14..22 {
             let y = y_of(&v, |r| r == Row::Src(0, n));
             v.mouse_move(100.0, y);
@@ -3463,15 +3462,15 @@ new file mode 100644
         let y = y_of(&v, |r| matches!(r, Row::Line(0, _)));
         v.mouse_move(100.0, y);
         assert_eq!(v.target_hunk(), Some((0, 0)));
-        // El primer fragmento sale por arriba y el ratón no se ha movido.
+        // The first hunk scrolls out of view above while the pointer stays still.
         v.wheel(0.0, -9.0 * 16.0, 100.0, y);
         assert_eq!(v.target_hunk(), Some((0, 1)));
         assert_eq!(v.hunk_action(true), Intent::ApplyHunk { file: 0, hunk: 1, stage: true });
-        // Con el teclado manda lo que queda arriba, no donde se quedó el ratón.
+        // With keyboard navigation, the top of the viewport wins over the stale pointer position.
         v.edge(false);
         v.mouse_move(100.0, y);
         assert_eq!(v.target_hunk(), Some((0, 0)));
-        // Nunca un fragmento que no está a la vista.
+        // Never target a hunk that is not visible.
         v.toggle_file(0);
         v.toggle_file(1);
         v.keyed = true;
@@ -3494,7 +3493,7 @@ new file mode 100644
                 _ => {},
             }
         }
-        // Bajo la cabecera fija no se señala la línea que tapa.
+        // Under the sticky header, the covered line is not targeted.
         v.scroll_to(6.0);
         assert_eq!(v.row_under(100.0, 4.0), Some(Row::Header(0)));
     }
@@ -3508,18 +3507,18 @@ new file mode 100644
         v.mouse_move(100.0, first);
         assert_eq!(v.hunk_action(false), Intent::Redraw);
         assert_eq!(v.armed, Some((0, 0)));
-        // Señalar otro lo cancela: la siguiente vuelve a ser la primera.
+        // Targeting another hunk disarms it: the next press arms again.
         v.mouse_move(100.0, second);
         assert_eq!(v.armed, None);
         assert_eq!(v.hunk_action(false), Intent::Redraw);
         assert_eq!(v.hunk_action(false), Intent::ApplyHunk { file: 0, hunk: 1, stage: false });
         assert_eq!(v.armed, None);
-        // También al llegar un diff nuevo: los índices ya no son los mismos.
+        // Also when a new diff arrives: hunk indices are no longer valid.
         v.hunk_action(false);
         let again = view().set.take().unwrap();
         v.set_data(again);
         assert_eq!(v.armed, None);
-        // Aceptar no pregunta.
+        // Staging does not ask for confirmation.
         assert_eq!(v.hunk_action(true), Intent::ApplyHunk { file: 0, hunk: 1, stage: true });
     }
 
@@ -3548,7 +3547,7 @@ new file mode 100644
         v.jump_file(1);
         v.toggle_file(0);
         let path = v.current_path();
-        // Mismos datos otra vez (como tras un comando): se queda en el mismo fichero y plegado.
+        // Same data again (as after a command): stays on the same file and keeps collapsed state.
         let again = view().set.take().unwrap();
         v.set_data(again);
         assert_eq!(v.current_path(), path);
@@ -3562,7 +3561,7 @@ new file mode 100644
         let term = v.layout(content, 10.0, 30.0);
         assert!(!v.covers);
         assert_eq!(term.w + v.rect.w, 1600.0);
-        // Ventana estrecha: el panel lo tapa todo y el terminal conserva su tamaño.
+        // Narrow window: the panel covers everything and the terminal keeps its size.
         let term = v.layout(Rect::new(0.0, 30.0, 800.0, 900.0), 10.0, 30.0);
         assert!(v.covers);
         assert_eq!(term.w, 800.0);
@@ -3571,7 +3570,7 @@ new file mode 100644
         assert!(v.covers && v.rect.w == 1600.0);
     }
 
-    /// Arrastra el borde del panel desde donde está hasta `x` (y suelta).
+    /// Drags the panel divider from its current position to `x` (and releases).
     fn drag(v: &mut DiffView, x: f32) -> Intent {
         let (bx, by) = (v.rect.x, v.rect.y + 100.0);
         v.press(bx, by, false).expect("el borde es del panel");
@@ -3589,7 +3588,7 @@ new file mode 100644
         v.layout(content, 10.0, 30.0);
         assert_eq!(v.rect.w, 800.0);
 
-        // Hasta el mínimo (600) se queda abierto; pasado el punto medio con la pestaña, se pliega.
+        // Down to the minimum (600) it stays open; past the midpoint to the tab, it folds.
         assert_eq!(drag(&mut v, 1600.0 - 400.0), Intent::Relayout);
         assert!(!v.folded && v.rect.w == 600.0);
         assert_eq!(drag(&mut v, 1600.0 - 200.0), Intent::Relayout);
@@ -3598,12 +3597,12 @@ new file mode 100644
         let term = v.layout(content, 10.0, 30.0);
         assert_eq!(term.w, 1570.0);
 
-        // Un clic en la pestaña lo abre con el ancho que tenía antes de plegarlo, y con el foco.
+        // Clicking the tab opens it at its pre-fold width and gives it focus.
         assert_eq!(v.press(1590.0, 300.0, false), Some(Intent::Relayout));
         v.layout(content, 10.0, 30.0);
         assert!(!v.folded && v.focused && v.rect.w == 600.0);
 
-        // Plegado, arrastrar su borde hacia la izquierda también lo abre.
+        // While folded, dragging its edge to the left also opens it.
         drag(&mut v, 1600.0 - 100.0);
         assert!(v.folded);
         assert_eq!(drag(&mut v, 1600.0 - 250.0), Intent::None);
@@ -3611,7 +3610,7 @@ new file mode 100644
         assert_eq!(drag(&mut v, 1600.0 - 640.0), Intent::Relayout);
         assert!(!v.folded && v.focused && v.rect.w == 640.0);
 
-        // ⌘E (o ⌘⌥→) también lo despliega.
+        // ⌘E (or ⌘⌥→) also unfolds it.
         drag(&mut v, 1590.0);
         assert!(v.folded);
         assert_eq!(v.unfold(), Intent::Relayout);
@@ -3628,26 +3627,26 @@ new file mode 100644
         std::fs::write(root.join("a.txt"), &src).unwrap();
         let mut v = view();
         v.set.as_mut().unwrap().root = root.clone();
-        // Clic al final de la línea 12 (contexto) y a escribir: pasa a ser un cambio.
+        // Click at the end of line 12 (context) and type: it becomes a change.
         assert!(v.begin_edit(0, Pos::new(11, 3)).is_ok());
         assert_eq!(v.edit_text("!"), Intent::Redraw);
         let added = v.set.as_ref().unwrap().added;
         assert_eq!(added, 5);
         assert!(v.line_row(0, 12).is_some());
-        // Llega otra carga de git (tras un comando): lo editado sin guardar se queda.
+        // Another git load arrives (after a command): unsaved edits are preserved.
         let mut again = view().set.take().unwrap();
         again.root = root.clone();
         assert_eq!(v.set_data(again), None);
         assert!(v.editing());
         assert_eq!(v.set.as_ref().unwrap().added, added);
-        // Terminar guarda en disco y pide el diff otra vez.
+        // Finishing writes to disk and requests a diff reload.
         assert_eq!(v.finish_edit(), Intent::Reload);
         assert!(!v.editing());
         assert!(std::fs::read_to_string(root.join("a.txt")).unwrap().contains("l12!\n"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// El visor de un fichero en disco, ya leído (abierto en la línea 2).
+    /// File viewer for a file on disk, already loaded (opened at line 2).
     fn page(name: &str, text: &str) -> (DiffView, PathBuf) {
         let dir = tempfile::Builder::new().prefix(&format!("midterm-page-{name}-")).tempdir().unwrap().keep();
         let path = dir.join("notas.md");
@@ -3676,16 +3675,16 @@ new file mode 100644
     #[test]
     fn page_is_edited_directly() {
         let (mut v, path) = page("edit", "uno\n  dos\ntres\n");
-        // Se edita sin más: el cursor empieza en la línea pedida, tras la sangría.
+        // Directly editable: cursor starts on the requested line, after indentation.
         assert!(v.editing());
         assert_eq!(v.edit.as_ref().unwrap().cur, Pos::new(1, 2));
         assert_eq!(v.edit_text("x"), Intent::Redraw);
         assert_eq!(shown(&v, 2), "  xdos");
         assert!(v.edit.as_ref().unwrap().dirty());
-        // Recargar no pisa lo que no se ha guardado.
+        // Reloading does not overwrite unsaved changes.
         reload(&mut v, &path);
         assert_eq!(shown(&v, 2), "  xdos");
-        // ⌘S guarda y se sigue editando; Esc (al cerrar) también guarda.
+        // ⌘S saves and stays in edit mode; Esc (on close) also saves.
         assert_eq!(v.edit_cmd("s", false, None), Some(Intent::Redraw));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "uno\n  xdos\ntres\n");
         assert!(v.editing() && !v.edit.as_ref().unwrap().dirty());
@@ -3693,7 +3692,7 @@ new file mode 100644
         assert_eq!(v.stop_edit(), Ok(true));
         assert!(v.editing());
         assert_eq!(v.finish_edit(), Intent::Redraw);
-        // Si otro lo cambia en disco y no hay nada pendiente, al recargar se ve lo nuevo.
+        // If changed externally on disk with no pending edits, reload shows the new content.
         std::fs::write(&path, "otro\n").unwrap();
         reload(&mut v, &path);
         assert_eq!(shown(&v, 1), "otro");
@@ -3775,7 +3774,7 @@ new file mode 100644
         v.find_text("dos");
         let f = v.find.as_ref().unwrap();
         assert_eq!(f.hits, vec![(1, 2..5), (2, 0..3), (2, 6..9)]);
-        // La primera desde el cursor, seleccionada.
+        // First match from the cursor is selected.
         assert_eq!(f.current, Some(0));
         assert_eq!(v.edit.as_ref().unwrap().selection(), Some((Pos::new(1, 2), Pos::new(1, 5))));
         v.find_step(1);
@@ -3785,11 +3784,11 @@ new file mode 100644
         assert_eq!(v.find.as_ref().unwrap().current, Some(0));
         v.find_step(-1);
         assert_eq!(v.edit.as_ref().unwrap().selection(), Some((Pos::new(2, 6), Pos::new(2, 9))));
-        // Con mayúsculas, sí se distinguen.
+        // Uppercase triggers case-sensitive matching.
         v.find.as_mut().unwrap().query = "D".into();
         v.find_text("os");
         assert_eq!(v.find.as_ref().unwrap().hits, vec![(1, 2..5)]);
-        // Al cerrarlo queda seleccionada la última: escribir la cambia.
+        // Closing leaves the last match selected: typing replaces it.
         v.find_close();
         v.edit_text("tres");
         assert_eq!(shown(&v, 2), "  tres");
@@ -3799,10 +3798,10 @@ new file mode 100644
     #[test]
     fn expanded_context_follows_edits() {
         let mut v = vec![(1, 5), (10, 20), (30, 31)];
-        // La línea 12 pasa a ser tres: lo de después baja dos.
+        // Line 12 becomes three lines: everything after shifts down by two.
         shift_ranges(&mut v, 11, 1, 3);
         assert_eq!(v, vec![(1, 5), (10, 22), (32, 33)]);
-        // Se borran las líneas 2 a 4: el primer tramo encoge y los demás suben.
+        // Lines 2 to 4 are deleted: the first range shrinks and the rest shift up.
         shift_ranges(&mut v, 1, 3, 0);
         assert_eq!(v, vec![(1, 2), (7, 19), (29, 30)]);
     }

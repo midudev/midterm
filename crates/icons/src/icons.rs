@@ -1,26 +1,26 @@
-//! Iconos de los chips del prompt (carpeta y rama), dibujados a mano para no depender de
-//! una Nerd Font. Son trazos sobre una caja de 24×24 unidades, como los iconos Lucide, que se
-//! rasterizan con antialiasing a partir de la distancia de cada píxel al trazo.
+//! Hand-drawn UI and prompt chip icons (folder, branch, etc.), avoiding any dependency on a
+//! Nerd Font. Defined as strokes on a 24×24 viewBox (like Lucide icons) and antialiased via
+//! per-pixel distance to the stroke.
 
 use std::f32::consts::PI;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
     Folder,
-    /// Contorno con espacio abajo a la derecha para la insignia del árbol.
+    /// Outline with a bottom-right cutout for the file-tree badge.
     FolderBadge,
     Branch,
-    /// Vista previa de un fichero sin miniatura.
+    /// Preview icon for a file without a thumbnail.
     File,
-    // Panel de cambios
+    // Changes panel
     ChevronDown,
     ChevronRight,
     Maximize,
     Minimize,
     Close,
     Unfold,
-    // Teclas de los atajos (⌘ ⇧ ⌃ ⌥ ⇥ ↑ ↓): las fuentes de reserva las dan con otro tamaño
-    // y otra línea base que las letras de la fuente monoespaciada.
+    // Shortcut key glyphs (⌘ ⇧ ⌃ ⌥ ⇥ ↑ ↓): fallback fonts render them with different sizing
+    // and baselines than the monospace font's letters.
     Command,
     Shift,
     Control,
@@ -28,61 +28,61 @@ pub enum Icon {
     Tab,
     ArrowUp,
     ArrowDown,
-    // Paneles inteligentes (agentes y puertos) y sus botones.
+    // Smart panels (agents and ports) and their action buttons.
     Bot,
     Globe,
     ExternalLink,
     Copy,
     Stop,
     ArrowRight,
-    /// Navegador: atrás.
+    /// Browser: back.
     ArrowLeft,
     Reload,
     Trash,
-    /// Panel de procesos: la línea de un pulso.
+    /// Processes panel: pulse waveform.
     Activity,
-    /// Buscador del panel de procesos: una lupa.
+    /// Processes panel search: magnifying glass.
     Search,
-    /// Pestaña sin agente: una terminal pequeña con su prompt.
+    /// Non-agent tab: small terminal with a prompt.
     Terminal,
-    // Pantalla de inicio: adjuntar, dictar, permisos del agente y la opción elegida de un menú.
+    // Home screen: attach, voice input, agent permissions, and selected menu option.
     Paperclip,
     Mic,
     Shield,
     ShieldOff,
     Check,
-    // Barra lateral de agentes: plegarla y desplegarla, nuevo proyecto y nueva sesión.
+    // Agents sidebar: collapse/expand, new project, and new session.
     PanelLeftClose,
     PanelLeftOpen,
     FolderPlus,
     SquarePen,
-    // Archivar un agente, recuperarlo del archivo.
+    // Archive an agent and restore it from the archive.
     Archive,
     ArchiveRestore,
-    /// La tecla ⏎: enviar el mensaje de la pantalla de inicio.
+    /// The ⏎ key: submit the home screen message.
     Return,
-    /// Uso de los agentes: unos ejes con tres barras (Lucide `chart-column`).
+    /// Agent usage: axes with three bars (Lucide `chart-column`).
     Chart,
-    // Cabecera de los paneles flotantes.
-    /// Plegar en una píldora.
+    // Floating pane header.
+    /// Collapse into a pill.
     Minus,
-    /// Volver al mosaico (Lucide `columns-2`).
+    /// Dock back into the layout (Lucide `columns-2`).
     Columns,
-    /// Despegar un panel para hacerlo flotar (Lucide `picture-in-picture-2`).
+    /// Detach a pane to float it (Lucide `picture-in-picture-2`).
     Float,
-    /// Sesión nueva en la carpeta de un grupo de la barra lateral (Lucide `plus`).
+    /// New session in a sidebar group's folder (Lucide `plus`).
     Plus,
-    /// Control remoto desde el móvil (Lucide `smartphone`).
+    /// Mobile remote control (Lucide `smartphone`).
     Smartphone,
-    /// Plegar todas las carpetas del árbol de ficheros (Lucide `chevrons-down-up`).
+    /// Collapse all folders in the file tree (Lucide `chevrons-down-up`).
     Fold,
 }
 
-/// Grosor del trazo, en unidades de la caja de 24.
+/// Stroke width, in 24×24 viewBox units.
 const STROKE: f32 = 2.0;
 
 impl Icon {
-    /// Icono de cada tipo de chip.
+    /// Icon for each prompt chip kind.
     pub fn for_chip(kind: &str) -> Option<Icon> {
         match kind {
             "dir" => Some(Icon::Folder),
@@ -91,7 +91,7 @@ impl Icon {
         }
     }
 
-    /// Icono de cada símbolo de tecla de un atajo.
+    /// Icon for each shortcut key symbol.
     pub fn for_key(c: char) -> Option<Icon> {
         match c {
             '⌘' => Some(Icon::Command),
@@ -106,8 +106,8 @@ impl Icon {
         }
     }
 
-    /// Clave para la caché de glifos: un carácter de los planos privados (15 y 16) por icono y
-    /// tamaño. Con 0x800 tamaños por icono caben 63 iconos antes del último carácter de Unicode.
+    /// Glyph cache key: a private-use plane (planes 15 and 16) character per icon and size.
+    /// At 0x800 sizes per icon, 63 icons fit before the last Unicode scalar value.
     pub fn cache_key(self, size: u32) -> char {
         let base = 0xF0000 + (self as u32) * 0x800;
         char::from_u32(base + size.min(0x7FF)).unwrap_or('\u{F0000}')
@@ -170,7 +170,7 @@ impl Icon {
                 lines(vec![vec![(7.0, 20.0), (12.0, 15.0), (17.0, 20.0)], vec![(7.0, 4.0), (12.0, 9.0), (17.0, 4.0)]])
             },
             Icon::Command => {
-                // Cuadrado central con un lazo de 3/4 de vuelta en cada esquina.
+                // Center square with a three-quarter loop at each corner.
                 let (lo, hi, r) = (7.0, 17.0, 2.5);
                 let mut l = vec![
                     vec![(lo + r, lo), (lo + r, hi)],
@@ -217,7 +217,7 @@ impl Icon {
                 vec![(9.0, 13.0), (9.0, 15.0)],
             ]),
             Icon::Globe => {
-                // Meridiano: una elipse de 4 × 10 (los dos arcos de Lucide).
+                // Meridian: a 4 × 10 ellipse (Lucide's two arcs).
                 let meridian: Vec<(f32, f32)> = (0..=36)
                     .map(|i| {
                         let a = i as f32 * 10.0 * PI / 180.0;
@@ -264,7 +264,7 @@ impl Icon {
                 vec![(12.0, 15.0), (16.0, 15.0)],
             ]),
             Icon::Paperclip => {
-                // Tres tramos paralelos unidos por curvas, en vertical, y girado 45°.
+                // Three parallel vertical segments joined by arcs, rotated 45°.
                 let mut p = vec![(14.0, 8.0), (14.0, 16.0)];
                 arc(&mut p, (12.0, 16.0), 2.0, 0.0, 180.0);
                 p.push((10.0, 5.0));
@@ -312,7 +312,7 @@ impl Icon {
                 arc(&mut frame, (5.0, 19.0), 2.0, 180.0, 90.0);
                 arc(&mut frame, (19.0, 19.0), 2.0, 90.0, 0.0);
                 frame.push((21.0, 12.0));
-                // El lápiz en diagonal, con la punta abajo a la izquierda.
+                // Diagonal pen with its tip at the bottom-left.
                 let pen = vec![(19.4, 2.9), (21.1, 4.6), (12.4, 13.3), (8.6, 15.4), (10.7, 11.6), (19.4, 2.9)];
                 lines(vec![frame, pen])
             },
@@ -339,14 +339,14 @@ impl Icon {
                 ])
             },
             Icon::Return => {
-                // Lucide `corner-down-left`: baja por la derecha, dobla y sale hacia la izquierda.
+                // Lucide `corner-down-left`: goes down on the right, curves, and exits to the left.
                 let mut stem = vec![(20.0, 4.0)];
                 arc(&mut stem, (16.0, 11.0), 4.0, 0.0, 90.0);
                 stem.push((4.0, 15.0));
                 lines(vec![stem, vec![(9.0, 10.0), (4.0, 15.0), (9.0, 20.0)]])
             },
             Icon::ArchiveRestore => {
-                // La caja abierta por delante, con una flecha que sale hacia arriba.
+                // Box open at the front with an upward arrow coming out.
                 let mut left = vec![(4.0, 8.0)];
                 arc(&mut left, (6.0, 19.0), 2.0, 180.0, 90.0);
                 left.push((8.0, 21.0));
@@ -390,19 +390,19 @@ impl Icon {
     }
 }
 
-/// Contorno de un escudo (el de Lucide), cerrado.
+/// Closed outline of a shield (Lucide style).
 fn shield() -> Vec<(f32, f32)> {
     let mut right = vec![(12.0, 2.3)];
     quad(&mut right, (12.0, 2.3), (15.0, 5.0), (20.0, 5.3));
     right.push((20.0, 13.0));
     quad(&mut right, (20.0, 13.0), (20.0, 19.5), (12.0, 21.9));
-    // El lado izquierdo es el reflejo del derecho.
+    // The left side mirrors the right.
     let left: Vec<(f32, f32)> = right.iter().rev().skip(1).map(|&(x, y)| (24.0 - x, y)).collect();
     right.extend(left);
     right
 }
 
-/// Añade los puntos de una curva de Bézier cuadrática (sin el primero).
+/// Appends points along a quadratic Bézier curve (excluding the start point).
 fn quad(out: &mut Vec<(f32, f32)>, a: (f32, f32), c: (f32, f32), b: (f32, f32)) {
     for i in 1..=12 {
         let t = i as f32 / 12.0;
@@ -411,7 +411,7 @@ fn quad(out: &mut Vec<(f32, f32)>, a: (f32, f32), c: (f32, f32), b: (f32, f32)) 
     }
 }
 
-/// Rectángulo de esquinas redondeadas, cerrado.
+/// Closed rounded rectangle.
 fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Vec<(f32, f32)> {
     let mut p = Vec::new();
     arc(&mut p, (x + w - r, y + r), r, -90.0, 0.0);
@@ -427,13 +427,13 @@ fn lines(lines: Vec<Vec<(f32, f32)>>) -> Shape {
 }
 
 struct Shape {
-    /// Polilíneas abiertas (o cerradas repitiendo el primer punto).
+    /// Open polylines (or closed by repeating the first point).
     lines: Vec<Vec<(f32, f32)>>,
-    /// Circunferencias: centro y radio.
+    /// Circles: center and radius.
     rings: Vec<((f32, f32), f32)>,
 }
 
-/// Añade los puntos de un arco (ángulos en grados, y hacia abajo).
+/// Appends points along an arc (angles in degrees, y-axis pointing down).
 fn arc(out: &mut Vec<(f32, f32)>, c: (f32, f32), r: f32, a0: f32, a1: f32) {
     let steps = ((a1 - a0).abs() / 10.0).ceil().max(2.0) as i32;
     for i in 0..=steps {
@@ -450,7 +450,7 @@ fn segment_dist(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
     (qx * qx + qy * qy).sqrt()
 }
 
-/// Mapa de cobertura (un byte de alfa por píxel) de `size`×`size`.
+/// Coverage map (one alpha byte per pixel) of `size`×`size`.
 pub fn rasterize(icon: Icon, size: u32) -> Vec<u8> {
     let shape = icon.shape();
     let k = size as f32 / 24.0;
@@ -468,16 +468,16 @@ pub fn rasterize(icon: Icon, size: u32) -> Vec<u8> {
                 let (dx, dy) = (p.0 - c.0, p.1 - c.1);
                 d = d.min(((dx * dx + dy * dy).sqrt() - r).abs());
             }
-            let edge = (d - STROKE / 2.0) * k; // distancia al borde del trazo, en píxeles
+            let edge = (d - STROKE / 2.0) * k; // distance to stroke edge, in pixels
             out[(py * size + px) as usize] = ((0.5 - edge).clamp(0.0, 1.0) * 255.0).round() as u8;
         }
     }
     out
 }
 
-/// Anillo de progreso de `size`×`size` px con un trazo de `stroke` px: el arco de `percent`
-/// (0 a 100) desde las doce en el sentido de las agujas del reloj, con los extremos redondos.
-/// Con 100 es la circunferencia entera (la pista sobre la que va el arco).
+/// Progress ring of `size`×`size` px with a `stroke`-px line: arc for `percent` (0 to 100)
+/// starting at 12 o'clock clockwise, with rounded caps. At 100 it draws the full circle
+/// (the track underneath the arc).
 pub fn ring(size: u32, stroke: f32, percent: u8) -> Vec<u8> {
     let mut out = vec![0u8; (size * size) as usize];
     if percent == 0 {
@@ -491,7 +491,7 @@ pub fn ring(size: u32, stroke: f32, percent: u8) -> Vec<u8> {
         for px in 0..size {
             let (x, y) = (px as f32 + 0.5, py as f32 + 0.5);
             let (dx, dy) = (x - c, y - c);
-            // Ángulo desde las doce, creciendo en el sentido de las agujas del reloj.
+            // Angle from 12 o'clock, increasing clockwise.
             let a = dx.atan2(-dy).rem_euclid(2.0 * PI);
             let d = if a <= sweep {
                 ((dx * dx + dy * dy).sqrt() - r).abs()
@@ -514,7 +514,7 @@ mod tests {
         let at = |m: &[u8], x: u32, y: u32| m[(y * size + x) as usize];
         let full = ring(size, stroke, 100);
         let quarter = ring(size, stroke, 25);
-        // Arriba, a la derecha, abajo y a la izquierda, sobre el trazo.
+        // Top, right, bottom, and left, directly on the stroke.
         let points = [(10, 2), (17, 10), (10, 17), (2, 10)];
         assert!(points.iter().all(|&(x, y)| at(&full, x, y) > 200));
         assert!(at(&quarter, 13, 2) > 200 && at(&quarter, 17, 6) > 200);
@@ -573,7 +573,7 @@ mod tests {
                     for &icon in batch {
                         let px = rasterize(icon, 32);
                         let ink = px.iter().filter(|&&a| a > 128).count();
-                        // Trazo visible, pero sin rellenar la caja.
+                        // Visible stroke without filling the box.
                         assert!(ink > 40 && ink < 32 * 32 / 2, "{icon:?}: {ink}");
                     }
                 });
@@ -587,13 +587,13 @@ mod tests {
             });
         });
         assert_eq!(Icon::for_key('A'), None);
-        // Cada icono tiene su clave en la caché (antes, a partir del 32 se repetían).
+        // Every icon has a unique cache key (previously they collided from icon 32 onward).
         let keys = [Icon::Folder, Icon::Check, Icon::PanelLeftClose, Icon::FolderPlus, Icon::SquarePen]
             .map(|i| i.cache_key(40));
         assert!(keys.iter().enumerate().all(|(i, k)| !keys[..i].contains(k)), "{keys:?}");
-        // El centro de ⌘ es el hueco del cuadrado, no trazo.
+        // The center of ⌘ is the empty interior of the square, not stroke.
         assert_eq!(rasterize(Icon::Command, 24)[12 * 24 + 12], 0);
-        // Centro de la carpeta vacío; centro del círculo de la rama también.
+        // Folder interior is empty; branch circle interior is empty too.
         assert_eq!(rasterize(Icon::Folder, 24)[12 * 24 + 12], 0);
         assert_eq!(rasterize(Icon::Branch, 24)[6 * 24 + 18], 0);
         assert_ne!(Icon::Folder.cache_key(30), Icon::Branch.cache_key(30));

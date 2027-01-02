@@ -1,4 +1,4 @@
-//! Bloques de comandos (a partir de las marcas en la rejilla) y detección de enlaces.
+//! Command blocks (derived from grid marks) and link detection.
 
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
@@ -6,7 +6,7 @@ use alacritty_terminal::Term;
 
 use crate::scanner::{parse_mark, MARK_SCHEME};
 
-/// Id del bloque cuya marca lleva esta fila (si es una fila de prompt/comando).
+/// Id of the block whose mark is on this row (if it is a prompt/command row).
 pub fn row_mark<T>(term: &Term<T>, line: Line) -> Option<u64> {
     let row = &term.grid()[line];
     for col in 0..term.columns() {
@@ -23,8 +23,8 @@ pub fn row_mark<T>(term: &Term<T>, line: Line) -> Option<u64> {
     None
 }
 
-/// Busca hacia arriba (desde `line`, sin incluirla) el bloque al que pertenece. Es la búsqueda
-/// completa: la app usa `mark_above_cached`, que da lo mismo sin recorrerlo todo cada vez.
+/// Searches upward (from `line`, excluding it) for the block it belongs to. This is the full
+/// scan: the app uses `mark_above_cached`, which returns the same result without rescanning everything.
 #[cfg(test)]
 pub fn mark_above<T>(term: &Term<T>, line: i32, limit: usize) -> Option<u64> {
     let top = term.topmost_line().0;
@@ -40,14 +40,14 @@ pub fn mark_above<T>(term: &Term<T>, line: i32, limit: usize) -> Option<u64> {
     None
 }
 
-/// Lo que se sabe de las marcas desde el último frame, para que `mark_above_cached` no vuelva a
-/// recorrer el historial en cada uno: ninguna fila por debajo de la línea `below` lleva marca.
+/// What is known about marks since the last frame, so `mark_above_cached` does not rescan
+/// history on every frame: no row below line `below` carries a mark.
 ///
-/// Sigue siendo cierto mientras no se escriban marcas nuevas (lo vigila `MarkWatch` desde el hilo
-/// lector) ni cambie el tamaño: lo que se imprime sin marca solo empuja las filas hacia arriba,
-/// o las borra, así que las que quedan por debajo de `below` son filas que ya estaban por debajo
-/// o filas nuevas, todas sin marca. Sin esto, con una salida larga (o un agente que lleva horas
-/// en el panel) cada frame recorría miles de filas con el terminal bloqueado.
+/// This remains true as long as no new marks are written (watched by `MarkWatch` on the reader
+/// thread) and the size does not change: unmarked output only pushes rows upward or clears them,
+/// so rows remaining below `below` are either rows that were already below or new unmarked rows.
+/// Without this, with long output (or an agent running for hours in the pane) every frame would
+/// scan thousands of rows with the terminal locked.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AboveHint {
     cols: usize,
@@ -57,9 +57,9 @@ pub struct AboveHint {
 
 pub type HintCell = std::cell::Cell<Option<AboveHint>>;
 
-/// ¿Lleva marca lo próximo que se escriba? Lo dice la plantilla del cursor (y la del cursor
-/// guardado, que `ESC 8` puede devolver); en la pantalla alternativa no se ven las de la
-/// principal, así que cuenta como que sí.
+/// Will the next written output carry a mark? Shown by the cursor template (and the saved
+/// cursor's template, which `ESC 8` can restore); on the alternate screen the main screen's
+/// marks are not visible, so it counts as yes.
 fn marks_pending<T>(term: &Term<T>) -> bool {
     use alacritty_terminal::term::cell::Cell;
     use alacritty_terminal::term::TermMode;
@@ -68,9 +68,9 @@ fn marks_pending<T>(term: &Term<T>) -> bool {
     term.mode().contains(TermMode::ALT_SCREEN) || marked(&grid.cursor.template) || marked(&grid.saved_cursor.template)
 }
 
-/// Como `mark_above`, pero empezando por donde `hint` dice que puede haber marcas, y lo deja al
-/// día. `clear_below`: desde `line` hasta el final de la rejilla no hay ninguna fila marcada
-/// (lo sabe quien acaba de recorrer la pantalla sin desplazar y no ha visto ninguna).
+/// Like `mark_above`, but starting where `hint` says marks may exist, and keeping it up to
+/// date. `clear_below`: from `line` to the end of the grid there are no marked rows (known by
+/// a caller that just scanned the unscrolled screen and saw none).
 pub fn mark_above_cached<T>(
     term: &Term<T>,
     line: i32,
@@ -81,7 +81,7 @@ pub fn mark_above_cached<T>(
     let (cols, rows) = (term.columns(), term.screen_lines());
     let first = line - 1;
     let known = hint.get().filter(|h| h.cols == cols && h.rows == rows).map(|h| h.below);
-    // Primera fila que ya no se mira: la de más arriba, o `limit` filas por encima de `line`.
+    // First row no longer checked: the topmost one, or `limit` rows above `line`.
     let stop = term.topmost_line().0.max(line.saturating_sub(limit.min(i32::MAX as usize) as i32));
     let mut l = known.map_or(first, |k| k.min(first));
     let mut found = None;
@@ -92,7 +92,7 @@ pub fn mark_above_cached<T>(
         }
         l -= 1;
     }
-    // Las filas de `l` (sin incluirla) hasta donde se empezó no llevan marca.
+    // Rows from `l` (exclusive) down to where we started carry no mark.
     let below = match known {
         Some(k) if k <= first => Some(l),
         Some(k) => Some(k),
@@ -103,17 +103,17 @@ pub fn mark_above_cached<T>(
     found
 }
 
-/// Vigila, desde el hilo lector, si lo que llega al terminal puede escribir marcas: entonces lo
-/// que sabía `AboveHint` deja de valer.
+/// Watches, from the reader thread, whether incoming terminal output may write marks: if so,
+/// what `AboveHint` knew is no longer valid.
 #[derive(Default)]
 pub struct MarkWatch {
     dirty: bool,
 }
 
 impl MarkWatch {
-    /// Tras aplicar salida al terminal. `marked`: lo recibido abría alguna marca
-    /// (`Scanner::take_marked`); `buffered`: el parser aún guarda parte sin aplicar (actualización
-    /// sincronizada), así que esas marcas pueden escribirse más tarde.
+    /// After applying output to the terminal. `marked`: incoming data opened some mark
+    /// (`Scanner::take_marked`); `buffered`: the parser still holds unapplied data (synchronized
+    /// update), so those marks may be written later.
     pub fn output<T>(&mut self, term: &Term<T>, hint: &HintCell, marked: bool, buffered: bool) {
         self.dirty |= marked;
         if self.dirty || marks_pending(term) {
@@ -125,19 +125,19 @@ impl MarkWatch {
     }
 }
 
-/// Extensión de un bloque en líneas de la rejilla (negativas = historial).
+/// Extent of a block in grid lines (negative = history).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Span {
     pub id: u64,
-    /// Primera fila del prompt.
+    /// First row of the prompt.
     pub start: i32,
-    /// Última fila del prompt + comando.
+    /// Last row of the prompt + command.
     pub cmd_end: i32,
-    /// Última fila de la salida.
+    /// Last row of the output.
     pub end: i32,
 }
 
-/// Recorre todo el historial y devuelve los bloques en orden.
+/// Scans all history and returns blocks in order.
 pub fn spans<T>(term: &Term<T>) -> Vec<Span> {
     let top = term.topmost_line().0;
     let bottom = term.bottommost_line().0;
@@ -164,8 +164,8 @@ pub fn spans<T>(term: &Term<T>) -> Vec<Span> {
     out
 }
 
-/// Igual que `spans(term).into_iter().rev()`, pero se detiene cuando el lector ya tiene
-/// suficientes comandos. No reserva ni recorre todo el historial para ver los últimos tres.
+/// Same as `spans(term).into_iter().rev()`, but stops once the caller has enough commands.
+/// Does not allocate or scan all history just to inspect the last three.
 pub fn recent_spans<T>(term: &Term<T>) -> impl Iterator<Item = Span> + '_ {
     let rows = term.topmost_line().0..=term.bottommost_line().0;
     let mut marks = rows.rev().filter_map(|line| row_mark(term, Line(line)).map(|id| (line, id))).peekable();
@@ -173,7 +173,7 @@ pub fn recent_spans<T>(term: &Term<T>) -> impl Iterator<Item = Span> + '_ {
     std::iter::from_fn(move || {
         let (cmd_end, id) = marks.next()?;
         let mut start = cmd_end;
-        // Los prompts de varias líneas pueden llevar filas sin marca en medio.
+        // Multi-line prompts may have unmarked rows in between.
         while let Some((line, _)) = marks.next_if(|&(_, other)| id == other) {
             start = line;
         }
@@ -183,7 +183,7 @@ pub fn recent_spans<T>(term: &Term<T>) -> impl Iterator<Item = Span> + '_ {
     })
 }
 
-/// Texto de un rango de filas, sin espacios ni líneas vacías al final.
+/// Text of a range of rows, without trailing spaces or blank lines.
 pub fn rows_text<T>(term: &Term<T>, from: i32, to: i32) -> String {
     if to < from {
         return String::new();
@@ -213,13 +213,13 @@ pub struct LinkHit {
     pub uri: String,
 }
 
-/// Enlace bajo un punto: hipervínculo OSC 8 o URL en el texto.
+/// Link under a point: OSC 8 hyperlink or URL in plain text.
 pub fn link_at<T>(term: &Term<T>, p: Point) -> Option<LinkHit> {
     let cols = term.columns();
     let row = &term.grid()[p.line];
     if let Some(link) = row[p.column].hyperlink() {
         if link.uri().starts_with(MARK_SCHEME) {
-            // Marca interna de bloque: no es un enlace.
+            // Internal block mark: not a link.
         } else {
             let same = |c: usize| row[Column(c)].hyperlink().as_ref() == Some(&link);
             let mut start = p.column.0;
@@ -234,7 +234,7 @@ pub fn link_at<T>(term: &Term<T>, p: Point) -> Option<LinkHit> {
         }
     }
 
-    // URL en texto plano.
+    // Plain-text URL.
     let is_delim = |c: char| c.is_whitespace() || "\"'<>`|{}[]()".contains(c) || c == '\0';
     let col = p.column.0;
     if is_delim(row[Column(col)].c) {
@@ -275,9 +275,9 @@ mod hint_tests {
     use alacritty_terminal::grid::Scroll;
     use alacritty_terminal::vte::ansi::{ClearMode, CursorShape, Handler, Processor, StdSyncHandler};
 
-    /// `mark_above_cached` da siempre lo mismo que la búsqueda completa, pase lo que pase entre
-    /// frame y frame: prompts, salida, cursor guardado, pantalla alternativa, borrados,
-    /// actualizaciones sincronizadas, enlaces ajenos con nuestro esquema, cambios de tamaño…
+    /// `mark_above_cached` always matches the full scan regardless of what happens between
+    /// frames: prompts, output, saved cursor, alternate screen, clears, synchronized updates,
+    /// foreign links using our scheme, resizes…
     #[test]
     fn cached_mark_above_matches_full_scan() {
         compare_cached_marks(8);
@@ -307,7 +307,7 @@ mod hint_tests {
             let hint = HintCell::default();
             let limit = 4 + rnd(50);
             for step in 0..300 {
-                // Un trozo del PTY trae a veces varias secuencias seguidas.
+                // A PTY chunk sometimes carries several sequences in a row.
                 let mut chunk: Vec<u8> = Vec::new();
                 for _ in 0..[1, 1, 2, 3][rnd(4)] {
                     let piece: Vec<u8> = match rnd(34) {
@@ -346,7 +346,7 @@ mod hint_tests {
                     };
                     chunk.extend_from_slice(&piece);
                 }
-                // Hilo lector.
+                // Reader thread.
                 let (mut out, mut events) = (Vec::new(), Vec::new());
                 scanner.feed(&chunk, &mut out, &mut events);
                 parser.advance(&mut term, &out);
@@ -359,7 +359,7 @@ mod hint_tests {
                 if rnd(10) == 0 {
                     trim_top_blank_rows(&mut term);
                 }
-                // Hilo principal: tamaño, desplazamiento, limpiar.
+                // Main thread: resize, scroll, clear.
                 match rnd(40) {
                     0 | 1 => {
                         dims = Dims { cols: 10 + rnd(20), rows: 3 + rnd(7) };
@@ -377,7 +377,7 @@ mod hint_tests {
                 }
                 let alt = term.mode().contains(alacritty_terminal::term::TermMode::ALT_SCREEN);
                 let offset = term.grid().display_offset() as i32;
-                // Un frame (`draw_pane`).
+                // A frame (`draw_pane`).
                 if !alt && rnd(3) != 0 {
                     let rows = term.screen_lines() as i32;
                     let clear_below = offset == 0 && (0..rows).all(|r| row_mark(&term, Line(r - offset)).is_none());
@@ -390,13 +390,13 @@ mod hint_tests {
                         misses += 1;
                     }
                 }
-                // También el lector del MCP, con saltos del cursor y órdenes de varias líneas.
+                // Also the MCP reader, with cursor jumps and multi-line commands.
                 if step % 10 == 0 {
                     let recent: Vec<_> = recent_spans(&term).collect();
                     let all: Vec<_> = spans(&term).into_iter().rev().collect();
                     assert_eq!(recent, all, "bloques: ronda {round}, paso {step}");
                 }
-                // El ratón sobre una fila cualquiera.
+                // Mouse over an arbitrary row.
                 if rnd(4) == 0 {
                     let (top, bottom) = (term.topmost_line().0, term.bottommost_line().0);
                     let line = top + rnd((bottom - top + 1) as usize) as i32;
@@ -407,13 +407,13 @@ mod hint_tests {
                 }
             }
         }
-        // Que la prueba pasa por los dos casos: con marca encima y sin ella.
+        // Ensure the test exercises both cases: with a mark above and without one.
         assert!(hits > rounds * 2 && misses > rounds * 2, "{hits} con marca, {misses} sin marca");
     }
 
-    /// `ESC 8` puede devolver al cursor una marca que se guardó con `ESC 7` dentro de un prompt
-    /// y escribir con ella sin que pase ningún hipervínculo nuevo: mientras el cursor guardado
-    /// lleve marca no se da nada por sabido.
+    /// `ESC 8` can restore a mark saved on the cursor with `ESC 7` inside a prompt and write
+    /// with it without any new hyperlink passing through: while the saved cursor carries a
+    /// mark, nothing is assumed known.
     #[test]
     fn restored_cursor_brings_the_mark_back() {
         let dims = Dims { cols: 40, rows: 5 };
@@ -429,17 +429,17 @@ mod hint_tests {
             watch.output(term, &hint, scanner.take_marked(), false);
         };
         let lines = "uno\r\ndos\r\ntres\r\ncuatro\r\ncinco\r\nseis\r\n";
-        // El bloque 1 guarda el cursor con su marca; luego pasa el bloque 2 entero.
+        // Block 1 saves the cursor with its mark; then all of block 2 passes through.
         feed(&mut term, b"\x1b]133;A\x07$ a\x1b7\x1b]133;C;cmd=a\x07\r\n");
         feed(&mut term, format!("{lines}\x1b]133;A\x07$ b\x1b]133;C;cmd=b\x07\r\n{lines}{lines}{lines}").as_bytes());
         assert_eq!(mark_above_cached(&term, 0, 5000, &hint, true), Some(2));
-        // Restaura, escribe (con la marca del bloque 1) y cierra, todo en el mismo trozo.
+        // Restores, writes (with block 1's mark), and closes, all in the same chunk.
         feed(&mut term, format!("\x1b8\x1b[5;1Hmarcada\x1b]8;;\x07\r\n{lines}").as_bytes());
         assert_eq!(mark_above(&term, 0, 5000), Some(1));
         assert_eq!(mark_above_cached(&term, 0, 5000, &hint, true), Some(1));
     }
 
-    /// Con salida larga y sin marcas nuevas, cada frame mira solo las filas nuevas.
+    /// With long output and no new marks, each frame only inspects the new rows.
     #[test]
     fn hint_skips_the_history_already_seen() {
         let dims = Dims { cols: 40, rows: 6 };
@@ -461,14 +461,14 @@ mod hint_tests {
         assert_eq!(mark_above_cached(&term, 0, 5000, &hint, true), Some(1));
         let at = hint.get().unwrap().below;
         assert_eq!(row_mark(&term, Line(at)), Some(1));
-        // Diez líneas más: la marca se busca a partir de donde estaba, no desde abajo.
+        // Ten more lines: the mark is searched from where it was, not from the bottom.
         for i in 0..10 {
             feed(&mut term, format!("más {i}\r\n").as_bytes());
         }
         assert_eq!(hint.get().unwrap().below, at);
         assert_eq!(mark_above_cached(&term, 0, 5000, &hint, true), Some(1));
         assert_eq!(hint.get().unwrap().below, at - 10);
-        // Un prompt nuevo: lo sabido ya no vale.
+        // A new prompt: what was known is no longer valid.
         feed(&mut term, b"\x1b]133;A\x07$ ");
         assert_eq!(hint.get(), None);
     }

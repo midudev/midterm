@@ -4,7 +4,7 @@ use crossfont::{FontDesc, FontKey, GlyphKey, Rasterize, RasterizedGlyph, Rasteri
 
 use super::{sys, Cell};
 
-/// La familia genérica: fontconfig la resuelve a la sans-serif del escritorio.
+/// Generic family: fontconfig resolves it to the desktop sans-serif.
 #[cfg(target_os = "linux")]
 const FAMILIES: &[&str] = &["sans-serif"];
 #[cfg(windows)]
@@ -17,12 +17,12 @@ pub struct Face {
     #[cfg(windows)]
     advances: Option<ffi::win32::Advances>,
     pub cell: Cell,
-    /// Avances precalculados para ASCII imprimible (-1.0 si no está en la fuente).
+    /// Precomputed advances for printable ASCII (-1.0 if not in the font).
     pub ascii: [f32; 128],
 }
 
 impl Face {
-    /// `px`: tamaño en píxeles físicos.
+    /// `px`: size in physical pixels.
     pub fn new(emphasized: bool, px: f32) -> Face {
         let size = sys::size(px);
         let weight = if emphasized { Weight::Bold } else { Weight::Normal };
@@ -70,13 +70,13 @@ impl Face {
     #[cfg(target_os = "linux")]
     pub fn advance(&self, c: char) -> Option<f32> {
         if c == ' ' {
-            // El espacio no tiene glifo que rasterizar: el avance lo da su caja vacía.
+            // Space has no glyph to rasterize: its empty box gives the advance.
             return self.glyph(' ').map(|g| g.advance.0 as f32).filter(|w| *w > 0.0).or(Some(self.cell.w * 0.5));
         }
         self.glyph(c).map(|g| g.advance.0 as f32)
     }
 
-    /// Blanco sobre negro, como las demás de crossfont.
+    /// White on black, like other crossfont faces.
     pub fn rasterize(&self, c: char) -> Option<RasterizedGlyph> {
         self.glyph(c)
     }

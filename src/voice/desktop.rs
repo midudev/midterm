@@ -1,5 +1,6 @@
-//! Linux y Windows: no hay un reconocimiento de voz del sistema al que pedírselo, así que no se dicta. El
-//! botón del micrófono no sale (`AVAILABLE`); si se pide igual (un atajo), se dice que no hay.
+//! Linux and Windows: there is no system speech recognizer to request, so dictation is disabled.
+//! The microphone button is hidden (`AVAILABLE`); if triggered anyway (via shortcut), it reports
+//! unavailable.
 
 use std::sync::atomic::AtomicU32;
 use std::sync::Arc;
@@ -11,12 +12,12 @@ use crate::pane::UserEvent;
 
 pub const AVAILABLE: bool = false;
 
-/// Abre una URL (la de los ajustes del permiso que falta: en Linux no hay ninguna).
+/// Opens a URL (system settings for a missing permission: none on Linux/Windows).
 pub fn open_url(url: &str) {
     platform::open(url);
 }
 
-/// Nunca llega a existir: `start` siempre dice que no hay dictado.
+/// Never actually created: `start` always reports dictation as unavailable.
 pub struct Voice {
     pub pane: usize,
 }

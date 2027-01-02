@@ -1,11 +1,11 @@
-//! Linux y Windows: la ventana con las decoraciones del escritorio (en Wayland sin ellas, las que dibuja
-//! winit). No hay botones que colocar ni animaciones que quitar.
+//! Linux and Windows: window using desktop decorations (or winit's fallback on Wayland without
+//! server-side decorations). No window buttons to position or animations to disable.
 
 use winit::window::{Window, WindowAttributes};
 
 use crate::config::Config;
 
-/// El nombre con el que el escritorio agrupa las ventanas y busca su icono (`midterm.desktop`).
+/// Identifier used by the desktop environment to group windows and look up the icon (`midterm.desktop`).
 #[cfg(target_os = "linux")]
 const APP_ID: &str = "midterm";
 
@@ -48,7 +48,7 @@ pub fn mouse_in_window(_window: &Window) -> Option<(f32, f32)> {
     None
 }
 
-/// Pruebas: sin capturas de la ventana compuesta (`pixels` vale: lo pinta midterm).
+/// Tests: no composited window capture (`pixels` works since midterm renders it).
 #[cfg(feature = "bench")]
 pub fn window_number(_window: &Window) -> Option<isize> {
     None
@@ -64,7 +64,7 @@ pub fn window_shot(_window: &Window, _path: &str) {
     elog!("shot: no disponible en este sistema (usa pixels)");
 }
 
-/// Pruebas: las teclas se mandan desde fuera (`xdotool`, `wtype`).
+/// Tests: key events are injected externally (`xdotool`, `wtype`).
 #[cfg(feature = "bench")]
 pub fn send_key(_window: &Window, _key: &str, _mods: &str) {
     elog!("webkey: no disponible en este sistema");

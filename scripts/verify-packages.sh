@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verificación local de una descarga de GitHub Releases. Solo usa la clave de este repositorio.
+# Local verification of a GitHub Releases download. Uses only this repository's key.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 version=${1:?Uso: scripts/verify-packages.sh X.Y.Z DIRECTORIO}
@@ -21,8 +21,8 @@ check_files() {
   for name in "$@"; do
     [ -f "$name" ] && [ -s "$name" ] && [ ! -L "$name" ] || { echo "Falta $name" >&2; exit 1; }
   done
-  # Una sola invocación por lote, siempre con las rutas locales previstas.
-  # Comparar la línea completa también rechaza entradas duplicadas en el manifiesto.
+  # Single invocation per batch, always using the expected local paths.
+  # Comparing the full line also rejects duplicate entries in the manifest.
   sums=$(shasum -a 256 -- "$@")
   for name in "$@"; do
     IFS= read -r sum

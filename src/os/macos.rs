@@ -1,4 +1,4 @@
-//! macOS: lo pregunta a AppKit, a Foundation y a CoreGraphics.
+//! macOS: queries AppKit, Foundation, and CoreGraphics.
 
 use std::time::Duration;
 
@@ -9,23 +9,23 @@ use crate::pane::UserEvent;
 
 mod coalition;
 
-/// Lo de macOS al crear el bucle de eventos: sin el menú que pone winit (midterm tiene el suyo,
-/// `menu`) y, salvo en las pruebas en segundo plano, al frente.
+/// macOS event-loop setup: disables winit's default menu (midterm installs its own in `menu`)
+/// and brings the app to the front except during background tests.
 pub fn event_loop(builder: &mut EventLoopBuilder<UserEvent>, background: bool) {
     use winit::platform::macos::EventLoopBuilderExtMacOS;
     builder.with_default_menu(false);
     builder.with_activate_ignoring_other_apps(!background);
 }
 
-/// Al salir: lo que siga corriendo de los paneles (`nohup`, demonios de los agentes) dejaría la
-/// app en el Dock «en segundo plano» aunque este proceso ya haya acabado (ver `coalition`).
-/// `spare`, el ayudante de una actualización pendiente, sigue: le toca instalarla.
+/// On exit: processes still running from panes (`nohup`, agent daemons) would leave the app in
+/// the Dock as "running in background" even after this process exits (see `coalition`).
+/// `spare` is a pending update helper that must keep running to install the update.
 pub fn close_leftovers(grace: Duration, spare: Option<u32>) {
     coalition::close(grace, spare);
 }
 
-/// A la papelera del Finder. Nunca lo borra: si no puede (un disco sin papelera), el fichero se
-/// queda donde está.
+/// Moves to the Finder Trash. Never deletes permanently: if unavailable (e.g. a volume without
+/// Trash), the file stays in place.
 pub fn trash(path: &std::path::Path) -> Result<(), String> {
     use objc2_foundation::{NSFileManager, NSURL};
     let url = NSURL::from_file_path(path).ok_or("path")?;
@@ -33,61 +33,66 @@ pub fn trash(path: &std::path::Path) -> Result<(), String> {
     trashed.map_err(|e| e.localizedDescription().to_string())
 }
 
-/// «Reducir movimiento» en Ajustes del Sistema › Accesibilidad › Pantalla.
+/// "Reduce motion" in System Settings › Accessibility › Display.
 pub fn reduce_motion() -> bool {
     objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
 }
 
-/// El idioma y la región del sistema (`es_ES`), de `AppleLocale` en las preferencias globales:
-/// lo que da `defaults read -g AppleLocale`, pero sin lanzar un proceso (unos 7 ms en el hilo
-/// principal al abrir la primera pestaña).
+/// System language and region (`es_ES`) from `AppleLocale` in global defaults: equivalent to
+/// `defaults read -g AppleLocale`, without spawning a process (~7 ms on the main thread when
+/// opening the first tab).
 pub fn locale() -> Option<String> {
     use objc2_foundation::{NSString, NSUserDefaults};
-    // Las preferencias de la app y, detrás, las globales (`-g`), donde está.
+    // App defaults fall back to global defaults (`-g`), where `AppleLocale` lives.
     let value = NSUserDefaults::standardUserDefaults().stringForKey(&NSString::from_str("AppleLocale"));
     value.map(|s| s.to_string())
 }
 
-/// El nombre de esta máquina en la red (`MacBook-Pro.local`).
+/// UI language for apps.
+pub fn ui_locale() -> Option<String> {
+    locale()
+}
+
+/// Network hostname of this machine (`MacBook-Pro.local`).
 pub fn hostname() -> String {
     objc2_foundation::NSProcessInfo::processInfo().hostName().to_string()
 }
 
-/// Segundos desde la última vez que se usó el teclado o el ratón en esta sesión, en cualquier app.
+/// Seconds since the last keyboard or mouse input in this session, in any app.
 pub fn idle_seconds() -> f64 {
     ffi::idle::seconds()
 }
 
-/// Se ha usado el teclado o el ratón en una ventana de midterm. macOS ya lo sabe por su cuenta.
+/// Records keyboard or mouse input in a midterm window. macOS already tracks this itself.
 pub fn touched() {}
 
-/// Los modificadores tal como los entiende la app. En macOS, los de verdad: ⌘ es ⌘.
+/// Modifiers as understood by the app. On macOS, native modifiers: ⌘ is ⌘.
 pub fn app_mods(mods: ModifiersState) -> ModifiersState {
     mods
 }
 
-/// Un atajo («⇧⌘T») para dibujarlo en teclas (`Ctx::keys`): en macOS, tal cual.
+/// Formats a shortcut ("⇧⌘T") for keycap rendering (`Ctx::keys`): unchanged on macOS.
 #[inline(always)]
 pub fn key_caps(keys: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Borrowed(keys)
 }
 
-/// Un atajo («⇧⌘T») escrito como texto: en macOS, tal cual.
+/// Formats a shortcut ("⇧⌘T") as text: unchanged on macOS.
 #[inline(always)]
 pub fn key_label(keys: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Borrowed(keys)
 }
 
-/// La ruta con la que se registra midterm en los agentes (su servidor MCP), si es la app
-/// instalada: la de dentro de un `.app`, no la de `target/` mientras se desarrolla.
+/// Executable path registered in agents (MCP server) when running as the installed app: inside a
+/// `.app` bundle, excluding development builds under `target/`.
 pub fn installed_exe() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     installed_in(&exe).then_some(exe)
 }
 
-/// `exe` está dentro de una app, en un sitio que seguirá ahí. Una recién descargada y abierta sin
-/// moverla corre desde una copia de solo lectura (App Translocation) que desaparece al salir: los
-/// agentes se quedarían con un servidor que no existe. Al moverla a Aplicaciones se registra.
+/// Whether `exe` lives inside a `.app` at a persistent location. A newly downloaded app opened
+/// without moving it runs from a read-only App Translocation copy that vanishes on exit, leaving
+/// agents pointing at a missing server. Once moved to Applications, it gets registered.
 fn installed_in(exe: &std::path::Path) -> bool {
     exe.to_str().is_some_and(|p| p.contains(".app/Contents/MacOS/"))
         && !exe.components().any(|c| c.as_os_str() == "AppTranslocation")

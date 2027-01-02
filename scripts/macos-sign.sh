@@ -1,6 +1,6 @@
 #!/bin/bash
-# Se puede ejecutar desde cualquier proyecto o cargar con source desde su empaquetador.
-# Las claves se leen del llavero. La CLI siempre trabaja en una copia.
+# Can be run standalone from any project or sourced from its packager.
+# Credentials are read from the keychain. The CLI always operates on a copy.
 TEAM_ID=${MACOS_TEAM_ID:-P4DNBM9D8V}
 PROFILE=${MACOS_NOTARY_PROFILE:-midulive}
 
@@ -42,7 +42,7 @@ verify_notarized() {
   spctl --assess --type execute --verbose "$1"
 }
 
-# Firmar los componentes internos previamente con sus propios permisos.
+# Sign inner components beforehand with their own entitlements.
 sign_bundle() {
   local app=$1 identity=$2 entitlements=${3:-}
   [ -n "$identity" ] || signing_error "falta Developer ID Application del equipo $TEAM_ID"
@@ -70,7 +70,7 @@ notarize_bundle() (
     plutil -extract id raw -o - -)
   [ -n "$submission" ] || signing_error "Apple no devolvió un identificador"
   echo "Notarizando ($submission)…"
-  # Reintentar la consulta del mismo envío si se corta la red.
+  # Retry polling the same submission if the network drops.
   for attempt in 1 2 3 4 5; do
     result=$(xcrun notarytool wait "$submission" --keychain-profile "$PROFILE" --output-format json || true)
     status=$(printf '%s' "$result" | plutil -extract status raw -o - - 2>/dev/null || true)

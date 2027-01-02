@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Configuración de Midterm. El script de firma también funciona por separado.
+# Midterm configuration. The signing script also works standalone.
 source scripts/macos-sign.sh
 TEAM_ID=${MIDTERM_TEAM_ID:-$TEAM_ID}
 PROFILE=${MIDTERM_NOTARY_PROFILE:-$PROFILE}
 
-# Verifica también los paquetes descargados de GitHub antes de publicarlos en Homebrew.
+# Also verifies packages downloaded from GitHub before publishing them to Homebrew.
 verify_macos_app() {
   local app=$1 version=$2
   verify_notarized "$app" dev.midu.midterm

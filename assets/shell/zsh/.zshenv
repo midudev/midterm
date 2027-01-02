@@ -1,5 +1,5 @@
-# midterm: este .zshenv solo existe para cargar la integración y devolver el control
-# a tu configuración normal. Restaura ZDOTDIR y carga tu propio .zshenv.
+# midterm: this .zshenv only exists to load shell integration and hand control back
+# to your normal configuration. Restores ZDOTDIR and sources your own .zshenv.
 if [[ -n "${MIDTERM_ORIG_ZDOTDIR+X}" ]]; then
   builtin export ZDOTDIR="$MIDTERM_ORIG_ZDOTDIR"
   builtin unset MIDTERM_ORIG_ZDOTDIR

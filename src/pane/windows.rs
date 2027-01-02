@@ -1,5 +1,5 @@
-//! Perfiles nativos. Se resuelve una ruta explícita antes de entrar en ConPTY.
-//! El argumento de WSL es un nombre de distribución, nunca una orden de la shell.
+//! Native profiles. Resolves an explicit executable path before entering ConPTY.
+//! The WSL argument is a distribution name, never a shell command.
 use std::collections::HashMap;
 use std::io::{self, Error, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -22,8 +22,8 @@ pub fn default_shell() -> String {
     }
 }
 
-/// Solo los perfiles conocidos se pueden recuperar desde session.toml. Los
-/// ejecutables personalizados se leen exclusivamente de config.toml o de la CLI.
+/// Only known profiles may be restored from session.toml. Custom executables
+/// are read exclusively from config.toml or the CLI.
 pub fn restorable(shell: &str) -> bool {
     matches!(shell, "cmd" | "pwsh" | "powershell" | "git-bash" | "wsl")
         || shell.strip_prefix("wsl:").is_some_and(valid_distro)
@@ -94,8 +94,8 @@ fn args(
     Ok(args)
 }
 
-/// Construye un solo argumento para el intérprete activo, incluso si contiene
-/// apóstrofos o saltos de línea. CMD expande % y ! dentro de comillas.
+/// Builds a single argument for the active interpreter, even if it contains
+/// single quotes or newlines. CMD expands % and ! inside double quotes.
 pub fn argument(shell: &str, text: &str) -> Option<String> {
     match shell {
         "pwsh" | "powershell" => {
@@ -111,7 +111,7 @@ pub fn argument(shell: &str, text: &str) -> Option<String> {
     }
 }
 
-/// Un dato que no se vuelve a analizar como código, incluso al atravesar CMD.
+/// A value that will not be re-parsed as code, even when passing through CMD.
 pub fn powershell_literal(text: &str) -> String {
     use base64::{engine::general_purpose::STANDARD, Engine};
     let data = STANDARD.encode(text.as_bytes());
@@ -184,8 +184,8 @@ impl Pty {
         self.inner.pid()
     }
 
-    // ConPTY no expone un grupo en primer plano como tcgetpgrp. Compartimos la
-    // instantánea unos milisegundos para no enumerar procesos al pintar cada frame.
+    // ConPTY does not expose a foreground process group like tcgetpgrp. Cache the
+    // snapshot for a few milliseconds to avoid enumerating processes on every frame.
     pub fn foreground(&self) -> Option<i32> {
         if let Some((at, pid)) = self.foreground.get() {
             if at.elapsed() < Duration::from_millis(250) {
@@ -217,7 +217,7 @@ impl Drop for Pty {
     }
 }
 
-/// Aprovecha la cadena que los paneles ya han calculado al leer la tabla.
+/// Reuses the ancestor chain panes already computed when reading the process table.
 pub fn ancestor_cwd(ancestors: &[u32]) -> Option<PathBuf> {
     let dir = {
         let map = directories().lock().unwrap();
@@ -228,8 +228,8 @@ pub fn ancestor_cwd(ancestors: &[u32]) -> Option<PathBuf> {
 }
 
 pub fn process_cwd(mut pid: u32) -> Option<PathBuf> {
-    // Solo se atribuyen carpetas de los paneles de esta instancia. Las órdenes
-    // heredan la última carpeta que comunicó la shell en una marca autenticada.
+    // Only attribute directories belonging to panes of this instance. Commands
+    // inherit the last directory reported by the shell in an authenticated mark.
     let mut prev_start = ffi::proc::info(pid as i32).map(|i| i.start_us).unwrap_or(0);
     for _ in 0..16 {
         let dir = directories().lock().unwrap().get(&pid).and_then(Weak::upgrade);
@@ -277,8 +277,8 @@ mod tests {
         assert!(!restorable(r"C:\unknown.exe"));
     }
 
-    /// La CI prepara una distribución efímera. En una máquina personal se pide
-    /// explícitamente qué distribución usar y no se modifica su configuración.
+    /// CI provisions an ephemeral distribution. On a personal machine, the distro
+    /// to use must be explicitly requested and its configuration is not modified.
     #[test]
     #[ignore = "requires MIDTERM_TEST_WSL_DISTRO"]
     fn wsl_conpty() {
@@ -308,7 +308,7 @@ mod tests {
                 let _ = writer.write_all(b"\x1b[1;1R");
             }
             output.push_str(&chunk);
-            // ConPTY puede sustituir el espacio final del prompt por CSI 1 C.
+            // ConPTY may replace the trailing prompt space with CSI 1 C.
             if !sent && output.contains(['#', '$']) {
                 writer.write_all(b"printf 'midterm-wsl-%s\\n' $((6*7))\r").unwrap();
                 sent = true;

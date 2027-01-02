@@ -1,17 +1,18 @@
-//! El aviso de que un agente se ha puesto al día (lo nota `crate::updates`). Con midterm delante,
-//! una tarjeta como la de los agentes con sus primeras novedades; si no, un aviso de macOS y la
-//! tarjeta en cuanto vuelvas. Pulsar cualquiera de los dos abre las notas en el navegador.
+//! Notification when an agent has been updated (detected by `crate::updates`). When midterm is
+//! in the foreground, displays an agent-style notice card with its first highlights; otherwise
+//! sends a macOS notification and shows the card as soon as you return. Clicking either opens the
+//! release notes in the browser.
 
 use super::*;
 use crate::agentstatus::{self, State};
 use crate::smart::{self, Notice};
 use crate::updates::Updated;
 
-/// Cambios que caben en el cuerpo de un aviso de macOS.
+/// Number of changelog bullets that fit in a macOS notification body.
 const SYSTEM_NOTES: usize = 3;
 
 impl App {
-    /// Han subido de versión estos agentes.
+    /// Handle agents that just updated to newer versions.
     pub(super) fn agents_updated(&mut self, list: Vec<Updated>) {
         let active = self.windows().any(|w| w.focused);
         for u in list {
@@ -25,7 +26,7 @@ impl App {
         self.show_news();
     }
 
-    /// Saca como tarjetas las versiones nuevas que aún no se han visto, si hay una ventana delante.
+    /// Show unseen updates as notice cards if any window is focused.
     pub(super) fn show_news(&mut self) {
         if self.news.is_empty() || !self.windows().any(|w| w.focused) {
             return;
@@ -40,7 +41,7 @@ impl App {
         self.redraw_all();
     }
 
-    /// Abre en el navegador las notas de la versión nueva de la tarjeta (o del aviso de macOS) `key`.
+    /// Open the release notes for the update card (or macOS notification) `key` in the browser.
     pub(super) fn open_news(&mut self, key: usize) {
         let shown = self.notices.iter().filter_map(|n| n.news.as_ref().filter(|_| n.pane == key));
         let pending = self.news.iter().filter(|u| smart::news_key(u.agent) == key);
@@ -76,7 +77,7 @@ fn news_notice(u: Updated, now: Instant) -> Notice {
     }
 }
 
-/// El cuerpo del aviso de macOS: los primeros cambios, uno por línea, y cuántos más hay.
+/// Body of the macOS notification: first few changes, one per line, plus how many more remain.
 fn system_body(u: &Updated) -> String {
     if u.notes.is_empty() {
         return i18n::tf(S::NewsUpdatedTo, &[&u.to]);
@@ -89,7 +90,7 @@ fn system_body(u: &Updated) -> String {
     lines.join("\n")
 }
 
-/// Versiones nuevas de muestra para el banco (`news`): Claude Code con notas de verdad y Grok sin ellas.
+/// Sample updates for the benchmark (`news`): Claude Code with real notes and Grok without any.
 #[cfg(any(test, feature = "bench"))]
 pub(super) fn bench_news() -> Vec<Updated> {
     use crate::agents::Agent;

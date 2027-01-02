@@ -47,7 +47,7 @@ for (const task of main.querySelectorAll('.level4')) {
   task.append(details)
 }
 
-// El HTML sin JavaScript sigue siendo un manual completo con su índice.
+// Without JavaScript, the HTML remains a complete manual with its table of contents.
 function navigate() {
   let id
   try { id = decodeURIComponent(location.hash.slice(1)) } catch { id = '' }
@@ -91,7 +91,7 @@ for (const example of main.querySelectorAll('.examples details')) {
   }
 }
 
-// Se busca en cada fila y párrafo, incluso en los capítulos que no están abiertos.
+// Search spans every row and paragraph, including chapters that are not currently open.
 for (const code of main.querySelectorAll('pre code')) {
   const lines = code.textContent.split('\n')
   code.replaceChildren()

@@ -1,11 +1,11 @@
-//! Actualizaciones de Midterm para macOS, Linux y Windows: busca la última versión publicada en
-//! GitHub (`midudev/midterm`), la descarga con progreso, verifica su integridad y la firma
-//! (Developer ID y notarización en macOS, OpenPGP en Linux y Windows) y la instala al cerrar para
-//! abrirla ya actualizada.
+//! Midterm updates for macOS, Linux, and Windows: checks the latest release published on GitHub
+//! (`midudev/midterm`), downloads it with progress, verifies its integrity and signature
+//! (Developer ID and notarization on macOS, OpenPGP on Linux and Windows), and installs it on
+//! quit to relaunch already updated.
 //!
-//! Cuando la app no puede reemplazarse a sí misma (paquete del sistema en Linux, AppTranslocation
-//! en macOS, carpeta sin permisos o compilación de desarrollo), el botón de la barra sigue
-//! apareciendo y abre directamente la descarga en el navegador.
+//! When the app cannot replace itself (Linux system package, macOS AppTranslocation, unwritable
+//! directory, or dev build), the bar button still appears and opens the download directly in the
+//! browser.
 
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -21,32 +21,32 @@ use crate::i18n::{t, tf, S};
 #[cfg(any(test, windows, target_os = "linux"))]
 mod signature;
 
-/// Repositorio de GitHub del que salen las versiones.
+/// GitHub repository where releases are published.
 pub const REPO: &str = "midudev/midterm";
-/// Identificador del bundle en macOS (`Info.plist`).
+/// Bundle identifier on macOS (`Info.plist`).
 #[cfg(target_os = "macos")]
 const BUNDLE_ID: &str = "dev.midu.midterm";
-/// Equipo del certificado «Developer ID Application» que firma las versiones de macOS.
+/// Team ID of the "Developer ID Application" certificate signing macOS releases.
 #[cfg(target_os = "macos")]
 const TEAM_ID: &str = "P4DNBM9D8V";
 #[cfg(target_os = "macos")]
 const APP_NAME: &str = "Midterm.app";
 
-/// Argumento con el que la app se lanza a sí misma para terminar de instalar tras cerrarse.
+/// Argument with which the app launches itself to finish installing after exiting.
 pub const FINISH_FLAG: &str = "--finish-update";
 
-/// Límite de tamaño de las respuestas JSON de GitHub (4 MB).
+/// Size limit for GitHub JSON responses (4 MB).
 const MAX_JSON: usize = 4 * 1024 * 1024;
-/// Límite de tamaño del paquete descargado (256 MB).
+/// Size limit for the downloaded package (256 MB).
 const MAX_DOWNLOAD: usize = 256 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
-/// Tiempo máximo que el ayudante espera a que se cierre la app antes de abortar.
+/// Maximum time the helper waits for the app to exit before aborting.
 const WAIT_FOR_EXIT: Duration = Duration::from_secs(120);
 
-// ───────────────────────── Versiones ─────────────────────────
+// ───────────────────────── Versions ─────────────────────────
 
-/// Versión `X.Y.Z`, con sufijo opcional (`-beta.1`) que va antes de la final.
+/// Version `X.Y.Z`, with optional prerelease suffix (`-beta.1`) that sorts before the final release.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Version {
     numbers: [u64; 3],
@@ -83,7 +83,7 @@ impl Version {
 
 impl Ord for Version {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        // Con los mismos números, la versión final va después de sus betas.
+        // With the same numbers, the final release sorts after its betas.
         self.numbers.cmp(&other.numbers).then_with(|| match (&self.pre, &other.pre) {
             (None, None) => std::cmp::Ordering::Equal,
             (None, Some(_)) => std::cmp::Ordering::Greater,
@@ -110,22 +110,22 @@ impl std::fmt::Display for Version {
     }
 }
 
-// ───────────────────────── Plataforma e instalación ─────────────────────────
+// ───────────────────────── Platform and installation ─────────────────────────
 
-/// Cómo está instalado Midterm en esta máquina.
+/// How Midterm is installed on this machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstallKind {
-    /// macOS: bundle `Midterm.app`.
+    /// macOS: `Midterm.app` bundle.
     MacApp,
-    /// Windows: instalador MSI por usuario (`%LOCALAPPDATA%\Programs\Midterm\midterm.exe`).
+    /// Windows: per-user MSI installer (`%LOCALAPPDATA%\Programs\Midterm\midterm.exe`).
     WindowsMsi,
-    /// Windows: ejecutable portátil `midterm.exe`.
+    /// Windows: portable executable `midterm.exe`.
     WindowsPortable,
-    /// Linux: `Midterm-*.AppImage` (detectado por `APPIMAGE`).
+    /// Linux: `Midterm-*.AppImage` (detected via `APPIMAGE`).
     LinuxAppImage,
-    /// Linux: binario independiente / `.tar.gz` en una carpeta con permiso de escritura.
+    /// Linux: standalone binary / `.tar.gz` in a writable directory.
     LinuxTarball,
-    /// Linux: gestionado por el gestor de paquetes del sistema (`apt`, `dnf`, `pacman`…).
+    /// Linux: managed by the system package manager (`apt`, `dnf`, `pacman`…).
     LinuxPackage,
 }
 
@@ -154,39 +154,39 @@ impl InstallKind {
     }
 }
 
-/// Dónde vive la instalación actual que se puede reemplazar.
+/// Where the current replaceable installation lives.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     pub kind: InstallKind,
     pub path: PathBuf,
 }
 
-/// Paquete descargable de la release que corresponde a este sistema.
+/// Downloadable release package matching this system.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Package {
     pub filename: String,
     pub url: String,
     pub checksum_url: String,
-    /// `true` si el fichero de suma trae solo el hash de este archivo (`.zip.sha256` en macOS);
-    /// `false` si es una lista `SHA256SUMS` con varios archivos (Linux y Windows).
+    /// `true` if the checksum file contains only this file's hash (`.zip.sha256` on macOS);
+    /// `false` if it is a `SHA256SUMS` list with multiple files (Linux and Windows).
     pub single_checksum: bool,
 }
 
-/// Una versión publicada en GitHub.
+/// A release published on GitHub.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
     pub version: Version,
-    /// Notas de la release en Markdown.
+    /// Release notes in Markdown.
     pub notes: String,
-    /// Página de la release en GitHub.
+    /// Release page on GitHub.
     pub page: String,
-    /// Enlace directo al paquete más adecuado para este sistema (si existe).
+    /// Direct link to the most suitable package for this system (if available).
     pub download_url: Option<String>,
-    /// Paquete verificable con SHA-256 para instalar desde la app (si existe).
+    /// SHA-256-verifiable package for in-app installation (if available).
     pub package: Option<Package>,
 }
 
-/// Versión preparada en disco y verificada, lista para sustituir a la actual al cerrar.
+/// Version staged on disk and verified, ready to replace the current one on exit.
 #[derive(Debug)]
 pub struct Staged {
     kind: InstallKind,
@@ -194,32 +194,32 @@ pub struct Staged {
     dir: tempfile::TempDir,
 }
 
-/// Mensajes del hilo de actualizaciones hacia el hilo principal.
+/// Messages from the update thread to the main thread.
 #[derive(Debug)]
 pub enum Event {
-    /// Resultado de buscar una versión nueva (automática o manual).
+    /// Result of checking for a new version (automatic or manual).
     Checked { manual: bool, result: Result<Option<Release>, String> },
-    /// Progreso de la descarga (0.0 a 1.0).
+    /// Download progress (0.0 to 1.0).
     Progress(f32),
-    /// Descarga y verificación completadas.
+    /// Download and verification completed.
     Prepared(Result<Staged, String>),
-    /// Novedades desde `from` hasta la versión actual.
+    /// Changes from `from` up to the current version.
     WhatsNew { from: Version, changes: Vec<Changes> },
 }
 
-/// Novedades de una versión publicada.
+/// Release notes for a published version.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Changes {
     pub version: Version,
     pub page: String,
-    /// Día de publicación (`AAAA-MM-DD`).
+    /// Publication date (`YYYY-MM-DD`).
     pub date: Option<String>,
-    /// Apartados (`New`, `Fixes`, `Performance`) con sus puntos.
+    /// Sections (`New`, `Fixes`, `Performance`) with their items.
     pub sections: Vec<(String, Vec<String>)>,
 }
 
-/// Sistema y arquitectura para seleccionar los artefactos de la release (permite probar todos
-/// los sistemas desde cualquier máquina).
+/// OS and architecture for selecting release artifacts (allows testing all systems from any
+/// machine).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
 enum Platform {
@@ -255,7 +255,7 @@ impl Platform {
     }
 }
 
-/// Detecta la instalación actual de Midterm, o `None` si se ejecuta desde `target/` (`cargo run`).
+/// Detects the current Midterm installation, or `None` if running from `target/` (`cargo run`).
 pub fn running_target() -> Option<Target> {
     #[cfg(target_os = "macos")]
     {
@@ -296,8 +296,8 @@ pub fn running_target() -> Option<Target> {
     }
 }
 
-/// Por qué no se puede instalar automáticamente encima de `target`; `None` si sí se puede.
-/// Si devuelve `Some`, el botón sigue saliendo y abre directamente la descarga en el navegador.
+/// Why an automatic update cannot be installed over `target`; `None` if it can.
+/// If this returns `Some`, the button still appears and opens the download directly in the browser.
 pub fn install_blocker(target: Option<&Target>) -> Option<S> {
     let Some(target) = target else {
         return Some(S::UpdateBlockerDev);
@@ -347,7 +347,7 @@ fn path_writable(path: &Path) -> bool {
     }
     #[cfg(windows)]
     {
-        // En Windows comprobamos si podemos crear un fichero temporal en la carpeta de la app.
+        // On Windows, check whether we can create a temporary file in the app's directory.
         let probe = parent.join(format!(".midterm-write-test-{}", std::process::id()));
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
             Ok(_) => {
@@ -359,7 +359,7 @@ fn path_writable(path: &Path) -> bool {
     }
 }
 
-// ───────────────────────── Consulta a GitHub ─────────────────────────
+// ───────────────────────── GitHub queries ─────────────────────────
 
 #[derive(Deserialize)]
 struct GitHubRelease {
@@ -383,7 +383,7 @@ struct GitHubAsset {
     browser_download_url: String,
 }
 
-/// Consulta la última versión publicada en GitHub; devuelve `Some` si es posterior a `current`.
+/// Queries the latest release published on GitHub; returns `Some` if newer than `current`.
 pub fn check(current: &Version, kind: Option<InstallKind>) -> Result<Option<Release>, String> {
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
     let resp = http_get(
@@ -420,7 +420,7 @@ fn find_asset(assets: &[GitHubAsset], name: &str) -> Option<String> {
     assets.iter().find(|a| a.name == name).map(|a| a.browser_download_url.clone())
 }
 
-/// Elige el paquete verificable y el enlace directo de descarga para `plat` y `kind`.
+/// Selects the verifiable package and direct download link for `plat` and `kind`.
 fn select_assets(
     assets: &[GitHubAsset],
     version: &Version,
@@ -458,7 +458,7 @@ fn select_assets(
     (package, download_url)
 }
 
-/// Las versiones publicadas después de `from` y hasta `to` (incluida), de la más nueva a la más antigua.
+/// Releases published after `from` and up to `to` (inclusive), newest to oldest.
 pub fn changes_between(from: &Version, to: &Version) -> Result<Vec<Changes>, String> {
     let url = format!("https://api.github.com/repos/{REPO}/releases?per_page=30");
     let resp = http_get(
@@ -490,8 +490,8 @@ fn select_changes(releases: Vec<GitHubRelease>, from: &Version, to: &Version) ->
     changes
 }
 
-/// Los puntos de las notas de una release, agrupados por apartado (`## New`, `## Fixes`…).
-/// El apartado `Install` se omite: no es una novedad.
+/// Bullet items from release notes, grouped by section (`## New`, `## Fixes`…).
+/// The `Install` section is skipped: it is not a change.
 pub fn note_sections(notes: &str) -> Vec<(String, Vec<String>)> {
     let mut sections: Vec<(String, Vec<String>)> = Vec::new();
     let mut title = String::new();
@@ -512,7 +512,7 @@ pub fn note_sections(notes: &str) -> Vec<(String, Vec<String>)> {
     sections
 }
 
-/// Resumen de novedades (hasta 6 líneas con viñeta) para el tooltip del botón.
+/// Summary of changes (up to 6 bulleted lines) for the button tooltip.
 pub fn highlights(notes: &str) -> Vec<String> {
     const MAX: usize = 6;
     let items: Vec<String> = note_sections(notes)
@@ -534,10 +534,10 @@ pub fn capitalize(text: &str) -> String {
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
-// ───────────────────────── Descarga y verificación ─────────────────────────
+// ───────────────────────── Download and verification ─────────────────────────
 
-/// Carpeta donde se prepara la actualización: en Unix tiene que estar en el mismo volumen que
-/// `target` para que el intercambio sea atómico.
+/// Directory where the update is staged: on Unix it must be on the same volume as `target` so
+/// the swap is atomic.
 fn staging_dir(target: &Path) -> PathBuf {
     let parent = target.parent().unwrap_or(Path::new("/"));
     let cache = platform::cache_dir().join("Update");
@@ -553,7 +553,7 @@ fn staging_dir(target: &Path) -> PathBuf {
     }
     #[cfg(windows)]
     {
-        // En Windows, si está en la misma letra de unidad (C:\), usamos caché; si no, al lado.
+        // On Windows, if on the same drive letter (C:\), use cache; otherwise stage alongside.
         let root = |p: &Path| p.components().next().map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase());
         if root(&cache) == root(parent) {
             let _ = crate::os::private_dir().create(&cache);
@@ -576,8 +576,8 @@ fn new_stage(root: &Path) -> io::Result<tempfile::TempDir> {
     Ok(dir)
 }
 
-/// Descarga el paquete de `release`, comprueba su SHA-256 y la firma/formato del sistema, y lo
-/// deja listo para [`install_when_closed`].
+/// Downloads the package for `release`, verifies its SHA-256 and platform signature/format, and
+/// leaves it ready for [`install_when_closed`].
 pub fn prepare(
     release: &Release,
     target: &Target,
@@ -613,7 +613,7 @@ pub fn prepare(
     Ok(Staged { kind: target.kind, path, dir })
 }
 
-/// Extrae el hash SHA-256 esperado para `filename` desde un fichero `.sha256` o `SHA256SUMS`.
+/// Extracts the expected SHA-256 hash for `filename` from a `.sha256` or `SHA256SUMS` file.
 fn expected_sha256(text: &str, filename: &str, single: bool) -> Option<String> {
     let mut found = None;
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -663,7 +663,7 @@ fn prepare_macos(_zip: &[u8], _version: &Version, _stage: &Path) -> Result<PathB
     Err("macOS only".into())
 }
 
-/// Comprueba versión, versión mínima de macOS, firma Developer ID y notarización de Apple.
+/// Verifies version, minimum macOS version, Developer ID signature, and Apple notarization.
 #[cfg(target_os = "macos")]
 fn verify_macos(app: &Path, version: &Version) -> Result<(), String> {
     let plist = app.join("Contents/Info.plist");
@@ -694,7 +694,7 @@ fn verify_macos(app: &Path, version: &Version) -> Result<(), String> {
     Ok(())
 }
 
-/// Comprueba que `system` (p. ej. `27.1`) es al menos `minimum` (p. ej. `27.0`).
+/// Checks that `system` (e.g. `27.1`) is at least `minimum` (e.g. `27.0`).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn macos_at_least(system: &str, minimum: &str) -> bool {
     let parse = |s: &str| -> Option<(u32, u32)> {
@@ -704,7 +704,7 @@ fn macos_at_least(system: &str, minimum: &str) -> bool {
     parse(system).zip(parse(minimum)).is_none_or(|(sys, min)| sys >= min)
 }
 
-/// Comprueba la cabecera PE de un ejecutable de Windows: firma `PE`, arquitectura y subsistema GUI.
+/// Checks a Windows executable's PE header: `PE` signature, architecture, and GUI subsystem.
 fn verify_windows_pe(bytes: &[u8], arm64: bool) -> bool {
     if bytes.len() < 0x40 || &bytes[0..2] != b"MZ" {
         return false;
@@ -719,7 +719,7 @@ fn verify_windows_pe(bytes: &[u8], arm64: bool) -> bool {
     if machine != expected {
         return false;
     }
-    // Optional header empieza en pe + 24; Subsystem está en +68.
+    // Optional header starts at pe + 24; Subsystem is at +68.
     let subsystem = u16::from_le_bytes([header[24 + 68], header[24 + 69]]);
     subsystem == 2
 }
@@ -734,7 +734,7 @@ fn prepare_windows_portable(bytes: &[u8], stage: &Path) -> Result<PathBuf, Strin
 }
 
 fn prepare_windows_msi(bytes: &[u8], filename: &str, stage: &Path) -> Result<PathBuf, String> {
-    // Cabecera de fichero compuesto OLE (MSI).
+    // OLE compound file header (MSI).
     const OLE_MAGIC: &[u8; 8] = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
     if !bytes.starts_with(OLE_MAGIC) {
         return Err(t(S::UpdateExtractFailed).to_string());
@@ -795,11 +795,11 @@ fn prepare_linux_tarball(_bytes: &[u8], _version: &Version, _stage: &Path) -> Re
     Err("Linux only".into())
 }
 
-// ───────────────────────── Instalación al cerrar ─────────────────────────
+// ───────────────────────── Install on quit ─────────────────────────
 
-/// Programa la instalación de `staged`: en cuanto se cierre este proceso, el ayudante
-/// ([`finish`]) sustituye la versión instalada y vuelve a abrir Midterm. Devuelve su pid: lo que
-/// se cierra al salir no puede llevárselo por delante (`os::close_leftovers`).
+/// Schedules installation of `staged`: as soon as this process exits, the helper ([`finish`])
+/// replaces the installed version and relaunches Midterm. Returns its pid so shutdown cleanup
+/// does not kill it (`os::close_leftovers`).
 pub fn install_when_closed(staged: Staged, target: &Target) -> Result<u32, String> {
     if staged.kind != target.kind {
         return Err(t(S::UpdateScheduleFailed).into());
@@ -826,16 +826,16 @@ pub fn install_when_closed(staged: Staged, target: &Target) -> Result<u32, Strin
         cmd.creation_flags(0x0000_0008 | 0x0800_0000 | 0x0000_0200);
     }
     let child = cmd.spawn().map_err(|e| format!("{}: {e}", t(S::UpdateScheduleFailed)))?;
-    // Desde ahora limpia el ayudante, incluso si hay dos instancias de Midterm.
+    // From now on the helper cleans up, even if two Midterm instances are running.
     let _ = staged.dir.keep();
     Ok(child.id())
 }
 
-/// Qué ejecutable corre `--finish-update` para que nunca mantenga bloqueada la instalación vieja.
+/// Which executable runs `--finish-update` so it never holds a lock on the old installation.
 fn helper_exe(_staged: &Staged) -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    // Conservar el protocolo de la versión que programa la actualización. En
-    // Windows ejecutar una copia para poder renombrar ambos EXE.
+    // Preserve the protocol of the version scheduling the update. On Windows,
+    // run a copy so both EXEs can be renamed.
     #[cfg(windows)]
     {
         let copy = _staged.dir.path().join("midterm-updater.exe");
@@ -868,8 +868,8 @@ fn stage_for(root: &Path, staged: &Path) -> Option<PathBuf> {
     (resolved != canonical_dir && resolved.starts_with(canonical_dir)).then_some(dir)
 }
 
-/// `midterm --finish-update <pid> <kind> <staged> <target>`: espera a que termine `pid`, aplica
-/// la actualización y relanza Midterm.
+/// `midterm --finish-update <pid> <kind> <staged> <target>`: waits for `pid` to exit, applies
+/// the update, and relaunches Midterm.
 pub fn finish(args: &[std::ffi::OsString]) -> i32 {
     let [_, flag, pid, kind, staged, target] = args else { return 2 };
     let Some(pid) = pid.to_str().and_then(|p| p.parse::<u32>().ok()).filter(|p| *p > 0) else { return 2 };
@@ -906,8 +906,8 @@ pub fn finish(args: &[std::ffi::OsString]) -> i32 {
     if let Err(err) = &result {
         let _ = write_failure(err);
     }
-    // En macOS y Linux podemos limpiar el staging ya; en Windows el propio ayudante corre desde
-    // staging y se limpia en un arranque posterior (`clean_leftovers`).
+    // On macOS and Linux we can clean up staging now; on Windows the helper itself runs from
+    // staging and is cleaned up on a later launch (`clean_leftovers`).
     #[cfg(unix)]
     clean(&stage);
 
@@ -932,7 +932,7 @@ fn apply_update(kind: InstallKind, staged: &Path, target: &Path) -> Result<(), S
         },
         #[cfg(target_os = "linux")]
         InstallKind::LinuxTarball => {
-            // Reemplazo atómico del binario; si vienen fuentes junto a `bin/`, las actualizamos.
+            // Atomic binary replacement; if fonts accompany `bin/`, update them as well.
             std::fs::rename(staged, target).map_err(|e| e.to_string())?;
             if let (Some(new_root), Some(old_root)) =
                 (staged.parent().and_then(Path::parent), target.parent().and_then(Path::parent))
@@ -952,8 +952,8 @@ fn apply_update(kind: InstallKind, staged: &Path, target: &Path) -> Result<(), S
         },
         #[cfg(windows)]
         InstallKind::WindowsPortable => {
-            // Mismo volumen. Si el antivirus retiene el destino, la instalación
-            // anterior permanece intacta hasta que el reemplazo atómico funcione.
+            // Same volume. If antivirus holds the destination open, the previous
+            // installation remains intact until the atomic rename succeeds.
             for _ in 0..20 {
                 if std::fs::rename(staged, target).is_ok() {
                     return Ok(());
@@ -1010,7 +1010,7 @@ fn relaunch(kind: InstallKind, target: &Path) -> i32 {
     }
 }
 
-// ───────────────────────── Estado persistente y limpieza ─────────────────────────
+// ───────────────────────── Persistent state and cleanup ─────────────────────────
 
 fn failure_marker() -> PathBuf {
     platform::cache_dir().join("update-failed.txt")
@@ -1024,7 +1024,7 @@ fn write_failure(err: &str) -> io::Result<()> {
     std::fs::write(marker, err)
 }
 
-/// Si falló la última instalación al cerrar, devuelve el motivo (una sola vez).
+/// If the last install-on-quit failed, returns the reason (once).
 pub fn take_failure() -> Option<String> {
     let marker = failure_marker();
     let text = std::fs::read_to_string(&marker).ok()?;
@@ -1033,7 +1033,7 @@ pub fn take_failure() -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// Borra restos de una actualización anterior.
+/// Removes leftovers from a previous update.
 pub fn clean_leftovers(target: &Target) {
     let root = staging_dir(&target.path);
     let Ok(entries) = std::fs::read_dir(root) else { return };
@@ -1043,7 +1043,7 @@ pub fn clean_leftovers(target: &Target) {
         {
             continue;
         }
-        // Un segundo arranque no debe borrar una descarga en curso.
+        // A second launch must not delete an in-progress download.
         if path
             .metadata()
             .and_then(|m| m.modified())
@@ -1067,8 +1067,8 @@ fn last_version_path() -> PathBuf {
     crate::config::data_dir().join("last-version")
 }
 
-/// Lee la última versión con la que se abrió Midterm y guarda la actual.
-/// Devuelve `Some(anterior)` solo si el perfil ya existía con una versión más antigua.
+/// Reads the last version Midterm was opened with and saves the current one.
+/// Returns `Some(previous)` only if the profile already existed with an older version.
 pub fn check_upgraded_from() -> Option<Version> {
     check_upgraded_from_in(&last_version_path(), &Version::current())
 }
@@ -1082,7 +1082,7 @@ fn check_upgraded_from_in(path: &Path, current: &Version) -> Option<Version> {
     prev.filter(|p| p < current)
 }
 
-/// Guarda `version` como última vista (usado si la lectura de novedades falló y se reintenta luego).
+/// Saves `version` as last seen (used if fetching release notes failed and will be retried later).
 pub fn restore_last_version(version: &Version) {
     let path = last_version_path();
     if let Some(dir) = path.parent() {
@@ -1091,9 +1091,9 @@ pub fn restore_last_version(version: &Version) {
     let _ = std::fs::write(path, version.to_string());
 }
 
-// ───────────────────────── Cliente HTTPS mínimo ─────────────────────────
+// ───────────────────────── Minimal HTTPS client ─────────────────────────
 
-/// `https://host[:puerto]/ruta` → `(host, puerto, ruta)`. Solo admite HTTPS.
+/// `https://host[:port]/path` → `(host, port, path)`. Only supports HTTPS.
 fn split_https_url(url: &str) -> Result<(&str, u16, &str), String> {
     let rest = url.strip_prefix("https://").ok_or_else(|| "only https URLs are supported".to_string())?;
     let (authority, path) = match rest.find('/') {
@@ -1466,12 +1466,12 @@ mod tests {
             newer_release(gh("v0.3.0", &assets), &v("0.2.0"), Platform::LinuxAarch64, Some(InstallKind::LinuxTarball))
                 .unwrap();
         assert_eq!(lin_tar.package.unwrap().filename, "midterm-0.3.0-linux-aarch64.tar.gz");
-        // Sin activos publicados todavía: sigue anunciando la release para abrirla en el navegador.
+        // No assets published yet: still announces the release so it can be opened in the browser.
         let bare =
             newer_release(gh("v0.3.0", &[]), &v("0.2.0"), Platform::MacArm64, Some(InstallKind::MacApp)).unwrap();
         assert!(bare.package.is_none());
         assert!(bare.page.ends_with("/v0.3.0"));
-        // Misma versión o borrador/beta: nada.
+        // Same version or draft/beta: nothing.
         assert!(newer_release(gh("v0.2.0", &assets), &v("0.2.0"), Platform::MacArm64, None).is_none());
         let mut pre = gh("v0.3.0", &assets);
         pre.prerelease = true;

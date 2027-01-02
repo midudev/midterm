@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Compara los píxeles enviados al compositor con un repintado completo en cada frame.
-# Requiere un binario con --features bench, Xvfb, xdotool, ImageMagick y Weston. No usa el escritorio del usuario.
+# Compares the pixels sent to the compositor against a full repaint on every frame.
+# Requires a binary built with --features bench, Xvfb, xdotool, ImageMagick, and Weston. Does not use the user's desktop.
 set -euo pipefail
 bin=$(realpath "${1:?linux.sh RUTA_AL_BINARIO [--gpu]}")
 gpu=${2:-}
@@ -67,8 +67,8 @@ for platform in x11 wayland; do
     scene gpu
     grep '^midterm: wgpu Vulkan' "$log"
     command_and_wait "pixels $BENCH_OUT/gpu.ppm"
-    # La mezcla UNORM y el antialiasing admiten pequeñas diferencias de redondeo.
-    # Comparamos también el texto, no solo el fondo de la ventana.
+    # UNORM blending and antialiasing allow small rounding differences.
+    # Compare text as well, not just the window background.
     for zone in full 600x120+30+80; do
       crop=()
       if [ "$zone" != full ]; then crop=(-crop "$zone" +repage); fi
@@ -77,12 +77,12 @@ for platform in x11 wayland; do
       done
       diff=$(compare -metric MAE "$BENCH_OUT/cpu.png" "$BENCH_OUT/gpu.png" null: 2>&1 || true)
       echo "$platform $zone: MAE $diff"
-      # Entre paréntesis viene el error normalizado, independiente de la profundidad de ImageMagick.
+      # The normalized error is in parentheses, independent of ImageMagick bit depth.
       awk -F '[()]' 'NR == 1 {ok = ($2 ~ /^[0-9]/ && $2 + 0 <= 0.01)} END {exit !ok}' <<<"$diff"
     done
   fi
   if [ "$platform" = x11 ]; then
-    # El contenido del buffer puede ser correcto aunque X11 haya perdido los píxeles.
+    # Buffer contents may be correct even if X11 lost the pixels.
     import -window "$wid" "$tmp/before.png"
     xdotool windowunmap --sync "$wid"
     xdotool windowmap --sync "$wid"

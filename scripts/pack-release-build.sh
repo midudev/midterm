@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Guarda lo que packages.yml acaba de compilar en target/NOMBRE.target.tar.zst, y los crates y su índice
-# en target/NOMBRE.registry.tar.zst, para los siguientes (.github/actions/release-build):
+# Saves what packages.yml just built into target/NAME.target.tar.zst, and the crates and index
+# into target/NAME.registry.tar.zst, for subsequent runs (.github/actions/release-build):
 #
-#   scripts/pack-release-build.sh NOMBRE CARPETA…
+#   scripts/pack-release-build.sh NAME DIR…
 set -euo pipefail
 cd "$(dirname "$0")/.."
 name=$1

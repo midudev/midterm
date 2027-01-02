@@ -1,4 +1,4 @@
-//! CoreText: glifos, avances, la lista de familias y fuentes que trae la app.
+//! CoreText: glyphs, advances, font family listing, and bundled font registration.
 
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -12,7 +12,7 @@ use core_foundation::url::CFURLRef;
 use core_text::font::CTFont;
 use core_text::font_descriptor::kCTFontDefaultOrientation;
 
-/// Glifo de `c`, si la fuente lo tiene (los de fuera del plano básico, no).
+/// Glyph ID for `c` if present in `font` (BMP characters only).
 pub fn glyph(font: &CTFont, c: char) -> Option<u16> {
     let mut units = [0u16; 2];
     let units = c.encode_utf16(&mut units);
@@ -20,19 +20,19 @@ pub fn glyph(font: &CTFont, c: char) -> Option<u16> {
         return None;
     }
     let mut glyph = 0u16;
-    // SAFETY: un carácter y sitio para un glifo.
+    // SAFETY: one UTF-16 code unit and space for one glyph.
     let found = unsafe { font.get_glyphs_for_characters(units.as_ptr(), &mut glyph, 1) };
     (found && glyph != 0).then_some(glyph)
 }
 
-/// Avance horizontal del glifo, en puntos.
+/// Horizontal advance of `glyph`, in points.
 pub fn advance(font: &CTFont, glyph: u16) -> f64 {
-    // SAFETY: un glifo; no se piden los avances uno a uno (nulo).
+    // SAFETY: one glyph; per-glyph advance array is not requested (null).
     unsafe { font.get_advances_for_glyphs(kCTFontDefaultOrientation, &glyph, std::ptr::null_mut(), 1) }
 }
 
-/// Avances horizontales de ASCII imprimible (`32..127`) en dos llamadas a CoreText, con `-1.0` si
-/// el glifo no existe en la fuente.
+/// Horizontal advances for printable ASCII (`32..127`) in two CoreText calls, returning `-1.0`
+/// when a glyph is missing from the font.
 pub fn ascii_advances(font: &CTFont) -> [f32; 128] {
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -58,8 +58,8 @@ pub fn ascii_advances(font: &CTFont) -> [f32; 128] {
     }
     let mut glyphs = [0u16; COUNT];
     let mut sizes = [CGSize { width: 0.0, height: 0.0 }; COUNT];
-    // SAFETY: los tres búferes tienen longitud exacta `COUNT`; CoreText escribe `0` en `glyphs[i]`
-    // si falta algún carácter aunque devuelva `false`, y rellena `sizes[i]` para cada glifo.
+    // SAFETY: all three buffers have exact length `COUNT`; CoreText writes `0` into `glyphs[i]`
+    // for missing characters even when returning `false`, and populates `sizes[i]` for each glyph.
     unsafe {
         let _ = font.get_glyphs_for_characters(chars.as_ptr(), glyphs.as_mut_ptr(), COUNT as isize);
         CTFontGetAdvancesForGlyphs(
@@ -79,11 +79,11 @@ pub fn ascii_advances(font: &CTFont) -> [f32; 128] {
     out
 }
 
-/// Las familias monoespaciadas instaladas (con repetidas y las ocultas, que empiezan por `.`).
+/// Installed monospace font families (including duplicates and hidden `.`-prefixed families).
 pub fn monospace_families() -> Vec<String> {
     use core_foundation::set::{CFSet, CFSetRef};
 
-    // Las de CoreText que no tiene el crate `core-text`.
+    // CoreText symbols missing from the `core-text` crate.
     #[allow(non_upper_case_globals)]
     #[link(name = "CoreText", kind = "framework")]
     extern "C" {
@@ -101,10 +101,10 @@ pub fn monospace_families() -> Vec<String> {
     const MONOSPACE: i64 = 1 << 10;
 
     let mut out = Vec::new();
-    // Pedir a CoreText solo descriptores con rasgo monoespaciado evita inspeccionar las ~900
-    // fuentes proporcionales del sistema (~10× más rápido).
-    // SAFETY: los objetos de funciones `*Create*` llegan con +1 y se sueltan al envolverlos con
-    // `wrap_under_create_rule`; las claves globales son constantes estáticas de CoreText.
+    // Requesting only descriptors with the monospace trait avoids inspecting ~900 proportional
+    // system fonts (~10x faster).
+    // SAFETY: objects from `*Create*` functions arrive with +1 retain count and are released via
+    // `wrap_under_create_rule`; global keys are CoreText static constants.
     let descs = unsafe {
         let sym_key = CFString::wrap_under_get_rule(kCTFontSymbolicTrait);
         let traits = CFDictionary::from_CFType_pairs(&[(sym_key.as_CFType(), CFNumber::from(MONOSPACE).as_CFType())]);
@@ -123,7 +123,7 @@ pub fn monospace_families() -> Vec<String> {
         CFArray::<CFType>::wrap_under_create_rule(list)
     };
     for d in descs.iter() {
-        // SAFETY: `d` es un descriptor vivo; el CFString copiado llega con +1 y lo suelta su envoltorio.
+        // SAFETY: `d` is a live descriptor; the copied `CFString` arrives with +1 and is released by its wrapper.
         let family = unsafe {
             let v = CTFontDescriptorCopyAttribute(d.as_CFTypeRef(), kCTFontFamilyNameAttribute);
             (!v.is_null()).then(|| CFType::wrap_under_create_rule(v)).and_then(|f| f.downcast_into::<CFString>())
@@ -135,8 +135,8 @@ pub fn monospace_families() -> Vec<String> {
     out
 }
 
-/// Registra para este proceso las fuentes del fichero `path`. Falla sin consecuencias si la
-/// fuente ya está instalada en el sistema.
+/// Registers the fonts in `path` for the current process. Silently ignores errors if the font is
+/// already installed system-wide.
 pub fn register_font(path: &Path) {
     type CFRef = *const std::ffi::c_void;
     const SCOPE_PROCESS: u32 = 1; // kCTFontManagerScopeProcess
@@ -152,7 +152,7 @@ pub fn register_font(path: &Path) {
     }
 
     let bytes = path.as_os_str().as_bytes();
-    // SAFETY: `bytes` vive durante la llamada; la URL creada (+1) se suelta al final.
+    // SAFETY: `bytes` stays alive for the call; the created URL (+1) is released before returning.
     unsafe {
         let url = CFURLCreateFromFileSystemRepresentation(std::ptr::null(), bytes.as_ptr(), bytes.len() as isize, 0);
         if url.is_null() {
@@ -170,13 +170,13 @@ mod tests {
         let font = core_text::font::new_from_name("Menlo", 12.0).unwrap();
         let g = super::glyph(&font, 'M').unwrap();
         assert!(super::advance(&font, g) > 0.0);
-        // El lote ASCII coincide con la consulta carácter a carácter.
+        // Batched ASCII lookup matches per-character queries.
         let batch = super::ascii_advances(&font);
         for b in 32u8..127 {
             let expected = super::glyph(&font, b as char).map_or(-1.0, |g| super::advance(&font, g) as f32);
             assert_eq!(batch[b as usize], expected, "byte {b}");
         }
-        // Fuera del plano básico no hay glifo de un solo código.
+        // Characters outside the BMP do not map to a single UTF-16 code unit.
         assert_eq!(super::glyph(&font, '😀'), None);
         assert!(super::monospace_families().iter().any(|f| f == "Menlo"));
     }

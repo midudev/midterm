@@ -1,7 +1,6 @@
 name: Reuse compiled code
 description: Restores a target folder and the file dates Cargo needs to trust it
-# Solo para las pruebas: cualquier job de main puede escribir en la caché, así que nada de lo que se
-# distribuye sale de aquí (ver packages.yml).
+# Only for tests: any job on main can write to the cache, so nothing distributed comes from here (see packages.yml).
 inputs:
   name:
     description: Name of the cache
@@ -17,20 +16,20 @@ runs:
       env:
         NAME: ${{ inputs.name }}
       run: |
-        # Lo que obliga a recompilar las dependencias.
+        # Inputs that force dependencies to recompile.
         lock=$({
           cat Cargo.lock .cargo/config.toml
           sed -n '/^\[profile/,/^$/p' Cargo.toml
           env | grep '^CARGO_PROFILE' | sort || true
         } | git hash-object --stdin)
-        # El hash de la biblioteca estándar identifica al compilador sin tener que cargarlo.
+        # Hashing the standard library identifies the compiler without having to invoke it.
         sysroot=$(dirname "$(dirname "$(rustup which rustc)")")
         rust=$(cd "$sysroot/lib/rustlib" && echo */lib/libstd-*.rlib | git hash-object --stdin)
         all="$NAME-${rust:0:12}-"
         same="$all${lock:0:16}-"
         {
           echo "same=$same"
-          # main empieza de cero cuando cambian las dependencias, para no arrastrar las viejas.
+          # main starts fresh when dependencies change so old artifacts are not carried over.
           if [ "$GITHUB_REF" = refs/heads/main ]; then echo "others="; else echo "others=$all"; fi
           echo "key=$same$GITHUB_SHA"
         } >>"$GITHUB_OUTPUT"
@@ -54,7 +53,7 @@ runs:
         restore-keys: |
           ${{ steps.key.outputs.same }}
           ${{ steps.key.outputs.others }}
-    # Un PR solo guarda su caché si cambia las dependencias: main aún no las tiene compiladas.
+    # A PR only saves its cache if it changes dependencies that main has not compiled yet.
     - if: github.event_name == 'pull_request' && !startsWith(steps.restore.outputs.cache-matched-key, steps.key.outputs.same)
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:

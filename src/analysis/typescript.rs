@@ -1,4 +1,4 @@
-//! Servicio opcional. Se usa una instalación global, nunca se ejecuta el TypeScript del proyecto.
+//! Optional service. Uses a global installation and never executes the project's TypeScript.
 use super::{Job, Report};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};

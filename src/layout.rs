@@ -1,8 +1,8 @@
-//! Pestañas y paneles divididos (árbol binario).
+//! Tabs and split panes (binary tree).
 //!
-//! Una columna que se queda sin sitio para leer nada (al arrastrar un divisor, encoger la ventana
-//! o abrir otra al lado) se pliega: pasa a ser una pestaña vertical estrecha (`Sizes::fold`) y el
-//! ancho que deja lo reparten las columnas abiertas. Un clic en la pestaña la vuelve a abrir.
+//! A column that runs out of readable space (when dragging a divider, shrinking the window, or
+//! opening another pane beside it) folds into a narrow vertical strip (`Sizes::fold`), and its
+//! freed width is distributed among the open columns. Clicking the strip unfolds it again.
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
@@ -32,38 +32,38 @@ pub enum Dir {
     Down,
 }
 
-/// Medidas con las que se reparte el espacio, en píxeles.
+/// Dimensions used to distribute space, in pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Sizes {
-    /// Grosor de los divisores.
+    /// Divider thickness.
     pub gap: f32,
-    /// Ancho de un panel plegado (la pestaña vertical).
+    /// Width of a folded pane (vertical strip).
     pub fold: f32,
-    /// Lo mínimo que mide un panel abierto (ancho, alto).
+    /// Minimum size of an open pane (width, height).
     pub min: (f32, f32),
 }
 
-/// Divisor entre dos paneles. `index` identifica su split dentro del árbol (orden in-order).
+/// Divider between two panes. `index` identifies its split in the tree (in-order).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Divider {
-    /// Línea visible.
+    /// Visible line.
     pub rect: Rect,
-    /// Rectángulo que reparte el split (los dos lados más la línea).
+    /// Bounding rectangle divided by the split (both sides plus the divider line).
     pub area: Rect,
-    /// true: paneles lado a lado (línea vertical).
+    /// true: side-by-side panes (vertical line).
     pub horizontal: bool,
     pub index: usize,
 }
 
 impl Divider {
-    /// `index` de un divisor que solo se dibuja: el de entre las tiras de una pestaña con un
-    /// panel ampliado (`Node::layout_maximized`), que no se arrastra.
+    /// `index` of a draw-only divider: the ones between strips in a tab with a maximized pane
+    /// (`Node::layout_maximized`), which cannot be dragged.
     pub const FIXED: usize = usize::MAX;
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node {
-    /// Un panel. Plegado, es una pestaña vertical con el nombre de lo que ejecuta.
+    /// A pane. When folded, it becomes a vertical strip showing the name of what is running.
     Leaf {
         id: usize,
         folded: bool,
@@ -76,31 +76,31 @@ pub enum Node {
     },
 }
 
-/// Un panel que flota sobre los demás, dentro de la zona de los paneles de la pestaña.
+/// A pane floating over the others, within the tab's pane area.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Float {
     pub id: usize,
-    /// Tamaño, en puntos.
+    /// Size, in points.
     pub size: (f32, f32),
-    /// De la esquina `anchor` de la zona a la misma esquina del panel, en puntos.
+    /// Distance from the area's `anchor` corner to the pane's matching corner, in points.
     pub offset: (f32, f32),
-    /// Esquina a la que va pegado (derecha, abajo): la más cercana a donde se soltó, así sigue
-    /// en su sitio al cambiar el tamaño de la ventana.
+    /// Corner it is anchored to (right, bottom): the closest corner to where it was dropped, so it
+    /// stays put when the window is resized.
     pub anchor: (bool, bool),
-    /// Plegado en una píldora: solo se ve su cabecera.
+    /// Collapsed into a pill: only its header is visible.
     pub pill: bool,
-    /// Fijado: se va con la pestaña que se activa.
+    /// Pinned: follows whichever tab becomes active.
     pub pinned: bool,
 }
 
 impl Float {
-    /// Abajo a la derecha, a `margin` puntos de las dos esquinas.
+    /// Bottom-right corner, `margin` points from both edges.
     pub fn new(id: usize, size: (f32, f32), margin: f32) -> Float {
         Float { id, size, offset: (margin, margin), anchor: (true, true), pill: false, pinned: false }
     }
 
-    /// Su caja en píxeles dentro de `area`, con `size` puntos (el suyo o el de la píldora): si no
-    /// cabe se encoge y nunca se sale.
+    /// Bounding box in pixels within `area`, using `size` points (its own or the pill's): shrinks
+    /// if it does not fit and never overflows `area`.
     pub fn rect(&self, area: Rect, scale: f32, size: (f32, f32)) -> Rect {
         let w = (size.0 * scale).round().min(area.w).max(1.0);
         let h = (size.1 * scale).round().min(area.h).max(1.0);
@@ -110,8 +110,8 @@ impl Float {
         Rect::new(x.clamp(area.x, area.x + area.w - w).round(), y.clamp(area.y, area.y + area.h - h).round(), w, h)
     }
 
-    /// Lo deja en la caja `r` (píxeles) y lo pega a la esquina de `area` más cercana a su centro.
-    /// `keep_size`: solo se mueve (la píldora, que no tiene el tamaño del panel).
+    /// Places it at box `r` (pixels) and anchors it to the corner of `area` closest to its center.
+    /// `keep_size`: move only (used for the pill, which does not represent the pane's full size).
     pub fn place(&mut self, r: Rect, area: Rect, scale: f32, keep_size: bool) {
         let (cx, cy) = r.center();
         self.anchor = (cx > area.x + area.w / 2.0, cy > area.y + area.h / 2.0);
@@ -124,10 +124,10 @@ impl Float {
     }
 }
 
-/// Los paneles de una pestaña: el árbol de los que se reparten el sitio y los que flotan encima
-/// (de abajo arriba). Para repartir el sitio se usa como el árbol (`Deref` a `Node`), pero
-/// `contains`, `panes`, `visit_panes` y `find_pane` cuentan también los que flotan: así el
-/// resto del código sabe de qué pestaña es cada panel sin distinguirlos.
+/// All panes in a tab: the tiled split tree plus any floating panes on top (bottom to top).
+/// For tiled layout it behaves like the tree (`Deref` to `Node`), while `contains`, `panes`,
+/// `visit_panes`, and `find_pane` also include floating panes so callers can map any pane to
+/// its tab uniformly.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Root {
     pub tree: Node,
@@ -158,7 +158,7 @@ impl Root {
         self.tree.contains(id) || self.floats.iter().any(|f| f.id == id)
     }
 
-    /// Los del árbol en orden y luego los que flotan, de abajo arriba.
+    /// Tree panes in order, followed by floating panes from bottom to top.
     pub fn panes(&self, out: &mut Vec<usize>) {
         self.tree.panes(out);
         out.extend(self.floats.iter().map(|f| f.id));
@@ -183,7 +183,7 @@ impl Root {
         self.floats.iter_mut().find(|f| f.id == id)
     }
 
-    /// Lo pone encima de los demás que flotan. false si no flota.
+    /// Raises it above other floating panes. Returns false if it is not floating.
     pub fn raise(&mut self, id: usize) -> bool {
         let Some(i) = self.floats.iter().position(|f| f.id == id) else { return false };
         let f = self.floats.remove(i);
@@ -191,8 +191,8 @@ impl Root {
         true
     }
 
-    /// Quita el panel `id`, flote o no. Si era el último del árbol, el que flota más abajo pasa a
-    /// ocupar la pestaña. None si la pestaña se queda vacía.
+    /// Removes pane `id`, floating or tiled. If it was the last pane in the tree, the bottom-most
+    /// floating pane takes over the tab. Returns `None` if the tab becomes empty.
     pub fn remove(self, id: usize) -> Option<Root> {
         let Root { tree, mut floats } = self;
         if let Some(i) = floats.iter().position(|f| f.id == id) {
@@ -210,8 +210,8 @@ impl Root {
     }
 }
 
-/// Lo que mide el lado a de un split horizontal de `total` píxeles (sin el divisor): las
-/// columnas plegadas, lo justo, y el resto del ancho se reparte según `ratio`.
+/// Width of side `a` in a horizontal split of `total` pixels (excluding the divider): folded
+/// columns take their exact width and the remaining width is divided by `ratio`.
 fn width_a(total: f32, ratio: f32, a: &Node, b: &Node, s: &Sizes) -> f32 {
     let w = match (a.all_folded(), b.all_folded()) {
         (true, false) => a.folded_width(s),
@@ -224,7 +224,7 @@ fn width_a(total: f32, ratio: f32, a: &Node, b: &Node, s: &Sizes) -> f32 {
     w.clamp(0.0, total.max(0.0))
 }
 
-/// Parte `r` en (lado a, divisor, lado b).
+/// Splits `r` into `(side_a, divider, side_b)`.
 fn split_rects(r: Rect, horizontal: bool, ratio: f32, a: &Node, b: &Node, s: &Sizes) -> (Rect, Rect, Rect) {
     let gap = s.gap;
     if horizontal {
@@ -244,18 +244,19 @@ fn split_rects(r: Rect, horizontal: bool, ratio: f32, a: &Node, b: &Node, s: &Si
     }
 }
 
-/// Un split en el camino de la raíz a un panel.
+/// A split along the path from the root to a pane.
 struct Step {
     index: usize,
     area: Rect,
     horizontal: bool,
-    /// El panel está en el lado b (derecha o abajo).
+    /// Whether the pane is on side `b` (right or bottom).
     in_b: bool,
 }
 
-/// Al arrastrar un divisor, el lado `n` debería medir `want`: si no cabe, pliega su columna más
-/// cercana al divisor (`right`: está a su derecha); si está todo plegado y le sobra, la despliega.
-/// Salta cuando `want` pasa del punto medio entre los dos tamaños, así no tiembla.
+/// While dragging a divider, side `n` should measure `want`: if it does not fit, fold its
+/// column closest to the divider (`right`: edge facing the divider is on the right); if fully
+/// folded and given enough room, unfold it. Snaps past the midpoint between both sizes to avoid
+/// jitter.
 fn refold_side(n: &mut Node, want: f32, right: bool, s: &Sizes) -> bool {
     let lo = n.min_size(true, s);
     let fold = if want < lo {
@@ -282,10 +283,10 @@ impl Node {
         Node::Leaf { id, folded: false }
     }
 
-    /// Con el panel `keep` ampliado: llena `r` y los demás quedan en tiras plegadas a sus lados,
-    /// en el orden del árbol (los que van antes, a la izquierda), sin tocar el árbol: al
-    /// restaurarlo todo vuelve a estar como estaba. Los divisores entre las piezas no se
-    /// arrastran (`Divider::FIXED`). false si `keep` no está.
+    /// With pane `keep` maximized: it fills `r` and all other panes become folded strips on either
+    /// side in tree order (earlier ones on the left), without mutating the tree so restoring brings
+    /// everything back. Dividers between strips cannot be dragged (`Divider::FIXED`). Returns false
+    /// if `keep` is not found.
     pub fn layout_maximized(
         &self,
         keep: usize,
@@ -313,7 +314,7 @@ impl Node {
         true
     }
 
-    /// Calcula el rectángulo de cada panel y de los divisores.
+    /// Computes the rectangle for each pane and divider.
     pub fn layout(&self, r: Rect, s: &Sizes, panes: &mut Vec<(usize, Rect)>, dividers: &mut Vec<Divider>) {
         match self {
             Node::Leaf { id, .. } => panes.push((*id, r)),
@@ -326,14 +327,14 @@ impl Node {
         }
     }
 
-    /// Divide el panel `target` y coloca `new` a la derecha o debajo. El espacio se reparte
-    /// a partes iguales entre todos los paneles de esa fila (o columna), no solo entre los dos.
+    /// Splits pane `target` and places `new` to its right or below it. Space is distributed
+    /// equally among all panes in that row (or column), not just the two.
     pub fn split(&mut self, target: usize, new: usize, horizontal: bool) -> bool {
         self.insert(target, Node::leaf(new), horizontal, false)
     }
 
-    /// Pone `node` (un panel o los de toda una pestaña) junto al panel `target`: a la derecha o
-    /// debajo, o a la izquierda o encima si `before`. Reparte la fila como `split`.
+    /// Inserts `node` (a single pane or an entire tab's tree) beside `target`: to the right or
+    /// below, or to the left or above if `before` is true. Equalizes the row like `split`.
     pub fn insert(&mut self, target: usize, node: Node, horizontal: bool, before: bool) -> bool {
         let ok = self.insert_in(target, &mut Some(node), horizontal, before).is_some();
         if ok {
@@ -342,8 +343,8 @@ impl Node {
         ok
     }
 
-    /// None si no está `target`. Some(true) mientras el camino hasta el panel nuevo solo cruce
-    /// splits del mismo eje: esos son los que forman su fila y se igualan.
+    /// Returns `None` if `target` is absent. `Some(true)` while the path to the new pane only
+    /// crosses splits on the same axis: those form its row and get equalized.
     fn insert_in(&mut self, target: usize, node: &mut Option<Node>, horizontal: bool, before: bool) -> Option<bool> {
         match self {
             Node::Leaf { id, folded } if *id == target => {
@@ -368,7 +369,7 @@ impl Node {
         }
     }
 
-    /// Quita un panel; devuelve None si el árbol queda vacío.
+    /// Removes a pane; returns `None` if the tree becomes empty.
     pub fn remove(self, target: usize) -> Option<Node> {
         let mut n = self.remove_in(target)?;
         n.normalize();
@@ -390,7 +391,7 @@ impl Node {
         self.visit_panes(&mut |id| out.push(id));
     }
 
-    /// Pone el panel `new` en el sitio del panel `old` (con su tamaño y su pliegue).
+    /// Replaces pane `old` with `new` in place (preserving its size and folded state).
     pub fn replace(&mut self, old: usize, new: usize) -> bool {
         match self {
             Node::Leaf { id, .. } if *id == old => {
@@ -423,7 +424,7 @@ impl Node {
         self.find_pane(&|p| p == id).is_some()
     }
 
-    /// El panel está plegado en una pestaña vertical.
+    /// Whether the pane is folded into a vertical strip.
     pub fn is_folded(&self, target: usize) -> bool {
         match self {
             Node::Leaf { id, folded } => *id == target && *folded,
@@ -431,7 +432,7 @@ impl Node {
         }
     }
 
-    /// Todas sus columnas están plegadas: mide lo justo y no se lleva el ancho que sobra.
+    /// All columns in this subtree are folded: takes only its fixed width and no flex space.
     fn all_folded(&self) -> bool {
         match self {
             Node::Leaf { folded, .. } => *folded,
@@ -439,7 +440,7 @@ impl Node {
         }
     }
 
-    /// Lo que ocupan a lo ancho sus columnas plegadas, con los divisores que las separan.
+    /// Total width occupied by its folded columns, including the dividers between them.
     fn folded_width(&self, s: &Sizes) -> f32 {
         match self {
             Node::Leaf { folded, .. } => {
@@ -457,8 +458,8 @@ impl Node {
         }
     }
 
-    /// Se puede dibujar así: queda alguna columna abierta que se lleve el ancho que sobra y cada
-    /// columna partida en vertical o está plegada entera o no tiene nada plegado.
+    /// Valid layout invariant: at least one column remains open to absorb remaining width, and every
+    /// vertically split column is either completely folded or completely unfolded.
     fn valid(&self) -> bool {
         !self.all_folded() && self.consistent()
     }
@@ -472,7 +473,7 @@ impl Node {
         }
     }
 
-    /// Despliega lo necesario para que el árbol sea válido (al quitar o mover paneles).
+    /// Unfolds whatever is needed to restore tree validity (after removing or moving panes).
     fn normalize(&mut self) {
         self.fix_columns();
         if self.all_folded() {
@@ -514,8 +515,8 @@ impl Node {
         }
     }
 
-    /// Pliega (o despliega) la columna más cercana a un borde que aún no lo esté: el derecho si
-    /// `right`. En una columna partida en vertical, la de cada fila.
+    /// Folds (or unfolds) the column closest to an edge that is not already in that state: the
+    /// right edge if `right` is true. In a vertically split column, applies to every row.
     fn fold_edge(&mut self, right: bool, fold: bool) -> bool {
         match self {
             Node::Leaf { folded, .. } => {
@@ -535,7 +536,7 @@ impl Node {
         }
     }
 
-    /// Abre el panel plegado `target` y reparte su fila de columnas a partes iguales.
+    /// Unfolds pane `target` and equalizes its row of columns.
     pub fn unfold(&mut self, target: usize) -> bool {
         let mut before = Vec::new();
         self.folded_sides(&mut before);
@@ -545,7 +546,7 @@ impl Node {
         self.normalize();
         let mut after = Vec::new();
         self.folded_sides(&mut after);
-        // Los splits con un lado que estaba plegado entero no repartían nada: se reparten ahora.
+        // Splits that had one side fully folded did not share space; equalize them now.
         for (i, _) in before.iter().zip(&after).enumerate().filter(|(_, (x, y))| x != y) {
             self.equalize_split(i);
         }
@@ -553,10 +554,10 @@ impl Node {
         true
     }
 
-    /// Pliega las columnas que se han quedado sin sitio para leerse (la ventana ha encogido, se
-    /// ha abierto otra al lado…), de la más estrecha a la más ancha y, a igual ancho, la de más a
-    /// la derecha, hasta que las abiertas quepan. La de `keep` (el panel enfocado o el que se
-    /// acaba de abrir), solo si no queda otra. Devuelve si ha plegado alguna.
+    /// Folds columns that no longer have readable width (window shrank, another pane opened beside
+    /// them…), from narrowest to widest and rightmost first on ties, until all open panes fit.
+    /// Only folds `keep` (the focused or newly opened pane) as a last resort. Returns whether any
+    /// column was folded.
     pub fn fit(&mut self, r: Rect, s: &Sizes, keep: usize) -> bool {
         let mut changed = false;
         for _ in 0..64 {
@@ -578,8 +579,8 @@ impl Node {
         changed
     }
 
-    /// Pliega el panel y, si está en una columna partida en vertical, la columna entera (todos
-    /// sus paneles miden lo mismo de ancho).
+    /// Folds the pane and, if it is in a vertically split column, the entire column (all its panes
+    /// share the same width).
     fn fold_column(&mut self, target: usize) -> bool {
         match self {
             Node::Leaf { id, folded } if *id == target => {
@@ -598,8 +599,7 @@ impl Node {
         }
     }
 
-    /// El panel abierto más cercano a `from` (de centro a centro): el que se queda el foco
-    /// cuando `from` se pliega.
+    /// Closest open pane to `from` (center-to-center): receives focus when `from` is folded.
     pub fn nearest_open(&self, r: Rect, s: &Sizes, from: usize) -> Option<usize> {
         let mut panes = Vec::new();
         self.layout(r, s, &mut panes, &mut Vec::new());
@@ -617,7 +617,7 @@ impl Node {
             .map(|(id, _)| *id)
     }
 
-    /// Si cada lado de cada split (en orden in-order) está plegado entero.
+    /// Records whether each side of every split (in-order) is completely folded.
     fn folded_sides(&self, out: &mut Vec<(bool, bool)>) {
         if let Node::Split { a, b, .. } = self {
             a.folded_sides(out);
@@ -626,7 +626,7 @@ impl Node {
         }
     }
 
-    /// Iguala los splits horizontales seguidos por encima del panel: su fila de columnas.
+    /// Equalizes contiguous horizontal splits above the pane (its row of columns).
     fn equalize_row(&mut self, target: usize) -> Option<bool> {
         match self {
             Node::Leaf { id, .. } => (*id == target).then_some(true),
@@ -648,7 +648,7 @@ impl Node {
         }
     }
 
-    /// El split número `idx` (mismo orden que `Divider::index`).
+    /// The `idx`-th split (same in-order indexing as `Divider::index`).
     fn split_mut(&mut self, idx: usize) -> Option<&mut Node> {
         let na = match self {
             Node::Leaf { .. } => return None,
@@ -665,8 +665,8 @@ impl Node {
         }
     }
 
-    /// Lo mínimo que puede medir el subárbol a lo largo de un eje sin que ningún panel abierto
-    /// baje del mínimo. Uno plegado mide `fold` a lo ancho.
+    /// Minimum size of the subtree along an axis without shrinking any open pane below its minimum.
+    /// A folded pane has width `fold`.
     fn min_size(&self, horizontal: bool, s: &Sizes) -> f32 {
         match self {
             Node::Leaf { folded, .. } => match (horizontal, *folded) {
@@ -681,7 +681,7 @@ impl Node {
         }
     }
 
-    /// Cuántos paneles abiertos hay en fila a lo largo de un eje.
+    /// Number of open panes lined up along an axis.
     fn weight(&self, horizontal: bool) -> f32 {
         match self {
             Node::Leaf { folded, .. } => {
@@ -696,7 +696,7 @@ impl Node {
         }
     }
 
-    /// Lo que mide el lado a del split (este nodo) dentro de `area`.
+    /// Size of side `a` of this split node within `area`.
     fn size_a(&self, area: Rect, s: &Sizes) -> f32 {
         match self {
             Node::Split { horizontal: true, ratio, a, b } => width_a(area.w - s.gap, *ratio, a, b, s),
@@ -705,16 +705,16 @@ impl Node {
         }
     }
 
-    /// Cómo quedan los paneles del subárbol: para saber si un arrastre ha cambiado algo.
+    /// Snapshot of subtree pane layouts, used to check whether a drag changed anything.
     fn snapshot(&self, r: Rect, s: &Sizes) -> Vec<(usize, Rect, bool)> {
         let mut rects = Vec::new();
         self.layout(r, s, &mut rects, &mut Vec::new());
         rects.into_iter().map(|(id, r)| (id, r, self.is_folded(id))).collect()
     }
 
-    /// Coloca el divisor `idx` para que el lado a mida `size` píxeles, sin aplastar ningún panel:
-    /// la columna que se queda sin sitio se pliega y la plegada de la que se tira se abre.
-    /// `area` es el rectángulo del split. Devuelve true si ha cambiado algo.
+    /// Moves divider `idx` so side `a` measures `size` pixels without crushing any pane: columns
+    /// running out of space fold, and folded columns dragged open unfold. `area` is the split's
+    /// bounding box. Returns true if anything changed.
     pub fn drag(&mut self, idx: usize, area: Rect, s: &Sizes, size: f32) -> bool {
         let Some(before) = self.split_mut(idx).map(|n| n.snapshot(area, s)) else { return false };
         let mut t = self.clone();
@@ -749,7 +749,7 @@ impl Node {
         if !horizontal {
             *ratio = size / total;
         } else if !a.all_folded() && !b.all_folded() {
-            // `ratio` reparte lo que no está plegado.
+            // `ratio` distributes only the unfolded flex space.
             let (pa, pb) = (a.folded_width(s), b.folded_width(s));
             let flex = total - pa - pb;
             if flex > 0.0 {
@@ -759,8 +759,8 @@ impl Node {
         true
     }
 
-    /// Pliega y despliega columnas a los dos lados del divisor `idx` hasta que el lado a pueda
-    /// medir `size` (o lo más parecido).
+    /// Folds and unfolds columns on both sides of divider `idx` until side `a` can reach `size`
+    /// (or as close as possible).
     fn refold(&mut self, idx: usize, total: f32, size: f32, s: &Sizes) {
         for _ in 0..32 {
             let changed = [true, false].into_iter().any(|side_a| {
@@ -779,7 +779,7 @@ impl Node {
         }
     }
 
-    /// Camino de la raíz al panel `target`, del split más profundo al más alto.
+    /// Path from the root to pane `target`, ordered from deepest split to highest.
     fn path(&self, target: usize, r: Rect, s: &Sizes, offset: usize, out: &mut Vec<Step>) -> bool {
         match self {
             Node::Leaf { id, .. } => *id == target,
@@ -799,8 +799,8 @@ impl Node {
         }
     }
 
-    /// Mueve `step` píxeles en la dirección `dir` el borde más cercano del panel `target`:
-    /// el de ese lado si lo hay y, si no, el opuesto.
+    /// Moves the nearest edge of pane `target` by `step` pixels in direction `dir`:
+    /// the edge on that side if present, otherwise the opposite edge.
     pub fn resize_pane(&mut self, r: Rect, s: &Sizes, target: usize, dir: Dir, step: f32) -> bool {
         let mut path = Vec::new();
         if !self.path(target, r, s, 0, &mut path) {
@@ -809,7 +809,7 @@ impl Node {
         let horizontal = matches!(dir, Dir::Left | Dir::Right);
         let forward = matches!(dir, Dir::Right | Dir::Down);
         let axis = || path.iter().filter(|s| s.horizontal == horizontal);
-        // Hacia delante se mueve el borde derecho/inferior (panel en el lado a); hacia atrás, el izquierdo/superior.
+        // Forward moves the right/bottom edge (pane on side a); backward moves the left/top edge.
         let Some(st) = axis().find(|s| s.in_b != forward).or_else(|| axis().find(|s| s.in_b == forward)) else {
             return false;
         };
@@ -819,7 +819,7 @@ impl Node {
         self.drag(index, area, s, current + delta)
     }
 
-    /// Reparte el espacio para que todos los paneles abiertos midan lo mismo.
+    /// Distributes space so all open panes have equal size.
     pub fn equalize(&mut self) {
         if let Node::Split { a, b, .. } = self {
             a.equalize();
@@ -828,7 +828,7 @@ impl Node {
         self.equalize_node();
     }
 
-    /// Iguala solo el split `idx` (doble clic en su divisor).
+    /// Equalizes only split `idx` (double-click on its divider).
     pub fn equalize_split(&mut self, idx: usize) -> bool {
         self.split_mut(idx).is_some_and(|n| n.equalize_node())
     }
@@ -844,7 +844,7 @@ impl Node {
     }
 }
 
-/// Elige el panel vecino en una dirección.
+/// Finds the neighboring pane in a given direction.
 pub fn neighbor(rects: &[(usize, Rect)], from: usize, dir: Dir) -> Option<usize> {
     let f = rects.iter().find(|(id, _)| *id == from)?.1;
     let (fx, fy) = f.center();
@@ -872,7 +872,7 @@ mod tests {
     use super::*;
 
     const S: Sizes = Sizes { gap: 1.0, fold: 8.0, min: (20.0, 10.0) };
-    /// Sin pliegue posible: los mínimos de antes.
+    /// No folding possible: zero minimums.
     const S0: Sizes = Sizes { gap: 1.0, fold: 0.0, min: (0.0, 0.0) };
 
     #[test]
@@ -923,15 +923,15 @@ mod tests {
         n.layout(r, &S, &mut Vec::new(), &mut divs);
         assert_eq!(divs.iter().map(|d| (d.index, d.horizontal)).collect::<Vec<_>>(), vec![(0, true), (1, false)]);
 
-        // Arrastrar el divisor vertical a 60 px.
+        // Drag the vertical divider to 60 px.
         assert!(n.drag(0, divs[0].area, &S, 60.0));
         assert_eq!(sizes(&n, r)[0].1.w, 60.0);
-        // No deja aplastar el lado derecho por debajo del mínimo (sin llegar a plegarlo).
+        // Refuses to crush the right side below minimum (without crossing the fold threshold).
         n.drag(0, divs[0].area, &S, 184.0);
         assert_eq!(sizes(&n, r)[1].1.w, 20.0);
         assert!(folded(&n).is_empty());
 
-        // Teclado: el panel 1 crece a la derecha y el 2 (sin vecino a la derecha) mueve su borde izquierdo.
+        // Keyboard: pane 1 grows rightward, and pane 2 (no right neighbor) moves its left edge.
         n.drag(0, divs[0].area, &S, 100.0);
         assert!(n.resize_pane(r, &S, 1, Dir::Right, 10.0));
         assert_eq!(sizes(&n, r)[0].1.w, 110.0);
@@ -939,28 +939,28 @@ mod tests {
         assert_eq!(sizes(&n, r)[0].1.w, 120.0);
         assert!(n.resize_pane(r, &S, 3, Dir::Up, 10.0));
         assert_eq!(sizes(&n, r)[1].1.h, 40.0);
-        // Sin split vertical por encima del panel 1, no hay nada que mover.
+        // With no vertical split above pane 1, there is nothing to move.
         assert!(!n.resize_pane(r, &S, 1, Dir::Down, 10.0));
     }
 
     #[test]
     fn split_shares_row() {
         let r = Rect::new(0.0, 0.0, 302.0, 100.0);
-        // [1 | 2] y se divide el 2: tres columnas iguales, no 50 / 25 / 25.
+        // [1 | 2] and split 2: three equal columns, not 50 / 25 / 25.
         let mut n = Node::leaf(1);
         n.split(1, 2, true);
         n.split(2, 3, true);
         assert!(widths(&n, r).iter().all(|w| (w - 100.0).abs() <= 1.0), "{:?}", widths(&n, r));
 
-        // [1 | [2 / 3]]: al dividir el 1 la columna 2/3 cuenta como una más.
+        // [1 | [2 / 3]]: splitting 1 counts the 2/3 column as one column.
         let mut n = Node::leaf(1);
         n.split(1, 2, true);
         n.split(2, 3, false);
         n.split(1, 4, true);
         assert!(widths(&n, r).iter().all(|w| (w - 100.0).abs() <= 1.0), "{:?}", widths(&n, r));
 
-        // Un split de otro eje corta la fila: [1 | [2 / 3]] y se divide el 3 a lo ancho;
-        // el 1 no cede espacio, el 3 y el 4 se reparten la mitad derecha.
+        // A split on the other axis breaks the row: [1 | [2 / 3]] and split 3 horizontally;
+        // pane 1 keeps its width while 3 and 4 share the right half.
         let mut n = Node::leaf(1);
         n.split(1, 2, true);
         n.split(2, 3, false);
@@ -975,7 +975,7 @@ mod tests {
     fn insert_tab_as_column() {
         let r = Rect::new(0.0, 0.0, 302.0, 100.0);
         let ids = |n: &Node| sizes(n, r).iter().map(|(id, _)| *id).collect::<Vec<_>>();
-        // Una pestaña [3 | 4] a la izquierda del panel 2 de [1 | 2]: cuatro columnas iguales.
+        // A tab [3 | 4] to the left of pane 2 in [1 | 2]: four equal columns.
         let mut n = Node::leaf(1);
         n.split(1, 2, true);
         let mut tab = Node::leaf(3);
@@ -984,7 +984,7 @@ mod tests {
         assert_eq!(ids(&n), vec![1, 3, 4, 2]);
         let widths = widths(&n, Rect::new(0.0, 0.0, 403.0, 100.0));
         assert!(widths.iter().all(|w| (w - 100.0).abs() <= 1.0), "{widths:?}");
-        // Encima de un panel: fila nueva, el resto no cambia de columna.
+        // Above a pane: new row, the rest keep their columns.
         assert!(n.insert(1, Node::leaf(5), false, true));
         assert_eq!(ids(&n), vec![5, 1, 3, 4, 2]);
         assert!(!n.insert(9, Node::leaf(6), true, false));
@@ -992,7 +992,7 @@ mod tests {
 
     #[test]
     fn equalize() {
-        // [1 | [2 | 3]] → tres columnas iguales.
+        // [1 | [2 | 3]] → three equal columns.
         let mut n = Node::leaf(1);
         n.split(1, 2, true);
         n.split(2, 3, true);
@@ -1003,8 +1003,8 @@ mod tests {
 
     #[test]
     fn fold_by_dragging() {
-        // [1 | 2]: al estrechar el 2 por debajo del mínimo se queda en 20 px; pasado el punto
-        // medio entre 20 y 8 se pliega en una pestaña de 8 px y el 1 se lleva el resto.
+        // [1 | 2]: shrinking 2 below minimum clamps at 20 px; past the midpoint between 20 and 8
+        // it folds into an 8 px strip and pane 1 takes the rest.
         let r = Rect::new(0.0, 0.0, 201.0, 100.0);
         let mut n = Node::leaf(1);
         n.split(1, 2, true);
@@ -1014,14 +1014,14 @@ mod tests {
         n.drag(0, r, &S, 200.0 - 13.0);
         assert_eq!(folded(&n), vec![2]);
         assert_eq!(widths(&n, r), vec![192.0, 8.0]);
-        // Tirando de vuelta se abre, como mínimo al ancho legible.
+        // Dragging back unfolds it to at least the readable width.
         assert!(n.drag(0, r, &S, 200.0 - 15.0));
         assert!(folded(&n).is_empty());
         assert_eq!(widths(&n, r), vec![180.0, 20.0]);
-        // Con la ventana más ancha, la pestaña sigue midiendo lo mismo.
+        // With a wider window, the folded strip keeps the same width.
         n.drag(0, r, &S, 199.0);
         assert_eq!(widths(&n, Rect::new(0.0, 0.0, 401.0, 100.0)), vec![392.0, 8.0]);
-        // Nunca quedan todas plegadas: al llevar el divisor al otro extremo se abre el 2 y se pliega el 1.
+        // Never leaves all panes folded: dragging to the opposite edge unfolds 2 and folds 1.
         n.drag(0, r, &S, 0.0);
         assert_eq!(folded(&n), vec![1]);
         assert_eq!(widths(&n, r), vec![8.0, 192.0]);
@@ -1029,8 +1029,8 @@ mod tests {
 
     #[test]
     fn fold_nearest_column_and_unfold_row() {
-        // [1 | [2 | 3]]: al empujar el divisor de la izquierda se pliega primero el 2 (el más
-        // cercano) y luego el 3; el 1 se queda con todo.
+        // [1 | [2 | 3]]: pushing the left divider folds 2 first (nearest) and then 3;
+        // pane 1 takes the rest.
         let r = Rect::new(0.0, 0.0, 302.0, 100.0);
         let mut n = Node::leaf(1);
         n.split(1, 2, true);
@@ -1044,7 +1044,7 @@ mod tests {
         assert_eq!(folded(&n), vec![2, 3]);
         assert_eq!(widths(&n, r), vec![284.0, 8.0, 8.0]);
 
-        // Al abrir el 2 con un clic, la fila se reparte entre las columnas abiertas.
+        // Clicking to unfold 2 distributes the row among the open columns.
         assert!(n.unfold(2));
         assert_eq!(folded(&n), vec![3]);
         let w = widths(&n, r);
@@ -1056,7 +1056,7 @@ mod tests {
 
     #[test]
     fn fold_stacked_column() {
-        // [1 | [2 / 3]]: la columna de la derecha se pliega entera, con sus dos paneles.
+        // [1 | [2 / 3]]: the right column folds as a whole, including both panes.
         let r = Rect::new(0.0, 0.0, 201.0, 100.0);
         let mut n = Node::leaf(1);
         n.split(1, 2, true);
@@ -1065,7 +1065,7 @@ mod tests {
         assert_eq!(folded(&n), vec![2, 3]);
         let rects = sizes(&n, r);
         assert_eq!((rects[1].1.w, rects[2].1.w), (8.0, 8.0));
-        // Abrir uno abre la columna entera.
+        // Unfolding one unfolds the entire column.
         n.unfold(3);
         assert!(folded(&n).is_empty());
         assert!(widths(&n, r).iter().all(|w| (w - 100.0).abs() <= 1.0), "{:?}", widths(&n, r));
@@ -1073,8 +1073,8 @@ mod tests {
 
     #[test]
     fn fit_folds_when_the_window_shrinks() {
-        // [1 | [2 / 3]], la columna 2/3 a un tercio: al encoger la ventana baja del mínimo y se
-        // pliega entera; el 1 se queda con todo.
+        // [1 | [2 / 3]], column 2/3 at one third: shrinking the window drops it below minimum and
+        // folds the whole column; pane 1 takes the rest.
         let mut n = Node::leaf(1);
         n.split(1, 2, true);
         n.split(2, 3, false);
@@ -1085,7 +1085,7 @@ mod tests {
         assert!(n.fit(r, &S, 1));
         assert_eq!(folded(&n), vec![2, 3]);
         assert_eq!(widths(&n, r), vec![26.0, 8.0, 8.0]);
-        // Aunque el foco esté en la columna: es la única sin sitio.
+        // Even if focus is in that column: it is the only one without room.
         let mut m = Node::leaf(1);
         m.split(1, 2, true);
         m.split(2, 3, false);
@@ -1094,12 +1094,12 @@ mod tests {
         assert_eq!(folded(&m), vec![2, 3]);
         assert_eq!(m.nearest_open(r, &S, 3), Some(1));
 
-        // Al abrirla con un clic, si no caben las dos, se pliega la otra.
+        // When unfolding it with a click, if both do not fit, the other folds.
         assert!(n.unfold(2));
         assert!(n.fit(r, &S, 2));
         assert_eq!(folded(&n), vec![1]);
         assert_eq!(widths(&n, r), vec![8.0, 26.0, 26.0]);
-        // Nunca se pliega todo, aunque no quepa ni una.
+        // Never folds everything, even if not a single pane fits.
         let tiny = Rect::new(0.0, 0.0, 15.0, 100.0);
         n.fit(tiny, &S, 2);
         assert_eq!(folded(&n), vec![1]);
@@ -1109,7 +1109,7 @@ mod tests {
     fn maximized_keeps_the_others_as_strips_in_order() {
         let s = S;
         let r = Rect::new(0.0, 0.0, 1000.0, 600.0);
-        // 1 | (2 / 3) | 4: el 3 ampliado deja 1 y 2 a su izquierda y 4 a su derecha.
+        // 1 | (2 / 3) | 4: maximizing 3 puts 1 and 2 on its left and 4 on its right.
         let mut n = Node::leaf(1);
         n.split(1, 2, true);
         n.split(2, 3, false);
@@ -1133,7 +1133,7 @@ mod tests {
         assert_eq!(end.x + end.w, 1000.0);
         assert_eq!(divs.len(), 3);
         assert!(divs.iter().all(|d| d.index == Divider::FIXED));
-        // El árbol no cambia.
+        // The tree is unchanged.
         assert_eq!(format!("{n:?}"), format!("{before:?}"));
         assert!(!n.layout_maximized(9, r, &s, &mut Vec::new(), &mut Vec::new()));
     }
@@ -1142,14 +1142,14 @@ mod tests {
     fn floats_stay_in_their_corner_and_count_as_panes() {
         let area = Rect::new(0.0, 0.0, 1000.0, 600.0);
         let mut f = Float::new(9, (200.0, 100.0), 10.0);
-        // Abajo a la derecha, a 10 puntos (escala 2: 20 px).
+        // Bottom-right, 10 points from edges (scale 2: 20 px).
         assert_eq!(f.rect(area, 2.0, f.size), Rect::new(580.0, 380.0, 400.0, 200.0));
-        // Soltado arriba a la izquierda: se pega a esa esquina y conserva la distancia.
+        // Dropped top-left: anchors to that corner and keeps its offset.
         f.place(Rect::new(30.0, 40.0, 300.0, 200.0), area, 2.0, false);
         assert_eq!(f.anchor, (false, false));
         let small = Rect::new(0.0, 0.0, 500.0, 300.0);
         assert_eq!(f.rect(small, 2.0, f.size), Rect::new(30.0, 40.0, 300.0, 200.0));
-        // Más grande que la zona: se encoge y no se sale.
+        // Larger than the area: shrinks to fit without overflowing.
         let tiny = Rect::new(0.0, 0.0, 200.0, 100.0);
         assert_eq!(f.rect(tiny, 2.0, f.size), Rect::new(0.0, 0.0, 200.0, 100.0));
 
@@ -1162,7 +1162,7 @@ mod tests {
         assert_eq!(ids, vec![1, 9, 10]);
         assert!(root.raise(9));
         assert_eq!(root.floats.last().unwrap().id, 9);
-        // Sin el último del árbol, el de más abajo pasa a ocuparlo.
+        // Removing the last tree pane promotes the bottom-most float into the tree.
         let root = root.remove(1).unwrap();
         assert!(root.tree.contains(10));
         assert_eq!(root.floats.len(), 1);
@@ -1171,7 +1171,7 @@ mod tests {
 
     #[test]
     fn removing_keeps_an_open_column() {
-        // [1 | 2] con el 2 plegado: si se cierra el 1, el 2 se abre.
+        // [1 | 2] with 2 folded: closing 1 unfolds 2.
         let r = Rect::new(0.0, 0.0, 201.0, 100.0);
         let mut n = Node::leaf(1);
         n.split(1, 2, true);
@@ -1179,7 +1179,7 @@ mod tests {
         assert_eq!(folded(&n), vec![2]);
         let n = n.remove(1).unwrap();
         assert!(folded(&n).is_empty());
-        // Debajo de un panel plegado no puede ir uno abierto: se abre la columna.
+        // An open pane cannot sit below a folded one: the column unfolds.
         let mut n = Node::leaf(1);
         n.split(1, 2, true);
         n.drag(0, r, &S, 199.0);

@@ -111,7 +111,7 @@ test("cached shell survives a failed or slow network and a late response updates
   expect(await saved.get("./").text()).toBe("fresh");
 });
 
-/** El service worker con la clave guardada: recibe avisos y apunta los que enseña. */
+/** The service worker with a stored key: receives push alerts and records shown titles. */
 async function pushWorker(stored) {
   const key = await MTC.importKey(crypto.getRandomValues(new Uint8Array(32)));
   const saved = { key: { key }, ...stored };
@@ -164,7 +164,7 @@ test("alerts are shown once, while fresh by the clock of the computer", async ()
   expect(await push("n", first)).toEqual([]);
   const hours = 3 * 3_600_000;
   expect(await push("n", alert(Date.now() - hours))).toEqual([]);
-  // El reloj del móvil va tres horas adelantado y la página ya lo sabe.
+  // The phone's clock is three hours ahead and the page already recorded the skew.
   const late = await pushWorker({ skew: -hours });
   const shifted = alert(Date.now() - hours);
   expect(await late("n", shifted)).toEqual(["Claude"]);
@@ -176,7 +176,7 @@ test("alerts from Midterm 0.2.0 still arrive, but not once the newer ones do", a
   const push = await pushWorker();
   const old = { title: "Codex", body: "Done", pane: 2, tag: "p2" };
   expect(await push("h", old)).toEqual(["Codex"]);
-  // El relé no puede hacer pasar por aviso otro mensaje del equipo.
+  // The relay cannot pass off another host message as a push alert.
   expect(await push("h", { ...old, t: "state" })).toEqual([]);
   expect(await push("h", { ...old, pane: "2" })).toEqual([]);
   expect(await push("h", null)).toEqual([]);

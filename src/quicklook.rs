@@ -1,12 +1,12 @@
-//! Miniaturas de Quick Look (el fotograma de un vídeo, una imagen, la primera página de un PDF…)
-//! y el tipo de un fichero tal como lo nombra macOS («Imagen PNG», «Película MPEG-4»).
+//! Quick Look thumbnails (a video frame, an image, the first page of a PDF…)
+//! and file kind descriptions as named by macOS ("PNG Image", "MPEG-4 Movie").
 //!
-//! Llamadas directas a QuickLook, CoreGraphics y LaunchServices (`ffi::quicklook`).
-//! Pueden tardar (Quick Look decodifica el fichero), así que se usan desde otro hilo.
+//! Direct calls to QuickLook, CoreGraphics, and LaunchServices (`ffi::quicklook`).
+//! These can be slow (Quick Look decodes the file), so call them from a background thread.
 
 use std::path::Path;
 
-/// Bitmap RGBA premultiplicado, fila de arriba primero.
+/// Premultiplied RGBA bitmap, top row first.
 pub struct Thumb {
     pub w: u32,
     pub h: u32,
@@ -26,13 +26,13 @@ mod mac {
         CFURL::from_path(path, path.is_dir())
     }
 
-    /// `icon`: el icono del Finder en lugar del contenido (apps, .zip…).
+    /// `icon`: Finder icon instead of file contents (apps, .zip…).
     pub fn thumbnail(path: &Path, max_w: u32, max_h: u32, icon: bool) -> Option<Thumb> {
         let (w, h, rgba) = ffi::quicklook::thumbnail(&url(path)?, max_w, max_h, icon)?;
         Some(Thumb { w, h, rgba })
     }
 
-    /// El .icns de un paquete (.app, .prefPane…) según su Info.plist.
+    /// The .icns of a bundle (.app, .prefPane…) from its Info.plist.
     pub fn bundle_icon(path: &Path) -> Option<std::path::PathBuf> {
         use core_foundation::bundle::CFBundle;
         let bundle = CFBundle::new(url(path)?)?;
@@ -52,7 +52,7 @@ mod mac {
     }
 }
 
-/// Miniatura que cabe en `max_w`×`max_h` píxeles, o None si Quick Look no sabe dibujarla.
+/// Thumbnail fitting within `max_w`×`max_h` pixels, or None if Quick Look cannot render it.
 pub fn thumbnail(path: &Path, max_w: u32, max_h: u32) -> Option<Thumb> {
     #[cfg(target_os = "macos")]
     {
@@ -65,11 +65,11 @@ pub fn thumbnail(path: &Path, max_w: u32, max_h: u32) -> Option<Thumb> {
     }
 }
 
-/// Icono del fichero tal como lo dibuja el Finder (el de la app, el de un .zip…).
+/// File icon as rendered by Finder (app icon, .zip icon…).
 pub fn icon(path: &Path, max: u32) -> Option<Thumb> {
     #[cfg(target_os = "macos")]
     {
-        // Quick Look no dibuja paquetes: su icono sale del .icns que declaran.
+        // Quick Look does not render bundles: their icon comes from the .icns they declare.
         let file = if path.is_dir() { mac::bundle_icon(path)? } else { path.to_path_buf() };
         mac::thumbnail(&file, max, max, true)
     }
@@ -80,7 +80,7 @@ pub fn icon(path: &Path, max: u32) -> Option<Thumb> {
     }
 }
 
-/// Tipo del fichero en el idioma del sistema («Imagen PNG», «Carpeta»…).
+/// File kind in the system language ("PNG Image", "Folder"…).
 pub fn kind(path: &Path) -> Option<String> {
     #[cfg(target_os = "macos")]
     {

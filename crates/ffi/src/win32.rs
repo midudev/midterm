@@ -1,4 +1,4 @@
-//! Funciones de Win32. Todos los punteros prestados terminan dentro de la llamada.
+//! Win32 helpers. All borrowed pointers end within the call.
 use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -7,7 +7,7 @@ use windows::core::{Interface, PCWSTR};
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Shell::*;
-use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
+use windows_sys::Win32::Globalization::{GetUserDefaultLocaleName, GetUserDefaultUILanguage, LCIDToLocaleName};
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
@@ -27,22 +27,22 @@ pub(crate) fn wide(s: &OsStr) -> Option<Vec<u16>> {
     Some(buf)
 }
 
-/// Restringe las cargas dinámicas de DLL (`LoadLibrary`, COM, Shell) a `System32`, evitando
-/// el secuestro de DLL desde la carpeta de descargas o el directorio de trabajo actual.
+/// Restricts dynamic DLL loads (`LoadLibrary`, COM, Shell) to `System32`, preventing
+/// DLL hijacking from the downloads folder or the current working directory.
 pub fn harden_dll_search() {
     use windows_sys::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
-    // SAFETY: llamada global sin punteros prestados antes de cargar DLLs opcionales.
+    // SAFETY: global call with no borrowed pointers before loading optional DLLs.
     unsafe {
         SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     }
 }
 
-/// Las aplicaciones GUI arrancan sin consola. Conservamos cualquier redirección
-/// del llamador y solo nos unimos a su consola para las opciones de la CLI.
+/// GUI applications start without a console. We preserve any redirection
+/// from the caller and only attach to its console for CLI options.
 pub fn attach_cli() {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::System::Console::*;
-    // SAFETY: AttachConsole no toma posesión de los handles del padre.
+    // SAFETY: AttachConsole does not take ownership of the parent's handles.
     unsafe {
         let out = GetStdHandle(STD_OUTPUT_HANDLE);
         if out.is_null() || out == INVALID_HANDLE_VALUE {
@@ -54,7 +54,7 @@ pub fn attach_cli() {
 pub const APP_ID: &str = "dev.midu.midterm";
 
 pub fn app_id() {
-    // SAFETY: el identificador de los accesos directos del instalador, terminado en cero.
+    // SAFETY: NUL-terminated identifier matching the installer shortcuts.
     if let Some(id) = wide(OsStr::new(APP_ID)) {
         unsafe {
             let _ = SetCurrentProcessExplicitAppUserModelID(PCWSTR(id.as_ptr()));
@@ -64,13 +64,21 @@ pub fn app_id() {
 
 pub fn locale() -> Option<String> {
     let mut buf = [0; 85];
-    // SAFETY: el tamaño está en unidades UTF-16 e incluye el terminador.
+    // SAFETY: size is in UTF-16 code units and includes the NUL terminator.
     let len = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
     (len > 1).then(|| String::from_utf16_lossy(&buf[..len as usize - 1]).replace('-', "_"))
 }
 
-/// Lleva un fichero a la papelera de reciclaje. Si ahí no cabe o el disco no tiene, Windows
-/// pregunta antes de borrarlo del todo (`FOF_WANTNUKEWARNING`); al decir que no, da error.
+/// Windows display language, which is not always the date/number format locale (`locale`).
+pub fn ui_locale() -> Option<String> {
+    let mut buf = [0; 85];
+    // SAFETY: size is in UTF-16 code units and includes the NUL terminator.
+    let len = unsafe { LCIDToLocaleName(GetUserDefaultUILanguage().into(), buf.as_mut_ptr(), buf.len() as i32, 0) };
+    (len > 1).then(|| String::from_utf16_lossy(&buf[..len as usize - 1]).replace('-', "_"))
+}
+
+/// Moves a file to the Recycle Bin. If it does not fit or the drive has none, Windows
+/// prompts before permanently deleting it (`FOF_WANTNUKEWARNING`); declining returns an error.
 pub fn recycle(path: &Path) -> std::io::Result<()> {
     use windows_sys::Win32::UI::Shell::{
         SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE,
@@ -79,14 +87,14 @@ pub fn recycle(path: &Path) -> std::io::Result<()> {
     if !path.is_absolute() {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
-    // git da las rutas con `/`, que aquí no valen. La lista acaba en dos ceros.
+    // git yields paths with `/`, which do not work here. The list must be double-NUL terminated.
     let path =
         OsString::from_wide(&path.as_os_str().encode_wide().map(|c| if c == 47 { 92 } else { c }).collect::<Vec<_>>());
     let mut from = wide(&path).ok_or(std::io::ErrorKind::InvalidInput)?;
     from.push(0);
     let flags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING;
     let mut op = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: from.as_ptr(), fFlags: flags as u16, ..Default::default() };
-    // SAFETY: `from` termina en dos ceros y, como `op`, vive durante toda la llamada.
+    // SAFETY: `from` is double-NUL terminated and, like `op`, lives for the entire call.
     let code = unsafe { SHFileOperationW(&mut op) };
     if code != 0 {
         return Err(std::io::Error::other(format!("SHFileOperation: {code:#x}")));
@@ -99,13 +107,13 @@ pub fn recycle(path: &Path) -> std::io::Result<()> {
 
 pub fn reduce_motion() -> bool {
     let mut animated = 1i32;
-    // SAFETY: SPI_GETCLIENTAREAANIMATION recibe un puntero a un BOOL.
+    // SAFETY: SPI_GETCLIENTAREAANIMATION expects a pointer to a BOOL.
     unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut animated).cast(), 0) != 0 && animated == 0 }
 }
 
 pub fn idle_seconds() -> f64 {
     let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
-    // SAFETY: estructura inicializada con su tamaño. Los dos contadores se desbordan a los 49 días.
+    // SAFETY: struct initialized with its size. Both counters wrap around after 49 days.
     unsafe {
         if GetLastInputInfo(&mut last) == 0 {
             return 0.0;
@@ -115,8 +123,8 @@ pub fn idle_seconds() -> f64 {
 }
 
 pub fn monospace_families() -> Vec<String> {
-    // SAFETY: DirectWrite devuelve interfaces con referencias propias. Se reservan todas
-    // las unidades UTF-16 que pide GetString, incluido el cero final.
+    // SAFETY: DirectWrite returns interfaces with their own references. We allocate all
+    // UTF-16 code units requested by GetString, including the trailing NUL.
     unsafe {
         let Ok(factory) = DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED) else { return Vec::new() };
         let mut collection = None;
@@ -145,8 +153,8 @@ pub fn monospace_families() -> Vec<String> {
     }
 }
 
-/// crossfont 0.9 rasteriza en Windows, pero deja a cero el avance de cada glifo.
-/// DirectWrite lo da en unidades de diseño, también para los espacios en blanco.
+/// crossfont 0.9 rasterizes on Windows, but leaves every glyph advance at zero.
+/// DirectWrite provides it in design units, including for whitespace.
 pub struct Advances {
     face: IDWriteFontFace,
     scale: f32,
@@ -156,7 +164,7 @@ impl Advances {
     pub fn new(family: &str, bold: bool, px: f32) -> Option<Self> {
         let name = wide(OsStr::new(family))?;
         let weight = if bold { DWRITE_FONT_WEIGHT_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
-        // SAFETY: name termina en NUL y cada interfaz tiene su propia referencia COM.
+        // SAFETY: `name` is NUL-terminated and each interface holds its own COM reference.
         unsafe {
             let factory = DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED).ok()?;
             let mut collection = None;
@@ -180,7 +188,7 @@ impl Advances {
     pub fn advance(&self, c: char) -> Option<f32> {
         let mut id = 0;
         let mut metrics = DWRITE_GLYPH_METRICS::default();
-        // SAFETY: un único código Unicode y un elemento de salida en ambas llamadas.
+        // SAFETY: a single Unicode code point and one output element in both calls.
         unsafe {
             self.face.GetGlyphIndices(&(c as u32), 1, &mut id).ok()?;
             if id == 0 {
@@ -193,7 +201,7 @@ impl Advances {
 }
 
 pub fn pick(folder: bool, dir: Option<&Path>) -> Vec<PathBuf> {
-    // SAFETY: se llama desde un hilo dedicado; las interfaces se sueltan antes del apartamento.
+    // SAFETY: called from a dedicated thread; COM interfaces are dropped before uninitializing the apartment.
     unsafe {
         if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
             return Vec::new();

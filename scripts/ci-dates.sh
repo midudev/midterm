@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Cargo decide qué recompilar por la fecha de los ficheros, y en CI el checkout los deja todos con
-# la de hoy. Los que son idénticos a los que había al guardar target/ vuelven a una fecha antigua.
+# Cargo decides what to recompile from file mtimes, and in CI checkout stamps every file with
+# today's date. Files identical to those from when target/ was cached are reset to an old timestamp.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C

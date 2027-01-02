@@ -1,4 +1,4 @@
-//! macOS: `/usr/bin/open` de LaunchServices y `~/Library/Application Support`.
+//! macOS: LaunchServices `/usr/bin/open` and `~/Library/Application Support`.
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ pub fn cache_dir() -> PathBuf {
     home_dir().join("Library/Caches/midterm")
 }
 
-/// Evita que una ruta relativa que empiece por `-` se interprete como opción de `open`.
+/// Prevents a relative path starting with `-` from being parsed as an `open` flag.
 fn safe_path(path: &Path) -> Cow<'_, Path> {
     if path.to_str().is_some_and(|s| s.starts_with('-')) {
         Cow::Owned(Path::new(".").join(path))
@@ -27,7 +27,7 @@ fn safe_path(path: &Path) -> Cow<'_, Path> {
     }
 }
 
-/// Abre una URL o un fichero con la app por defecto.
+/// Opens a URL or file with the default application.
 pub fn open(target: &str) {
     if target.is_empty() || target.starts_with('-') || target.contains(char::is_control) {
         return;
@@ -37,14 +37,14 @@ pub fn open(target: &str) {
     launch(cmd);
 }
 
-/// Abre un fichero de texto en el editor de texto por defecto.
+/// Opens a text file in the default text editor.
 pub fn open_text(path: &Path) {
     let mut cmd = Command::new(OPEN);
     cmd.arg("-t").arg(safe_path(path).as_ref());
     launch(cmd);
 }
 
-/// Enseña el fichero, seleccionado, en el Finder.
+/// Reveals and selects the file in Finder.
 pub fn reveal(path: &Path) {
     let mut cmd = Command::new(OPEN);
     cmd.arg("-R").arg(safe_path(path).as_ref());

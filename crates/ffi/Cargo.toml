@@ -39,14 +39,14 @@ windows-sys = { version = "0.101", features = [
     "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }
 
-# Cada sistema compila solo lo suyo: lo de Apple no se descarga ni se compila en Linux, y al revés.
+# Each platform compiles only its own deps: Apple crates are neither downloaded nor built on Linux, and vice versa.
 [target.'cfg(target_os = "linux")'.dependencies]
 midterm-platform = { path = "../platform" }
 rustix = { version = "1", features = ["fs", "net", "param", "process"] }
-# El portapapeles de Wayland y X11 (`clipboard`), el mismo que usa Alacritty.
+# Wayland and X11 clipboard (`clipboard`), the same crate Alacritty uses.
 copypasta = { version = "0.10", default-features = false, features = ["wayland", "wayland-dlopen", "x11"] }
 raw-window-handle = "0.6"
-# Registrar las fuentes que viajan con la app (`font`). Ya viene con crossfont, en esta versión.
+# Registers fonts bundled with the app (`font`). Already pulled in by crossfont at this version.
 yeslogic-fontconfig-sys = "6"
 
 [target.'cfg(target_os = "macos")'.dependencies]

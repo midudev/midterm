@@ -1,29 +1,29 @@
 #!/usr/bin/env bash
-# Prueba midterm en un WSL2 de imitación, dentro de la máquina Linux de OrbStack (no hay WSL de
-# verdad sin Windows). Usa espacios de red y montajes propios para simular los siguientes elementos.
+# Tests midterm in a mock WSL2 inside the OrbStack Linux VM (there is no real WSL without
+# Windows). Uses dedicated network and mount namespaces to simulate the following:
 #
-#   - El núcleo: /proc/sys/kernel/osrelease y /proc/version dicen «…-microsoft-standard-WSL2».
-#   - WSLg: weston (el mismo compositor que usa WSLg) con XWayland, WAYLAND_DISPLAY=wayland-0,
-#     DISPLAY=:0 y XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir. Sin D-Bus, sin demonio de avisos. El
-#     teclado llega de xdotool por un Xvfb (en WSLg, de Windows por RDP).
-#   - Windows: /mnt/c/Windows con explorer.exe, notepad.exe y powershell.exe de mentira, que
-#     apuntan en un registro cómo se les llama (argumentos y WSLENV), y wslpath.
+#   - Kernel: /proc/sys/kernel/osrelease and /proc/version report "...-microsoft-standard-WSL2".
+#   - WSLg: weston (the same compositor WSLg uses) with XWayland, WAYLAND_DISPLAY=wayland-0,
+#     DISPLAY=:0, and XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir. No D-Bus, no notification daemon.
+#     Keyboard input comes from xdotool via Xvfb (in WSLg, from Windows via RDP).
+#   - Windows: /mnt/c/Windows with mock explorer.exe, notepad.exe, and powershell.exe that log
+#     how they are invoked (arguments and WSLENV), plus wslpath.
 #
-# Dos casos:
+# Two cases:
 #
-#   1. Terminal de Windows: WSL_DISTRO_NAME, WSLENV=WT_SESSION:WT_PROFILE_ID: (como la deja
-#      Windows Terminal) y las carpetas de Windows en el PATH. La ventana por Wayland.
-#   2. appendWindowsPath=false en /etc/wsl.conf (Windows fuera del PATH) y sin WSL_DISTRO_NAME
-#      (solo el núcleo dice que es WSL). La ventana por X11 (XWayland).
+#   1. Windows Terminal: WSL_DISTRO_NAME, WSLENV=WT_SESSION:WT_PROFILE_ID: (as set by Windows
+#      Terminal), and the Windows directories in PATH. Window via Wayland.
+#   2. appendWindowsPath=false in /etc/wsl.conf (Windows not in PATH) and no WSL_DISTRO_NAME
+#      (only the kernel indicates WSL). Window via X11 (XWayland).
 #
-# En los dos se escribe en un terminal y Ctrl+Alt+, (⌥⌘,) abre la configuración en el Bloc de notas.
+# In both cases, text is typed into a terminal and Ctrl+Alt+, (⌥⌘,) opens settings in Notepad.
 #
 #   scripts/linux.sh build --profile dev-fast --features bench
-#   scripts/linux.sh run scripts/test-wsl.sh            (o MIDTERM_LINUX_MACHINE=midterm-linux-x86)
+#   scripts/linux.sh run scripts/test-wsl.sh            (or MIDTERM_LINUX_MACHINE=midterm-linux-x86)
 #
-# Necesita en la máquina: weston xwayland xvfb xdotool python3 (apt). Deja las capturas en
-# $OUT (por defecto /tmp/midterm-wsl). Lo que no puede probar: que Windows abra lo que se le pasa
-# y enseñe el aviso. Ver docs/linux.md.
+# Requires in the VM: weston xwayland xvfb xdotool python3 (apt). Saves screenshots in $OUT
+# (default /tmp/midterm-wsl). What it cannot test: Windows actually opening what is passed and
+# showing the notification. See docs/linux.md.
 set -euo pipefail
 
 if [ "${1:-}" != --inside ]; then
@@ -34,13 +34,13 @@ if [ "${1:-}" != --inside ]; then
   done
   OUT=${OUT:-/tmp/midterm-wsl}
   rm -rf "$OUT"; mkdir -p "$OUT"
-  # El socket abstracto X0 también debe ser privado para que XWayland y
-  # las teclas de prueba no acaben en el escritorio de la máquina anfitriona.
+  # The abstract X0 socket must also be private so XWayland and
+  # test keystrokes do not end up on the host desktop.
   exec sudo unshare --net --mount --propagation private \
     env BIN="$BIN" OUT="$OUT" ME="$(id -u)" MYGROUP="$(id -g)" "$0" --inside
 fi
 
-# --- Como root, en el espacio de montajes propio ---------------------------------------------
+# --- As root, in the private mount namespace -------------------------------------------------
 if [ "$(id -u)" = 0 ] && [ -z "${DROPPED:-}" ]; then
   mount -t tmpfs tmpfs /mnt
   mkdir -p /tmp/.X11-unix
@@ -52,8 +52,8 @@ if [ "$(id -u)" = 0 ] && [ -z "${DROPPED:-}" ]; then
   mount --bind /mnt/wslg/osrelease /proc/sys/kernel/osrelease
   mount --bind /mnt/wslg/version /proc/version
 
-  # Los programas de Windows: apuntan cómo se les llama.
-  # Las variables se leen al ejecutar el programa de prueba.
+  # Windows programs: log how they are invoked.
+  # Variables are expanded when the test shim executes.
   # shellcheck disable=SC2016
   shim='#!/bin/sh
 { line=$0
@@ -61,12 +61,12 @@ if [ "$(id -u)" = 0 ] && [ -z "${DROPPED:-}" ]; then
   printf "%s\n" "$line"
   case "$0" in *powershell.exe) echo "  WSLENV=$WSLENV MIDTERM_TITLE=$MIDTERM_TITLE MIDTERM_BODY=$MIDTERM_BODY";; esac
 } >>"$WSL_CALLS"
-case "$0" in *explorer.exe) exit 1;; esac   # explorer.exe siempre sale con 1'
+case "$0" in *explorer.exe) exit 1;; esac   # explorer.exe always exits with 1'
   for f in /mnt/c/Windows/explorer.exe /mnt/c/Windows/System32/notepad.exe \
     /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe; do
     printf '%s\n' "$shim" >"$f"; chmod 755 "$f"
   done
-  # wslpath -w: como el de WSL, \\wsl.localhost\<distro>\… (aquí, sin WSL_DISTRO_NAME, «Ubuntu»).
+  # wslpath -w: like WSL's, \\wsl.localhost\<distro>\... (here, without WSL_DISTRO_NAME, "Ubuntu").
   cat >/mnt/winbin/wslpath <<'SH'
 #!/bin/sh
 echo "wslpath $*" >>"$WSL_CALLS"
@@ -81,17 +81,17 @@ SH
     PATH=/usr/local/bin:/usr/bin:/bin BIN="$BIN" OUT="$OUT" "$0" --inside
 fi
 
-# --- Como tú ----------------------------------------------------------------------------------
+# --- As your user ----------------------------------------------------------------------------
 export XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir WSL_CALLS="$OUT/calls.log"
-# Xvfb y XWayland no necesitan un dispositivo físico. El driver Asahi de
-# Mesa puede fallar al consultar las capacidades del dispositivo de OrbStack.
+# Xvfb and XWayland do not need a physical device. Mesa's Asahi driver
+# can fail when querying capabilities of OrbStack's device.
 export LIBGL_ALWAYS_SOFTWARE=1
 if [ -f /usr/share/vulkan/icd.d/lvp_icd.json ]; then
   export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
 fi
 : >"$WSL_CALLS"
-# WSLg recibe el teclado y el ratón de Windows por RDP. Aquí weston va dentro de un Xvfb (:99) y
-# xdotool teclea en su ventana: llega a midterm como en WSLg, por Wayland o por XWayland (:0).
+# WSLg receives keyboard and mouse input from Windows over RDP. Here weston runs inside Xvfb (:99)
+# and xdotool types into its window: it reaches midterm just like WSLg, via Wayland or XWayland (:0).
 Xvfb :99 -screen 0 1280x800x24 -nolisten tcp >"$OUT/xvfb.log" 2>&1 &
 XVFB=$!
 for _ in $(seq 50); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 0.1; done
@@ -110,7 +110,7 @@ FAIL=0
 ok() { echo "  ✓ $1"; }
 ko() { echo "  ✗ $1"; FAIL=1; }
 expect() {
-  # Las llamadas de la app a Windows terminan en otros hilos.
+  # Calls from the app to Windows finish on other threads.
   for _ in {1..100}; do
     if grep -qF -- "$2" "$WSL_CALLS"; then ok "$1"; return; fi
     sleep 0.05
@@ -128,10 +128,10 @@ wait_file() {
   return 1
 }
 
-# Una captura entera y con algo pintado (la app la reescribe en cada frame).
+# A complete screenshot with something drawn (the app rewrites it on every frame).
 shot() {
   for _ in {1..20}; do
-    # La segunda captura debe incluir un frame posterior a la orden escrita.
+    # The second screenshot must include a frame after the typed command.
     if [ -n "${2:-}" ] && [ ! "$RUN/now.ppm" -nt "$2" ]; then sleep 0.1; continue; fi
     cp "$RUN/now.ppm" "$RUN/$1.ppm" 2>/dev/null || true
     python3 - "$RUN/$1.ppm" <<'PY' && return 0
@@ -159,7 +159,7 @@ cmd() {
 
 start() {
   RUN="$OUT/$1"; mkdir -p "$RUN/home"
-  # Bash señala cuándo está listo para recibir teclas dentro del PTY.
+  # Bash signals when it is ready to receive keystrokes inside the PTY.
   echo 'PROMPT_COMMAND=": > ~/ready"' >"$RUN/home/.bash_profile"
   shift
   env "$@" HOME="$RUN/home" BENCH_OUT="$RUN" MIDTERM_SCREENSHOT_NOW="$RUN/now.ppm" SHELL=/bin/bash \
@@ -179,8 +179,8 @@ stop() {
   APP=
 }
 
-# Abre un terminal, le da el foco con un clic, escribe una orden y pulsa Ctrl+Alt+, (⌥⌘,: la
-# configuración, que se abre en el Bloc de notas).
+# Opens a terminal, focuses it with a click, types a command, and presses Ctrl+Alt+, (⌥⌘,:
+# settings, which opens in Notepad).
 type_and_open_config() {
   cmd "do newtab"
   wait_file "$RUN/home/ready"

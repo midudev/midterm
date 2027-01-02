@@ -1,9 +1,9 @@
-//! El panel del navegador: la barra que dibuja midterm (atrás, adelante, recargar, la dirección,
-//! abrirla en tu navegador y cerrar) y, debajo, la página, que es una vista de WebKit
-//! (`crate::web`) puesta encima de la ventana.
+//! The browser pane: the toolbar drawn by midterm (back, forward, reload, address bar, open in
+//! system browser, and close) and, below it, the web page, which is a WebKit view (`crate::web`)
+//! layered over the window.
 //!
-//! Es una hoja del árbol de paneles, como un terminal o un panel inteligente. Este módulo es la
-//! vista y la edición de la dirección; la App coloca la página y le reparte el teclado y el ratón
+//! It is a leaf in the pane tree, just like a terminal or smart pane. This module handles view
+//! rendering and address editing; the App positions the page and routes keyboard and mouse input
 //! (`app/webglue.rs`).
 
 use winit::event::KeyEvent;
@@ -20,10 +20,10 @@ use crate::layout::Rect;
 use crate::renderer::{L_PANE_UI, L_TERM, L_UI};
 use crate::web::WebView;
 
-/// La dirección más larga que se puede editar en la barra.
+/// Maximum URL length that can be edited in the address bar.
 const ADDRESS_MAX: usize = 16 * 1024;
 
-/// Lo que la App tiene que hacer tras un evento del panel.
+/// Action the App needs to take after a pane event.
 #[derive(Debug, PartialEq)]
 pub enum Intent {
     None,
@@ -34,11 +34,11 @@ pub enum Intent {
     Reload,
     Stop,
     Navigate(String),
-    /// Abrir la dirección en el navegador del sistema.
+    /// Open the URL in the system browser.
     External(String),
-    /// Activar o desactivar «Apunta y pide» (Click-to-Prompt) en la página.
+    /// Toggle Click-to-Prompt on the page.
     Pick,
-    /// Devolver el foco a la página (se ha dejado de editar la dirección).
+    /// Return focus to the page (finished editing the address bar).
     Page,
 }
 
@@ -54,16 +54,16 @@ enum Hit {
     Retry,
 }
 
-/// La dirección mientras se escribe.
+/// The address while being edited.
 struct Edit {
     text: String,
-    /// Posición del cursor (en bytes, siempre en el borde de un carácter).
+    /// Cursor position (in bytes, always on a UTF-8 char boundary).
     cursor: usize,
-    /// Todo seleccionado: lo que se escriba lo sustituye.
+    /// Select-all state: typing replaces the whole text.
     all: bool,
 }
 
-/// Lo que se sabe de la página para dibujar la barra.
+/// Page state needed to draw the toolbar.
 #[derive(Default)]
 pub struct Info {
     pub title: Option<String>,
@@ -73,33 +73,33 @@ pub struct Info {
     pub back: bool,
     pub forward: bool,
     pub error: Option<String>,
-    /// La está usando un agente.
+    /// Currently driven by an agent.
     pub agent: bool,
 }
 
 pub struct WebPane {
-    /// La última dirección pedida desde midterm (la que se carga al crear la vista).
+    /// Last URL requested from midterm (loaded when the view is created).
     pub url: String,
-    /// La vista de WebKit. Se crea la primera vez que el panel se ve.
+    /// The WebKit view. Created the first time the pane becomes visible.
     pub view: Option<WebView>,
-    /// No se ha podido crear (no hay WebKit).
+    /// Creation failed (WebKit unavailable).
     pub failed: bool,
-    /// Selector visual «Apunta y pide» activo sobre la página.
+    /// Click-to-Prompt visual picker active on the page.
     pub picking: bool,
     edit: Option<Edit>,
     hits: Vec<(Rect, Hit)>,
     hover: Option<Hit>,
-    /// Dónde va la página (debajo de la barra), en píxeles.
+    /// Page rect (below the toolbar), in pixels.
     pub body: Rect,
-    /// En una transición: lo que se ve del panel (la página se recorta a ello) y cuánto.
+    /// During a transition: visible portion of the pane (page is clipped to it) and opacity.
     pub clip: Option<Rect>,
     pub alpha: f32,
-    /// En una transición que le cambia el tamaño: la caja final del panel y la de su página (a la
-    /// que ya se maqueta, `WebView::fix_layout`).
+    /// During a resizing transition: target pane rect and its page rect (already laid out at this
+    /// size via `WebView::fix_layout`).
     pub layout_to: Option<Rect>,
     pub layout_body: Option<Rect>,
-    /// Dibujada en este frame como panel (no como tira): `web_sync` la enseña aunque ya no tenga
-    /// sitio en la distribución (pasando a píldora, plegándose o cerrándose).
+    /// Drawn in this frame as a pane (not a collapsed strip): `web_sync` keeps showing it even if
+    /// it no longer has a slot in the layout (turning into a pill, collapsing, or closing).
     pub drawn: bool,
 }
 
@@ -138,20 +138,20 @@ impl WebPane {
         }
     }
 
-    /// Nombre para la pestaña vertical (plegado): el título de la página o su dirección.
+    /// Label for the vertical tab (when collapsed): page title or shortened URL.
     pub fn label(&self) -> String {
         let info = self.info();
         info.title.or_else(|| info.url.map(|u| short_url(&u))).unwrap_or_else(|| t(S::WebTab).to_string())
     }
 
-    /// Se está escribiendo la dirección (el teclado es de midterm, no de la página).
+    /// Currently editing the address bar (keyboard goes to midterm, not the page).
     pub fn editing(&self) -> bool {
         self.edit.is_some()
     }
 
-    /// Empieza a escribir la dirección, con la actual seleccionada (⌘L o un clic en ella).
+    /// Starts editing the address bar with the current URL selected (⌘L or clicking it).
     pub fn edit_address(&mut self) {
-        // La página le pone a su dirección el largo que quiera.
+        // A page can set its URL to arbitrarily long strings.
         let text = self.info().url.filter(|u| u.len() <= ADDRESS_MAX).unwrap_or_default();
         let cursor = text.len();
         self.edit = Some(Edit { text, cursor, all: true });
@@ -161,10 +161,10 @@ impl WebPane {
         self.edit.take().is_some()
     }
 
-    // ───────────────────────── Teclado ─────────────────────────
+    // ───────────────────────── Keyboard ─────────────────────────
 
-    /// Teclas sin ⌘ con el panel enfocado y la página sin el foco (escribiendo la dirección, o
-    /// sin página: un error).
+    /// Non-⌘ keys while the pane is focused and the page does not have focus (editing the address
+    /// bar, or showing an error page).
     pub fn key(&mut self, ev: &KeyEvent, mods: ModifiersState) -> Intent {
         let Some(e) = self.edit.as_mut() else {
             return match &ev.logical_key {
@@ -253,8 +253,7 @@ impl WebPane {
         Intent::Redraw
     }
 
-    /// Texto escrito (llega como texto del método de entrada) o pegado. true si era para la
-    /// dirección.
+    /// Typed text (from IME input) or pasted text. Returns `true` if consumed by the address bar.
     pub fn insert(&mut self, text: &str) -> bool {
         let Some(e) = self.edit.as_mut() else { return false };
         let one: String = text.chars().filter(|c| !c.is_control()).collect();
@@ -262,7 +261,7 @@ impl WebPane {
         true
     }
 
-    /// ⌘A en la dirección.
+    /// ⌘A in the address bar.
     pub fn select_all(&mut self) -> bool {
         let Some(e) = self.edit.as_mut() else { return false };
         e.all = true;
@@ -270,7 +269,7 @@ impl WebPane {
         true
     }
 
-    /// Lo que copia ⌘C (o corta ⌘X) en la dirección: lo seleccionado o, si no hay, todo.
+    /// What ⌘C copies (or ⌘X cuts) in the address bar: selection or the entire text.
     pub fn copy(&mut self, cut: bool) -> Option<String> {
         let e = self.edit.as_mut()?;
         let text = e.text.clone();
@@ -282,13 +281,13 @@ impl WebPane {
         Some(text)
     }
 
-    // ───────────────────────── Ratón ─────────────────────────
+    // ───────────────────────── Mouse ─────────────────────────
 
     fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
         self.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, h)| *h)
     }
 
-    /// Ratón encima de lo que dibuja midterm: si hay que repintar y el cursor.
+    /// Pointer movement over midterm-drawn UI: whether a redraw is needed and the cursor icon.
     pub fn mouse_move(&mut self, x: f32, y: f32) -> (bool, CursorIcon) {
         let hit = self.hit_at(x, y);
         let changed = hit != self.hover;
@@ -307,7 +306,7 @@ impl WebPane {
 
     pub fn press(&mut self, x: f32, y: f32, info: &Info) -> Intent {
         let hit = self.hit_at(x, y);
-        // Un clic fuera de la dirección deja de editarla.
+        // Clicking outside the address bar stops editing it.
         if hit != Some(Hit::Address) && self.edit.take().is_some() && hit.is_none() {
             return Intent::Page;
         }
@@ -330,14 +329,14 @@ impl WebPane {
         }
     }
 
-    // ───────────────────────── Dibujo ─────────────────────────
+    // ───────────────────────── Drawing ─────────────────────────
 
-    /// Alto de la barra.
+    /// Toolbar height.
     pub fn bar_height(ctx_cell_h: f32) -> f32 {
         (ctx_cell_h * 2.2).round()
     }
 
-    /// Dibuja la barra y, si no hay página que enseñar (un error), el aviso.
+    /// Draws the toolbar and, when there is no page to show (an error), the error notice.
     pub fn draw(&mut self, ctx: &mut Ctx, rect: Rect, focused: bool, info: &Info) {
         self.hits.clear();
         if rect.w <= 0.0 || rect.h <= 0.0 {
@@ -351,9 +350,9 @@ impl WebPane {
         let bar = Rect::new(rect.x, rect.y, rect.w, bar_h);
         self.body = Rect::new(rect.x, rect.y + bar_h, rect.w, (rect.h - bar_h).max(0.0));
         self.layout_body = self.layout_to.map(|r| Rect::new(r.x, r.y + bar_h.min(r.h), r.w, (r.h - bar_h).max(0.0)));
-        // Debajo de la página, su color (o negro por defecto mientras carga), hasta donde se ve el
-        // panel: mientras encoge (`motion::jobs`) la página ya tiene su tamaño final y no llega a
-        // los bordes, y al abrirse `WKWebView` es transparente hasta pintar la primera página.
+        // Behind the page, fill with its background color (or default black while loading) out to
+        // the visible edge of the pane: while shrinking (`motion::jobs`) the page is already at
+        // its final size and leaves a gap, and on open `WKWebView` is transparent until first paint.
         if info.error.is_none() {
             let c =
                 self.view.as_ref().filter(|v| v.shown()).and_then(|v| v.page_color()).unwrap_or(crate::web::DEFAULT_BG);
@@ -363,7 +362,7 @@ impl WebPane {
             ctx.rect(L_TERM, fill, Color(c));
         }
 
-        // La barra, con el filo de abajo del color del foco (como los paneles inteligentes).
+        // The toolbar, with a bottom edge colored by focus (matching smart panes).
         let line = s.round().max(1.0);
         ctx.rect(L_PANE_UI, bar, bg);
         let edge = if focused { theme.accent.alpha(0.7) } else { theme.border };
@@ -376,7 +375,7 @@ impl WebPane {
         let bs = (bar.h * 0.68).round();
         let by = (bar.y + (bar.h - bs) / 2.0).round();
         let gap = (2.0 * s).round();
-        // Izquierda: atrás, adelante y recargar (detener mientras carga).
+        // Left: back, forward, and reload (stop while loading).
         let mut x = bar.x + (6.0 * s).round();
         let reload = if info.loading { Icon::Close } else { Icon::Reload };
         for (hit, icon, on) in [
@@ -389,7 +388,7 @@ impl WebPane {
             self.hits.push((r, hit));
             x += bs + gap;
         }
-        // Derecha: cerrar, abrir fuera y «Apunta y pide» (Click-to-Prompt).
+        // Right: close, open externally, and Click-to-Prompt.
         let mut rx = bar.x + bar.w - bs - (6.0 * s).round();
         for (hit, icon) in [(Hit::Close, Icon::Close), (Hit::External, Icon::ExternalLink), (Hit::Pick, Icon::Bot)] {
             let r = Rect::new(rx, by, bs, bs);
@@ -409,7 +408,7 @@ impl WebPane {
             rx -= bs + gap;
         }
 
-        // La dirección.
+        // Address field.
         let mut field_right = rx + bs - gap - (4.0 * s).round();
         let field_left = x + (4.0 * s).round();
         if info.agent {
@@ -426,8 +425,8 @@ impl WebPane {
         }
     }
 
-    /// Un agente está usando la página: un punto del color de acento y, si cabe junto a la
-    /// dirección, lo que significa. Va pegado a `right`; devuelve dónde acaba lo que le queda al campo.
+    /// An agent is driving the page: an accent dot and, if space permits next to the address, its
+    /// label. Anchored to `right`; returns the right boundary left for the address field.
     fn draw_agent(&self, ctx: &mut Ctx, bar: Rect, left: f32, right: f32) -> f32 {
         let theme = ctx.theme;
         let (cw, s) = (ctx.fonts.cell_w, ctx.scale);
@@ -435,7 +434,7 @@ impl WebPane {
         let (dot, gap) = ((6.0 * s).round(), (6.0 * s).round());
         let label = t(S::WebAgentActive);
         let text = ctx.text_width_in(label, small).ceil() + gap;
-        // La dirección manda: sin sitio para unas cuantas letras, solo el punto.
+        // The address takes priority: without room for a few characters, show only the dot.
         let text = if right - left - dot - text - 2.0 * gap >= 16.0 * cw { text } else { 0.0 };
         let x = (right - text - dot - gap).round();
         let y = (bar.y + (bar.h - dot) / 2.0).round();
@@ -462,7 +461,7 @@ impl WebPane {
         if editing {
             let r = (6.0 * s).round();
             let ring = theme.accent.alpha(0.8);
-            // Un borde de un píxel: cuatro rectángulos finos (el redondeado no tiene trazo).
+            // One-pixel border: four thin rects (rounded rects have no stroke).
             let l = s.round().max(1.0);
             ctx.frame.rect(L_PANE_UI, field.x + r, field.y, field.w - 2.0 * r, l, ring);
             ctx.frame.rect(L_PANE_UI, field.x + r, field.y + field.h - l, field.w - 2.0 * r, l, ring);
@@ -485,7 +484,7 @@ impl WebPane {
                 draw_caret(ctx, left, field);
                 return;
             }
-            // Lo que cabe alrededor del cursor: se recorta por la izquierda hasta que se ve.
+            // Visible slice around the cursor: trimmed from the left until the cursor fits.
             let caret_room = 2.0 * s;
             let start = ctx.tail_start(&e.text[..e.cursor], avail - caret_room, style);
             let shown = ctx.fit(&e.text[start..], avail, style);
@@ -502,7 +501,7 @@ impl WebPane {
             return;
         }
 
-        // Sin editar: la dirección corta y, si cabe, el título de la página, más apagado.
+        // Not editing: shortened URL and, if it fits, the page title in muted text.
         let url = info.url.as_deref().map(short_url).unwrap_or_default();
         let url = ctx.fit(&url, avail, style);
         let mut x = ctx.text(L_PANE_UI, left, ty, &url, dim(theme.fg), style);
@@ -517,7 +516,7 @@ impl WebPane {
         }
     }
 
-    /// La página no se ha podido cargar: lo dice en el centro, con un botón para reintentar.
+    /// The page failed to load: show a centered message with a retry button.
     fn draw_error(&mut self, ctx: &mut Ctx, info: &Info, err: &str) {
         let theme = ctx.theme;
         let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
@@ -535,7 +534,7 @@ impl WebPane {
         let url = info.url.as_deref().map(short_url).unwrap_or_default();
         center(ctx, y, &tf(S::WebCantOpen, &[&url]), theme.fg, font::UI | font::BOLD);
         center(ctx, y + (ch * 1.6).round(), err, theme.muted, font::UI | font::SMALL);
-        // Reintentar.
+        // Retry.
         let label = t(S::WebRetry);
         let style = font::UI;
         let w = ctx.text_width_in(label, style) + 2.0 * cw;
@@ -560,7 +559,7 @@ impl Edit {
         self.cursor += s.len();
     }
 
-    /// Con todo seleccionado, borrar lo quita todo. true si lo ha hecho.
+    /// With everything selected, deleting clears the whole field. Returns `true` if handled.
     fn take_all(&mut self) -> bool {
         if !self.all {
             return false;
@@ -601,7 +600,7 @@ fn draw_caret(ctx: &mut Ctx, x: f32, field: Rect) {
     ctx.frame.rect(L_PANE_UI, x.round(), y, s.round().max(1.0), h, theme.accent);
 }
 
-/// La dirección sin lo que no aporta: `http://`, `https://` y la barra final sola.
+/// URL without redundant parts: strips `http://`, `https://`, and a bare trailing slash.
 pub fn short_url(url: &str) -> String {
     let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://")).unwrap_or(url);
     let rest = match rest.split_once('/') {
@@ -611,8 +610,9 @@ pub fn short_url(url: &str) -> String {
     rest.to_string()
 }
 
-/// Lo escrito en la barra, como dirección: `5173` y `:5173` son `localhost`, `/ruta` va al mismo
-/// servidor, un nombre con punto es una web y lo demás se busca. `None` si no hay nada.
+/// Normalizes address-bar input into a URL: `5173` and `:5173` become `localhost`, `/path`
+/// resolves against the current host, dotted hostnames become web URLs, and anything else is
+/// searched. Returns `None` if empty.
 pub fn normalize(input: &str, current: &str) -> Option<String> {
     let s = input.trim();
     if s.is_empty() {
@@ -648,7 +648,7 @@ pub fn normalize(input: &str, current: &str) -> Option<String> {
     Some(format!("https://duckduckgo.com/?q={}", encode(s)))
 }
 
-/// `esquema://servidor[:puerto]` de una dirección.
+/// `scheme://host[:port]` prefix of a URL.
 fn origin(url: &str) -> Option<&str> {
     let start = url.find("://")? + 3;
     let end = url[start..].find(['/', '?', '#']).map_or(url.len(), |i| start + i);

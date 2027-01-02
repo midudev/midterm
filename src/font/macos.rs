@@ -1,11 +1,11 @@
-//! macOS: la fuente de la interfaz es la del sistema (San Francisco), que se pide a CoreText, y
-//! las que viajan con la app se registran para este proceso.
+//! macOS: the UI font is the system font (San Francisco), requested from CoreText, and fonts
+//! bundled with the app are registered for this process.
 
 use crossfont::Size;
 
 pub const DEFAULT_FAMILIES: &[&str] = &["Hack", "Geist Mono", "JetBrains Mono", "SF Mono", "Menlo", "Monaco"];
 
-/// CoreText interpreta el tamaño como píxeles del bitmap.
+/// CoreText interprets the size as bitmap pixels.
 pub fn size(px: f32) -> Size {
     Size::new(px)
 }
@@ -14,7 +14,7 @@ pub fn register_bundled() {
     bundled::register();
 }
 
-/// Familias monoespaciadas disponibles (instaladas + la incluida), en orden alfabético.
+/// Available monospace families (installed + bundled), in alphabetical order.
 pub fn monospace_families() -> Vec<String> {
     bundled::register();
     let mut out: Vec<String> =
@@ -24,15 +24,15 @@ pub fn monospace_families() -> Vec<String> {
     out
 }
 
-/// Píxeles por punto de la pantalla principal (antes de abrir ninguna ventana).
+/// Pixels per point of the main display (before opening any window).
 pub fn main_display_scale() -> Option<f32> {
     let mode = core_graphics::display::CGDisplay::main().display_mode()?;
     let (px, pt) = (mode.pixel_width(), mode.width());
     (pt > 0).then(|| px as f32 / pt as f32)
 }
 
-/// La fuente del sistema, que no tiene nombre de familia que pedirle a crossfont: se le pide a
-/// CoreText y se rasteriza aquí, igual que hace crossfont con las demás.
+/// The system font has no family name to request from crossfont: we request it from CoreText
+/// and rasterize it here, just like crossfont does for other fonts.
 pub(super) mod system {
     use core_graphics::base::{kCGBitmapByteOrder32Host, kCGImageAlphaPremultipliedFirst, CGGlyph};
     use core_graphics::color_space::CGColorSpace;
@@ -47,12 +47,12 @@ pub(super) mod system {
     pub struct Face {
         font: CTFont,
         pub cell: Cell,
-        /// Avances precalculados para ASCII imprimible (-1.0 si no está en la fuente).
+        /// Precomputed advances for printable ASCII (-1.0 if not in the font).
         pub ascii: [f32; 128],
     }
 
     impl Face {
-        /// `px`: tamaño en píxeles físicos.
+        /// `px`: size in physical pixels.
         pub fn new(emphasized: bool, px: f32) -> Face {
             let kind = if emphasized { kCTFontEmphasizedSystemFontType } else { kCTFontSystemFontType };
             let font = new_ui_font_for_language(kind, px as f64, None);
@@ -71,7 +71,7 @@ pub(super) mod system {
             }
         }
 
-        /// Glifo de `c`, si la fuente lo tiene (los de fuera del plano básico, no).
+        /// Glyph for `c`, if the font has it (characters outside the BMP are excluded).
         fn index(&self, c: char) -> Option<CGGlyph> {
             ffi::text::glyph(&self.font, c)
         }
@@ -81,7 +81,7 @@ pub(super) mod system {
             Some(ffi::text::advance(&self.font, glyph) as f32)
         }
 
-        /// Blanco sobre negro, como crossfont: el renderer se queda con la cobertura.
+        /// White on black, like crossfont: the renderer extracts coverage.
         pub fn rasterize(&self, c: char) -> Option<RasterizedGlyph> {
             let glyph = self.index(c)?;
             let b = self.font.get_bounding_rects_for_glyphs(kCTFontDefaultOrientation, &[glyph]);
@@ -121,7 +121,7 @@ pub(super) mod system {
             cg.set_rgb_fill_color(1.0, 1.0, 1.0, 1.0);
             let origin = CGPoint::new(f64::from(-left), f64::from(descent));
             self.font.draw_glyphs(&[glyph], &[origin], cg.clone());
-            // BGRA en memoria (orden del host, alfa primero).
+            // BGRA in memory (host byte order, alpha first).
             let mut cg = cg;
             let buffer = cg.data().as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0]]).collect();
             Some(RasterizedGlyph {
@@ -137,13 +137,13 @@ pub(super) mod system {
     }
 }
 
-/// Fuentes que viajan con la app (Hack): se registran solo para este proceso,
-/// así funcionan aunque no estén instaladas en el sistema.
+/// Fonts bundled with the app (Hack): registered only for this process,
+/// so they work even if not installed system-wide.
 mod bundled {
     use std::path::PathBuf;
     use std::sync::Once;
 
-    /// `Midterm.app/Contents/Resources/fonts` o, al ejecutar con `cargo run`, `assets/fonts`.
+    /// `Midterm.app/Contents/Resources/fonts` or, when running with `cargo run`, `assets/fonts`.
     fn fonts_dir() -> Option<PathBuf> {
         let exe = std::env::current_exe().ok()?;
         let exe = exe.canonicalize().unwrap_or(exe);

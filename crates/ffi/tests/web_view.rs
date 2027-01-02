@@ -1,5 +1,5 @@
-//! Lo que una página no puede hacer con la vista del navegador, con un `WKWebView` real en una
-//! ventana (ver `web_view/macos.rs`). Solo existe en macOS: en los demás sistemas no hace nada.
+//! Verifies what a page cannot do to the browser view, using a real `WKWebView` in a window
+//! (see `web_view/macos.rs`). Only runs on macOS; does nothing on other platforms.
 
 #[cfg(target_os = "macos")]
 #[path = "web_view/macos.rs"]

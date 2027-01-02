@@ -1,10 +1,11 @@
-//! Los ficheros del proyecto para la barra lateral (la vista está en `sidebar::tree`): qué hay en
-//! cada carpeta, qué ha cambiado según git y qué ignora, y la lista entera para el buscador.
+//! Project files for the sidebar (the view lives in `sidebar::tree`): what is in each folder,
+//! what git reports as changed or ignored, and the full list for the file finder.
 //!
-//! Una carpeta que se despliega se lee al momento (`read_dir`: unos microsegundos); lo que pide
-//! git, y releer todo lo desplegado, va en otro hilo (`spawn`), y el resultado vuelve como
-//! `UserEvent::Files`. `git status` sin `--ignored` (que recorre lo ignorado: 25 veces más lento
-//! en este mismo repo) y, para lo ignorado, `git check-ignore` solo con lo que se ve.
+//! Expanding a folder reads it synchronously (`read_dir`: a few microseconds); git queries and
+//! re-reading all expanded folders run on a background thread (`spawn`), returning as
+//! `UserEvent::Files`. `git status` runs without `--ignored` (which walks ignored directories:
+//! 25x slower in this very repo), and ignored entries are checked with `git check-ignore` only
+//! for what is currently visible.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -16,9 +17,9 @@ use winit::event_loop::EventLoopProxy;
 use crate::diff::Status;
 use crate::pane::UserEvent;
 
-/// Como mucho tantas entradas por carpeta: más no se leen.
+/// Maximum number of entries read per folder; anything beyond this is skipped.
 pub const MAX_ENTRIES: usize = 5000;
-/// El buscador mira como mucho tantos ficheros (y, fuera de un repo, tantas carpetas).
+/// Maximum number of files indexed by the finder (and, outside a repo, maximum folders walked).
 const MAX_FILES: usize = 50_000;
 const MAX_WALK_DIRS: usize = 5000;
 
@@ -28,22 +29,22 @@ pub struct Entry {
     pub dir: bool,
 }
 
-/// Lo que dice git del proyecto.
+/// Git status information for the project.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Git {
     pub branch: String,
-    /// Ficheros con cambios, relativos a la raíz.
+    /// Changed files, relative to the root.
     marks: HashMap<String, Status>,
-    /// Carpetas sin seguimiento enteras (git no lista lo de dentro), con `/` al final.
+    /// Whole untracked folders (git does not list their contents), with a trailing `/`.
     dir_marks: Vec<(String, Status)>,
-    /// Carpetas con algún cambio dentro, relativas y sin `/` final.
+    /// Folders containing changes, relative and without a trailing `/`.
     dirty: HashSet<String>,
-    /// Lo ignorado de lo que se ha leído (relativo y sin `/` final).
+    /// Ignored paths among those read (relative and without a trailing `/`).
     ignored: HashSet<String>,
 }
 
 impl Git {
-    /// El cambio de `rel` (o de la carpeta sin seguimiento en la que está).
+    /// Status of `rel` (or of the untracked folder containing it).
     pub fn mark(&self, rel: &str) -> Option<Status> {
         if let Some(m) = self.marks.get(rel) {
             return Some(*m);
@@ -51,18 +52,18 @@ impl Git {
         self.dir_marks.iter().find(|(d, _)| rel.starts_with(d.as_str())).map(|(_, m)| *m)
     }
 
-    /// Hay cambios dentro de la carpeta `rel`.
+    /// Whether there are changes inside the folder `rel`.
     pub fn dirty(&self, rel: &str) -> bool {
         self.dirty.contains(rel)
     }
 
-    /// Git lo ignora (o ignora una carpeta en la que está).
+    /// Whether git ignores `rel` (or an ancestor folder containing it).
     pub fn ignored(&self, rel: &str) -> bool {
         self.ignored.contains(rel) || ancestors(rel).any(|a| self.ignored.contains(a))
     }
 }
 
-/// Las carpetas que contienen `rel`, de dentro afuera (sin la raíz).
+/// Ancestor folders containing `rel`, from innermost to outermost (excluding the root).
 fn ancestors(rel: &str) -> impl Iterator<Item = &str> {
     let mut cur = rel;
     std::iter::from_fn(move || {
@@ -72,8 +73,8 @@ fn ancestors(rel: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// La carpeta del proyecto de `cwd`: la del repositorio (la primera hacia arriba con `.git`, sin
-/// pasar de la carpeta personal) o, si no hay, `cwd`.
+/// Project root for `cwd`: the repository root (first ancestor with `.git`, not going above
+/// the home directory), or `cwd` itself if none is found.
 pub fn project_root(cwd: &Path) -> PathBuf {
     let home = crate::config::home_dir();
     for dir in cwd.ancestors() {
@@ -87,22 +88,22 @@ pub fn project_root(cwd: &Path) -> PathBuf {
     cwd.to_path_buf()
 }
 
-/// `path` es la raíz de un repositorio.
+/// Whether `path` is the root of a repository.
 pub fn is_repo(path: &Path) -> bool {
     path.join(".git").exists()
 }
 
-/// Lo que se esconde siempre: basura del sistema.
+/// Always hidden: OS clutter.
 fn hidden(name: &str) -> bool {
     name == ".DS_Store"
 }
 
-/// Primero las carpetas y luego los ficheros, cada grupo por nombre sin distinguir mayúsculas.
+/// Folders first, then files; each group sorted case-insensitively by name.
 fn sort_entries(v: &mut [Entry]) {
     crate::sort::by_cached_key(v, |e| (!e.dir, e.name.to_lowercase(), e.name.clone()));
 }
 
-/// Lo que hay en `path`, ordenado.
+/// Sorted directory listing of `path`.
 pub fn read_dir(path: &Path) -> Result<Vec<Entry>, String> {
     let rd = std::fs::read_dir(path).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
@@ -112,7 +113,7 @@ pub fn read_dir(path: &Path) -> Result<Vec<Entry>, String> {
             continue;
         }
         let dir = match e.file_type() {
-            // Un enlace a una carpeta se despliega como ella.
+            // A symlink to a folder expands just like a folder.
             Ok(t) if t.is_symlink() => std::fs::metadata(e.path()).is_ok_and(|m| m.is_dir()),
             Ok(t) => t.is_dir(),
             Err(_) => false,
@@ -126,7 +127,7 @@ pub fn read_dir(path: &Path) -> Result<Vec<Entry>, String> {
     Ok(out)
 }
 
-/// `path` relativo a `root` («» para la raíz), con `/` aunque el sistema use otra cosa.
+/// `path` relative to `root` (`""` for the root), using `/` regardless of OS separator.
 pub fn rel(root: &Path, path: &Path) -> Option<String> {
     let r = path.strip_prefix(root).ok()?;
     Some(r.to_string_lossy().replace('\\', "/"))
@@ -137,11 +138,11 @@ pub fn rel(root: &Path, path: &Path) -> Option<String> {
 fn git(root: &Path, args: &[&str], input: Option<&[u8]>) -> Option<Vec<u8>> {
     let mut cmd = crate::gitsafe::command(crate::diff::git_bin()?, root, args).ok()?;
     let out = crate::gitsafe::read(&mut cmd, input.map(<[u8]>::to_vec)).ok()?;
-    // `check-ignore` sale con 1 si nada está ignorado: también vale.
+    // `check-ignore` exits with 1 when nothing is ignored; that is also valid.
     (out.status.success() || out.status.code() == Some(1)).then_some(out.stdout)
 }
 
-/// Lee `git status --porcelain -z --branch`.
+/// Parses `git status --porcelain -z --branch`.
 fn parse_status(out: &[u8]) -> Git {
     let mut g = Git::default();
     let mut it = out.split(|&b| b == 0).filter(|r| !r.is_empty());
@@ -157,7 +158,7 @@ fn parse_status(out: &[u8]) -> Git {
         let (xy, path) = rec.split_at(3);
         let mut c = xy.chars();
         let (x, y) = (c.next().unwrap_or(' '), c.next().unwrap_or(' '));
-        // Con un renombrado, detrás va la ruta de antes.
+        // For renames/copies, the previous path follows in the next NUL-delimited record.
         if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
             it.next();
         }
@@ -183,8 +184,8 @@ fn parse_status(out: &[u8]) -> Git {
     g
 }
 
-/// La rama de la cabecera de `git status --branch`: «main...origin/main [ahead 1]», «No commits
-/// yet on main» o «HEAD (no branch)».
+/// Branch name from the `git status --branch` header: "main...origin/main [ahead 1]", "No commits
+/// yet on main", or "HEAD (no branch)".
 fn branch_of(s: &str) -> String {
     if let Some(b) = s.strip_prefix("No commits yet on ").or_else(|| s.strip_prefix("Initial commit on ")) {
         return b.trim().to_string();
@@ -193,18 +194,18 @@ fn branch_of(s: &str) -> String {
     s.split("...").next().unwrap_or(s).split(' ').next().unwrap_or("").to_string()
 }
 
-// ───────────────────────── Trabajos en otro hilo ─────────────────────────
+// ───────────────────────── Background jobs ─────────────────────────
 
-/// Lo que se pide leer en otro hilo.
+/// Work requested on a background thread.
 #[derive(Debug, PartialEq)]
 pub enum Job {
-    /// Releer estas carpetas (la raíz la primera) y lo que dice git.
+    /// Re-read these folders (root first) along with git status.
     Refresh { gen: u64, root: PathBuf, dirs: Vec<PathBuf> },
-    /// Todos los ficheros del proyecto, para el buscador.
+    /// All project files, for the file finder.
     List { gen: u64, root: PathBuf },
 }
 
-/// Lo leído.
+/// Result returned from a background job.
 #[derive(Debug)]
 pub enum Loaded {
     Refresh(Box<Snapshot>),
@@ -226,7 +227,7 @@ pub struct Snapshot {
     pub root: PathBuf,
     pub dirs: Vec<(PathBuf, Result<Vec<Entry>, String>)>,
     pub git: Option<Git>,
-    /// Lo que ha tardado (para no repetirlo demasiado a menudo si es caro).
+    /// How long the refresh took (used to throttle refreshes if expensive).
     pub took: std::time::Duration,
 }
 
@@ -254,12 +255,12 @@ fn refresh(gen: u64, root: PathBuf, dirs: Vec<PathBuf>) -> Snapshot {
         .collect();
     let git = is_repo(&root)
         .then(|| {
-            // Sin entrar en los submódulos: cada uno trae su configuración.
+            // Skip submodules: each has its own configuration.
             let args =
                 ["-c", "core.quotepath=off", "status", "--porcelain=v1", "-z", "--branch", "--ignore-submodules=dirty"];
             let out = git(&root, &args, None)?;
             let mut g = parse_status(&out);
-            // Lo ignorado, de entre lo que se ve.
+            // Check ignored status only for currently visible entries.
             let mut ask = Vec::new();
             for (d, r) in &read {
                 let (Ok(list), Some(base)) = (r, rel(&root, d)) else { continue };
@@ -290,8 +291,8 @@ fn refresh(gen: u64, root: PathBuf, dirs: Vec<PathBuf>) -> Snapshot {
     Snapshot { gen, root, dirs: read, git, took: start.elapsed() }
 }
 
-/// Todos los ficheros bajo `root`, relativos: en un repo, los que git sigue o no ignora; fuera,
-/// recorriendo carpetas (sin las ocultas ni las de dependencias) hasta un límite.
+/// All files under `root`, as relative paths: in a repo, files tracked or not ignored by git;
+/// outside a repo, walked recursively (skipping hidden and dependency folders) up to a limit.
 fn list(root: &Path) -> Vec<String> {
     if is_repo(root) {
         if let Some(out) = git(root, &["-c", "core.quotepath=off", "ls-files", "-co", "--exclude-standard", "-z"], None)
@@ -302,7 +303,7 @@ fn list(root: &Path) -> Vec<String> {
                 .take(MAX_FILES)
                 .map(|p| String::from_utf8_lossy(p).into_owned())
                 .collect();
-            // Con un conflicto, `-c` repite la ruta (una vez por cada versión).
+            // During a merge conflict, `-c` repeats the path (once per stage).
             files.dedup();
             return files;
         }
@@ -330,14 +331,14 @@ fn list(root: &Path) -> Vec<String> {
     files
 }
 
-/// Los ficheros de `files` que casan con `query`, los mejores primero (como mucho `limit`). Cuenta
-/// más casar con el nombre que con la carpeta.
+/// Files in `files` matching `query`, best first (at most `limit`). Matching the filename
+/// scores higher than matching a folder path.
 pub fn search(files: &[String], query: &str, limit: usize) -> Vec<usize> {
     if limit == 0 {
         return Vec::new();
     }
     let q = crate::palette::Fuzzy::new(query);
-    // El peor de los visibles está arriba. El índice conserva el orden original en los empates.
+    // The worst visible match sits at the top. The index preserves original order on ties.
     let mut best = BinaryHeap::with_capacity(limit.min(files.len()));
     for (i, path) in files.iter().enumerate() {
         let score = match path.rsplit_once('/') {

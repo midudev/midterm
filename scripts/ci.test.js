@@ -1,4 +1,4 @@
-// Lo que mantiene a salvo las releases y nadie nota si se rompe.
+// Safeguards that keep releases safe and go unnoticed if broken.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
@@ -17,8 +17,8 @@ const yaml = (path) => Bun.YAML.parse(readFileSync(join(root, path), "utf8"));
 const steps = (list = []) =>
   list.flatMap((s) => [s, ...steps(s?.parallel)]).filter((s) => s?.uses);
 
-// Cualquier job de main puede escribir en la caché de Actions: con lo que saliera de ahí podrían cambiar
-// los paquetes que se firman. Una acción nueva hay que mirarla y añadirla aquí.
+// Any job on main can write to the Actions cache: anything pulled from it could alter
+// signed packages. Any new action must be reviewed and added here.
 const SAFE = new Set([
   "actions/checkout",
   "actions/upload-artifact",
@@ -39,8 +39,8 @@ test("what is signed never comes from a cache", () => {
   expect(used.filter((action) => !SAFE.has(action))).toEqual([]);
 });
 
-// Lo que entra en una release sale de main y de una rama que sube el mantenedor, y se firma en una
-// etiqueta que solo él puede crear. Un pull request no puede lanzar ninguno de los dos.
+// What goes into a release comes from main and a maintainer-pushed branch, and is signed on a
+// tag only the maintainer can create. A pull request cannot trigger either workflow.
 test("only main and a release branch build, and only a tag signs", () => {
   const packages = yaml(".github/workflows/packages.yml");
   const release = yaml(".github/workflows/release.yml");
@@ -57,7 +57,7 @@ test("only main and a release branch build, and only a tag signs", () => {
   expect(secrets.sort()).toEqual(["linux-repo.yml", "release.yml"]);
 });
 
-// `grep -F` busca cada línea del nombre por separado: una copiada de las sumas firmadas bastaría.
+// `grep -F` matches each line of the name separately: one copied from the signed checksums would suffice.
 test("a package name cannot carry a signed line", () => {
   const repo = mkdtempSync(join(tmpdir(), "midterm-repo-"));
   try {

@@ -1,6 +1,6 @@
-// En navegación privada puede fallar hasta el acceso a window.localStorage.
-// Las preferencias siguen disponibles durante la sesión. Las claves de vinculación
-// se gestionan por separado en IndexedDB, nunca se guardan en este mapa.
+// In private browsing, even accessing window.localStorage can fail.
+// Preferences remain available for the session. Pairing keys are managed
+// separately in IndexedDB and are never stored in this map.
 export function preferences(storage = () => self.localStorage) {
   const pending = new Map();
   return {

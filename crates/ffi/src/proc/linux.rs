@@ -1,5 +1,5 @@
-//! Procesos y máquina en Linux: todo sale de `/proc`, con lecturas de ficheros (sin `unsafe`
-//! salvo en `background`, que necesita `pre_exec`).
+//! Linux processes and machine metrics: everything is read from `/proc` files (no `unsafe`
+//! except in `background`, which requires `pre_exec`).
 
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -16,7 +16,7 @@ fn proc_path(pid: impl std::fmt::Display, rest: &str) -> PathBuf {
     PathBuf::from(format!("/proc/{pid}/{rest}"))
 }
 
-/// Los pids de `/proc` (las carpetas con nombre numérico).
+/// PIDs in `/proc` (directories with numeric names).
 fn pids() -> impl Iterator<Item = u32> {
     std::fs::read_dir("/proc")
         .into_iter()
@@ -25,35 +25,35 @@ fn pids() -> impl Iterator<Item = u32> {
         .filter_map(|e| e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()))
 }
 
-/// Todos los procesos de la máquina.
+/// All processes on the machine.
 pub fn all_pids() -> Vec<u32> {
     pids().collect()
 }
 
-/// Los campos de `/proc/<pid>/stat` que se usan.
+/// Fields used from `/proc/<pid>/stat`.
 #[derive(Debug, PartialEq, Eq)]
 struct Stat {
     comm: String,
     state: char,
     ppid: u32,
     pgrp: i32,
-    /// Tiempo de CPU en ticks del reloj (`clock_ticks_per_second`).
+    /// CPU time in clock ticks (`clock_ticks_per_second`).
     utime: u64,
     stime: u64,
-    /// Arranque, en ticks desde que arrancó la máquina.
+    /// Start time in ticks since system boot.
     starttime: u64,
-    /// Memoria residente, en páginas.
+    /// Resident memory, in pages.
     rss: u64,
 }
 
-/// `pid (comm) state ppid pgrp …`: `comm` puede llevar espacios y paréntesis, así que se corta
-/// por el último `)`.
+/// `pid (comm) state ppid pgrp …`: `comm` may contain spaces and parentheses, so split at the
+/// last `)`.
 fn parse_stat(s: &str) -> Option<Stat> {
     let open = s.find('(')?;
     let close = s.rfind(')')?;
     let comm = s.get(open + 1..close)?.to_string();
     let f: Vec<&str> = s.get(close + 1..)?.split_whitespace().collect();
-    // `f[0]` es el campo 3 de `proc(5)` (state): el campo n está en `f[n - 3]`.
+    // `f[0]` is field 3 in `proc(5)` (state), so field `n` is at `f[n - 3]`.
     let num = |n: usize| f.get(n - 3).and_then(|v| v.parse::<u64>().ok());
     Some(Stat {
         comm,
@@ -75,7 +75,7 @@ fn ticks() -> u64 {
     rustix::param::clock_ticks_per_second().max(1)
 }
 
-/// Cuándo arrancó la máquina (`btime` de `/proc/stat`), en segundos desde 1970.
+/// System boot time (`btime` from `/proc/stat`), in seconds since the Unix epoch.
 fn boot_time() -> u64 {
     static BOOT: OnceLock<u64> = OnceLock::new();
     *BOOT.get_or_init(|| {
@@ -85,7 +85,7 @@ fn boot_time() -> u64 {
 }
 
 fn to_info(pid: impl std::fmt::Display, st: &Stat) -> Option<Info> {
-    // El dueño de la carpeta del proceso es su usuario real (efectivo, en realidad).
+    // The owner of the process directory is its user (effective UID, in fact).
     let uid = std::fs::metadata(proc_path(pid, "")).ok()?.uid();
     let hz = ticks();
     Some(Info {
@@ -98,12 +98,12 @@ fn to_info(pid: impl std::fmt::Display, st: &Stat) -> Option<Info> {
     })
 }
 
-/// Padre, usuario, estado, nombre y arranque del proceso.
+/// Parent PID, user, state, name, and start time of the process.
 pub fn info(pid: i32) -> Option<Info> {
     to_info(pid, &stat(pid)?)
 }
 
-/// El proceso, su tiempo de CPU y su memoria residente.
+/// Process info, CPU time, and resident memory.
 pub fn task(pid: i32) -> Option<Task> {
     let st = stat(pid)?;
     let info = to_info(pid, &st)?;
@@ -114,8 +114,8 @@ pub fn task(pid: i32) -> Option<Task> {
     })
 }
 
-/// Hijos directos del proceso: `task/<hilo>/children` de cada hilo y, si el núcleo no los da
-/// (`CONFIG_PROC_CHILDREN`), buscándolos por su padre.
+/// Direct children of the process: read from each thread's `task/<tid>/children`, falling back to
+/// scanning parent PIDs if the kernel does not provide it (`CONFIG_PROC_CHILDREN`).
 pub fn children(pid: u32) -> Vec<u32> {
     let tasks = std::fs::read_dir(proc_path(pid, "task"));
     let mut out = Vec::new();
@@ -132,50 +132,50 @@ pub fn children(pid: u32) -> Vec<u32> {
     out
 }
 
-/// Procesos del grupo `pgid` (como mucho 256).
+/// Processes in process group `pgid` (at most 256).
 pub fn group(pgid: i32) -> Vec<i32> {
     pids().filter(|&p| stat(p).is_some_and(|s| s.pgrp == pgid)).map(|p| p as i32).take(256).collect()
 }
 
-/// Un enlace de `/proc` a una ruta, sin el « (deleted)» que añade si ya no existe.
+/// A `/proc` symlink target path, stripping the `" (deleted)"` suffix added when unlinked.
 fn link(path: &Path) -> Option<PathBuf> {
     let target = std::fs::read_link(path).ok()?;
     let s = target.to_str()?;
     Some(PathBuf::from(s.strip_suffix(" (deleted)").unwrap_or(s)))
 }
 
-/// Ruta del ejecutable del proceso.
+/// Path to the process executable.
 pub fn path(pid: i32) -> Option<String> {
     link(&proc_path(pid, "exe")).map(|p| p.to_string_lossy().into_owned())
 }
 
-/// Carpeta de trabajo del proceso.
+/// Current working directory of the process.
 pub fn cwd(pid: i32) -> Option<PathBuf> {
     std::fs::read_link(proc_path(pid, "cwd")).ok()
 }
 
-/// Valor en kB de una línea de `/proc/<pid>/status` o `/proc/meminfo` («Nombre:  1234 kB»).
+/// Value in kB from a `/proc/<pid>/status` or `/proc/meminfo` line (`"Name:  1234 kB"`).
 fn kb(text: &str, key: &str) -> Option<u64> {
     let line = text.lines().find(|l| l.strip_prefix(key).is_some_and(|r| r.starts_with(':')))?;
     line[key.len() + 1..].split_whitespace().next()?.parse().ok()
 }
 
-/// La memoria propia del proceso: la anónima en RAM más la que está en swap, lo más parecido a
-/// la huella física de macOS (sin las bibliotecas compartidas).
+/// Private memory footprint of the process: anonymous RAM plus swap, the closest equivalent to
+/// macOS's physical footprint (excluding shared libraries).
 pub fn footprint(pid: i32) -> Option<u64> {
     let s = std::fs::read_to_string(proc_path(pid, "status")).ok()?;
     let anon = kb(&s, "RssAnon")?;
     Some((anon + kb(&s, "VmSwap").unwrap_or(0)) * 1024)
 }
 
-/// Rutas de los ficheros y carpetas abiertos por el proceso.
+/// Paths of files and directories opened by the process.
 pub fn open_files(pid: i32) -> Vec<PathBuf> {
     let fds = std::fs::read_dir(proc_path(pid, "fd"));
     let links = fds.into_iter().flatten().flatten().filter_map(|e| link(&e.path()));
     links.filter(|p| p.is_absolute()).collect()
 }
 
-/// Los inodos de los sockets del proceso (`socket:[123]` en `fd/`).
+/// Socket inodes of the process (`socket:[123]` in `fd/`).
 fn socket_inodes(pid: i32) -> HashSet<u64> {
     let fds = std::fs::read_dir(proc_path(pid, "fd"));
     let links = fds.into_iter().flatten().flatten().filter_map(|e| std::fs::read_link(e.path()).ok());
@@ -183,7 +183,7 @@ fn socket_inodes(pid: i32) -> HashSet<u64> {
     links.filter_map(inode).collect()
 }
 
-/// Una fila de `/proc/net/tcp` o `tcp6` en `LISTEN` (estado `0A`): su inodo y lo que escucha.
+/// A `/proc/net/tcp` or `tcp6` row in `LISTEN` (state `0A`): its inode and listener info.
 fn parse_tcp_line(line: &str, dual: bool) -> Option<(u64, Listener)> {
     let f: Vec<&str> = line.split_whitespace().collect();
     if f.get(3) != Some(&"0A") {
@@ -192,7 +192,7 @@ fn parse_tcp_line(line: &str, dual: bool) -> Option<(u64, Listener)> {
     let (addr, port) = f.get(1)?.split_once(':')?;
     let port = u16::from_str_radix(port, 16).ok()?;
     let inode = f.get(9)?.parse().ok()?;
-    // Cada grupo de 8 cifras es un `u32` con los bytes de la dirección en el orden de la máquina.
+    // Each 8-hex-digit group is a `u32` holding address bytes in host byte order.
     let mut bytes = Vec::with_capacity(16);
     for i in (0..addr.len()).step_by(8) {
         bytes.extend(u32::from_str_radix(addr.get(i..i + 8)?, 16).ok()?.to_ne_bytes());
@@ -205,14 +205,14 @@ fn parse_tcp_line(line: &str, dual: bool) -> Option<(u64, Listener)> {
     (port != 0).then_some((inode, Listener { port, addr, dual: addr.is_ipv6() && dual }))
 }
 
-/// Sockets TCP en `LISTEN` del proceso: sus inodos, buscados en las tablas de su red.
+/// Listening TCP sockets of the process: its socket inodes matched against its network tables.
 pub fn listening(pid: i32) -> Vec<Listener> {
     let inodes = socket_inodes(pid);
     if inodes.is_empty() {
         return Vec::new();
     }
-    // Un socket IPv6 en `::` acepta también IPv4 salvo con `bindv6only` (o `IPV6_V6ONLY`, que
-    // `/proc` no enseña).
+    // An IPv6 socket on `::` also accepts IPv4 unless `bindv6only` is set (or `IPV6_V6ONLY`,
+    // which `/proc` does not expose).
     let v6only = std::fs::read_to_string("/proc/sys/net/ipv6/bindv6only").is_ok_and(|s| s.trim() == "1");
     let mut out = Vec::new();
     for table in ["net/tcp", "net/tcp6"] {
@@ -226,7 +226,7 @@ pub fn listening(pid: i32) -> Vec<Listener> {
     out
 }
 
-/// Con qué se lanzó el proceso: el binario que corre y `argv` (de `cmdline`).
+/// Launch details of the process: the running binary and `argv` (from `cmdline`).
 pub fn args(pid: i32) -> Option<Args> {
     let raw = std::fs::read(proc_path(pid, "cmdline")).ok()?;
     let argv: Vec<String> = raw
@@ -235,7 +235,7 @@ pub fn args(pid: i32) -> Option<Args> {
         .split(|&c| c == 0)
         .map(|a| String::from_utf8_lossy(a).into_owned())
         .collect();
-    // Los hilos del núcleo y los zombis no tienen.
+    // Kernel threads and zombies have an empty cmdline.
     if raw.is_empty() {
         return None;
     }
@@ -243,11 +243,11 @@ pub fn args(pid: i32) -> Option<Args> {
     Some(Args { exec, argv })
 }
 
-/// La primera línea de `/proc/stat`: ticks de CPU de toda la máquina.
+/// First line of `/proc/stat`: system-wide CPU ticks.
 fn parse_cpu_line(s: &str) -> Option<CpuTimes> {
     let line = s.lines().find(|l| l.starts_with("cpu "))?;
     let v: Vec<u64> = line.split_whitespace().skip(1).filter_map(|x| x.parse().ok()).collect();
-    // user nice system idle iowait irq softirq steal (guest y guest_nice ya van en user y nice).
+    // user nice system idle iowait irq softirq steal (guest and guest_nice are already included in user and nice).
     let at = |i: usize| v.get(i).copied().unwrap_or(0);
     (v.len() >= 4).then(|| CpuTimes { busy: at(0) + at(1) + at(2) + at(5) + at(6) + at(7), idle: at(3) + at(4) })
 }
@@ -262,12 +262,12 @@ fn parse_meminfo(s: &str) -> Option<Memory> {
     Some(Memory { used: total.saturating_sub(available), total })
 }
 
-/// Memoria usada (la que no está disponible, `MemTotal − MemAvailable`) y total.
+/// Used memory (non-available memory, `MemTotal - MemAvailable`) and total memory.
 pub fn memory() -> Option<Memory> {
     parse_meminfo(&std::fs::read_to_string("/proc/meminfo").ok()?)
 }
 
-/// Por lo que queda disponible: menos del 10 %, aviso; menos del 5 %, crítica.
+/// Based on remaining available memory: under 10% is Warn, under 5% is Critical.
 pub fn pressure() -> Pressure {
     match memory() {
         Some(m) if m.total > 0 && (m.total - m.used) * 20 < m.total => Pressure::Critical,
@@ -276,7 +276,7 @@ pub fn pressure() -> Pressure {
     }
 }
 
-/// La carpeta de tu usuario para sockets y demás (`XDG_RUNTIME_DIR`, solo tuya y con modo 0700).
+/// Current user's runtime directory for sockets, etc. (`XDG_RUNTIME_DIR`, owned by the user with mode 0700).
 pub fn user_temp_dir() -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
     let dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
@@ -288,21 +288,21 @@ pub fn user_temp_dir() -> Option<PathBuf> {
     (!meta.file_type().is_symlink() && meta.is_dir() && meta.uid() == me && meta.mode() & 0o077 == 0).then_some(dir)
 }
 
-/// Usuario y pid de quien está al otro lado de un socket de Unix (`SO_PEERCRED`).
+/// User ID and PID of the peer on a Unix socket (`SO_PEERCRED`).
 pub fn peer(fd: BorrowedFd<'_>) -> Option<(u32, u32)> {
     let cred = rustix::net::sockopt::socket_peercred(fd).ok()?;
     let pid = cred.pid.as_raw_pid();
     (pid > 0).then_some((cred.uid.as_raw(), pid as u32))
 }
 
-/// `IOPRIO_WHO_PROCESS` y la clase inactiva (`IOPRIO_CLASS_IDLE << IOPRIO_CLASS_SHIFT`).
+/// `IOPRIO_WHO_PROCESS` and idle I/O class (`IOPRIO_CLASS_IDLE << IOPRIO_CLASS_SHIFT`).
 const IOPRIO_WHO_PROCESS: libc::c_int = 1;
 const IOPRIO_IDLE: libc::c_int = 3 << 13;
 
-/// Lo que lance `cmd` irá en segundo plano: CPU solo cuando nadie más la quiere (`SCHED_IDLE`),
-/// disco al final de la cola (clase de E/S inactiva) y, si se da, con `nice`.
+/// Runs `cmd` in the background: CPU only when idle (`SCHED_IDLE`), lowest disk priority
+/// (idle I/O class), and optional `nice` value.
 pub fn background(cmd: &mut Command, nice: Option<i32>) {
-    // SAFETY: después del fork solo se hacen llamadas al sistema sin reservar memoria.
+    // SAFETY: only async-signal-safe syscalls without allocations are called after fork.
     unsafe {
         cmd.pre_exec(move || {
             let param = libc::sched_param { sched_priority: 0 };
@@ -342,7 +342,7 @@ mod tests {
         assert_eq!(l, Listener { port: 8080, addr: IpAddr::V6(Ipv6Addr::UNSPECIFIED), dual: true });
         let lo6 = "   2: 00000000000000000000000001000000:1F90 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 556 1 0";
         assert_eq!(parse_tcp_line(lo6, true).unwrap().1.addr, IpAddr::V6(Ipv6Addr::LOCALHOST));
-        // Una conexión establecida (01) no escucha.
+        // An established connection (01) is not listening.
         let est = v4.replace(" 0A ", " 01 ");
         assert_eq!(parse_tcp_line(&est, true), None);
     }
@@ -361,8 +361,8 @@ mod tests {
         use std::io::{Read, Write};
         use std::process::Stdio;
 
-        // El PID ya existe durante exec, cuando /proc/<pid>/cmdline aún puede estar vacío.
-        // Esperar una respuesta del programa antes de leerlo y mantenerlo vivo hasta cerrar stdin.
+        // The PID already exists during exec, when `/proc/<pid>/cmdline` may still be empty.
+        // Wait for output from the child before reading it and keep it alive until stdin closes.
         let mut child =
             Command::new("/bin/cat").arg0("cat").arg("-").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         child.stdin.as_mut().unwrap().write_all(b"ok\n").unwrap();

@@ -1,6 +1,6 @@
-//! Guarda la sesión al salir (y cada poco mientras midterm está abierta, por si se cierra de
-//! golpe) y la recupera al abrir: ventanas (y su sitio en la pantalla), pestañas, paneles y lo que
-//! se veía en cada terminal. El formato y el texto de los terminales están en `crate::restore`.
+//! Save the session on exit (and periodically while midterm is open, in case of a sudden crash)
+//! and restore it on launch: windows (with screen placement), tabs, panes, and each terminal's
+//! visible screen. File format and terminal snapshots live in `crate::restore`.
 
 use super::*;
 use crate::restore::{self, BlockState, Frame, NodeState, Restored, Session, TabState, WinState};
@@ -24,11 +24,10 @@ pub(super) fn kind_of(name: &str) -> Option<Kind> {
     }
 }
 
-/// Ni se recupera ni se guarda en las medidas del banco de pruebas (cada ejecución tiene que
-/// empezar igual; `scripts/bench/lib.sh` siempre fija el tamaño), ni en una segunda midterm
-/// (`restore::owned`).
+/// Disabled during benchmark runs (every run must start identically; `scripts/bench/lib.sh` always
+/// sets the window size) and in secondary midterm instances (`restore::owned`).
 fn enabled() -> bool {
-    // Una invocación con --shell abre una sesión independiente de la habitual.
+    // An invocation with --shell opens a standalone session independent of the usual one.
     #[cfg(windows)]
     if crate::pane::windows::SHELL.get().is_some() {
         return false;
@@ -36,32 +35,31 @@ fn enabled() -> bool {
     std::env::var_os("MIDTERM_BENCH_SIZE").is_none() && restore::owned()
 }
 
-/// Cada cuánto, como mucho, se guarda la sesión con midterm abierta (si ha pasado algo).
+/// Maximum frequency for autosaving the session while midterm is running (when activity occurs).
 const AUTOSAVE_EVERY: Duration = Duration::from_secs(10);
 
-/// Autoguardado: mientras midterm está abierta, la sesión se guarda sola en cuanto pasan
-/// `AUTOSAVE_EVERY` desde que ocurrió algo (sin eventos no despierta), para que un cierre de golpe
-/// no se lleve las pestañas ni las conversaciones. Solo se vuelve a volcar lo que se ve en los
-/// terminales que han escrito algo desde la vez anterior.
+/// Autosave: while midterm is open, save the session once `AUTOSAVE_EVERY` elapses after activity
+/// (stays idle when no events occur), so an abrupt crash does not lose tabs or conversations. Only
+/// terminals that produced output since the previous save are snapshotted again.
 #[derive(Default)]
 pub(super) struct Autosave {
-    /// Cuándo toca guardar; `None` si no ha pasado nada desde la última vez.
+    /// When the next save is due; `None` if nothing has happened since the last save.
     due: Option<Instant>,
-    /// Lo que se guardó la última vez de cada terminal.
+    /// Last saved snapshot per terminal.
     shots: HashMap<usize, Shot>,
-    /// `session.toml` de la última vez, sin la hora: si sale igual no se reescribe.
+    /// Previous `session.toml` without timestamp: skip rewriting if unchanged.
     written: String,
-    /// Para dar nombres nuevos a los ficheros de los terminales: el arranque y un contador.
+    /// Run timestamp and counter used to generate unique terminal snapshot filenames.
     run: u64,
     seq: u64,
-    /// El guardado que se está escribiendo en otro hilo y el `written` que dejará.
+    /// In-flight background save thread and the `written` payload it will commit.
     writing: Option<(std::thread::JoinHandle<std::io::Result<()>>, String)>,
-    /// Este arranque está apuntado como fallido por si se cierra de golpe (ver `restore::begin`).
+    /// Current launch is marked tentative in case it crashes immediately (see `restore::begin`).
     on_trial: bool,
 }
 
 struct Shot {
-    /// `Shared::last_output` cuando se volcó: si no ha cambiado, lo de entonces sigue valiendo.
+    /// `Shared::last_output` at snapshot time: if unchanged, the previous snapshot is still valid.
     output: Option<Instant>,
     resume: bool,
     file: Option<String>,
@@ -69,7 +67,7 @@ struct Shot {
 }
 
 impl Autosave {
-    /// Recoge el guardado que estuviera en marcha; con `wait`, lo espera. false si aún sigue.
+    /// Reap an in-flight save; blocks if `wait` is true. Returns false if still running.
     fn settle(&mut self, wait: bool) -> bool {
         let Some((job, text)) = self.writing.take_if(|(job, _)| wait || job.is_finished()) else {
             return self.writing.is_none();
@@ -78,7 +76,7 @@ impl Autosave {
             Ok(()) => self.written = text,
             Err(e) => {
                 elog!("midterm: session: {e}");
-                // Lo de esta vez puede no haberse escrito: la próxima se vuelca todo otra vez.
+                // This save may not have hit disk: force a full dump next time.
                 self.shots.clear();
                 self.written.clear();
             },
@@ -86,9 +84,8 @@ impl Autosave {
         true
     }
 
-    /// Lo que se ve en el terminal `id` y sus bloques: lo de la vez anterior si no ha escrito nada
-    /// desde entonces (o si hay un programa a pantalla completa, que tapa lo de debajo); si no, se
-    /// vuelca de nuevo, a un fichero nuevo que se apunta en `fresh`.
+    /// Snapshot terminal `id` and its blocks: reuse the previous one if nothing was written since
+    /// (or if a fullscreen app is covering the screen); otherwise write a new file listed in `fresh`.
     fn shot(
         &mut self,
         id: usize,
@@ -119,19 +116,36 @@ impl Autosave {
     }
 }
 
-/// Cómo se guarda lo que se ve en cada terminal.
+/// Hands out the conversations found (whether deduced from the title, pane and id) so that none
+/// ends up in two panes.
+fn one_pane_each(mut found: Vec<(bool, usize, String)>) -> HashMap<usize, String> {
+    crate::sort::ascending(&mut found);
+    let mut used = std::collections::HashSet::new();
+    found.into_iter().filter(|(.., id)| used.insert(id.clone())).map(|(_, pane, id)| (pane, id)).collect()
+}
+
+#[test]
+fn a_codex_thread_is_resumed_in_a_single_pane() {
+    let f = |titled: bool, pane: usize, id: &str| (titled, pane, id.to_string());
+    let out = one_pane_each(vec![f(true, 1, "a"), f(true, 3, "b"), f(false, 2, "a"), f(true, 4, "b"), f(true, 5, "c")]);
+    let mut out: Vec<_> = out.iter().map(|(pane, id)| (*pane, id.as_str())).collect();
+    crate::sort::ascending(&mut out);
+    assert_eq!(out, [(2, "a"), (3, "b"), (5, "c")]);
+}
+
+/// Strategy for capturing each terminal's visible screen.
 enum Shots<'a> {
-    /// Al salir: todo, en ficheros `N.ans` de una carpeta nueva (ver `restore::save`).
+    /// On exit: dump everything into `N.ans` files in a fresh directory (see `restore::save`).
     Exit(&'a mut Vec<(String, Vec<u8>)>),
-    /// Con midterm abierta: ver `Autosave::shot`.
+    /// While running: see `Autosave::shot`.
     Live(&'a mut Autosave, &'a mut Vec<(String, Vec<u8>)>),
-    /// Nada: solo la forma (para deshacer un cierre, ver `reopenglue`).
+    /// None: layout shape only (for undo-close, see `reopenglue`).
     Bare,
 }
 
-/// Tamaño y posición para abrir una ventana donde estaba. La posición solo si la franja de arriba
-/// (la barra de pestañas) cae en alguna pantalla: si se desconectó la suya, se abre donde diga macOS.
-/// Con las pantallas dormidas macOS no lista ninguna: entonces se fía de lo guardado.
+/// Compute size and position to reopen a window where it was. Position is restored only if the top
+/// strip (tab bar) falls on an available display; if its monitor was disconnected, let macOS place
+/// it. When displays are asleep macOS reports none, so trust the saved coordinates.
 pub(super) fn place(
     el: &ActiveEventLoop,
     f: Option<Frame>,
@@ -153,9 +167,9 @@ pub(super) fn place(
 }
 
 impl App {
-    /// La sesión que hay que recuperar al abrir, si toca.
-    /// Con `restore_session = false` la sesión no vuelve, pero la barra lateral sí se abre plegada
-    /// si así se dejó: devuelve eso aparte (true: plegada).
+    /// Load the session to restore on launch, if enabled.
+    /// With `restore_session = false`, the session is not restored, but the sidebar still opens
+    /// collapsed if left that way; returned separately (true = collapsed).
     pub(super) fn session_to_restore(&mut self) -> (Option<Session>, bool) {
         if self.preserve_saved_session || !enabled() {
             return (None, false);
@@ -186,7 +200,7 @@ impl App {
         (saved.filter(|_| self.cfg.restore_session), closed)
     }
 
-    /// La ventana que se usó la última (ver `stamp`) tiene la barra lateral plegada.
+    /// Whether the most recently used window (see `stamp`) has the sidebar collapsed.
     fn front_sidebar_closed(&mut self) -> bool {
         let home = self.cur_id();
         let mut front: Option<(u64, bool)> = None;
@@ -202,7 +216,7 @@ impl App {
         front.is_some_and(|(_, closed)| closed)
     }
 
-    /// Sitio y tamaño de la ventana actual en pantalla.
+    /// Current window's position and size on screen.
     fn window_frame(&self) -> Option<Frame> {
         let g = self.gfx.as_ref()?;
         let s = g.window.scale_factor();
@@ -212,15 +226,15 @@ impl App {
         Some(Frame { x: pos.x, y: pos.y, w: size.width, h: size.height, fullscreen })
     }
 
-    /// Guarda la sesión (al salir). Las ventanas sin pestañas (la última que se ha cerrado) solo
-    /// dejan su sitio, para que la próxima se abra ahí.
+    /// Save the session on exit. Windows with no tabs (e.g. the last one closed) still record their
+    /// frame so the next launch opens there.
     pub(super) fn save_session(&mut self) {
         self.session_survived();
-        // Sin ninguna ventana no se llegó a arrancar: la sesión guardada se queda como estaba.
+        // With no window created we never finished starting: leave the saved session untouched.
         if self.preserve_saved_session || self.gfx.is_none() && self.others.is_empty() || !enabled() {
             return;
         }
-        // Los dos escriben en la misma carpeta.
+        // Both write into the same directory.
         self.autosave.settle(true);
         let mut screens = Vec::new();
         let session = if self.cfg.restore_session {
@@ -233,15 +247,15 @@ impl App {
         }
     }
 
-    /// Lo que se ha recuperado no cierra midterm de golpe.
+    /// Mark the restored session as having survived startup without crashing.
     fn session_survived(&mut self) {
         if std::mem::take(&mut self.autosave.on_trial) {
             restore::survived();
         }
     }
 
-    /// Autoguardado (ver `Autosave`), tras cada tanda de eventos: apunta que ha pasado algo y,
-    /// si ya toca, guarda. Devuelve cuándo despertar para guardar.
+    /// Autosave tick (see `Autosave`), called after each batch of events: mark activity and save
+    /// once due. Returns the next wake deadline.
     pub(super) fn autosave_tick(&mut self) -> Option<Instant> {
         let now = Instant::now();
         match self.autosave.due {
@@ -252,7 +266,7 @@ impl App {
                 if self.autosave.settle(false) {
                     self.autosave();
                 } else {
-                    // La anterior aún se está escribiendo (un disco muy lento): se deja para luego.
+                    // Previous write is still in progress (slow disk): defer to the next interval.
                     self.autosave.due = Some(now + AUTOSAVE_EVERY);
                 }
             },
@@ -272,7 +286,7 @@ impl App {
         let mut auto = std::mem::take(&mut self.autosave);
         let mut fresh = Vec::new();
         let mut session = self.collect_session(&mut Shots::Live(&mut auto, &mut fresh));
-        // Los terminales que ya no están.
+        // Drop snapshots for closed terminals.
         let live: std::collections::HashSet<usize> = self.panes.keys().copied().collect();
         auto.shots.retain(|id, _| live.contains(id));
         session.saved = 0;
@@ -291,13 +305,15 @@ impl App {
         self.autosave = auto;
     }
 
-    /// La sesión como está ahora: ventanas, pestañas y paneles (lo que se ve en cada terminal,
-    /// según `shots`).
+    /// Snapshot the current session: windows, tabs, and panes (capturing terminal screens per
+    /// `shots`).
     fn collect_session(&mut self, shots: &mut Shots) -> Session {
         let mut session = Session::new();
         let mut wins: Vec<(u64, WinState)> = Vec::new();
         let mut last: Option<(u64, Frame)> = None;
         let home = self.cur_id();
+        // While midterm is open, wait for none: a missing one is recorded next time.
+        let codex = self.codex_threads(!matches!(shots, Shots::Live(..)));
         for id in self.window_ids() {
             self.switch_to(id);
             let frame = self.window_frame();
@@ -307,13 +323,13 @@ impl App {
             if self.tabs.is_empty() {
                 continue;
             }
-            // Las pestañas que aún enseñan la pantalla de inicio no tienen nada que recuperar.
+            // Tabs still showing only the start screen have nothing to restore.
             let keep: Vec<usize> = (0..self.tabs.len()).filter(|&i| !self.home_only_tab(i)).collect();
             if keep.is_empty() {
                 continue;
             }
             let active = keep.iter().rposition(|&i| i <= self.active).unwrap_or(0);
-            let tabs = keep.iter().map(|&i| self.save_tab(i, shots)).collect();
+            let tabs = keep.iter().map(|&i| self.save_tab(i, &codex, shots)).collect();
             let sidebar = self.sidebar.chosen.unwrap_or(0.0);
             let sidebar_closed = !self.sidebar.open;
             wins.push((self.stamp, WinState { frame, zoom: self.zoom, sidebar, sidebar_closed, active, tabs }));
@@ -328,28 +344,56 @@ impl App {
         session
     }
 
-    /// La forma de la pestaña `ti` (con `only`, la de ese panel solo), sin lo que se ve en los
-    /// terminales: eso se toma al soltarlos (ver `reopenglue`).
+    /// Capture the shape of tab `ti` (or just pane `only`), without terminal screen contents:
+    /// those are captured when dropped (see `reopenglue`).
     pub(super) fn tab_shape(&self, ti: usize, only: Option<usize>) -> TabState {
+        let codex = self.codex_threads(true);
         match only {
-            None => self.save_tab(ti, &mut Shots::Bare),
+            None => self.save_tab(ti, &codex, &mut Shots::Bare),
             Some(id) => {
                 let mut nodes = Vec::new();
-                self.save_node(&Node::leaf(id), &mut nodes, &mut Vec::new(), &mut Shots::Bare);
+                self.save_node(&Node::leaf(id), &mut nodes, &mut Vec::new(), &codex, &mut Shots::Bare);
                 TabState { nodes, ..Default::default() }
             },
         }
     }
 
-    fn save_tab(&self, i: usize, shots: &mut Shots) -> TabState {
+    /// The conversation of each pane running Codex, across all windows, if known. Each one goes to a
+    /// single pane: the one where Codex reported it before one where it is deduced from the title.
+    /// Those that need a lookup are looked up right away (`wait`) or on another thread, for the
+    /// next time.
+    pub(super) fn codex_threads(&self, wait: bool) -> HashMap<usize, String> {
+        use crate::codexresume::Thread;
+        let mut found = Vec::new();
+        let mut asks = Vec::new();
+        for (&pane, p) in &self.panes {
+            match p.codex_thread(wait) {
+                Thread::Told(id) => found.push((false, pane, id)),
+                Thread::Titled(id) => found.push((true, pane, id)),
+                Thread::Ask(asked, query) => asks.push((pane, asked, query)),
+                Thread::Unknown => {},
+            }
+        }
+        if !asks.is_empty() {
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                for (pane, asked, query) in asks {
+                    let _ = proxy.send_event(UserEvent::CodexThread(pane, asked, query.run()));
+                }
+            });
+        }
+        one_pane_each(found)
+    }
+
+    fn save_tab(&self, i: usize, codex: &HashMap<usize, String>, shots: &mut Shots) -> TabState {
         let tab = &self.tabs[i];
         let mut nodes = Vec::new();
         let mut leaves = Vec::new();
-        self.save_node(&tab.root, &mut nodes, &mut leaves, shots);
+        self.save_node(&tab.root, &mut nodes, &mut leaves, codex, shots);
         let mut floats = Vec::new();
         for f in &tab.root.floats {
             let mut one = Vec::new();
-            self.save_node(&Node::leaf(f.id), &mut one, &mut leaves, shots);
+            self.save_node(&Node::leaf(f.id), &mut one, &mut leaves, codex, shots);
             floats.push(restore::FloatState {
                 node: one.pop().unwrap_or_default(),
                 size: [f.size.0, f.size.1],
@@ -364,7 +408,14 @@ impl App {
         TabState { focused: at(tab.focused).unwrap_or(0), maximized: tab.maximized.and_then(at), floats, nodes }
     }
 
-    fn save_node(&self, n: &Node, nodes: &mut Vec<NodeState>, leaves: &mut Vec<usize>, shots: &mut Shots) {
+    fn save_node(
+        &self,
+        n: &Node,
+        nodes: &mut Vec<NodeState>,
+        leaves: &mut Vec<usize>,
+        codex: &HashMap<usize, String>,
+        shots: &mut Shots,
+    ) {
         match n {
             Node::Split { horizontal, ratio, a, b } => {
                 nodes.push(NodeState {
@@ -373,8 +424,8 @@ impl App {
                     ratio: *ratio,
                     ..Default::default()
                 });
-                self.save_node(a, nodes, leaves, shots);
-                self.save_node(b, nodes, leaves, shots);
+                self.save_node(a, nodes, leaves, codex, shots);
+                self.save_node(b, nodes, leaves, codex, shots);
             },
             Node::Leaf { id, folded } => {
                 leaves.push(*id);
@@ -390,8 +441,8 @@ impl App {
                     {
                         st.profile.clone_from(&p.profile);
                     }
-                    st.claude = restore::claude_session(&p.foreground_pids());
-                    let resume = st.claude.is_some();
+                    st.set_conversation(p.agent, &p.foreground_pids(), codex.get(id));
+                    let resume = st.resume().is_some();
                     let shot = match shots {
                         Shots::Exit(screens) => {
                             let (screen, blocks) = restore::capture(&mut p.shared.lock(), resume);
@@ -414,9 +465,8 @@ impl App {
         }
     }
 
-    /// Abre las ventanas de la sesión, de la más antigua a la que estaba delante (que queda
-    /// delante y como actual). La primera ya está abierta, en su sitio (ver `resumed`). Devuelve
-    /// false si no ha vuelto ninguna pestaña.
+    /// Open saved session windows from oldest to frontmost (leaving the frontmost active). The
+    /// first window is already open in place (see `resumed`). Returns false if no tabs were restored.
     pub(super) fn restore_windows(&mut self, el: &ActiveEventLoop, s: Session) -> bool {
         let mut any = false;
         for (i, w) in s.windows.iter().enumerate() {
@@ -432,8 +482,8 @@ impl App {
                 self.restore_tab(t, s.saved);
             }
             if self.tabs.is_empty() {
-                // Una ventana sin nada se suelta en `reap_windows` (la primera, si no vuelve nada
-                // en ninguna, se queda para la pestaña nueva de siempre).
+                // An empty window is reaped in `reap_windows` (if nothing restores in any window,
+                // the first one stays open for the default new tab).
                 continue;
             }
             any = true;
@@ -454,8 +504,8 @@ impl App {
         }
     }
 
-    /// Vuelve a montar una pestaña: el árbol con ids nuevos y cada terminal abierto ya con el
-    /// tamaño que tendrá, con lo que da `restored` para su hoja (lo que se veía en él).
+    /// Rebuild a tab: recreate the tree with fresh ids and spawn each terminal at its target size,
+    /// seeded with the screen content returned by `restored` for its leaf.
     pub(super) fn build_tab(&mut self, t: &TabState, restored: &mut dyn FnMut(&NodeState) -> Restored) -> Option<Tab> {
         let mut leaves = Vec::new();
         let mut root = self.build_node(&mut t.nodes.iter(), &mut leaves)?;
@@ -480,7 +530,7 @@ impl App {
         let mut terms = 0;
         for &(id, n) in &leaves {
             let ok = match kind_of(&n.kind) {
-                // La página no se carga (ni WebKit) hasta que el panel se vea.
+                // Don't load the page (or initialize WebKit) until the pane is actually shown.
                 None if n.kind == "web" => {
                     let url = n.url.clone().unwrap_or_else(|| "about:blank".into());
                     self.webs.insert(id, crate::webpane::WebPane::new(url));
@@ -491,9 +541,12 @@ impl App {
                     true
                 },
                 None => {
+                    // Folded, not even two letters would fit, and then zsh does not use its line editor:
+                    // it would never run the command that resumes the agent. With midterm open, folding
+                    // does not shrink it either.
                     let dims = rects
                         .iter()
-                        .find(|(i, _)| *i == id)
+                        .find(|(i, _)| *i == id && !n.folded)
                         .map_or(Dims { cols: 80, rows: 24 }, |(_, r)| self.dims_for(*r));
                     let cwd = n.cwd.as_ref().map(PathBuf::from);
                     #[cfg(windows)]
@@ -522,7 +575,7 @@ impl App {
         let mut ids = Vec::new();
         root.panes(&mut ids);
         ids.extend(floats.iter().map(|f| f.id));
-        // Sin terminales, los paneles inteligentes no se quedan solos (como `close_orphan_tab`).
+        // Without terminals, smart/web panes do not stay alone (matching `close_orphan_tab`).
         if terms == 0 {
             for id in ids {
                 self.smart.remove(&id);
@@ -535,7 +588,7 @@ impl App {
         Some(Tab::new(crate::layout::Root { tree: root, floats }, focused, maximized))
     }
 
-    /// Un nodo del árbol guardado (en preorden) con ids nuevos; apunta cada hoja en `leaves`.
+    /// Rebuild one node from the saved preorder tree with fresh ids, recording each leaf in `leaves`.
     fn build_node<'a>(
         &mut self,
         it: &mut std::slice::Iter<'a, NodeState>,
@@ -548,7 +601,7 @@ impl App {
             let ratio = if n.ratio.is_finite() { n.ratio.clamp(0.02, 0.98) } else { 0.5 };
             return Some(Node::Split { horizontal: n.horizontal, ratio, a: Box::new(a), b: Box::new(b) });
         }
-        // El panel de agentes de sesiones anteriores: ahora están en la barra lateral.
+        // Legacy agents pane from older sessions: agents now live in the sidebar.
         if n.kind != "term" && n.kind != "web" && kind_of(&n.kind).is_none() || n.kind == "agents" {
             return None;
         }
@@ -558,9 +611,9 @@ impl App {
         Some(Node::Leaf { id, folded: n.folded })
     }
 
-    /// Lo que recibe el terminal nuevo: lo que se veía, con un aviso tenue debajo de cuándo es, y
-    /// la conversación de Claude Code que hay que reanudar (empieza por espacio: no va al historial).
-    /// El aviso va en un bloque propio, sin comando: si no, contaría como salida del último.
+    /// Payload for a restored terminal: its saved screen with a subtle timestamp banner below, plus
+    /// any agent resume command (leading space keeps it out of shell history). The banner sits in
+    /// its own commandless block so it does not count as output of the last command.
     fn restored(n: &NodeState, saved: u64) -> Restored {
         let mut screen = n.screen.as_deref().map(restore::read_screen).unwrap_or_default();
         let mut blocks = n.blocks.clone();
@@ -570,7 +623,6 @@ impl App {
             let text = i18n::tf(S::SessionRestored, &[&when]);
             banner = Some(restore::add_banner(&mut screen, &mut blocks, &text));
         }
-        let run = n.claude.as_deref().filter(|id| restore::valid_id(id)).map(|id| format!(" claude --resume {id}"));
-        Restored { screen, blocks, run, banner }
+        Restored { screen, blocks, run: n.resume(), banner }
     }
 }

@@ -1,8 +1,8 @@
-//! Temas incluidos y apariencia del sistema (para `theme = "system"`).
+//! Built-in themes and system appearance (for `theme = "system"`).
 //!
-//! Los temas propios de midterm son `Theme::dark()` y `Theme::light()` (config.rs);
-//! aquí están el resto. Los colores de la interfaz (pestañas, bordes, acento…) se
-//! derivan de la paleta de cada tema.
+//! midterm's own themes are `Theme::dark()` and `Theme::light()` (config.rs);
+//! the rest live here. UI colors (tabs, borders, accent…) are derived from
+//! each theme's palette.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -10,7 +10,7 @@ use crate::config::{Color, Theme};
 
 static SYSTEM_DARK: AtomicBool = AtomicBool::new(true);
 
-/// Apariencia de macOS (la actualiza la ventana al arrancar y en cada cambio).
+/// macOS appearance (updated by the window on startup and on every change).
 pub fn set_system_dark(dark: bool) {
     SYSTEM_DARK.store(dark, Ordering::Relaxed);
 }
@@ -19,7 +19,7 @@ pub fn system_dark() -> bool {
     SYSTEM_DARK.load(Ordering::Relaxed)
 }
 
-/// (valor en config.toml, nombre visible), en el orden en que salen en Preferencias.
+/// (value in config.toml, display name), in the order shown in Preferences.
 pub const THEMES: &[(&str, &str)] = &[
     ("system", "System (light or dark)"),
     ("dark", "Dark"),
@@ -39,7 +39,7 @@ pub fn label(id: &str) -> String {
     THEMES.iter().find(|(i, _)| *i == key).map(|(i, l)| display(i, l).to_string()).unwrap_or_else(|| id.to_string())
 }
 
-/// Nombre visible de una entrada de `THEMES`: los genéricos se traducen, los propios no.
+/// Display name for an entry in `THEMES`: generic ones are translated, named ones are not.
 pub fn display(id: &str, name: &'static str) -> &'static str {
     use crate::i18n::{t, S};
     match id {
@@ -59,7 +59,7 @@ fn normalize(id: &str) -> String {
     }
 }
 
-/// Tema base para un nombre (sin aplicar `[colors]`). Un nombre desconocido usa el oscuro.
+/// Base theme for a name (without applying `[colors]`). Unknown names fall back to dark.
 pub fn base(id: &str) -> Theme {
     match normalize(id).as_str() {
         "light" => Theme::light(),
@@ -81,7 +81,7 @@ struct Scheme {
 
 fn build(s: &Scheme) -> Theme {
     let h = |x: &str| Color::hex(x).unwrap_or(Color::rgb(255, 0, 255));
-    // Parte de un tema propio para heredar cualquier campo que no se fije aquí.
+    // Start from a built-in theme to inherit any field not set here.
     let mut t = if s.dark { Theme::dark() } else { Theme::light() };
     t.dark = s.dark;
     t.bg = h(s.bg);
@@ -216,7 +216,7 @@ mod tests {
                 assert!(s.ansi.iter().all(|c| Color::hex(c).is_some()), "{id}");
             }
         }
-        // Cada esquema está en la lista visible.
+        // Every scheme is in the visible list.
         assert!(SCHEMES.iter().all(|s| THEMES.iter().any(|(id, _)| *id == s.id)));
     }
 

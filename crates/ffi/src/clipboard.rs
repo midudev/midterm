@@ -1,7 +1,7 @@
-//! El portapapeles de Linux: en Wayland usa `wl-paste`/`wl-copy` si están disponibles (proceso
-//! propio con su conexión Wayland, que se puede matar al vencer `PASTE_WAIT`) y, si no,
-//! `copypasta`, que usa el `wl_display` de winit y lo mantiene abierto mientras lo necesite. En
-//! X11, `x11-clipboard`.
+//! Linux clipboard: on Wayland uses `wl-paste`/`wl-copy` when available (a separate process with
+//! its own Wayland connection that can be killed if `PASTE_WAIT` expires); otherwise falls back to
+//! `copypasta`, which borrows winit's `wl_display` and keeps it open as long as needed. On X11,
+//! uses `x11-clipboard`.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -12,18 +12,18 @@ use copypasta::ClipboardProvider;
 use platform::output_within;
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 
-/// Lo más que espera pegar al programa dueño del portapapeles.
+/// Maximum time to wait on the clipboard owner when pasting.
 const PASTE_WAIT: Duration = Duration::from_secs(2);
 
 enum Backend {
-    /// Proceso externo (`wl-paste`/`wl-copy`): conexión Wayland independiente, sin prestar `wl_display`.
+    /// External process (`wl-paste`/`wl-copy`): independent Wayland connection, no `wl_display` borrow.
     WlClipboard,
-    /// `copypasta` (`smithay-clipboard` en Wayland o `x11-clipboard` en X11).
+    /// `copypasta` (`smithay-clipboard` on Wayland or `x11-clipboard` on X11).
     Provider(Arc<Mutex<Board>>),
 }
 
-/// Se sueltan en este orden: el portapapeles cierra su hilo antes de que se pueda cerrar la
-/// conexión que usa. Si hay una lectura colgada al salir, los dos se quedan con ella.
+/// Dropped in declaration order: the clipboard joins its thread before its display connection can
+/// close. If a read is stuck on exit, both stay alive with it.
 struct Board {
     provider: Box<dyn ClipboardProvider>,
     _display: Option<Box<dyn Send>>,
@@ -40,18 +40,18 @@ fn has_exe(name: &str) -> bool {
 }
 
 impl Clipboard {
-    /// El portapapeles del servidor gráfico de `display`. `None` si no se puede abrir.
+    /// Clipboard for `display`'s display server. Returns `None` if it cannot be opened.
     ///
-    /// `display` tiene que mantener abierta la conexión mientras exista, también cuando ya ha
-    /// acabado el bucle de eventos: en Wayland, `smithay-clipboard` la usa desde otro hilo.
+    /// `display` must keep the connection open as long as it is alive, even after the event loop
+    /// ends: on Wayland, `smithay-clipboard` uses it from another thread.
     pub fn new(display: impl HasDisplayHandle + Send + 'static) -> Option<Clipboard> {
         match display.display_handle().ok()?.as_raw() {
             RawDisplayHandle::Wayland(h) => {
                 if has_exe("wl-paste") && has_exe("wl-copy") {
                     return Some(Clipboard(Backend::WlClipboard));
                 }
-                // SAFETY: `h.display` es el `wl_display` de `display`, que va en el mismo `Board` y se
-                // suelta después que el portapapeles (y que su hilo, al que espera).
+                // SAFETY: `h.display` is `display`'s `wl_display`, stored in the same `Board` and
+                // dropped after the clipboard (and its thread, which it joins).
                 let (_, clipboard) =
                     unsafe { copypasta::wayland_clipboard::create_clipboards_from_external(h.display.as_ptr()) };
                 Some(Self::provider(clipboard, Some(Box::new(display))))
@@ -67,16 +67,16 @@ impl Clipboard {
         Clipboard(Backend::Provider(Arc::new(Mutex::new(Board { provider: Box::new(provider), _display: display }))))
     }
 
-    /// El texto del portapapeles, si llega en `PASTE_WAIT`.
+    /// Clipboard text, if received within `PASTE_WAIT`.
     pub fn get(&mut self) -> Option<String> {
         match &mut self.0 {
             Backend::WlClipboard => {
-                // Cualquier tipo de texto: con una imagen copiada, sin esto la traería entera.
+                // Any text MIME type: without this, a copied image would be fetched in full.
                 let out = output_within(Command::new("wl-paste").args(["--no-newline", "--type", "text"]), PASTE_WAIT)?;
                 String::from_utf8(out).ok()
             },
             Backend::Provider(board) => {
-                // Ocupado con una lectura anterior que no ha acabado.
+                // Busy with a previous read that hasn't finished yet.
                 if board.try_lock().is_err() {
                     return None;
                 }
@@ -94,14 +94,14 @@ impl Clipboard {
         }
     }
 
-    /// Copia `text` (si una lectura colgada no lo tiene ocupado).
+    /// Copies `text` (unless a stalled read is currently holding the lock).
     pub fn set(&mut self, text: &str) {
         match &mut self.0 {
             Backend::WlClipboard => {
                 if let Ok(mut child) =
                     Command::new("wl-copy").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
                 {
-                    // En otro hilo: con mucho texto, escribir espera a que `wl-copy` lo lea.
+                    // On another thread: for large payloads, writing blocks until `wl-copy` reads it.
                     let text = text.to_string();
                     let _ = std::thread::Builder::new().name("wl-copy".into()).stack_size(64 * 1024).spawn(move || {
                         if let Some(mut stdin) = child.stdin.take() {
@@ -125,7 +125,7 @@ mod tests {
     use super::*;
     use std::time::Instant;
 
-    /// Un portapapeles que no responde hasta que se le deja, y apunta en qué orden se suelta todo.
+    /// A clipboard that blocks until released and records the drop order.
     struct Slow(mpsc::Receiver<()>, mpsc::Sender<&'static str>);
     struct Display(mpsc::Sender<&'static str>);
 
@@ -157,7 +157,7 @@ mod tests {
         let (tx, dropped) = mpsc::channel();
         let mut board = Clipboard::provider(Slow(wait, tx.clone()), Some(Box::new(Display(tx))));
         assert_eq!(board.get(), None);
-        // Al salir con la lectura a medias no se espera, pero tampoco se cierra nada bajo ella.
+        // Dropping while a read is in flight does not block, nor does it close the display underneath it.
         let start = Instant::now();
         drop(board);
         assert!(start.elapsed() < Duration::from_secs(1));

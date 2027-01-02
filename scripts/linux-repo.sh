@@ -1,30 +1,31 @@
 #!/usr/bin/env bash
-# Los repositorios de midterm para apt, dnf/zypper y pacman, firmados y listos para servirlos tal
-# cual (en https://pkg.midudev.com/midterm, un bucket R2). Lo usan los workflows de .github:
+# Signed midterm repositories for apt, dnf/zypper, and pacman, ready to be served as-is
+# (at https://pkg.midudev.com/midterm, an R2 bucket). Used by the workflows in .github:
 #
-#   scripts/linux-repo.sh sign DIST          firma los .rpm de DIST y les pone su .sig a los de Arch
-#   scripts/linux-repo.sh checksums DIST     las sumas de DIST (SHA256SUMS) y su firma (.asc)
-#   scripts/linux-repo.sh update DIST REPO   comprueba DIST con sus sumas firmadas, mete sus
-#                                            paquetes en REPO (la copia del bucket), quita los de
-#                                            versiones viejas y rehace los índices
-#   scripts/linux-repo.sh verify REPO        que cada paquete de REPO esté en unas sumas firmadas
+#   scripts/linux-repo.sh sign DIST          signs .rpm files in DIST and creates .sig files for Arch
+#   scripts/linux-repo.sh checksums DIST     generates DIST checksums (SHA256SUMS) and signature (.asc)
+#   scripts/linux-repo.sh update DIST REPO   verifies DIST against its signed checksums, adds its
+#                                            packages to REPO (bucket copy), prunes old versions,
+#                                            and rebuilds the indexes
+#   scripts/linux-repo.sh verify REPO        checks that every package in REPO is in signed checksums
 #
-# Salvo para `verify`, la clave privada tiene que estar en gpg (los workflows la importan del secreto
-# PACKAGES_SIGNING_KEY); se elige por la huella de assets/linux/midterm.asc. Necesita gpg,
-# apt-ftparchive, createrepo_c, rpmsign y repo-add; en Ubuntu 24.04: apt install apt-utils
-# createrepo-c rpm pacman-package-manager makepkg libarchive-tools zstd (repo-add usa lo de makepkg).
+# Except for `verify`, the private key must be in gpg (workflows import it from the
+# PACKAGES_SIGNING_KEY secret); it is selected by the fingerprint of assets/linux/midterm.asc.
+# Requires gpg, apt-ftparchive, createrepo_c, rpmsign, and repo-add; on Ubuntu 24.04:
+# apt install apt-utils createrepo-c rpm pacman-package-manager makepkg libarchive-tools zstd
+# (repo-add relies on makepkg).
 #
-# Lo que queda en REPO:
-#   midterm.asc, midterm.gpg               la clave pública (en texto y para el keyring de apt)
+# Layout of REPO:
+#   midterm.asc, midterm.gpg               public key (ASCII-armored and dearmored for apt keyring)
 #   deb/dists/stable/…, deb/pool/main/     apt: deb …/deb stable main
-#   rpm/midterm.repo, rpm/<arq>/           dnf y zypper: baseurl …/rpm/$basearch
-#   arch/<arq>/midterm.db                  pacman: Server = …/arch/$arch
-#   sums/<id>.SHA256SUMS(.asc)             las sumas firmadas de cada release (ver `verify`)
+#   rpm/midterm.repo, rpm/<arch>/          dnf and zypper: baseurl …/rpm/$basearch
+#   arch/<arch>/midterm.db                 pacman: Server = …/arch/$arch
+#   sums/<id>.SHA256SUMS(.asc)             signed checksums for each release (see `verify`)
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-KEY_FILE=${KEY_FILE:-$ROOT/assets/linux/midterm.asc}   # otra solo para probar el script
+KEY_FILE=${KEY_FILE:-$ROOT/assets/linux/midterm.asc}   # override only when testing the script
 BASE_URL=${BASE_URL:-https://pkg.midudev.com/midterm}
-KEEP=${KEEP:-3}   # versiones que se quedan, para poder volver a una anterior
+KEEP=${KEEP:-3}   # versions to retain so users can roll back
 if [[ ${1:-} != verify ]]; then
   FPR=$(gpg --batch --with-colons --show-keys "$KEY_FILE" | awk -F: '/^fpr/ && !seen++ {print $10}')
   [[ -n "$FPR" ]] && gpg --batch --list-secret-keys "$FPR" >/dev/null 2>&1 ||
@@ -33,13 +34,13 @@ fi
 
 gpg_sign() { gpg --batch --yes --quiet --local-user "$FPR" "$@"; }
 
-# La clave pública en el formato de gpgv, para comprobar firmas sin el anillo de gpg.
+# Public key in gpgv format, to verify signatures without the gpg keyring.
 KEYRING=$(mktemp)
 trap 'rm -f "$KEYRING"' EXIT
 gpg --batch --yes --dearmor --output "$KEYRING" "$KEY_FILE"
 
-# Las sumas de todo DIST (SHA256SUMS) y su firma (SHA256SUMS.asc): con ellas se comprueba lo que
-# se baja de la release, y `update` no indexa nada que no esté en unas sumas firmadas.
+# Checksums for all of DIST (SHA256SUMS) and their signature (SHA256SUMS.asc): used to verify
+# release downloads, and `update` refuses to index anything not listed in signed checksums.
 checksums() {
   local dist=$1
   (
@@ -50,19 +51,20 @@ checksums() {
   )
 }
 
-# Los paquetes de un directorio (de forma recursiva, delimitados por NUL).
+# Packages in a directory (recursively, NUL-delimited).
 packages() { find "$1" -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.pkg.tar.zst' \) -print0; }
 
-# Lo que hay donde van los paquetes (por NUL), quitando los índices, que `update` rehace.
+# Everything under the package directories (NUL-delimited), excluding indexes rebuilt by `update`.
 pool_files() {
   find "$1" -type f ! -path '*/repodata/*' \
     ! -name midterm.db ! -name midterm.db.sig ! -name midterm.files ! -name midterm.files.sig -print0
 }
 
-# Que todo lo que hay donde van los paquetes de REPO (y ningún subdirectorio/symlink inesperado)
-# esté en unas sumas firmadas de REPO/sums: uno colado en el bucket (con su token, sin la clave de
-# firma) no llega a los índices firmados, aunque se esconda en un subdirectorio de pool/ o rpm/.
-# Se mira todo y no solo .deb, .rpm y .pkg.tar.zst: apt-ftparchive indexa también .udeb y .ddeb.
+# Ensure everything in REPO's package directories (and no unexpected subdirectory/symlink) is
+# listed in signed checksums under REPO/sums: a file sneaked into the bucket (with a bucket token,
+# without the signing key) never reaches the signed indexes, even hidden inside a subdirectory of
+# pool/ or rpm/. Everything is checked, not only .deb, .rpm, and .pkg.tar.zst: apt-ftparchive also
+# indexes .udeb and .ddeb.
 verify() {
   local repo=$1 f sum known dir a
   known=$(mktemp)
@@ -73,7 +75,7 @@ verify() {
       { echo "Las sumas $f no tienen una firma válida" >&2; rm -f "$known"; exit 1; }
     cat -- "$f" >>"$known"
   done
-  # Comprobar recursivamente cualquier fichero o enlace simbólico bajo deb/pool, rpm/ y arch/.
+  # Recursively check every file or symlink under deb/pool, rpm/, and arch/.
   for dir in "$repo/deb/pool" "$repo/rpm/x86_64" "$repo/rpm/aarch64" "$repo/arch/x86_64" "$repo/arch/aarch64"; do
     [ -d "$dir" ] || continue
     if [ -n "$(find "$dir" -type l -print -quit 2>/dev/null)" ]; then
@@ -82,8 +84,8 @@ verify() {
       exit 1
     fi
     while IFS= read -r -d '' f; do
-      # `grep -F` busca cada línea por separado: con un salto en el nombre bastaría con que una de
-      # ellas estuviera en las sumas.
+      # `grep -F` matches each line separately: a newline in the filename would let a match on
+      # just one line pass the checksum check.
       [[ ${f##*/} != *[!A-Za-z0-9._+~-]* ]] ||
         { printf 'Nombre no permitido: %q\n' "$f" >&2; rm -f "$known"; exit 1; }
       sum=$(sha256sum -- "$f" | cut -d' ' -f1)
@@ -91,7 +93,7 @@ verify() {
         { echo "$f no está en ninguna suma firmada" >&2; rm -f "$known"; exit 1; }
     done < <(pool_files "$dir")
   done
-  # No permitir subdirectorios inesperados en deb/pool/main, rpm/<arch> (salvo repodata) ni arch/<arch>.
+  # Disallow unexpected subdirectories in deb/pool/main, rpm/<arch> (except repodata), and arch/<arch>.
   if [ -d "$repo/deb/pool" ] && [ -n "$(find "$repo/deb/pool" -mindepth 1 -type d ! -path "$repo/deb/pool/main" -print -quit 2>/dev/null)" ]; then
     echo "Subdirectorio inesperado en $repo/deb/pool" >&2
     rm -f "$known"
@@ -112,7 +114,7 @@ verify() {
   rm -f "$known"
 }
 
-# Firma con la clave de assets/linux/midterm.asc lo que lo necesita en DIST, y lo comprueba.
+# Sign everything in DIST that requires a signature using assets/linux/midterm.asc, and verify it.
 sign() (
   local dist=$1 f
   local check
@@ -120,7 +122,7 @@ sign() (
   trap 'rm -rf "$check"' EXIT
   rpmkeys --root "$check" --import "$KEY_FILE"
   for f in "$dist"/*.rpm; do
-    # El rpm de Debian y Ubuntu busca gpg2, que ya no existe.
+    # Debian and Ubuntu's rpm looks for gpg2, which no longer exists.
     GPG_TTY='' rpmsign --addsign --define "__gpg $(command -v gpg)" --define "_gpg_name $FPR" \
       --define "_gpg_sign_cmd_extra_args --batch" "$f" >/dev/null
     grep -q 'digests signatures OK' <<<"$(rpmkeys --root "$check" --checksig "$f")" ||
@@ -131,7 +133,7 @@ sign() (
   done
 )
 
-# Deja en DIR las KEEP versiones más nuevas de lo que case con GLOB (con su .sig, si hay).
+# Keep the KEEP newest versions matching GLOB in DIR (along with their .sig, if any).
 prune() {
   local dir=$1 glob=$2 f
   find "$dir" -maxdepth 1 -name "$glob" -printf '%f\n' | sort -V | head -n -"$KEEP" |
@@ -140,7 +142,7 @@ prune() {
 
 update() {
   local dist=$1 repo=$2 a f id
-  # Lo que llega de la release: sus sumas firmadas, y cada paquete en ellas y con su suma.
+  # Inputs from the release: its signed checksums, and every package listed and matching its hash.
   gpgv --quiet --keyring "$KEYRING" "$dist/SHA256SUMS.asc" "$dist/SHA256SUMS" 2>/dev/null ||
     { echo "$dist/SHA256SUMS no tiene una firma válida" >&2; exit 1; }
   while IFS= read -r -d '' f; do
@@ -156,7 +158,7 @@ update() {
   mkdir -p "$repo/deb/pool/main"
   for a in x86_64 aarch64; do mkdir -p "$repo/rpm/$a" "$repo/arch/$a"; done
 
-  # Paquetes nuevos, y fuera los viejos.
+  # Add new packages and prune old ones.
   cp -- "$dist"/*.deb "$repo/deb/pool/main/"
   prune "$repo/deb/pool/main" '*_amd64.deb'
   prune "$repo/deb/pool/main" '*_arm64.deb'
@@ -168,13 +170,13 @@ update() {
   done
   verify "$repo"
 
-  # apt: un Packages por arquitectura, sin comprimir (los .gz se los quedaría la caché de
-  # Cloudflare), con copia por su suma en by-hash (apt la pide así y no ve nunca un Packages que no
-  # cuadre con su InRelease mientras se sube), y el Release firmado de las dos formas.
+  # apt: one uncompressed Packages file per arch (Cloudflare would cache .gz files), with
+  # hash-addressed copies under by-hash (apt fetches them that way and never sees a Packages file
+  # mismatched with InRelease mid-upload), plus Release signed both inline and detached.
   (
     cd "$repo/deb"
-    # De los índices de antes solo quedan las copias por su suma: un Packages.xz colado en el bucket
-    # acabaría en el Release firmado.
+    # From previous indexes keep only the by-hash copies: a stray Packages.xz planted in the bucket
+    # would otherwise end up in the signed Release.
     if [ -d dists ]; then
       find dists ! -type d ! -regex '.*/by-hash/[A-Za-z0-9]*/[0-9a-f]*' -delete
     fi
@@ -196,10 +198,10 @@ update() {
     gpg_sign --armor --detach-sign --output dists/stable/Release.gpg dists/stable/Release
   )
 
-  # dnf y zypper: un repositorio por arquitectura ($basearch), con repomd.xml firmado.
+  # dnf and zypper: one repository per architecture ($basearch), with signed repomd.xml.
   for a in x86_64 aarch64; do
     createrepo_c --quiet --no-database --general-compress-type=gz "$repo/rpm/$a"
-    # createrepo_c deja los índices de antes: fuera los que ya no nombra repomd.xml.
+    # createrepo_c leaves older indexes behind: remove any no longer referenced by repomd.xml.
     for f in "$repo/rpm/$a/repodata/"*; do
       case "${f##*/}" in repomd.xml | repomd.xml.asc) continue ;; esac
       grep -q "href=\"repodata/${f##*/}\"" "$repo/rpm/$a/repodata/repomd.xml" || rm -f -- "$f"
@@ -216,7 +218,7 @@ repo_gpgcheck=1
 gpgkey=$BASE_URL/midterm.asc
 EOF
 
-  # pacman: la base de datos con el paquete más nuevo, como ficheros (no enlaces) y firmada.
+  # pacman: database containing the newest package, stored as plain files (not symlinks) and signed.
   for a in x86_64 aarch64; do
     (
       cd "$repo/arch/$a"
@@ -234,7 +236,7 @@ EOF
   cp -- "$KEY_FILE" "$repo/midterm.asc"
   gpg --batch --yes --dearmor --output "$repo/midterm.gpg" "$KEY_FILE"
 
-  # Que las firmas cuadren con la clave pública que se sirve.
+  # Verify that all signatures match the served public key.
   gpgv --quiet --keyring "$repo/midterm.gpg" "$repo/deb/dists/stable/InRelease" 2>/dev/null
   for a in x86_64 aarch64; do
     gpgv --quiet --keyring "$repo/midterm.gpg" "$repo/rpm/$a/repodata/repomd.xml.asc" "$repo/rpm/$a/repodata/repomd.xml" 2>/dev/null

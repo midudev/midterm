@@ -1,6 +1,6 @@
-//! Linux: `notify-send` (libnotify), que entienden GNOME, KDE y los demás escritorios. Con una
-//! acción por defecto y `--wait`, pulsar el aviso trae midterm con el panel. En WSL no hay quien
-//! los enseñe en Linux: van a Windows, con PowerShell (sin respuesta al pulsarlos).
+//! Linux: `notify-send` (libnotify), understood by GNOME, KDE, and other desktops. With a default
+//! action and `--wait`, clicking the notification focuses midterm on that pane. On WSL there is no
+//! Linux notification daemon: notifications go to Windows via PowerShell (without click handling).
 
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
@@ -13,9 +13,10 @@ enum Via {
     Windows,
 }
 
-/// Avisos mostrados de cada panel (su número para el servidor de avisos), para poder quitarlos.
+/// Notifications currently shown per pane (their notification server IDs), so they can be
+/// dismissed.
 static SHOWN: Mutex<Vec<(usize, u32)>> = Mutex::new(Vec::new());
-/// Límite de subprocesos concurrentes, además del de avisos por panel (ver `super::send`).
+/// Cap on concurrent subprocesses, in addition to the per-pane rate limit (see `super::send`).
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 const MAX_IN_FLIGHT: usize = 4;
 
@@ -41,7 +42,7 @@ pub fn init() -> bool {
     via().is_some()
 }
 
-/// En Linux no hay permiso que pedir.
+/// Linux requires no notification permission prompt.
 pub fn request_permission() {}
 
 pub fn send(pane: usize, title: &str, body: &str) {
@@ -81,7 +82,7 @@ pub fn send(pane: usize, title: &str, body: &str) {
     }
 }
 
-/// Lanza `notify-send` y espera a que se cierre el aviso: si se pulsa, dice la acción.
+/// Spawns `notify-send` and waits for the notification to close: if clicked, outputs the action.
 fn notify_send(pane: usize, title: &str, body: &str) {
     let body = markup_escape(body);
     let child = Command::new("notify-send")
@@ -114,7 +115,7 @@ fn notify_send(pane: usize, title: &str, body: &str) {
     if let Some(n) = id {
         forget(n);
     } else if !ok {
-        // Un libnotify antiguo (sin acciones ni `--wait`): el aviso, sin más.
+        // Older libnotify (without actions or `--wait`): send a plain notification.
         let _ = Command::new("notify-send").args(["--app-name=Midterm", "--icon=midterm", "--", title, &body]).status();
     }
 }
@@ -130,14 +131,15 @@ fn forget(id: u32) {
     SHOWN.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, n)| *n != id);
 }
 
-/// El cuerpo de los avisos admite un poco de HTML: lo que escriben los agentes va tal cual.
+/// Notification bodies support basic HTML markup: escape agent output so it renders verbatim.
 fn markup_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-/// Un aviso de Windows desde WSL. El título y el texto van en variables de entorno (WSL las pasa
-/// a Windows si están en `WSLENV`), así no hay que escaparlos para PowerShell. El identificador
-/// es el de PowerShell, que Windows ya conoce: uno inventado no se enseñaría.
+/// Sends a Windows toast notification from WSL. Title and body are passed via environment
+/// variables (WSL forwards them to Windows when listed in `WSLENV`), avoiding PowerShell
+/// escaping. Uses PowerShell's AppUserModelID, which Windows already recognizes (a custom one
+/// would not display).
 fn windows_toast(title: &str, body: &str) {
     const SCRIPT: &str = r#"
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
@@ -160,14 +162,15 @@ $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell
         .status();
 }
 
-/// `WSLENV` con el título y el texto. Windows Terminal la deja acabada en `:`
-/// (`WT_SESSION:WT_PROFILE_ID:`): sin entradas vacías.
+/// Builds `WSLENV` including the title and body. Windows Terminal leaves a trailing `:`
+/// (`WT_SESSION:WT_PROFILE_ID:`): avoid empty entries.
 fn wslenv(current: &str) -> String {
     let ours = ["MIDTERM_TITLE/u", "MIDTERM_BODY/u"];
     current.split(':').filter(|v| !v.is_empty()).chain(ours).collect::<Vec<_>>().join(":")
 }
 
-/// Quita los avisos del panel que sigan a la vista (ya lo estás viendo). En Windows se quedan.
+/// Dismisses any visible notifications for `pane` (you are already viewing it). On Windows they
+/// remain.
 pub fn clear(pane: usize) {
     let ids: Vec<u32> = {
         let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());

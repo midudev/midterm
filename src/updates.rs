@@ -1,15 +1,15 @@
-//! Agentes al día: cada pocas horas, en un hilo aparte, se lanza la orden con la que cada agente
-//! instalado se actualiza a sí mismo (`claude update`, `codex update`…), uno detrás de otro y con
-//! la prioridad de segundo plano de macOS. Cada agente sabe cómo se instaló (su instalador, npm,
-//! Homebrew…), así que midterm no tiene que averiguarlo.
+//! Keep agents up to date: every few hours, on a separate thread, runs each installed agent's
+//! self-update command (`claude update`, `codex update`…), one after another at macOS background
+//! priority. Each agent knows how it was installed (its installer, npm, Homebrew…), so midterm
+//! does not need to figure it out.
 //!
-//! Lo que dice cada orden queda en `agent-updates.log` (en la carpeta de datos), que hace también
-//! de marca de tiempo: reiniciar la app o tener varias abiertas no repite la ronda.
+//! Command output goes to `agent-updates.log` (in the data directory), which also serves as a
+//! timestamp: restarting the app or having multiple instances open will not repeat the round.
 //!
-//! Tras cada orden se mira la versión (`--version`) y se compara con la de la ronda anterior, que
-//! se guarda en `agent-versions.json`: así también se nota cuando el agente se ha puesto al día él
-//! solo (Claude Code lo hace). Si ha subido, se leen sus notas de la versión en GitHub y la App
-//! lo cuenta con un aviso (`Updated`).
+//! After each command, `--version` is checked and compared against the previous round saved in
+//! `agent-versions.json`: this also catches agents that self-updated on their own (Claude Code
+//! does). If the version increased, its release notes are fetched from GitHub and the app shows
+//! a notification (`Updated`).
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -26,31 +26,31 @@ use crate::agents::Agent;
 use crate::config::{self, Config};
 use crate::pane::UserEvent;
 
-/// Cada cuánto se buscan versiones nuevas.
+/// How often to check for new versions.
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
-/// Cada cuánto se mira si toca (y si la opción sigue encendida).
+/// How often to check whether a run is due (and whether the option is still enabled).
 const CHECK: Duration = Duration::from_secs(60 * 60);
-/// Espera tras abrir la app antes de la primera vez, para no competir con el arranque.
+/// Delay after opening the app before the first check, to avoid competing with startup.
 const FIRST: Duration = Duration::from_secs(60);
-/// Plazo de cada orden: alguna baja más de 200 MB.
+/// Per-command timeout: some download more than 200 MB.
 const TIMEOUT: Duration = Duration::from_secs(5 * 60);
-/// Plazo de `--version`.
+/// Timeout for `--version`.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(20);
-/// El agente de prueba termina en milisegundos. Para los reales se evitan despertares frecuentes.
+/// The test agent finishes in milliseconds. For real ones, avoid frequent wakeups.
 const POLL: Duration = Duration::from_millis(if cfg!(test) { 2 } else { 250 });
 
-/// Cómo se actualiza un agente y dónde publica lo que trae cada versión.
+/// How an agent updates itself and where it publishes release notes.
 struct Updater {
-    /// Ejecutable y argumentos de la orden (de su `--help`).
+    /// Executable and command arguments (from its `--help`).
     bin: &'static str,
     args: &'static [&'static str],
     agent: Agent,
-    /// Repositorio de GitHub con sus releases y el prefijo de sus etiquetas (`rust-v0.171.0`).
+    /// GitHub repository with its releases and tag prefix (`rust-v0.171.0`).
     notes: Option<(&'static str, &'static str)>,
 }
 
-/// No están los que no tienen orden propia: Gemini y Qwen se actualizan solos al abrirse, y
-/// `mmx update` (MiniMax) solo dice que se use npm.
+/// Agents without their own update command are excluded: Gemini and Qwen self-update on launch,
+/// and `mmx update` (MiniMax) just tells you to use npm.
 const UPDATERS: &[Updater] = &[
     Updater { bin: "claude", args: &["update"], agent: Agent::Claude, notes: Some(("anthropics/claude-code", "v")) },
     Updater { bin: "codex", args: &["update"], agent: Agent::Codex, notes: Some(("openai/codex", "rust-v")) },
@@ -69,7 +69,7 @@ const UPDATERS: &[Updater] = &[
     Updater { bin: "goose", args: &["update"], agent: Agent::Goose, notes: Some(("aaif-goose/goose", "v")) },
     Updater { bin: "pi", args: &["update"], agent: Agent::Pi, notes: Some(("earendil-works/pi", "v")) },
     Updater { bin: "hermes", args: &["update"], agent: Agent::Hermes, notes: Some(("NousResearch/hermes-agent", "v")) },
-    // Sin reiniciar su servicio de fondo (gateway): la versión nueva entra al volver a arrancarlo.
+    // Without restarting its background service (gateway): the new version takes effect on next start.
     Updater {
         bin: "openclaw",
         args: &["update", "--no-restart"],
@@ -78,16 +78,16 @@ const UPDATERS: &[Updater] = &[
     },
 ];
 
-/// Un agente que ha subido de versión desde la ronda anterior, con lo que trae.
+/// An agent whose version increased since the previous round, along with its release notes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Updated {
     pub agent: Agent,
     pub from: String,
     pub to: String,
-    /// Las novedades, una por cambio y en texto plano, de la versión más nueva a la más vieja.
-    /// Vacía si el agente no las publica o no se han podido leer.
+    /// Release highlights, one per change in plain text, from newest version to oldest.
+    /// Empty if the agent does not publish them or they could not be fetched.
     pub notes: Vec<String>,
-    /// La página con las notas completas.
+    /// The page with the full release notes.
     pub url: Option<String>,
 }
 
@@ -99,8 +99,8 @@ fn versions_path() -> PathBuf {
     config::data_dir().join("agent-versions.json")
 }
 
-// La preferencia en memoria también cuenta si se desactiva y falla la escritura
-// del fichero. Otra instancia puede haberla desactivado en disco mientras tanto.
+// The in-memory preference also counts if it is disabled and writing the file fails.
+// Another instance may have disabled it on disk in the meantime.
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
 pub fn set_enabled(value: bool) {
@@ -111,7 +111,7 @@ fn enabled() -> bool {
     ENABLED.load(Ordering::Acquire) && Config::load().0.update_agents
 }
 
-/// Pone en marcha el hilo. En el banco de pruebas no: allí no se toca lo instalado.
+/// Starts the background thread. Skipped in benchmarks so installed tools are untouched.
 pub fn start(proxy: EventLoopProxy<UserEvent>, initial: bool) {
     if cfg!(feature = "bench") {
         return;
@@ -140,23 +140,23 @@ fn run_if_due(log: &Path) -> Vec<Updated> {
     run(log, &versions_path(), enabled)
 }
 
-/// ¿Ha pasado `EVERY` desde la última ronda (la última vez que se escribió el registro)?
+/// Has `EVERY` elapsed since the last round (the last time the log was written)?
 fn due(log: &Path, now: SystemTime) -> bool {
     let last = std::fs::metadata(log).and_then(|m| m.modified()).ok();
     last.is_none_or(|t| now.duration_since(t).unwrap_or_default() >= EVERY)
 }
 
-/// Una ronda: actualiza, de uno en uno, los agentes que estén instalados. Devuelve los que han
-/// subido de versión desde la última vez, ya con sus notas.
+/// One round: updates installed agents one by one. Returns those whose version increased since
+/// last time, along with their release notes.
 fn run(log: &Path, versions: &Path, enabled: impl Fn() -> bool) -> Vec<Updated> {
     let dirs = crate::home::bin_dirs();
-    // La app abierta desde el Dock no tiene el PATH de la shell, y hay órdenes que tiran de npm,
-    // brew o curl.
+    // When launched from the Dock the app lacks the shell PATH, and some commands rely on npm,
+    // brew, or curl.
     let path = crate::home::agent_path(&dirs);
     let home = config::home_dir();
     let installed: Vec<(&Updater, PathBuf)> = UPDATERS
         .iter()
-        // Solo los que has usado: un `goose` o un `pi` del PATH puede ser otro programa.
+        // Only agents the user has used: a `goose` or `pi` on PATH could be a different program.
         .filter(|u| crate::usage::has_profile(u.agent, &home, |name| std::env::var_os(name)))
         .filter_map(|u| {
             let exe = crate::home::find_bin(&dirs, u.bin)?;
@@ -176,8 +176,8 @@ fn run(log: &Path, versions: &Path, enabled: impl Fn() -> bool) -> Vec<Updated> 
         .collect()
 }
 
-/// Actualiza los agentes de `installed` y apunta sus versiones en `versions`. Devuelve los que han
-/// subido desde la ronda anterior: de cuál a cuál.
+/// Updates the agents in `installed` and records their versions in `versions`. Returns those
+/// whose version increased since the previous round: from which version to which.
 fn round<'a>(
     log: &Path,
     versions: &Path,
@@ -200,7 +200,7 @@ fn round<'a>(
         if !enabled() {
             break;
         }
-        // La primera vez no hay con qué comparar: se mira antes de actualizar.
+        // On the first run there is nothing to compare against: check before updating.
         let before = known.get(u.bin).cloned().or_else(|| version(exe, path, dir));
         if !enabled() {
             break;
@@ -236,7 +236,7 @@ fn save_versions(path: &Path, known: &BTreeMap<String, String>) {
     }
 }
 
-/// La versión instalada, de lo que dice `--version` (que pasa por un fichero de `dir`).
+/// The installed version, parsed from `--version` (redirected through a file in `dir`).
 fn version(exe: &Path, path: &std::ffi::OsStr, dir: &Path) -> Option<String> {
     let mut out = tempfile::tempfile_in(dir).ok()?;
     exec(exe, &["--version"], path, &out, VERSION_TIMEOUT);
@@ -246,7 +246,7 @@ fn version(exe: &Path, path: &std::ffi::OsStr, dir: &Path) -> Option<String> {
     parse_version(&text)
 }
 
-/// El primer número con puntos que no va pegado a una palabra (`codex-cli 0.171.0`,
+/// The first dotted number not attached to a word (`codex-cli 0.171.0`,
 /// `opencode v2.3.2`, `2026.08.11-e8db854`).
 fn parse_version(s: &str) -> Option<String> {
     let b = s.as_bytes();
@@ -273,17 +273,17 @@ fn parse_version(s: &str) -> Option<String> {
     None
 }
 
-/// Las partes numéricas de una versión, para compararlas.
+/// Numeric parts of a version string, for comparison.
 fn parts(v: &str) -> Vec<u64> {
     v.split('.').map(|p| p.parse().unwrap_or(0)).collect()
 }
 
-/// ¿`a` es posterior a `b`?
+/// Is `a` newer than `b`?
 fn newer(a: &str, b: &str) -> bool {
     parts(a) > parts(b)
 }
 
-/// Lanza una orden con su salida a `out` y espera a que acabe (o al plazo).
+/// Runs a command with output redirected to `out` and waits for it to finish (or time out).
 fn exec(exe: &Path, args: &[&str], path: &std::ffi::OsStr, out: &File, timeout: Duration) -> String {
     let (Ok(stdout), Ok(stderr)) = (out.try_clone(), out.try_clone()) else {
         return "no se pudo abrir el registro".into();
@@ -292,13 +292,13 @@ fn exec(exe: &Path, args: &[&str], path: &std::ffi::OsStr, out: &File, timeout: 
     cmd.args(args)
         .current_dir(config::home_dir())
         .env("PATH", path)
-        // Sin terminal ni entrada: ninguna puede pararse a preguntar.
+        // No terminal or stdin: no command can stop and prompt.
         .env("NO_COLOR", "1")
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr);
-    // Prioridad de segundo plano de macOS (CPU, disco y red al mínimo) y, por si lo que lance
-    // no la hereda, también la de siempre. En pruebas no se frena (ya se prueba en `ffi::proc`).
+    // macOS background priority (minimal CPU, disk, and network) and standard nice value in case
+    // child processes do not inherit it. Not throttled in tests (already tested in `ffi::proc`).
     #[cfg(not(test))]
     let spawned = crate::os::ChildGroup::spawn_background(&mut cmd, Some(10));
     #[cfg(test)]
@@ -312,16 +312,16 @@ fn exec(exe: &Path, args: &[&str], path: &std::ffi::OsStr, out: &File, timeout: 
             Err(_) => break,
         }
     }
-    // El hijo tiene su propio grupo y aún no se ha recogido, así que su ID no se ha podido
-    // reutilizar.
+    // The child has its own process group and has not been reaped yet, so its ID cannot have been
+    // reused.
     group.terminate(&mut child);
     "cortada por tardar demasiado".into()
 }
 
-// ───────────────────────── Notas de la versión ─────────────────────────
+// ───────────────────────── Release notes ─────────────────────────
 
-/// Lo que traen las versiones de `from` (sin ella) a `to` según las releases de GitHub de `repo`,
-/// y la página donde leerlo entero. Sin red, sin notas y con la lista de releases.
+/// Changes in versions from `from` (exclusive) to `to` from GitHub releases for `repo`, and the
+/// page where the full notes can be read. Offline: no notes and the releases list URL.
 fn release_notes(repo: &str, prefix: &str, from: &str, to: &str) -> (Vec<String>, Option<String>) {
     let fallback = format!("https://github.com/{repo}/releases");
     let url = format!("https://api.github.com/repos/{repo}/releases?per_page=30");
@@ -348,8 +348,8 @@ fn release_notes(repo: &str, prefix: &str, from: &str, to: &str) -> (Vec<String>
     (notes, Some(url))
 }
 
-/// Las releases (versión, notas, página) entre `from` (sin ella) y `to`, de la más nueva a la
-/// más vieja. Fuera las de prueba (`-alpha`, `-nightly`…) y las de otros paquetes del repositorio.
+/// Releases (version, notes, URL) between `from` (exclusive) and `to`, newest to oldest.
+/// Excludes prereleases (`-alpha`, `-nightly`…) and tags for other packages in the repo.
 fn pick_releases(list: &Value, prefix: &str, from: &str, to: &str) -> Vec<(String, String, String)> {
     let mut out: Vec<(String, String, String)> = list
         .as_array()
@@ -374,8 +374,8 @@ fn pick_releases(list: &Value, prefix: &str, from: &str, to: &str) -> Vec<(Strin
     out
 }
 
-/// Los cambios de unas notas en Markdown, en texto plano: los puntos de primer nivel. Se para en
-/// la lista de PR («Changelog») y se salta lo interno («Chores»). Sin puntos, los párrafos.
+/// Changes from Markdown release notes in plain text: top-level bullet items. Stops at the PR
+/// list ("Changelog") and skips internal sections ("Chores"). Falls back to paragraphs if no bullets.
 fn bullets(body: &str) -> Vec<String> {
     let mut items = Vec::new();
     let mut prose = Vec::new();
@@ -413,7 +413,7 @@ fn bullets(body: &str) -> Vec<String> {
     }
 }
 
-/// Markdown en línea a texto: enlaces a su texto, sin negritas ni comillas de código.
+/// Inline Markdown to plain text: links to their text, stripping bold and backticks.
 fn plain(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -428,8 +428,8 @@ fn plain(s: &str) -> String {
     out.replace("**", "").replace('`', "").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Quita a un cambio lo que solo sirve en GitHub: los números de PR del final («(#62106)»,
-/// «#13684») y, en las notas de changesets, el PR, el commit y el «Thanks @x! -» del principio.
+/// Strips GitHub-only noise from a changelog item: trailing PR numbers ("(#62106)", "#13684")
+/// and, in changeset notes, leading PR, commit hash, and "Thanks @x! -".
 fn clean_item(s: &str) -> String {
     let is_ref = |w: &str| {
         let w = w.trim_matches(|c| c == ',' || c == '(' || c == ')');
@@ -437,7 +437,7 @@ fn clean_item(s: &str) -> String {
         n.is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
     };
     let mut words: Vec<&str> = s.split(' ').collect();
-    // Delante: «#5191 7baee3c Thanks @x! - Texto».
+    // Leading: "#5191 7baee3c Thanks @x! - Text".
     let hash = |w: &str| {
         (7..=40).contains(&w.len()) && w.chars().all(|c| c.is_ascii_hexdigit()) && w.chars().any(|c| c.is_ascii_digit())
     };
@@ -452,7 +452,7 @@ fn clean_item(s: &str) -> String {
     if words.first() == Some(&"-") {
         words.remove(0);
     }
-    // Detrás: «(#61352, #61888)», «(owner/repo#1)» o «#13684».
+    // Trailing: "(#61352, #61888)", "(owner/repo#1)", or "#13684".
     if let Some(i) = words.iter().rposition(|w| w.starts_with('(')) {
         if words.last().is_some_and(|w| w.ends_with(')')) && words[i..].iter().all(|w| is_ref(w)) {
             words.truncate(i);
@@ -562,8 +562,8 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Una ronda con un `claude` falso: la primera vez compara con lo de antes de actualizar, luego
-    /// con la ronda anterior (también si se ha actualizado él solo entre medias).
+    /// A round with a fake `claude`: the first run compares against before the update, subsequent
+    /// runs against the previous round (including if it self-updated in between).
     #[test]
     #[cfg(unix)]
     fn notices_new_versions() {
@@ -608,7 +608,7 @@ esac
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Lee de verdad las notas de una versión: `cargo test updates::tests::notes -- --ignored`.
+    /// Fetches real release notes: `cargo test updates::tests::notes -- --ignored`.
     #[test]
     #[ignore]
     fn notes() {
@@ -617,7 +617,7 @@ esac
         assert!(!notes.is_empty());
     }
 
-    /// Actualiza de verdad los agentes instalados: `cargo test updates::tests::real -- --ignored`.
+    /// Actually updates installed agents: `cargo test updates::tests::real -- --ignored`.
     #[test]
     #[ignore]
     fn real() {

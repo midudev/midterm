@@ -1,13 +1,13 @@
-# midterm — integración con bash (4.4 o posterior).
-# Marca el inicio de cada prompt y el principio/fin de cada comando (OSC 133), lo que permite
-# los bloques: navegar entre comandos, copiar su salida y ver cuáles han fallado. Es lo mismo que
-# hace midterm.zsh, sin el prompt propio ni las sugerencias (que necesitan el editor de zsh).
+# midterm — bash integration (4.4 or later).
+# Marks the start of each prompt and the start/end of each command (OSC 133), enabling blocks:
+# navigating between commands, copying their output, and seeing which ones failed. Same as
+# midterm.zsh, without the custom prompt or suggestions (which require zsh's line editor).
 #
-# midterm la carga sola: lanza `bash --posix -l` con `ENV` apuntando aquí. En modo POSIX bash
-# solo lee `ENV`, así que este fichero sale del modo POSIX y carga tus ficheros de siempre, como
-# lo haría bash (con `--init-file`, el bash de Debian y Ubuntu leería además /etc/bash.bashrc por
-# su cuenta y /etc/profile lo cargaría otra vez). También se puede cargar a mano desde ~/.bashrc.
-# Si usas otra terminal no hace nada (solo emite secuencias que se ignoran).
+# midterm loads this automatically: it launches `bash --posix -l` with `ENV` pointing here. In
+# POSIX mode bash only reads `ENV`, so this file leaves POSIX mode and sources your usual startup
+# files just as bash would (with `--init-file`, Debian/Ubuntu bash would also read /etc/bash.bashrc
+# on its own and /etc/profile would load it again). Can also be sourced manually from ~/.bashrc.
+# In another terminal it does nothing (only emits sequences that are ignored).
 
 if [[ -n "${MIDTERM_BASH_INJECT-}" ]]; then
   builtin unset ENV MIDTERM_BASH_INJECT
@@ -17,13 +17,13 @@ if [[ -n "${MIDTERM_BASH_INJECT-}" ]]; then
   fi
   builtin set +o posix
   builtin shopt -u inherit_errexit 2>/dev/null
-  # En modo POSIX el historial por defecto es ~/.sh_history: midterm pasa el de bash y aquí deja
-  # de exportarlo, como si nadie lo hubiera tocado.
+  # In POSIX mode the default history file is ~/.sh_history: midterm passes bash's default and
+  # unexports it here, as if nobody had touched it.
   if [[ -n "${MIDTERM_BASH_UNEXPORT_HISTFILE-}" ]]; then
     builtin export -n HISTFILE
     builtin unset MIDTERM_BASH_UNEXPORT_HISTFILE
   fi
-  # Lo que leería bash (`run_startup_files` en su código).
+  # What bash itself would read (`run_startup_files` in its source).
   if builtin shopt -q login_shell; then
     [[ -r /etc/profile ]] && builtin source /etc/profile
     for _midterm_f in ~/.bash_profile ~/.bash_login ~/.profile; do
@@ -33,7 +33,7 @@ if [[ -n "${MIDTERM_BASH_INJECT-}" ]]; then
       fi
     done
   else
-    # El bashrc del sistema cambia de sitio según la distribución.
+    # The system bashrc location varies by distribution.
     for _midterm_f in /etc/bash.bashrc /etc/bash/bashrc /etc/bashrc; do
       if [[ -r $_midterm_f ]]; then
         builtin source "$_midterm_f"
@@ -47,32 +47,32 @@ fi
 
 [[ $- == *i* ]] || return 0
 [[ -n "${_MIDTERM_LOADED-}" ]] && return 0
-# PS0 y la expansión `@P` llegaron en bash 4.4 (el de macOS es el 3.2).
+# PS0 and `@P` expansion were added in bash 4.4 (macOS ships 3.2).
 (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )) || return 0
 _MIDTERM_LOADED=1
-# La clave con la que midterm reconoce las órdenes de esta shell (`133;C;k=…`): sin exportar,
-# para que lo que se ejecute no la vea.
+# Key midterm uses to recognize commands from this shell (`133;C;k=…`): kept unexported so
+# executed programs cannot see it.
 _midterm_k=${MIDTERM_KEY-}
 builtin unset MIDTERM_KEY
 
-# ¿Se ha ejecutado algo desde el último prompt? Lo marca PS0, que solo se pinta antes de
-# ejecutar una orden (no con una línea vacía): una expansión de parámetros en el índice de un
-# array asigna en la propia shell, sin abrir otra.
+# Has anything run since the last prompt? Marked by PS0, which only expands before running a
+# command (not on an empty line): parameter expansion inside an array index assigns in the
+# current shell without spawning a subshell.
 _midterm_ran=0
-# El número de historial que tendrá la próxima orden: si después no ha cambiado, no se guardó
-# (`HISTCONTROL=ignorespace`, `HISTIGNORE`, historial apagado).
+# History number the next command will get: if it hasn't changed afterward, the command was not
+# saved (`HISTCONTROL=ignorespace`, `HISTIGNORE`, or history disabled).
 _midterm_hc=$HISTCMD
 _midterm_nohist=0
 _midterm_b=$'\[\e]133;B\a\]'
 
-# La orden que escribe midterm al abrir un agente desde la pantalla de inicio no es tuya: llega
-# precedida de una tecla privada (CSI 7717 ~) que la saca del historial.
+# The command midterm types when opening an agent from the home screen isn't yours: it arrives
+# preceded by a private key sequence (CSI 7717 ~) that keeps it out of history.
 _midterm_nohist_line() {
   _midterm_nohist=1
 }
 
-# Primero de PROMPT_COMMAND: recoge el código de salida antes de que otros lo pisen, y lo deja
-# igual para ellos.
+# First in PROMPT_COMMAND: capture the exit code before other hooks overwrite it, and preserve it
+# for them.
 _midterm_precmd_first() {
   local ret=$?
   if (( _midterm_ran )); then
@@ -86,9 +86,9 @@ _midterm_precmd_first() {
   return "$ret"
 }
 
-# La orden tal cual, para la marca: los caracteres de control (un salto de línea, un tabulador) y
-# el propio % van como %XX. Cambiarlos por espacios haría otra orden, y midterm la ofrece para
-# repetirla. Lo deja en REPLY.
+# Command as-is for the mark: control characters (newlines, tabs) and `%` itself are percent-encoded
+# as `%XX`. Replacing them with spaces would alter the command, and midterm offers it to re-run.
+# Stores the result in REPLY.
 _midterm_encode() {
   local LC_ALL=C i c hex
   REPLY=${1//\%/%25}
@@ -100,21 +100,21 @@ _midterm_encode() {
   done
 }
 
-# Al empezar una orden (lo pinta PS0, en una subshell): la orden, si está en el historial.
+# When a command starts (expanded by PS0, in a subshell): the command, if it is in history.
 _midterm_preexec() {
   local line cmd= sp= REPLY
   line=$(HISTTIMEFORMAT= builtin history 1)
   if [[ $line =~ ^[[:space:]]*([0-9]+)[*[:space:]][[:space:]](.*)$ ]] && (( BASH_REMATCH[1] == _midterm_hc )); then
     cmd=${BASH_REMATCH[2]}
   fi
-  # Con un espacio delante, midterm tampoco la ofrece en el menú de ↑.
+  # With a leading space, midterm also omits it from the ↑ menu.
   (( _midterm_nohist )) && sp=' '
   _midterm_encode "$cmd"
   builtin printf '\e]133;C;k=%s;cmdline_url=%s\a' "$_midterm_k" "$sp$REPLY"
 }
 
-# Al recuperar la sesión, midterm pide reanudar lo que corría en el panel (una conversación de
-# Claude Code): se ejecuta en el primer prompt, como si lo hubieras tecleado.
+# On session restore, midterm asks to resume what was running in the pane (a Claude Code
+# conversation): it runs on the first prompt as if you had typed it.
 _midterm_run=${MIDTERM_RUN-}
 builtin unset MIDTERM_RUN
 
@@ -122,7 +122,7 @@ _midterm_run_now() {
   local cmd=$_midterm_run REPLY
   _midterm_run=
   _midterm_encode "$cmd"
-  # Solo reanudamos las órdenes generadas por midterm, sin evaluar texto arbitrario.
+  # Only resume commands generated by midterm, without evaluating arbitrary text.
   if [[ $cmd =~ ^[[:space:]]*claude[[:space:]]+--resume[[:space:]]+([A-Za-z0-9_-]{1,64})[[:space:]]*$ ]]; then
     local id=${BASH_REMATCH[1]}
     builtin history -s -- "$cmd"
@@ -138,8 +138,8 @@ _midterm_run_now() {
   fi
 }
 
-# Último de PROMPT_COMMAND: justo antes de pintar el prompt. PS1 puede cambiar en cada prompt
-# (starship, temas): la marca de dónde empieza lo que escribes se vuelve a poner al final.
+# Last in PROMPT_COMMAND: right before drawing the prompt. PS1 may change on every prompt
+# (starship, themes): re-append the mark for where user input begins.
 _midterm_precmd_last() {
   [[ -n $_midterm_run ]] && _midterm_run_now
   PS1=${PS1%"$_midterm_b"}$_midterm_b
@@ -153,11 +153,11 @@ _midterm_precmd_last() {
   fi
 }
 
-# Tras cargar tu configuración (temas, bash-it, starship...), una sola vez.
+# After loading your config (themes, bash-it, starship...), run once.
 _midterm_init() {
   local pc
   if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
-    # Desde 5.1, PROMPT_COMMAND puede ser una lista.
+    # Since 5.1, PROMPT_COMMAND can be an array.
     PROMPT_COMMAND=(_midterm_precmd_first "${PROMPT_COMMAND[@]}" _midterm_precmd_last)
   else
     pc=${PROMPT_COMMAND-}

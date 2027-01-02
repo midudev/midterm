@@ -1,7 +1,6 @@
-//! Prueba de extremo a extremo con `WKWebView` real en el hilo principal, dentro de una ventana
-//! fuera de la pantalla y con eventos de AppKit propios (no hacen falta permisos ni tocan el
-//! teclado o el ratón de verdad). Comprueba lo que una página no puede hacer por su cuenta y que
-//! el usuario sí puede.
+//! End-to-end test with a real `WKWebView` on the main thread inside an offscreen window,
+//! driven by synthetic AppKit events (no permissions needed and does not touch the real
+//! keyboard or mouse). Verifies what a page cannot do on its own while the user still can.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -16,14 +15,14 @@ use objc2_app_kit::NSView;
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 const SIZE: NSSize = NSSize { width: 800.0, height: 600.0 };
-/// Lo que se espera a algo que tiene que pasar (el primero incluye arrancar WebKit).
+/// Timeout for events that should happen (the first one includes starting WebKit).
 const SOON: Duration = Duration::from_secs(15);
-/// Lo que se espera a algo que no tiene que pasar.
+/// Wait time for events that should not happen.
 const QUIET: Duration = Duration::from_millis(600);
 
 fn pump_until(timeout: Duration, cond: impl Fn() -> bool) -> bool {
     let deadline = Instant::now() + timeout;
-    // SAFETY: constante de CoreFoundation. Con harness = false estamos en el hilo principal.
+    // SAFETY: CoreFoundation constant. With harness = false we are on the main thread.
     let mode = unsafe { kCFRunLoopDefaultMode };
     while !cond() {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -39,13 +38,13 @@ fn pump(time: Duration) {
     pump_until(time, || false);
 }
 
-/// Una vista que acepta el foco, como la de winit: hace de terminal.
+/// A view that accepts focus, like winit's: acts as the terminal.
 fn host_class() -> &'static AnyClass {
     extern "C" fn yes(_: &AnyObject, _: Sel) -> Bool {
         Bool::YES
     }
     let mut b = ClassBuilder::new(c"MidtermTestHost", class!(NSView)).expect("class");
-    // SAFETY: la firma es la de `-(BOOL)acceptsFirstResponder`.
+    // SAFETY: signature matches `-(BOOL)acceptsFirstResponder`.
     unsafe { b.add_method(sel!(acceptsFirstResponder), yes as extern "C" fn(_, _) -> _) };
     b.register()
 }
@@ -65,13 +64,13 @@ impl Stage {
         ffi::web::set_handler(move |_, ev| log.borrow_mut().push(ev));
         let view = View::new([0.0, 0.0, 0.0], "", "midtermConsole").expect("main thread View");
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), SIZE);
-        // SAFETY: AppKit en el hilo principal con las firmas de su API pública.
+        // SAFETY: AppKit on the main thread using its public API signatures.
         let (app, window, host) = unsafe {
             let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
-            // NSApplicationActivationPolicyProhibited: ni Dock ni quitar el foco a nadie.
+            // NSApplicationActivationPolicyProhibited: no Dock icon and does not steal focus.
             let _: Bool = msg_send![&*app, setActivationPolicy: 2isize];
             let alloc: *mut AnyObject = msg_send![class!(NSWindow), alloc];
-            // Sin bordes (0) y NSBackingStoreBuffered (2).
+            // Borderless (0) and NSBackingStoreBuffered (2).
             let window: *mut AnyObject =
                 msg_send![alloc, initWithContentRect: frame, styleMask: 0usize, backing: 2usize, defer: false];
             let window = Retained::from_raw(window).expect("window");
@@ -94,14 +93,14 @@ impl Stage {
     }
 
     fn focus_host(&self) {
-        // SAFETY: ventana y vista vivas, hilo principal.
+        // SAFETY: live window and view on the main thread.
         let ok: Bool = unsafe { msg_send![&*self.window, makeFirstResponder: &*self.host] };
         assert!(ok.as_bool() && self.host_focused());
     }
 
-    /// Las teclas van a la vista que hace de terminal.
+    /// Key events go to the view acting as the terminal.
     fn host_focused(&self) -> bool {
-        // SAFETY: ventana viva, hilo principal; solo se compara el puntero.
+        // SAFETY: live window on the main thread; pointer comparison only.
         let fr: *mut AnyObject = unsafe { msg_send![&*self.window, firstResponder] };
         std::ptr::eq(fr.cast_const(), Retained::as_ptr(&self.host).cast())
     }
@@ -112,7 +111,7 @@ impl Stage {
         self.events.borrow_mut().clear();
     }
 
-    /// Ejecuta `body` en la página, como un gesto del usuario, y devuelve su resultado.
+    /// Evaluates `body` in the page as a user gesture and returns its result.
     fn js(&self, body: &str) -> String {
         self.run(body, true).unwrap_or_else(|e| panic!("{body}: {e}"))
     }
@@ -126,10 +125,10 @@ impl Stage {
         r
     }
 
-    /// Pasa un evento por la cola de la app, como los de verdad (`currentEvent` es él mientras se
-    /// reparte).
+    /// Dispatches an event through the app queue like real events (`currentEvent` points to it
+    /// while being dispatched).
     fn send(&self, event: &AnyObject) {
-        // SAFETY: NSApplication y NSEvent vivos, hilo principal.
+        // SAFETY: live NSApplication and NSEvent on the main thread.
         unsafe {
             let _: () = msg_send![&*self.app, postEvent: event, atStart: true];
             let none: *mut AnyObject = std::ptr::null_mut();
@@ -142,16 +141,16 @@ impl Stage {
     }
 
     fn number(&self) -> isize {
-        // SAFETY: ventana viva, hilo principal.
+        // SAFETY: live window on the main thread.
         unsafe { msg_send![&*self.window, windowNumber] }
     }
 
-    /// Un clic en (`x`, `y`), desde arriba a la izquierda.
+    /// Click at (`x`, `y`), measured from the top-left corner.
     fn click(&self, x: f64, y: f64) {
-        // NSEventTypeLeftMouseDown y LeftMouseUp.
+        // NSEventTypeLeftMouseDown and LeftMouseUp.
         for (kind, pressure) in [(1usize, 1.0f32), (2, 0.0)] {
             let none: *mut AnyObject = std::ptr::null_mut();
-            // SAFETY: constructor público de NSEvent con sus tipos.
+            // SAFETY: public NSEvent constructor with matching argument types.
             let ev: Option<Retained<AnyObject>> = unsafe {
                 msg_send![
                     class!(NSEvent), mouseEventWithType: kind, location: NSPoint::new(x, SIZE.height - y),
@@ -163,7 +162,7 @@ impl Stage {
         }
     }
 
-    /// Escribe `text`, tecla a tecla.
+    /// Types `text`, one key at a time.
     fn type_keys(&self, text: &str) {
         for c in text.chars() {
             let (code, s) = match c {
@@ -171,10 +170,10 @@ impl Stage {
                 '\x1b' => (53, NSString::from_str("\x1b")),
                 c => (0, NSString::from_str(&c.to_string())),
             };
-            // NSEventTypeKeyDown y KeyUp.
+            // NSEventTypeKeyDown and KeyUp.
             for kind in [10usize, 11] {
                 let none: *mut AnyObject = std::ptr::null_mut();
-                // SAFETY: constructor público de NSEvent con sus tipos.
+                // SAFETY: public NSEvent constructor with matching argument types.
                 let ev: Option<Retained<AnyObject>> = unsafe {
                     msg_send![
                         class!(NSEvent), keyEventWithType: kind, location: NSPoint::new(0.0, 0.0),
@@ -182,8 +181,8 @@ impl Stage {
                         characters: &*s, charactersIgnoringModifiers: &*s, isARepeat: false, keyCode: code
                     ]
                 };
-                // A la ventana: la app solo reparte las teclas a la que está activa.
-                // SAFETY: ventana y evento vivos, hilo principal.
+                // Send directly to the window: the app only routes key events to the active window.
+                // SAFETY: live window and event on the main thread.
                 unsafe {
                     let _: () = msg_send![&*self.window, sendEvent: &*ev.expect("key event")];
                 }
@@ -204,7 +203,7 @@ pub fn main() {
     println!("web view: ok");
 }
 
-/// Ni `autofocus` ni `focus()` se llevan el teclado; midterm y un clic, sí.
+/// Neither `autofocus` nor `focus()` steals keyboard focus; midterm and a user click do.
 fn focus_stays_in_the_terminal(s: &Stage) {
     let page = "<input id=a autofocus><input id=b style='position:fixed;left:0;top:100px;width:200px;height:40px'>
         <script>setInterval(() => { for (const e of [a, b]) { e.blur(); e.focus(); } }, 50)</script>";
@@ -214,9 +213,9 @@ fn focus_stays_in_the_terminal(s: &Stage) {
     assert!(s.host_focused(), "the page took the keyboard");
     assert!(!s.events.borrow().iter().any(|e| matches!(e, Event::Focused)));
 
-    // Sin la API privada de WebKit que lo evita, la vista lo rechaza y el foco vuelve al terminal.
+    // Without the private WebKit API that prevents it, the view rejects it and focus returns to the terminal.
     let suppress = |on: bool| {
-        // SAFETY: `View::id` es la vista, viva; el selector se comprueba antes.
+        // SAFETY: `View::id` is the live view; selector availability is checked first.
         unsafe {
             let view = (s.view.id() as *mut AnyObject).as_ref().unwrap();
             let sel = sel!(_setShouldSuppressFirstResponderChanges:);
@@ -243,8 +242,8 @@ fn focus_stays_in_the_terminal(s: &Stage) {
     s.focus_host();
 }
 
-/// Las herramientas de los agentes siguen valiendo en una página sin el teclado: el elemento activo
-/// cambia y le llegan `focus` y `blur`, una vez cada uno.
+/// Agent tools still work on an unfocused page: the active element changes and receives `focus`
+/// and `blur`, once each.
 fn agents_act_without_the_keyboard(s: &Stage) {
     let page = "<input id=a><div id=c contenteditable>old</div><button id=go>Go</button><script>
         window.log = [];
@@ -262,14 +261,14 @@ fn agents_act_without_the_keyboard(s: &Stage) {
     s.page(page);
     assert_eq!(s.js(&act), expected);
     assert!(s.host_focused(), "an agent's action took the keyboard");
-    // Con el teclado en la página, WebKit manda los suyos y no se repiten.
+    // When the page has keyboard focus, WebKit sends its own events without duplicating them.
     s.js("document.activeElement.blur()");
     s.view.focus();
     assert_eq!(s.js(&act), expected);
     s.focus_host();
 }
 
-/// Ni la página ni sus iframes abren ventanas solos; un clic en un enlace, sí.
+/// Neither the page nor its iframes can open windows on their own; clicking a link can.
 fn windows_need_a_click(s: &Stage) {
     let page = "<a href='https://clicked.example/' target=_blank
         style='position:fixed;left:0;top:100px;width:200px;height:40px;display:block'>link</a>
@@ -287,14 +286,14 @@ fn windows_need_a_click(s: &Stage) {
     s.click(100.0, 120.0);
     assert!(pump_until(SOON, || !opened().is_empty()), "a clicked link must open");
     assert_eq!(opened(), ["https://clicked.example/"]);
-    // Lo que hace un agente cuenta como un gesto: también puede pulsar esos enlaces.
+    // Agent actions count as a user gesture: they can click those links too.
     s.js("document.querySelector('a').click()");
     assert!(pump_until(SOON, || opened().len() == 2), "an agent's click must open the link");
     s.focus_host();
 }
 
-/// Al mirar la página se ejecutan los métodos que ella haya cambiado: no pueden abrir ventanas ni
-/// nada que pida un gesto, tampoco un poco después. Y lo que devuelve tiene un tope.
+/// Inspecting the page runs any prototype methods it may have overridden: they cannot open windows
+/// or trigger gesture-gated APIs, not even shortly after. Return values are also size-capped.
 fn looking_is_not_a_gesture(s: &Stage) {
     s.page(
         "<p>hi</p><script>Element.prototype.checkVisibility = () => {
@@ -302,18 +301,18 @@ fn looking_is_not_a_gesture(s: &Stage) {
             return navigator.userActivation.isActive;
         }</script>",
     );
-    // La activación de la carga, que sí es un gesto, tiene que haber pasado.
+    // User activation from the page load (which is a gesture) must have expired first.
     assert!(pump_until(SOON, || s.run("return navigator.userActivation.isActive", false).unwrap() == "0"));
     let look = "return document.querySelector('p').checkVisibility()";
     assert_eq!(s.run(look, false).unwrap(), "0");
     pump(QUIET);
     let opened = || s.events.borrow().iter().filter(|e| matches!(e, Event::Popup(_))).count();
     assert_eq!(opened(), 0);
-    // Sin la protección se abriría.
+    // Without the protection, it would open a popup.
     assert_eq!(s.run(look, true).unwrap(), "1");
     assert!(pump_until(SOON, || opened() > 0));
     assert!(s.run("return 'a'.repeat(2000001)", false).is_err());
-    // Una lista ocupa poco y su descripción, mucho. Y una excepción lleva el texto que quiera.
+    // An array can be small while its string representation is huge, and an exception can carry arbitrary text.
     assert!(s.run("return Array(1000).fill('a'.repeat(100000))", false).is_err());
     assert!(s.run("return { a: 1 }", false).is_err());
     assert!(s.run("throw new Error('a'.repeat(1e7))", false).unwrap_err().len() <= 10_000);
@@ -321,8 +320,8 @@ fn looking_is_not_a_gesture(s: &Stage) {
     assert_eq!(s.run("return 'a'.repeat(2000000)", false).unwrap().len(), 2_000_000);
 }
 
-/// «Apunta y pide»: lo que se señala y la nota los pone el usuario. La página, que ve aparecer el
-/// selector, no puede señalar, escribir, enviar ni cancelar por él, ni leer la nota.
+/// Click-to-Prompt: only the user selects elements and types the note. The page, which sees the
+/// picker appear, cannot pick, type, submit, or cancel on their behalf, nor read the note.
 fn only_the_user_picks(s: &Stage) {
     let page = "<button id=ok style='position:fixed;left:0;top:100px;width:200px;height:40px'>Save</button><script>
         window.keys = ''; window.seen = 0;
@@ -365,7 +364,7 @@ fn only_the_user_picks(s: &Stage) {
     assert_eq!(sent(), [""; 0], "the page used the picker by itself");
     assert!(s.js("return seen").parse::<u32>().unwrap() > 5);
 
-    // Señalar y escribir la nota, con el ratón y el teclado.
+    // Pick an element and type the note using mouse and keyboard.
     s.click(100.0, 120.0);
     assert!(pump_until(SOON, || s.view.focused()));
     pump(QUIET);
@@ -381,7 +380,7 @@ fn only_the_user_picks(s: &Stage) {
     assert!(picks[0].contains(r#"\"note\":\"hola\""#), "{picks:?}");
     assert_eq!(s.js("return keys"), "", "the page read the note");
 
-    // Esc cancela antes de señalar y con la nota abierta.
+    // Esc cancels both before picking and while the note input is open.
     for picked in [false, true] {
         start();
         if picked {
@@ -396,9 +395,9 @@ fn only_the_user_picks(s: &Stage) {
     s.focus_host();
 }
 
-/// El proceso de la página que se cierra de golpe se recarga, pero no sin fin; a mano, sí.
+/// A crashing web content process reloads automatically, but not endlessly; manual reload still works.
 fn a_crashing_page_is_left_alone(s: &Stage) {
-    // SAFETY: `View::id` es la vista, viva; el selector se comprueba antes.
+    // SAFETY: `View::id` is the live view; selector availability is checked first.
     let pid = || unsafe {
         let view = (s.view.id() as *mut AnyObject).as_ref().unwrap();
         let known: bool = msg_send![view, respondsToSelector: sel!(_webProcessIdentifier)];
@@ -419,7 +418,7 @@ fn a_crashing_page_is_left_alone(s: &Stage) {
         let old = pid();
         s.events.borrow_mut().clear();
         assert!(old > 0);
-        // SAFETY: es el proceso de la página de esta prueba.
+        // SAFETY: this is the web content process spawned by this test.
         assert_eq!(unsafe { libc::kill(old, libc::SIGKILL) }, 0);
         if round < 3 {
             assert!(pump_until(SOON, || pid() != old && pid() != 0 && ready()), "crash {round}: not reloaded");

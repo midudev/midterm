@@ -1,19 +1,19 @@
-# midterm — integración con zsh.
-# Marca el inicio de cada prompt y el principio/fin de cada comando (OSC 133), lo que permite
-# los bloques: navegar entre comandos, copiar su salida y ver cuáles han fallado.
-# Se carga sola. Si usas otra terminal no hace nada (solo emite secuencias que se ignoran).
+# midterm — zsh integration.
+# Marks the start of each prompt and the start/end of each command (OSC 133), enabling blocks:
+# navigating between commands, copying their output, and seeing which ones failed.
+# Loaded automatically. In another terminal it does nothing (only emits sequences that are ignored).
 
 [[ -o interactive ]] || return 0
 (( ${+_MIDTERM_LOADED} )) && return 0
 typeset -g _MIDTERM_LOADED=1
 typeset -gi _midterm_running=0
 typeset -gi _midterm_nohist=0
-# La clave con la que midterm reconoce las órdenes de esta shell (`133;C;k=…`): sin exportar,
-# para que lo que se ejecute no la vea.
+# Key midterm uses to recognize commands from this shell (`133;C;k=…`): kept unexported so
+# executed programs cannot see it.
 typeset -g _midterm_k=${MIDTERM_KEY-}
 builtin unset MIDTERM_KEY
 
-# Primero de precmd: recoge el código de salida antes de que otros hooks lo pisen.
+# First in precmd: capture the exit code before other hooks overwrite it.
 _midterm_precmd_first() {
   local ret=$?
   if (( _midterm_running )); then
@@ -23,9 +23,9 @@ _midterm_precmd_first() {
   _midterm_nohist=0
 }
 
-# La orden que escribe midterm al abrir un agente desde la pantalla de inicio no es tuya: llega
-# precedida de una tecla privada (CSI 7717 ~) que la aparta del historial, aunque no uses
-# HIST_IGNORE_SPACE. Como con él, sigue en la lista hasta el siguiente comando, sin guardarse.
+# The command midterm types when opening an agent from the home screen isn't yours: it arrives
+# preceded by a private key sequence (CSI 7717 ~) that keeps it out of history, even without
+# HIST_IGNORE_SPACE. As with that option, it stays available until the next command without saving.
 _midterm_nohist_line() {
   _midterm_nohist=1
 }
@@ -34,7 +34,7 @@ _midterm_addhistory() {
   (( ! _midterm_nohist ))
 }
 
-# Último de precmd: justo antes de pintar el prompt.
+# Last in precmd: right before drawing the prompt.
 _midterm_precmd_last() {
   _midterm_hl_cache=()
   if (( _midterm_prompt )); then
@@ -46,26 +46,26 @@ _midterm_precmd_last() {
   builtin printf '\e]133;A\a'
 }
 
-# Prompt propio (prompt = "midterm" en config.toml), sin depender de tu configuración:
-# una fila de chips (carpeta y, dentro de un repo git, rama y cambios) y debajo solo el cursor.
-# midterm dibuja el fondo, el borde y el icono de cada chip a partir del OSC 7717 que lo rodea;
-# las dos celdas en blanco tras el primer espacio de un chip son el hueco del icono. Los chips
-# van seguidos, sin espacio entre ellos: el hueco lo deja midterm al dibujarlos.
-# Un chip nunca se parte: si no cabe en la fila pasa entero a otra (cada fila de chips con su
-# fila vacía debajo) y, si no cabe ni solo, no sale. El prompt lleva ya montada la versión
-# para cada ancho y elige al expandirse, así que al redimensionar (zsh lo vuelve a expandir)
-# se recoloca sin ejecutar nada.
+# Built-in prompt (prompt = "midterm" in config.toml), independent of your config:
+# a row of chips (directory and, inside a git repo, branch and changes) with just the cursor below.
+# midterm draws each chip's background, border, and icon based on the OSC 7717 wrapping it;
+# the two blank cells after a chip's first space are the icon slot. Chips sit directly adjacent
+# with no space between them: midterm adds the gap when drawing them.
+# A chip never splits: if it doesn't fit on the row it moves whole to the next (each chip row with
+# a blank row beneath it), and if it doesn't fit even alone, it is omitted. The prompt prebuilds a
+# version for every breakpoint width and picks on expansion, so resizing (which makes zsh re-expand
+# it) reflows without running anything.
 typeset -gi _midterm_prompt=${MIDTERM_PROMPT:-0}
 builtin unset MIDTERM_PROMPT
 typeset -ga _midterm_ps1
 typeset -g _midterm_ps1_pick=1
 typeset -gi _midterm_git=1
-# Sin las Command Line Tools, /usr/bin/git abriría el instalador en cada prompt.
+# Without Command Line Tools, /usr/bin/git would trigger the installer on every prompt.
 if (( _midterm_prompt )) && [[ ${commands[git]} == /usr/bin/git ]] && ! /usr/bin/xcode-select -p &>/dev/null; then
   _midterm_git=0
 fi
 
-# Una sola consulta en curso por shell. Git escribe una línea al terminar; ZLE sigue leyendo el teclado.
+# At most one in-flight query per shell. Git writes a single line when done; ZLE keeps reading keys.
 typeset -gA _midterm_git_cache
 typeset -gi _midterm_git_fd=-1 _midterm_git_again=0
 typeset -g _midterm_git_dir=
@@ -74,9 +74,9 @@ _midterm_git_query() {
   emulate -L zsh
   local out line head oid s key var
   local -i files=0 add=0 del=0 extended=0 n=0
-  # La configuración del repo la escribe quien lo hizo y puede llevar órdenes que `git status` y
-  # `git diff` ejecutan solos. Lo mismo que hace `src/gitsafe.rs` en la app: ni repos «bare» sin
-  # pedirlos, ni red, ni los filtros que defina el propio repo.
+  # Repo config is authored by whoever created the repo and can include commands that `git status`
+  # and `git diff` run automatically. Same safeguards as `src/gitsafe.rs` in the app: no bare repos
+  # unless requested, no network, and no repo-defined filters.
   local -a git_safe=(--no-optional-locks -c core.fsmonitor=false -c core.untrackedCache=false -c safe.bareRepository=explicit)
   local -a whole=(--no-ext-diff --no-textconv --ignore-submodules=dirty --submodule=short)
   local -aU own all
@@ -85,18 +85,18 @@ _midterm_git_query() {
   (( $? <= 1 )) || { print -r -- ''; return }
   for line in ${(f)out}; do
     key=${line#*$'\t'}
-    # Lo que no es tuyo es del repo (local, worktree y lo que incluyan).
+    # Anything not yours comes from the repo (local, worktree, and whatever they include).
     [[ $line == (global|system|command)$'\t'* ]] && var= || var=repo
     if [[ $key == filter.* ]]; then
       all+=("${key%.*}")
       [[ -n $var ]] && own+=("${key%.*}")
     elif [[ -n $var ]]; then
-      extended=1  # Git LFS, aunque sea el tuyo, ejecutaría la extensión del repo
+      extended=1  # Even your own Git LFS would run the repo's extension
     fi
   done
   (( extended )) && own=($all)
   if (( $#own )); then
-    # Por el entorno: `-c` corta por el primer `=` y un filtro puede llamarse `a=b`.
+    # Pass via environment: `-c` splits on the first `=`, and a filter name can be `a=b`.
     n=${GIT_CONFIG_COUNT:-0}
     for key in $own; do
       for var in clean= smudge= process= required=false; do
@@ -137,7 +137,7 @@ _midterm_git_query() {
 
 _midterm_git_refresh() {
   if (( _midterm_git_fd >= 0 )); then
-    # Se ha ejecutado otro comando. Al acabar la consulta pendiente se hará una nueva.
+    # Another command has run. Once the pending query finishes, a new one will start.
     _midterm_git_again=1
     return
   fi
@@ -164,11 +164,11 @@ _midterm_git_ready() {
   _midterm_git_cache[$PWD]=$result
   [[ $CONTEXT == start ]] && (( ! _midterm_running )) || return 0
 
-  # Mantener las filas que ya hay sobre la entrada, incluso si los chips nuevos
-  # no caben. En el próximo prompt se podrán repartir de nuevo a todo el ancho.
+  # Keep the existing number of rows above the input, even if the new chips
+  # don't fit. On the next prompt they can lay out across the full width again.
   local old=${_midterm_ps1[$((_midterm_ps1_pick))]}
   local breaks=${old//[^$'\n']/}
-  # Un salto inicial y otros dos por fila de chips.
+  # One leading newline plus two per chip row.
   _midterm_build_prompt $(( ($#breaks - 1) / 2 ))
   zle .reset-prompt
   zle -R
@@ -177,8 +177,8 @@ _midterm_git_ready() {
 _midterm_build_prompt() {
   emulate -L zsh
   local o=$'%{\e]7717;chip=' c=$'\a%}' x=$'%{\e]7717;chip=\a%}'
-  # Cada chip y lo que ocupa en pantalla: su texto más el espacio de cada lado y, si lleva
-  # icono, sus dos celdas.
+  # Each chip and its screen width: its text plus one space of padding on each side, and two cells
+  # for the icon if it has one.
   local -a chips widths
   local t=${(%):-%(5~|…/%3~|%~)}
   chips=("${o}dir${c} %F{8}  %f%(5~|…/%3~|%~) ${x}")
@@ -191,7 +191,7 @@ _midterm_build_prompt() {
     t=${(%):-%30>…>${head}%>>}
     chips+=("${o}git${c} %F{green}  %30>…>${head}%>>%f ${x}")
     widths+=($(( ${(m)#t} + 4 )))
-    # Sin cambios no hay chip: «±0» no dice nada. midterm dibuja las cifras en letra pequeña.
+    # No changes, no chip: "±0" says nothing. midterm draws the numbers in small text.
     if (( files )); then
       local d="%F{yellow}±${files}%f"
       t="±${files}"
@@ -201,15 +201,15 @@ _midterm_build_prompt() {
       widths+=($(( ${(m)#t} + 2 )))
     fi
   fi
-  # El logo del proyecto: un hueco de dos celdas y una de margen a cada lado.
+  # Project logo: a two-cell slot plus one cell of padding on each side.
   local tech
   _midterm_tech
   if [[ -n $tech ]]; then
     chips+=("${o}tech-${tech}${c}    ${x}")
     widths+=(4)
   fi
-  # La colocación solo cambia en los anchos que suman lo de algunos chips: se monta una
-  # versión para cada uno y `_midterm_ps1_pick` (que evalúa PROMPT) elige la que toca.
+  # Layout only changes at widths that equal sums of chip widths: build one version per breakpoint
+  # and let `_midterm_ps1_pick` (evaluated by PROMPT) choose the right one.
   local -a cuts
   local -i m i sum
   for (( m = 1; m < 1 << $#widths; m++ )); do
@@ -237,24 +237,24 @@ _midterm_build_prompt() {
   PROMPT="\${_midterm_ps1[${_midterm_ps1_pick}]}"
 }
 
-# ¿Hay en `$d` (del que llama) alguno de estos ficheros?
+# Does `$d` (from the caller) contain any of these files?
 _midterm_has() {
   local f
   for f; do [[ -e $d/$f ]] && return 0; done
   return 1
 }
 
-# El logo del proyecto, uno solo (midterm lo dibuja, ver `src/techs.rs`): rust, python, bun, ts,
-# node o js, el primero que encaje en ese orden. Manda la carpeta; si en ella no hay proyecto,
-# la raíz del repo. Solo mira ficheros, sin lanzar nada, así que cabe en cada prompt. Lo deja
-# en `tech` (del que llama), vacío si no hay proyecto.
+# Project logo, at most one (drawn by midterm, see `src/techs.rs`): rust, python, bun, ts, node,
+# or js — whichever matches first in that order. Current directory takes priority; if it has no
+# project, fall back to the repo root. Only checks files without spawning anything, so it fits in
+# every prompt. Sets `tech` (in the caller), empty if no project is detected.
 _midterm_tech() {
   emulate -L zsh
   setopt extended_glob
   tech=
   local root=$PWD
   while [[ $root != / && ! -e $root/.git ]]; do root=${root:h}; done
-  # En la home o en la raíz, fuera de un repo, no hay proyecto.
+  # In HOME or root, outside a repo, there is no project.
   [[ ! -e $root/.git && ( $PWD == $HOME || $PWD == / ) ]] && return
   local -a dirs
   dirs=($PWD)
@@ -273,30 +273,30 @@ _midterm_tech() {
     break
   done
   [[ $tech == js ]] || return 0
-  # Del proyecto JS se miran las dos carpetas: en un monorepo el lockfile solo está en la raíz.
+  # For JS projects check both directories: in a monorepo the lockfile only lives at the root.
   local f p pkg=
   for d in $dirs; do
     _midterm_has bun.lock bun.lockb bunfig.toml && { tech=bun; return; }
   done
   for d in $dirs; do
     _midterm_has tsconfig.json && { tech=ts; return; }
-    # Solo un fichero normal (o un enlace a uno) y de menos de 128 KB: con una tubería o un enlace a
-    # /dev/tty, entrar en la carpeta dejaría el prompt esperando para siempre.
+    # Regular files (or symlinks to them) under 128 KB only: a pipe or symlink to /dev/tty would
+    # hang the prompt forever on entering the directory.
     for p in $d/package.json(N-.L-131072); do
       [[ -r $p ]] && { IFS= read -rd '' f < $p; pkg+=$f; }
     done
   done
-  # `"typescript":` en dependencies o devDependencies.
+  # `"typescript":` in dependencies or devDependencies.
   [[ $pkg == *\"typescript\"[[:space:]]#:* ]] && { tech=ts; return; }
   for d in $dirs; do
     _midterm_has package-lock.json pnpm-lock.yaml yarn.lock .nvmrc .node-version && { tech=node; return; }
   done
 }
 
-# Coloca `chips` (de anchos `widths`) en filas de `$1` columnas y devuelve el prompt en REPLY.
-# Con `$2` reserva exactamente ese número de filas de chips en el prompt activo. Una fila vacía
-# arriba separa los bloques y otra debajo de cada fila sostiene los chips. Llevan un espacio para que tengan
-# la marca del bloque. En la primera fila de la pantalla midterm quita la de encima (ver
+# Lays out `chips` (with widths `widths`) into rows of `$1` columns and stores the prompt in REPLY.
+# With `$2`, reserves exactly that many chip rows in the active prompt. A blank row on top
+# separates blocks and another under each row supports the chips; they contain a space so they carry
+# the block mark. On the top row of the screen midterm trims the leading blank row (see
 # `trim_top_blank_rows`).
 _midterm_layout_prompt() {
   local -i cols=$1 limit=${2:-0} rows=1 used=0 i
@@ -304,7 +304,7 @@ _midterm_layout_prompt() {
   for (( i = 1; i <= $#chips; i++ )); do
     (( widths[i] > cols )) && continue
     if (( used && used + widths[i] > cols )); then
-      # El logo no abre fila: si no cabe al lado de los demás, no sale.
+      # The logo never starts a new row: if it doesn't fit next to the others, omit it.
       [[ ${chips[i]} == *chip=tech-* ]] && continue
       (( limit && rows == limit )) && continue
       (( ++rows ))
@@ -321,9 +321,9 @@ _midterm_layout_prompt() {
   REPLY=$' \n'"${ps:- }"$'\n \n'
 }
 
-# La orden tal cual, para la marca: los caracteres de control (un salto de línea, un tabulador) y
-# el propio % van como %XX. Cambiarlos por espacios haría otra orden, y midterm la ofrece para
-# repetirla. Lo deja en REPLY.
+# Command as-is for the mark: control characters (newlines, tabs) and `%` itself are percent-encoded
+# as `%XX`. Replacing them with spaces would alter the command, and midterm offers it to re-run.
+# Stores the result in REPLY.
 _midterm_encode() {
   emulate -L zsh
   setopt extended_glob
@@ -333,20 +333,20 @@ _midterm_encode() {
 
 _midterm_preexec() {
   _midterm_running=1
-  # Con un espacio delante, midterm tampoco la ofrece en el menú de ↑.
+  # With a leading space, midterm also omits it from the ↑ menu.
   local sp= REPLY
   (( _midterm_nohist )) && sp=' '
   _midterm_encode "$1"
   builtin printf '\e]133;C;k=%s;cmdline_url=%s\a' "$_midterm_k" "$sp$REPLY"
 }
 
-# Al recuperar la sesión, midterm pide reanudar lo que corría en el panel (una conversación de
-# Claude Code): se escribe en el primer prompt y se ejecuta, como si lo hubieras tecleado.
+# On session restore, midterm asks to resume what was running in the pane (a Claude Code
+# conversation): it is inserted at the first prompt and executed as if you had typed it.
 typeset -g _midterm_run=$MIDTERM_RUN
 builtin unset MIDTERM_RUN
 
-# Al empezar a editar (prompt ya pintado): aquí empieza lo que escribes. Lo usa el menú de ↑
-# para filtrar el historial con lo que lleves escrito.
+# When line editing starts (prompt already drawn): user input begins here. Used by the ↑ menu
+# to filter history by what you've typed so far.
 _midterm_line_init() {
   builtin printf '\e]133;B\a'
   _midterm_sug_valid=0
@@ -357,18 +357,18 @@ _midterm_line_init() {
   fi
 }
 
-# Al terminar la línea (↩) la sugerencia no se queda pintada en la pantalla. ⌃C no pasa por aquí:
-# lo que quede de ella en una línea cortada midterm ya no lo dibuja (solo la pinta en el prompt activo).
+# When the line finishes (↩), clear the suggestion so it doesn't stay painted on screen. ⌃C does
+# not pass through here: midterm stops drawing anything left on a cancelled line (only active prompt).
 _midterm_line_finish() {
   POSTDISPLAY=
   _midterm_sug_buf=
 }
 
-# Resaltado mientras escribes: la palabra en posición de comando se pone en verde si existe
-# (programa, alias, función, builtin o palabra reservada). Si usas zsh-syntax-highlighting
-# o fast-syntax-highlighting, se aparta y les deja hacer. Usa `memo=` de zsh 5.9 (macOS 13+).
+# Live highlighting while typing: the word in command position turns green if it exists (executable,
+# alias, function, builtin, or reserved word). Steps aside if you use zsh-syntax-highlighting or
+# fast-syntax-highlighting. Uses `memo=` from zsh 5.9 (macOS 13+).
 typeset -gA _midterm_hl_cache
-# Verde vivo sobre fondo oscuro; en tema claro, el verde del tema (ya tiene buen contraste).
+# Vivid green on dark backgrounds; on light themes, use the theme's green (already high contrast).
 if [[ $MIDTERM_THEME == light ]]; then
   typeset -g _midterm_cmd_style='fg=green'
 else
@@ -376,7 +376,7 @@ else
 fi
 builtin unset MIDTERM_THEME
 
-# ¿Es `$1` algo que se puede ejecutar? Se cachea hasta el siguiente prompt.
+# Is `$1` executable/callable? Cached until the next prompt.
 _midterm_is_cmd() {
   local r=${_midterm_hl_cache[$1]}
   if [[ -z $r ]]; then
@@ -407,7 +407,7 @@ _midterm_highlight() {
         while (( i < n )) && [[ ${BUFFER:$i:1} == [[:space:]] || ${BUFFER:$i:2} == $'\\\n' ]]; do
           [[ ${BUFFER:$i:1} == '\' ]] && (( i += 2 )) || (( i++ ))
         done
-        # Si el token no encaja con el texto (comentarios, etc.) paramos: mejor sin color que mal puesto.
+        # If the token doesn't match the text (comments, etc.), stop: better uncolored than misaligned.
         [[ ${BUFFER:$i:${#tok}} == "$tok" ]] || break
         start=$i
         (( i += ${#tok} ))
@@ -429,29 +429,29 @@ _midterm_highlight() {
     done
   fi
   (( $#POSTDISPLAY && _midterm_sug )) && hl+=("$#BUFFER $(( $#BUFFER + $#POSTDISPLAY )) $_midterm_sug_style,memo=midterm")
-  # zle desplaza y reescribe las entradas al editar: las nuestras se reconocen por el memo.
+  # zle shifts and rewrites entries while editing: ours are identified by the memo tag.
   region_highlight=("${(@)region_highlight:#*memo=midterm*}" $hl)
 }
 
-# Sugerencias mientras escribes (como fish): detrás del cursor sale, semitransparente, el comando
-# más reciente del historial que empieza por lo escrito. ⇥, → o ⌘→ la aceptan entera y ⌥→, palabra
-# a palabra. Si el historial no tiene nada y la última palabra es el principio de una sola ruta,
-# sugiere el resto (con `/` si es una carpeta). Tras `cd` solo salen carpetas que existen desde
-# aquí, y del historial se saltan los `cd` a las que no. Sin procesos ni subshells: una búsqueda en
-# `$history` (en C) y, como mucho, leer una carpeta, y solo cuando cambia lo escrito. ⇥ solo es
-# de la sugerencia mientras se ve; si no, hace lo de siempre (el completado de zsh, fzf-tab…), y
-# justo después de completar no sale, para que el segundo ⇥ abra el menú.
-# Con zsh-autosuggestions se aparta (y, si no les has cambiado el estilo, midterm pinta las suyas
-# igual).
+# Autosuggestions while typing (like fish): behind the cursor, shows the most recent history entry
+# starting with what you typed, semi-transparent. ⇥, →, or ⌘→ accepts the whole suggestion and ⌥→
+# accepts word by word. If history has no match and the last word is the prefix of a single path,
+# suggests the remainder (with `/` if it's a directory). After `cd`, only suggests directories that
+# exist from here, and skips `cd` history entries to nonexistent ones. No subprocesses or subshells:
+# a lookup in `$history` (in C) and at most one directory read, only when input changes. ⇥ only
+# accepts while a suggestion is visible; otherwise it keeps its usual binding (zsh completion,
+# fzf-tab…), and right after completing no suggestion is shown so a second ⇥ opens the menu.
+# Steps aside when zsh-autosuggestions is loaded (and if you haven't changed its style, midterm
+# renders its suggestions the same way).
 typeset -gi _midterm_sug=${MIDTERM_AUTOSUGGEST:-0}
 builtin unset MIDTERM_AUTOSUGGEST
-# midterm dibuja este color como el del texto, semitransparente (`draw::GHOST`).
+# midterm renders this color as semi-transparent foreground text (`draw::GHOST`).
 typeset -g _midterm_sug_style='fg=#7e7e7f'
 typeset -g _midterm_sug_for= _midterm_sug_text= _midterm_sug_buf= _midterm_sug_tab=
 typeset -gi _midterm_sug_valid=0 _midterm_sug_bound=0
 
-# Lo que falta para completar `$1`, en `REPLY` (y el `BUFFER` entero en `_midterm_sug_buf` si
-# sustituye la palabra en vez de añadir al final).
+# Remaining text to complete `$1`, stored in `REPLY` (and the full `BUFFER` in `_midterm_sug_buf`
+# when it replaces the word instead of appending at the end).
 _midterm_suggest() {
   emulate -L zsh
   setopt extendedglob
@@ -461,14 +461,14 @@ _midterm_suggest() {
   local w=${1##*[[:space:]]}
   local prefix=${1:0:$#1-$#w}
   local before=${prefix%%[[:space:]]#}
-  # Tras `cd` o `pushd`, solo carpetas que existen desde aquí: lo del historial no cuenta.
+  # After `cd` or `pushd`, only directories that exist from here: history doesn't apply.
   local cmd=${${before##*[\|\&\;\(\{]}##[[:space:]]#}
   if [[ $cmd == (cd|pushd)([[:space:]]##-[qsLP]##)# ]]; then
     _midterm_suggest_dir "$w" "$prefix"
     return 0
   fi
-  # `$history` va de lo más nuevo a lo más viejo: el primero que empieza por lo escrito, es más
-  # largo y cabe en una línea. Si es un `cd` a una carpeta que aquí no existe, el siguiente.
+  # `$history` goes newest to oldest: pick the first entry that starts with the input, is longer,
+  # and fits on one line. If it's a `cd` to a directory that doesn't exist here, try the next one.
   local nl=$'\n'
   local h=${history[(r)${(b)1}[^$nl]##]}
   if [[ -n $h ]] && ! _midterm_cd_ok "$h"; then
@@ -482,8 +482,8 @@ _midterm_suggest() {
     REPLY=${h:$#1}
     return 0
   fi
-  # Ruta: la última palabra, sin comillas, variables, comodines ni opciones. En posición de
-  # comando solo si lleva `/`: los comandos salen del historial.
+  # Path: the last word, with no quotes, variables, globs, or flags. In command position only if it
+  # contains `/`: bare commands come from history.
   [[ -n $w && $w != -* && $w != *[\'\"\\\$\`\*\?\[\]\(\)\{\}\<\>\|\;\&\#\!\=\^]* ]] || return 0
   [[ $w == '~'* && $w != '~/'* ]] && return 0
   [[ $w == */* || ( -n $before && $before != *[\|\&\;\(] ) ]] || return 0
@@ -498,10 +498,10 @@ _midterm_suggest() {
   return 0
 }
 
-# Tras `cd`: la primera carpeta (por orden alfabético) que encaja con `$1`, con su `/`. Primero
-# busca por prefijo (exacto y sin mayúsculas) y, si no hay, que contenga lo escrito; si el ajuste
-# no es un sufijo puro, muestra ` → carpeta/` y al aceptar sustituye la palabra. Si no hay por
-# dónde elegir (`cd `, `cd src/`), solo cuando hay una. Como `cd`, también mira en `$cdpath`.
+# After `cd`: the first directory (alphabetically) matching `$1`, with a trailing `/`. First tries
+# prefix matches (exact, then case-insensitive) and falls back to substring matches; when the match
+# isn't a pure suffix, shows ` → dir/` and replaces the word on accept. When there's nothing to
+# narrow by (`cd `, `cd src/`), only suggests if there's a single entry. Like `cd`, also checks `$cdpath`.
 _midterm_suggest_dir() {
   emulate -L zsh
   setopt extendedglob
@@ -522,7 +522,7 @@ _midterm_suggest_dir() {
       REPLY=${rest:+${(q)rest}}/
       return 0 ;;
   esac
-  # Prefijo exacto: sugerencia de sufijo puro.
+  # Exact prefix: pure suffix suggestion.
   m=($p*(N-/on[1]))
   if (( ! $#m )) && [[ $1 != (~|/|./|../)* ]]; then
     for d in $cdpath; do
@@ -536,7 +536,7 @@ _midterm_suggest_dir() {
     REPLY=${rest:+${(q)rest}}/
     return 0
   fi
-  # Prefijo sin mayúsculas o coincidencia en medio del nombre: sustituye la palabra al aceptar.
+  # Case-insensitive prefix or mid-name match: replaces the word on accept.
   local -a bases=('')
   if [[ $1 != (~|/|./|../)* ]]; then
     for d in $cdpath; do
@@ -556,8 +556,8 @@ _midterm_suggest_dir() {
   _midterm_sug_buf="${2}${udir}${(q)name}/"
 }
 
-# ¿Lleva la línea `$1` del historial a una carpeta que existe desde aquí? Solo mira un `cd` o
-# `pushd` al principio; lo que no se sabe sin ejecutar nada (variables, `~user`, `cd -`…) vale.
+# Does history line `$1` lead to a directory that exists from here? Only checks a leading `cd` or
+# `pushd`; anything unknowable without running it (variables, `~user`, `cd -`…) is allowed.
 _midterm_cd_ok() {
   emulate -L zsh
   setopt extendedglob
@@ -567,7 +567,7 @@ _midterm_cd_ok() {
   while [[ $t[i] == -[qsLP]## ]]; do (( i++ )); done
   local a=$t[i] ops='(;|&&|\|\||\||&)'
   [[ -z $a || $a == ${~ops} || $a == (-|[-+]<->) ]] && return 0
-  [[ -n $t[i+1] && $t[i+1] != ${~ops} ]] && return 0   # `cd viejo nuevo`
+  [[ -n $t[i+1] && $t[i+1] != ${~ops} ]] && return 0   # `cd old new`
   [[ $a == *[\$\`\*\?\[\]\{\}\<\>]* ]] && return 0
   a=${(Q)a}
   [[ $a == '~' ]] && a=$HOME
@@ -580,7 +580,7 @@ _midterm_cd_ok() {
   return 1
 }
 
-# Antes de pintar la línea: pone o quita la sugerencia, y ⇥ la acepta solo mientras se ve.
+# Before redrawing the line: set or clear the suggestion, and bind ⇥ to accept only while visible.
 _midterm_autosuggest() {
   local REPLY
   if (( CURSOR != $#BUFFER || REGION_ACTIVE )) || [[ -n $PREBUFFER || $KEYMAP == vicmd ]] \
@@ -615,7 +615,7 @@ _midterm_sug_accept() {
   CURSOR=$#BUFFER
 }
 
-# → y ⌘→ al final de la línea la aceptan entera; en otro sitio se mueven como siempre.
+# → and ⌘→ at end of line accept the full suggestion; elsewhere they move as usual.
 _midterm_sug_full() {
   if (( $#POSTDISPLAY && CURSOR == $#BUFFER )); then
     _midterm_sug_accept
@@ -624,7 +624,7 @@ _midterm_sug_full() {
   fi
 }
 
-# ⌥→ la acepta palabra a palabra (lo que avance forward-word).
+# ⌥→ accepts word by word (whatever forward-word advances).
 _midterm_sug_word() {
   if (( $#POSTDISPLAY && CURSOR == $#BUFFER )); then
     if [[ -n $_midterm_sug_buf ]]; then
@@ -660,11 +660,11 @@ _midterm_sug_init() {
   _midterm_sug_tab=$w
 }
 
-# Tras cargar el .zshrc (temas, oh-my-zsh, p10k...) reordenamos los hooks una sola vez.
+# After .zshrc finishes loading (themes, oh-my-zsh, p10k...), reorder hooks once.
 _midterm_init() {
   precmd_functions=(_midterm_precmd_first ${precmd_functions:#_midterm_*} _midterm_precmd_last)
   preexec_functions=(_midterm_preexec ${preexec_functions:#_midterm_preexec})
-  # El primero: si otro hook devolviera 2 (guardar solo en memoria), ganaría el suyo.
+  # Must be first: if another hook returned 2 (save in memory only), it would win.
   zshaddhistory_functions=(_midterm_addhistory ${zshaddhistory_functions:#_midterm_addhistory})
   zle -N _midterm_nohist_line
   local km
@@ -674,7 +674,7 @@ _midterm_init() {
   if (( _midterm_prompt )); then
     zle -N _midterm_git_ready
     setopt prompt_subst prompt_percent
-    # starship ya no pinta nada: sus hooks solo gastarían tiempo.
+    # starship is no longer drawing anything: its hooks would only waste time.
     precmd_functions=(${precmd_functions:#prompt_starship_precmd})
     preexec_functions=(${preexec_functions:#prompt_starship_preexec})
   fi

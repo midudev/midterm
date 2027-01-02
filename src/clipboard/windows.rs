@@ -1,4 +1,4 @@
-//! El portapapeles de Win32 es de la sesión de escritorio, no de cada ventana.
+//! The Win32 clipboard belongs to the desktop session, not individual windows.
 use super::Paste;
 
 #[derive(Default)]

@@ -1,9 +1,9 @@
 use winit::keyboard::ModifiersState;
 
-/// Los modificadores tal como los entiende la app, que piensa en los atajos de macOS. En Linux y Windows
-/// ⌘ es la tecla Super (la de Windows), pero el escritorio se queda muchas combinaciones con ella
-/// y en WSL es de Windows: Ctrl+Mayús hace de ⌘ (como en las demás terminales de Linux) y
-/// Ctrl+Mayús+Alt, de ⌘⇧. También para el ratón: Ctrl+Mayús+clic abre un enlace, como en kitty.
+/// Modifiers as understood by the app, which is designed around macOS shortcuts. On Linux and
+/// Windows ⌘ is the Super (Windows) key, but the desktop intercepts many Super combinations and
+/// on WSL it belongs to Windows: Ctrl+Shift stands in for ⌘ (as in other Linux terminals) and
+/// Ctrl+Shift+Alt for ⌘⇧. Applies to mouse clicks too: Ctrl+Shift+click opens a link, as in kitty.
 pub fn app_mods(mods: ModifiersState) -> ModifiersState {
     let ctrl_shift = ModifiersState::CONTROL | ModifiersState::SHIFT;
     if !mods.contains(ctrl_shift) || mods.super_key() {
@@ -16,8 +16,8 @@ pub fn app_mods(mods: ModifiersState) -> ModifiersState {
     out
 }
 
-/// Los modificadores de un atajo escrito a la manera de macOS («⇧⌘T», en cualquier orden) en
-/// Linux (ver `app_mods` y `menu/desktop.rs`), y la tecla que queda. ⌃⌘F, pantalla completa, es F11.
+/// Converts a macOS-style shortcut ("⇧⌘T", modifiers in any order) to Linux/Windows modifiers
+/// (see `app_mods` and `menu/desktop.rs`) and the remaining key. ⌃⌘F (fullscreen) becomes F11.
 fn desktop_keys(keys: &str) -> Option<(Vec<&'static str>, &str)> {
     let rest = keys.trim_start_matches(['⌘', '⇧', '⌥', '⌃']);
     let mods = &keys[..keys.len() - rest.len()];
@@ -40,8 +40,8 @@ fn desktop_keys(keys: &str) -> Option<(Vec<&'static str>, &str)> {
     Some((names, rest))
 }
 
-/// Un atajo («⇧⌘T») para dibujarlo en teclas (`Ctx::keys`), con los modificadores de Linux:
-/// «ctrl ⇧ alt T» (las palabras en minúscula son una tecla con su nombre).
+/// Formats a shortcut ("⇧⌘T") for keycap rendering (`Ctx::keys`) with desktop modifiers:
+/// "ctrl ⇧ alt T" (lowercase words render as named keycaps).
 pub fn key_caps(keys: &str) -> std::borrow::Cow<'_, str> {
     let Some((names, rest)) = desktop_keys(keys) else { return keys.into() };
     let mut out: Vec<&str> = names
@@ -60,7 +60,7 @@ pub fn key_caps(keys: &str) -> std::borrow::Cow<'_, str> {
     out.join(" ").into()
 }
 
-/// Un atajo («⇧⌘T») escrito como texto, con los modificadores de Linux: «Ctrl+Shift+Alt+T».
+/// Formats a shortcut ("⇧⌘T") as text with desktop modifiers: "Ctrl+Shift+Alt+T".
 pub fn key_label(keys: &str) -> std::borrow::Cow<'_, str> {
     let Some((mut names, rest)) = desktop_keys(keys) else { return keys.into() };
     names.push(rest);

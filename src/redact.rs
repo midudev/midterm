@@ -1,12 +1,12 @@
-//! Modo directo: encuentra los secretos de un texto (claves de API, tokens, contraseñas, los
-//! valores de un .env o una clave privada) para taparlos al dibujar.
+//! Stream mode: finds secrets in text (API keys, tokens, passwords, `.env` values, or private
+//! keys) so they can be masked when rendering.
 //!
-//! Trabaja con índices de carácter, no de byte: la rejilla del terminal tiene un carácter por
-//! celda. Sin expresiones regulares: una pasada por la línea con comprobaciones a mano, para
-//! que pintar cada frame en modo directo siga costando microsegundos.
+//! Works with character indices rather than byte offsets: the terminal grid stores one character
+//! per cell. No regexes: a single pass over the line with manual checks, so rendering each frame
+//! in stream mode still takes microseconds.
 //!
-//! Prefiere tapar de más: un `token: string` tapado en un vídeo molesta poco; una clave a la
-//! vista no tiene arreglo.
+//! Errs on the side of over-masking: a masked `token: string` in a video is a minor annoyance;
+//! an exposed key cannot be undone.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -17,21 +17,21 @@ use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::vte::ansi::Color;
 use alacritty_terminal::Term;
 
-/// Estado de una línea a la siguiente.
+/// State carried from one line to the next.
 #[derive(Clone, Copy, Default)]
 struct Scan {
-    /// Dentro de una clave privada (`-----BEGIN … PRIVATE KEY-----`): se tapa cada línea
-    /// entera hasta la de `-----END`.
+    /// Inside a private key (`-----BEGIN … PRIVATE KEY-----`): every full line is masked
+    /// until the `-----END` line.
     pem: bool,
 }
 
-/// Qué guarda un fichero, por su nombre.
+/// What kind of file this is, inferred from its name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FileKind {
     Plain,
-    /// `.env`, `.npmrc`, `credentials`…: se tapa el valor de cada `CLAVE=valor`.
+    /// `.env`, `.npmrc`, `credentials`…: masks the value of every `KEY=value`.
     Env,
-    /// Una clave privada (`id_ed25519`, `*.pem`…): se tapa todo.
+    /// A private key (`id_ed25519`, `*.pem`…): masks everything.
     Key,
 }
 
@@ -52,7 +52,7 @@ pub fn file_kind(name: &str) -> FileKind {
     }
 }
 
-/// Tramos a tapar de cada línea de un fichero llamado `name` (líneas seguidas).
+/// Ranges to mask on each line of a file named `name` (consecutive lines).
 pub fn find_file(lines: &[&[char]], name: &str) -> Vec<Vec<Range<usize>>> {
     match file_kind(name) {
         FileKind::Key => lines.iter().map(|l| trimmed(l).into_iter().collect()).collect(),
@@ -60,9 +60,9 @@ pub fn find_file(lines: &[&[char]], name: &str) -> Vec<Vec<Range<usize>>> {
     }
 }
 
-/// Tramos a tapar de cada línea de `lines`, que van seguidas: varias asignaciones `CLAVE=valor`
-/// juntas son un .env volcado en pantalla (`cat .env`, `env`), y entonces se tapa cada valor.
-/// Con `env` se tapan aunque vayan solas.
+/// Ranges to mask on each line of `lines` (consecutive): multiple adjacent `KEY=value`
+/// assignments look like a dumped `.env` (`cat .env`, `env`), so every value is masked.
+/// With `env`, values are masked even on standalone lines.
 pub fn find_lines(lines: &[&[char]], env: bool) -> Vec<Vec<Range<usize>>> {
     let assign: Vec<Option<usize>> = lines.iter().map(|l| assignment(l)).collect();
     let filler: Vec<bool> = lines.iter().map(|l| blank_or_comment(l)).collect();
@@ -78,10 +78,10 @@ pub fn find_lines(lines: &[&[char]], env: bool) -> Vec<Vec<Range<usize>>> {
     out
 }
 
-/// El final de una clave privada sin su principio a la vista (`tail`, o ya se ha ido del historial):
-/// las filas de encima que son solo base64. `out` llega hasta la de encima del `-----END`.
+/// The end of a private key whose beginning isn't visible (`tail`, or already scrolled off):
+/// masks preceding base64-only lines. `out` runs up to the line just above `-----END`.
 fn headless_key(lines: &[&[char]], out: &mut [Vec<Range<usize>>]) {
-    // La última fila de una clave lleva lo que sobra; las demás van llenas.
+    // The last line of a key holds the remainder; all preceding lines are full width.
     let mut min = 4;
     for i in (0..out.len()).rev() {
         let Some(r) = base64_row(lines[i]).filter(|r| r.len() >= min) else { break };
@@ -90,7 +90,7 @@ fn headless_key(lines: &[&[char]], out: &mut [Vec<Range<usize>>]) {
     }
 }
 
-/// Dónde está el base64 de una línea que no lleva nada más (quitando bordes y número de línea).
+/// Locates the base64 payload on a line containing nothing else (ignoring borders and line numbers).
 fn base64_row(l: &[char]) -> Option<Range<usize>> {
     let end = l.iter().rposition(|&c| !c.is_whitespace() && !border(c))? + 1;
     let start = l[..end].iter().rposition(|&c| c.is_whitespace() || border(c)).map_or(0, |i| i + 1);
@@ -98,14 +98,14 @@ fn base64_row(l: &[char]) -> Option<Range<usize>> {
     (all && l[..start].iter().all(|&c| decoration(c))).then_some(start..end)
 }
 
-/// Tramos a tapar de un texto suelto de una línea.
+/// Ranges to mask in a single standalone line of text.
 pub fn secrets(l: &[char]) -> Vec<Range<usize>> {
     find(l, &mut Scan::default(), None)
 }
 
-/// `s` con cada carácter de sus secretos cambiado por «•».
+/// Returns `s` with every character of its secrets replaced by `•`.
 pub fn mask(s: &str) -> Cow<'_, str> {
-    // Lo más corto que se tapa: un valor de una letra tras `token=`.
+    // Shortest possible match: a single-character value after `token=`.
     if s.len() < 3 {
         return Cow::Borrowed(s);
     }
@@ -125,9 +125,9 @@ pub fn mask(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// Como `mask`, para la orden de un cuadro de permisos: se lee de la pantalla, donde la app la ha partido
-/// en filas que aquí van unidas con un espacio. Lo que sigue a una clave y parece el resto también
-/// se tapa.
+/// Like `mask`, for a command from a permissions prompt: read from the screen where the app
+/// wrapped it across rows that are joined here with a space. Anything following a key that
+/// looks like its continuation is masked as well.
 pub fn mask_command(s: &str) -> Cow<'_, str> {
     let mut chars: Vec<char> = s.chars().collect();
     let mut changed = false;
@@ -159,14 +159,14 @@ pub fn mask_command(s: &str) -> Cow<'_, str> {
     }
 }
 
-/// `i` cae en alguno de `ranges` (ordenados).
+/// Whether `i` falls inside any of the (sorted) `ranges`.
 pub fn hides(ranges: &[Range<usize>], i: usize) -> bool {
     ranges.iter().any(|r| r.contains(&i))
 }
 
-// ───────────────────────── Rejilla del terminal ─────────────────────────
+// ───────────────────────── Terminal grid ─────────────────────────
 
-/// Celdas a tapar de la parte visible de un terminal.
+/// Cells to mask in the visible viewport of a terminal.
 #[derive(Default)]
 pub struct Mask {
     cols: usize,
@@ -178,7 +178,7 @@ impl Mask {
         !self.bits.is_empty() && self.bits.get(row * self.cols + col).copied().unwrap_or(false)
     }
 
-    /// Tramos seguidos tapados: (fila, primera columna, última columna).
+    /// Contiguous masked runs: `(row, first_col, last_col)`.
     pub fn runs(&self) -> Vec<(usize, usize, usize)> {
         let mut out = Vec::new();
         if self.cols == 0 {
@@ -203,14 +203,14 @@ impl Mask {
     }
 }
 
-/// Cuántas líneas de encima de lo visible se leen para saber si se está dentro de una clave
-/// privada (una RSA de 8192 bits ocupa ~100 líneas) o de un .env que empieza más arriba.
+/// How many lines above the viewport to scan to detect whether we are inside a private key
+/// (an 8192-bit RSA key spans ~100 lines) or a `.env` block that started further up.
 const LOOKBACK: i32 = 256;
-/// Límite de filas de una línea partida por el ajuste que se siguen fuera de lo visible.
+/// Maximum number of soft-wrapped rows to follow outside the viewport.
 const WRAP_LIMIT: i32 = 64;
 
-/// Celdas con secretos de las `rows` filas visibles de `term`. Junta las filas partidas por el
-/// ajuste de línea, así que un token cortado entre dos filas se tapa entero.
+/// Cells containing secrets across the `rows` visible lines of `term`. Joins soft-wrapped
+/// rows so a token split across two lines is masked in full.
 pub fn grid<T>(term: &Term<T>) -> Mask {
     let grid = term.grid();
     let rows = term.screen_lines();
@@ -233,8 +233,8 @@ pub fn grid<T>(term: &Term<T>) -> Mask {
         end += 1;
     }
 
-    // Un solo búfer para el texto. Guardamos el inicio de cada línea lógica y volvemos a su
-    // rejilla para traducir los índices a celdas solo si de verdad hay algo que tapar.
+    // Single text buffer. Record the start of each logical line and revisit the grid to map
+    // character indices back to cells only when there is actually something to mask.
     let mut text = Vec::with_capacity((end - start + 1) as usize * cols);
     let mut lines = vec![(start, 0)];
     for l in start..=end {
@@ -289,32 +289,32 @@ pub fn grid<T>(term: &Term<T>) -> Mask {
     mask
 }
 
-/// Borde vertical con el que una app separa sus columnas.
+/// Vertical border character used by an app to separate columns.
 fn border(c: char) -> bool {
     matches!(c, '│' | '┃' | '║' | '▏' | '▕' | '▌' | '▐' | '|')
 }
 
-/// Lo que puede quedar libre entre el final de una fila partida por la app y el borde de su caja, el
-/// de su panel o el de la pantalla si no tiene (Claude Code deja un margen).
+/// Trailing slack allowed between the end of an app-wrapped row and its box border, panel
+/// edge, or screen edge when borderless (Claude Code leaves a margin).
 const BOX_SLACK: usize = 2;
 const PANEL_SLACK: usize = 4;
 const EDGE_SLACK: usize = 10;
-/// Bordes de panel que se miran entre dos filas, contando los de la pantalla.
+/// Maximum panel boundaries considered between two rows, including screen edges.
 const PANEL_EDGES: usize = 12;
 
-/// Texto de una fila entre dos bordes verticales: columnas `start..end`; `to`, la del borde de su derecha.
+/// Text in a row between two vertical borders: columns `start..end`, with right border at `to`.
 #[derive(Clone, Copy)]
 struct Segment {
     start: usize,
     end: usize,
     to: usize,
-    /// Llega al borde: la app puede haber partido ahí una palabra.
+    /// Reaches the border: the app may have wrapped a word here.
     full: bool,
-    /// Es una sola palabra.
+    /// Consists of a single word.
     solid: bool,
 }
 
-/// El color que se ve detrás de una celda.
+/// The effective background color shown behind a cell.
 fn back(cell: &Cell) -> Color {
     if cell.flags.contains(Flags::INVERSE) {
         cell.fg
@@ -323,12 +323,12 @@ fn back(cell: &Cell) -> Color {
     }
 }
 
-/// Tapa lo que sigue en la fila de abajo de un secreto que ha partido la propia app: las cajas y
-/// los márgenes de Claude Code y las demás escriben cada fila por su cuenta, sin el ajuste de línea
-/// del terminal, y el resto de la clave se quedaba a la vista.
+/// Masks the continuation on the next row of a secret that the app itself hard-wrapped: boxes
+/// and margins in Claude Code and similar TUIs write each row independently without terminal
+/// soft-wrapping, which would otherwise leave the rest of the key exposed.
 ///
-/// Junta cada trozo de fila que llega a su borde con la primera palabra del de debajo y busca en
-/// el conjunto. Por eso lo de debajo solo se tapa detrás de un secreto.
+/// Joins each row segment reaching its edge with the first word of the segment below and scans
+/// the combined string, so the next row is only masked when it continues a secret.
 fn hard_wraps<T>(term: &Term<T>, mask: &mut Mask, first: i32, last: i32) {
     let grid = term.grid();
     let cols = term.columns();
@@ -337,7 +337,7 @@ fn hard_wraps<T>(term: &Term<T>, mask: &mut Mask, first: i32, last: i32) {
 
     let mut all: Vec<Segment> = Vec::new();
     let mut index = vec![0];
-    // Columnas en las que cambia el fondo: los bordes de un panel que no los dibuja.
+    // Columns where the background color changes: edges of a borderless panel.
     let mut shades: Vec<usize> = Vec::new();
     let mut shade_index = vec![0];
     let mut pieces: Vec<Segment> = Vec::new();
@@ -363,17 +363,17 @@ fn hard_wraps<T>(term: &Term<T>, mask: &mut Mask, first: i32, last: i32) {
     let mut wraps = Wraps { term, mask, first, last, bottom, text: Vec::new(), cells: Vec::new() };
     for l in top..=last.min(bottom - 1) {
         for seg in row(l).iter().filter(|s| s.full) {
-            // A mitad de un bloque de filas llenas ya se ha mirado desde la primera.
+            // Mid-block of full rows: already scanned starting from the first row.
             if seg.solid && l > top && below(l - 1, seg.to).is_some_and(|s| s.full && s.solid) {
                 continue;
             }
-            // Sin caja, el margen es de la app solo si también lo deja a la izquierda.
+            // Without a box, treat the margin as app-owned only if there is also a left margin.
             wraps.follow(*seg, l, |line| {
                 below(line, seg.to).filter(|n| seg.to < cols || seg.end == cols || n.start >= 2)
             });
         }
-        // Columnas separadas solo por espacios: nada dice dónde acaba cada una, así que lo de debajo
-        // tiene que empezar donde la de arriba y parecer parte de una clave.
+        // Columns separated only by whitespace: nothing marks where each ends, so the row below
+        // must align with the column start above and look like part of a key.
         if let Some((here, next)) = columns(l).zip(columns(l + 1)) {
             for seg in here.iter().filter(|s| here.len() > 1 || next.len() > 1 || s.start > 0) {
                 let below = |line: i32| {
@@ -386,9 +386,9 @@ fn hard_wraps<T>(term: &Term<T>, mask: &mut Mask, first: i32, last: i32) {
                 }
             }
         }
-        // Un panel sin bordes: el fondo cambia en las mismas columnas de las dos filas. Así, el de un
-        // trozo resaltado dentro del panel no cuenta, salvo que acabe igual en las dos: por eso se
-        // prueban todas las parejas. Con muchas columnas es una imagen.
+        // Borderless panel: the background changes at the same columns on both rows. A highlighted
+        // span inside the panel won't match unless it ends at the same column on both rows, so we
+        // try all pairs. Too many transitions indicates an image.
         edges.clear();
         edges.push(0);
         edges.extend(shade(l).iter().copied().filter(|c| shade(l + 1).binary_search(c).is_ok()));
@@ -418,7 +418,7 @@ fn hard_wraps<T>(term: &Term<T>, mask: &mut Mask, first: i32, last: i32) {
     }
 }
 
-/// Trozos de texto de una fila separados por dos espacios o más, o por un borde.
+/// Text segments in a row separated by two or more spaces, or by a border.
 fn spaced(row: &Row<Cell>, mut found: impl FnMut(Segment)) {
     let (mut start, mut end, mut gaps) = (0, 0, false);
     for c in 0..=row.len() {
@@ -438,8 +438,8 @@ fn spaced(row: &Row<Cell>, mut found: impl FnMut(Segment)) {
     }
 }
 
-/// ¿Puede ser `word` un trozo de clave? El primero, con mayúsculas, minúsculas y números: un hash, una
-/// fecha o una ruta no lo son. Del resto basta con que lleve algún número.
+/// Whether `word` could be a fragment of a key. The first fragment must mix uppercase, lowercase,
+/// and digits (excluding hashes, dates, and paths); subsequent fragments only need a digit.
 fn key_piece(word: impl Iterator<Item = char>, first: bool) -> bool {
     let (mut upper, mut lower, mut digit, mut len) = (false, false, false, 0);
     for c in word {
@@ -454,7 +454,7 @@ fn key_piece(word: impl Iterator<Item = char>, first: bool) -> bool {
     digit && (!first || (upper && lower && len >= 8))
 }
 
-/// Trozos de texto de las columnas `span` de una fila, entre sus bordes verticales.
+/// Text segments within columns `span` of a row, delimited by vertical borders.
 fn segments(row: &Row<Cell>, span: Range<usize>, slack: usize, mut found: impl FnMut(Segment)) {
     let (mut start, mut end, mut gaps) = (0, 0, false);
     for c in span.start..=span.end {
@@ -462,7 +462,7 @@ fn segments(row: &Row<Cell>, span: Range<usize>, slack: usize, mut found: impl F
         if border(ch) {
             if end > 0 {
                 let slack = if c < span.end { BOX_SLACK } else { slack };
-                // Las filas que parte el terminal ya se han leído enteras.
+                // Rows soft-wrapped by the terminal were already scanned as a single logical line.
                 let wrapped = c == row.len() && row[Column(c - 1)].flags.contains(Flags::WRAPLINE);
                 found(Segment { start, end, to: c, full: end + slack >= c && !wrapped, solid: !gaps });
             }
@@ -478,7 +478,7 @@ fn segments(row: &Row<Cell>, span: Range<usize>, slack: usize, mut found: impl F
     }
 }
 
-/// Lo que comparten las búsquedas de `hard_wraps`; `text` y `cells` se reutilizan entre ellas.
+/// Shared state for `hard_wraps` lookups; `text` and `cells` buffers are reused across calls.
 struct Wraps<'a, T> {
     term: &'a Term<T>,
     mask: &'a mut Mask,
@@ -490,8 +490,8 @@ struct Wraps<'a, T> {
 }
 
 impl<T> Wraps<'_, T> {
-    /// Junta `seg`, de la fila `l`, con lo que le sigue en las de debajo (`below`) y tapa los
-    /// secretos del conjunto.
+    /// Joins `seg` on row `l` with its continuations on subsequent rows (`below`) and masks any
+    /// secrets in the combined text.
     fn follow(&mut self, seg: Segment, l: i32, below: impl Fn(i32) -> Option<Segment>) {
         let grid = self.term.grid();
         let (rows, cols) = (self.term.screen_lines(), self.term.columns());
@@ -508,7 +508,7 @@ impl<T> Wraps<'_, T> {
                     self.cells.push((line, c));
                 }
             }
-            // Las filas de en medio van llenas, hasta la misma columna que la primera.
+            // Intermediate rows are full-width, extending to the same column as the first.
             let whole = line == l || (to == cur.end && cur.solid && cur.end == seg.end);
             if !whole || line == self.bottom || line - l >= WRAP_LIMIT {
                 break;
@@ -532,8 +532,8 @@ impl<T> Wraps<'_, T> {
     }
 }
 
-/// Dónde acaba la primera palabra de `s` si puede ser el resto de una clave partida: ni otro campo
-/// (`PUERTO=3000`, `nombre: x`, `"clave": …`) ni dibujo.
+/// End column of the first word in `s` if it can continue a split key: neither another field
+/// (`PORT=3000`, `name: x`, `"key": …`) nor box-drawing/quoted text.
 fn continuation(at: impl Fn(usize) -> char, s: Segment) -> Option<usize> {
     let end = (s.start..s.end).find(|&c| !at(c).is_ascii_graphic()).unwrap_or(s.end);
     let word: Vec<char> = (s.start..end).map(at).collect();
@@ -542,9 +542,9 @@ fn continuation(at: impl Fn(usize) -> char, s: Segment) -> Option<usize> {
     (!quoted && !field).then_some(end)
 }
 
-// ───────────────────────── Una línea ─────────────────────────
+// ───────────────────────── Single line ─────────────────────────
 
-/// Tramos a tapar de `l`. `env_value`: dónde empieza el valor de una asignación de un .env.
+/// Ranges to mask on line `l`. `env_value` is the start index of a `.env` assignment value.
 fn find(l: &[char], scan: &mut Scan, env_value: Option<usize>) -> Vec<Range<usize>> {
     if l.iter().all(|&c| c == ' ') {
         return Vec::new();
@@ -591,7 +591,7 @@ fn trimmed(l: &[char]) -> Option<Range<usize>> {
     Some(a..b + 1)
 }
 
-/// `pat` (ASCII) aparece en `l`.
+/// Whether ASCII pattern `pat` occurs in `l`.
 fn contains(l: &[char], pat: &str) -> bool {
     l.len() >= pat.len() && (0..=l.len() - pat.len()).any(|i| starts_with(l, i, pat))
 }
@@ -604,14 +604,14 @@ fn starts_with_ci(l: &[char], i: usize, pat: &str) -> bool {
     pat.chars().enumerate().all(|(k, c)| l.get(i + k).is_some_and(|x| x.eq_ignore_ascii_case(&c)))
 }
 
-/// Lo que puede ir delante de una asignación en una línea: sangría, números de línea, el
-/// `+`/`-` de un diff y los bordes que dibujan `bat`, Claude Code…
+/// Characters allowed before an assignment on a line: indentation, line numbers, diff
+/// `+`/`-` markers, and borders drawn by `bat`, Claude Code, etc.
 fn decoration(c: char) -> bool {
     c.is_whitespace() || c.is_ascii_digit() || "│|┃+-−>●⎿:*•·~".contains(c)
 }
 
-/// `CLAVE=valor` (o `export CLAVE=valor`), sin espacios alrededor del `=`, como en un .env o
-/// la salida de `env`: dónde empieza el valor.
+/// `KEY=value` (or `export KEY=value`) without spaces around `=`, as in a `.env` file or `env`
+/// output: returns the start index of the value.
 fn assignment(l: &[char]) -> Option<usize> {
     let mut i = l.iter().position(|&c| !decoration(c))?;
     if starts_with(l, i, "export ") {
@@ -629,7 +629,7 @@ fn assignment(l: &[char]) -> Option<usize> {
     (l.get(i) == Some(&'=') && l.get(i + 1) != Some(&'=')).then_some(i + 1)
 }
 
-/// Línea vacía o comentario (`# Base de datos`), que en un .env separa grupos de claves.
+/// Empty line or comment (`# Database`), which separates groups of keys in a `.env` file.
 fn blank_or_comment(l: &[char]) -> bool {
     match l.iter().position(|&c| !decoration(c)) {
         None => true,
@@ -637,8 +637,8 @@ fn blank_or_comment(l: &[char]) -> bool {
     }
 }
 
-/// Hay otra asignación justo encima o debajo de la línea `i` (saltando hasta dos líneas vacías
-/// o comentarios).
+/// Whether another assignment appears immediately above or below line `i` (skipping up to two
+/// blank or comment lines).
 fn near_assignment(assign: &[Option<usize>], filler: &[bool], i: usize) -> bool {
     let up = (0..i).rev().take(3).find(|&j| !filler[j]);
     let down = (i + 1..assign.len()).take(3).find(|&j| !filler[j]);
@@ -647,20 +647,20 @@ fn near_assignment(assign: &[Option<usize>], filler: &[bool], i: usize) -> bool 
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
-    /// `CLAVE=valor` de una shell o un .env: cualquier valor.
+    /// Shell or `.env` `KEY=value`: mask any value.
     Loose,
-    /// `clave: valor` (YAML, JSON, cabeceras HTTP): salvo lo que es código o un tipo.
+    /// `key: value` (YAML, JSON, HTTP headers): skip values that look like code or types.
     Colon,
-    /// `clave = valor` en código: además, salvo nombres de variables (`token = nuevo`).
+    /// `key = value` in source code: also skip bare variable names (`token = next`).
     Code,
 }
 
-/// Fin de un valor sin comillas.
+/// Delimiter terminating an unquoted value.
 fn value_end(c: char) -> bool {
     c.is_whitespace() || ",;)}]\"'`".contains(c)
 }
 
-/// El valor que empieza en `v`: lo de dentro de las comillas o hasta el primer espacio.
+/// Value starting at `v`: inside quotes, or up to the first delimiter.
 fn value_at(l: &[char], v: usize, mode: Mode) -> Option<Range<usize>> {
     let q = *l.get(v)?;
     if q == '"' || q == '\'' || q == '`' {
@@ -675,7 +675,7 @@ fn value_at(l: &[char], v: usize, mode: Mode) -> Option<Range<usize>> {
         }
         return (end > v + 1).then_some(v + 1..end);
     }
-    // `TOKEN=$GITHUB_TOKEN`: una variable de la shell, no el secreto.
+    // `TOKEN=$GITHUB_TOKEN`: a shell variable reference, not a secret.
     if q == '$' && l.get(v + 1).is_some_and(|c| c.is_ascii_alphabetic() || *c == '_' || *c == '{') {
         return None;
     }
@@ -686,7 +686,7 @@ fn value_at(l: &[char], v: usize, mode: Mode) -> Option<Range<usize>> {
     if j == v {
         return None;
     }
-    // «Bearer xxx»: lo secreto es lo de detrás.
+    // `Bearer xxx`: the secret is the token that follows.
     for scheme in ["bearer", "basic", "token"] {
         if j - v == scheme.len() && starts_with_ci(l, v, scheme) && l.get(j) == Some(&' ') {
             return value_at(l, j + 1, Mode::Loose);
@@ -699,8 +699,8 @@ fn value_at(l: &[char], v: usize, mode: Mode) -> Option<Range<usize>> {
     (!looks_like_code(&tok, mode == Mode::Code)).then_some(v..j)
 }
 
-/// Un valor que no es un secreto escrito tal cual sino código: una llamada, una variable de la
-/// shell, un tipo (`token: string`), `process.env.X`…
+/// A value that is source code rather than a literal secret: a call, shell variable, type
+/// (`token: string`), `process.env.X`, etc.
 fn looks_like_code(tok: &str, code: bool) -> bool {
     const WORDS: &[&str] = &[
         "true",
@@ -739,7 +739,7 @@ fn looks_like_code(tok: &str, code: bool) -> bool {
     if WORDS.contains(&lower.as_str()) || lower.chars().all(|c| c == '*' || c == 'x' || c == '•' || c == '.') {
         return true;
     }
-    // `opts.token`, `process.env.API_KEY`: una cadena de nombres sin cifras.
+    // `opts.token`, `process.env.API_KEY`: a dotted identifier chain with no digits.
     let ident = |s: &str| {
         !s.is_empty()
             && s.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
@@ -749,11 +749,11 @@ fn looks_like_code(tok: &str, code: bool) -> bool {
     if chain && tok.contains('.') && !tok.chars().any(|c| c.is_ascii_digit()) {
         return true;
     }
-    // En código, `token = nuevo` asigna una variable.
+    // In code, `token = next` assigns from a variable.
     code && chain && !tok.chars().any(|c| c.is_ascii_digit())
 }
 
-/// Palabras de un nombre: `OPENAI_API_KEY` → openai, api, key; `apiKey` → api, key.
+/// Splits an identifier into lowercase words: `OPENAI_API_KEY` → openai, api, key; `apiKey` → api, key.
 fn words(name: &[char]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut cur = String::new();
@@ -776,7 +776,7 @@ fn words(name: &[char]) -> Vec<String> {
     out
 }
 
-/// El nombre de algo cuyo valor es secreto.
+/// Whether an identifier name implies its value is a secret.
 fn secret_name(name: &[char]) -> bool {
     const ANYWHERE: &[&str] = &[
         "secret",
@@ -794,9 +794,9 @@ fn secret_name(name: &[char]) -> bool {
         "accesstoken",
         "refreshtoken",
     ];
-    // Solo como última palabra (`max_tokens` no es secreto; `GITHUB_TOKEN`, sí).
+    // Only when it is the final word (`max_tokens` is not a secret; `GITHUB_TOKEN` is).
     const LAST: &[&str] = &["token", "cookie", "dsn", "authorization", "auth", "key", "pass", "pwd", "pw"];
-    // Solas no dicen nada (`key="item-1"` en JSX, `PWD=/Users/…`).
+    // Too generic on their own (`key="item-1"` in JSX, `PWD=/Users/…`).
     const NOT_ALONE: &[&str] = &["key", "pass", "pwd", "pw"];
     let w = words(name);
     let Some(last) = w.last() else { return false };
@@ -809,7 +809,7 @@ fn secret_name(name: &[char]) -> bool {
     LAST.contains(&last.as_str()) && (w.len() > 1 || !NOT_ALONE.contains(&last.as_str()))
 }
 
-/// Valores con nombre de secreto: `API_KEY=…`, `"apiKey": "…"`, `password: …`,
+/// Values assigned to secret-like names: `API_KEY=…`, `"apiKey": "…"`, `password: …`,
 /// `Authorization: Bearer …`, `--token …`.
 fn named_values(l: &[char], out: &mut Vec<Range<usize>>) {
     let name_char = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.';
@@ -867,7 +867,7 @@ fn named_values(l: &[char], out: &mut Vec<Range<usize>>) {
             },
             None => continue,
         }
-        // La clave de remote.json: 32 bytes en base64url sin relleno.
+        // The key in remote.json: 32 bytes in unpadded base64url.
         if l[s..e] == ['k', 'e', 'y'] && l.get(v) == Some(&'"') && pairing_key(l, v + 1) {
             out.push(v + 1..v + 44);
             i = v + 44;
@@ -883,17 +883,16 @@ fn named_values(l: &[char], out: &mut Vec<Range<usize>>) {
     }
 }
 
-/// Formatos de clave conocidos por su prefijo: (prefijo, mínimo de caracteres detrás, qué
-/// caracteres valen, exige alguna cifra).
+/// Known key formats identified by prefix: `(prefix, min_body_len, charset, require_digit)`.
 #[derive(Clone, Copy)]
 enum Set {
-    /// Letras, cifras, `_` y `-`.
+    /// Letters, digits, `_`, and `-`.
     Word,
-    /// Letras y cifras.
+    /// Letters and digits.
     Alnum,
-    /// Mayúsculas y cifras (AWS).
+    /// Uppercase letters and digits (AWS).
     Upper,
-    /// Letras, cifras, `_`, `-` y `.` (SendGrid).
+    /// Letters, digits, `_`, `-`, and `.` (SendGrid).
     Dotted,
 }
 
@@ -948,8 +947,8 @@ const TOKENS: &[(&str, usize, Set, bool)] = &[
     ("dp.st.", 30, Set::Dotted, false),
 ];
 
-/// Lo que tiene que verse de una clave recortada con «…» para darla por tal (y con alguna cifra o
-/// mayúscula: `npm_config…` no es una clave).
+/// Minimum visible body length to treat a `…`-truncated token as a key (also requires a digit
+/// or uppercase letter so `npm_config…` does not match).
 const CUT: usize = 6;
 
 fn in_set(c: char, set: Set) -> bool {
@@ -965,7 +964,7 @@ fn pairing_key(l: &[char], start: usize) -> bool {
     l.get(start..start + 43).is_some_and(|key| key.iter().all(|&c| in_set(c, Set::Word)))
 }
 
-/// Claves con formato conocido (`sk-…`, `ghp_…`, `AKIA…`, JWT, `Bearer …`), estén donde estén.
+/// Known-format keys (`sk-…`, `ghp_…`, `AKIA…`, JWT, `Bearer …`), wherever they appear.
 fn known_tokens(l: &[char], out: &mut Vec<Range<usize>>) {
     for i in 0..l.len() {
         let c = l[i];
@@ -1016,7 +1015,7 @@ fn known_tokens(l: &[char], out: &mut Vec<Range<usize>>) {
     }
 }
 
-/// Un JWT (`eyJ….eyJ….firma`) que empieza en `i`: dónde acaba.
+/// End index of a JWT (`eyJ….eyJ….signature`) starting at `i`.
 fn jwt(l: &[char], i: usize) -> Option<usize> {
     if !starts_with(l, i, "eyJ") {
         return None;
@@ -1038,7 +1037,7 @@ fn jwt(l: &[char], i: usize) -> Option<usize> {
     (c >= 8).then_some(c0 + c)
 }
 
-/// La contraseña de una URL: `postgres://usuario:CONTRASEÑA@host`.
+/// Password embedded in a URL: `postgres://user:PASSWORD@host`.
 fn url_passwords(l: &[char], out: &mut Vec<Range<usize>>) {
     let mut i = 0;
     while i + 3 <= l.len() {
@@ -1071,7 +1070,7 @@ mod tests {
         assert!(hidden(r#""key": "item-1""#).is_empty());
     }
 
-    /// Lo tapado de una línea suelta, como texto.
+    /// Masked substrings of a single standalone line.
     fn hidden(s: &str) -> Vec<String> {
         let chars: Vec<char> = s.chars().collect();
         find(&chars, &mut Scan::default(), None).into_iter().map(|r| chars[r].iter().collect()).collect()
@@ -1110,7 +1109,7 @@ mod tests {
         ] {
             assert_eq!(hidden(&format!("x {token}, y")), vec![token]);
         }
-        // Recortada por quien la enseña.
+        // Truncated by the caller displaying it.
         assert_eq!(hidden("usa sk-proj-abcDEF1… para"), vec!["sk-proj-abcDEF1"]);
         assert!(hidden("npm_config… re_exportado… hvs.… sk-learn…").is_empty());
     }
@@ -1146,7 +1145,7 @@ mod tests {
         assert_eq!(hidden("Authorization: Bearer abc.def"), vec!["abc.def"]);
         assert_eq!(hidden("SECRET_KEY_BASE=deadbeef"), vec!["deadbeef"]);
         assert_eq!(hidden("//registry.npmjs.org/:_authToken=npm_secret"), vec!["npm_secret"]);
-        // Una variable de la shell no es el secreto.
+        // A shell variable reference is not a secret.
         assert!(hidden("export TOKEN=$GITHUB_TOKEN").is_empty());
     }
 
@@ -1165,10 +1164,10 @@ mod tests {
         assert_eq!(got[3], vec!["https://midu.dev"]);
         assert_eq!(got[5], vec!["abc"]);
         assert!(got[0].is_empty() && got[1].is_empty());
-        // Una sola asignación suelta no es un .env (salvo en un fichero .env).
+        // A single standalone assignment is not a `.env` dump (unless in a `.env` file).
         assert!(hidden_lines("API_URL=http://localhost:3000 pnpm dev", false)[0].is_empty());
         assert_eq!(hidden_lines("PORT=3000", true)[0], vec!["3000"]);
-        // Con los adornos de `bat` y de un diff.
+        // With decorations from `bat` and diffs.
         let bat = "   1   │ HOST=localhost\n   2   │ USER=midu\n";
         assert_eq!(hidden_lines(bat, false), vec![vec!["localhost"], vec!["midu"]]);
     }
@@ -1190,7 +1189,7 @@ mod tests {
         let got = hidden_lines(&text, false);
         assert_eq!(got[1..4], [vec![row], vec![row], vec!["Ab9="]]);
         assert!(got[0].is_empty() && got[4].is_empty() && got[5].is_empty());
-        // Un certificado no es secreto, y encima de un `END` suelto puede haber texto normal.
+        // A certificate is not secret, and normal text may precede a stray `END`.
         assert!(hidden_lines(&format!("{row}\n-----END CERTIFICATE-----"), false)[0].is_empty());
         let text = "942d864a3f8e2b1c arreglo de la clave\nfalta la linea\n-----END PRIVATE KEY-----";
         assert!(hidden_lines(text, false).iter().all(Vec::is_empty));
@@ -1232,7 +1231,7 @@ mod tests {
         use alacritty_terminal::vte::ansi::{CursorShape, Processor, StdSyncHandler};
         let mut t = Term::new(term_config(100, CursorShape::Block, false), &Dims { cols: 20, rows: 4 }, VoidListener);
         let mut p: Processor<StdSyncHandler> = Processor::new();
-        // El token no cabe en una fila: sigue en la siguiente.
+        // Token does not fit on one row and wraps onto the next.
         p.advance(&mut t, b"key: ghp_0123456789abcdefghijABCDEFGHIJ\r\nok");
         let m = grid(&t);
         assert!(!m.hides(0, 4) && m.hides(0, 5) && m.hides(0, 19));
@@ -1241,8 +1240,8 @@ mod tests {
         assert_eq!(m.runs(), vec![(0, 5, 19), (1, 0, 18)]);
     }
 
-    /// La pantalla de `cols` columnas con `rows` escritas una a una (como una app a pantalla completa)
-    /// y lo que no tapa cambiado por «•».
+    /// Renders `rows` line by line into a `cols`-wide screen (like a full-screen TUI)
+    /// with masked cells replaced by `•`.
     fn screen(cols: usize, rows: &[&str]) -> Vec<String> {
         use crate::pane::{term_config, Dims};
         use alacritty_terminal::event::VoidListener;
@@ -1264,7 +1263,7 @@ mod tests {
 
     #[test]
     fn keys_split_by_the_app_are_hidden_whole() {
-        // Una caja: el borde de la derecha dice dónde se ha partido.
+        // A box: the right border marks where the line was split.
         let got = screen(
             40,
             &[
@@ -1280,26 +1279,26 @@ mod tests {
         assert_eq!(got[3], "│ •••• y sigue               │");
         assert_eq!(got[4], "╰────────────────────────────╯");
 
-        // El trozo de arriba es demasiado corto para reconocerlo solo.
+        // Top fragment is too short to recognize on its own.
         let got = screen(40, &["│ la clave es ghp_0123 │", "│ 456789abcdefghijABCD │", "│ EFGHIJ0123           │"]);
         assert_eq!(got, ["│ la clave es •••••••• │", "│ •••••••••••••••••••• │", "│ ••••••••••           │"]);
 
-        // Sin caja, con los márgenes de Claude Code, y por nombre en vez de por formato.
+        // Borderless, with Claude Code margins, matched by name rather than format.
         let got = screen(40, &["  ⎿  export DEPLOY_TOKEN=abcd1234ef", "     gh5678", "     listo"]);
         assert_eq!(got, ["  ⎿  export DEPLOY_TOKEN=••••••••••", "     ••••••", "     listo"]);
 
-        // Dos columnas (tmux): cada una sigue en la suya.
+        // Two columns (tmux): each continues in its own column.
         let got = screen(44, &["hola        │ ghp_0123456789abcdefghijABCDEF", "adios mundo │ GHIJ0123 fin"]);
         assert_eq!(got, ["hola        │ ••••••••••••••••••••••••••••••", "adios mundo │ •••••••• fin"]);
 
-        // La contraseña de una URL, con texto ancho delante.
+        // URL password preceded by wide characters.
         let got = screen(30, &["│ 日本 postgres://midu:p4ss │", "│ w0rd@db.example.com/app   │"]);
         assert!(got[1].starts_with("│ ••••@db.example.com"), "{got:?}");
     }
 
     #[test]
     fn keys_split_by_a_panel_without_borders_are_hidden_whole() {
-        // Un panel en medio de la pantalla, distinguido solo por el fondo; la clave, resaltada.
+        // Mid-screen panel distinguished only by background color; key is highlighted.
         let (main, panel, code, off) = ("\x1b[49m", "\x1b[48;5;236m", "\x1b[48;5;52m", "\x1b[0m");
         let got = screen(
             60,
@@ -1313,7 +1312,7 @@ mod tests {
         assert_eq!(got[1], "    hola();      ••••••••••••••••••••••••••    limpio");
         assert_eq!(got[2], "}                •••• y sigue");
 
-        // Dentro del panel, pero la clave acaba lejos de su borde.
+        // Inside the panel, but the key ends well before its edge.
         let key = "ghp_0123456789abcdefghijABCDEFGHIJ0123";
         let rows =
             [format!("x {panel} {key}            {off}"), format!("y {panel} {:<50} {off}", "942d864a3f8e2b1c0d9e")];
@@ -1322,7 +1321,7 @@ mod tests {
 
     #[test]
     fn keys_split_in_columns_separated_by_spaces_are_hidden() {
-        // Sin borde ni fondo: el resto empieza donde la columna y parece de una clave.
+        // No border or background: the continuation aligns with the column and looks like a key.
         let got = screen(
             60,
             &[
@@ -1334,13 +1333,13 @@ mod tests {
         assert_eq!(got[0], "main.rs    usa ••••••••••••••••••••••    git status");
         assert_eq!(got[1], "lib.rs     ••••••••••••••••••••••••••    limpio");
         assert_eq!(got[2], "           •••• y sigue");
-        // El trozo de arriba no se reconoce solo.
+        // Top fragment is not recognizable on its own.
         let got = screen(60, &["a      la clave es ghp_0123", "b      456789abcdefghijABCDEFGHIJ0123"]);
         assert_eq!(got[1], "b      456789abcdefghijABCDEFGHIJ0123", "no cabía en la columna de arriba");
         let got =
             screen(60, &["a      la clave es de ghp_0123", "b      456789abcdefghABCDEFGHI", "c      JKLMNOP0123"]);
         assert_eq!(got, ["a      la clave es de ••••••••", "b      •••••••••••••••••••••••", "c      •••••••••••"]);
-        // Una tabla: debajo de la clave hay hashes, fechas, rutas y texto.
+        // A table: hashes, dates, paths, and text below the key.
         let key = "ghp_0123456789abcdefghijABCDEFGHIJ0123";
         for next in ["942d864a3f8e2b1c0d9e8f7a6b5c4d3e", "2027-01-01T10:20:30", "src/redact.rs", "Ninguna", "HOST_2"] {
             let rows = [format!("uno    {key}    ok"), format!("dos    {next:<38}    ok")];
@@ -1351,11 +1350,11 @@ mod tests {
     #[test]
     fn what_follows_a_key_is_not_hidden_without_a_split() {
         let key = "ghp_0123456789abcdefghijABCDEFGHIJ0123";
-        // La clave acaba lejos del borde: lo de debajo es otra cosa.
+        // Key ends well before the edge: the line below is unrelated.
         let log = format!("  {key}");
         let got = screen(80, &[&log, "  942d864a3f8e2b1c0d9e8f7a6b5c4d3e2f1a0b9c arreglo", "  src/redact.rs"]);
         assert_eq!(got[1..], ["  942d864a3f8e2b1c0d9e8f7a6b5c4d3e2f1a0b9c arreglo", "  src/redact.rs"]);
-        // Acaba justo en el margen, pero debajo hay otro campo, comillas, un borde o una fila más larga.
+        // Ends right at the margin, but below is another field, quotes, a border, or a longer line.
         for next in [
             "  PORT: 3000",
             "  HOST=localhost",
@@ -1366,10 +1365,10 @@ mod tests {
             let got = screen(48, &["", &format!("    {key}"), next]);
             assert_eq!(got[2], next);
         }
-        // Salida normal: sin sangría, el margen no es de ninguna app.
+        // Normal output: with no indentation, the margin does not belong to an app.
         let got = screen(44, &[key, "942d864a3f8e2b1c0d9e8f7a6b5c4d3e2f1a0b9c"]);
         assert_eq!(got[1], "942d864a3f8e2b1c0d9e8f7a6b5c4d3e2f1a0b9c");
-        // Texto corrido, rutas y hashes que llegan al borde, sin ninguna clave.
+        // Prose, paths, and hashes reaching the border, with no key.
         let rows = [
             "│ extraordinariamente/largo/ruta/a │",
             "│ 942d864a3f8e2b1c0d9e8f7a6b5c4d3e │",

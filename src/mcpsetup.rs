@@ -1,13 +1,13 @@
-//! Si se activa la integración, midterm registra `midterm mcp` (ver `mcp`) como
-//! servidor MCP en cada agente instalado que sepa añadir uno desde su línea de órdenes
-//! (`claude mcp add`…), para el usuario y no para un proyecto.
+//! When integration is enabled, midterm registers `midterm mcp` (see `mcp`) as an MCP server
+//! in every installed agent that supports adding one from its CLI (`claude mcp add`…), scoped
+//! to the user rather than a project.
 //!
-//! Se hace una vez por agente, en un hilo aparte y con la prioridad de segundo plano de macOS. Lo
-//! hecho queda en `mcp-agents.json` (en la carpeta de datos): agente → ruta registrada. Un agente
-//! apuntado no se vuelve a tocar aunque ya no tenga el servidor (si lo has quitado tú, se respeta),
-//! salvo que cambie la ruta de la app (la has movido). Lo que dice cada orden queda en
-//! `mcp-agents.log`. Solo lo hace la app instalada (un `.app`): `cargo run` y el banco no tocan
-//! la configuración de los agentes.
+//! This runs once per agent, on a background thread at macOS background priority. Completed
+//! registrations are recorded in `mcp-agents.json` (in the data directory): agent → registered
+//! path. A recorded agent is not touched again even if it no longer has the server (if you
+//! removed it yourself, that is respected), unless the app path changes (you moved it). Command
+//! output is written to `mcp-agents.log`. Only the installed app (a `.app` bundle) runs this:
+//! `cargo run` and the benchmark do not touch agent configuration.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -22,20 +22,20 @@ use crate::agents::Agent;
 use crate::config;
 use crate::pane::UserEvent;
 
-/// Nombre del servidor en cada agente (sus herramientas salen como `mcp__midterm__…`).
+/// Server name in each agent (its tools appear as `mcp__midterm__…`).
 const NAME: &str = "midterm";
-/// Espera tras abrir la app, para no competir con el arranque.
+/// Delay after app launch to avoid competing with startup.
 const FIRST: Duration = Duration::from_secs(3);
-/// Plazo de cada orden.
+/// Timeout for each command.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Cómo se añade (y se quita) un servidor en cada agente, de su `--help`. Tras el nombre va
-/// `-- <ruta> mcp`, que todos entienden.
+/// How to add (and remove) a server in each agent, per its `--help`. The server name is followed
+/// by `-- <path> mcp`, which all of them accept.
 struct Setup {
     bin: &'static str,
     agent: Agent,
     add: &'static [&'static str],
-    /// Para quitar lo que hubiera con ese nombre antes de añadirlo (opencode no tiene).
+    /// Used to remove any existing entry with the same name before adding (opencode lacks this).
     remove: Option<&'static [&'static str]>,
 }
 
@@ -63,8 +63,8 @@ fn state_path() -> PathBuf {
     config::data_dir().join("mcp-agents.json")
 }
 
-/// Pone en marcha el registro, si hace falta. Al terminar avisa a la App de a qué agentes se ha
-/// conectado (para decírtelo).
+/// Starts registration if needed. When done, notifies the App which agents were connected (so it
+/// can inform you).
 pub fn start(proxy: EventLoopProxy<UserEvent>) {
     if cfg!(feature = "bench") {
         return;
@@ -84,12 +84,12 @@ pub fn start(proxy: EventLoopProxy<UserEvent>) {
     });
 }
 
-/// Hay que (re)registrar el agente: nunca se hizo o se hizo con otra ruta.
+/// Whether the agent needs to be (re)registered: never done before, or done with a different path.
 fn needs(done: &BTreeMap<String, String>, bin: &str, exe: &str) -> bool {
     done.get(bin).map(String::as_str) != Some(exe)
 }
 
-/// Argumentos de `add` o `remove` para el servidor de midterm.
+/// Arguments for `add` or `remove` for the midterm server.
 fn args<'a>(base: &[&'a str], exe: Option<&'a str>) -> Vec<&'a str> {
     let mut v = base.to_vec();
     v.push(NAME);
@@ -99,15 +99,15 @@ fn args<'a>(base: &[&'a str], exe: Option<&'a str>) -> Vec<&'a str> {
     v
 }
 
-/// Registra midterm en los agentes instalados que lo necesiten; devuelve a cuáles.
+/// Registers midterm in installed agents that need it; returns which ones were added.
 fn register(exe: &Path, enabled: impl Fn() -> bool) -> Vec<Agent> {
     let Some(exe) = exe.to_str() else { return Vec::new() };
     let state = state_path();
     let mut done: BTreeMap<String, String> =
         std::fs::read_to_string(&state).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     let dirs = crate::home::bin_dirs();
-    // La app abierta desde el Dock no tiene el PATH de la shell (y hay agentes que son scripts
-    // de node o de bash).
+    // When launched from the Dock, the app lacks the shell's PATH (and some agents are node or
+    // bash scripts).
     let path = crate::home::agent_path(&dirs);
     let mut log: Option<File> = None;
     let mut added = Vec::new();
@@ -134,7 +134,7 @@ fn register(exe: &Path, enabled: impl Fn() -> bool) -> Vec<Agent> {
             log = opts.open(dir.join("mcp-agents.log")).ok();
         }
         let Some(out) = log.as_ref() else { break };
-        // Al configurar por primera vez no borrar servidores homónimos del usuario.
+        // When configuring for the first time, do not delete user-defined servers with the same name.
         if let Some(remove) = a.remove.filter(|_| done.contains_key(a.bin)) {
             run(&bin, &args(remove, None), &path, out);
         }
@@ -151,7 +151,8 @@ fn register(exe: &Path, enabled: impl Fn() -> bool) -> Vec<Agent> {
     added
 }
 
-/// Lanza una orden con su salida al registro y espera a que acabe (o al plazo). true si va bien.
+/// Runs a command with its output redirected to the log and waits for completion (or timeout).
+/// Returns true on success.
 fn run(exe: &Path, args: &[&str], path: &std::ffi::OsStr, mut out: &File) -> bool {
     let _ = writeln!(out, "$ {} {}", exe.display(), args.join(" "));
     let (Ok(stdout), Ok(stderr)) = (out.try_clone(), out.try_clone()) else { return false };
@@ -160,11 +161,11 @@ fn run(exe: &Path, args: &[&str], path: &std::ffi::OsStr, mut out: &File) -> boo
         .current_dir(config::home_dir())
         .env("PATH", path)
         .env("NO_COLOR", "1")
-        // Sin terminal ni entrada: ninguna puede pararse a preguntar.
+        // No terminal or stdin: no command can stall waiting for prompts.
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr);
-    // Prioridad de segundo plano de macOS (CPU, disco y red al mínimo).
+    // macOS background priority (minimizes CPU, disk, and network usage).
     let Ok((mut child, group)) = crate::os::ChildGroup::spawn_background(&mut cmd, None) else {
         let _ = writeln!(out, "→ no se pudo lanzar\n");
         return false;
@@ -180,8 +181,8 @@ fn run(exe: &Path, args: &[&str], path: &std::ffi::OsStr, mut out: &File) -> boo
             Err(_) => break,
         }
     }
-    // El hijo tiene su propio grupo y aún no se ha recogido, así que su ID no se ha podido
-    // reutilizar.
+    // The child has its own process group and has not been reaped yet, so its ID cannot have been
+    // reused.
     group.terminate(&mut child);
     let _ = writeln!(out, "→ cortada por tardar demasiado\n");
     false
@@ -197,7 +198,7 @@ mod tests {
         assert!(needs(&done, "claude", "/Applications/Midterm.app/Contents/MacOS/midterm"));
         done.insert("claude".to_string(), "/Applications/Midterm.app/Contents/MacOS/midterm".to_string());
         assert!(!needs(&done, "claude", "/Applications/Midterm.app/Contents/MacOS/midterm"));
-        // La app se ha movido: se vuelve a registrar.
+        // The app was moved: register again.
         assert!(needs(&done, "claude", "/Users/x/Applications/Midterm.app/Contents/MacOS/midterm"));
         assert!(needs(&done, "codex", "/Applications/Midterm.app/Contents/MacOS/midterm"));
     }
@@ -212,7 +213,7 @@ mod tests {
         assert_eq!(args(claude.remove.unwrap(), None), ["mcp", "remove", "--scope", "user", "midterm"]);
     }
 
-    /// Registra de verdad en los agentes instalados, con un HOME de usar y tirar:
+    /// Actually registers in installed agents using a throwaway HOME:
     /// `HOME=$(mktemp -d) cargo test mcpsetup::tests::real -- --ignored --nocapture`.
     #[test]
     #[ignore]

@@ -1,10 +1,10 @@
-//! Captura de una ventana tal como la compone el sistema, con sus capas de Core Animation (el
-//! banco de pruebas). Un proceso puede capturar sus propias ventanas sin permiso de grabación.
+//! Captures a window as composited by the system, including its Core Animation layers (used by
+//! the test harness). A process can capture its own windows without screen recording permission.
 
 use std::ffi::c_void;
 
-/// La ventana `number` (`NSWindow.windowNumber`): ancho, alto y píxeles RGB, fila de arriba
-/// primero. Usa `CGWindowListCreateImage`, que el SDK de macOS 27 ya no declara.
+/// Captures window `number` (`NSWindow.windowNumber`), returning width, height, and top-down RGB
+/// pixels. Uses `CGWindowListCreateImage`, which the macOS 27 SDK no longer declares.
 pub fn window(number: isize) -> Result<(usize, usize, Vec<u8>), &'static str> {
     #[repr(C)]
     struct Rect([f64; 4]);
@@ -20,8 +20,8 @@ pub fn window(number: isize) -> Result<(usize, usize, Vec<u8>), &'static str> {
         fn CFDataGetLength(d: *const c_void) -> isize;
         fn CFRelease(o: *const c_void);
     }
-    // SAFETY: la función se busca por nombre y tiene esa firma; las de CoreGraphics reciben lo
-    // que ellas mismas han devuelto, y todo lo creado se suelta al final.
+    // SAFETY: symbol is looked up by name with its exact signature; CoreGraphics calls only
+    // receive handles they returned, and all created objects are released before returning.
     unsafe {
         let sym = libc::dlsym(libc::RTLD_DEFAULT, c"CGWindowListCreateImage".as_ptr());
         if sym.is_null() {

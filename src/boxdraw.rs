@@ -1,11 +1,11 @@
-//! Dibujo propio de caracteres de caja (U+2500–U+257F) y bloques (U+2580–U+259F),
-//! para que encajen sin huecos aunque el interlineado sea mayor que el de la fuente.
+//! Custom drawing of box-drawing characters (U+2500–U+257F) and block elements (U+2580–U+259F),
+//! so they join seamlessly even when the line height exceeds the font's.
 
 use crate::config::Color;
 use crate::renderer::Frame;
 
-/// Brazos de cada carácter U+2500..=U+257F: arriba, derecha, abajo, izquierda.
-/// 0 = nada, 1 = fino, 2 = grueso, 3 = doble, 4 = discontinuo fino, 5 = discontinuo grueso.
+/// Arms of each U+2500..=U+257F character: up, right, down, left.
+/// 0 = none, 1 = light, 2 = heavy, 3 = double, 4 = light dashed, 5 = heavy dashed.
 const BOX: [&str; 128] = [
     "0101", "0202", "1010", "2020", "0404", "0505", "4040", "5050", // 2500
     "0404", "0505", "4040", "5050", "0110", "0210", "0120", "0220", // 2508
@@ -20,7 +20,7 @@ const BOX: [&str; 128] = [
     "0303", "3030", "0310", "0130", "0330", "0013", "0031", "0033", // 2550
     "1300", "3100", "3300", "1003", "3001", "3003", "1310", "3130", // 2558
     "3330", "1013", "3031", "3033", "0313", "0131", "0333", "1303", // 2560
-    "3101", "3303", "1313", "3131", "3333", "R", "R", "R", // 2568 (256D..256F redondeadas)
+    "3101", "3303", "1313", "3131", "3333", "R", "R", "R", // 2568 (256D..256F rounded)
     "R", "X", "X", "X", "0001", "1000", "0100", "0010", // 2570
     "0002", "2000", "0200", "0020", "0201", "1020", "0102", "2010", // 2578
 ];
@@ -29,7 +29,7 @@ pub fn is_special(c: char) -> bool {
     matches!(c as u32, 0x2500..=0x259f)
 }
 
-/// Dibuja `c` en la celda; devuelve false si no es un carácter que sepamos dibujar.
+/// Draws `c` into the cell; returns false if it is not a character we know how to draw.
 #[allow(clippy::too_many_arguments)]
 pub fn draw(
     frame: &mut Frame,
@@ -72,15 +72,15 @@ fn draw_box(
     let cy = y + (h / 2.0).floor();
 
     if spec == "X" {
-        return false; // diagonales: las dibuja la fuente
+        return false; // diagonals: drawn by the font
     }
     if spec == "R" {
-        // Esquinas redondeadas ╭ ╮ ╯ ╰ (coordenadas de pantalla, y hacia abajo).
+        // Rounded corners ╭ ╮ ╯ ╰ (screen coordinates, y increases downward).
         let (sx, sy, a0) = match cp {
-            0x256d => (1.0, 1.0, 180.0f32), // ╭ abajo + derecha
-            0x256e => (-1.0, 1.0, 270.0),   // ╮ abajo + izquierda
-            0x256f => (-1.0, -1.0, 0.0),    // ╯ arriba + izquierda
-            _ => (1.0, -1.0, 90.0),         // ╰ arriba + derecha
+            0x256d => (1.0, 1.0, 180.0f32), // ╭ down + right
+            0x256e => (-1.0, 1.0, 270.0),   // ╮ down + left
+            0x256f => (-1.0, -1.0, 0.0),    // ╯ up + left
+            _ => (1.0, -1.0, 90.0),         // ╰ up + right
         };
         let r = (w / 2.0).floor().min((h / 2.0).floor()).max(1.0);
         let ccx = cx + sx * r;
@@ -93,7 +93,7 @@ fn draw_box(
             let py = (ccy + r * a.sin() - ht).round();
             frame.rect(layer, px, py, t1, t1, color);
         }
-        // Prolongaciones rectas hasta el borde de la celda.
+        // Straight extensions to the cell edge.
         let vx = cx - ht;
         if sy > 0.0 {
             frame.rect(layer, vx, ccy, t1, y + h - ccy, color);
@@ -117,7 +117,7 @@ fn draw_box(
         3 => t1,
         _ => 0.0,
     };
-    let d = (t1 * 1.5).ceil().max(2.0); // separación de las líneas dobles
+    let d = (t1 * 1.5).ceil().max(2.0); // spacing between double lines
     let tv = thick(up).max(thick(down));
     let th = thick(left).max(thick(right));
     let has_v = up != 0 || down != 0;
@@ -142,7 +142,7 @@ fn draw_box(
         }
     };
 
-    // Brazos horizontales
+    // Horizontal arms
     for (k, is_right) in [(left, false), (right, true)] {
         match k {
             0 => {},
@@ -198,7 +198,7 @@ fn draw_box(
             },
         }
     }
-    // Brazos verticales
+    // Vertical arms
     for (k, is_down) in [(up, false), (down, true)] {
         match k {
             0 => {},
@@ -281,7 +281,7 @@ fn draw_block(frame: &mut Frame, layer: usize, cp: u32, x: f32, y: f32, w: f32, 
         0x2594 => r(0.0, 0.0, w, fh(1.0)),
         0x2595 => r(w - fw(1.0), 0.0, fw(1.0), h),
         _ => {
-            // Cuadrantes: UL, UR, LL, LR
+            // Quadrants: UL, UR, LL, LR
             let q: [bool; 4] = match cp {
                 0x2596 => [false, false, true, false],
                 0x2597 => [false, false, false, true],
@@ -317,11 +317,11 @@ mod tests {
     #[test]
     fn table_is_complete() {
         assert_eq!(BOX.len(), 128);
-        // ┌ = derecha + abajo finos
+        // ┌ = light right + down
         assert_eq!(BOX[0x250c - 0x2500], "0110");
-        // ╬ = cruce doble
+        // ╬ = double cross
         assert_eq!(BOX[0x256c - 0x2500], "3333");
-        // ╿ = arriba grueso + abajo fino
+        // ╿ = heavy up + light down
         assert_eq!(BOX[0x257f - 0x2500], "2010");
     }
 }

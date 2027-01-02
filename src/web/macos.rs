@@ -1,6 +1,6 @@
-//! macOS: un `WKWebView` como subvista de la ventana, encima de lo que pinta midterm. La vista,
-//! su subclase (para los atajos) y su delegado están en `ffi::web`; aquí, lo que se sabe de cada
-//! una (error, consola) y qué teclas son de midterm.
+//! macOS: a `WKWebView` as a subview of the window, layered over what midterm draws. The view,
+//! its subclass (for shortcuts), and its delegate live in `ffi::web`; here we track per-view
+//! state (error, console) and which keybindings belong to midterm.
 
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -15,56 +15,56 @@ use crate::i18n::{t, S};
 
 use super::{ConsoleLine, Event, Hole, NetLine, NetPending, PickPayload};
 
-/// Hay navegador integrado.
+/// Integrated browser is available.
 pub const AVAILABLE: bool = true;
 
-/// Dónde se ponen las páginas: la vista de winit de la ventana.
+/// Where pages are hosted: the window's winit view.
 pub type Host = Retained<NSView>;
 
-/// La vista de winit de la ventana, donde se ponen las páginas.
+/// The window's winit view where pages are hosted.
 pub fn host_view(window: &winit::window::Window) -> Option<Host> {
     ffi::appkit::view(window)
 }
 
-// Sin App Nap mientras dura: una página que usa un agente sigue a su ritmo con midterm detrás de
-// otra app.
+// Suppresses App Nap while held: a page driven by an agent keeps running at full speed even when
+// midterm is behind another app.
 pub use ffi::appkit::Awake;
 
-/// `NSURLErrorCancelled` (otra navegación ha sustituido a esta) y `WebKitErrorFrameLoadInterrupted`
-/// (la respuesta era una descarga): no son errores que enseñar.
+/// `NSURLErrorCancelled` (superseded by another navigation) and `WebKitErrorFrameLoadInterrupted`
+/// (the response was a download): not errors worth displaying.
 const IGNORED_ERRORS: [isize; 2] = [-999, 102];
 
-/// Quién recibe los avisos de las vistas (ver `set_notify`).
+/// Listener receiving view notifications (see `set_notify`).
 type Notify = Rc<dyn Fn(usize, Event)>;
 
 struct Shared {
     pane: usize,
-    /// El último error de carga, hasta que empieza otra.
+    /// Last load error, cleared when a new load starts.
     error: RefCell<Option<String>>,
-    /// Ya hay un `Changed` en camino que la App no ha atendido.
+    /// A `Changed` event is already in flight and has not been acknowledged by the App yet.
     pending: Cell<bool>,
-    /// Lo último de la consola de la página (ver `CONSOLE_JS`).
+    /// Recent page console output (see `CONSOLE_JS`).
     console: RefCell<VecDeque<ConsoleLine>>,
-    /// Mensajes de consola apuntados desde que existe la vista.
+    /// Total console messages recorded since this view was created.
     logged: Cell<u64>,
-    /// Las últimas peticiones de la página y las marcas de página nueva (ver `CONSOLE_JS`).
+    /// Recent page requests and navigation markers (see `CONSOLE_JS`).
     network: RefCell<VecDeque<NetLine>>,
-    /// Las que siguen sin respuesta, por su número en la página.
+    /// Requests still awaiting a response, keyed by their page-side sequence ID.
     inflight: RefCell<BTreeMap<u64, NetPending>>,
-    /// Entradas de `network` apuntadas desde que existe la vista.
+    /// Total `network` entries recorded since this view was created.
     requests: Cell<u64>,
-    /// La primera referencia `@eN` libre para el próximo esquema (ver `app/mcppage.js`): siguen
-    /// contando entre páginas para que una referencia vieja nunca señale a otro elemento.
+    /// Next unused `@eN` reference for the next snapshot (see `app/mcppage.js`): monotonically
+    /// increasing across navigations so stale refs never point to a different element.
     refs: Rc<Cell<u64>>,
-    /// El color de fondo de la página, si se sabe (ver `BG_LEVEL`).
+    /// Page background color, if known (see `BG_LEVEL`).
     bg: Cell<Option<[f32; 4]>>,
-    /// Token aleatorio por activación del selector visual (solo válido en `defaultClientWorld`).
+    /// Random per-activation token for the visual picker (only valid in `defaultClientWorld`).
     pick_token: RefCell<Option<String>>,
-    /// Las últimas ventanas que ha pedido (`may_open`).
+    /// Timestamps of recent popup requests (`may_open`).
     opened: RefCell<VecDeque<Instant>>,
 }
 
-/// Lo que manda `CONSOLE_JS` de cada petición, al empezar (`start`) y al acabar (`end`).
+/// Payload sent by `CONSOLE_JS` for each request, on `start` and `end`.
 #[derive(Deserialize)]
 struct NetMsg {
     ev: String,
@@ -83,24 +83,24 @@ struct NetMsg {
     e: String,
 }
 
-/// Mensajes de consola que se guardan por página.
+/// Console messages retained per page.
 const CONSOLE_MAX: usize = 500;
-/// Peticiones que se guardan (y en curso que se siguen).
+/// Completed requests retained (and max concurrent in-flight requests tracked).
 const NET_MAX: usize = 300;
-/// Nivel con el que `CONSOLE_JS` manda las peticiones.
+/// Level under which `CONSOLE_JS` sends network events.
 const NET_LEVEL: &str = "__midterm_net";
-/// Nivel con el que `CONSOLE_JS` manda el color de fondo de la página (ver `page_color`).
+/// Level under which `CONSOLE_JS` sends the page background color (see `page_color`).
 const BG_LEVEL: &str = "__midterm_bg";
-/// Lo más que se acepta de un mensaje de la página (bytes): holgado para lo de `CONSOLE_JS`.
+/// Maximum accepted message size from the page (bytes): generous for `CONSOLE_JS` output.
 const MESSAGE_MAX: usize = 32 * 1024;
-/// Nombre del manejador al que escribe `CONSOLE_JS`.
+/// Message handler name written to by `CONSOLE_JS`.
 const CONSOLE_HANDLER: &str = "midtermConsole";
 
-/// Se inyecta al empezar cada documento: copia a midterm lo que la página escribe en la consola,
-/// sus errores sin capturar, las promesas rechazadas sin `catch`, lo que no se ha podido cargar
-/// y sustituye el icono `[?]` de WebKit en imágenes rotas por un marcador discreto.
-/// El ayudante MCP se transmite una vez por documento y se inicializa al usarlo. Cada sondeo de
-/// una espera solo envía la llamada, incluso si hay decenas de intentos.
+/// Injected at the start of every document: forwards page console logs, uncaught errors,
+/// unhandled promise rejections, and failed resource loads to midterm, and replaces WebKit's `[?]`
+/// broken-image icon with a subtle placeholder.
+/// The MCP helper is transmitted once per document and initialized lazily on use. Each wait poll
+/// only sends the call, even across dozens of retries.
 const CONSOLE_JS: &str = concat!(
     r#"(() => {
   let page;
@@ -130,15 +130,15 @@ ${v.stack}` : `${v.name}: ${v.message}`;
       addEventListener('error', (e) => {
         const t = e.target;
         if (t && t !== window && (t.src || t.href)) send('error', ['Failed to load', t.src || t.href]);
-        // Sin fichero ni detalle: un script de otro origen o lo que ejecuta midterm (`eval`).
+        // No file or detail: cross-origin script or code run by midterm (`eval`).
         else if (!(e.message === 'Script error.' && !e.filename)) send('error', [e.error || `${e.message} (${e.filename}:${e.lineno})`]);
       }, true);
       addEventListener('unhandledrejection', (e) => send('error', ['Unhandled promise rejection:', e.reason]));
     }
   }
-  // El color de fondo de la página (`WebView::page_color`), al cargar y cada vez que cambia: el
-  // de `html` o, si no tiene, el de `body`; vacío si es una imagen o un degradado, o si no tiene
-  // ninguno y el lienzo del sistema puede ser oscuro.
+  // Page background color (`WebView::page_color`), on load and whenever it changes: `html`'s or,
+  // if unset, `body`'s; empty if it is an image or gradient, or if unset and the system canvas
+  // may be dark.
   if (h && !window.__midtermBg) {
     Object.defineProperty(window, '__midtermBg', { value: true });
     let last = null;
@@ -164,14 +164,14 @@ ${v.stack}` : `${v.name}: ${v.message}`;
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watch, { once: true });
     else watch();
   }
-  // Las peticiones de la página (`fetch` y `XMLHttpRequest`): a midterm (`browser_network`) y, en
-  // `__midtermNet`, las que siguen en curso (`browser_wait` con `network_idle`).
+  // Page requests (`fetch` and `XMLHttpRequest`): forwarded to midterm (`browser_network`) and
+  // tracked in `__midtermNet` while in flight (`browser_wait` with `network_idle`).
   if (!window.__midtermNet) {
     const N = { inflight: 0, last: performance.now(), active: new Map(), id: 0 };
     Object.defineProperty(window, '__midtermNet', { value: N });
     const post = (o) => { if (h) try { h.postMessage(JSON.stringify(['__midterm_net', JSON.stringify(o)])); } catch {} };
-    // Recortadas antes de nada: un `fetch` de una URL `data:` de varios MB no debe cruzar a midterm
-    // (ni pasar por `new URL`).
+    // Truncated up front: a multi-MB `data:` URL `fetch` must not cross into midterm (or go
+    // through `new URL`).
     const cut = (s, n) => (s.length > n ? s.slice(0, n) + '…' : s).toWellFormed();
     const abs = (u) => {
       u = String(u);
@@ -225,7 +225,7 @@ ${v.stack}` : `${v.name}: ${v.message}`;
           else req.delete(this);
           throw e;
         }
-        // open() puede sustituir una petición sin emitir abort ni loadend.
+        // open() can supersede a request without firing abort or loadend.
         if (previous?.finish) previous.finish(0, 'aborted');
         return result;
       };
@@ -242,7 +242,7 @@ ${v.stack}` : `${v.name}: ${v.message}`;
           end(id, status, error);
         };
         r.finish = finish;
-        // La página puede reutilizar el objeto desde onload, antes del loadend anterior.
+        // The page may reuse the XHR object inside onload, before the previous loadend fires.
         this.addEventListener('load', () => finish(this.status, ''), options);
         this.addEventListener('error', () => finish(0, 'network error'), options);
         this.addEventListener('abort', () => finish(0, 'aborted'), options);
@@ -312,19 +312,19 @@ ${v.stack}` : `${v.name}: ${v.message}`;
 );
 
 thread_local! {
-    /// Las vistas vivas, por su `ffi::web::View::id`.
+    /// Live views, keyed by `ffi::web::View::id`.
     static VIEWS: RefCell<HashMap<usize, Rc<Shared>>> = RefCell::new(HashMap::new());
     static NOTIFY: RefCell<Option<Notify>> = const { RefCell::new(None) };
     static READY: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Quién recibe lo que pasa en las vistas (`pane`, el panel de la vista). Se llama en el hilo
-/// principal, mientras AppKit reparte un evento: debe limitarse a encolar.
+/// Registers the callback for view events (`pane` is the view's pane ID). Invoked on the main
+/// thread while AppKit is dispatching an event: it must only enqueue.
 pub fn set_notify(f: impl Fn(usize, Event) + 'static) {
     NOTIFY.with(|n| *n.borrow_mut() = Some(Rc::new(f)));
 }
 
-/// Lo que llega de `ffi::web`, con la primera vista.
+/// Hooks into `ffi::web` when the first view is created.
 fn listen() {
     if READY.replace(true) {
         return;
@@ -339,8 +339,8 @@ fn on_event(id: usize, ev: ffi::web::Event) {
     match ev {
         E::Started | E::Committed(_) => {
             if let Some(s) = s {
-                // La página nueva ha empezado a llegar: se apunta en la consola, para separar lo
-                // de cada carga.
+                // The new page has started arriving: record a marker in the console to separate
+                // entries per load.
                 if let E::Committed(url) = ev {
                     let url = url.unwrap_or_default();
                     s.net_page(&url);
@@ -373,8 +373,8 @@ fn on_event(id: usize, ev: ffi::web::Event) {
                 send(id, Event::Popup(url));
             }
         },
-        // Mensaje del selector visual desde `WKContentWorld.defaultClientWorld`, autenticado con
-        // el token aleatorio de la activación actual (inaccesible para los scripts de la página).
+        // Visual picker message from `WKContentWorld.defaultClientWorld`, authenticated with the
+        // current activation's random token (inaccessible to page scripts).
         E::Picker(body) => {
             if body.len() > MESSAGE_MAX {
                 return;
@@ -394,11 +394,11 @@ fn on_event(id: usize, ev: ffi::web::Event) {
                 }
             }
         },
-        // Un mensaje de `CONSOLE_JS`: `[nivel, texto]` en JSON.
+        // A message from `CONSOLE_JS`: `[level, text]` as JSON.
         E::Console(body) => {
-            // Lo que manda `CONSOLE_JS` ya va recortado (4000 caracteres, URL de 2000), pero una
-            // página puede escribir al manejador directamente: sin este tope, cientos de mensajes
-            // de muchos MB se quedarían en `console` y `network`.
+            // `CONSOLE_JS` already truncates its output (4000 chars, 2000-char URLs), but a page
+            // can post to the handler directly: without this cap, hundreds of multi-MB messages
+            // would accumulate in `console` and `network`.
             if body.len() > MESSAGE_MAX {
                 return;
             }
@@ -427,14 +427,14 @@ fn on_event(id: usize, ev: ffi::web::Event) {
     }
 }
 
-/// Lo que separa como mínimo dos ventanas pedidas por una página, y cuántas caben en `OPEN_SPAN`.
+/// Minimum gap between popup windows requested by a page, and max count within `OPEN_SPAN`.
 const OPEN_GAP: Duration = Duration::from_millis(500);
 const OPEN_SPAN: Duration = Duration::from_secs(10);
 const OPEN_MAX: usize = 6;
 
-/// La página puede pedir otra ventana ahora. WebKit solo avisa de las que vienen de un gesto, pero
-/// uno solo le vale para pedir muchas durante unos segundos, y las de fuera se abren en el
-/// navegador del usuario.
+/// Whether the page may open another window right now. WebKit only forwards popups triggered by a
+/// user gesture, but a single gesture stays valid for several seconds and can request many, and
+/// external URLs open in the user's browser.
 fn may_open(opened: &mut VecDeque<Instant>, now: Instant) -> bool {
     while opened.front().is_some_and(|t| now.saturating_duration_since(*t) >= OPEN_SPAN) {
         opened.pop_front();
@@ -446,7 +446,7 @@ fn may_open(opened: &mut VecDeque<Instant>, now: Instant) -> bool {
     true
 }
 
-/// `rgb(r, g, b)` (o `rgba` opaco), como lo da `getComputedStyle`, de 0 a 1.
+/// `rgb(r, g, b)` (or opaque `rgba`), as returned by `getComputedStyle`, normalized to 0..=1.
 fn css_rgb(s: &str) -> Option<[f32; 4]> {
     let inner = s.trim().strip_prefix("rgba(").or_else(|| s.trim().strip_prefix("rgb("))?.strip_suffix(')')?;
     let v: Vec<f32> =
@@ -473,7 +473,7 @@ fn send(id: usize, ev: Event) {
     }
 }
 
-// ───────────────────────── Teclas ─────────────────────────
+// ───────────────────────── Keys ─────────────────────────
 
 // ───────────────────────── MidtermWebView ─────────────────────────
 
@@ -482,13 +482,13 @@ const SHIFT: usize = 1 << 17;
 const CTRL: usize = 1 << 18;
 const ALT: usize = 1 << 19;
 const CMD: usize = 1 << 20;
-/// Códigos de tecla (`kVK_…`): ⇥, ⌫, ⌦ y las flechas.
+/// Virtual key codes (`kVK_…`): ⇥, ⌫, ⌦, and arrow keys.
 const VK_TAB: u16 = 48;
 const VK_DELETE: u16 = 51;
 const VK_FORWARD_DELETE: u16 = 117;
 
-/// La tecla es de midterm aunque la página tenga el foco: todo lo que lleva ⌘ salvo editar texto
-/// (⌘C, ⌘V, ⌘X, ⌘A, ⌘Z y ⇧⌘Z, y ⌘ con flechas, ⌫ o ⌦), y ⌃⇥ para cambiar de pestaña.
+/// Whether a key event belongs to midterm even when the page has focus: everything with ⌘ except
+/// text editing (⌘C, ⌘V, ⌘X, ⌘A, ⌘Z, ⇧⌘Z, and ⌘ with arrows, ⌫, or ⌦), plus ⌃⇥ to switch tabs.
 fn for_midterm(flags: usize, code: u16, chars: &str) -> bool {
     let (ctrl, alt, cmd) = (flags & CTRL != 0, flags & ALT != 0, flags & CMD != 0);
     if !cmd {
@@ -539,7 +539,7 @@ impl Shared {
         self.requests.set(self.requests.get() + 1);
     }
 
-    /// Un mensaje de red de `CONSOLE_JS` (JSON de `NetMsg`).
+    /// A network event from `CONSOLE_JS` (JSON-encoded `NetMsg`).
     fn net(&self, body: &str) {
         let Ok(m) = serde_json::from_str::<NetMsg>(body) else { return };
         if m.ev == "start" {
@@ -557,7 +557,7 @@ impl Shared {
         self.push_net(NetLine { at: Instant::now(), kind, method, url, status: m.s, ms: m.ms, error: m.e });
     }
 
-    /// Ha empezado otra página: lo que seguía en curso ya no acabará.
+    /// Another page started loading: any still-pending requests will never complete.
     fn net_page(&self, url: &str) {
         let left = std::mem::take(&mut *self.inflight.borrow_mut());
         for p in left.into_values() {
@@ -587,34 +587,34 @@ impl Shared {
     }
 }
 
-/// Cuánto más allá del borde derecho de la ventana se aparca una página (`WebView::park`), en
-/// puntos.
+/// Distance beyond the right edge of the window where a parked page is placed (`WebView::park`),
+/// in points.
 const PARK_GAP: f64 = 64.0;
 
-/// Un navegador: la vista de WebKit y lo que se sabe de ella. Al soltarlo se quita de la ventana.
+/// A browser view: the WebKit view and its tracked state. Removed from the window on drop.
 pub struct WebView {
     view: ffi::web::View,
     shared: Rc<Shared>,
-    /// El último sitio puesto (en puntos, con la y hacia abajo) y si se ve.
+    /// Last assigned frame (in points, top-down y) and whether it is visible.
     frame: Cell<[f64; 4]>,
     shown: Cell<bool>,
-    /// Aparcada: en la ventana pero fuera de su borde (`park`).
+    /// Parked: attached to the window but positioned outside its right edge (`park`).
     parked: Cell<bool>,
-    /// Hasta cuándo la usa un agente (`drive`).
+    /// Deadline until which an agent is driving this view (`drive`).
     driven: Cell<Option<Instant>>,
-    /// Su opacidad (`set_alpha`).
+    /// Opacity (`set_alpha`).
     alpha: Cell<f32>,
-    /// Lo último que se le recortó (`set_holes`) y con qué sitio.
+    /// Last cutout regions (`set_holes`) and the frame they were computed for.
     holes: RefCell<([f64; 4], Vec<Hole>)>,
-    /// El color de lo que asoma más allá de la página cuando no se está maquetando a otro tamaño.
+    /// Under-page background color shown outside the page when not laying out at a fixed size.
     under: [f64; 3],
-    /// El tamaño al que se está maquetando, si no es el de la vista (`fix_layout`).
+    /// Fixed layout size when different from the view frame (`fix_layout`).
     layout: Cell<Option<[f64; 2]>>,
 }
 
 impl WebView {
-    /// Crea la vista del panel `pane`, sin poner aún en ninguna ventana. `None` si no se puede
-    /// cargar WebKit. `bg`: color de lo que asoma más allá de la página (sRGB).
+    /// Creates the view for `pane`, not yet attached to any window. Returns `None` if WebKit
+    /// cannot be loaded. `bg`: under-page color shown outside the page (sRGB).
     pub fn new(pane: usize, bg: [f32; 4]) -> Option<WebView> {
         listen();
         let [r, g, b, _] = bg.map(|v| v as f64);
@@ -635,17 +635,17 @@ impl WebView {
         })
     }
 
-    /// Mientras su panel cambia de tamaño: que maquete ya al tamaño final `size` (puntos) con la
-    /// vista todavía en el mayor de los dos, y lo que sobra, del color de la página. Así WebKit
-    /// tiene la página nueva lista mientras se mueve, sin recortar a destiempo la vieja ni saltar
-    /// al acabar. `None`: al tamaño de la vista. false si no se puede (sin el color de la página
-    /// o sin esa API en esta versión de WebKit).
+    /// While its pane is resizing: lay out at the target `size` (points) while keeping the view at
+    /// the larger of the two sizes, filling any excess with the page background color. That way
+    /// WebKit has the new layout ready during the animation without prematurely clipping the old
+    /// one or snapping at the end. `None`: track the view size. Returns `false` if unsupported
+    /// (unknown page color or missing API in this WebKit version).
     pub fn fix_layout(&self, size: Option<[f64; 2]>) -> bool {
         if self.layout.get() == size {
             return true;
         }
-        // Sin color (una imagen o un degradado), lo que sobra no se puede pintar igual: WebKit
-        // repite el fondo a partir del ancho maquetado y se ve la costura.
+        // Without a solid color (image or gradient), excess area cannot be matched cleanly: WebKit
+        // repeats the background beyond the layout width and shows a seam.
         let color = self.page_color();
         if size.is_some() && color.is_none() {
             return false;
@@ -662,13 +662,13 @@ impl WebView {
         true
     }
 
-    /// Si esta versión de WebKit deja maquetar a otro tamaño que el de la vista (`fix_layout`).
+    /// Whether this WebKit version supports laying out at a fixed size (`fix_layout`).
     pub fn can_fix_layout(&self) -> bool {
         self.view.can_fix_layout()
     }
 
-    /// La pone en la vista de la ventana `host` (la de winit), en `frame` (puntos, desde arriba a
-    /// la izquierda: la vista de winit está volteada).
+    /// Places the view in the window's `host` view (winit's view) at `frame` (points, top-left
+    /// origin: winit's view is flipped).
     pub fn place(&self, host: &NSView, frame: [f64; 4]) {
         if self.frame.get() != frame {
             self.frame.set(frame);
@@ -681,10 +681,10 @@ impl WebView {
         self.parked.set(false);
     }
 
-    /// La quita de la ventana (otra pestaña, plegada, algo encima…); si tenía el foco, se lo da a
-    /// midterm. Se quita en vez de esconderla (`setHidden`): escondida dentro de la vista de
-    /// winit, WebKit no vuelve a pintar al enseñarla (se queda gris). Fuera de la ventana, la
-    /// página deja de pintar y de animarse, como una pestaña de fondo de Safari.
+    /// Removes the view from the window (another tab, collapsed, occluded…). If it had focus,
+    /// hands focus back to midterm. Removed rather than hidden (`setHidden`): hidden inside
+    /// winit's view, WebKit fails to repaint when unhidden (stays gray). Detached from the window,
+    /// the page stops painting and animating, like a background tab in Safari.
     pub fn hide(&self) {
         if !self.shown.get() && !self.parked.get() {
             return;
@@ -699,11 +699,11 @@ impl WebView {
         self.shown.get()
     }
 
-    /// Sin verse, pero pintando: dentro de `host` (para WebKit, en la ventana y visible) y fuera de
-    /// su borde derecho, donde no se ve ni recibe el ratón. Para cuando un agente la usa
-    /// (`drive`) y su panel no se ve: fuera de la ventana, WebKit no pinta, frena los
-    /// temporizadores y `requestAnimationFrame`, y para los vídeos. Conserva su tamaño (el de la
-    /// ventana si nunca se ha puesto). Nunca con el teclado: no se vería dónde se escribe.
+    /// Off-screen but still painting: attached to `host` (so WebKit treats it as visible in a
+    /// window) and placed past its right edge where it cannot be seen or clicked. Used when an
+    /// agent drives the page (`drive`) while its pane is hidden: detached from the window, WebKit
+    /// stops painting, throttles timers and `requestAnimationFrame`, and pauses videos. Keeps its
+    /// size (or the window size if never placed). Never holds keyboard focus.
     pub fn park(&self, host: &NSView) {
         self.unfocus();
         let bounds = host.bounds();
@@ -721,13 +721,14 @@ impl WebView {
         self.parked.set(true);
     }
 
-    /// Aparcada en una ventana en pantalla (`park`).
+    /// Parked in an on-screen window (`park`).
     pub fn parked(&self) -> bool {
         self.parked.get() && self.view.in_visible_window()
     }
 
-    /// Un agente la usa hasta `until`: WebKit la trata como visible aunque la ventana esté tapada
-    /// (pinta, anima, reproduce y saca capturas). Sin verse, hay que aparcarla (`park`).
+    /// Driven by an agent until `until`: WebKit treats it as visible even if the window is
+    /// occluded (paints, animates, plays media, and takes snapshots). Must be parked (`park`) if
+    /// hidden.
     pub fn drive(&self, until: Instant) {
         if self.driven.get().is_none() {
             self.view.set_occlusion_detection(false);
@@ -735,12 +736,12 @@ impl WebView {
         self.driven.set(Some(until));
     }
 
-    /// Hasta cuándo la usa un agente (`drive`).
+    /// Until when an agent is driving this view (`drive`).
     pub fn driven(&self) -> Option<Instant> {
         self.driven.get()
     }
 
-    /// Deja de usarla el agente: vuelve a pararse cuando no se ve y, si estaba aparcada, se quita.
+    /// Stops agent-driven mode: resumes throttling when hidden and detaches if parked.
     pub fn release(&self) {
         if self.driven.take().is_some() {
             self.view.set_occlusion_detection(true);
@@ -750,13 +751,13 @@ impl WebView {
         }
     }
 
-    /// WebKit puede pintarla ahora: se ve o está aparcada, en una ventana en pantalla (no
-    /// minimizada ni con la app oculta).
+    /// Whether WebKit can paint this view right now: shown or parked in an on-screen window (not
+    /// minimized and app not hidden).
     pub fn drawable(&self) -> bool {
         (self.shown.get() || self.parked.get()) && self.view.in_visible_window()
     }
 
-    /// Su opacidad (0 a 1): se funde al cambiar de espacio.
+    /// Opacity (0 to 1): fades during workspace transitions.
     pub fn set_alpha(&self, alpha: f32) {
         if (self.alpha.get() - alpha).abs() > 1e-3 {
             self.alpha.set(alpha);
@@ -764,16 +765,16 @@ impl WebView {
         }
     }
 
-    /// Lo que va encima de ella pintado por midterm (paneles flotantes, el PiP…): cajas en puntos
-    /// de la ventana, con el radio de sus esquinas. Ahí no se ve la página ni recibe el ratón
-    /// (las vistas de AppKit van siempre encima de lo que pinta Metal). Tras `place`.
+    /// Regions drawn by midterm on top of the page (floating panels, PiP…): boxes in window points
+    /// with corner radii. The page is masked out and ignores mouse events there (AppKit views
+    /// always sit above Metal rendering). Call after `place`.
     pub fn set_holes(&self, holes: &[Hole]) {
         let frame = self.frame.get();
         let [fx, fy, fw, fh] = frame;
         let hits = |&&([x, y, w, h], _): &&Hole| x < fx + fw && x + w > fx && y < fy + fh && y + h > fy;
         let holes: Vec<Hole> = holes.iter().filter(hits).copied().collect();
         let mut last = self.holes.borrow_mut();
-        // Sin huecos, el sitio no importa (no hay máscara que mover).
+        // With no holes, the frame position does not matter (no mask to move).
         if last.1 == holes && (holes.is_empty() || last.0 == frame) {
             return;
         }
@@ -781,7 +782,7 @@ impl WebView {
         *last = (frame, holes);
     }
 
-    /// Está en la vista `host` (la ventana de winit).
+    /// Whether the view is attached to `host` (the winit window view).
     pub fn in_host(&self, host: &NSView) -> bool {
         self.view.is_in(host)
     }
@@ -790,14 +791,14 @@ impl WebView {
         self.view.focused()
     }
 
-    /// Le da el foco del teclado (si se ve).
+    /// Gives the view keyboard focus (if visible).
     pub fn focus(&self) {
         if self.shown.get() && !self.focused() {
             self.view.focus();
         }
     }
 
-    /// Si tiene el foco, se lo devuelve a la vista de winit.
+    /// If focused, returns keyboard focus to winit's view.
     pub fn unfocus(&self) {
         if self.focused() {
             self.view.focus_host();
@@ -809,13 +810,13 @@ impl WebView {
         self.view.load(url);
     }
 
-    /// Carga una página propia (`html`) con el origen de `base`.
+    /// Loads custom HTML (`html`) with the origin of `base`.
     pub fn load_html(&self, html: &str, base: &str) {
         self.shared.error.borrow_mut().take();
         self.view.load_html(html, base);
     }
 
-    /// Recarga. Sin página cargada (falló la primera), vuelve a pedir `url`.
+    /// Reloads. If no page is loaded yet (initial load failed), retries `url`.
     pub fn reload(&self, url: &str) {
         if self.url().is_none() {
             self.load(url);
@@ -849,7 +850,7 @@ impl WebView {
         self.view.loading()
     }
 
-    /// Lo cargado, de 0 a 1.
+    /// Load progress from 0 to 1.
     pub fn progress(&self) -> f64 {
         self.view.progress()
     }
@@ -862,8 +863,8 @@ impl WebView {
         self.view.can_forward()
     }
 
-    /// El color de fondo de la página (opaco), si se sabe y ya se ha pintado: con él se rellena
-    /// lo que la página no cubre mientras su panel cambia de tamaño.
+    /// Opaque page background color, if known and already painted: used to fill uncovered areas
+    /// while the pane resizes.
     pub fn page_color(&self) -> Option<[f32; 4]> {
         self.view.painted().then(|| self.shared.bg.get()).flatten()
     }
@@ -872,12 +873,12 @@ impl WebView {
         self.shared.error.borrow().clone()
     }
 
-    /// La App ha atendido el último `Changed`: el siguiente cambio vuelve a avisar.
+    /// The App has handled the last `Changed` event: future changes will notify again.
     pub fn ack(&self) {
         self.shared.pending.set(false);
     }
 
-    /// Zoom de la página (1 = 100 %).
+    /// Page zoom factor (1 = 100%).
     pub fn zoom(&self) -> f64 {
         self.view.zoom()
     }
@@ -886,35 +887,35 @@ impl WebView {
         self.view.set_zoom(z);
     }
 
-    /// Abre el inspector web (el de Safari) junto a la página. false si esta versión de WebKit no
-    /// deja.
+    /// Opens the Web Inspector (Safari's) alongside the page. Returns `false` if this WebKit
+    /// version does not allow it.
     pub fn inspect(&self) -> bool {
         self.view.inspect()
     }
 }
 
-/// Para los agentes (ver `crate::mcp`).
+/// Agent APIs (see `crate::mcp`).
 impl WebView {
     pub fn clear_console(&self) {
         self.shared.console.borrow_mut().clear();
     }
 
-    /// Los mensajes de consola guardados, sin copiarlos.
+    /// Retained console messages, without copying.
     pub fn console_lines(&self) -> Ref<'_, VecDeque<ConsoleLine>> {
         self.shared.console.borrow()
     }
 
-    /// Las peticiones acabadas guardadas (con las marcas de página), sin copiarlas.
+    /// Retained completed requests (including page markers), without copying.
     pub fn network_lines(&self) -> Ref<'_, VecDeque<NetLine>> {
         self.shared.network.borrow()
     }
 
-    /// Cuántas peticiones siguen en curso.
+    /// Number of requests currently in flight.
     pub fn inflight(&self) -> usize {
         self.shared.inflight.borrow().len()
     }
 
-    /// Cuántos mensajes se han apuntado hasta ahora, incluso si se vació el registro.
+    /// Total console messages recorded so far, even if the log was cleared.
     pub fn console_mark(&self) -> u64 {
         self.shared.logged.get()
     }
@@ -923,55 +924,54 @@ impl WebView {
         self.shared.network.borrow_mut().clear();
     }
 
-    /// Las peticiones que siguen en curso. El informe muestra como mucho las 20 primeras.
+    /// Requests currently in flight. The report shows at most the first 20.
     pub fn network_pending(&self) -> Ref<'_, BTreeMap<u64, NetPending>> {
         self.shared.inflight.borrow()
     }
 
-    /// Cuántas peticiones y marcas de página se han apuntado hasta ahora.
+    /// Total requests and page markers recorded so far.
     pub fn network_mark(&self) -> u64 {
         self.shared.requests.get()
     }
 
-    /// La primera referencia `@eN` libre del navegador (ver `app/mcppage.js`), para leerla y
-    /// subirla desde la respuesta de un esquema.
+    /// Next unused `@eN` reference for this browser (see `app/mcppage.js`), to read and advance
+    /// from snapshot results.
     pub fn refs(&self) -> Rc<Cell<u64>> {
         self.shared.refs.clone()
     }
 
-    /// Captura lo que se ve de la página, en PNG con un píxel por píxel CSS. `done` se llama una
-    /// vez, en el hilo principal.
+    /// Captures the visible page as PNG at 1 pixel per CSS pixel. `done` is called once on the
+    /// main thread.
     pub fn snapshot(&self, done: impl FnOnce(Result<Vec<u8>, String>) + 'static) {
         self.view.snapshot(done);
     }
 
-    /// Como `snapshot`, de la parte `rect` (píxeles CSS de la vista, desde arriba a la izquierda) y
-    /// a `scale` de su tamaño.
+    /// Like `snapshot`, for region `rect` (CSS pixels in the view, top-left origin) at `scale`.
     pub fn snapshot_area(
         &self,
         rect: Option<[f64; 4]>,
         scale: f64,
         done: impl FnOnce(Result<Vec<u8>, String>) + 'static,
     ) {
-        // La vista va en puntos: un píxel CSS son `zoom` puntos.
+        // The view uses points: one CSS pixel equals `zoom` points.
         let z = self.zoom().max(0.01);
         self.view.snapshot_area(rect.map(|r| r.map(|v| v * z)), scale, done);
     }
 
-    /// Ejecuta en la página el cuerpo de una función asíncrona (`return`, `await`) y devuelve lo
-    /// que devuelva, como texto. Si un cuerpo no es JavaScript válido (`SyntaxError`, que salta
-    /// antes de ejecutar nada), prueba el siguiente. `done` se llama una vez, en el hilo principal.
-    /// Para la página es un gesto del usuario: solo para actuar en ella (ver `look`).
+    /// Runs the body of an async function (`return`, `await`) in the page and returns its result
+    /// as text. If a body is invalid JavaScript (`SyntaxError`, raised before execution), tries
+    /// the next one. `done` is called once on the main thread. Counts as a user gesture for the
+    /// page: only use for acting on it (see `look`).
     pub fn eval(&self, bodies: Vec<String>, done: impl FnOnce(Result<String, String>) + 'static) {
         self.view.eval(bodies, true, done);
     }
 
-    /// Como `eval`, para mirar la página: nada de lo que haga ella mientras cuenta como un gesto.
+    /// Like `eval`, for inspecting the page: nothing it triggers counts as a user gesture.
     pub fn look(&self, bodies: Vec<String>, done: impl FnOnce(Result<String, String>) + 'static) {
         self.view.eval(bodies, false, done);
     }
 
-    /// Activa el selector visual «Apunta y pide» sobre la página en un `WKContentWorld` aislado.
+    /// Activates the Click-to-Prompt visual picker on the page in an isolated `WKContentWorld`.
     pub fn start_picker(&self) {
         let mut raw = [0u8; 16];
         if getrandom::fill(&mut raw).is_err() {
@@ -985,7 +985,7 @@ impl WebView {
         self.view.eval_isolated(vec![script], |_| {});
     }
 
-    /// Desactiva el selector visual si estaba abierto.
+    /// Deactivates the visual picker if it was open.
     pub fn stop_picker(&self) {
         self.shared.pick_token.borrow_mut().take();
         self.view.eval_isolated(vec![PICKER_STOP_JS.to_owned()], |_| {});
@@ -998,7 +998,7 @@ const PICKER_START_JS: &str = include_str!("picker.js");
 
 #[cfg(feature = "bench")]
 impl WebView {
-    /// Banco: que WebKit pinte aunque la ventana esté tapada (la del banco suele estarlo).
+    /// Bench: keep WebKit painting even when the window is occluded (bench windows usually are).
     pub fn ignore_occlusion(&self) {
         self.view.set_occlusion_detection(false);
     }
@@ -1007,7 +1007,7 @@ impl WebView {
 impl Drop for WebView {
     fn drop(&mut self) {
         self.unfocus();
-        // Al soltar `view` deja de observarse y se quita de la ventana.
+        // Dropping `view` stops observation and removes it from the window.
         VIEWS.with(|v| v.borrow_mut().remove(&self.view.id()));
     }
 }
@@ -1020,7 +1020,7 @@ mod tests {
     fn page_colors_from_computed_styles() {
         assert_eq!(css_rgb("rgb(255, 0, 51)"), Some([1.0, 0.0, 0.2, 1.0]));
         assert_eq!(css_rgb("rgba(0, 0, 0, 1)"), Some([0.0, 0.0, 0.0, 1.0]));
-        // Transparente o a medias: no tapa lo de debajo, no sirve de relleno.
+        // Transparent or semi-transparent: does not cover what is underneath, unusable as fill.
         assert_eq!(css_rgb("rgba(0, 0, 0, 0)"), None);
         assert_eq!(css_rgb("rgba(10, 10, 10, 0.5)"), None);
         assert_eq!(css_rgb(""), None);
@@ -1031,13 +1031,13 @@ mod tests {
     fn a_page_cannot_flood_the_browser_with_windows() {
         let (mut opened, start) = (VecDeque::new(), Instant::now());
         let at = |ms: u64| start + Duration::from_millis(ms);
-        // Un gesto pide cien seguidas: solo la primera.
+        // One gesture requests a hundred in a row: only the first succeeds.
         let burst = (0..100).filter(|i| may_open(&mut opened, at(*i))).count();
         assert_eq!(burst, 1);
-        // Y sin parar durante un minuto, `OPEN_MAX` cada `OPEN_SPAN`.
+        // Continuously for a minute: at most `OPEN_MAX` per `OPEN_SPAN`.
         let minute = (1..600).filter(|i| may_open(&mut opened, at(i * 100))).count();
         assert_eq!(minute + burst, OPEN_MAX * 6);
-        // Abrir enlaces a mano, uno cada dos segundos, no se nota.
+        // Manual link clicks, one every two seconds, are unaffected.
         let mut opened = VecDeque::new();
         assert!((0..50).all(|i| may_open(&mut opened, at(i * 2000))));
     }
@@ -1045,15 +1045,15 @@ mod tests {
     #[test]
     fn keys_for_midterm_and_for_the_page() {
         let k = |flags, code, c| for_midterm(flags, code, c);
-        // ⌘T, ⌘W, ⌘R, ⌘L: de midterm.
+        // ⌘T, ⌘W, ⌘R, ⌘L: handled by midterm.
         assert!(k(CMD, 17, "t") && k(CMD, 13, "w") && k(CMD, 15, "r") && k(CMD, 37, "l"));
-        // Editar en la página: copiar, pegar, cortar, todo, deshacer y rehacer.
+        // Page editing: copy, paste, cut, select all, undo, redo.
         assert!(!k(CMD, 8, "c") && !k(CMD, 9, "v") && !k(CMD, 7, "x") && !k(CMD, 0, "a"));
         assert!(!k(CMD, 6, "z") && !k(CMD | SHIFT, 6, "Z"));
-        // ⌘ con flechas o ⌫ edita el texto; ⌥⌘ y ⌃⌘ con flechas mueven y redimensionan paneles.
+        // ⌘ with arrows or ⌫ edits text; ⌥⌘ and ⌃⌘ with arrows move and resize panes.
         assert!(!k(CMD, 123, "") && !k(CMD, VK_DELETE, ""));
         assert!(k(CMD | ALT, 123, "") && k(CMD | CTRL, 124, ""));
-        // ⌃⇥ cambia de pestaña y ⌥⇥ de ventana; el resto sin ⌘ es de la página.
+        // ⌃⇥ switches tabs and ⌥⇥ switches windows; everything else without ⌘ goes to the page.
         assert!(k(CTRL, VK_TAB, "\t") && k(CTRL | SHIFT, VK_TAB, "\t"));
         assert!(k(ALT, VK_TAB, "\t") && k(ALT | SHIFT, VK_TAB, "\t"));
         assert!(!k(0, VK_TAB, "\t") && !k(CTRL, 0, "a") && !k(0, 17, "t"));
@@ -1066,7 +1066,7 @@ mod tests {
         s.net(r#"{"ev":"start","id":2,"k":"xhr","m":"POST","u":"http://x/api/b"}"#);
         assert_eq!(s.inflight.borrow().len(), 2);
         s.net(r#"{"ev":"end","id":1,"k":"fetch","m":"GET","u":"http://x/api/a","s":200,"ms":12,"e":""}"#);
-        // Sin datos en el final (no debería pasar), se toman del principio.
+        // Missing metadata on end (should not happen): fall back to start data.
         s.net(r#"{"ev":"end","id":2,"s":500,"ms":30}"#);
         s.net("no es JSON");
         let n = s.network.borrow();
@@ -1076,7 +1076,7 @@ mod tests {
         drop(n);
         assert!(s.inflight.borrow().is_empty());
 
-        // Al cambiar de página, lo que seguía en curso queda como sin acabar.
+        // On navigation, requests still in flight are recorded as unfinished.
         s.net(r#"{"ev":"start","id":3,"k":"fetch","m":"GET","u":"http://x/slow"}"#);
         s.net_page("http://x/next");
         let n = s.network.borrow();

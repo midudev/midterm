@@ -1,4 +1,4 @@
-// Cada unidad es un píxel del paisaje. Se amplía la cuadrícula por un factor entero.
+// Each unit is one landscape pixel. The grid is scaled up by an integer factor.
 ;(() => {
   const sky = document.querySelector('.sky')
   const gallery = document.querySelector('.gallery')
@@ -19,7 +19,7 @@
     c.fillRect(round(x), round(y), round(w), round(h))
   }
 
-  // Una misma semilla mantiene los detalles al redimensionar la ventana.
+  // A fixed seed preserves the details when resizing the window.
   let seed
   function random() {
     seed = (seed * 16807) % 2147483647
@@ -36,7 +36,7 @@
     }
   }
 
-  // Crestas de nieve, con la ladera iluminada mirando al centro del valle.
+  // Snowy peaks, with the lit slope facing the center of the valley.
   function peak(x, h, slope, side) {
     let edge = 0
     const tilt = random() * 0.38 - 0.19
@@ -182,7 +182,7 @@
       }
       if (side === 1) cabin(house, base - 6)
     }
-    // Los reflejos se recortan entre ambas orillas.
+    // Reflections are clipped between both shores.
     ripples = []
     for (let y = 0; y < base - horizon + 1; y++) {
       const span = round(width * 0.056 + y * 1.25 + 2 * sin(y * 1.6))
@@ -233,7 +233,7 @@
       )
     }
     ctx.globalAlpha = 1
-    // Luciérnagas entre los abetos.
+    // Fireflies among the fir trees.
     for (let i = 0; i < 17; i++) {
       const light = sin(t * 1.2 + i * 11)
       if (light < 0.3) continue

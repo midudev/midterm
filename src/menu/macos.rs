@@ -1,5 +1,5 @@
-//! macOS: la barra de menús de AppKit (con los menús del sistema: Servicios, la lista de
-//! ventanas) y su panel «Acerca de».
+//! macOS: the AppKit menu bar (including system menus: Services, window list) and its "About"
+//! panel.
 
 use winit::event_loop::EventLoopProxy;
 
@@ -7,7 +7,7 @@ use super::{menus, Entry, Menu, MenuAction, Mods, Responder, Role, Target, Title
 use crate::i18n::{t, S};
 use crate::pane::UserEvent;
 
-/// Instala la barra de menús y conecta sus acciones con el bucle de eventos de winit.
+/// Installs the menu bar and connects its actions to the winit event loop.
 pub fn install(proxy: EventLoopProxy<UserEvent>) {
     ffi::menu::install(
         &specs(),
@@ -19,18 +19,18 @@ pub fn install(proxy: EventLoopProxy<UserEvent>) {
     );
 }
 
-/// Reconstruye la barra de menús con el idioma actual (por ejemplo, al cambiar `language`).
+/// Rebuilds the menu bar in the current language (e.g. when `language` changes).
 pub fn rebuild() {
     ffi::menu::install(&specs(), None);
 }
 
-/// Los atajos los atiende la barra de menús antes de que la tecla llegue a la ventana.
+/// Shortcuts are handled by the menu bar before the key event reaches the window.
 #[inline(always)]
 pub fn shortcut(_event: &winit::event::KeyEvent, _mods: winit::keyboard::ModifiersState) -> Option<MenuAction> {
     None
 }
 
-/// Muestra el panel nativo «Acerca de Midterm».
+/// Shows the native "About Midterm" panel.
 pub fn show_about() {
     let build = option_env!("MIDTERM_BUILD").unwrap_or("1");
     let info = ffi::menu::AboutInfo {
@@ -93,8 +93,8 @@ fn spec(m: &Menu) -> ffi::menu::MenuSpec {
     }
 }
 
-/// AppKit compara el carácter con Mayús aplicada (⇧⌘Z produce «Z») y usa sus propias
-/// constantes Unicode para las flechas.
+/// AppKit matches the character with Shift applied (⇧⌘Z produces "Z") and uses its own Unicode
+/// constants for arrow keys.
 fn key_equivalent(key: &str, mods: Mods) -> String {
     match key {
         UP => "\u{F700}".into(),

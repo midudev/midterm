@@ -1,10 +1,10 @@
-//! Logos de las tecnologías de un proyecto (Rust, TypeScript, React…) que salen en el chip del
-//! prompt. El prompt de zsh (`midterm.zsh`, `_midterm_tech`) mira los ficheros del proyecto y
-//! manda un chip `tech-<id>` con un hueco de dos celdas para un solo logo; aquí está cada logo.
-//! La paleta de comandos usa los mismos para el runner de cada tarea (`of_runner`).
+//! Logos for project technologies (Rust, TypeScript, React…) displayed in the prompt chip.
+//! The zsh prompt (`midterm.zsh`, `_midterm_tech`) inspects project files and emits a
+//! `tech-<id>` chip with a two-cell slot for a single logo; each logo is defined here.
+//! The command palette reuses them for each task's runner (`of_runner`).
 //!
-//! Los trazados son los de Simple Icons (CC0), en su caja de 24×24, y se rellenan con lo de
-//! `logos`. Van con su color de marca, salvo los de marca negra, que se tiñen como el texto.
+//! Paths come from Simple Icons (CC0) in their 24×24 viewBox and are rasterized via `logos`.
+//! They use their brand color, except black-branded ones which are tinted like text.
 
 use crate::logos::{colored, logo, mono, Logo, Paint};
 
@@ -78,7 +78,7 @@ impl Tech {
         Tech::Just,
     ];
 
-    /// El nombre con que la nombra el prompt de zsh.
+    /// Identifier emitted by the zsh prompt.
     pub fn id(self) -> &'static str {
         match self {
             Tech::Rust => "rust",
@@ -119,7 +119,7 @@ impl Tech {
         Tech::ALL.into_iter().find(|t| t.id() == id)
     }
 
-    /// Clave para la caché de glifos, como la de los iconos (con su propio estilo).
+    /// Glyph cache key, like icons (with its own style).
     pub fn cache_key(self, size: u32) -> char {
         char::from_u32(0xF0000 + self as u32 * 0x800 + size.min(0x7FF)).unwrap_or('\u{F0000}')
     }
@@ -161,7 +161,7 @@ impl Tech {
     }
 }
 
-/// El logo del runner de una tarea de la paleta (`bun`, `pnpm`, `cargo`…). `make` no tiene.
+/// Logo for a command palette task runner (`bun`, `pnpm`, `cargo`…). `make` has none.
 pub fn of_runner(runner: &str) -> Option<Tech> {
     Some(match runner {
         "bun" => Tech::Bun,
@@ -175,8 +175,8 @@ pub fn of_runner(runner: &str) -> Option<Tech> {
     })
 }
 
-/// Las tecnologías de un chip del prompt (`tech-rust-ts`), en su orden. Las que no conoce
-/// (un prompt de otra versión) no ocupan hueco: zsh solo deja sitio a las que manda.
+/// Technologies in a prompt chip (`tech-rust-ts`), in order. Unknown ones (from a different
+/// prompt version) do not take space: zsh only reserves space for the ones it emits.
 pub fn from_chip(kind: &str) -> Vec<Option<Tech>> {
     kind.strip_prefix("tech-").map_or_else(Vec::new, |rest| rest.split('-').map(Tech::from_id).collect())
 }

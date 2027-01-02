@@ -1,6 +1,6 @@
-//! Cola de prompts por panel: permite encolar hasta 3 mensajes mientras un agente trabaja sin
-//! interrumpirlo. Cuando `OSC 7501` avisa de que terminó el turno (y no espera un permiso),
-//! midterm envía automáticamente el siguiente mensaje de la cola.
+//! Per-pane prompt queue: allows queueing up to 3 messages while an agent is working without
+//! interrupting it. When `OSC 7501` signals the end of a turn (and it is not waiting for
+//! permission), midterm automatically sends the next queued message.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -15,7 +15,7 @@ use crate::i18n::{t, tf, S};
 use crate::layout::Rect;
 use crate::renderer::{L_PANE_UI, L_TOP};
 
-/// Máximo de prompts encolados por panel.
+/// Maximum number of queued prompts per pane.
 pub const MAX_QUEUED: usize = 3;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -23,7 +23,7 @@ pub enum Intent {
     None,
     Redraw,
     Close,
-    /// Se acaba de añadir un mensaje a la cola del panel `usize`.
+    /// A message was just added to the queue for pane `usize`.
     Enqueued(usize),
 }
 
@@ -77,7 +77,7 @@ impl PromptQueue {
         self.len(pane) > 0 || self.editing_pane() == Some(pane)
     }
 
-    /// Abre el compositor en el pie del panel `pane`.
+    /// Opens the composer at the bottom of pane `pane`.
     pub fn open(&mut self, pane: usize) {
         if let Some(c) = &mut self.composer {
             if c.pane == pane {
@@ -87,7 +87,7 @@ impl PromptQueue {
         self.composer = Some(Composer { pane, text: String::new(), cursor: 0 });
     }
 
-    /// Añade un prompt a la cola del panel si no está llena ni vacío.
+    /// Appends a prompt to the pane's queue if it is non-empty and not full.
     pub fn push(&mut self, pane: usize, msg: String) -> bool {
         self.enqueue(pane, msg, false)
     }
@@ -96,7 +96,7 @@ impl PromptQueue {
         self.enqueue(pane, msg, true)
     }
 
-    /// Una revocación cancela los mensajes pendientes del móvil, sin perder los del escritorio.
+    /// A revocation cancels pending mobile messages without losing desktop ones.
     pub fn revoke_remote(&mut self) {
         self.items.retain(|_, q| {
             q.retain(|msg| !msg.remote);
@@ -117,10 +117,10 @@ impl PromptQueue {
         true
     }
 
-    /// El prompt que toca enviar al terminar un turno, sin sacarlo de la cola. Solo con un agente
-    /// reconocido por su proceso: el aviso de fin de turno es texto que puede escribir cualquiera (un
-    /// `cat`, una web con `curl`), y en una shell, un `ssh` o un REPL el mensaje y su Enter serían una
-    /// orden. Si no lo hay, la cola espera, a la vista en el pie del panel.
+    /// The prompt to send when a turn ends, without removing it from the queue. Only for a recognized
+    /// agent process: the end-of-turn marker is plain text anyone can print (`cat`, a web page via
+    /// `curl`), and in a shell, `ssh`, or REPL the message plus Enter would execute as a command.
+    /// Otherwise the queue waits, visible at the bottom of the pane.
     pub fn after_turn(&self, pane: usize, ok: bool, agent: Option<Agent>, waiting: bool) -> Option<&str> {
         if !ok || waiting || agent.is_none() {
             return None;
@@ -128,12 +128,12 @@ impl PromptQueue {
         self.peek(pane)
     }
 
-    /// El siguiente prompt de la cola del panel, sin sacarlo.
+    /// The next prompt in the pane's queue, without removing it.
     fn peek(&self, pane: usize) -> Option<&str> {
         self.items.get(&pane)?.front().map(|msg| msg.text.as_str())
     }
 
-    /// Saca el siguiente prompt de la cola del panel (orden FIFO).
+    /// Pops the next prompt from the pane's queue (FIFO order).
     pub fn pop_next(&mut self, pane: usize) -> Option<String> {
         let q = self.items.get_mut(&pane)?;
         let next = q.pop_front();
@@ -252,7 +252,7 @@ impl PromptQueue {
         true
     }
 
-    /// Dibuja la barra de cola al pie del panel `pane` si tiene mensajes o el compositor abierto.
+    /// Draws the queue bar at the bottom of pane `pane` if it has messages or an open composer.
     pub fn draw(&mut self, ctx: &mut Ctx, pane: usize, rect: Rect, hover: Option<(f32, f32)>) {
         if !self.has_ui(pane) {
             return;
@@ -288,7 +288,7 @@ impl PromptQueue {
         );
         ctx.rounded(L_PANE_UI, card, radius, bg);
 
-        // Cabecera: "Cola de prompts (1/3)" y botón "+" si caben más.
+        // Header: "Prompt queue (1/3)" and "+" button if more items fit.
         let mut y = card.y + (3.0 * s).round();
         let hdr = tf(S::QueueHeader, &[&count, &MAX_QUEUED]);
         ctx.text(L_PANE_UI, card.x + pad, y + ((hdr_h - sm_h) / 2.0).round(), &hdr, theme.accent, SM);
@@ -311,7 +311,7 @@ impl PromptQueue {
         }
         y += hdr_h;
 
-        // Filas de mensajes encolados.
+        // Queued message rows.
         if let Some(q) = self.items.get(&pane) {
             for (idx, msg) in q.iter().enumerate() {
                 let close_sz = (row_h - 4.0 * s).round();
@@ -353,7 +353,7 @@ impl PromptQueue {
             }
         }
 
-        // Compositor abierto para encolar el siguiente mensaje.
+        // Open composer for queueing the next message.
         if let Some(c) = self.composer.as_ref().filter(|c| c.pane == pane) {
             let ir = Rect::new(card.x + pad, y + (2.0 * s).round(), card.w - 2.0 * pad, input_h);
             let ibg = if theme.dark { Color::hex("#191919").unwrap() } else { theme.bg };
@@ -394,7 +394,7 @@ mod tests {
         assert_eq!(q.peek(1), Some("primero"));
         assert_eq!(q.len(1), 3);
         assert_eq!(q.pop_next(1).as_deref(), Some("primero"));
-        q.remove(1, 0); // quita "segundo"
+        q.remove(1, 0); // removes "segundo"
         assert_eq!(q.pop_next(1).as_deref(), Some("tercero"));
         assert_eq!(q.pop_next(1), None);
         assert_eq!(q.len(1), 0);
@@ -404,13 +404,13 @@ mod tests {
     fn prompts_go_out_by_themselves_only_to_an_idle_agent() {
         let mut q = PromptQueue::new();
         assert!(q.push(1, "rm -rf build y vuelve a compilar".into()));
-        // Sin agente (ya ha salido, o el aviso lo ha escrito otra cosa), el turno falló o pide permiso.
+        // No agent (exited, or something else printed the marker), turn failed, or waiting for permission.
         assert_eq!(q.after_turn(1, true, None, false), None);
         assert_eq!(q.after_turn(1, false, Some(Agent::Claude), false), None);
         assert_eq!(q.after_turn(1, true, Some(Agent::Claude), true), None);
         assert_eq!(q.len(1), 1);
         assert!(q.after_turn(1, true, Some(Agent::Claude), false).is_some());
-        // Sigue en la cola hasta que se ha podido enviar.
+        // Stays in the queue until it has actually been sent.
         assert_eq!(q.len(1), 1);
     }
 

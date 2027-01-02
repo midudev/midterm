@@ -1,9 +1,9 @@
-//! Menú de historial: ↑ en el prompt abre tus comandos anteriores (del fichero de historial de la
-//! shell y de esta sesión), filtrados por lo que lleves escrito y con cuándo se ejecutó cada uno.
+//! History menu: ↑ at the prompt opens previous commands (from the shell history file and this
+//! session), filtered by what you have typed and showing when each command ran.
 //!
-//! Lo escrito se lee de la propia rejilla: la integración con zsh emite `133;B` justo donde empieza
-//! la entrada y guardamos esa posición relativa a la primera fila del prompt. Así sobrevive al
-//! scroll y a ⌃L, y el filtro siempre coincide con lo que se ve en pantalla.
+//! Typed text is read straight from the grid: zsh integration emits `133;B` right where input
+//! begins, and we store that offset relative to the prompt's first row. That way it survives
+//! scrolling and ⌃L, and the filter always matches what is visible on screen.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -19,15 +19,15 @@ use crate::layout::Rect;
 use crate::pane::{Pane, Shared};
 use crate::renderer::L_UI;
 
-/// Filas visibles como mucho.
+/// Maximum visible rows.
 pub const MAX_ROWS: usize = 10;
-/// Comandos distintos que se cargan.
+/// Maximum distinct commands loaded.
 pub const LIMIT: usize = 2000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub cmd: String,
-    /// Cuándo se ejecutó (segundos Unix), si se sabe.
+    /// When it ran (Unix seconds), if known.
     pub when: Option<u64>,
 }
 
@@ -35,13 +35,13 @@ fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-// ───────────────────────── Origen de los comandos ─────────────────────────
+// ───────────────────────── Command sources ─────────────────────────
 
-/// Del fichero de historial solo se lee el final: sobra para `LIMIT` comandos distintos y así ↑
-/// responde igual de rápido (y sin gastar memoria) con historiales de muchos megas.
+/// Only the tail of the history file is read: plenty for `LIMIT` distinct commands, keeping ↑
+/// equally fast (and memory-light) even with multi-megabyte histories.
 const TAIL_BYTES: u64 = 512 * 1024;
 
-/// Historial de zsh o bash en orden cronológico (lo más antiguo primero), con repetidos.
+/// zsh or bash history in chronological order (oldest first), including duplicates.
 pub fn read_file() -> Vec<Entry> {
     let home = crate::config::home_dir();
     let mut candidates = Vec::new();
@@ -69,14 +69,14 @@ fn read_tail(path: &std::path::Path) -> Option<Vec<u8>> {
     let mut buf = Vec::new();
     f.read_to_end(&mut buf).ok()?;
     if start > 0 {
-        // La primera línea puede venir cortada por la mitad.
+        // The first line may be cut mid-line.
         let nl = buf.iter().position(|&b| b == b'\n').map_or(buf.len(), |i| i + 1);
         buf.drain(..nl);
     }
     Some(buf)
 }
 
-/// Deshace en el mismo búfer el escape de zsh (0x83 seguido del byte ^ 0x20).
+/// Decodes zsh's metafy escaping in place (0x83 followed by byte ^ 0x20).
 pub fn demetafy(bytes: &mut Vec<u8>) {
     let Some(mut read) = memchr::memchr(0x83, bytes) else { return };
     let mut write = read;
@@ -99,12 +99,12 @@ fn parse(bytes: &[u8]) -> Vec<Entry> {
     let mut out = Vec::new();
     let mut pending = String::new();
     let mut when = None;
-    // bash con HISTTIMEFORMAT: "#1700000000" en la línea anterior al comando.
+    // bash with HISTTIMEFORMAT: "#1700000000" on the line preceding the command.
     let mut bash_when = None;
     for line in text.lines() {
         let line = if pending.is_empty() {
             when = bash_when.take();
-            // zsh con EXTENDED_HISTORY: ": 1700000000:0;comando"
+            // zsh with EXTENDED_HISTORY: ": 1700000000:0;command"
             let extended = line.strip_prefix(": ").and_then(|rest| {
                 let (meta, cmd) = rest.split_once(';')?;
                 let t = meta.split(':').next()?.trim().parse::<u64>().ok()?;
@@ -137,9 +137,9 @@ fn parse(bytes: &[u8]) -> Vec<Entry> {
     out
 }
 
-/// Comandos ejecutados en esta sesión (en cualquier panel), que zsh quizá aún no ha guardado.
-/// Los que empiezan por espacio se omiten: con HIST_IGNORE_SPACE tampoco van al historial. Tampoco
-/// los que no se sabe si son exactos: el menú los ejecuta con ↩.
+/// Commands run in this session (in any pane) that zsh may not have flushed yet.
+/// Commands starting with a space are omitted (matching HIST_IGNORE_SPACE), as well as commands
+/// not known to be exact since the menu runs them on ↩.
 pub fn session<'a>(panes: impl Iterator<Item = &'a Pane>) -> Vec<Entry> {
     let now = SystemTime::now();
     let mut out = Vec::new();
@@ -157,10 +157,10 @@ pub fn session<'a>(panes: impl Iterator<Item = &'a Pane>) -> Vec<Entry> {
     out
 }
 
-/// Junta el historial del fichero y el de la sesión, ordenado por fecha y con una sola entrada por
-/// comando (la más reciente). Devuelve lo más antiguo primero y, como mucho, `limit` comandos.
+/// Merges file and session history, sorted by timestamp with one entry per command (the most
+/// recent). Returns oldest first and at most `limit` commands.
 pub fn merge(file: Vec<Entry>, session: Vec<Entry>, limit: usize) -> Vec<Entry> {
-    // Lo que no tiene fecha ordena con la de la entrada anterior: así conserva su sitio.
+    // Entries without a timestamp inherit the previous one so they keep their position.
     let mut last = 0;
     let mut all: Vec<(u64, Entry)> = file
         .into_iter()
@@ -170,15 +170,15 @@ pub fn merge(file: Vec<Entry>, session: Vec<Entry>, limit: usize) -> Vec<Entry> 
         })
         .collect();
     all.extend(session.into_iter().map(|e| (e.when.unwrap_or(u64::MAX), e)));
-    crate::sort::by_key(&mut all, |(t, _)| *t); // estable
+    crate::sort::by_key(&mut all, |(t, _)| *t); // stable
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for (_, e) in all.into_iter().rev() {
         if out.len() >= limit {
             break;
         }
-        // Los de varias líneas no caben en una fila y los que llevan otros caracteres de control no
-        // se pueden teclear: el menú no los ofrece (ver `input::command_bytes`).
+        // Multiline commands do not fit on one row and commands with other control chars cannot
+        // be typed safely: omit them from the menu (see `input::command_bytes`).
         if e.cmd.len() > 1000 || e.cmd.contains(|c: char| c == '\u{fffd}' || (c.is_control() && c != '\t')) {
             continue;
         }
@@ -190,9 +190,9 @@ pub fn merge(file: Vec<Entry>, session: Vec<Entry>, limit: usize) -> Vec<Entry> 
     out
 }
 
-// ───────────────────────── Lo escrito en el prompt ─────────────────────────
+// ───────────────────────── Prompt input ─────────────────────────
 
-/// Primera fila del prompt del bloque `id`, buscando hacia arriba desde el cursor.
+/// First row of block `id`'s prompt, scanning upward from the cursor.
 fn mark_top(s: &Shared, id: u64) -> Option<Line> {
     let top = s.term.topmost_line();
     let mut l = s.term.grid().cursor.point.line;
@@ -211,8 +211,8 @@ fn mark_top(s: &Shared, id: u64) -> Option<Line> {
     found
 }
 
-/// Posición del cursor respecto a la primera fila del prompt `id`: (filas, columna).
-/// Se llama justo al recibir `133;B`, cuando el cursor está donde empieza la entrada.
+/// Cursor offset relative to the first row of prompt `id`: (rows, column).
+/// Called right when `133;B` arrives, while the cursor is at the start of input.
 pub fn input_offset(s: &Shared, id: u64) -> Option<(i32, usize)> {
     let top = mark_top(s, id)?;
     let cur = s.term.grid().cursor.point;
@@ -223,7 +223,7 @@ fn current_block(s: &Shared) -> Option<u64> {
     s.blocks.back().map(|b| b.id)
 }
 
-/// Lo escrito en el prompt hasta el cursor. `None` si no se sabe (shell sin la marca `133;B`).
+/// Text typed at the prompt up to the cursor. `None` if unknown (shell without `133;B` marks).
 pub fn typed_text(s: &Shared) -> Option<String> {
     let (rows, col) = s.input_at?;
     let top = mark_top(s, current_block(s)?)?;
@@ -238,9 +238,9 @@ pub fn typed_text(s: &Shared) -> Option<String> {
     Some(s.term.bounds_to_string(start, cur.sub(&s.term, Boundary::Grid, 1)))
 }
 
-/// (línea que separa el prompt del bloque anterior, fila del cursor) en pantalla, para colocar
-/// el menú. La primera, en filas con decimales: con el prompt propio va por la fila vacía de
-/// encima de los chips.
+/// (line separating the prompt from the previous block, cursor row) on screen, used to position
+/// the menu. The first value is fractional rows: with the custom prompt it runs along the blank
+/// row above the chips.
 pub fn anchor(s: &Shared) -> (f32, i32) {
     let off = s.term.grid().display_offset() as i32;
     let cursor = s.term.grid().cursor.point.line.0 + off;
@@ -251,19 +251,19 @@ pub fn anchor(s: &Shared) -> (f32, i32) {
     (top, cursor)
 }
 
-// ───────────────────────── Menú ─────────────────────────
+// ───────────────────────── Menu ─────────────────────────
 
 pub struct HistoryMenu {
     pub pane: usize,
-    /// Bloque del prompt en el que se abrió: con un prompt nuevo, el menú se cierra.
+    /// Prompt block where the menu opened: a new prompt closes the menu.
     pub block: u64,
     entries: Vec<Entry>,
     query: String,
-    /// Índices de `entries` que contienen `query`, de más antiguo a más reciente.
+    /// Indices into `entries` matching `query`, oldest to newest.
     results: Vec<usize>,
-    /// Posición seleccionada dentro de `results`.
+    /// Selected position within `results`.
     selected: usize,
-    /// Fin (exclusivo) de las filas visibles dentro de `results`.
+    /// Exclusive end of the visible window within `results`.
     view_end: usize,
     now: u64,
 }
@@ -284,7 +284,7 @@ impl HistoryMenu {
         m
     }
 
-    /// Actualiza el filtro con lo escrito en el prompt. Al cambiar, vuelve al más reciente.
+    /// Updates the filter from prompt input. Resets selection to newest on change.
     pub fn set_query(&mut self, q: &str) {
         let q = q.trim_start();
         if q != self.query {
@@ -323,7 +323,7 @@ impl HistoryMenu {
         self.selected + 1 >= self.results.len()
     }
 
-    /// Mueve la selección (negativo = más antiguo), sin dar la vuelta.
+    /// Moves the selection (negative = older), without wrapping.
     pub fn move_by(&mut self, delta: i32) {
         if self.results.is_empty() {
             return;
@@ -337,7 +337,7 @@ impl HistoryMenu {
         }
     }
 
-    /// Rango visible de `results` con `rows` filas, siempre con la selección dentro.
+    /// Visible range of `results` for `rows` rows, always keeping the selection inside.
     fn window(&self, rows: usize) -> (usize, usize) {
         let n = self.results.len();
         let rows = rows.min(n);
@@ -377,7 +377,7 @@ fn find_ci_chars(hay: &str, n: &[char]) -> Option<(usize, usize)> {
     (0..=h.len() - n.len()).find(|&i| h[i..i + n.len()] == n[..]).map(|i| (i, n.len()))
 }
 
-/// Dónde está `needle` dentro de `hay` (en caracteres: inicio y longitud), sin distinguir mayúsculas.
+/// Location of `needle` inside `hay` (in chars: start and length), case-insensitive.
 pub fn find_ci(hay: &str, needle: &str) -> Option<(usize, usize)> {
     if needle.is_empty() {
         return Some((0, 0));
@@ -389,7 +389,7 @@ pub fn find_ci(hay: &str, needle: &str) -> Option<(usize, usize)> {
     find_ci_chars(hay, &n)
 }
 
-/// «42 min ago», «1 hour ago», «just now»… (en el idioma de la interfaz).
+/// "42 min ago", "1 hour ago", "just now"… (in the UI language).
 pub fn ago(now: u64, t: u64) -> String {
     use crate::i18n::{plural, S};
     let d = now.saturating_sub(t);
@@ -405,12 +405,12 @@ pub fn ago(now: u64, t: u64) -> String {
     }
 }
 
-// ───────────────────────── Dibujo ─────────────────────────
+// ───────────────────────── Drawing ─────────────────────────
 
-/// Lo que se ha dibujado, para los clics y la rueda.
+/// Drawn geometry, for click and scroll hit-testing.
 pub struct Drawn {
     pub rect: Rect,
-    /// (posición en los resultados, fila)
+    /// (position in results, row rect)
     pub rows: Vec<(usize, Rect)>,
 }
 
@@ -418,7 +418,7 @@ fn keycap_w(ctx: &Ctx, label: &str) -> f32 {
     (ctx.text_width(label) + 0.9 * ctx.fonts.cell_w).max((ctx.fonts.cell_h * 1.15).round()).round()
 }
 
-/// Tecla dibujada como una pastilla. Devuelve la x final.
+/// Key rendered as a pill. Returns the ending x coordinate.
 fn keycap(ctx: &mut Ctx, x: f32, ty: f32, label: &str, bg: Color) -> f32 {
     let theme = ctx.theme;
     let ch = ctx.fonts.cell_h;
@@ -429,7 +429,7 @@ fn keycap(ctx: &mut Ctx, x: f32, ty: f32, label: &str, bg: Color) -> f32 {
     x + w
 }
 
-/// Comando con la parte que coincide con lo escrito resaltada.
+/// Command with the portion matching the query highlighted.
 fn command(ctx: &mut Ctx, x: f32, ty: f32, text: &str, query: &str) {
     let theme = ctx.theme;
     let Some((a, n)) = find_ci(text, query).filter(|_| !query.is_empty()) else {
@@ -444,9 +444,9 @@ fn command(ctx: &mut Ctx, x: f32, ty: f32, text: &str, query: &str) {
     ctx.text(L_UI, x, ty, &text[bb..], dim, font::REGULAR);
 }
 
-/// Dibuja el menú pegado al prompt: encima si cabe y, si no, debajo de la línea del cursor.
-/// `pane` y `pad`: rectángulo y margen interior del panel; `oy`: y de su primera fila (ver
-/// `draw::grid_origin`); `prompt`: lo que devuelve [`anchor`].
+/// Draws the menu anchored to the prompt: above if it fits, otherwise below the cursor line.
+/// `pane` and `pad`: pane rectangle and inner padding; `oy`: y of its first row (see
+/// `draw::grid_origin`); `prompt`: value returned by [`anchor`].
 pub fn draw(
     ctx: &mut Ctx,
     menu: &HistoryMenu,
@@ -466,13 +466,13 @@ pub fn draw(
     let footer_h = (ch * 1.9).round();
     let row_h = (ch * 1.55).round();
     let list_pad = (6.0 * s).round();
-    // Bordes de arriba y abajo + las dos líneas que separan la cabecera y el pie.
+    // Top/bottom borders + the two lines separating header and footer.
     let chrome = header_h + footer_h + 2.0 * list_pad + 4.0 * line;
 
-    // Encima del prompt si cabe entero; si no, debajo del cursor; si no, donde haya más sitio.
+    // Above the prompt if it fits in full; else below the cursor; else whichever side has more room.
     let inset = (pad * 0.5).max(4.0 * s).round();
     let gap = (4.0 * s).round();
-    // Encima, el borde va justo sobre la línea del bloque: con hueco asomaría media línea de la salida anterior.
+    // Above, the border sits right on the block separator: a gap would peek half a line of prior output.
     let above_bottom = (oy + prompt.0 * ch).round();
     let below_top = oy + (prompt.1 + 1) as f32 * ch + gap;
     let (min_y, max_y) = (pane.y + inset, pane.y + pane.h - inset);
@@ -498,7 +498,7 @@ pub fn draw(
     let left = (r.x + 1.2 * cw).round();
     let cap = tint(0.13);
 
-    // Cabecera: atajos para moverse.
+    // Header: navigation shortcuts.
     let ty = (r.y + line + (header_h - ch) / 2.0).round();
     let x = keycap(ctx, left, ty, "↑", cap);
     let x = keycap(ctx, x + (4.0 * s).round(), ty, "↓", cap);
@@ -515,7 +515,7 @@ pub fn draw(
     let sep_y = r.y + line + header_h;
     ctx.rect(L_UI, Rect::new(r.x + line, sep_y, r.w - 2.0 * line, line), theme.border);
 
-    // Lista: lo más reciente abajo, junto al prompt.
+    // List: newest at the bottom, right next to the prompt.
     let list_y = sep_y + line + list_pad;
     let (rx, rw) = (r.x + list_pad, r.w - 2.0 * list_pad);
     let total = menu.results.len();
@@ -559,14 +559,14 @@ pub fn draw(
         let tx = (row.x + row.w - ctx.text_width_in(&when, small) - 0.9 * cw).round();
         ctx.text(L_UI, tx, ty + small_dy, &when, theme.muted, small);
 
-        // Alineado con la cabecera y el pie.
+        // Aligned with header and footer.
         let cx = left;
         let max = (((tx - cx) / cw).floor().max(0.0) as usize).saturating_sub(2).max(4);
         let cmd = truncate(&ctx.shown(&entry.cmd), max);
         command(ctx, cx, ty, &cmd, &menu.query);
     }
 
-    // Barra de desplazamiento si no cabe todo.
+    // Scrollbar if not everything fits.
     if total > n {
         let track = n as f32 * row_h;
         let th = (track * n as f32 / total as f32).max(16.0 * s).min(track);
@@ -576,7 +576,7 @@ pub fn draw(
         ctx.rounded(L_UI, Rect::new(bx, ty.round(), bw, th.round()), bw / 2.0, tint(0.22));
     }
 
-    // Pie: título, cuántos hay y qué hacen ↩ y ⇥.
+    // Footer: title, item count, and what ↩ and ⇥ do.
     let fy = r.y + r.h - line - footer_h;
     ctx.rect(L_UI, Rect::new(r.x + line, fy - line, r.w - 2.0 * line, line), theme.border);
     let ty = (fy + (footer_h - ch) / 2.0).round();
@@ -635,7 +635,7 @@ mod tests {
         );
         let bash = b"#1700000000\nmake\nnpm test\n# un comentario\n";
         assert_eq!(parse(bash), vec![e("make", Some(1_700_000_000)), e("npm test", None)]);
-        // Un comando que empieza por ": " sin formato extendido se queda tal cual.
+        // A command starting with ": " without extended format is kept as-is.
         assert_eq!(parse(b": hola;adios\n"), vec![e(": hola;adios", None)]);
     }
 
@@ -647,7 +647,7 @@ mod tests {
         assert_eq!(cmds, ["viejo", "ls", "cd ..", "claude"]);
         let few = merge(vec![e("a", Some(1)), e("b", Some(2)), e("c", Some(3))], vec![], 2);
         assert_eq!(few, vec![e("b", Some(2)), e("c", Some(3))]);
-        // Nada de varias líneas ni con teclas escondidas (un ^M las ejecutaría al escribirlas).
+        // No multiline commands or hidden control keys (a ^M would execute them when typed).
         let odd = ["a\nb", "a\rb", "a\x1b[200~b", "rm \u{fffd}", "a\tb"].map(|c| e(c, None)).to_vec();
         assert_eq!(merge(vec![], odd, 10), vec![e("a\tb", None)]);
     }
@@ -678,7 +678,7 @@ mod tests {
         assert_eq!(m.window(MAX_ROWS), (20, 30));
         m.move_by(-12);
         assert_eq!(m.window(MAX_ROWS), (17, 27));
-        // Con menos sitio, la selección sigue a la vista.
+        // With less room, the selection stays in view.
         assert_eq!(m.window(3), (17, 20));
         m.move_by(100);
         assert_eq!(m.window(MAX_ROWS), (20, 30));

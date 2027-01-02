@@ -1,7 +1,7 @@
-//! Archivar agentes y recuperarlos dentro de la App (los datos están en `crate::archive`; la
-//! lista, en la barra lateral). Archivar apunta la conversación y cierra su panel (cerrar a mano
-//! un panel con un agente en marcha también lo archiva); recuperarla abre una pestaña con lo que
-//! se veía y la reanuda.
+//! Archiving agents and restoring them inside the App (data lives in `crate::archive`; the
+//! list is in the sidebar). Archiving records the conversation and closes its pane (manually
+//! closing a pane with a running agent also archives it); restoring opens a tab with what was
+//! on screen and resumes it.
 
 use super::*;
 use crate::agents::Agent;
@@ -9,15 +9,16 @@ use crate::archive::Entry;
 use crate::restore;
 
 impl App {
-    /// Archiva el agente del panel `pane` (de cualquier ventana) y cierra el panel. Si era lo
-    /// último de su ventana, queda en ella una sesión nueva en la misma carpeta: archivar no
-    /// cierra ventanas (ni midterm).
+    /// Archives the agent in pane `pane` (from any window) and closes the pane. If it was the
+    /// last one in its window, a new session is opened in the same folder: archiving does not
+    /// close windows (or midterm).
     pub(super) fn archive_agent(&mut self, pane: usize) {
         let back = self.cur_id();
         if !self.switch_to_pane(pane) || !self.can_close_terminal(pane) {
             return;
         }
-        if let Some((entry, screen)) = self.archive_snapshot(pane, false) {
+        let codex = self.codex_threads(true).remove(&pane);
+        if let Some((entry, screen)) = self.archive_snapshot(pane, codex, false) {
             let cwd = entry.cwd.as_ref().map(PathBuf::from);
             match self.archive.add(entry, &screen) {
                 Ok(_) => {
@@ -36,17 +37,18 @@ impl App {
         self.redraw_all();
     }
 
-    /// Antes de cerrar a mano paneles de la ventana actual (⌘W, la pestaña, la ventana): los que
-    /// tienen un agente en marcha se archivan, para poder recuperar luego su conversación. Si no
-    /// se puede, se avisa, pero se cierran igual. Los que siguen vivos por si se deshace el cierre
-    /// se archivan cuando mueren (ver `reopenglue`). Devuelve los archivados: panel e id.
+    /// Before manually closing panes in the current window (⌘W, the tab, the window): those with
+    /// a running agent are archived so their conversation can be restored later. If archiving
+    /// fails, a warning is shown, but they close anyway. Panes kept alive in case the close is
+    /// undone are archived when they exit (see `reopenglue`). Returns archived pairs: pane and id.
     pub(super) fn archive_on_close(&mut self, ids: &[usize]) -> Vec<(usize, u64)> {
         let mut done = Vec::new();
+        let mut codex = self.codex_threads(true);
         for &id in ids {
             if self.closed.holds(id) {
                 continue;
             }
-            let Some((entry, screen)) = self.archive_snapshot(id, true) else { continue };
+            let Some((entry, screen)) = self.archive_snapshot(id, codex.remove(&id), true) else { continue };
             match self.archive.add(entry, &screen) {
                 Ok(n) => {
                     crate::notify::clear(id);
@@ -55,16 +57,17 @@ impl App {
                 Err(e) => self.toast(i18n::tf(S::ArchiveFailed, &[&e])),
             }
         }
-        // La cuenta de las archivadas está en la barra lateral de todas las ventanas.
+        // The count of archived conversations is shown in the sidebar of all windows.
         if !done.is_empty() {
             self.redraw_all();
         }
         done
     }
 
-    /// Lo que se apunta en el archivo del panel `pane` (de la ventana actual): qué agente era, su
-    /// conversación y lo que se veía. Con `running`, solo si tiene un agente en marcha.
-    fn archive_snapshot(&mut self, pane: usize, running: bool) -> Option<(Entry, Vec<u8>)> {
+    /// What gets recorded in the archive for `pane` (in the current window): which agent it was,
+    /// its conversation, and what was on screen. With `running`, only if an agent is running.
+    /// `codex` is its conversation if it is a Codex one.
+    fn archive_snapshot(&mut self, pane: usize, codex: Option<String>, running: bool) -> Option<(Entry, Vec<u8>)> {
         let p = self.panes.get_mut(&pane)?;
         let status = crate::agentstatus::status(&p.shared.lock(), p.agent, Instant::now());
         let pids = p.foreground_pids();
@@ -73,13 +76,15 @@ impl App {
         if let Some(id) = restore::claude_session(&pids) {
             (agent, session) = (Some(Agent::Claude), Some(id));
         } else if agent == Some(Agent::Codex) {
-            session = crate::archive::codex_session(&pids);
+            session = codex;
+        } else if agent == Some(Agent::Antigravity) {
+            session = crate::goal::antigravity_conversation(&pids);
         }
         if running && (pids.is_empty() || agent.is_none() && status.is_none()) {
             return None;
         }
-        // La carpeta del panel solo se pone al día en cada prompt: el agente puede haber
-        // arrancado tras un `cd`.
+        // The pane's directory only updates on each prompt: the agent may have started after a
+        // `cd`.
         p.refresh_cwd_label();
         let cwd = p.cwd();
         let entry = Entry {
@@ -92,13 +97,13 @@ impl App {
             session,
             ..Default::default()
         };
-        // Lo que se reanuda vuelve a contarse solo: su bloque no se guarda (ver `capture`).
+        // A resumed conversation reprints itself: its block is not saved (see `capture`).
         let (screen, blocks) = restore::capture(&mut p.shared.lock(), entry.command().is_some());
         Some((Entry { blocks, ..entry }, screen))
     }
 
-    /// Recupera la conversación archivada `id` en una pestaña nueva de la ventana actual: lo que
-    /// se veía, con un aviso de cuándo se archivó, y la conversación reanudada (si se sabe cómo).
+    /// Restores the archived conversation `id` in a new tab of the current window: what was on
+    /// screen, with a notice of when it was archived, and the resumed conversation (if known).
     pub(super) fn restore_archived(&mut self, id: u64) {
         let Some((e, mut screen)) = self.archive.open(id) else {
             self.redraw();
@@ -112,7 +117,7 @@ impl App {
             banner = Some(restore::add_banner(&mut screen, &mut blocks, &text));
         }
         let restored = restore::Restored { screen, blocks, run: e.command(), banner };
-        // Si la carpeta ya no está, la shell abre donde pueda (la home).
+        // If the folder no longer exists, the shell opens wherever it can (home).
         let cwd = e.cwd.as_ref().map(PathBuf::from).filter(|p| p.is_dir());
         let dims = self.content_rect().map(|r| self.dims_for(r)).unwrap_or(Dims { cols: 80, rows: 24 });
         let pid = self.next_id;
@@ -127,19 +132,19 @@ impl App {
         self.archive_changed();
     }
 
-    /// Borra del archivo la conversación `id` (sin recuperarla).
+    /// Removes conversation `id` from the archive (without restoring it).
     pub(super) fn forget_archived(&mut self, id: u64) {
         self.archive.forget(id);
         self.archive_changed();
     }
 
-    /// Borra todo el archivo.
+    /// Clears the entire archive.
     pub(super) fn empty_archive(&mut self) {
         self.archive.clear();
         self.archive_changed();
     }
 
-    /// Sin nada archivado ya no hay nada que ver ahí: la barra vuelve a los agentes.
+    /// With nothing archived there is nothing left to view there: the sidebar returns to agents.
     fn archive_changed(&mut self) {
         if self.archive.entries.is_empty() {
             self.sidebar.show_agents();

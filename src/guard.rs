@@ -1,10 +1,10 @@
-//! Límites entre el parser de ANSI y el emulador: unos pocos bytes no pueden convertirse en
-//! millones de caracteres ni amontonar marcas sin fin en una sola celda.
+//! Limits between the ANSI parser and the terminal emulator: a few bytes cannot expand into
+//! millions of characters or pile unlimited combining marks onto a single cell.
 //!
-//! `CSI Ps b` (REP) repite el último carácter hasta 65535 veces con ocho bytes, y detrás de una
-//! marca de ancho cero todas caen en la misma celda, que luego se recorre entera al pintar, al
-//! copiar y al guardar la sesión. `CSI Ps Z` sin tabuladores recorre la fila entera otras tantas
-//! veces, y un enlace (OSC 8) de 16 KB pesa eso en cada celda que lo lleva.
+//! `CSI Ps b` (REP) repeats the last character up to 65535 times from eight bytes, and after a
+//! zero-width mark all of them land on the same cell, which is then iterated in full on render,
+//! copy, and session save. `CSI Ps Z` with no tabstops scans the whole row just as many times,
+//! and a 16 KB hyperlink (OSC 8) carries that size on every cell referencing it.
 
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::term::cell::Flags;
@@ -17,30 +17,30 @@ use alacritty_terminal::vte::ansi::{
 };
 use unicode_width::UnicodeWidthChar;
 
-/// Marcas de ancho cero que admite una celda: acentos apilados, uniones de emojis, banderas… El
-/// formato «stream-safe» de Unicode (UAX #15) no pasa de 30 seguidas.
+/// Maximum zero-width marks allowed per cell: stacked accents, emoji ZWJ sequences, flags…
+/// Unicode's Stream-Safe Text Format (UAX #15) caps consecutive marks at 30.
 pub const MAX_ZEROWIDTH: usize = 32;
 
-/// Caracteres que se admiten por cada byte recibido, además de `FREE`. Solo REP pasa de uno, y una
-/// fila entera de guiones son ya diez bytes para cientos de columnas.
+/// Characters allowed per received byte, on top of `FREE`. Only REP exceeds one, and an entire
+/// row of dashes is already ten bytes for hundreds of columns.
 const PER_BYTE: usize = 128;
 const FREE: usize = 65_536;
 
-/// Lo más largo que puede ser un enlace (OSC 8) y su identificador. Los mismos que en VTE (la
-/// terminal de GNOME): los que pasan se quedan en texto.
+/// Maximum length of a hyperlink (OSC 8) and its id. Same limits as VTE (GNOME Terminal):
+/// longer ones fall back to plain text.
 const MAX_URI: usize = 2083;
 const MAX_LINK_ID: usize = 250;
 
-/// El título de la ventana. `CSI 22 t` guarda hasta 4096 copias.
+/// Window title limit. `CSI 22 t` stores up to 4096 copies.
 const MAX_TITLE: usize = 1024;
 
-/// `parser.advance` con los límites puestos.
+/// `parser.advance` with guard limits applied.
 pub fn advance<T: EventListener>(parser: &mut Processor<StdSyncHandler>, term: &mut Term<T>, bytes: &[u8]) {
     let budget = budget(bytes.len() + parser.sync_bytes_count());
     parser.advance(&mut Guard { term, budget }, bytes);
 }
 
-/// `parser.stop_sync` con los límites puestos.
+/// `parser.stop_sync` with guard limits applied.
 pub fn stop_sync<T: EventListener>(parser: &mut Processor<StdSyncHandler>, term: &mut Term<T>) {
     let budget = budget(parser.sync_bytes_count());
     parser.stop_sync(&mut Guard { term, budget });
@@ -52,13 +52,13 @@ fn budget(bytes: usize) -> usize {
 
 struct Guard<'a, T: EventListener> {
     term: &'a mut Term<T>,
-    /// Caracteres que quedan por escribir en esta tanda.
+    /// Remaining characters allowed to be written in this batch.
     budget: usize,
 }
 
 impl<T: EventListener> Guard<'_, T> {
-    /// `c` es una marca de ancho cero y la celda donde caería ya tiene todas las que admite. Es la
-    /// misma cuenta que hace `Term::input`.
+    /// True if `c` is a zero-width mark and the target cell already holds the maximum allowed.
+    /// Uses the same cell lookup as `Term::input`.
     #[inline(never)]
     fn refuses(&self, c: char) -> bool {
         let grid = self.term.grid();
@@ -75,8 +75,8 @@ impl<T: EventListener> Guard<'_, T> {
     }
 }
 
-/// Pasa cada llamada tal cual al emulador. Los métodos de `Handler` tienen un cuerpo vacío por
-/// defecto: el que falte aquí se pierde sin avisar (lo vigila `everything_reaches_the_terminal`).
+/// Forwards each call verbatim to the emulator. `Handler` methods have empty default bodies, so
+/// any method missing here would be silently dropped (guarded by `everything_reaches_the_terminal`).
 macro_rules! forward {
     ($($name:ident($($arg:ident: $ty:ty),*);)*) => {
         $(
@@ -95,14 +95,14 @@ impl<T: EventListener> Handler for Guard<'_, T> {
             return;
         }
         self.budget -= 1;
-        // Por debajo de U+0300 no hay marcas: el texto normal no paga nada más.
+        // Below U+0300 there are no combining marks: plain text pays no extra cost.
         if c >= '\u{300}' && self.refuses(c) {
             return;
         }
         self.term.input(c);
     }
 
-    /// Las que pida, de una en una, hasta que el cursor ya no se mueve.
+    /// Moves backward one tabstop at a time, stopping once the cursor stops moving.
     fn move_backward_tabs(&mut self, n: u16) {
         for _ in 0..n {
             let before = self.term.grid().cursor.point.column;
@@ -224,7 +224,7 @@ mod tests {
         Config { scrolling_history: 50, osc52: Osc52::CopyPaste, kitty_keyboard: true, ..Config::default() }
     }
 
-    /// Todo lo que se ve del emulador después de `bytes`, con los límites o sin ellos.
+    /// Full observable emulator state after feeding `chunks`, with or without guard limits.
     fn state(guarded: bool, chunks: &[&[u8]]) -> String {
         let log = Log::default();
         let mut term = Term::new(config(), &DIMS, log.clone());
@@ -246,11 +246,11 @@ mod tests {
         format!("{:?}\n{mode:?} {style:?} {colors:?}\n{:?}", term.grid(), log.0.borrow())
     }
 
-    /// Una secuencia por método de `Handler`. Si uno no se reenvía, las dos pantallas difieren.
+    /// One sequence per `Handler` method. If any is not forwarded, the two screens diverge.
     #[test]
     fn everything_reaches_the_terminal() {
         let before = b"\x1b]2;uno\x07\x1b[22t\x1b]2;dos\x07uno dos\r\ntres\tcuatro\r\ncinco \x1b[31mseis\x1b[m\x1b7\r\nsiete\x1b[3;5H";
-        // Enseña lo que no se ve en la cuadrícula: tabuladores, cursor guardado, juego de caracteres…
+        // Exposes state not visible in the grid: tabstops, saved cursor, charset…
         let after = b"q\tr\x1b[1G\tt\x1b[1Gjq\x0eq\x1b[?u\x1b[6n\x1b8s\n\n\n\nz";
         let seqs: &[&str] = &[
             "x",
@@ -364,7 +364,7 @@ mod tests {
             let chunks = [before.as_slice(), seq.as_bytes(), after.as_slice()];
             assert_eq!(state(true, &chunks), state(false, &chunks), "{seq:?}");
         }
-        // Y todas seguidas, en trozos que parten las secuencias.
+        // And all of them back-to-back, in chunks that split escape sequences.
         let all = seqs.concat().into_bytes();
         for size in [1, 7, 4096] {
             let chunks: Vec<&[u8]> = all.chunks(size).collect();
@@ -387,24 +387,24 @@ mod tests {
 
     #[test]
     fn a_cell_keeps_a_bounded_number_of_marks() {
-        // Repetida, escrita a mano y volviendo a la misma celda desde otra.
+        // Repeated via REP, typed directly, and returning to the same cell from another.
         let typed = format!("a{}", "\u{301}".repeat(500));
         let back = "\x1b[1;2H\u{302}".repeat(500);
         for bytes in ["a\u{301}\x1b[65535b", &typed, &format!("a{back}")] {
             assert_eq!(zerowidth(&run(&[bytes.as_bytes()]), 0, 0).len(), MAX_ZEROWIDTH);
         }
-        // Detrás de un carácter ancho y en la última columna, que es donde cambia la celda.
+        // After a wide character and at the last column, where cell addressing changes.
         let wide = run(&["漢\u{301}\x1b[999b".as_bytes()]);
         assert_eq!((zerowidth(&wide, 0, 0).len(), zerowidth(&wide, 0, 1).len()), (MAX_ZEROWIDTH, 0));
         let last = run(&["\x1b[1;20Ha\u{301}\x1b[999bb".as_bytes()]);
         assert_eq!(zerowidth(&last, 0, 19).len(), MAX_ZEROWIDTH);
         assert_eq!(last.grid()[Line(1)][Column(0)].c, 'b');
-        // Lleno un carácter, el siguiente sigue admitiendo las suyas.
+        // Once one character is full, the next still accepts its own marks.
         let next = run(&["a\u{301}\x1b[999bo\u{308}".as_bytes()]);
         assert_eq!(zerowidth(&next, 0, 1), ['\u{308}']);
     }
 
-    /// Unos KB no pueden ocupar al lector, que tiene el panel bloqueado, más que un momento.
+    /// A few KB cannot keep the reader (which holds the pane lock) busy for more than a moment.
     #[test]
     fn few_bytes_cannot_keep_the_reader_busy() {
         const WIDE: Dims = Dims { cols: 400, rows: 6 };
@@ -416,12 +416,12 @@ mod tests {
             assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
             term
         };
-        // Sin tabuladores, cada uno recorre la fila. Sin el límite tarda casi un minuto en debug.
+        // Without tabstops, each one scans the whole row. Without the limit it takes almost a minute in debug.
         let term = feed(format!("\x1b[3g\x1b[999C{}", "\x1b[65535Z".repeat(200)));
         assert_eq!(term.grid().cursor.point.column, 399);
         let term = feed(format!("a{}{}", "\u{301}".repeat(MAX_ZEROWIDTH), "\x1b[65535b".repeat(100)));
         assert_eq!(zerowidth(&term, 0, 0).len(), MAX_ZEROWIDTH);
-        // Con ellos, retrocede los que se piden.
+        // With tabstops, moves back the requested count.
         assert_eq!(feed("\x1b[1;30H\x1b[2Z".into()).grid().cursor.point.column, 16);
     }
 
@@ -447,10 +447,10 @@ mod tests {
         let mut parser: Processor<StdSyncHandler> = Processor::new();
         let bytes = format!("a{}", "\x1b[65535b".repeat(100));
         advance(&mut parser, &mut term, bytes.as_bytes());
-        // Seis millones y medio de caracteres pedidos con 800 bytes.
+        // Six and a half million characters requested from 800 bytes.
         assert!(term.grid().history_size() * DIMS.cols <= budget(bytes.len()));
-        // Una pantalla entera de filas repetidas, como las pinta ncurses, sale completa. Y el texto
-        // que llega en una actualización sincronizada no se queda sin sitio por llegar junto.
+        // A full screen of repeated rows, as ncurses draws them, completes intact. And text
+        // arriving inside a synchronized update does not run out of budget from arriving all at once.
         let row = "-\x1b[19b";
         let term = run(&[row.repeat(6).as_bytes()]);
         assert!((0..6).all(|l| (0..20).all(|c| term.grid()[Line(l)][Column(c)].c == '-')));

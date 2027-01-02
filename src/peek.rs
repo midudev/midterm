@@ -1,14 +1,13 @@
-//! Vista previa de ficheros al pasar el ratón por una ruta (como Quick Peek de better-claude).
+//! File previews on hovering a path (like Quick Peek in better-claude).
 //!
-//! Una ruta que existe en la salida (`ls`, `git status`, un compilador, Claude Code…) se subraya
-//! al pasar el ratón por encima y, al poco, se abre junto al puntero una tarjeta con lo que hay
-//! dentro: las primeras líneas coloreadas si es código o texto (las de alrededor si la ruta lleva
-//! `:línea`), la miniatura de Quick Look si es una imagen, un vídeo o un PDF, y las primeras
-//! entradas si es una carpeta. Un clic entra en la carpeta (`cd`) o abre el fichero (el texto, en midterm),
-//! ⌘ clic la muestra en el Finder y ⌘⌥ clic la abre.
+//! An existing path in terminal output (`ls`, `git status`, a compiler, Claude Code…) is underlined
+//! on hover and shortly after opens a preview card next to the pointer: syntax-highlighted lines
+//! for code or text (centered around `:line` when present), a Quick Look thumbnail for images,
+//! videos, or PDFs, and the first entries for a folder. Clicking enters a folder (`cd`) or opens
+//! the file (text files in midterm), ⌘-click reveals it in Finder, and ⌘⌥-click opens it.
 //!
-//! Las rutas relativas se buscan en la carpeta de la shell. Todo lo lento (leer el fichero,
-//! la miniatura) va en otro hilo; lo último que se ha visto queda en una caché pequeña.
+//! Relative paths are resolved against the shell's working directory. Slow work (reading files,
+//! generating thumbnails) runs on a background thread; recent previews stay in a small cache.
 
 use std::collections::VecDeque;
 use std::path::{Component, Path, PathBuf};
@@ -34,29 +33,27 @@ use crate::quicklook::{self, Thumb};
 use crate::renderer::{L_DECOR, L_TOP};
 use crate::syntax::{self, Tok};
 
-/// Lo que tarda en abrirse la tarjeta desde que el ratón llega a una ruta.
+/// Delay before the preview card opens after the pointer enters a path.
 pub const DELAY: Duration = Duration::from_millis(200);
-/// Líneas de código que se enseñan.
+/// Number of code lines displayed.
 const CODE_LINES: usize = 20;
-/// Entradas de una carpeta.
+/// Number of directory entries displayed.
 const DIR_ENTRIES: usize = 12;
-/// Entradas que se cuentan como mucho («5000+ elementos»).
+/// Maximum directory entries counted ("5000+ items").
 const DIR_COUNT: usize = 5000;
-/// Los ficheros de texto hasta este tamaño se leen enteros (para contar sus líneas); de los
-/// mayores solo el principio.
+/// Text files up to this size are read in full (to count lines); larger ones only read the head.
 const FULL_READ: u64 = 1 << 20;
 const HEAD_READ: u64 = 64 * 1024;
-/// Caracteres de cada línea que se colorean (el resto no cabe en la tarjeta).
+/// Characters highlighted per line (the rest will not fit in the card).
 const LINE_CHARS: usize = 300;
-/// Filas unidas por el ajuste automático que se miran para encontrar una ruta partida.
+/// Soft-wrapped rows scanned to reassemble a wrapped path.
 const MAX_WRAP_ROWS: i32 = 8;
-/// Vistas previas que se guardan y lo que pueden ocupar sus miniaturas.
+/// Maximum cached previews and total memory budget for their thumbnails.
 const CACHE: usize = 12;
 const CACHE_BYTES: usize = 8 << 20;
 const TAB: usize = 4;
 
-/// Extensiones que se enseñan con su miniatura aunque sean texto (SVG, RTF) o que no merece la
-/// pena leer como texto.
+/// Extensions shown via thumbnail even if text-based (SVG, RTF) or not worth reading as text.
 const PICTURES: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "avif", "tif", "tiff", "bmp", "ico", "icns", "svg", "psd",
     "pdf", "eps", "ai", "mp4", "mov", "m4v", "avi", "mkv", "webm", "mp3", "m4a", "wav", "aif", "aiff", "flac", "ogg",
@@ -64,9 +61,9 @@ const PICTURES: &[&str] = &[
     "usdz", "ttf", "otf", "woff", "woff2",
 ];
 
-// ───────────────────────── Rutas en la rejilla ─────────────────────────
+// ───────────────────────── Paths in the grid ─────────────────────────
 
-/// Tramo de la ruta en una fila de la rejilla (columnas `start..=end`).
+/// Segment of a path on a single grid row (columns `start..=end`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Run {
     pub line: i32,
@@ -76,20 +73,20 @@ pub struct Run {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PathHit {
-    /// Una por fila: una ruta larga puede seguir en la fila de abajo.
+    /// One per row: a long path may continue onto the next row.
     pub runs: Vec<Run>,
     pub path: PathBuf,
-    /// La línea de `ruta:42` (o `ruta:42:7`).
+    /// Line number from `path:42` (or `path:42:7`).
     pub line_no: Option<usize>,
 }
 
-/// Datos extraídos de la línea lógica bajo el ratón para resolver rutas fuera del lock del terminal.
+/// Data extracted from the logical line under the mouse so paths can be resolved outside the terminal lock.
 pub enum LineExtract {
     Link(PathHit),
     Text { chars: Vec<char>, at: Vec<(i32, usize, bool)>, i: usize, a: usize, b: usize },
 }
 
-/// Extrae el enlace o la línea lógica bajo `p` sin tocar el sistema de ficheros.
+/// Extracts the hyperlink or logical line under `p` without touching the filesystem.
 pub fn extract_line<T>(term: &Term<T>, p: Point) -> Option<LineExtract> {
     let cols = term.columns();
     let (top, bottom) = (term.topmost_line().0, term.bottommost_line().0);
@@ -97,7 +94,7 @@ pub fn extract_line<T>(term: &Term<T>, p: Point) -> Option<LineExtract> {
         return None;
     }
     let grid = term.grid();
-    // `ls --hyperlink` y algunos agentes muestran una etiqueta distinta de la ruta real.
+    // `ls --hyperlink` and some agents display a label different from the actual path.
     if let Some(link) = grid[p.line][p.column].hyperlink().filter(|l| l.uri().starts_with("file://")) {
         let (path, line_no) = local_source_url(link.uri())?;
         let hit = crate::blocks::link_at(term, p)?;
@@ -120,7 +117,7 @@ pub fn extract_line<T>(term: &Term<T>, p: Point) -> Option<LineExtract> {
         last += 1;
     }
 
-    // La línea lógica como texto, con la celda de cada carácter.
+    // Logical line as text, recording the cell of each character.
     let mut chars = Vec::with_capacity(cols);
     let mut at: Vec<(i32, usize, bool)> = Vec::with_capacity(cols);
     let mut here = None;
@@ -162,7 +159,7 @@ pub fn extract_line<T>(term: &Term<T>, p: Point) -> Option<LineExtract> {
     Some(LineExtract::Text { chars, at, i, a, b })
 }
 
-/// Resuelve la ruta a partir de una línea ya extraída (fuera del lock del terminal).
+/// Resolves the path from an already extracted line (outside the terminal lock).
 pub fn path_from_extract(ext: LineExtract, bases: &[PathBuf]) -> Option<PathHit> {
     match ext {
         LineExtract::Link(hit) => Some(hit),
@@ -181,26 +178,25 @@ pub fn path_from_extract(ext: LineExtract, bases: &[PathBuf]) -> Option<PathHit>
     }
 }
 
-/// Ruta que existe bajo el punto `p`. Las relativas se buscan en `bases`, en orden.
+/// Existing path under point `p`. Relative paths are searched in `bases`, in order.
 #[cfg(test)]
 pub fn path_at<T>(term: &Term<T>, p: Point, bases: &[PathBuf]) -> Option<PathHit> {
     path_from_extract(extract_line(term, p)?, bases)
 }
 
-/// El destino de un enlace OSC 8 a un fichero de código, con su línea (`#L42`).
+/// Target of an OSC 8 link to a source file, with its optional line (`#L42`).
 fn local_source_url(uri: &str) -> Option<(PathBuf, Option<usize>)> {
     file_url(uri).filter(|(path, _)| crate::source::supported(path) && path.is_file())
 }
 
-/// La ruta de una URL `file://` de esta máquina, incluidos espacios escapados, y la línea de
-/// `#L42`. `file://` con la máquina vacía, `localhost` o esta misma; con espacios sin escapar no
-/// es una URL.
+/// Local path from a `file://` URL on this machine, including percent-encoded spaces, and the
+/// line from `#L42` (for ranges like `#L10-L20` or `#L10C5-L20C3`, the starting line). Accepts
+/// an empty host, `localhost`, or this machine's hostname; unescaped spaces are rejected.
 pub fn file_url(uri: &str) -> Option<(PathBuf, Option<usize>)> {
     use std::sync::OnceLock;
     static HOST: OnceLock<String> = OnceLock::new();
 
-    // `get`: el enlace puede ser cualquier cosa (`smb://é…`), y cortar a mitad de un carácter
-    // haría saltar la app entera.
+    // `get`: the link can be arbitrary (`smb://é…`), and slicing mid-character would panic.
     if !uri.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://"))
         || uri.contains(|c: char| c.is_whitespace() || c.is_control())
     {
@@ -224,8 +220,8 @@ pub fn file_url(uri: &str) -> Option<(PathBuf, Option<usize>)> {
     }
     #[cfg(windows)]
     let path = {
-        // RFC 8089: file:///C:/Projects/foo.rs. Nunca consultar una UNC, un
-        // dispositivo o un flujo de datos alternativo al pasar por un OSC 8.
+        // RFC 8089: file:///C:/Projects/foo.rs. Never probe a UNC path, device,
+        // or alternate data stream when hovering an OSC 8 link.
         let local = decoded.strip_prefix('/')?;
         if !local_drive_path(local) {
             return None;
@@ -237,12 +233,18 @@ pub fn file_url(uri: &str) -> Option<(PathBuf, Option<usize>)> {
     if !path.is_absolute() {
         return None;
     }
-    let line = anchor.and_then(|a| a.strip_prefix('L')?.parse().ok());
-    Some((path, line))
+    Some((path, anchor.and_then(anchor_line)))
 }
 
-/// `%20` → espacio, como en las URL. `None` si un `%` no va seguido de dos cifras hexadecimales
-/// o lo que sale no es UTF-8.
+/// Starting line of a source anchor: `L42`, `L10-L20`, `L10-20`, or `L10C5-L20C3`.
+fn anchor_line(anchor: &str) -> Option<usize> {
+    let rest = anchor.strip_prefix('L')?;
+    let (line, end) = rest.split_at(rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len()));
+    (end.is_empty() || end.starts_with(['-', 'C'])).then(|| line.parse().ok())?
+}
+
+/// `%20` → space, as in URLs. Returns `None` if `%` is not followed by two hex digits
+/// or the decoded bytes are not valid UTF-8.
 fn percent_decode(s: &str) -> Option<String> {
     let mut out = Vec::with_capacity(s.len());
     let mut bytes = s.bytes();
@@ -257,7 +259,7 @@ fn percent_decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// Celda sin enlace: ni OSC 8 (eso se abre con ⌘ clic) ni chip del prompt.
+/// Plain cell without a link: neither OSC 8 (opened with ⌘-click) nor a prompt chip.
 fn plain(cell: &Cell) -> bool {
     if cell.extra.is_none() {
         return true;
@@ -268,8 +270,8 @@ fn plain(cell: &Cell) -> bool {
     }
 }
 
-/// Nombres con espacios («Screen Studio Projects»): en las columnas de `ls` los separan dos
-/// espacios o más, así que se prueban las palabras vecinas separadas por uno solo.
+/// Names containing spaces ("Screen Studio Projects"): `ls` columns are separated by two or more
+/// spaces, so try neighboring words separated by a single space.
 fn spaced(chars: &[char], a: usize, b: usize, here: usize, cwd: &[PathBuf]) -> Option<Found> {
     let mut words = vec![(a, b)];
     let mut k = 0;
@@ -307,11 +309,11 @@ fn spaced(chars: &[char], a: usize, b: usize, here: usize, cwd: &[PathBuf]) -> O
     None
 }
 
-/// (primer carácter, último carácter subrayado, ruta, línea)
+/// (first char, last underlined char, path, line)
 type Found = (usize, usize, PathBuf, Option<usize>);
 
-/// Ruta en `chars[a..=b]` sin lo que la rodea en el texto: comillas, paréntesis, puntuación
-/// final y `:línea:columna`. `here` (el carácter bajo el ratón) tiene que caer dentro.
+/// Path in `chars[a..=b]` stripped of surrounding quotes, brackets, trailing punctuation,
+/// and `:line:column`. `here` (the character under the pointer) must fall within it.
 fn candidate(chars: &[char], a: usize, b: usize, here: usize, cwd: &[PathBuf]) -> Option<Found> {
     let (mut s, mut e) = (a, b);
     while s < e && "\"'`(<[{".contains(chars[s]) {
@@ -334,20 +336,20 @@ fn candidate(chars: &[char], a: usize, b: usize, here: usize, cwd: &[PathBuf]) -
         if let Some(p) = resolve(&text(s, e), cwd) {
             return Some((s, e, p, None));
         }
-        // `ls -F` marca los ejecutables, enlaces… con un carácter al final.
+        // `ls -F` marks executables, symlinks, etc. with a trailing indicator.
         if e > s && "*@|=".contains(chars[e]) {
             if let Some(p) = resolve(&text(s, e - 1), cwd) {
                 return Some((s, e - 1, p, None));
             }
         }
-        // `git diff`: a/ruta y b/ruta.
+        // `git diff`: a/path and b/path.
         if e > s + 2 && matches!(chars[s], 'a' | 'b') && chars[s + 1] == '/' && here >= s + 2 {
             if let Some(p) = resolve(&text(s + 2, e), cwd) {
                 return Some((s + 2, e, p, None));
             }
         }
     }
-    // ruta:línea[:columna] (compiladores, grep -n, Claude Code).
+    // path:line[:column] (compilers, grep -n, Claude Code).
     let drive = cfg!(windows)
         && s + 2 <= e
         && chars[s].is_ascii_alphabetic()
@@ -383,7 +385,7 @@ fn local_drive_path(text: &str) -> bool {
         && !text.split(['/', '\\']).any(|seg| seg.ends_with(' ') || (seg.ends_with('.') && seg != "." && seg != ".."))
 }
 
-/// La ruta, si lleva a algún sitio.
+/// Resolves the path if it exists.
 fn resolve(text: &str, bases: &[PathBuf]) -> Option<PathBuf> {
     if text.is_empty() || text.len() > 1024 || text.contains("://") {
         return None;
@@ -405,7 +407,7 @@ fn resolve(text: &str, bases: &[PathBuf]) -> Option<PathBuf> {
     bases.iter().find_map(|b| exists(b.join(text)))
 }
 
-/// `~` y rutas relativas a `cwd`.
+/// Expands `~` and paths relative to `cwd`.
 fn expand(text: &str, cwd: Option<&Path>) -> PathBuf {
     if text == "~" {
         crate::config::home_dir()
@@ -419,8 +421,8 @@ fn expand(text: &str, cwd: Option<&Path>) -> PathBuf {
     }
 }
 
-/// Dónde buscar las rutas relativas de la salida de `command`: la carpeta de la shell y las
-/// carpetas que el comando recibe (`ls src` lista nombres relativos a `src`).
+/// Base directories for resolving relative paths in `command`'s output: the shell's working
+/// directory plus any directory arguments passed to the command (`ls src` lists relative to `src`).
 pub fn bases(cwd: Option<PathBuf>, command: Option<&str>) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = cwd.iter().cloned().collect();
     for arg in command.unwrap_or("").split_whitespace() {
@@ -437,15 +439,15 @@ pub fn bases(cwd: Option<PathBuf>, command: Option<&str>) -> Vec<PathBuf> {
     out
 }
 
-// ───────────────────────── Contenido ─────────────────────────
+// ───────────────────────── Content ─────────────────────────
 
 pub struct Preview {
-    /// Para subir la miniatura una sola vez.
+    /// Used to upload the thumbnail texture only once.
     pub id: u64,
     pub name: String,
-    /// Carpeta que lo contiene, con `~`.
+    /// Containing folder, abbreviated with `~`.
     pub folder: String,
-    /// «Rust · 120 líneas · 4,2 KB · hace 2 min»
+    /// "Rust · 120 lines · 4.2 KB · 2 min ago"
     pub meta: String,
     pub dir: bool,
     pub body: Body,
@@ -463,15 +465,15 @@ pub enum Body {
         more: usize,
     },
     Image(Thumb),
-    /// Un aviso en lugar del contenido («Fichero vacío»).
+    /// Notice shown in place of content ("Empty file").
     Note(String),
-    /// Sin miniatura: el icono de fichero.
+    /// No thumbnail available: generic file icon.
     Icon,
 }
 
 pub struct CodeLine {
     pub text: String,
-    /// Segmentos `(fin, tipo)` de `syntax::highlight`.
+    /// Spans `(end, kind)` from `syntax::highlight`.
     pub spans: Vec<(u32, Tok)>,
 }
 
@@ -484,7 +486,7 @@ impl Preview {
     }
 }
 
-/// Lee lo que enseña la tarjeta. Puede tardar: se llama desde otro hilo.
+/// Loads preview content for the card. May be slow: called from a background thread.
 pub fn load(path: &Path, line_no: Option<usize>, thumb: (u32, u32)) -> Preview {
     static IDS: AtomicU64 = AtomicU64::new(1);
     let shown = normalize(path);
@@ -495,7 +497,7 @@ pub fn load(path: &Path, line_no: Option<usize>, thumb: (u32, u32)) -> Preview {
     let mut meta: Vec<String> = Vec::new();
 
     let body = if dir {
-        // Paquetes (.app, .prefPane…): su icono, como en el Finder.
+        // Bundles (.app, .prefPane…): show their icon, like Finder.
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         let bundle = (!ext.is_empty()).then(|| quicklook::icon(path, icon_side(thumb))).flatten();
         if let Some(t) = bundle {
@@ -536,7 +538,7 @@ pub fn load(path: &Path, line_no: Option<usize>, thumb: (u32, u32)) -> Preview {
             body
         } else {
             meta.push(kind_of(path, &ext));
-            // Sin miniatura (un .zip, un binario…): el icono que le pone el Finder.
+            // No thumbnail (e.g. a .zip or binary): fall back to its Finder icon.
             match quicklook::thumbnail(path, thumb.0, thumb.1).or_else(|| quicklook::icon(path, icon_side(thumb))) {
                 Some(t) => Body::Image(t),
                 None => Body::Icon,
@@ -553,7 +555,7 @@ pub fn load(path: &Path, line_no: Option<usize>, thumb: (u32, u32)) -> Preview {
     Preview { id: IDS.fetch_add(1, Ordering::Relaxed), name, folder, meta: meta.join(" · "), dir, body }
 }
 
-/// Texto del fichero si lo es (sin NUL y en UTF-8). `true` si se ha leído entero.
+/// File contents if it is text (no NUL bytes, valid UTF-8). `true` if read in full.
 fn read_text(path: &Path, len: u64) -> Option<(String, bool)> {
     use std::io::Read;
     let complete = len <= FULL_READ;
@@ -566,7 +568,7 @@ fn read_text(path: &Path, len: u64) -> Option<(String, bool)> {
     match String::from_utf8(buf) {
         Ok(s) => Some((s, complete)),
         Err(e) => {
-            // Un carácter cortado al final de lo leído no lo hace binario.
+            // A multi-byte character truncated at the read limit does not make it binary.
             let valid = e.utf8_error().valid_up_to();
             let buf = e.into_bytes();
             (!complete && buf.len() - valid < 4).then(|| (String::from_utf8_lossy(&buf[..valid]).into_owned(), false))
@@ -574,7 +576,7 @@ fn read_text(path: &Path, len: u64) -> Option<(String, bool)> {
     }
 }
 
-/// Las líneas que se enseñan (alrededor de `focus` si lo hay) ya coloreadas, y cuántas tiene.
+/// Syntax-highlighted lines to display (around `focus` if given) and total line count.
 fn code(path: &Path, text: &str, complete: bool, focus: Option<usize>) -> (Body, Option<usize>) {
     let lang = syntax::detect(&path.to_string_lossy());
     let mut lines: Vec<&str> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
@@ -582,7 +584,7 @@ fn code(path: &Path, text: &str, complete: bool, focus: Option<usize>) -> (Body,
         lines.pop();
     }
     if !complete && lines.len() > 1 {
-        lines.pop(); // la última puede estar a medias
+        lines.pop(); // last line may be truncated
     }
     let total = lines.len();
     let focus = focus.filter(|&n| n >= 1 && n <= total);
@@ -594,7 +596,7 @@ fn code(path: &Path, text: &str, complete: bool, focus: Option<usize>) -> (Body,
     for l in &lines[..first - 1] {
         state = syntax::advance(lang, l, state);
     }
-    // Sin la sangría que comparten todas: dentro de una función se perdería medio ancho.
+    // Strip common indentation: inside a function it would waste half the card width.
     let window = &lines[first - 1..(first - 1 + CODE_LINES).min(total)];
     let indent = window
         .iter()
@@ -614,7 +616,7 @@ fn code(path: &Path, text: &str, complete: bool, focus: Option<usize>) -> (Body,
     (Body::Code { first, focus, lines: shown, lang }, complete.then_some(total))
 }
 
-/// Primeras entradas por nombre (las ocultas al final) y cuántas hay.
+/// First entries sorted by name (hidden entries last) and total count.
 fn entries(path: &Path) -> Option<(Vec<(String, bool)>, usize)> {
     let mut all: Vec<(String, bool)> = Vec::new();
     let mut total = 0;
@@ -635,14 +637,14 @@ fn entries(path: &Path) -> Option<(Vec<(String, bool)>, usize)> {
     Some((all, total))
 }
 
-/// Tipo según macOS («Imagen PNG»); si no lo sabe, la extensión.
-/// Lado del icono de un fichero sin miniatura: menor que una miniatura.
+/// File kind from macOS ("PNG Image"), or the extension as fallback.
+/// Side length of the icon for a file without a thumbnail: smaller than a thumbnail.
 fn icon_side(thumb: (u32, u32)) -> u32 {
     thumb.0.min(thumb.1) / 2
 }
 
-/// Tipo del fichero: los habituales en el idioma de midterm («Imagen PNG»); el resto, como lo
-/// nombra macOS; si no lo sabe, la extensión.
+/// File kind: common types in midterm's UI language ("PNG Image"); otherwise as named by
+/// macOS; falling back to the extension.
 fn kind_of(path: &Path, ext: &str) -> String {
     let name = match ext {
         "jpg" => "JPEG".to_string(),
@@ -712,7 +714,7 @@ pub(crate) fn lang_name(ext: &str) -> Option<&'static str> {
     })
 }
 
-/// Tamaño como el Finder: «812 bytes», «4,2 KB», «36 MB».
+/// Finder-style decimal file size: "812 bytes", "4.2 KB", "36 MB".
 fn size(n: u64) -> String {
     if n < 1000 {
         return i18n::tf(S::PeekBytes, &[&n]);
@@ -736,7 +738,7 @@ fn age(t: SystemTime) -> String {
     crate::history::ago(secs(SystemTime::now()), secs(t))
 }
 
-/// Quita los `.` y `..` de la ruta (sin resolver enlaces, para enseñar el nombre que se ve).
+/// Removes `.` and `..` components without resolving symlinks, preserving the visible name.
 fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in path.components() {
@@ -760,8 +762,8 @@ fn tilde(p: &Path) -> String {
     }
 }
 
-/// `cd` a la carpeta `dir`, escrita como se escribiría a mano: relativa a `cwd` si está dentro,
-/// con `~` si está en la carpeta personal y entre comillas si hace falta. `None` si ya se está ahí.
+/// `cd` command for `dir`, written as a human would type it: relative to `cwd` if underneath,
+/// using `~` under the home directory, and quoted if needed. `None` if already in `dir`.
 #[cfg(unix)]
 pub fn cd_command(dir: &Path, cwd: Option<&Path>) -> Option<String> {
     let dir = normalize(dir);
@@ -789,7 +791,7 @@ pub fn cd_command(dir: &Path, cwd: Option<&Path>) -> Option<String> {
     Some(format!("cd {arg}"))
 }
 
-/// Entre comillas simples si lleva algo que la shell interpretaría.
+/// Wraps in single quotes if it contains characters the shell would interpret.
 #[cfg(unix)]
 fn quote(s: &str) -> String {
     let safe = |c: char| c.is_alphanumeric() || "._-/+@%,:=".contains(c);
@@ -800,8 +802,8 @@ fn quote(s: &str) -> String {
     }
 }
 
-/// ⌘ clic: muestra la ruta en el Finder; con ⌥, la abre con su app. Lo que al abrirse se
-/// ejecutaría (ver `launches`) solo se muestra: el texto de la salida lo elige quien la escribe.
+/// ⌘-click: reveals the path in Finder; with ⌥, opens it with its default app. Anything that
+/// would execute on open (see `launches`) is only revealed, since terminal output is untrusted.
 pub fn reveal(path: &Path, open: bool) {
     if open && !launches(path) {
         platform::open(&path.to_string_lossy());
@@ -810,9 +812,9 @@ pub fn reveal(path: &Path, open: bool) {
     }
 }
 
-/// Abrirla con su app lanzaría o ejecutaría algo: una app o un paquete (`.app`, `.pkg`…), un
-/// guion que el sistema pasa al Terminal (`.command`, `.tool`, `.terminal`), un ejecutable (el
-/// Finder lo abre en el Terminal) o una referencia que abre otra cosa (`.webloc`, `.desktop`…).
+/// Whether opening with the default app would launch or execute something: an app or package
+/// (`.app`, `.pkg`…), a script the OS sends to Terminal (`.command`, `.tool`, `.terminal`), an
+/// executable (Finder opens it in Terminal), or a shortcut/launcher (`.webloc`, `.desktop`…).
 pub fn launches(path: &Path) -> bool {
     let check_windows = {
         #[cfg(windows)]
@@ -831,8 +833,8 @@ pub fn launches(path: &Path) -> bool {
     if launches_path(path, check_windows) {
         return true;
     }
-    // Comprobar también el destino real de enlaces simbólicos (un symlink `notas.txt -> evil.app`
-    // o `-> evil.desktop` / `evil.bat` no debe esquivar la comprobación por su nombre).
+    // Also check symlink targets (a symlink `notes.txt -> evil.app` or `-> evil.desktop` /
+    // `evil.bat` must not bypass the check by its link name).
     if let Ok(meta) = std::fs::symlink_metadata(path) {
         if meta.file_type().is_symlink() {
             let Ok(real) = std::fs::canonicalize(path) else {
@@ -853,8 +855,8 @@ pub fn launches(path: &Path) -> bool {
 }
 
 fn launches_path(path: &Path, check_windows: bool) -> bool {
-    // También los ejecutables y accesos directos de Windows: fuera de él los abren Wine, CrossOver
-    // o el navegador.
+    // Include Windows executables and shortcuts too: on other OSes Wine, CrossOver, or browsers
+    // may open them.
     const EXT: [&str; 75] = [
         "app",
         "command",
@@ -932,15 +934,15 @@ fn launches_path(path: &Path, check_windows: bool) -> bool {
         "themepack",
         "xll",
     ];
-    // Lo que fuera de Windows es un documento o código corriente, y se abre con su editor. `com`,
-    // porque una carpeta se puede llamar como un dominio.
+    // Extensions that are plain code or documents outside Windows and open in an editor. `com`
+    // is here because a folder can be named like a domain.
     const WIN_EXT: [&str; 14] =
         ["com", "ps1", "psm1", "psd1", "vb", "js", "inf", "vhd", "vhdx", "chm", "theme", "xlam", "docm", "xlsm"];
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let normalized = if check_windows { name.trim_end_matches(['.', ' ']) } else { name };
     if check_windows && normalized != name {
-        // Un sufijo de punto o espacio final en Windows/WSL se normaliza en Win32 y puede
-        // ocultar una extensión ejecutable (`evil.exe.`, `evil.bat `).
+        // Trailing dots or spaces on Windows/WSL are stripped by Win32 normalization and can
+        // hide an executable extension (`evil.exe.`, `evil.bat `).
         return true;
     }
     let ext = Path::new(normalized).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
@@ -950,13 +952,13 @@ fn launches_path(path: &Path, check_windows: bool) -> bool {
     ext.as_deref().is_some_and(|e| EXT.contains(&e))
 }
 
-// ───────────────────────── Estado ─────────────────────────
+// ───────────────────────── State ─────────────────────────
 
-/// Ruta bajo el ratón.
+/// Path currently under the pointer.
 pub struct Hover {
     pub pane: usize,
     pub hit: PathHit,
-    /// Donde estaba el ratón al abrirse la tarjeta, que sale a su lado.
+    /// Pointer position when the card opened, used to anchor it.
     pub mouse: (f32, f32),
     show_at: Instant,
     req: Option<u64>,
@@ -977,7 +979,7 @@ impl Key {
     }
 }
 
-/// Vista previa cargada en otro hilo.
+/// Preview loaded on a background thread.
 pub struct Loaded {
     req: u64,
     key: Key,
@@ -987,16 +989,16 @@ pub struct Loaded {
 #[derive(Default)]
 pub struct Peeker {
     pub hover: Option<Hover>,
-    /// Vista previa de `hover`, cuando ya está cargada.
+    /// Loaded preview for `hover`, once ready.
     pub shown: Option<Arc<Preview>>,
     cache: VecDeque<(Key, Arc<Preview>)>,
 }
 
-/// Número de cada petición, único entre todas las ventanas: la respuesta llega a la que la pidió.
+/// Request sequence number, unique across all windows so replies route to the requester.
 static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl Peeker {
-    /// Ruta bajo el ratón (o ninguna). Devuelve true si hay que repintar.
+    /// Sets the hovered path (or clears it). Returns true if a redraw is needed.
     pub fn set(&mut self, pane: usize, hit: Option<PathHit>, mouse: (f32, f32)) -> bool {
         let Some(hit) = hit else { return self.clear() };
         if let Some(h) = self.hover.as_mut().filter(|h| h.pane == pane && h.hit == hit) {
@@ -1010,7 +1012,7 @@ impl Peeker {
         true
     }
 
-    /// Cierra la tarjeta. Devuelve true si había algo que quitar.
+    /// Closes the card. Returns true if there was something to clear.
     pub fn clear(&mut self) -> bool {
         self.shown = None;
         self.hover.take().is_some()
@@ -1020,12 +1022,12 @@ impl Peeker {
         self.hover.as_ref().filter(|h| h.pane == pane)
     }
 
-    /// Cuándo hay que pedir la vista previa, si aún no se ha pedido.
+    /// When to request the preview, if not already requested.
     pub fn due(&self) -> Option<Instant> {
         self.hover.as_ref().filter(|h| h.req.is_none()).map(|h| h.show_at)
     }
 
-    /// Pide la vista previa: de la caché o leyéndola en otro hilo. True si ya está para dibujar.
+    /// Requests the preview from cache or a background thread. Returns true if ready to draw.
     pub fn start(&mut self, proxy: &EventLoopProxy<UserEvent>, thumb: (u32, u32)) -> bool {
         let Some(h) = self.hover.as_mut().filter(|h| h.req.is_none()) else { return false };
         let req = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1043,12 +1045,12 @@ impl Peeker {
         false
     }
 
-    /// La vista previa es la que espera esta ventana.
+    /// Whether this preview matches the request expected by this window.
     pub fn expects(&self, l: &Loaded) -> bool {
         self.hover.as_ref().is_some_and(|h| h.req == Some(l.req))
     }
 
-    /// Llega una vista previa. True si es la de la ruta bajo el ratón (hay que repintar).
+    /// Stores an arriving preview. Returns true if it matches the hovered path (needs redraw).
     pub fn loaded(&mut self, l: Loaded) -> bool {
         let p = Arc::new(l.preview);
         self.cache.retain(|(k, _)| *k != l.key);
@@ -1064,10 +1066,10 @@ impl Peeker {
     }
 }
 
-// ───────────────────────── Dibujo ─────────────────────────
+// ───────────────────────── Drawing ─────────────────────────
 
-/// Subraya la ruta. `origin`: esquina de la rejilla del panel (ver `draw::grid_origin`);
-/// `offset`: desplazamiento del historial.
+/// Underlines the path. `origin`: top-left of the pane grid (see `draw::grid_origin`);
+/// `offset`: scrollback offset.
 pub fn draw_underline(ctx: &mut Ctx, hit: &PathHit, origin: (f32, f32), offset: i32, rows: usize) {
     let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
     let (ox, oy) = origin;
@@ -1083,13 +1085,13 @@ pub fn draw_underline(ctx: &mut Ctx, hit: &PathHit, origin: (f32, f32), offset: 
     }
 }
 
-/// Ancho en columnas de una línea con los tabuladores expandidos.
+/// Column width of a line with tabs expanded.
 fn columns(text: &str) -> usize {
     text.chars().fold(0, |col, c| col + if c == '\t' { TAB - col % TAB } else { c.width().unwrap_or(0) })
 }
 
-/// La tarjeta, junto al ratón: encima de la fila de la ruta si cabe y si no debajo.
-/// `row`: arriba y abajo de esa fila, en píxeles; `area`: donde puede ir.
+/// Draws the preview card next to the pointer: above the path's row if it fits, otherwise below.
+/// `row`: top and bottom Y of that row in pixels; `area`: bounding area where the card may appear.
 pub fn draw_card(ctx: &mut Ctx, p: &Preview, mouse: (f32, f32), row: (f32, f32), area: Rect) {
     let theme = ctx.theme;
     let (cw, ch, s) = (ctx.fonts.cell_w, ctx.fonts.cell_h, ctx.scale);
@@ -1109,13 +1111,13 @@ pub fn draw_card(ctx: &mut Ctx, p: &Preview, mouse: (f32, f32), row: (f32, f32),
     let room = (above.max(below) - chrome).max(ch);
     let entry_h = (ch * 1.25).round();
 
-    // Tamaño del contenido: (ancho, alto) y, en el código, la primera fila que se ve y cuántas.
+    // Content size: (width, height) and, for code, the first visible row and count.
     let mut code_win = (0, 0);
     let mut image = (0.0, 0.0);
     let (body_w, body_h) = match &p.body {
         Body::Code { first, focus, lines, .. } => {
             let fit = ((room / ch).floor() as usize).clamp(1, lines.len().max(1));
-            // Si no caben todas, que se vea la línea de `:42`.
+            // If not all lines fit, keep the `:42` target line visible.
             let skip = focus.map_or(0, |f| (f - first).saturating_sub(fit / 3)).min(lines.len() - fit.min(lines.len()));
             code_win = (skip, fit.min(lines.len()));
             let digits = (first + lines.len()).to_string().len();
@@ -1145,7 +1147,7 @@ pub fn draw_card(ctx: &mut Ctx, p: &Preview, mouse: (f32, f32), row: (f32, f32),
     let x = mouse.0.min(area.x + area.w - margin - w).max(area.x + margin).round();
     let card = Rect::new(x, y, w, h);
 
-    // Sombra, borde y fondo.
+    // Shadow, border, and background.
     let radius = (10.0 * s).round();
     let shadow = if theme.dark { 0.28 } else { 0.10 };
     for (i, a) in [(3.0, 0.25), (2.0, 0.45), (1.0, 0.7)] {
@@ -1158,7 +1160,7 @@ pub fn draw_card(ctx: &mut Ctx, p: &Preview, mouse: (f32, f32), row: (f32, f32),
     ctx.rounded(L_TOP, card, radius, theme.border);
     ctx.rounded(L_TOP, Rect::new(x + line, y + line, w - 2.0 * line, h - 2.0 * line), radius - line, bg);
 
-    // Cabecera: icono y nombre, tipo y tamaño, carpeta.
+    // Header: icon and name, kind and size, containing folder.
     let left = x + pad;
     let chars_fit = |from: f32| (((x + w - pad - from) / cw).floor().max(1.0)) as usize;
     let mut ty = y + line + pad;
@@ -1189,7 +1191,7 @@ pub fn draw_card(ctx: &mut Ctx, p: &Preview, mouse: (f32, f32), row: (f32, f32),
             let gutter = left + digits as f32 * cw;
             let code_x = gutter + 2.0 * cw;
             let faint = theme.muted.mix(bg, 0.3);
-            // Modo directo: un .env o una clave privada se ven con sus valores tapados.
+            // Stream mode: mask values in .env files or private keys.
             let secret = if ctx.redact {
                 let chars: Vec<Vec<char>> = lines.iter().map(|l| l.text.chars().collect()).collect();
                 let refs: Vec<&[char]> = chars.iter().map(Vec::as_slice).collect();
@@ -1230,7 +1232,7 @@ pub fn draw_card(ctx: &mut Ctx, p: &Preview, mouse: (f32, f32), row: (f32, f32),
                     if c != ' ' && c != '\t' && cols > 0 {
                         let tok = l.spans.get(si).map_or(Tok::Plain, |s| s.1);
                         let (color, style) = syntax::paint(lang, tok, theme.dark);
-                        // Tapado, del mismo color: los del resaltado dirían qué forma tiene.
+                        // Masked in a single color so syntax colors do not leak token structure.
                         let (c, color) = if crate::redact::hides(hide, ci) { ('•', theme.muted) } else { (c, color) };
                         ctx.glyph(L_TOP, c, style, cx, ly, color);
                     }
@@ -1298,8 +1300,8 @@ mod tests {
         for name in ["Evil.APP", "run.command", "x.terminal", "a.webloc", "b.desktop", "x.dmg", "x.sh"] {
             assert!(launches(&dir.join(name)), "{name}");
         }
-        // Lo de Windows también lanza algo en los demás (Wine, CrossOver, el navegador), y los
-        // enlaces del Finder abren una conexión. El código y las carpetas corrientes, no.
+        // Windows executables/shortcuts also launch on other OSes (Wine, CrossOver, browsers),
+        // and Finder location files open connections. Regular code and folders do not.
         for name in
             ["setup.EXE", "x.msi", "x.bat", "x.lnk", "web.url", "x.jnlp", "x.rdp", "a.vncloc", "a.afploc", "a.term"]
         {
@@ -1312,7 +1314,7 @@ mod tests {
         {
             assert!(!launches_path(Path::new(name), false), "{name}");
         }
-        // Un symlink con nombre inocente apuntando a una .app sigue bloqueado.
+        // A benign-looking symlink pointing to a .app must still be blocked.
         #[cfg(unix)]
         {
             let target = dir.join("Hidden.app");
@@ -1321,7 +1323,7 @@ mod tests {
             std::os::unix::fs::symlink(&target, &link).unwrap();
             assert!(launches(&link));
         }
-        // Extensiones de Windows y sufijos de punto/espacio final (usados en Windows y WSL2).
+        // Windows extensions and trailing dot/space suffixes (used on Windows and WSL2).
         assert!(launches_path(Path::new("evil.bat"), true));
         assert!(launches_path(Path::new("evil.exe."), true));
         assert!(launches_path(Path::new("evil.cmd "), true));
@@ -1370,7 +1372,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("Screen Studio Projects")).unwrap();
         std::fs::write(dir.join("src/app.rs"), "fn main() {}\n").unwrap();
 
-        // Columnas de `ls`: un nombre con espacios entre otros separados por dos o más.
+        // `ls` columns: a name with spaces among others separated by two or more spaces.
         let t = term("Applications  Screen Studio Projects  src\n", 60);
         let hit = at(&t, 0, 23, &dir).unwrap();
         assert_eq!(hit.path, dir.join("Screen Studio Projects"));
@@ -1379,7 +1381,7 @@ mod tests {
         assert!(at(&t, 0, 3, &dir).is_none(), "no existe");
         assert!(at(&t, 0, 12, &dir).is_none(), "espacio");
 
-        // ruta:línea:columna de un compilador, entre comillas o con puntuación.
+        // Compiler path:line:column, inside quotes or with punctuation.
         let t = term("--> src/app.rs:12:5\nsee `src/app.rs`. ok\n", 60);
         let hit = at(&t, 0, 6, &dir).unwrap();
         assert_eq!((hit.path.clone(), hit.line_no), (dir.join("src/app.rs"), Some(12)));
@@ -1388,7 +1390,7 @@ mod tests {
         assert_eq!(hit.runs, vec![Run { line: 1, start: 5, end: 14 }]);
         assert!(at(&t, 1, 16, &dir).is_none(), "la puntuación de detrás no es ruta");
 
-        // El destino local del OSC 8 manda aunque el texto diga otra cosa.
+        // The local OSC 8 target takes precedence even when the visible text differs.
         let path = dir.join("Screen Studio Projects/main.TS");
         std::fs::write(&path, "let answer = 42;").unwrap();
         let uri_path = path.to_string_lossy().replace(' ', "%20");
@@ -1402,6 +1404,21 @@ mod tests {
         let bare = uri.replace("localhost", "");
         assert_eq!(at(&osc(&bare), 0, 4, &dir).map(|h| h.line_no), Some(Some(42)));
         assert!(at(&osc(&uri.replace("%20", " ")), 0, 4, &dir).is_none(), "sin escapar no es una URL");
+        assert_eq!(at(&osc(&format!("{bare}-L60")), 0, 4, &dir).map(|h| h.line_no), Some(Some(42)));
+        for (anchor, line) in [
+            ("L10-L20", Some(10)),
+            ("L10-20", Some(10)),
+            ("L10C5-L20C3", Some(10)),
+            ("L7C2", Some(7)),
+            ("L", None),
+            ("L-5", None),
+            ("L10x", None),
+            ("Linux", None),
+            ("intro", None),
+            ("L99999999999999999999999", None),
+        ] {
+            assert_eq!(anchor_line(anchor), line, "{anchor}");
+        }
         assert_eq!(percent_decode("a%20b%C3%B1").as_deref(), Some("a bñ"));
         assert_eq!(file_url("smb://é/x"), None);
         #[cfg(unix)]
@@ -1417,7 +1434,7 @@ mod tests {
         }
         assert_eq!(percent_decode("a%2"), None);
 
-        // Partida por el ajuste de línea.
+        // Split across soft-wrapped lines.
         let long = format!("{}/src/app.rs", dir.display());
         let t = term(&format!("x {long}\n"), 20);
         let hit = at(&t, 1, 2, &dir).unwrap();
@@ -1425,7 +1442,7 @@ mod tests {
         assert_eq!(hit.runs.first().map(|r| (r.line, r.start)), Some((0, 2)));
         assert!(hit.runs.len() >= 2);
 
-        // `ls src`: nombres relativos a la carpeta que recibe el comando.
+        // `ls src`: names relative to the directory passed to the command.
         let t = term("app.rs\n", 20);
         assert!(at(&t, 0, 1, &dir).is_none());
         let b = bases(Some(dir.clone()), Some("cd x && ls -la src"));
@@ -1449,7 +1466,7 @@ mod tests {
         assert!(*first <= 30 && first + lines.len() > 30);
         assert_eq!(lines[30 - first].text, "let a30 = 30;");
 
-        // La sangría común se quita; la relativa se queda.
+        // Common indentation is stripped; relative indentation is preserved.
         std::fs::write(dir.join("deep.rs"), "fn a() {\n        if x {\n            y();\n        }\n}\n").unwrap();
         let q = load(&dir.join("deep.rs"), Some(3), (100, 100));
         let Body::Code { lines, .. } = &q.body else { panic!("código") };

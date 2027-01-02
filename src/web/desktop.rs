@@ -1,9 +1,9 @@
-//! Linux y Windows: aún no hay navegador integrado (WebKitGTK no se deja poner dentro de una ventana de
-//! winit en Wayland). `WebView::new` no da ninguna vista y la App abre las páginas en el
-//! navegador del sistema; las herramientas de navegador de los agentes dicen que no hay.
+//! Linux and Windows: no integrated browser yet (WebKitGTK cannot be embedded inside a winit
+//! window on Wayland). `WebView::new` returns `None` and the App opens pages in the system
+//! browser; agent browser tools report unavailable.
 //!
-//! El resto de la interfaz está para que la App sea la misma en todos los sistemas: sin vistas,
-//! nunca se llama.
+//! The rest of the interface exists so the App stays uniform across platforms: with no views, it
+//! is never called.
 
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::{BTreeMap, VecDeque};
@@ -14,14 +14,14 @@ use super::{ConsoleLine, Event, Hole, NetLine, NetPending};
 
 pub const AVAILABLE: bool = false;
 
-/// Dónde se pondrían las páginas: no hay.
+/// Where pages would be hosted: none.
 pub type Host = ();
 
 pub fn host_view(_window: &winit::window::Window) -> Option<Host> {
     None
 }
 
-/// Sin App Nap que evitar.
+/// No App Nap to suppress.
 pub struct Awake;
 
 impl Awake {
@@ -32,7 +32,7 @@ impl Awake {
 
 pub fn set_notify(_f: impl Fn(usize, Event) + 'static) {}
 
-/// Una página: en Linux nunca se crea (`new` da `None`).
+/// A page: never created on Linux/Windows (`new` returns `None`).
 pub struct WebView {
     console: RefCell<VecDeque<ConsoleLine>>,
     network: RefCell<VecDeque<NetLine>>,

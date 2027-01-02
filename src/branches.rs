@@ -1,10 +1,10 @@
-//! Menú de ramas: al pulsar el chip de la rama en el prompt, las ramas del repo colgadas de él,
-//! con un buscador. Primero la actual, luego las locales (la última que se tocó primero) y al
-//! final las remotas que aún no tienen rama local. Elegir una escribe `git switch` en la shell del
-//! panel, como si lo hubieras tecleado: se ve la orden, su salida y el prompt se pone al día.
+//! Branch menu: clicking the branch chip in the prompt opens a dropdown of the repo's branches
+//! with a search box. Current branch first, then local branches (most recently touched first),
+//! and finally remote branches without a local counterpart. Picking one types `git switch` into
+//! the pane's shell as if you had typed it: you see the command, its output, and the prompt updates.
 //!
-//! Como el menú de historial, este módulo es la lista, el filtro y el dibujo; lo que hay que hacer
-//! vuelve como `Intent` y lo hace la App (`app/branchglue.rs`).
+//! Like the history menu, this module owns the list, filtering, and drawing; actions to perform
+//! come back as an `Intent` and are executed by `App` (`app/branchglue.rs`).
 
 use std::path::Path;
 
@@ -21,29 +21,29 @@ use crate::layout::Rect;
 use crate::palette::Fuzzy;
 use crate::renderer::L_TOP;
 
-/// Filas que se ven a la vez (luego se desplaza).
+/// Rows visible at once (scrolls beyond this).
 const MAX_ROWS: usize = 10;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Branch {
-    /// `main` o, si es remota, `origin/main`.
+    /// `main`, or `origin/main` if remote.
     pub name: String,
-    /// Bytes del remoto y su barra (`origin/`) al principio del nombre: 0 si es local.
+    /// Byte length of the remote prefix and its slash (`origin/`): 0 if local.
     pub remote: usize,
     pub current: bool,
-    /// Fecha del último commit (segundos Unix).
+    /// Last commit timestamp (Unix seconds).
     pub when: Option<u64>,
 }
 
-/// Las ramas del repo de `cwd` (ver `parse`).
+/// Branches of the repo at `cwd` (see `parse`).
 pub fn list(cwd: &Path) -> Result<Vec<Branch>, String> {
     let format = "--format=%(HEAD)%09%(refname)%09%(committerdate:unix)%09%(symref)";
     let out = crate::diff::git(cwd, &["for-each-ref", "--sort=-committerdate", format, "refs/heads", "refs/remotes"])?;
     Ok(parse(&String::from_utf8_lossy(&out)))
 }
 
-/// La salida de `git for-each-ref`: la actual primero, luego las locales y las remotas sin local
-/// (las dos por fecha, como vienen). Fuera los `origin/HEAD`, que solo apuntan a otra.
+/// Parses `git for-each-ref` output: current first, then local branches and remote-only branches
+/// (both sorted by date as returned). Drops `origin/HEAD` entries, which only point to another ref.
 fn parse(out: &str) -> Vec<Branch> {
     let mut local = Vec::new();
     let mut remote = Vec::new();
@@ -71,8 +71,7 @@ fn parse(out: &str) -> Vec<Branch> {
     local
 }
 
-/// Un argumento para la shell: tal cual si solo lleva lo de siempre en un nombre de rama; si no,
-/// entre comillas simples.
+/// Shell argument: as-is if it only uses standard branch-name characters; otherwise single-quoted.
 fn quote(s: &str) -> String {
     if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "._/-+@=,".contains(c)) {
         s.to_string()
@@ -81,8 +80,8 @@ fn quote(s: &str) -> String {
     }
 }
 
-/// La orden para cambiar a esa rama: `None` si ya es la actual. Una remota crea su rama local,
-/// que la sigue.
+/// Command to switch to that branch: `None` if it is already current. A remote branch creates a
+/// local tracking branch.
 pub fn switch_command(b: &Branch, _shell: &str) -> Option<String> {
     if b.current || b.name.is_empty() || b.name.starts_with('-') || b.name.contains(char::is_control) {
         return None;
@@ -96,35 +95,35 @@ pub fn switch_command(b: &Branch, _shell: &str) -> Option<String> {
     Some(format!("git switch {track}{}", quote(&b.name)))
 }
 
-/// Lo que la App tiene que hacer tras un evento del menú.
+/// What `App` needs to do after a menu event.
 #[derive(Debug, PartialEq)]
 pub enum Intent {
     None,
     Redraw,
     Close,
-    /// Escribir esta orden en la shell del panel y ejecutarla.
+    /// Write this command into the pane's shell and run it.
     Switch(Branch),
 }
 
 pub struct BranchMenu {
     pub pane: usize,
-    /// Para saber si las ramas que llegan tarde son para este menú.
+    /// Used to tell whether late-arriving branch results belong to this menu.
     pub id: u64,
-    /// El chip del que cuelga, en píxeles respecto al panel (si el panel se mueve, va con él).
+    /// The chip it hangs from, in pixels relative to the pane (moves with the pane).
     anchor: Rect,
     branches: Vec<Branch>,
-    /// Lo que ha dicho git si no ha podido darlas.
+    /// Error message from git if listing failed.
     error: Option<String>,
     query: String,
-    /// Índices de `branches` que pasan el filtro, los mejores primero.
+    /// Indices into `branches` matching the filter, best first.
     results: Vec<usize>,
     selected: usize,
-    /// Primera fila que se ve.
+    /// First visible row.
     top: usize,
-    /// Filas que cupieron en el último dibujo.
+    /// Rows that fit in the last draw.
     shown: usize,
     hover: Option<usize>,
-    /// Lo dibujado: el menú y cada fila con su posición en `results`.
+    /// Drawn geometry: the menu rect and each row with its position in `results`.
     rect: Rect,
     rows: Vec<(usize, Rect)>,
     wheel: f32,
@@ -155,7 +154,7 @@ impl BranchMenu {
         m
     }
 
-    /// Pone las ramas (o por qué no las hay), sin perder lo que ya se haya escrito en el filtro.
+    /// Populates branches (or why they are missing) without losing any filter query already typed.
     pub fn fill(&mut self, branches: Result<Vec<Branch>, String>) {
         (self.branches, self.error) = match branches {
             Ok(b) => (b, None),
@@ -203,8 +202,8 @@ impl BranchMenu {
         }
     }
 
-    /// Teclas con el menú abierto: escribir filtra; ↑ ↓ eligen, ⏎ cambia de rama y esc cierra.
-    /// `None` si no es suya (un atajo con ⌘): el menú se cierra y la tecla sigue su camino.
+    /// Keys while the menu is open: typing filters; ↑ ↓ select, ⏎ switches branch, Esc closes.
+    /// `None` if not ours (e.g. a ⌘ shortcut): the menu closes and the key continues normally.
     pub fn key(&mut self, ev: &KeyEvent, mods: ModifiersState) -> Option<Intent> {
         let ctrl = |c: &str| mods.control_key() && ev.key_without_modifiers().as_ref() == Key::Character(c);
         let page = self.shown.max(1) as i32;
@@ -251,7 +250,7 @@ impl BranchMenu {
         self.rows.iter().find(|(_, r)| r.contains(x, y)).map(|(p, _)| *p)
     }
 
-    /// Clic: en una rama, cambia a ella; en el resto del menú, nada; fuera, lo cierra.
+    /// Click: on a branch, switches to it; elsewhere in the menu, no-op; outside, closes it.
     pub fn press(&mut self, x: f32, y: f32) -> Intent {
         if !self.contains(x, y) {
             return Intent::Close;
@@ -259,7 +258,7 @@ impl BranchMenu {
         self.row_at(x, y).map_or(Intent::None, |p| self.pick(p))
     }
 
-    /// Ratón encima: devuelve si hay que repintar y si está sobre una rama.
+    /// Mouse hover: returns whether to repaint and whether the pointer is over a branch.
     pub fn mouse_move(&mut self, x: f32, y: f32) -> (bool, bool) {
         let row = self.row_at(x, y);
         let changed = row != self.hover;
@@ -267,7 +266,7 @@ impl BranchMenu {
         (changed, row.is_some())
     }
 
-    /// Rueda sobre el menú, en filas (positivo: hacia arriba). True si se ha movido.
+    /// Wheel scroll over the menu, in rows (positive: upward). True if the position changed.
     pub fn scroll(&mut self, rows: f32) -> bool {
         self.wheel += rows;
         let n = self.wheel.trunc() as i32;
@@ -279,10 +278,10 @@ impl BranchMenu {
         moved
     }
 
-    // ───────────────────────── Dibujo ─────────────────────────
+    // ───────────────────────── Drawing ─────────────────────────
 
-    /// Dibuja el menú colgado del chip (debajo si cabe; si no, encima), dentro de `area`. `pane`
-    /// es dónde está ahora el panel del chip.
+    /// Draws the menu anchored to the chip (below if it fits, otherwise above) within `area`.
+    /// `pane` is the current rect of the chip's pane.
     pub fn draw(&mut self, ctx: &mut Ctx, pane: Rect, area: Rect) {
         let theme = ctx.theme;
         let anchor = Rect::new(pane.x + self.anchor.x, pane.y + self.anchor.y, self.anchor.w, self.anchor.h);
@@ -297,7 +296,7 @@ impl BranchMenu {
         let check = (u * 0.8).round();
         let ago = |b: &Branch| b.when.map(|w| crate::history::ago(self.now, w)).unwrap_or_default();
 
-        // Ancho: el de la rama más larga y su fecha (medidas las primeras, que son las que se ven).
+        // Width: longest branch name and its age (measuring the first entries, which are visible).
         let measure = self.results.iter().take(200).map(|&i| &self.branches[i]);
         let (name_w, when_w) = measure.fold((0.0f32, 0.0f32), |(n, w), b| {
             (n.max(ctx.text_width_in(&b.name, font::UI)), w.max(ctx.text_width_in(&ago(b), font::UI)))
@@ -306,7 +305,7 @@ impl BranchMenu {
         let inner = (icon + igap + name_w + u * 2.0 + when_w + igap + check).max(field_w);
         let w = (2.0 * (pad + ip) + inner).clamp(u * 18.0, (u * 36.0).min(area.w - u)).ceil();
 
-        // Filas: las que caben debajo del chip o, si no, encima (donde quepan más).
+        // Rows: as many as fit below the chip, or above if more fit there.
         let chrome = field_h + line + 2.0 * pad;
         let gap = (u * 0.4).round();
         let wanted = self.results.len().clamp(1, MAX_ROWS);
@@ -330,7 +329,7 @@ impl BranchMenu {
         let r = Rect::new(x, y.clamp(area.y, (area.y + area.h - h).max(area.y)).round(), w, h);
         self.rect = r;
 
-        // Sombra, borde y fondo, como los menús de la pantalla de inicio.
+        // Shadow, border, and background, matching the start screen menus.
         let radius = (u * 0.6).round();
         let shadow = Rect::new(r.x - line, r.y + (2.0 * s).round() - line, r.w + 2.0 * line, r.h + 2.0 * line);
         ctx.rounded(L_TOP, shadow, radius + line, Color([0.0, 0.0, 0.0, if theme.dark { 0.35 } else { 0.12 }]));
@@ -338,7 +337,7 @@ impl BranchMenu {
         let fill = if theme.dark { bg.mix(theme.fg, 0.07) } else { bg };
         ctx.rounded(L_TOP, Rect::new(r.x + line, r.y + line, r.w - 2.0 * line, r.h - 2.0 * line), radius - line, fill);
 
-        // El buscador: lupa, lo escrito (o qué hace el menú) y el cursor; a la derecha, cuántas.
+        // Search field: magnifying glass, typed query (or placeholder), and caret; count on the right.
         let left = r.x + pad + ip;
         let ty = (r.y + (field_h - u) / 2.0).round();
         let px = (icon * 0.85).round();
@@ -362,7 +361,7 @@ impl BranchMenu {
         ctx.text(L_TOP, (right - count_w).round(), ty, &count, theme.muted, font::UI);
         let room = (right - count_w - u - tx).max(u);
         let caret_w = (1.5 * s).round().max(1.0);
-        // Sin nada escrito, el cursor va justo delante del texto de ayuda (no encima).
+        // With nothing typed, place the caret just before the placeholder text (not over it).
         let caret_x = if self.query.is_empty() {
             ctx.text(L_TOP, tx, ty, &ctx.fit(t(S::BranchSearch), room, font::UI), theme.muted, font::UI);
             tx - caret_w - (s * 1.5).round()
@@ -373,7 +372,7 @@ impl BranchMenu {
         let sep_y = r.y + field_h;
         ctx.frame.rect(L_TOP, r.x + line, sep_y, r.w - 2.0 * line, line, theme.border);
 
-        // La lista.
+        // Branch list.
         let list_y = sep_y + line + pad;
         self.rows.clear();
         if self.results.is_empty() {
@@ -408,7 +407,7 @@ impl BranchMenu {
                     ink,
                 );
             }
-            // A la derecha, la marca de la actual y, antes, cuándo se tocó.
+            // On the right, the current-branch checkmark and, before it, the last-commit age.
             let cx = row.x + row.w - ip - check;
             if b.current {
                 if let Some(g) = ctx.renderer.icon(Icon::Check, check as u32) {
@@ -419,7 +418,7 @@ impl BranchMenu {
             let ww = ctx.text_width_in(&when, font::UI);
             let wx = (cx - igap - ww).round();
             ctx.text(L_TOP, wx, ty, &when, theme.muted, font::UI);
-            // El nombre; el remoto delante, apagado.
+            // Branch name; remote prefix dimmed in front.
             let mut nx = tx;
             let mut room = wx - u - nx;
             let (prefix, rest) = b.name.split_at(b.remote);
@@ -432,7 +431,7 @@ impl BranchMenu {
             ctx.text(L_TOP, nx, ty, &ctx.fit(shown, room.max(u), font::UI), theme.fg, font::UI);
         }
 
-        // Barra de desplazamiento, si no caben todas.
+        // Scrollbar, if not all rows fit.
         let total = self.results.len();
         if total > n {
             let track = n as f32 * row_h;
@@ -479,7 +478,7 @@ mod tests {
     #[test]
     fn filters_and_keeps_the_selection_visible() {
         let branches: Vec<Branch> = (0..30).map(|i| b(&format!("feature-{i}"), 0, i == 0, 0)).collect();
-        // Las ramas llegan con el menú ya abierto: se pierde el aviso, no lo escrito.
+        // Branches arrive while the menu is already open: clears the error, keeps the query.
         let mut m = BranchMenu::new(1, 1, Rect::default(), Err("…".into()));
         assert!(m.results.is_empty());
         m.query = "zzz".into();

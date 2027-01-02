@@ -14,9 +14,9 @@
 <canvas id="v"></canvas>
 <textarea id="k" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
 <script>
-// Visor de midterm para `agent-browser`: solo la imagen en directo de su navegador (del stream
-// de la sesión, el mismo que usa su panel), a todo el tamaño, y el ratón y el teclado de vuelta.
-// El título del documento es el de la pestaña activa: midterm lo pone en la cabecera.
+// midterm viewer for `agent-browser`: just the live browser image (from the session stream,
+// the same one its panel uses), full size, with mouse and keyboard input sent back.
+// The document title tracks the active tab: midterm displays it in the header.
 (() => {
   const canvas = document.getElementById('v');
   const keys = document.getElementById('k');
@@ -27,7 +27,7 @@
   const send = (msg) => { if (live()) ws.send(JSON.stringify(msg)); };
   const mods = (e) => (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
 
-  // ───── Imagen ─────
+  // ───── Image ─────
   function paint() {
     const dpr = window.devicePixelRatio || 1;
     const w = Math.round(innerWidth * dpr), h = Math.round(innerHeight * dpr);
@@ -44,7 +44,7 @@
   new ResizeObserver(paint).observe(document.documentElement);
 
   async function show(data, m) {
-    // Solo el último: si llegan más rápido de lo que se decodifican, se saltan.
+    // Keep only the latest: if frames arrive faster than decoding, skip intermediate ones.
     if (pending) { pending.next = { data, m }; return; }
     pending = {};
     try {
@@ -59,12 +59,12 @@
     if (next) show(next.data, next.m);
   }
 
-  // ───── Conexión ─────
+  // ───── Connection ─────
   async function connect() {
     let port = Number(location.port);
     try {
       const r = await fetch('/api/sessions', { cache: 'no-store' });
-      // Otra versión de agent-browser sin esta API: su propio panel.
+      // Another version of agent-browser without this API: fall back to its own panel.
       if (r.status === 404) { location.replace('/'); return; }
       const list = await r.json();
       const s = list.find((s) => s.port === port) || list[0];
@@ -102,8 +102,8 @@
   }
   const host = (u) => { try { const x = new URL(u); return x.host || ''; } catch { return ''; } };
 
-  // ───── Ratón ─────
-  // De la vista a la página: lo que mide el frame en el navegador del agente.
+  // ───── Mouse ─────
+  // From view to page coordinates: the frame dimensions in the agent's browser.
   function at(e) {
     if (!rect || !frame || rect.w <= 0 || rect.h <= 0) return null;
     const dw = meta?.deviceWidth || frame.width, dh = meta?.deviceHeight || frame.height;
@@ -126,7 +126,7 @@
   canvas.addEventListener('mousedown', (e) => { e.preventDefault(); keys.focus({ preventScroll: true }); mouse(e, 'mousePressed'); });
   addEventListener('mouseup', (e) => mouse(e, 'mouseReleased'));
   addEventListener('mousemove', (e) => {
-    // Uno por frame como mucho.
+    // At most one per frame.
     if (moving) { moving = e; return; }
     moving = e;
     requestAnimationFrame(() => { const last = moving; moving = null; mouse(last, 'mouseMoved'); });
@@ -141,7 +141,7 @@
            deltaX: e.deltaX * k, deltaY: e.deltaY * k, modifiers: mods(e) });
   }, { passive: false });
 
-  // ───── Teclado ─────
+  // ───── Keyboard ─────
   const SPECIAL = {
     Enter: ['\r', 13], Tab: ['\t', 9], Backspace: ['\b', 8], Escape: [null, 27],
     ArrowLeft: [null, 37], ArrowUp: [null, 38], ArrowRight: [null, 39], ArrowDown: [null, 40],
@@ -164,7 +164,7 @@
     const ch = e.key.length === 1 ? e.key.toUpperCase().charCodeAt(0) : 0;
     return (ch >= 65 && ch <= 90) || (ch >= 48 && ch <= 57) ? ch : 0;
   }
-  // Las órdenes de edición de macOS que hace ⌘ en un campo (Chrome no las saca de las teclas).
+  // macOS editing commands triggered by ⌘ in an input field (Chrome does not derive them from keys).
   function commands(e) {
     if (!e.metaKey) return undefined;
     const s = e.shiftKey;
@@ -190,7 +190,7 @@
            key: e.key, code: e.code, text, windowsVirtualKeyCode: vk(e), modifiers: mods(e),
            ...(cmds ? { commands: cmds } : {}) });
   }
-  // Componiendo (acentos, IME) y ⌘V van por el campo: llegan como texto entero.
+  // Composition (accents, IME) and ⌘V go through the textarea: they arrive as complete text.
   const composing = (e) => e.isComposing || e.key === 'Dead' || e.key === 'Process';
   const pasting = (e) => e.metaKey && e.key.toLowerCase() === 'v';
   keys.addEventListener('keydown', (e) => {

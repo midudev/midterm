@@ -1,10 +1,10 @@
-//! Codex: un hilo por fichero en `~/.codex/sessions/AAAA/MM/DD/rollout-….jsonl` (y en
-//! `archived_sessions`). Cada línea es `{"timestamp","type","payload"}`.
+//! Codex: one thread per file in `~/.codex/sessions/YYYY/MM/DD/rollout-….jsonl` (and in
+//! `archived_sessions`). Each line is `{"timestamp","type","payload"}`.
 //!
-//! Los tokens salen de `token_count`, que lleva el total del hilo hasta ese momento: se suma lo
-//! que crece (el mismo total repetido no es una respuesta nueva). `input_tokens` ya incluye los
-//! de la caché. El modelo es el del último `turn_context`, y los títulos están aparte, en
-//! `session_index.jsonl`.
+//! Tokens come from `token_count`, which holds the running total for the thread up to that point:
+//! we add the delta (the same repeated total is not a new response). `input_tokens` already
+//! includes cached tokens. The model comes from the latest `turn_context`, and titles live
+//! separately in `session_index.jsonl`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -60,7 +60,7 @@ struct Usage {
 }
 
 impl Usage {
-    /// Lo que va de `prev` a `self`, si solo ha crecido.
+    /// The delta from `prev` to `self`, if it only increased.
     fn since(self, prev: Usage) -> Option<Usage> {
         Some(Usage {
             input_tokens: self.input_tokens.checked_sub(prev.input_tokens)?,
@@ -71,7 +71,7 @@ impl Usage {
 }
 
 pub fn parse(path: &Path, rd: &mut Lines) -> Vec<Task> {
-    // El id va al final del nombre: rollout-2026-11-20T16-24-41-<uuid>.jsonl
+    // The id is at the end of the filename: rollout-2026-11-20T16-24-41-<uuid>.jsonl
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let fallback = stem.get(stem.len().saturating_sub(36)..).unwrap_or(&stem).to_string();
     let mut b = Builder::new(Agent::Codex, fallback);
@@ -146,7 +146,7 @@ struct Named {
     thread_name: String,
 }
 
-/// Les pone a los hilos de Codex el nombre que tienen en `session_index.jsonl`.
+/// Assigns Codex threads the name stored in `session_index.jsonl`.
 pub fn titles(home: &Path, tasks: &mut [Task]) {
     let Ok(mut rd) = Lines::open(&home.join(".codex/session_index.jsonl")) else { return };
     let mut names: HashMap<String, String> = HashMap::new();

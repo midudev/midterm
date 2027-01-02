@@ -1,5 +1,5 @@
-//! El panel de procesos dentro de la App: el hilo que los lee mientras se ve, sus filas (con la
-//! pestaña de midterm que lanzó cada uno) y pararlos.
+//! Process panel integration inside `App`: background polling thread while visible, rows (with
+//! the midterm pane that spawned each process), and stopping processes.
 
 use std::time::SystemTime;
 
@@ -7,17 +7,17 @@ use super::*;
 use crate::procs::{self, Proc, Snapshot, System, Watcher};
 use crate::smart::{Kind, ProcRow};
 
-/// Cada cuánto se vuelven a leer mientras se ve el panel.
+/// Polling interval while the process panel is visible.
 const PROCS_EVERY: Duration = Duration::from_secs(2);
-/// Al parar un proceso se mira cada poco si ya ha terminado; si no lo hace por las buenas, se
-/// mata (como con los servidores del panel de puertos).
+/// When stopping a process, poll frequently to see if it exited; if it refuses to stop gracefully,
+/// escalate to force-kill (same as servers in the ports panel).
 const STOP_POLL: Duration = Duration::from_millis(40);
 const STOP_FORCE_AFTER: Duration = Duration::from_secs(2);
 const STOP_GIVE_UP: Duration = Duration::from_secs(4);
-/// Una lectura que empezó antes de que muriera aún lo trae: se ignora durante este rato.
+/// A scan started before a process exited may still include it: ignore it for this long.
 const STOPPED_FOR: Duration = Duration::from_secs(5);
 
-/// Los procesos: el hilo que los lee y la última lectura.
+/// Process panel state: the background watcher and latest snapshot.
 #[derive(Default)]
 pub(super) struct ProcsState {
     watcher: Option<Watcher>,
@@ -26,9 +26,9 @@ pub(super) struct ProcsState {
     loaded: bool,
     in_flight: bool,
     last: Option<Instant>,
-    /// Procesos que se están parando.
+    /// Processes currently being stopped.
     stopping: Vec<Stopping>,
-    /// Los que ya han terminado y cuándo (para no resucitarlos con una lectura vieja).
+    /// Recently exited PIDs and timestamps (so stale snapshots do not resurrect them).
     stopped: Vec<(u32, Instant)>,
 }
 
@@ -37,12 +37,13 @@ struct Stopping {
     started: SystemTime,
     name: String,
     since: Instant,
-    /// Ya se le ha mandado `SIGKILL`.
+    /// `SIGKILL` has already been sent.
     forced: bool,
 }
 
 impl App {
-    /// Hay que leer los procesos: se ve su panel (sin tapar ni plegar) en alguna ventana visible.
+    /// Whether processes should be polled: the panel is visible (not occluded, covered, or folded)
+    /// in some visible window.
     pub(super) fn wants_procs(&self) -> bool {
         self.windows().any(|w| {
             !w.occluded
@@ -79,7 +80,7 @@ impl App {
         self.redraw_all();
     }
 
-    /// Los procesos, con el panel de midterm que lanzó cada uno (si lo lanzó uno).
+    /// Processes annotated with the midterm pane that spawned each one (if any).
     pub(super) fn proc_rows<'a>(&self, list: &'a [Proc]) -> Vec<ProcRow<'a>> {
         let shells = self.pane_shells();
         let home = config::home_dir();
@@ -95,17 +96,17 @@ impl App {
             .collect()
     }
 
-    /// Aún no hay lectura, y lo que se usa de la máquina entera.
+    /// Whether no snapshot has arrived yet, plus machine-wide usage totals.
     pub(super) fn procs_info(&self) -> (bool, System) {
         (!self.procs.loaded, self.procs.system)
     }
 
-    /// Procesos que se están parando (su fila lo indica).
+    /// PIDs currently being stopped (shown in their row).
     pub(super) fn procs_stopping(&self) -> impl Iterator<Item = u32> + '_ {
         self.procs.stopping.iter().map(|s| s.pid)
     }
 
-    /// El shell de cada panel de midterm (de todas las ventanas), con el panel.
+    /// The shell PID of every midterm pane across all windows, paired with its pane ID.
     pub(super) fn pane_shells(&self) -> Vec<(u32, usize)> {
         let mut shells = Vec::new();
         for win in self.windows() {
@@ -120,8 +121,8 @@ impl App {
         shells
     }
 
-    /// Para el proceso sin preguntar: `SIGTERM` (o, con `force`, `SIGKILL`) y su fila dice
-    /// «Parando…» hasta que termina. Pedirlo otra vez mientras tanto lo mata ya.
+    /// Stops the process without confirmation: sends `SIGTERM` (or `SIGKILL` when `force` is set)
+    /// and shows "Stopping…" on its row until it exits. Triggering again escalates immediately.
     pub(super) fn stop_proc(&mut self, pid: u32, force: bool) {
         if let Some(s) = self.procs.stopping.iter_mut().find(|s| s.pid == pid) {
             if !s.forced {
@@ -143,8 +144,8 @@ impl App {
         self.redraw_all();
     }
 
-    /// Temporizadores del panel de procesos: las lecturas mientras se ve y los procesos que se
-    /// están parando. Devuelve cuándo volver a mirar.
+    /// Process panel timers: periodic scans while visible and polling stopping processes.
+    /// Returns the next wake-up instant.
     pub(super) fn procs_wake(&mut self, now: Instant) -> Option<Instant> {
         let mut wake = self.stop_procs_wake(now);
         if self.wants_procs() && !self.procs.in_flight {
@@ -158,8 +159,8 @@ impl App {
         wake
     }
 
-    /// Mira si los que se paran ya han terminado: su fila se va en el momento (sin esperar a la
-    /// siguiente lectura) y, si se resisten, se matan.
+    /// Checks whether stopping processes have exited: removes their row immediately (without
+    /// waiting for the next scan) and force-kills stubborn ones.
     fn stop_procs_wake(&mut self, now: Instant) -> Option<Instant> {
         if self.procs.stopping.is_empty() {
             return None;
@@ -185,19 +186,19 @@ impl App {
             self.procs.list.retain(|p| p.pid != pid);
             self.procs.stopped.push((pid, now));
             self.toast(i18n::tf(S::SmartProcStopped, &[&name, &pid]));
-            // Si escuchaba en un puerto, que su fila del panel de puertos también se vaya ya.
+            // If it was listening on a port, clear its row in the ports panel right away too.
             self.ports_soon();
         }
         for name in failed {
             self.toast(i18n::tf(S::SmartProcStopFailed, &[&name]));
         }
-        // Un frame por vuelta: el indicador de la fila se mueve y la que ha terminado se va.
+        // One frame per tick: keeps the row spinner animating and removes finished rows.
         self.redraw_all();
         (!self.procs.stopping.is_empty()).then(|| now + STOP_POLL)
     }
 }
 
-/// La carpeta, abreviada con `~` dentro de la de casa.
+/// Directory path abbreviated with `~` when inside the home directory.
 pub(super) fn short_path(home: &std::path::Path, path: &std::path::Path) -> String {
     match path.strip_prefix(home) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".into(),

@@ -1,26 +1,27 @@
-//! La pantalla de inicio dentro de la App (la vista está en `crate::home`): qué paneles la
-//! enseñan, repartirle el teclado y el ratón, y abrir el agente cuando se envía el mensaje.
+//! The start screen inside the App (the view lives in `crate::home`): which panes show it,
+//! routing keyboard and mouse events to it, and launching the agent when the message is sent.
 //!
-//! La pantalla tapa un terminal normal, con su shell ya arrancada: al enviar, la orden del
-//! agente se pega en esa shell (en cuanto está lista para editar la línea) y la pantalla se quita.
+//! The screen covers a normal terminal whose shell is already running: on send, the agent
+//! command is pasted into that shell (as soon as it is ready for line editing) and the screen
+//! is dismissed.
 
 use super::*;
 use std::path::Path;
 
 use crate::home::{Home, Intent as HomeIntent};
 
-/// Lo más que se espera al primer prompt de la shell para escribirle la orden del agente; luego
-/// se escribe igual (la leerá al llegar).
+/// Maximum time to wait for the shell's first prompt before writing the agent command; after
+/// that it is written anyway (the shell will read it once ready).
 const PROMPT_WAIT: Duration = Duration::from_secs(4);
-/// Lo que tarda en fundirse la pantalla de inicio al dejar paso a su terminal (o a su agente).
+/// Duration of the start screen fade-out as it reveals its terminal (or agent).
 const HOME_OUT: Duration = Duration::from_millis(220);
 
-/// Tecla privada que `midterm.zsh` ata a `_midterm_nohist_line`: la línea que se acepte a
-/// continuación no va al historial de zsh.
+/// Private key sequence that `midterm.zsh` binds to `_midterm_nohist_line`: the next accepted
+/// line is omitted from zsh history.
 const NO_HISTORY_KEY: &[u8] = b"\x1b[7717~";
 
-/// Se entra por la pantalla de inicio, salvo en las medidas del banco de pruebas y con una orden
-/// que ejecutar al abrir (`MIDTERM_RUN`), que quieren la shell. `MIDTERM_HOME=1` la fuerza.
+/// Start on the home screen, except during benchmark runs and when given a startup command
+/// (`MIDTERM_RUN`), which expect a shell. `MIDTERM_HOME=1` forces it.
 pub(super) fn at_start() -> bool {
     #[cfg(windows)]
     if crate::pane::windows::SHELL.get().is_some() {
@@ -30,16 +31,16 @@ pub(super) fn at_start() -> bool {
     std::env::var("MIDTERM_HOME").map_or(!set("MIDTERM_BENCH_SIZE") && !set("MIDTERM_RUN"), |v| v == "1")
 }
 
-/// zsh ya edita la línea (ha llegado `133;B`): el terminal está en modo crudo. Con el prompt
-/// recién pintado (`133;A`) aún no, y lo que llegue entonces lo repite el sistema en pantalla y
-/// lo corta pasado 1 KB.
+/// zsh is already in line-editing mode (`133;B` has arrived): the terminal is in raw mode. Right
+/// after the prompt is drawn (`133;A`) it is not yet, so anything written then is echoed by the
+/// OS and truncated past 1 KB.
 fn editing(p: &Pane) -> bool {
     let s = p.shared.lock();
     s.at_prompt && s.input_at.is_some()
 }
 
 impl App {
-    /// El panel enfocado enseña la pantalla de inicio (y el teclado es suyo).
+    /// The focused pane is showing the start screen (and owns keyboard input).
     pub(super) fn home_focused(&self) -> Option<usize> {
         if self.diff_focused() || self.sidebar.focused {
             return None;
@@ -47,7 +48,7 @@ impl App {
         self.focused_id().filter(|id| self.homes.contains_key(id))
     }
 
-    /// La pantalla de inicio bajo el ratón (las de los paneles que se ven).
+    /// The start screen under the mouse (among visible panes).
     fn home_at(&self, x: f32, y: f32) -> Option<usize> {
         if self.diff_covers() || self.palette.is_some() || self.prefs.is_some() {
             return None;
@@ -55,7 +56,7 @@ impl App {
         self.pane_at(x, y).map(|(id, _)| id).filter(|id| self.homes.contains_key(id))
     }
 
-    /// Tarjeta flotante nueva con la pantalla de inicio, en `cwd` (o en la carpeta actual).
+    /// Opens a new floating card with the start screen in `cwd` (or in the current directory).
     pub(super) fn new_home_tab(&mut self, cwd: Option<PathBuf>) {
         if self.active_is_home() {
             let id = self.tabs[self.active].focused;
@@ -74,16 +75,16 @@ impl App {
         self.insert_auto_card(id, None);
     }
 
-    /// La pantalla de inicio `home`, recién quitada del panel `id`, se funde sobre la terminal
-    /// que había debajo en vez de desaparecer de golpe (sin animaciones, se va sin más).
+    /// The start screen `home`, just removed from pane `id`, fades out over the underlying
+    /// terminal instead of vanishing abruptly (with animations disabled, it disappears directly).
     pub(super) fn leave_home(&mut self, id: usize, home: Home) {
         let still = self.occluded || self.gfx.is_none() || crate::anim::reduced();
-        // Sola en su espacio no tenía tarjeta: la del terminal aparece con ella (`chrome_for`).
+        // Alone in its space it had no card: the terminal's card fades in with it (`chrome_for`).
         let bare = !self.layout.cards.iter().any(|g| g.id == id);
         self.home_leaving = (!still).then(|| (id, home, Instant::now(), bare));
     }
 
-    /// Cuánto se ve aún la pantalla de inicio que se va (`leave_home`); `None` si ya no.
+    /// Remaining opacity of the departing start screen (`leave_home`); `None` once finished.
     pub(super) fn home_leaving_alpha(&self, now: Instant) -> Option<f32> {
         let (_, _, at, _) = self.home_leaving.as_ref()?;
         let k = now.saturating_duration_since(*at).as_secs_f32() / (HOME_OUT.as_secs_f32() * crate::anim::slow());
@@ -105,19 +106,19 @@ impl App {
         self.tick_sidebar_usage(Instant::now());
     }
 
-    /// Quita las pantallas (y las órdenes pendientes) de los paneles que ya no están.
+    /// Drops start screens (and pending commands) for panes that no longer exist.
     pub(super) fn prune_homes(&mut self) {
         let panes = &self.panes;
         self.homes.retain(|id, _| panes.contains_key(id));
         self.home_pending.retain(|id, _| panes.contains_key(id));
     }
 
-    /// La pestaña solo tiene pantallas de inicio: no se guarda en la sesión.
+    /// The tab contains only start screens: do not persist it in the session.
     pub(super) fn home_only_tab(&self, i: usize) -> bool {
         self.tabs.get(i).is_some_and(|t| t.root.find_pane(&|id| !self.homes.contains_key(&id)).is_none())
     }
 
-    // ───────────────────────── Lo que pide la pantalla ─────────────────────────
+    // ───────────────────────── Start screen intents ─────────────────────────
 
     pub(super) fn home_intent(&mut self, id: usize, i: HomeIntent) {
         match i {
@@ -155,7 +156,7 @@ impl App {
         }
     }
 
-    /// Lanza en segundo plano la consulta de modelos del CLI si hace falta (sin duplicar).
+    /// Starts a background CLI model lookup if needed (without duplicating in-flight requests).
     pub(super) fn home_ensure_models(&mut self, agent: crate::agents::Agent) {
         if !crate::models::supports_cli_fetch(agent)
             || self.home_models_fetching.contains(&agent)
@@ -182,7 +183,7 @@ impl App {
         });
     }
 
-    /// Han llegado los modelos de `agent` desde el hilo de fondo.
+    /// Models for `agent` arrived from the background thread.
     pub(super) fn home_models_loaded(&mut self, agent: crate::agents::Agent, list: Vec<crate::models::ModelOption>) {
         self.home_models_fetching.remove(&agent);
         self.home_models_fetched.insert(agent);
@@ -195,8 +196,8 @@ impl App {
         self.redraw();
     }
 
-    /// Escribe la orden del agente en la shell del panel y quita la pantalla. Si la shell aún
-    /// no está editando la línea, espera a que lo esté (`home_flush`).
+    /// Writes the agent command into the pane's shell and dismisses the start screen. If the
+    /// shell is not yet editing the line, waits until it is (`home_flush`).
     pub(super) fn home_launch(&mut self, id: usize) {
         let (Some(home), Some(pane)) = (self.homes.get(&id), self.panes.get(&id)) else { return };
         let cmd = home.launch_command(&pane.shell_name);
@@ -205,22 +206,22 @@ impl App {
             self.leave_home(id, h);
         }
         let Some(p) = self.panes.get(&id) else { return };
-        // Sin la integración de zsh no llegan las marcas del prompt: se escribe ya.
+        // Without zsh shell integration, prompt marks do not arrive: write immediately.
         let marks = self.cfg.shell_integration && p.shell_name == "zsh";
-        // Como un pegado, la orden llega entera de una vez. Tecleada, zsh redibuja y resalta la
-        // línea tras cada carácter y un mensaje largo tarda en aparecer (3000 caracteres, ~1 s).
-        // zsh entiende el pegado aunque aún no lo haya activado (lo hace justo tras la marca).
+        // Sent as a paste, the command arrives all at once. If typed character by character, zsh
+        // redraws and highlights on every char, making long prompts slow (3000 chars, ~1 s).
+        // zsh handles bracketed paste even before enabling it (it enables it right after the mark).
         let mode = if marks { TermMode::BRACKETED_PASTE } else { *p.shared.lock().term.mode() };
-        // La orden no es del usuario: no va al historial. Con las marcas, la tecla privada se lo
-        // dice a zsh; sin ellas, el espacio delante (HIST_IGNORE_SPACE, `ignorespace` de bash).
-        // El espacio además la deja fuera del menú de ↑ y de las sugerencias.
-        // ⌃U después, por si la shell tuviera algo escrito (o no conociera la tecla).
+        // This command is not user-typed: keep it out of history. With marks, the private key
+        // tells zsh; without them, a leading space does (HIST_IGNORE_SPACE, bash `ignorespace`).
+        // The leading space also keeps it out of the ↑ menu and autosuggestions.
+        // ⌃U afterwards, in case the shell already had text typed (or didn't recognize the key).
         let mut bytes = if marks { NO_HISTORY_KEY.to_vec() } else { Vec::new() };
         bytes.extend_from_slice(input::clear_command(&p.shell_name));
         bytes.extend(input::paste_bytes(&format!(" {cmd}"), mode));
         bytes.push(b'\r');
-        // Con las marcas se sabe cuándo empieza: hasta entonces el panel no enseña la shell, y
-        // entonces se borra lo que ha pintado (el prompt y la orden). Solo se ve el agente.
+        // With marks we know when it starts: until then the pane hides the shell, and then clears
+        // what it printed (the prompt and command). Only the agent is shown.
         if marks {
             p.shared.lock().veil = Some(Instant::now());
         }
@@ -238,8 +239,8 @@ impl App {
         self.structure_changed();
     }
 
-    /// La shell del panel ha escrito algo: si esperaba la orden de un agente y ya está editando
-    /// la línea (o se ha cansado de esperar), se la escribe.
+    /// The pane's shell produced output: if it was waiting for an agent command and is now in
+    /// line-editing mode (or has timed out waiting), write the command.
     pub(super) fn home_flush(&mut self, id: usize) {
         let Some((_, since)) = self.home_pending.get(&id) else { return };
         if since.elapsed() < PROMPT_WAIT && !self.panes.get(&id).is_some_and(editing) {
@@ -250,8 +251,8 @@ impl App {
         }
     }
 
-    /// Otra carpeta: la shell de debajo se vuelve a abrir allí (en el mismo sitio de la pestaña),
-    /// así el agente arranca en ella sin un `cd` a la vista.
+    /// Switch directory: respawn the underlying shell there (in the same slot of the tab) so the
+    /// agent starts in it without a visible `cd`.
     fn home_cd(&mut self, id: usize, dir: PathBuf) {
         let Some(mut home) = self.homes.remove(&id) else { return };
         let dims = self.panes.get(&id).map_or(Dims { cols: 80, rows: 24 }, |p| p.dims);
@@ -274,7 +275,7 @@ impl App {
         self.redraw();
     }
 
-    /// Apunta que se ha usado un agente en `dir` durante esta sesión (además de guardarlo en `recent`).
+    /// Records that an agent was used in `dir` during this session (in addition to `recent`).
     pub(super) fn record_agent_project(&mut self, dir: &Path) {
         if !dir.is_absolute() || dir == config::home_dir() {
             return;
@@ -284,8 +285,8 @@ impl App {
         crate::home::remember_folder(dir);
     }
 
-    /// Actualiza la lista de carpetas en las pantallas de inicio abiertas (por si llegaron los
-    /// registros de agentes mientras el menú estaba abierto).
+    /// Refreshes the folder list in open start screens (in case agent records arrived while the
+    /// menu was open).
     pub(super) fn refresh_home_projects(&mut self) {
         let ids: Vec<usize> = self.homes.keys().copied().collect();
         for id in ids {
@@ -296,8 +297,8 @@ impl App {
         }
     }
 
-    /// Carpetas para el menú: la de la pantalla, los 7 últimos proyectos usados en la terminal
-    /// con agentes (del más reciente al más antiguo) y la home, para empezar sin proyecto.
+    /// Folders for the menu: the screen's current folder, the last 7 projects used in the
+    /// terminal with agents (most recent first), and home to start without a project.
     fn home_projects(&self, id: usize) -> Vec<PathBuf> {
         const MAX_PROJECTS: usize = 7;
         let home = config::home_dir();
@@ -324,7 +325,7 @@ impl App {
                 dirs.push(dir);
             }
         }
-        // Las que siguen existiendo. Si un disco de red no responde, se ofrecen sin mirarlo.
+        // Filter to those that still exist. If a network drive stalls, offer them without statting.
         static DISK: crate::aside::Aside = crate::aside::Aside::new("home-stat");
         let all = dirs.clone();
         let found = DISK.ask(Duration::from_millis(100), move || {
@@ -337,21 +338,20 @@ impl App {
         out
     }
 
-    /// Diálogo del sistema para elegir ficheros (o una carpeta), empezando en la carpeta de la
-    /// pantalla: lo elegido vuelve como `UserEvent::Picked`.
+    /// System dialog to pick files (or a folder), starting in the start screen's directory: the
+    /// selection arrives as `UserEvent::Picked`.
     fn home_pick(&self, id: usize, folder: bool) {
         let dir = self.homes.get(&id).map(|h| h.cwd().to_path_buf());
         self.pick(Some(id), folder, dir.as_deref());
     }
 
-    /// Proyecto nuevo (botón de la barra lateral): elegir su carpeta y abrir allí una sesión.
+    /// New project (sidebar button): pick its folder and open a session there.
     pub(super) fn pick_project(&self) {
         self.pick(None, true, None);
     }
 
-    /// Diálogo del sistema para elegir ficheros o una carpeta, para la pantalla de inicio `pane`
-    /// (o, sin pantalla, para abrir una sesión en la carpeta): lo elegido llega como
-    /// `UserEvent::Picked`.
+    /// System dialog to pick files or a folder for start screen `pane` (or, with `None`, to open
+    /// a session in the chosen folder): the selection arrives as `UserEvent::Picked`.
     fn pick(&self, pane: Option<usize>, folder: bool, dir: Option<&Path>) {
         let proxy = std::sync::Mutex::new(self.proxy.clone());
         crate::dialog::pick(self.gfx.as_ref().map(|g| &*g.window), folder, dir, move |paths| {
@@ -361,7 +361,7 @@ impl App {
         });
     }
 
-    /// Lo elegido en el diálogo: la carpeta de trabajo o ficheros para el mensaje.
+    /// Dialog selection result: either the working directory or files to attach to the message.
     pub(super) fn home_picked(&mut self, id: usize, folder: bool, paths: Vec<PathBuf>) {
         if let Some(g) = &self.gfx {
             g.window.focus_window();
@@ -376,9 +376,9 @@ impl App {
         }
     }
 
-    // ───────────────────────── Teclado y ratón ─────────────────────────
+    // ───────────────────────── Keyboard and mouse ─────────────────────────
 
-    /// Teclas sin ⌘ con la pantalla enfocada. true si se las queda.
+    /// Non-⌘ keys while the start screen is focused. Returns true if consumed.
     pub(super) fn home_key(&mut self, ev: &KeyEvent) -> bool {
         let Some(id) = self.home_focused() else { return false };
         if self.voice_key(id, ev) {
@@ -391,7 +391,7 @@ impl App {
         true
     }
 
-    /// Atajos con ⌘ de la edición del mensaje. true si se ha encargado.
+    /// ⌘ shortcuts for editing the message. Returns true if handled.
     pub(super) fn home_cmd(&mut self, ev: &KeyEvent) -> bool {
         let Some(id) = self.home_focused() else { return false };
         self.voice_commit(id);
@@ -401,7 +401,7 @@ impl App {
         true
     }
 
-    /// Texto (método de entrada, dictado, pegado) para la pantalla enfocada. true si era suyo.
+    /// Text input (IME, dictation, paste) for the focused start screen. Returns true if consumed.
     pub(super) fn home_text(&mut self, text: &str) -> bool {
         let Some(id) = self.home_focused() else { return false };
         self.voice_commit(id);
@@ -411,7 +411,7 @@ impl App {
         true
     }
 
-    /// Ficheros (pegados o soltados) para la pantalla enfocada. true si era suya.
+    /// Files (pasted or dropped) for the focused start screen. Returns true if consumed.
     pub(super) fn home_paths(&mut self, paths: &[PathBuf]) -> bool {
         let Some(id) = self.home_focused() else { return false };
         self.voice_commit(id);
@@ -429,7 +429,7 @@ impl App {
                 d.focused = false;
             }
             self.focus_pane(id);
-            // Pulsar otra cosa que el micrófono deja lo dictado como está y deja de escuchar.
+            // Clicking anything other than the microphone keeps what was dictated and stops listening.
             if !self.homes.get(&id).is_some_and(|h| h.mic_at(x, y)) {
                 self.voice_cancel();
             }
@@ -440,7 +440,7 @@ impl App {
         true
     }
 
-    /// Ratón encima: sus botones se iluminan. true si está sobre una pantalla de inicio.
+    /// Mouse hover: highlights its buttons. Returns true if over a start screen.
     pub(super) fn home_mouse_move(&mut self, x: f32, y: f32) -> bool {
         if self.mouse.divider.is_some() || self.mouse.left_down && self.mouse.selecting.is_some() {
             return false;
@@ -467,8 +467,8 @@ impl App {
         true
     }
 
-    /// La rueda sobre una pantalla de inicio desplaza su mensaje (y no el terminal de debajo).
-    /// true si estaba sobre una.
+    /// Scrolling over a start screen scrolls its message (not the terminal underneath).
+    /// Returns true if over one.
     pub(super) fn home_scroll(&mut self, delta: MouseScrollDelta) -> bool {
         let (x, y) = self.mouse.pos;
         let Some(id) = self.home_at(x, y) else { return false };

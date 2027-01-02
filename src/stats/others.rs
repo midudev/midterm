@@ -1,24 +1,24 @@
-//! El resto de agentes que apuntan tokens en este Mac, cada uno con su formato:
+//! The remaining agents that log tokens on this Mac, each with its own format:
 //!
-//! - **Grok** (hasta la 1.x): una carpeta por sesión en `~/.grok/sessions/<carpeta>/<id>/`. Los
-//!   tokens de cada turno van en `updates.jsonl` (`turn_completed`, con el desglose por modelo);
-//!   la actividad, las herramientas y los turnos en `events.jsonl`, y el título en `summary.json`.
-//!   Su `inputTokens` ya incluye la caché.
-//! - **Grok Build** (la 2.0, que absorbió a Cursor Agent): `~/.grok/agent-host/sessions/<id>/`,
-//!   con los tokens de cada turno en `usage.json` (mismos campos que la 1.x), la carpeta y el
-//!   título en `meta.json` y las compactaciones en `grok-session-tally`. De las herramientas solo
-//!   apunta cuántas, sin nombre: no se cuentan.
-//! - **Copilot CLI**: `~/.copilot/session-state/<id>/events.jsonl`. Los tokens solo salen al
-//!   cerrar cada proceso (`session.shutdown`, por modelo): se suman todos. Su `inputTokens`
-//!   incluye la caché leída y la escrita.
-//! - **Antigravity** (`agy` y la app): `~/.gemini/antigravity*/brain/<id>/.system_generated/logs/
-//!   transcript.jsonl`, una línea por paso; los tokens y el modelo van en los `PLANNER_RESPONSE`
-//!   (si el registro es antiguo y no trae `model`, se busca en `conversations/<id>.db`), y la
-//!   carpeta en `conversation_summaries.db`.
-//! - **Junie**: `~/.junie/sessions/<id>/events.jsonl` (`LlmResponseMetadataEvent`, sin la caché),
-//!   con la carpeta y el título en `summary.json`.
-//! - **OpenCode**: una base SQLite (`~/.local/share/opencode/opencode.db`) que se lee con
-//!   `sqlite3` en solo lectura.
+//! - **Grok** (up to 1.x): one directory per session in `~/.grok/sessions/<dir>/<id>/`. Per-turn
+//!   tokens are in `updates.jsonl` (`turn_completed`, broken down by model); activity, tools, and
+//!   turns are in `events.jsonl`, and the title is in `summary.json`. Its `inputTokens` already
+//!   includes cached tokens.
+//! - **Grok Build** (2.0, which absorbed Cursor Agent): `~/.grok/agent-host/sessions/<id>/`, with
+//!   per-turn tokens in `usage.json` (same fields as 1.x), directory and title in `meta.json`,
+//!   and compactions in `grok-session-tally`. For tools it only logs a count with no names, so
+//!   they are not counted.
+//! - **Copilot CLI**: `~/.copilot/session-state/<id>/events.jsonl`. Tokens are only emitted when
+//!   each process exits (`session.shutdown`, by model): all of them are summed. Its `inputTokens`
+//!   includes cache reads and writes.
+//! - **Antigravity** (`agy` and the app): `~/.gemini/antigravity*/brain/<id>/.system_generated/logs/
+//!   transcript.jsonl`, one line per step; tokens and model are in `PLANNER_RESPONSE` (if an
+//!   older log omits `model`, it is looked up in `conversations/<id>.db`), and the directory is in
+//!   `conversation_summaries.db`.
+//! - **Junie**: `~/.junie/sessions/<id>/events.jsonl` (`LlmResponseMetadataEvent`, without cache),
+//!   with directory and title in `summary.json`.
+//! - **OpenCode**: a SQLite database (`~/.local/share/opencode/opencode.db`) read via `sqlite3`
+//!   in read-only mode.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -59,7 +59,7 @@ pub fn sources(home: &Path) -> Vec<(Vec<PathBuf>, Parse)> {
     ]
 }
 
-/// El número que sigue a `key` (`"timestamp":`).
+/// The number following `key` (`"timestamp":`).
 fn raw_num(line: &[u8], key: &[u8]) -> Option<u64> {
     let at = memchr::memmem::find(line, key)? + key.len();
     let digits = line[at..].iter().take_while(|b| b.is_ascii_digit()).count();
@@ -151,7 +151,7 @@ fn grok(path: &Path, rd: &mut Lines) -> Vec<Task> {
     vec![b.finish()]
 }
 
-/// Los tokens de un turno que acabó en `t`, por modelo y sin la caché en la entrada.
+/// Tokens for a turn that finished at `t`, per model and excluding cache from input.
 fn add_grok(b: &mut Builder, t: u64, u: &GrokUsage) {
     let fresh = |u: &GrokUsage| u.input_tokens.saturating_sub(u.cached_read_tokens);
     if u.model_usage.is_empty() {
@@ -193,8 +193,8 @@ struct BuildTally {
     compactions: u32,
 }
 
-/// `usage.json` de Grok Build: JSON con sangría (`Lines` se saltaría las llaves sueltas) y de
-/// pocos KB, así que se lee entero.
+/// Grok Build's `usage.json`: pretty-printed JSON (`Lines` would skip lone braces) and only a few
+/// KB, so it is read in full.
 fn grok_build(path: &Path, _: &mut Lines) -> Vec<Task> {
     match (path.parent(), std::fs::read(path)) {
         (Some(dir), Ok(raw)) => grok_build_usage(dir, &raw),
@@ -280,8 +280,7 @@ struct CopilotChanges {
     lines_removed: u64,
 }
 
-/// Las copias de trabajo de Copilot (`~/.copilot/copilot-worktrees/<repo>/<rama>`) cuentan como
-/// el repositorio.
+/// Copilot worktrees (`~/.copilot/copilot-worktrees/<repo>/<branch>`) count as the repository.
 fn copilot_cwd(cwd: &str) -> String {
     match cwd.split_once("/copilot-worktrees/") {
         Some((base, rest)) => format!("{base}/copilot-worktrees/{}", rest.split('/').next().unwrap_or(rest)),
@@ -308,7 +307,7 @@ fn copilot(path: &Path, rd: &mut Lines) -> Vec<Task> {
                     }
                 }
             },
-            // Los que lleva `parentAgentTaskId` son encargos a un subagente.
+            // Messages carrying `parentAgentTaskId` are tasks delegated to a subagent.
             Some("user.message") if !has(line, b"\"parentAgentTaskId\"") => {
                 b.task().turns += 1;
                 if first_prompt.is_none() {
@@ -366,13 +365,13 @@ struct AgyTool {
     name: Option<String>,
 }
 
-/// El primer `gemini-…` que aparece en la base de la conversación (el modelo). Se lee a trozos:
-/// las bases pesan decenas de MB.
+/// The first `gemini-…` appearing in the conversation database (the model). Read in chunks:
+/// databases are tens of MB.
 fn agy_model(db: &Path) -> Option<String> {
     use std::io::Read;
     let mut f = std::fs::File::open(db).ok()?;
     let mut buf = vec![0u8; 1 << 20];
-    // Lo que queda del trozo anterior, por si el nombre cae partido entre dos.
+    // Tail from the previous chunk, in case the name is split across two chunks.
     let mut keep = 0;
     loop {
         let n = f.read(&mut buf[keep..]).ok()?;
@@ -397,7 +396,7 @@ fn antigravity(path: &Path, rd: &mut Lines) -> Vec<Task> {
     let conv = path.ancestors().nth(3);
     let id = conv.map(dir_name).unwrap_or_default();
     let root = conv.and_then(Path::parent).and_then(Path::parent);
-    // Solo se abre `conversations/<id>.db` si algún paso no trae `model` (registros antiguos).
+    // Only open `conversations/<id>.db` if some step omits `model` (older logs).
     let mut fallback: Option<String> = None;
     let mut b = Builder::new(Agent::Antigravity, id.clone());
     let mut first_prompt = None;
@@ -432,7 +431,7 @@ fn antigravity(path: &Path, rd: &mut Lines) -> Vec<Task> {
     vec![b.finish()]
 }
 
-/// Las carpetas y títulos resumidos de las conversaciones de Antigravity, de su
+/// Directories and summarized titles for Antigravity conversations, from its
 /// `conversation_summaries.db`.
 pub fn antigravity_cwds(home: &Path, tasks: &mut [Task]) {
     if !tasks.iter().any(|t| t.agent == Agent::Antigravity) {
@@ -445,9 +444,7 @@ pub fn antigravity_cwds(home: &Path, tasks: &mut [Task]) {
         if !db.is_file() {
             continue;
         }
-        let uri = format!("file:{}?mode=ro", db.display());
-        for row in sqlite(&uri, "select conversation_id as id, workspace_uris as w, title from conversation_summaries")
-        {
+        for row in sqlite(&db, "select conversation_id as id, workspace_uris as w, title from conversation_summaries") {
             let Some(id) = row.get("id").and_then(Value::as_str) else { continue };
             if let Some(w) = row.get("w").and_then(Value::as_str) {
                 let first: Option<String> =
@@ -474,7 +471,7 @@ pub fn antigravity_cwds(home: &Path, tasks: &mut [Task]) {
 }
 
 fn percent_decode(s: &str) -> String {
-    // Byte a byte: tras un `%` suelto puede venir un carácter de varios.
+    // Byte by byte: a stray `%` can be followed by a multi-byte character.
     let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
     let mut b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -562,7 +559,7 @@ fn junie(path: &Path, rd: &mut Lines) -> Vec<Task> {
         } else if has(line, b"\"UserPromptEvent\"") {
             b.task().turns += 1;
         } else if has(line, b"BlockUpdatedEvent\"") {
-            // Cada paso se repite con cada cambio de estado: cuenta una vez.
+            // Each step is repeated on every state change: count it once.
             if let (Some(kind), Some(step)) = (raw_str(line, b"\"kind\":\""), raw_str(line, b"\"stepId\":\"")) {
                 if steps.insert(step.to_string()) {
                     b.tool(kind.trim_end_matches("BlockUpdatedEvent"));
@@ -575,25 +572,16 @@ fn junie(path: &Path, rd: &mut Lines) -> Vec<Task> {
 
 // ───────────────────────── OpenCode ─────────────────────────
 
-/// Lo que devuelve `sqlite3 -json` para la consulta, en solo lectura. Vacío si falla.
-fn sqlite(uri: &str, query: &str) -> Vec<HashMap<String, Value>> {
-    let out = crate::os::sqlite()
-        .args([uri, query])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output();
-    match out {
-        Ok(o) if o.status.success() && !o.stdout.is_empty() => serde_json::from_slice(&o.stdout).unwrap_or_default(),
-        _ => Vec::new(),
-    }
+/// Output of `sqlite3 -json` for the query, in read-only mode. Empty on failure.
+fn sqlite(db: &Path, query: &str) -> Vec<HashMap<String, Value>> {
+    crate::os::sqlite_rows(db, query).unwrap_or_default()
 }
 
 fn opencode(path: &Path, _rd: &mut Lines) -> Vec<Task> {
-    let uri = format!("file:{}?mode=ro", path.display());
     let num = |r: &HashMap<String, Value>, k: &str| r.get(k).and_then(Value::as_u64).unwrap_or(0);
     let text = |r: &HashMap<String, Value>, k: &str| r.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let mut tasks: HashMap<String, Builder> = HashMap::new();
-    let sessions = sqlite(&uri, "select id, directory as dir, title, parent_id as parent from session_v2");
+    let sessions = sqlite(path, "select id, directory as dir, title, parent_id as parent from session_v2");
     for r in &sessions {
         let id = text(r, "id");
         let mut b = Builder::new(Agent::OpenCode, id.clone());
@@ -610,7 +598,7 @@ fn opencode(path: &Path, _rd: &mut Lines) -> Vec<Task> {
              json_extract(data,'$.tokens.reasoning') as r, json_extract(data,'$.tokens.cache.read') as cr, \
              json_extract(data,'$.tokens.cache.write') as cw, json_extract(data,'$.cost') as cost \
              from session_message";
-    for r in sqlite(&uri, q) {
+    for r in sqlite(path, q) {
         let Some(b) = tasks.get_mut(&text(&r, "sid")) else { continue };
         let t = num(&r, "t") / 1000;
         b.at(t);
@@ -720,7 +708,7 @@ mod tests {
     #[test]
     fn decodes_file_uris() {
         assert_eq!(percent_decode("/Users/x/M%C3%BAsica%20nueva"), "/Users/x/Música nueva");
-        // Un `%` que no es de una URL, también pegado a un carácter de varios bytes.
+        // A `%` that is not part of a URL, including adjacent to a multi-byte character.
         for odd in ["/tmp/%a日本", "/tmp/%日", "/tmp/100%", "/tmp/%4", "/tmp/%+1", "/tmp/%zz"] {
             assert_eq!(percent_decode(odd), odd);
         }

@@ -1,6 +1,6 @@
-// Relé local para desarrollar sin desplegar: lo mismo que el Durable Object (src/index.js) salvo
-// los avisos push y los topes por IP y por día. `bun remote/dev.js` y en midterm
-// `MIDTERM_REMOTE_RELAY=http://127.0.0.1:8787`. Con `PORT=0`, un puerto libre.
+// Local relay for developing without deploying: mirrors the Durable Object (src/index.js) except
+// for push notifications and per-IP / daily rate limits. Run `bun remote/dev.js` and start midterm
+// with `MIDTERM_REMOTE_RELAY=http://127.0.0.1:8787`. Set `PORT=0` for an ephemeral port.
 
 import { MAX_PHONES, ROOM, roleFor, withinBudget } from './src/policy.js';
 const ALL = '********';
@@ -57,8 +57,8 @@ const server = Bun.serve({
     open(ws) {
       const r = roomOf(ws.data.room);
       if (ws.data.role === 'host') {
-        // Primero el nuevo: `close` avisa al momento, y con el anterior aún puesto la sala se daba
-        // por vacía y se borraba con el nuevo dentro.
+        // Assign the new host first: `close` fires synchronously, and with the previous host still
+        // set the room would look empty and get deleted with the new host inside.
         const old = r.host;
         r.host = ws;
         old?.close(4001, 'replaced');

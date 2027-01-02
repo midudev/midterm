@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compila midterm y crea Midterm.app (firmada localmente) en target/.
+# Builds midterm and creates Midterm.app (locally signed) in target/.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -24,16 +24,16 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/fonts"
 cp -c "target/$profile/midterm" "$APP/Contents/MacOS/midterm" 2>/dev/null || cp "target/$profile/midterm" "$APP/Contents/MacOS/midterm"
 cp assets/Info.plist "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
-# En assets/ una copia APFS con cp -c también notifica la clonación en el
-# fichero de origen y el vigilante volvería a compilar el bundle sin parar.
+# In assets/, an APFS clone with cp -c also triggers a file event on the
+# source file, which would make the watcher rebuild the bundle endlessly.
 cp -R assets/*.lproj "$APP/Contents/Resources/"
-# Fuente Hack y licencias: viajan dentro del bundle para cualquier Mac.
+# Hack font and licenses: shipped inside the bundle for any Mac.
 cp assets/fonts/*.ttf assets/fonts/LICENSE-Hack.md "$APP/Contents/Resources/fonts/"
 cp LICENSE "$APP/Contents/Resources/LICENSE"
 cp assets/file-icons/LICENSE "$APP/Contents/Resources/LICENSE-File-Icons.txt"
 
-# Se comparten los tamaños entre perfiles. Solo se regenera al cambiar el PNG.
-# El directorio temporal permite dos builds simultáneas sin compartir el iconset.
+# Icon sizes are shared across profiles. Only regenerated when the PNG changes.
+# The temporary directory allows two concurrent builds without sharing the iconset.
 icon="target/midterm-$(shasum -a 256 assets/icon-1024.png | cut -d' ' -f1).icns"
 if [ ! -s "$icon" ]; then
   (
@@ -54,17 +54,17 @@ if [ ! -s "$icon" ]; then
 fi
 cp "$icon" "$APP/Contents/Resources/midterm.icns"
 
-# package-macos.sh firma la copia de distribución con timestamp y hardened runtime.
-# El vigilante sigue montando su propia app en target/, sin pisar la release.
+# package-macos.sh signs the distribution copy with a timestamp and hardened runtime.
+# The watcher keeps assembling its own app in target/, without overwriting the release.
 [ "$out" = target ] || exit 0
 
-# Mantener la misma identidad que la release conserva los permisos entre compilaciones.
+# Keeping the same identity as the release preserves permissions across builds.
 IDENTITY="${MIDTERM_SIGN_IDENTITY:-$(signing_identity local)}"
 if [ -z "$IDENTITY" ]; then
   echo "Aviso: firma ad-hoc, los permisos se perderán en cada build" >&2
   IDENTITY=-
 fi
-# El vigilante conserva el Developer ID y evita la consulta de sellado de tiempo al guardar.
+# The watcher keeps the Developer ID and skips the timestamp server request on save.
 set -- --force --options runtime --sign "$IDENTITY" --entitlements assets/entitlements.plist
 if [ "$profile" = dev-fast ]; then set -- "$@" --timestamp=none; fi
 codesign "$@" "$APP"

@@ -1,6 +1,6 @@
-# Cabeceras de la PWA (Workers Static Assets). La CSP de los scripts va también en index.html,
-# para que valga con `bun remote/dev.js`; aquí reforzamos todo a nivel HTTP, incluyendo
-# frame-ancestors, HSTS, aislamiento de origen y permisos.
+# PWA headers (Workers Static Assets). The script CSP is also duplicated in index.html so it
+# applies under `bun remote/dev.js`; here we enforce everything at the HTTP layer, including
+# frame-ancestors, HSTS, origin isolation, and permissions.
 /*
   Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'none'
   Strict-Transport-Security: max-age=31536000; includeSubDomains

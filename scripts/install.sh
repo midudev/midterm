@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Compila Midterm.app y la instala (o la actualiza) en /Applications.
+# Builds Midterm.app and installs (or updates) it in /Applications.
 #
-# Nunca cambia el bundle con Midterm abierta: macOS comprueba la firma de una app
-# abierta contra lo que hay en disco y, si ya no coinciden, le deniega los permisos
-# (Automatización, accesibilidad…) sin preguntar hasta que se reabre. Si está abierta,
-# la compilación queda en target/pending/ y un proceso aparte la instala en cuanto
-# cierras Midterm: al reabrirla ya es la nueva.
+# Never replaces the bundle while Midterm is open: macOS checks a running app's
+# signature against what is on disk and, if they no longer match, silently denies
+# permissions (Automation, Accessibility, ...) until it is reopened. If it is open,
+# the build is staged in target/pending/ and a separate process installs it as soon
+# as Midterm quits, so the next launch runs the new version.
 #
-#   ./scripts/install.sh            perfil release
-#   ./scripts/install.sh --dev      perfil dev-fast (lo usa scripts/watch.sh)
-#   ./scripts/install.sh --pending  instala ya lo pendiente, si Midterm está cerrada
+#   ./scripts/install.sh            release profile
+#   ./scripts/install.sh --dev      dev-fast profile (used by scripts/watch.sh)
+#   ./scripts/install.sh --pending  install any pending build now, if Midterm is closed
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -22,9 +22,9 @@ BUILT="target/$NAME.app"
 PENDING_DIR="target/pending"
 PENDING="$PENDING_DIR/$NAME.app"
 WAITER_PID="$PENDING_DIR/waiter.pid"
-INSTALLED=0 OPEN=10 NOTHING=11  # resultados de install_pending
+INSTALLED=0 OPEN=10 NOTHING=11  # return codes for install_pending
 
-# ¿Está abierta? Cuenta la app, no los `midterm mcp` que lanzan los agentes con el mismo binario.
+# Is it open? Count the app itself, not `midterm mcp` processes launched by agents with the same binary.
 is_open() {
   ps -axo command= | grep -E "^$BIN( |$)" | grep -vE "^$BIN mcp( |$)" >/dev/null
 }
@@ -33,26 +33,26 @@ notify() {
   osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title (item 2 of argv)' -e 'end run' -- "$1" "$NAME" >/dev/null 2>&1 || true
 }
 
-# Todo lo que toca /Applications o target/pending va bajo un candado: el vigilante, el que
-# espera al cierre y una instalación a mano no se pisan.
+# Anything touching /Applications or target/pending runs under a lock so the watcher, the
+# quit-waiter, and a manual install never step on each other.
 locked() { mkdir -p "$PENDING_DIR"; lockf -k "$PENDING_DIR/.lock" "$SELF" --locked "$@"; }
 
 install_pending() {
   [ -d "$PENDING" ] || return $NOTHING
   is_open && return $OPEN
   local new="$DEST.new" old="$DEST.old"
-  # Errores comprobados a mano: llamada con `||`, `set -e` no actúa aquí dentro
+  # Errors are checked manually: called with `||`, so `set -e` does not apply inside here
   rm -rf "$new" "$old"
   mv "$PENDING" "$new" || return 1
-  # Se sustituye el bundle entero: si se reescribiera el binario en su sitio, macOS
-  # mataría la app al invalidarse su firma.
+  # Replace the entire bundle: overwriting the binary in place would cause macOS
+  # to kill the app once its signature becomes invalid.
   if [ -d "$DEST" ]; then mv "$DEST" "$old" || return 1; fi
   if ! mv "$new" "$DEST"; then
     [ -d "$old" ] && mv "$old" "$DEST"
     return 1
   fi
   rm -rf "$old"
-  # Que Finder, el Dock y Spotlight vean el icono y la versión nuevos
+  # Let Finder, the Dock, and Spotlight pick up the new icon and version
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DEST" >/dev/null 2>&1 || true
   echo "✓ Instalada en $DEST"
   return $INSTALLED
@@ -70,8 +70,8 @@ stage_and_install() {
 
 start_waiter() {
   if [ -f "$WAITER_PID" ] && kill -0 "$(cat "$WAITER_PID")" 2>/dev/null; then return 0; fi
-  # En su propia sesión (setsid): al cerrar Midterm se cierran sus terminales, y con ellas
-  # quien lanzó esto, justo cuando el que espera tiene que seguir vivo.
+  # Run in its own session (setsid): quitting Midterm closes its terminals and whoever
+  # launched this, right when the waiter needs to stay alive.
   nohup /usr/bin/python3 -I -c 'import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' \
     "$SELF" --wait >>"$PENDING_DIR/wait.log" 2>&1 </dev/null &
   echo $! >"$WAITER_PID"
@@ -90,8 +90,8 @@ wait_and_install() {
           echo "[$(date '+%F %T')] instalada al cerrar $NAME"
           notify "Nueva versión instalada: ya puedes abrir $NAME."
           return 0 ;;
-        "$OPEN") ;;            # se reabrió justo ahora: a seguir esperando
-        "$NOTHING") return 0 ;; # ya la instaló otro
+        "$OPEN") ;;            # reopened just now: keep waiting
+        "$NOTHING") return 0 ;; # already installed by another process
         *) echo "[$(date '+%F %T')] ✗ falló la instalación ($status)"; return 1 ;;
       esac
     fi

@@ -31,10 +31,10 @@ runs:
           sudo rm -rf ~/debs/partial ~/debs/lock
           sudo chown -R "$USER" ~/debs
         fi
-        # La máquina se tira al acabar: basta con extraerlos, sin reiniciar servicios ni índices.
+        # The runner is discarded afterward: unpacking is enough, without restarting services or updating indexes.
         for deb in ~/debs/*.deb; do
           dpkg-deb --fsys-tarfile "$deb" | sudo tar -x -C / --keep-directory-symlink
         done
         sudo ldconfig
-        # fontconfig se recompila si cambia la fecha de las bibliotecas del sistema.
+        # fontconfig recompiles if the system library timestamps change.
         sudo find "/usr/lib/$(uname -m)-linux-gnu" -mmin -60 -exec touch -h -d 2020-01-01 {} +

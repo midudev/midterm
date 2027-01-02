@@ -1,4 +1,4 @@
-//! CF_UNICODETEXT y CF_HDROP, sin cambiar el contenido al pegar una imagen.
+//! CF_UNICODETEXT and CF_HDROP, without altering clipboard contents when pasting an image.
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
@@ -16,13 +16,13 @@ const FILES: u32 = 15;
 struct Board;
 impl Board {
     fn open() -> Option<Self> {
-        // SAFETY: propietario del hilo actual; el guardia lo cierra en este mismo hilo.
+        // SAFETY: owned by the current thread; the guard closes it on this same thread.
         (unsafe { OpenClipboard(GetActiveWindow()) } != 0).then(|| Self)
     }
 }
 impl Drop for Board {
     fn drop(&mut self) {
-        // SAFETY: solo se construye con el portapapeles abierto.
+        // SAFETY: only constructed while the clipboard is open.
         unsafe {
             CloseClipboard();
         }
@@ -31,7 +31,7 @@ impl Drop for Board {
 
 pub fn text() -> Option<String> {
     let _board = Board::open()?;
-    // SAFETY: solo se lee la memoria dentro de GlobalSize, mientras está bloqueada.
+    // SAFETY: memory is only read within GlobalSize while locked.
     unsafe {
         let data = GetClipboardData(TEXT);
         if data.is_null() {
@@ -56,8 +56,8 @@ pub fn text() -> Option<String> {
 pub fn set(text: &str) {
     let Some(_board) = Board::open() else { return };
     let buf: Vec<_> = text.encode_utf16().chain([0]).collect();
-    // SAFETY: se transfiere memoria movible solo si SetClipboardData tiene éxito. En
-    // cualquier otro caso la memoria sigue siendo nuestra.
+    // SAFETY: movable memory ownership is transferred only if SetClipboardData succeeds.
+    // Otherwise the memory remains ours.
     unsafe {
         let data = GlobalAlloc(GMEM_MOVEABLE, buf.len() * 2);
         if data.is_null() {
@@ -77,8 +77,8 @@ pub fn set(text: &str) {
 
 pub fn files() -> Vec<PathBuf> {
     let Some(_board) = Board::open() else { return Vec::new() };
-    // SAFETY: HDROP lo conserva el portapapeles. La segunda consulta limita la escritura
-    // a la capacidad de la ruta calculada con la primera.
+    // SAFETY: HDROP remains owned by the clipboard. The second query bounds the write
+    // to the path capacity computed by the first.
     unsafe {
         let h = GetClipboardData(FILES);
         if h.is_null() {
@@ -100,6 +100,6 @@ pub fn files() -> Vec<PathBuf> {
 }
 
 pub fn image() -> bool {
-    // SAFETY: solo consulta formatos estándar CF_BITMAP, CF_DIB y CF_DIBV5.
+    // SAFETY: only queries standard formats CF_BITMAP, CF_DIB, and CF_DIBV5.
     [2, 8, 17].into_iter().any(|id| unsafe { IsClipboardFormatAvailable(id) != 0 })
 }

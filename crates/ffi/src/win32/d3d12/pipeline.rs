@@ -1,4 +1,4 @@
-//! Estado inmutable compartido por las ventanas del mismo hilo.
+//! Immutable state shared across windows on the same thread.
 use std::cell::RefCell;
 use std::mem::ManuallyDrop;
 use std::rc::{Rc, Weak};
@@ -14,7 +14,7 @@ use super::{FORMAT, SAMPLE};
 const SHADER: &[u8] = include_bytes!("../shader.hlsl");
 
 fn bytes(blob: &ID3DBlob) -> &[u8] {
-    // SAFETY: el bytecode de D3DCompile/Serialize no cambia y vive tanto como el blob.
+    // SAFETY: bytecode from D3DCompile/Serialize is immutable and lives as long as the blob.
     unsafe {
         let len = blob.GetBufferSize();
         let ptr = blob.GetBufferPointer().cast::<u8>();
@@ -27,7 +27,7 @@ fn bytes(blob: &ID3DBlob) -> &[u8] {
 
 fn compile(entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {
     let (mut code, mut diagnostic) = (None, None);
-    // SAFETY: el código procede del binario y ambos nombres son literales terminados en NUL.
+    // SAFETY: source comes from the binary and both names are NUL-terminated literals.
     let result = unsafe {
         D3DCompile(
             SHADER.as_ptr().cast(),
@@ -92,7 +92,7 @@ fn signature(device: &ID3D12Device) -> Result<ID3D12RootSignature> {
         pStaticSamplers: samplers.as_ptr(),
         Flags: D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT,
     };
-    // SAFETY: rangos, tablas y muestreadores siguen vivos hasta serializar la firma.
+    // SAFETY: ranges, tables, and samplers remain alive until the root signature is serialized.
     unsafe {
         let mut blob = None;
         D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut blob, None)?;
@@ -156,8 +156,8 @@ fn pipeline(device: &ID3D12Device, root: &ID3D12RootSignature, glyphs: bool) -> 
         RenderTargetWriteMask: D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8,
         ..Default::default()
     };
-    // SAFETY: se conservan ambos blobs y los atributos durante la llamada. Windows
-    // copia la firma; soltamos la referencia temporal incluso si falla la creación.
+    // SAFETY: both blobs and input elements stay alive for the call. Windows copies
+    // the root signature; release the temporary reference even if creation fails.
     unsafe {
         let state = device.CreateGraphicsPipelineState(&desc);
         ManuallyDrop::drop(&mut desc.pRootSignature);
@@ -173,7 +173,7 @@ pub(super) struct Shared {
     pub rects: ID3D12PipelineState,
     pub glyphs: ID3D12PipelineState,
     pub name: String,
-    /// Las superficies que lo usan.
+    /// Surfaces using this shared state.
     pub surfaces: super::Slots,
 }
 
@@ -183,9 +183,9 @@ thread_local! {
 }
 
 impl Shared {
-    /// Se ha retirado el dispositivo (controlador actualizado, GPU reiniciada): no vuelve.
+    /// The device has been removed (driver updated, GPU reset): it cannot recover.
     pub fn lost(&self) -> bool {
-        // SAFETY: dispositivo vivo; solo consulta su estado.
+        // SAFETY: live device; only querying its status.
         unsafe { self.device.GetDeviceRemovedReason() }.is_err()
     }
 
@@ -195,11 +195,11 @@ impl Shared {
             if !shared.lost() {
                 return Ok(shared);
             }
-            // Nadie ha dibujado desde que se perdió.
+            // Nobody has drawn since the device was lost.
             super::lose(&shared);
         }
-        // SAFETY: interfaces devueltas por DXGI. En modo normal no se elige un
-        // adaptador emulado; WARP sirve para las pruebas sin una GPU física.
+        // SAFETY: interfaces returned by DXGI. Normal mode skips software adapters;
+        // WARP is used for tests without a physical GPU.
         unsafe {
             let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
             let mut index = 0;

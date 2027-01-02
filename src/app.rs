@@ -1,4 +1,4 @@
-//! Ventana, eventos y estado de la aplicación.
+//! Window, events, and application state.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -62,7 +62,7 @@ mod windows;
 pub use windows::background;
 
 struct Gfx {
-    /// Compartida con el renderer en Linux (softbuffer la necesita mientras viva).
+    /// Shared with the renderer on Linux (softbuffer needs it while alive).
     window: std::sync::Arc<Window>,
     renderer: Renderer,
     last_frame: Instant,
@@ -80,14 +80,14 @@ impl Gfx {
 }
 
 struct Tab {
-    /// Sus paneles: el árbol y los que flotan (ver `layout::Root`).
+    /// Its panes: the tree and floating panes (see `layout::Root`).
     root: Root,
     focused: usize,
     activity: Option<bool>,
-    /// Panel ampliado (⇧⌘↩): llena la pestaña y los demás quedan en tiras a sus lados
-    /// (`Node::layout_maximized`). El árbol no cambia, así que al restaurar sale como estaba.
+    /// Maximized pane (⇧⌘↩): fills the tab while the others collapse into strips on its sides
+    /// (`Node::layout_maximized`). The tree is unchanged, so restoring returns it as it was.
     maximized: Option<usize>,
-    /// Identidad para animar la barra (`tabmotion`): no cambia aunque se abran o cierren otras.
+    /// Identity for animating the tab bar (`tabmotion`): stays constant as tabs open or close.
     uid: u64,
 }
 
@@ -111,18 +111,17 @@ struct Mouse {
     reporting: Option<(usize, u8)>,
     last_report: Option<(i32, usize)>,
     icon: CursorIcon,
-    /// Divisor que se está arrastrando: (índice, distancia del ratón al inicio de la línea).
+    /// Divider currently being dragged: (index, mouse offset from the start of the line).
     divider: Option<(usize, f32)>,
     last_divider_click: Option<(Instant, usize)>,
     last_card_click: Option<(Instant, usize)>,
-    /// Ruta de la salida sobre la que se ha pulsado: al soltar sin arrastrar, se abre.
+    /// Output path pressed on: opens on release without dragging.
     path_click: Option<(PathBuf, Option<usize>)>,
-    /// Dirección web de la salida sobre la que se ha pulsado: al soltar sin arrastrar, se abre
-    /// en el navegador del sistema.
+    /// Output URL pressed on: opens in the system browser on release without dragging.
     url_click: Option<String>,
-    /// Panel plegado (pestaña vertical) bajo el ratón.
+    /// Folded pane (vertical strip) under the mouse.
     folded: Option<usize>,
-    /// El ratón ha salido de la ventana (`pos` es donde estaba).
+    /// The mouse has left the window (`pos` is where it was).
     outside: bool,
 }
 
@@ -156,53 +155,53 @@ struct Layout {
     content: Rect,
     sizes: layout::Sizes,
     panes: Vec<(usize, Rect)>,
-    /// Paneles de `panes` plegados en una pestaña vertical.
+    /// Panes from `panes` folded into a vertical strip.
     folded: Vec<usize>,
     dividers: Vec<Divider>,
     bar: Option<TabBar>,
-    /// Paneles flotantes libres de la pestaña, de abajo arriba (su contenido también va en `panes`).
+    /// Free-floating panes in the tab, bottom to top (their contents are also in `panes`).
     floats: Vec<floatglue::FloatGeom>,
-    /// Tarjetas flotantes autoajustadas del lienzo (modo flotante por defecto).
+    /// Auto-fitted floating cards on the canvas (default floating mode).
     cards: Vec<floatglue::FloatGeom>,
 }
 
 impl Layout {
-    /// Dónde está el panel `id`, si se ve en esta pestaña.
+    /// Where pane `id` is located, if visible in this tab.
     fn rect_of(&self, id: usize) -> Option<Rect> {
         self.panes.iter().find(|(p, _)| *p == id).map(|(_, r)| *r)
     }
 }
 
-/// Tamaño mínimo de un panel al redimensionar (columnas, filas). Una columna más estrecha
-/// no se puede leer: se pliega en una pestaña vertical.
+/// Minimum pane size when resizing (columns, rows). Any narrower column is unreadable
+/// and folds into a vertical strip.
 const MIN_PANE: (f32, f32) = (12.0, 3.0);
-/// Cada cuánto se repinta el título de una cabecera mientras se desliza.
+/// How often a header title repaints while scrolling.
 const MARQUEE_FRAME: Duration = Duration::from_millis(16);
 
-/// Un botón que se enciende bajo el ratón (`App::hovers`).
+/// A button that highlights under the mouse (`App::hovers`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum HoverKey {
-    /// Los de arriba a la derecha: agentes, puertos, procesos y estadísticas.
+    /// Top-right buttons: agents, ports, processes, and stats.
     Bar(u8),
-    /// Uno de la cabecera de un panel.
+    /// One in a pane header.
     Card(usize, floatglue::FloatHit),
-    /// Uno del visor de `agent-browser`.
+    /// One in the `agent-browser` viewer.
     Pip(crate::webpip::Hit),
 }
-/// Lo que se ve el aviso breve de abajo (ver `toast_time`), y lo que tarda en entrar y en irse.
+/// Duration of the bottom toast notification (see `toast_time`), plus fade-in and fade-out times.
 const TOAST_FOR: Duration = Duration::from_millis(1800);
 const TOAST_MAX: Duration = Duration::from_secs(10);
 const TOAST_IN: Duration = Duration::from_millis(180);
 const TOAST_OUT: Duration = Duration::from_millis(240);
 
-/// El cursor que parpadea: si cambia o se mueve, el ciclo vuelve a empezar visible.
+/// The blinking caret: if it changes or moves, the blink cycle restarts visible.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Caret {
-    /// El de un panel del terminal, en esa celda.
+    /// Terminal pane cursor at this cell.
     Pane(usize, Point),
-    /// El del buscador de la barra lateral, tras tantos bytes de lo buscado.
+    /// Sidebar search caret, after this many bytes of the query.
     Sidebar(usize),
-    /// El del mensaje de una pantalla de inicio: en qué byte y cuánto texto hay.
+    /// Home screen prompt caret: byte offset and total text length.
     Home(usize, usize, usize),
 }
 
@@ -211,7 +210,7 @@ pub struct App {
     theme: Theme,
     cfg_mtime: Option<SystemTime>,
     startup_error: Option<String>,
-    /// Al arrancar con un TOML ilegible, no reemplazar la sesión que se omitió.
+    /// When starting with an unreadable TOML config, do not overwrite the skipped session.
     preserve_saved_session: bool,
     proxy: EventLoopProxy<UserEvent>,
     gfx: Option<Gfx>,
@@ -231,170 +230,168 @@ pub struct App {
     search: Option<Search>,
     palette: Option<Palette>,
     palette_scroll: usize,
-    /// Fila de la paleta bajo el ratón (posición en pantalla, no en los resultados).
+    /// Palette row under the mouse (screen position, not result index).
     palette_hover: Option<usize>,
-    /// Menú de historial (↑ en el prompt), lo último que se dibujó de él y la fila bajo el ratón.
+    /// History menu (↑ at the prompt), its last drawn layout, and hovered row.
     history: Option<HistoryMenu>,
     history_drawn: Option<history::Drawn>,
     history_hover: Option<usize>,
     history_wheel: f64,
-    /// Menú de ramas, abierto desde el chip de la rama del prompt (`app/branchglue.rs`).
+    /// Branch menu, opened from the prompt branch chip (`app/branchglue.rs`).
     branches: Option<crate::branches::BranchMenu>,
-    /// El chip del que cuelga el menú de ramas: sigue resaltado mientras está abierto.
+    /// Chip anchoring the branch menu: stays highlighted while it is open.
     branch_chip: Option<alacritty_terminal::term::cell::Hyperlink>,
     prefs: Option<Prefs>,
     prefs_wheel: f64,
-    /// La página del uso de los agentes (⇧⌘U, ver `statsglue`) de esta ventana.
+    /// Agent usage page (⇧⌘U, see `statsglue`) for this window.
     stats: Option<crate::stats::StatsView>,
-    /// El control remoto desde el móvil (`app/remoteglue.rs`).
+    /// Mobile remote control (`app/remoteglue.rs`).
     remote: remoteglue::RemoteState,
-    /// Actualizaciones de Midterm (`app/updateglue.rs`).
+    /// Midterm updates (`app/updateglue.rs`).
     update: updateglue::UpdateState,
-    /// La última lectura del uso (la comparten las ventanas, con su número) y la que está en marcha.
+    /// Latest usage snapshot (shared across windows with a revision number) and in-flight scan.
     stats_data: Option<(u64, std::sync::Arc<crate::stats::Data>)>,
     stats_progress: Option<std::sync::Arc<crate::stats::Progress>>,
-    /// Uso de los últimos 7 días por carpeta y agente (para ordenar las terminales de la barra lateral).
+    /// 7-day usage by directory and agent (used to sort terminals in the sidebar).
     sidebar_usage: crate::stats::WeekUsage,
     sidebar_usage_due: Option<Instant>,
     sidebar_usage_loading: bool,
-    /// Proyectos donde se ha usado un agente durante esta sesión (carpeta -> última marca temporal).
+    /// Projects where an agent was used during this session (directory -> latest timestamp).
     live_agent_projects: HashMap<PathBuf, u64>,
     preedit: Option<String>,
     hovered_block: Option<(usize, u64)>,
     hovered_link: Option<(usize, LinkHit)>,
     hovered_divider: Option<usize>,
-    /// Chip del prompt que se puede pulsar (rama o cambios) bajo el ratón, por panel.
+    /// Clickable prompt chip (branch or changes) under the mouse, per pane.
     hovered_chip: Option<(usize, alacritty_terminal::term::cell::Hyperlink)>,
-    /// Dirección web de la salida (o su botón) bajo el ratón (ver `urls`).
+    /// Output URL (or its button) under the mouse (see `urls`).
     url_hover: Option<crate::urls::Hover>,
-    /// El aviso breve de abajo: el texto, cuándo empezó a entrar y hasta cuándo se ve.
+    /// Bottom toast notification: text, fade-in start time, and expiry time.
     toast: Option<(String, Instant, Instant)>,
-    /// Modo directo: las últimas teclas pulsadas (ver `keycast`).
+    /// Stream mode: recently pressed keys (see `keycast`).
     keycast: crate::keycast::Keycast,
     keycast_drawn: Option<u64>,
     zoom: f32,
     initial_cwd: Option<PathBuf>,
-    /// Paneles inteligentes que se abren al arrancar (`--agents`, `--ports`, `--procs`).
+    /// Smart panels opened at startup (`--agents`, `--ports`, `--procs`).
     initial_panels: Vec<crate::smart::Kind>,
     frame: Frame,
     clipboard: Clipboard,
     layout: Layout,
     last_ime: Option<(i32, i32)>,
     last_title: String,
-    /// Ventana tapada del todo (minimizada, en otro escritorio…): no se anima nada.
+    /// Window is completely occluded (minimized, on another space…): pause all animations.
     occluded: bool,
-    /// Origen de los pasos del indicador de actividad y último paso dibujado.
+    /// Epoch for the activity spinner steps and last drawn step.
     spin_epoch: Instant,
-    /// Títulos de cabecera que se deslizan para leerlos enteros y cuándo toca el próximo frame.
+    /// Header titles scrolling to show their full text, and when the next frame is due.
     marquees: Vec<draw::Marquee>,
-    /// Títulos de las pestañas de espacios que se deslizan al pasar el ratón.
+    /// Space tab titles scrolling on hover.
     space_marquees: Vec<draw::Marquee>,
-    /// Lo que se mueve en la barra de espacios (ver `tabmotion`).
+    /// Motion state in the space bar (see `tabmotion`).
     space_motion: crate::tabmotion::TabMotion,
     marquee_wake: Option<Instant>,
-    /// Parpadeo del cursor: última actividad (escribir, moverse el cursor…), qué cursor
-    /// parpadea (`Caret`) y la opacidad con que se dibujó en el último frame.
+    /// Cursor blink: last activity (typing, cursor move…), which caret blinks (`Caret`),
+    /// and the opacity drawn in the last frame.
     blink_epoch: Instant,
     blink_at: Option<Caret>,
-    /// El último frame le pasó el parpadeo del cursor a Core Animation (ver `blink`).
+    /// Whether the last frame delegated cursor blinking to Core Animation (see `blink`).
     blink_drawn: bool,
-    /// Fundido del primer prompt de los paneles visibles: paso dibujado en el último frame.
+    /// Fade-in of the first prompt in visible panes: step drawn in the last frame.
     fade_drawn: Option<u64>,
-    /// Barras de desplazamiento de los paneles visibles: paso dibujado en el último frame.
+    /// Scrollbars of visible panes: step drawn in the last frame.
     scrollbar_drawn: Option<u64>,
     exit: bool,
-    /// Por qué no se salió la última vez que se pidió (algo editado que no se puede guardar).
+    /// Reason the last exit request was refused (unsaved edits that could not be saved).
     exit_refused: Option<String>,
-    /// Panel de cambios (git diff), si está abierto.
+    /// Changes panel (git diff), if open.
     diff: Option<crate::diffview::DiffView>,
     file_panel: Option<crate::diffview::DiffView>,
-    /// Vista previa del fichero bajo el ratón.
+    /// Preview of the file under the mouse.
     peek: crate::peek::Peeker,
-    /// Las demás ventanas (la actual vive en los campos de arriba) y las que hay que abrir.
+    /// Other windows (the current one lives in the fields above) and windows queued to open.
     others: Vec<windows::Win>,
-    /// El panel que tiene el foco (ver `report_focus`), de todas las ventanas.
+    /// Currently focused pane (see `report_focus`) across all windows.
     focus_pane: Option<usize>,
     new_windows: Vec<windows::NewWindow>,
-    /// Orden en que se activan las ventanas: `stamp` es el de esta.
+    /// Window activation order: `stamp` belongs to the current window.
     stamp_seq: u64,
-    /// La sesión se guarda sola cada poco (ver `sessionglue::Autosave`).
+    /// Session autosaves periodically (see `sessionglue::Autosave`).
     autosave: sessionglue::Autosave,
     stamp: u64,
-    /// Paneles inteligentes (agentes, puertos y procesos): hojas del árbol de paneles como los terminales,
-    /// de todas las ventanas (una pestaña se puede llevar a otra).
+    /// Smart panels (agents, ports, and processes): tree leaves just like terminals,
+    /// shared across all windows (a tab can move between windows).
     smart: HashMap<usize, crate::smart::SmartPane>,
-    /// Puertos en escucha (los lee otro hilo mientras se ve su panel).
+    /// Listening ports (polled on a background thread while the panel is visible).
     ports: smartglue::PortsState,
-    /// Procesos (también los lee otro hilo mientras se ve su panel).
+    /// Processes (also polled on a background thread while the panel is visible).
     procs: procglue::ProcsState,
-    /// Avisos de agentes dentro de la ventana enfocada, dónde se dibujaron y el que está bajo el ratón.
+    /// Agent notices inside the focused window, where they were drawn, and the hovered one.
     notices: Vec<crate::smart::Notice>,
-    /// Último permiso respondido por panel (clave, `last_output`, instante) para evitar dobles Enter.
+    /// Last answered permission per pane (key, `last_output`, instant) to avoid double Enter.
     answered_permissions: HashMap<usize, (String, Option<Instant>, Instant)>,
-    /// Versiones nuevas de los agentes que aún no se han enseñado (llegaron con midterm detrás).
+    /// Newly released agent versions not yet shown (arrived while midterm was in the background).
     news: Vec<crate::updates::Updated>,
     notices_drawn: Vec<crate::smart::NoticeHit>,
     notice_hover: Option<(usize, crate::smart::NoticePart)>,
-    /// Panel inteligente bajo el ratón.
+    /// Smart panel under the mouse.
     smart_hover: Option<usize>,
-    /// Último repintado del panel de agentes para poner al día sus duraciones (de cada ventana).
+    /// Last repaint of the agents panel to refresh elapsed durations (per window).
     smart_tick: Option<Instant>,
-    /// Destello del panel al que se acaba de ir (desde el panel de agentes, un aviso o ⌘J).
+    /// Highlight flash on the pane just jumped to (from the agents panel, a notice, or ⌘J).
     flash: Option<(usize, Instant)>,
-    /// Transición de la distribución de la pestaña en curso (ver `motion`).
+    /// Layout transition for the current tab (see `motion`).
     layout_anim: Option<motion::LayoutAnim>,
-    /// Cambiando de espacio (ver `motion::SpaceAnim`).
+    /// Switching spaces (see `motion::SpaceAnim`).
     space_anim: Option<motion::SpaceAnim>,
-    /// Abriendo o cerrando la barra lateral (ver `motion::SideAnim`).
+    /// Opening or closing the sidebar (see `motion::SideAnim`).
     side_anim: Option<motion::SideAnim>,
-    /// La pantalla de inicio que se acaba de quitar de un panel, mientras se funde sobre lo que
-    /// había debajo (`leave_home`).
-    /// La pantalla de inicio que se funde (`leave_home`): panel, pantalla, desde cuándo y si iba
-    /// sin tarjeta (sola en su espacio, a todo lo ancho).
+    /// Home screen fading out over what is underneath (`leave_home`): pane, home state,
+    /// start instant, and whether it was cardless (alone in its space, full-width).
     home_leaving: Option<(usize, crate::home::Home, Instant, bool)>,
-    /// Los botones bajo el ratón se encienden y se apagan con un fundido.
+    /// Buttons fade in and out when hovered.
     hovers: crate::anim::Hover<HoverKey>,
-    /// Paneles recién cerrados que se dibujan mientras se van (`motion::Dying`).
+    /// Recently closed panes drawn while animating out (`motion::Dying`).
     dying: Vec<motion::Dying>,
-    /// `animate_layout` ha apuntado cómo se veía todo y falta ver qué cambia en `relayout`.
+    /// `animate_layout` recorded the previous layout and is waiting for `relayout` to see what changed.
     layout_anim_pending: bool,
-    /// Panel flotante que se mueve o se redimensiona, y la parte de uno bajo el ratón.
+    /// Floating pane being moved or resized, and the hovered region of one.
     float_drag: Option<floatglue::FloatDrag>,
     float_hover: Option<(usize, floatglue::FloatHit)>,
-    /// Barra lateral de agentes (ver `crate::sidebar`).
+    /// Agents sidebar (see `crate::sidebar`).
     sidebar: crate::sidebar::Sidebar,
     account_usage: crate::usage::Monitor,
-    /// Conversaciones archivadas desde la barra lateral (de todas las ventanas).
+    /// Conversations archived from the sidebar (across all windows).
     archive: crate::archive::Archive,
-    /// Lo cerrado a mano que se puede deshacer (⌘Z, ver `reopenglue`), de todas las ventanas.
+    /// Manually closed items that can be reopened (⌘Z, see `reopenglue`), across all windows.
     closed: reopenglue::Closed,
-    /// Cola de prompts pendientes por panel (hasta 3 mensajes que se envían al terminar cada turno).
+    /// Pending prompt queue per pane (up to 3 messages sent as each turn completes).
     queue: crate::queue::PromptQueue,
-    /// Panel en el que se ha frenado un mensaje por si el agente preguntaba algo (ver `prompt_agent`).
+    /// Pane where a message was held back in case the agent was asking a question (see `prompt_agent`).
     prompt_doubt: Option<(usize, Instant)>,
-    /// Pantallas de inicio (ver `crate::home`), por el terminal que tapan, de todas las ventanas.
+    /// Home screens (see `crate::home`), keyed by the terminal they cover, across all windows.
     homes: HashMap<usize, crate::home::Home>,
-    /// Órdenes de agentes que esperan al primer prompt de su shell (ver `homeglue`).
+    /// Agent commands waiting for their shell's first prompt (see `homeglue`).
     home_pending: HashMap<usize, (Vec<u8>, Instant)>,
-    /// Modelos ya cargados en esta sesión y agentes que se están consultando ahora mismo.
+    /// Models already loaded in this session and agents currently being queried.
     home_models: HashMap<crate::agents::Agent, Vec<crate::models::ModelOption>>,
     home_models_fetching: std::collections::HashSet<crate::agents::Agent>,
     home_models_fetched: std::collections::HashSet<crate::agents::Agent>,
-    /// El dictado por voz en marcha (de una pantalla de inicio), si lo hay.
+    /// Active voice dictation (from a home screen), if any.
     voice: Option<crate::voice::Voice>,
-    /// Paneles de navegador (ver `webglue`), de todas las ventanas.
+    /// Browser panes (see `webglue`), across all windows.
     webs: HashMap<usize, crate::webpane::WebPane>,
-    /// Visores flotantes PiP de `agent-browser`, de todas las ventanas.
+    /// Floating PiP viewers for `agent-browser`, across all windows.
     web_pips: HashMap<usize, crate::webpip::WebPip>,
-    /// Servidores de los terminales que se abren solos en un navegador.
+    /// Terminal servers auto-opened in a browser.
     web_auto: webglue::AutoState,
-    /// Navegador bajo el ratón.
+    /// Browser pane under the mouse.
     web_hover: Option<usize>,
 }
 
-/// La misma rejilla al crear el PTY y al redimensionarlo.
-/// Lo que se ve un aviso: los cortos, `TOAST_FOR`; los largos (una ruta, un error), lo que se tarda en
-/// leerlos.
+/// Same grid calculation when spawning and resizing the PTY.
+/// How long a toast stays visible: `TOAST_FOR` for short ones; longer ones (paths, errors)
+/// scale with reading time.
 fn toast_time(text: &str) -> Duration {
     let extra = text.chars().count().saturating_sub(40) as u32;
     (TOAST_FOR + Duration::from_millis(50) * extra).min(TOAST_MAX)
@@ -418,28 +415,28 @@ fn cursor_shape(cfg: &Config) -> CursorShape {
     }
 }
 
-/// Nombre del panel: su carpeta («~/Dev»), el comando en marcha y, si lo ha puesto, el título del
-/// programa: «~/Dev · vim notas.md». Con un agente, solo el tema de lo que le has pedido
-/// («Arreglar tests») o, antes de tenerlo, su nombre («Claude Code»).
+/// Pane label: its directory ("~/Dev"), running command, and program title if set:
+/// "~/Dev · vim notes.md". With an agent, only the topic of the request
+/// ("Fix tests") or, before one is set, its name ("Claude Code").
 fn pane_label(p: &Pane) -> String {
     let (path, cmd, title, agent) = label_parts(p);
     compose_label(path, cmd.as_deref(), title, agent.as_deref())
 }
 
-/// El tema del panel, si el programa ha puesto uno que diga algo (Claude Code resume lo que le
-/// has pedido): lo mismo que añade el título a la pestaña.
+/// Pane topic if the program set a meaningful title (Claude Code summarizes your request):
+/// the same title appended to the tab.
 fn pane_topic(p: &Pane) -> Option<String> {
     let (path, cmd, title, agent) = label_parts(p);
     let cmd = cmd.as_deref().map(one_line).filter(|c| !c.is_empty());
     useful_title(path, cmd.as_deref(), title, agent.as_deref()).map(str::to_string)
 }
 
-/// Lo que forma el nombre del panel: carpeta, comando en marcha, título del programa y agente.
+/// Components of a pane label: directory, running command, program title, and agent.
 fn label_parts(p: &Pane) -> (&str, Option<String>, Option<&str>, Option<String>) {
     let (integration, running, app) = p.label_meta();
     let title = p.title.as_deref().filter(|t| !t.is_empty());
     let (cmd, title) = match running {
-        // Con la integración, el título solo vale mientras siga en marcha lo que lo puso.
+        // With shell integration, the title only applies while the command that set it is running.
         Some((block, cmd)) if integration => (cmd, title.filter(|_| p.title_block == Some(block))),
         _ if integration => (None, None),
         _ => (None, title),
@@ -447,21 +444,21 @@ fn label_parts(p: &Pane) -> (&str, Option<String>, Option<&str>, Option<String>)
     let agent =
         app.as_deref().map(crate::agentstatus::display_name).or_else(|| p.agent.map(crate::agentstatus::agent_name));
     let path = if p.cwd_path.is_empty() { &p.shell_name } else { &p.cwd_path };
-    // Claude Code tras `/goal` y Antigravity no ponen el resumen en el título: se usa el suyo.
+    // Claude Code after `/goal` and Antigravity do not put the summary in the title: use theirs.
     let cmd_line = cmd.as_deref().map(one_line).filter(|c| !c.is_empty());
     let generic = useful_title(path, cmd_line.as_deref(), title, agent.as_deref()).is_none();
     let title = p.goal.goal().filter(|_| generic && agent.is_some()).or(title);
     (path, cmd, title, agent)
 }
 
-/// Un comando de varias líneas, en una.
+/// Collapses a multi-line command into a single line.
 fn one_line(c: &str) -> String {
     c.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Une carpeta, comando y título con « · », sin el título si no añade nada (`useful_title`).
-/// Con un agente (su logo y su estado ya se ven al lado), solo lo que hace: el resumen que ha
-/// puesto de título o, mientras no lo tiene, su nombre.
+/// Joins directory, command, and title with " · ", omitting the title if redundant (`useful_title`).
+/// With an agent (its logo and status are already shown beside it), shows only what it is doing:
+/// the summary title or, until set, its name.
 fn compose_label(path: &str, cmd: Option<&str>, title: Option<&str>, agent: Option<&str>) -> String {
     let cmd = cmd.map(one_line).filter(|c| !c.is_empty());
     if let Some(a) = agent {
@@ -479,8 +476,8 @@ fn compose_label(path: &str, cmd: Option<&str>, title: Option<&str>, agent: Opti
     label
 }
 
-/// El título, si añade algo: no es el nombre del agente («Claude Code» antes del primer mensaje)
-/// ni repite la carpeta o el comando (`cmd`, ya en una línea).
+/// Returns the title if it adds information: not just the agent name ("Claude Code" before the
+/// first message) and not repeating the directory or command (`cmd`, already single-line).
 fn useful_title<'a>(path: &str, cmd: Option<&str>, title: Option<&'a str>, agent: Option<&str>) -> Option<&'a str> {
     let t = title.map(str::trim).filter(|t| !t.is_empty())?;
     let same = |x: &str| x.eq_ignore_ascii_case(t);
@@ -620,9 +617,9 @@ impl App {
         }
     }
 
-    // ───────────────────────── Inicialización ─────────────────────────
+    // ───────────────────────── Initialization ─────────────────────────
 
-    /// `size`: tamaño del contenido y `pos`: esquina superior izquierda, en puntos.
+    /// `size`: content size and `pos`: top-left corner, in points.
     fn init_gfx(
         &self,
         el: &ActiveEventLoop,
@@ -641,7 +638,7 @@ impl App {
         }
         attrs = native::window_attrs(attrs, &self.cfg);
 
-        // Sin animaciones, se crea oculta para quitarle antes el zoom con que macOS la abre.
+        // With animations off, create hidden first to suppress macOS's zoom-in open animation.
         let still = crate::anim::off();
         if still {
             attrs = attrs.with_visible(false);
@@ -651,14 +648,14 @@ impl App {
             windows::set_window_animation(&window);
             windows::show_window(&window, !background());
         }
-        // Con «Las pantallas tienen espacios independientes», macOS abre la ventana en el
-        // escritorio de la pantalla activa (la del ratón) y la mueve a esa pantalla aunque se haya
-        // pedido otra. Ya abierta, se vuelve a poner donde tocaba (y pasa al escritorio de allí).
+        // With "Displays have separate Spaces", macOS opens the window on the active display's
+        // space (where the mouse is) and moves it there even when another was requested. Once
+        // open, reposition it where requested (moving it to that display's space).
         if let Some(p) = pos {
             window.set_outer_position(p);
         }
         windows::keep_window_still(&window);
-        // En Linux el portapapeles va con la conexión de las ventanas (Wayland o X11).
+        // On Linux, the clipboard is bound to the windowing connection (Wayland or X11).
         self.clipboard.attach(el);
         let renderer = Renderer::new(&window).map_err(|e| i18n::tf(S::RendererFailed, &[&e]))?;
         let scale = window.scale_factor() as f32;
@@ -671,8 +668,8 @@ impl App {
         (self.cfg.text_size() + self.zoom).clamp(6.0, 72.0)
     }
 
-    /// Empieza a cargar en otro hilo las fuentes de la primera ventana (ver `font::preload`):
-    /// las de la configuración, sin zoom, a la escala de la pantalla principal.
+    /// Preloads fonts for the first window on a background thread (see `font::preload`):
+    /// configured fonts, no zoom, at the main display's scale factor.
     pub fn preload_fonts() {
         crate::font::preload(|| {
             let cfg = Config::load().0;
@@ -681,7 +678,7 @@ impl App {
         });
     }
 
-    // ───────────────────────── Utilidades ─────────────────────────
+    // ───────────────────────── Utilities ─────────────────────────
 
     fn redraw(&self) {
         if let Some(g) = &self.gfx {
@@ -689,9 +686,9 @@ impl App {
         }
     }
 
-    /// `request_redraw` despierta el bucle de eventos aunque tenga un WaitUntil. Para
-    /// animaciones se comparte un plazo por ventana. El teclado, el ratón y el PTY siguen
-    /// pidiendo su frame al instante. El último paso se pinta aunque ya haya acabado la curva.
+    /// `request_redraw` wakes the event loop even during WaitUntil. Animations share one
+    /// deadline per window. Keyboard, mouse, and PTY still request immediate frames.
+    /// The final step is painted even after the easing curve finishes.
     fn animate_after(&mut self, interval: Duration) {
         if let Some(g) = self.gfx.as_mut().filter(|_| !self.occluded) {
             let at = g.last_frame + interval;
@@ -701,7 +698,7 @@ impl App {
 
     fn toast(&mut self, text: impl Into<String>) {
         let now = Instant::now();
-        // Si ya se ve uno, el nuevo ocupa su sitio sin volver a entrar.
+        // If one is already visible, replace it in place without re-entering.
         let shown = self.toast_presence(now).is_some_and(|k| k > 0.5);
         let born = if shown { now.checked_sub(TOAST_IN).unwrap_or(now) } else { now };
         let text = text.into();
@@ -710,7 +707,7 @@ impl App {
         self.redraw();
     }
 
-    /// Cuánto se ve el aviso breve (0 a 1): entra rápido y se va fundiéndose.
+    /// Visibility of the toast notification (0 to 1): enters quickly and fades out.
     fn toast_presence(&self, now: Instant) -> Option<f32> {
         let (_, born, until) = self.toast.as_ref()?;
         if crate::anim::off() {
@@ -726,21 +723,21 @@ impl App {
         self.tabs.get(self.active).map(|t| t.focused)
     }
 
-    /// El espacio activo solo tiene la pantalla de inicio (sin marcos de tarjeta alrededor).
+    /// Whether the active space only contains the home screen (without card chrome).
     pub(super) fn active_is_home(&self) -> bool {
         self.tabs.get(self.active).is_some_and(|tab| {
             tab.root.floats.is_empty() && matches!(tab.root.tree, Node::Leaf { id, .. } if self.homes.contains_key(&id))
         })
     }
 
-    /// La pantalla de inicio está sola en la ventana (un único espacio en inicio): se enseña
-    /// limpia a toda ventana, ocultando la franja superior hasta acercar el ratón.
+    /// Home screen is alone in the window (single space on home): shown cleanly across the
+    /// full window, hiding the top bar until the mouse approaches.
     pub(super) fn bare_home(&self) -> bool {
         self.tabs.len() == 1 && self.active_is_home()
     }
 
-    /// Si se enseñan los espacios y botones discretos de la franja superior: siempre con tarjetas
-    /// abiertas, varios espacios o control remoto activo. En inicio, al acercar el ratón arriba.
+    /// Whether to show spaces and subtle top-bar buttons: always when cards are open, with
+    /// multiple spaces, or with remote control active. On home, when hovering near the top.
     pub(super) fn show_top_tools(&self) -> bool {
         if self.remote.link.is_some() || !self.bare_home() {
             return true;
@@ -800,11 +797,10 @@ impl App {
         self.spin_epoch.elapsed().as_millis() as u64 / draw::SPINNER_STEP_MS
     }
 
-    /// El cursor que ahora debe parpadear: el del panel con el foco, visible en pantalla y
-    /// recibiendo el teclado (sin buscador ni paleta delante y sin componer con el IME), el del
-    /// mensaje si el panel es una pantalla de inicio, o el del buscador de la barra lateral si
-    /// es ella quien lo recibe. Con Preferencias abiertas sí
-    /// parpadea, para ver el cambio al momento.
+    /// The caret that should blink now: the focused terminal pane's cursor when visible and
+    /// receiving keyboard input (no search, palette, or IME preedit), the home screen prompt
+    /// caret, or the sidebar search caret when focused. It keeps blinking while Preferences
+    /// is open so changes are visible immediately.
     fn blinking_cursor(&self) -> Option<Caret> {
         let overlay = self.search.is_some() || self.palette.is_some() || self.preedit.is_some();
         if !self.cfg.cursor_blink || !self.focused || self.occluded || overlay {
@@ -829,8 +825,8 @@ impl App {
         (blinks && on_screen).then_some(Caret::Pane(id, point))
     }
 
-    /// Milisegundos de parpadeo del cursor, o `None` si ahora no parpadea. Si el cursor se ha
-    /// movido o es otro, el ciclo vuelve a empezar visible.
+    /// Cursor blink elapsed milliseconds, or `None` if not blinking. Resets to visible
+    /// whenever the caret moves or changes.
     fn blink_ms(&mut self) -> Option<u64> {
         let at = self.blinking_cursor();
         if at != self.blink_at {
@@ -855,15 +851,15 @@ impl App {
             }
             p.write(bytes);
         }
-        // Al escribir, el cursor se queda visible. Solo hace falta repintar ya si hemos vuelto
-        // abajo o si Core Animation llevaba el parpadeo; si no, el eco del PTY traerá el frame.
+        // Keep the cursor solid while typing. Only force an immediate redraw if we scrolled
+        // back to the bottom or Core Animation was driving the blink; otherwise PTY echo repaints.
         self.blink_epoch = Instant::now();
         if scrolled || self.blink_drawn {
             self.redraw();
         }
     }
 
-    /// Arranca las comprobaciones de versiones de Midterm y de los agentes.
+    /// Starts version update checks for Midterm and agents.
     pub fn start_updates(&mut self) {
         self.start_app_updates();
         crate::updates::start(self.proxy.clone(), self.cfg.update_agents);
@@ -876,7 +872,7 @@ impl App {
         }
     }
 
-    // ───────────────────────── Paneles y pestañas ─────────────────────────
+    // ───────────────────────── Panes and tabs ─────────────────────────
 
     fn relayout(&mut self) {
         let x0 = self.sidebar_width();
@@ -968,7 +964,7 @@ impl App {
                 }
                 p.done_folded = None;
                 let dims = grid_dims(*r, pad, cell);
-                // Ajustado a la pantalla de un móvil: se queda así hasta que lo suelte.
+                // Sized for a mobile screen: keep it locked until released.
                 if self.remote.holds(*id, dims) {
                     continue;
                 }
@@ -991,8 +987,8 @@ impl App {
         self.settle_layout_anim();
     }
 
-    /// Medidas para repartir las tarjetas, en píxeles: hueco entre tarjetas, ancho de una plegada y
-    /// lo mínimo que mide una abierta.
+    /// Card layout metrics in pixels: gap between cards, folded strip width, and minimum
+    /// open card dimensions.
     fn sizes(&self) -> layout::Sizes {
         let Some(g) = self.gfx.as_ref() else { return layout::Sizes::default() };
         let pad = self.cfg.grid_pad(g.scale);
@@ -1015,7 +1011,7 @@ impl App {
         }
     }
 
-    /// Divisor bajo el ratón, con un margen para que sea fácil de agarrar.
+    /// Divider under the mouse, with hit tolerance for easy grabbing.
     fn divider_at(&self, x: f32, y: f32) -> Option<Divider> {
         let scale = self.gfx.as_ref()?.scale;
         if self.float_at(x, y).is_some() {
@@ -1049,7 +1045,7 @@ impl App {
         }
     }
 
-    /// ⌃⌘ + flechas: mueve el borde del panel enfocado en esa dirección.
+    /// ⌃⌘ + arrows: moves the edge of the focused pane in that direction.
     fn resize_focused(&mut self, dir: Dir) {
         if self.maximized_here().is_some() {
             return;
@@ -1067,14 +1063,14 @@ impl App {
         }
     }
 
-    /// Tras mover un divisor, que puede haber plegado o abierto paneles (`relayout` se ocupa
-    /// de que el foco y lo que flota sobre un panel no se queden en uno plegado).
+    /// Called after moving a divider that may have folded or unfolded panes (`relayout` ensures
+    /// focus and overlays do not stay on a folded pane).
     fn folds_changed(&mut self) {
         self.relayout();
         self.redraw();
     }
 
-    /// Abre el panel si está plegado, a un tamaño legible repartido con el resto de su fila.
+    /// Unfolds the pane if folded, restoring it to a readable width shared with its row.
     fn unfold_pane(&mut self, id: usize) -> bool {
         if self.maximize_switch(id) {
             return true;
@@ -1082,7 +1078,7 @@ impl App {
         if !self.tabs.get_mut(self.active).is_some_and(|t| t.root.unfold(id)) {
             return false;
         }
-        // Apunta lo que se ve (`self.layout`, aún sin el cambio del árbol) para animarlo.
+        // Snapshot current visuals (`self.layout`, before the tree change) for animation.
         self.animate_layout();
         self.mouse.folded = None;
         self.relayout();
@@ -1137,7 +1133,7 @@ impl App {
         self.redraw();
     }
 
-    /// Área de contenido (debajo de la franja superior).
+    /// Content area below the top bar.
     fn content_rect(&self) -> Option<Rect> {
         let g = self.gfx.as_ref()?;
         let size = g.window.inner_size();
@@ -1161,7 +1157,7 @@ impl App {
         }
     }
 
-    /// Filas y columnas que caben en un rectángulo, para un terminal nuevo.
+    /// Rows and columns that fit in a rectangle, for a new terminal.
     fn dims_for(&self, r: Rect) -> Dims {
         let Some(g) = self.gfx.as_ref() else { return Dims { cols: 80, rows: 24 } };
         grid_dims(r, self.cfg.grid_pad(g.scale), (g.fonts.cell_w, g.fonts.cell_h))
@@ -1174,7 +1170,7 @@ impl App {
         self.spawn_pane_as(id, cwd, dims, None).then_some(id)
     }
 
-    /// Abre el terminal `id`; `restore`: lo que tenía en la sesión anterior (ver `sessionglue`).
+    /// Spawns terminal `id`; `restore` holds state from the previous session (see `sessionglue`).
     fn spawn_pane_as(
         &mut self,
         id: usize,
@@ -1257,19 +1253,19 @@ impl App {
 
     fn split(&mut self, horizontal: bool) {
         let Some(mut cur) = self.focused_id() else { return };
-        // Desde uno que flota, el panel nuevo va al mosaico, junto al último.
+        // From a floating pane, add the new pane to the tiled tree next to the last one.
         if let Some(t) = self.tabs.get(self.active).filter(|t| t.root.float(cur).is_some()) {
             let mut ids = Vec::new();
             t.root.tree.panes(&mut ids);
             cur = *ids.last().unwrap_or(&cur);
         }
-        // Al dividir se restaura la ampliada: el panel nuevo va a su lado, a la vista.
+        // Splitting restores the maximized pane so the new pane appears beside it.
         if let Some(t) = self.tabs.get_mut(self.active) {
             t.maximized = None;
         }
         let cwd = self.panes.get(&cur).or_else(|| self.term_pane()).and_then(|p| p.cwd());
-        // Tamaño que tendrá el panel nuevo una vez repartida la fila, para que la shell
-        // arranque ya con sus dimensiones y no tenga que redibujar el prompt.
+        // Predict the new pane's final size after splitting so the shell spawns at the right
+        // dimensions and does not have to redraw the prompt.
         let dims = if self.layout.panes.iter().any(|(id, _)| *id == cur) {
             const PREVIEW: usize = usize::MAX;
             let mut preview = self.tabs[self.active].root.clone();
@@ -1332,19 +1328,19 @@ impl App {
         self.notices.retain(|n| n.pane != id && n.clipboard_pane() != Some(id));
         self.queue.clear_pane(id);
         self.close_orphan_tab();
-        // Cerrar la última tarjeta devuelve a la pantalla inicial limpia (cerrar desde ella sí
-        // cierra la ventana en `reap_windows`).
+        // Closing the last card returns to a clean home screen (closing from home closes the
+        // window in `reap_windows`).
         if self.tabs.is_empty() && !was_bare_home && homeglue::at_start() {
             self.new_home_tab(last_cwd);
             return;
         }
-        // Una ventana sin paneles se cierra en `reap_windows`.
+        // A window with no panes left is closed in `reap_windows`.
         if !self.tabs.is_empty() {
             self.structure_changed();
         }
     }
 
-    /// Los agentes en marcha del lienzo se archivan antes (ver `archive_on_close`).
+    /// Active agents on the canvas are archived first (see `archive_on_close`).
     fn close_tab(&mut self, ti: usize) {
         if ti >= self.tabs.len() {
             return;
@@ -1353,8 +1349,8 @@ impl App {
         self.tabs[ti].root.panes(&mut ids);
         self.archive_on_close(&ids);
         if ti == self.active && self.tabs.len() > 1 {
-            // Entra el de al lado: el de la derecha (que pasa a ocupar su sitio) o el anterior,
-            // y lo que se cierra se va como al cambiar de espacio.
+            // Slide in the neighboring space (right, taking its slot, or previous) while the
+            // closed one animates out as on a space switch.
             self.animate_space(if ti + 1 < self.tabs.len() { ti + 1 } else { ti - 1 });
             if self.space_anim.is_some() {
                 for &id in &ids {
@@ -1383,10 +1379,10 @@ impl App {
         }
     }
 
-    /// Si está plegado, además lo abre.
+    /// Focuses the pane, unfolding it first if folded.
     fn focus_pane(&mut self, id: usize) {
         self.sidebar.blur();
-        // El foco antes de abrirlo: si al abrirlo no cabe todo, se pliega otra columna, no esta.
+        // Set focus before unfolding so if space is tight, another column folds instead of this one.
         let prev = self
             .tabs
             .get_mut(self.active)
@@ -1414,7 +1410,7 @@ impl App {
         let Some(t) = self.tabs.get(self.active) else { return };
         let mut ids = Vec::new();
         t.root.panes(&mut ids);
-        // Los plegados (y las píldoras) se saltan: se abren con un clic o con ⌘⌥ + flechas.
+        // Folded panes (and pills) are skipped: open them via click or ⌘⌥ + arrows.
         ids.retain(|&id| id == t.focused || (!t.root.is_folded(id) && t.root.float(id).is_none_or(|f| !f.pill)));
         if let Some(i) = ids.iter().position(|&x| x == t.focused) {
             let n = ids.len() as i32;
@@ -1435,7 +1431,7 @@ impl App {
         }
     }
 
-    // ───────────────────────── Acciones ─────────────────────────
+    // ───────────────────────── Actions ─────────────────────────
 
     fn do_action(&mut self, a: Action) {
         match a {
@@ -1583,8 +1579,8 @@ impl App {
             MenuAction::CloseWindow => self.close_window(),
 
             MenuAction::Undo => {
-                // Editando en el panel de cambios, deshace lo escrito; si no, el último cierre, pero
-                // solo con el ratón sobre las pestañas (ver `reopenglue::undo_close`).
+                // When editing in the changes panel, undo text edits; otherwise undo the last
+                // close, but only when the mouse is over the tabs (see `reopenglue::undo_close`).
                 if self.active_reader().is_none_or(|d| !(d.focused && d.editing())) {
                     self.undo_close();
                 } else if let Some(i) = self
@@ -1774,7 +1770,7 @@ impl App {
         self.redraw();
     }
 
-    /// Panel con un agente en marcha en la pestaña activa, o el primer terminal de la pestaña.
+    /// Pane running an agent in the active tab, or the tab's first terminal.
     pub(super) fn agent_pane_in_active_tab(&self) -> Option<usize> {
         let tab = self.tabs.get(self.active)?;
         let mut ids = Vec::new();
@@ -1785,9 +1781,9 @@ impl App {
             .or_else(|| ids.into_iter().find(|id| self.panes.contains_key(id)))
     }
 
-    /// El primer panel de la pestaña activa con un agente en marcha. Para lo que se manda solo y
-    /// con Enter (la revisión del diff, «Apunta y pide»): en una shell, un `ssh` o un REPL esas
-    /// líneas se ejecutarían como órdenes.
+    /// First pane in the active tab running an agent. Used for auto-submitted prompts with
+    /// Enter (diff review, "Point & ask"): in a shell, `ssh`, or REPL those lines would
+    /// execute as commands.
     pub(super) fn agent_in_active_tab(&self) -> Option<usize> {
         let tab = self.tabs.get(self.active)?;
         let mut ids = Vec::new();
@@ -1795,28 +1791,26 @@ impl App {
         ids.into_iter().find(|id| self.panes.get(id).is_some_and(|p| p.agent.is_some()))
     }
 
-    /// Un evento del emulador del panel `pid`.
+    /// Handles a terminal emulator event for pane `pid`.
     fn term_event(&mut self, pid: usize, e: TermEvent) {
         let Some(p) = self.panes.get_mut(&pid) else { return };
         match e {
             TermEvent::Title(t) => {
-                // Los agentes animan el principio del título mientras trabajan: sin él,
-                // solo hay que repintar cuando cambia lo que dice.
+                // Agents animate the leading prefix of their title while working: strip it
+                // so we only repaint when the actual text changes.
                 let title = Some(crate::pane::clean_title(&t));
                 let block = p.label_meta().1.map(|(id, _)| id);
                 if p.title != title || p.title_block != block {
-                    p.title = title;
-                    p.title_block = block;
+                    p.set_title(title, block);
                     self.redraw();
                 }
             },
             TermEvent::ResetTitle => {
-                p.title = None;
-                p.title_block = None;
+                p.set_title(None, None);
                 self.redraw();
             },
             TermEvent::ClipboardStore(_, text) => self.clipboard.set(&text),
-            // La selección primaria es independiente del portapapeles del sistema.
+            // Primary selection is independent from the system clipboard.
             TermEvent::ClipboardLoad(ClipboardType::Clipboard, f) => self.request_clipboard_load(pid, f),
             TermEvent::ColorRequest(i, f) => {
                 let c = {
@@ -1844,8 +1838,8 @@ impl App {
         }
     }
 
-    /// Mira qué agente hay en el panel (ver `Pane::refresh_agent`) y, si acaba de arrancar, apunta su
-    /// proyecto. Devuelve `true` si ha cambiado.
+    /// Checks which agent is running in the pane (see `Pane::refresh_agent`) and records its
+    /// project if it just started. Returns `true` if it changed.
     fn refresh_agent(&mut self, pane: usize) -> bool {
         let Some(p) = self.panes.get_mut(&pane) else { return false };
         if !p.refresh_agent() {
@@ -1857,16 +1851,16 @@ impl App {
         true
     }
 
-    /// Envía un prompt a un panel concreto (ver `Pane::send_prompt`). `false` si ya no existe o si
-    /// su agente espera un permiso o una respuesta (`pane_waiting`): el Enter la contestaría.
+    /// Sends a prompt to a specific pane (see `Pane::send_prompt`). Returns `false` if gone or
+    /// if its agent is waiting for permission/input (`pane_waiting`): Enter would answer it.
     pub(super) fn send_prompt_to_pane(&self, pane: usize, text: &str) -> bool {
         self.panes.get(&pane).is_some_and(|p| p.send_prompt(text))
     }
 
-    /// Manda al agente de un panel un mensaje escrito fuera de él (el móvil, la revisión de cambios, el
-    /// navegador), donde quizá no se ve que espera una respuesta. El error es el motivo, para mostrarlo.
+    /// Sends an external prompt to a pane's agent (from mobile, diff review, or browser), where
+    /// it may not be obvious it is waiting for input. Returns the error reason for display.
     pub(super) fn prompt_agent(&mut self, pane: usize, text: &str) -> Result<(), S> {
-        /// Lo que vale insistir tras el aviso de `asking`, que puede equivocarse.
+        /// Window during which retrying bypasses the `asking` heuristic warning.
         const INSIST: Duration = Duration::from_secs(60);
         let Some(p) = self.panes.get(&pane) else { return Err(S::DiffNoAgent) };
         let insists = self.prompt_doubt.take().is_some_and(|(id, at)| id == pane && at.elapsed() < INSIST);
@@ -1881,7 +1875,7 @@ impl App {
         }
     }
 
-    /// El agente del panel espera al usuario. Para explicar por qué no se ha enviado un prompt.
+    /// Whether the pane's agent is waiting for user input. Used to explain unsent prompts.
     pub(super) fn pane_waiting(&self, pane: usize) -> bool {
         self.panes.get(&pane).is_some_and(Pane::waiting)
     }
@@ -1918,7 +1912,7 @@ impl App {
         }
         self.cfg_mtime = mtime;
         let (cfg, err) = Config::load();
-        // Un TOML incompleto al guardar no debe cambiar las preferencias de privacidad.
+        // A partially saved TOML file must not alter privacy preferences.
         if let Some(e) = err {
             self.toast(e);
             return;
@@ -1928,7 +1922,7 @@ impl App {
         self.toast(i18n::t(if force { S::ConfigReloaded } else { S::ConfigApplied }));
     }
 
-    /// Tema según la configuración y la opacidad del fondo (también la de la barra de pestañas).
+    /// Builds the theme from config and background opacity (including the tab bar).
     fn build_theme(&self) -> Theme {
         let mut t = Theme::from_config(&self.cfg);
         t.chrome = t.chrome.alpha(self.cfg.background_opacity);
@@ -1943,7 +1937,7 @@ impl App {
         g.window.set_blur(translucent && self.cfg.background_blur);
     }
 
-    /// Aplica `self.cfg` en vivo; `old` es la configuración anterior.
+    /// Applies `self.cfg` live; `old` is the previous configuration.
     fn apply_config(&mut self, old: &Config) {
         i18n::set_from(&self.cfg.language);
         crate::anim::set_enabled(self.cfg.animations);
@@ -1980,7 +1974,7 @@ impl App {
         }
     }
 
-    /// La parte de `apply_config` de cada ventana.
+    /// Per-window part of `apply_config`.
     fn apply_config_window(&mut self, old: &Config) {
         if let Some(g) = &self.gfx {
             native::apply_config(&g.window, &self.cfg);
@@ -2005,9 +1999,9 @@ impl App {
         }
     }
 
-    // ───────────────────────── Preferencias ─────────────────────────
+    // ───────────────────────── Preferences ─────────────────────────
 
-    /// Activa o desactiva el modo directo y lo guarda, como desde Preferencias.
+    /// Toggles stream mode and persists it, just like from Preferences.
     fn toggle_stream(&mut self) {
         let mut cfg = self.cfg.clone();
         cfg.stream_mode = !cfg.stream_mode;
@@ -2016,8 +2010,8 @@ impl App {
         self.toast(i18n::t(if on { S::StreamOn } else { S::StreamOff }));
     }
 
-    /// Enseña u oculta las teclas pulsadas en el modo directo y lo guarda. Si el modo directo
-    /// estaba apagado y se piden las teclas, lo enciende también.
+    /// Toggles the keycast overlay in stream mode and saves it. If stream mode was off and
+    /// keys are enabled, enables stream mode as well.
     fn toggle_stream_keys(&mut self) {
         let mut cfg = self.cfg.clone();
         let on = !cfg.show_keys();
@@ -2034,9 +2028,9 @@ impl App {
         }));
     }
 
-    /// Modo directo: apunta la tecla en el visor de teclas. Lo escrito solo sale si ya se ve
-    /// en pantalla: en la interfaz de midterm o en el prompt de la shell, no dentro de un
-    /// programa. Mientras un programa lee una contraseña no sale nada.
+    /// Stream mode: records a key in the keycast overlay. Typed text is only shown when already
+    /// visible on screen: in midterm's UI or at the shell prompt, never inside programs or
+    /// while reading a password.
     fn cast_key(&mut self, cast: crate::keycast::Cast) {
         let focused = self.focused_id();
         let ui = self.prefs.is_some()
@@ -2056,7 +2050,7 @@ impl App {
 
     fn toggle_prefs(&mut self) {
         match self.prefs.take() {
-            // Cerrar con una lista abierta deshace la vista previa.
+            // Closing while a picker is open reverts the live preview.
             Some(mut p) if p.picking() => self.prefs_intent(p.key(prefs::Key::Escape, &self.cfg)),
             Some(_) => {},
             None => {
@@ -2079,11 +2073,11 @@ impl App {
             prefs::Intent::Apply { cfg, save_from } => {
                 if let Some(base) = save_from {
                     match prefs::save(&prefs::changed_keys(&base, &cfg)) {
-                        // Así, al volver a la ventana no se recarga lo que acabamos de escribir.
+                        // Avoids reloading what we just wrote when returning to the window.
                         Ok(()) => self.cfg_mtime = config::config_mtime(),
                         Err(e) => {
                             self.toast(e);
-                            // No activar permisos que no hemos podido guardar.
+                            // Do not enable permissions that failed to persist.
                             if cfg.agent_tools && !self.cfg.agent_tools
                                 || cfg.update_agents && !self.cfg.update_agents
                                 || cfg.agent_quotas && !self.cfg.agent_quotas
@@ -2182,19 +2176,18 @@ impl App {
                 }
                 quoted
             },
-            // Sin texto que pegar: un pegado vacío es la señal con la que Claude Code (y otras
-            // apps de terminal) leen la imagen del portapapeles, como en iTerm2 o Ghostty.
+            // No text to paste: an empty paste signals Claude Code (and other terminal apps)
+            // to read the image from the clipboard, matching iTerm2 and Ghostty.
             clipboard::Paste::Image => String::new(),
             clipboard::Paste::Empty => return,
         };
         self.paste_text(&text);
     }
 
-    /// Pega texto en el panel enfocado, con bracketed paste si la app lo pide. Si no lo pide,
-    /// el texto vacío no se envía.
-    /// Archivo soltado en la ventana: va al panel de debajo del ratón, que pasa a tener el foco
-    /// (aunque no lo tuviera, o estuviera plegado). Como pegado (no como tecleo) para que Claude
-    /// Code reconozca la imagen soltada.
+    /// Pastes text into the focused pane using bracketed paste if requested; empty text is
+    /// skipped otherwise.
+    /// File dropped onto the window: sent to the pane under the mouse, focusing (and unfolding)
+    /// it if needed. Sent as a paste (not keystrokes) so Claude Code recognizes dropped images.
     fn drop_file(&mut self, path: PathBuf) {
         let at = self.gfx.as_ref().and_then(|g| windows::mouse_in_window(&g.window));
         if at.is_some_and(|(x, y)| self.file_panel.as_ref().is_some_and(|view| view.contains(x, y))) {
@@ -2229,7 +2222,7 @@ impl App {
         self.write_focused(input::paste_bytes(text, mode));
     }
 
-    /// Copia la salida (o el comando) del bloque seleccionado o, si no hay, del último.
+    /// Copies the output (or command) of the selected block, or the latest finished block.
     fn copy_block(&mut self, output: bool) {
         let Some(p) = self.focused_pane() else { return };
         let selected = p.selected_block;
@@ -2269,8 +2262,8 @@ impl App {
         }
     }
 
-    /// Repite la última orden tal cual. Si no es seguro que lo sea, la deja escrita sin ejecutarla,
-    /// y si no se puede escribir (hay algo en marcha que la leería), la copia.
+    /// Reruns the last command verbatim. If not known to be exact, inserts it without executing;
+    /// if it cannot be typed (something is running and would read it), copies it instead.
     fn rerun_last(&mut self) {
         let last = self.focused_pane().and_then(|p| {
             let s = p.shared.lock();
@@ -2366,10 +2359,10 @@ impl App {
         self.redraw();
     }
 
-    // ───────────────────────── Búsqueda ─────────────────────────
+    // ───────────────────────── Search ─────────────────────────
 
-    /// ⌘F: busca en el panel enfocado (en la página, si es una). Con la barra lateral enfocada,
-    /// el foco vuelve al panel: los agentes se buscan con ⇧⌘F.
+    /// ⌘F: searches in the focused pane (or page). If the sidebar is focused, focus returns
+    /// to the pane: use ⇧⌘F to search agents.
     fn find_here(&mut self) {
         if self.sidebar.focused {
             self.sidebar.blur();
@@ -2435,7 +2428,7 @@ impl App {
             let pt = *m.start();
             t.term.scroll_to_point(pt);
         }
-        // Se vuelve a contar: puede haber salido texto nuevo desde la última vez.
+        // Recount matches: new output may have arrived since the last step.
         if s.current.is_some() {
             s.recount(&t.term);
         } else {
@@ -2446,7 +2439,7 @@ impl App {
         self.redraw();
     }
 
-    /// Dónde está el buscador, si se ve.
+    /// Search bar bounds, if visible.
     fn search_layout(&self) -> Option<draw::SearchLayout> {
         let (g, s) = (self.gfx.as_ref()?, self.search.as_ref()?);
         if self.diff_covers() {
@@ -2456,7 +2449,7 @@ impl App {
         Some(draw::search_layout(&g.fonts, g.scale, r))
     }
 
-    /// El botón del buscador bajo (x, y), si se puede pulsar: ↑ y ↓ solo con coincidencias.
+    /// Search bar button under (x, y), if clickable: ↑ and ↓ require matches.
     fn search_button_at(&self, x: f32, y: f32) -> Option<SearchButton> {
         let has = self.search.as_ref().is_some_and(|s| s.count > 0);
         self.search_layout()?.button_at(x, y).filter(|b| *b == SearchButton::Close || has)
@@ -2469,7 +2462,7 @@ impl App {
         }
     }
 
-    /// Devuelve true si la tecla la ha consumido el buscador.
+    /// Returns true if the key was consumed by the search bar.
     fn search_key(&mut self, ev: &KeyEvent) -> bool {
         let shift = self.mods.shift_key();
         match &ev.logical_key {
@@ -2504,7 +2497,7 @@ impl App {
         true
     }
 
-    // ───────────────────────── Paleta ─────────────────────────
+    // ───────────────────────── Palette ─────────────────────────
 
     fn open_palette(&mut self) {
         let cwd = self.focused_pane().and_then(|p| p.cwd()).or_else(|| {
@@ -2519,7 +2512,7 @@ impl App {
         self.redraw();
     }
 
-    /// Dónde está la paleta ahora mismo (la misma cuenta que al dibujarla).
+    /// Current palette bounds (matching the drawing calculation).
     fn palette_layout(&self) -> Option<draw::PaletteLayout> {
         let (g, pal) = (self.gfx.as_ref()?, self.palette.as_ref()?);
         let top = self.layout.bar.as_ref().map(|b| b.height).unwrap_or(0.0) + 40.0 * g.scale;
@@ -2610,10 +2603,10 @@ impl App {
         self.redraw();
     }
 
-    // ───────────────────────── Historial (↑) ─────────────────────────
+    // ───────────────────────── History (↑) ─────────────────────────
 
-    /// ↑ en el prompt: abre el menú con el historial filtrado por lo escrito. Devuelve false (y la
-    /// tecla sigue hacia la shell) si no hay prompt o si el comando ocupa varias líneas.
+    /// ↑ at the prompt: opens the history menu filtered by typed text. Returns false (letting
+    /// the key reach the shell) if not at a prompt or if the command spans multiple lines.
     fn open_history(&mut self) -> bool {
         if !self.cfg.history_menu {
             return false;
@@ -2628,7 +2621,7 @@ impl App {
             let Some(block) = s.blocks.back().map(|b| b.id) else { return false };
             (block, history::typed_text(&s))
         };
-        // En un comando de varias líneas, ↑ sube de línea (lo hace zsh).
+        // In a multi-line command, ↑ moves up a line (handled by zsh).
         if typed.as_deref().is_some_and(|t| t.contains('\n')) {
             return false;
         }
@@ -2643,8 +2636,8 @@ impl App {
         true
     }
 
-    /// El menú vive mientras su panel tiene el foco y la shell sigue en el mismo prompt. De paso, el
-    /// filtro se pone al día con lo que la shell ha pintado (lo escrito, borrado, pegado…).
+    /// Keeps the menu open while its pane is focused and the shell stays on the same prompt.
+    /// Also syncs the filter with what the shell has drawn (typed, deleted, pasted…).
     fn check_history(&mut self) {
         let Some(h) = self.history.as_mut() else { return };
         let focused = self.tabs.get(self.active).map(|t| t.focused) == Some(h.pane);
@@ -2664,8 +2657,8 @@ impl App {
         }
     }
 
-    /// Teclas con el menú abierto. Navegar y elegir se queda aquí; lo demás (escribir, borrar…)
-    /// va a la shell y el filtro se actualiza con lo que pinte. Devuelve true si la ha consumido.
+    /// Key handling while the history menu is open. Navigation and selection stay here; other
+    /// keys pass to the shell and update the filter on redraw. Returns true if consumed.
     fn history_key(&mut self, ev: &KeyEvent) -> bool {
         let m = self.mods;
         let plain = ev.key_without_modifiers();
@@ -2681,7 +2674,7 @@ impl App {
                 h.move_by(-1);
                 true
             },
-            // Bajar desde el más reciente cierra el menú: vuelves a lo que estabas escribiendo.
+            // Moving down past the newest item closes the menu, returning to what you were typing.
             Key::Named(NamedKey::ArrowDown) if h.at_newest() => {
                 self.history = None;
                 true
@@ -2706,7 +2699,7 @@ impl App {
                 h.move_by(1);
                 true
             },
-            // ↩ ejecuta y ⇥ lo deja escrito para editarlo. Sin resultados, la tecla va a la shell.
+            // ↩ executes and ⇥ inserts for editing. With no matches, the key passes to the shell.
             Key::Named(key @ (NamedKey::Enter | NamedKey::Tab)) if !m.shift_key() => {
                 let run = *key == NamedKey::Enter;
                 match h.selected_cmd().map(str::to_string) {
@@ -2734,7 +2727,7 @@ impl App {
         consumed
     }
 
-    /// Escribe el comando en el prompt (sustituye lo que hubiera) y, con `run`, lo ejecuta.
+    /// Writes the command into the prompt (replacing existing input) and executes it if `run`.
     fn accept_history(&mut self, cmd: &str, run: bool) {
         let Some(h) = self.history.take() else { return };
         let Some(p) = self.panes.get(&h.pane) else { return };
@@ -2749,7 +2742,7 @@ impl App {
         self.redraw();
     }
 
-    // ───────────────────────── Teclado ─────────────────────────
+    // ───────────────────────── Keyboard ─────────────────────────
 
     fn on_key(&mut self, ev: KeyEvent) {
         if ev.state != ElementState::Pressed || self.preedit.is_some() {
@@ -2758,7 +2751,7 @@ impl App {
         if ev.logical_key == Key::Named(NamedKey::Escape) && self.finish_tab_drag(false) {
             return;
         }
-        // Las teclas modificadoras solas no hacen nada (llega antes que ModifiersChanged).
+        // Bare modifier keys do nothing (arrives before ModifiersChanged).
         if let Key::Named(
             NamedKey::Shift
             | NamedKey::Control
@@ -2779,7 +2772,7 @@ impl App {
                 self.cast_key(cast);
             }
         }
-        // Al escribir se cierra la vista previa (vuelve al mover el ratón).
+        // Typing dismisses the file preview (reappears on mouse move).
         if self.peek.clear() {
             self.redraw();
         }
@@ -2838,7 +2831,7 @@ impl App {
             self.do_action(if m.shift_key() { Action::PrevTab } else { Action::NextTab });
             return;
         }
-        // ⌥⇥: ventana siguiente del espacio (⌥⇧⇥, la anterior).
+        // ⌥⇥: next card in the space (⌥⇧⇥ for previous).
         if m.alt_key() && ev.logical_key == Key::Named(NamedKey::Tab) {
             self.cycle_card(if m.shift_key() { -1 } else { 1 });
             return;
@@ -2848,7 +2841,7 @@ impl App {
         }
         let Some(pid) = self.focused_id() else { return };
         let Some(pane) = self.panes.get_mut(&pid) else { return };
-        let mode = *pane.shared.lock().term.mode();
+        let (mode, agent) = (*pane.shared.lock().term.mode(), pane.agent.is_some());
 
         if pane.selected_block.take().is_some() {
             self.redraw();
@@ -2857,24 +2850,14 @@ impl App {
             }
         }
 
-        // ↑ en el prompt: menú de historial.
+        // ↑ at the prompt: history menu.
         if ev.logical_key == Key::Named(NamedKey::ArrowUp) && m.is_empty() && self.open_history() {
             return;
         }
 
-        // Edición al estilo macOS fuera de aplicaciones a pantalla completa.
-        if !mode.contains(TermMode::ALT_SCREEN) && m.alt_key() && !m.control_key() && !m.shift_key() {
-            let seq: Option<&[u8]> = match ev.logical_key {
-                Key::Named(NamedKey::ArrowLeft) => Some(b"\x1bb"),
-                Key::Named(NamedKey::ArrowRight) => Some(b"\x1bf"),
-                Key::Named(NamedKey::Backspace) => Some(b"\x1b\x7f"),
-                Key::Named(NamedKey::Delete) => Some(b"\x1bd"),
-                _ => None,
-            };
-            if let Some(seq) = seq {
-                self.write_focused(seq.to_vec());
-                return;
-            }
+        if let Some(seq) = input::word_edit(&ev.logical_key, m, mode, agent) {
+            self.write_focused(seq.to_vec());
+            return;
         }
 
         let km = KeyMods::from(m, self.alt_is_meta());
@@ -3005,18 +2988,18 @@ impl App {
         }
     }
 
-    // ───────────────────────── Ratón ─────────────────────────
+    // ───────────────────────── Mouse ─────────────────────────
 
-    /// Panel abierto bajo el ratón (los plegados solo se abren con un clic: `folded_at`).
+    /// Open pane under the mouse (folded panes only open on click: `folded_at`).
     fn pane_at(&self, x: f32, y: f32) -> Option<(usize, Rect)> {
-        // Encima, los que flotan: su contenido, o nada si es su marco.
+        // Floating panes sit on top: return their body, or None if hitting their frame.
         if let Some((g, _)) = self.float_at(x, y) {
             return (!g.pill && g.body.contains(x, y)).then_some((g.id, g.body));
         }
         self.layout.panes.iter().find(|(id, r)| r.contains(x, y) && !self.layout.folded.contains(id)).copied()
     }
 
-    /// Panel plegado (la pestaña vertical) bajo el ratón.
+    /// Folded pane (vertical strip) under the mouse.
     fn folded_at(&self, x: f32, y: f32) -> Option<usize> {
         if self.float_at(x, y).is_some() {
             return None;
@@ -3024,7 +3007,7 @@ impl App {
         self.layout.panes.iter().find(|(id, r)| r.contains(x, y) && self.layout.folded.contains(id)).map(|(id, _)| *id)
     }
 
-    /// Celda bajo el ratón (limitada a la rejilla) y lado de la celda.
+    /// Grid cell under the mouse (clamped to grid bounds) and which side of the cell.
     fn grid_point(&self, pid: usize, rect: Rect, x: f32, y: f32) -> Option<(Point, Side)> {
         let g = self.gfx.as_ref()?;
         let pane = self.panes.get(&pid)?;
@@ -3096,7 +3079,7 @@ impl App {
             return;
         }
 
-        // El corte de acceso sigue a mano incluso con el QR o la paleta abiertos.
+        // Access revocation stays reachable even when the QR card or palette is open.
         if pressed && button == MouseButton::Left && self.layout.bar.as_ref().is_some_and(|b| b.revoke.contains(x, y)) {
             self.palette = None;
             self.do_action(Action::RevokeRemote);
@@ -3142,12 +3125,12 @@ impl App {
             return;
         }
 
-        // Menú de ramas: un clic dentro elige; fuera, lo cierra.
+        // Branch menu: clicking inside selects; clicking outside closes it.
         if pressed && self.branch_press(x, y, button == MouseButton::Left) {
             return;
         }
 
-        // Menú de historial: clic en un comando lo deja escrito; fuera, lo cierra (y el clic sigue).
+        // History menu: clicking a command inserts it; clicking outside closes it (and passes the click through).
         if pressed && self.history.is_some() {
             if let Some(d) = self.history_drawn.as_ref().filter(|d| d.rect.contains(x, y)) {
                 let pos = d.rows.iter().find(|(_, r)| r.contains(x, y)).map(|(pos, _)| *pos);
@@ -3165,7 +3148,7 @@ impl App {
             return;
         }
 
-        // Buscador: ↑ ↓ y ×. El resto de la tarjeta no deja pasar el clic al terminal.
+        // Search bar: ↑, ↓, and ×. The rest of the card absorbs clicks so they do not reach the terminal.
         if pressed && self.search_layout().is_some_and(|l| l.rect.contains(x, y)) {
             if button == MouseButton::Left {
                 match self.search_button_at(x, y) {
@@ -3181,25 +3164,25 @@ impl App {
             return;
         }
 
-        // Barra de pestañas
+        // Tab bar
         let bar_h = self.layout.bar.as_ref().map(|b| b.height).unwrap_or(0.0);
         if y < bar_h && pressed {
             self.tab_bar_click(x, y, button);
             return;
         }
 
-        // Avisos de los agentes: van encima de todo (también de los divisores).
+        // Agent notices: sit above everything else (including dividers).
         if self.notice_click(state, button) {
             return;
         }
-        // Visor PiP de `agent-browser`: flota encima de paneles y divisores.
+        // `agent-browser` PiP viewer: floats above panes and dividers.
         if self.web_pip_mouse_button(state, button) {
             return;
         }
         if pressed {
             self.web_pip_unfocus();
         }
-        // Paneles flotantes (marco/botones/bordes), controles visibles de cada panel y ⌘+arrastrar.
+        // Floating panes (frame/buttons/edges), visible pane controls, and ⌘+drag.
         if pressed
             && self.palette.is_none()
             && self.prefs.is_none()
@@ -3224,7 +3207,7 @@ impl App {
             self.mouse.left_down = false;
         }
 
-        // Divisor entre paneles: arrastrar para redimensionar, doble clic para igualar.
+        // Divider between panes: drag to resize, double-click to equalize.
         if pressed && button == MouseButton::Left {
             if let Some(d) = self.divider_at(x, y) {
                 let now = Instant::now();
@@ -3248,7 +3231,7 @@ impl App {
             }
         }
 
-        // Pestaña de un panel plegado: un clic lo abre y le da el foco.
+        // Folded pane strip: clicking unfolds and focuses it.
         if pressed {
             if let Some(id) = self.folded_at(x, y) {
                 if button == MouseButton::Left {
@@ -3258,7 +3241,7 @@ impl App {
             }
         }
 
-        // Paneles inteligentes (después de los divisores: su borde se agarra también desde dentro).
+        // Smart panels (after dividers so their edge can also be grabbed from inside).
         if self.smart_mouse_button(state, button) || self.web_mouse_button(state, button) {
             return;
         }
@@ -3275,7 +3258,10 @@ impl App {
         };
         let Some((pt, side)) = self.grid_point(pid, rect, x, y) else { return };
         let mode = self.panes.get(&pid).map(|p| *p.shared.lock().term.mode()).unwrap_or(TermMode::empty());
-        let reporting = mode.intersects(TermMode::MOUSE_MODE) && !self.mods.shift_key();
+        // Programs using mouse reporting capture plain clicks: there ⌘+click opens code in
+        // midterm (like plain click outside) and ⌘⌥+click opens with the file's default app.
+        let tui = mode.intersects(TermMode::MOUSE_MODE);
+        let reporting = tui && !self.mods.shift_key();
         let code = match button {
             MouseButton::Left => 0,
             MouseButton::Middle => 1,
@@ -3288,30 +3274,37 @@ impl App {
                 self.focus_pane(pid);
             }
             if button == MouseButton::Left && self.cmd_held() {
-                if let Some((p, link)) = &self.hovered_link {
-                    if *p == pid {
-                        // El destino lo elige quien escribe el enlace, y el texto puede decir otra
-                        // cosa: al sistema solo va la web. Un `file://` (`ls --hyperlink`) es una
-                        // ruta que se abre con su app (si no se ejecutaría: ver `peek::launches`);
-                        // el resto (`smb:`, `vscode:`…) no se abre.
-                        if crate::urls::safe_to_open(&link.uri) {
-                            platform::open(&link.uri);
-                        } else if let Some((path, _)) = crate::peek::file_url(&link.uri).filter(|(p, _)| p.exists()) {
+                let link = self.hovered_link.as_ref().filter(|(p, _)| *p == pid).map(|(_, l)| l.uri.clone());
+                if let Some(uri) = link {
+                    // The target is chosen by the hyperlink emitter, while the text may say
+                    // something else: only web URLs go to the OS. A `file://` (`ls --hyperlink`)
+                    // path opens with its app (unless executable: see `peek::launches`);
+                    // other schemes (`smb:`, `vscode:`…) are ignored.
+                    if crate::urls::safe_to_open(&uri) {
+                        platform::open(&uri);
+                    } else if let Some((path, line)) = crate::peek::file_url(&uri).filter(|(p, _)| p.exists()) {
+                        if tui && !self.mods.alt_key() {
+                            self.open_path(pid, &path, line);
+                        } else {
                             crate::peek::reveal(&path, true);
                         }
-                        return;
                     }
+                    return;
                 }
-                if let Some(path) = self.peek.on(pid).map(|h| h.hit.path.clone()) {
+                if let Some((path, line)) = self.peek.on(pid).map(|h| (h.hit.path.clone(), h.hit.line_no)) {
                     self.peek.clear();
-                    crate::peek::reveal(&path, self.mods.alt_key());
+                    if tui && !self.mods.alt_key() {
+                        self.open_path(pid, &path, line);
+                    } else {
+                        crate::peek::reveal(&path, self.mods.alt_key());
+                    }
                     self.redraw();
                     return;
                 }
             }
             let path = button == MouseButton::Left && !reporting && !self.cmd_held();
             self.mouse.path_click = if path { self.clickable_path(pid, pt) } else { None };
-            // Una dirección web: sus botones actúan ya; ella se abre al soltar sin arrastrar.
+            // Output URL: its buttons act immediately; the URL itself opens on release without dragging.
             self.mouse.url_click = None;
             if path {
                 if let Some(h) = self.url_hit(pid, rect, x, y, self.url_hover.as_ref()) {
@@ -3325,7 +3318,7 @@ impl App {
             if self.peek.clear() {
                 self.redraw();
             }
-            // Clic en el chip de la rama del prompt: el menú de ramas; en el de los cambios, su panel.
+            // Clicking the prompt branch chip opens the branch menu; the changes chip opens the diff panel.
             if button == MouseButton::Left && !reporting && !self.cmd_held() {
                 if let Some(chip) = self.git_chip_hit(pid, rect, x, y) {
                     if chip.branch {
@@ -3348,7 +3341,7 @@ impl App {
             self.mouse.left_down = true;
             self.mouse.press_pos = (x, y);
 
-            // Clic en el margen izquierdo: selecciona el bloque.
+            // Clicking in the left margin selects the command block.
             let pad = self.gfx.as_ref().map_or(0.0, |g| self.cfg.grid_pad(g.scale));
             if x < rect.x + pad && pad > 0.0 {
                 if let Some(p) = self.panes.get_mut(&pid) {
@@ -3425,8 +3418,8 @@ impl App {
         }
     }
 
-    /// Ruta subrayada bajo `pt` que se abre con un clic. No vale la de lo que se está escribiendo
-    /// en el prompt, donde el clic mueve el cursor.
+    /// Underlined path under `pt` that opens on click. Excludes text currently being typed
+    /// at the prompt, where clicking moves the cursor instead.
     fn clickable_path(&self, pid: usize, pt: Point) -> Option<(PathBuf, Option<usize>)> {
         let h = self.peek.on(pid)?;
         let runs = &h.hit.runs;
@@ -3443,8 +3436,8 @@ impl App {
         (!typing).then(|| (h.hit.path.clone(), h.hit.line_no))
     }
 
-    /// Clic en una ruta de la salida. En una carpeta entra (`cd`) si la shell espera un comando;
-    /// el código y el texto se leen en el visor de la ventana.
+    /// Handles clicking a path in terminal output. Directories `cd` when the shell is ready;
+    /// code and text files open in the window's viewer.
     fn open_path(&mut self, pid: usize, path: &std::path::Path, line: Option<usize>) {
         let Some(p) = self.panes.get(&pid) else { return };
         if path.is_dir() {
@@ -3472,7 +3465,7 @@ impl App {
         crate::peek::reveal(path, true);
     }
 
-    /// Clic en la línea de comandos: mueve el cursor de la shell hasta ahí (como en Warp).
+    /// Clicking on the command line moves the shell cursor there (as in Warp).
     fn click_move_cursor(&self, pid: usize, pt: Point) {
         let Some(p) = self.panes.get(&pid) else { return };
         let s = p.shared.lock();
@@ -3489,8 +3482,8 @@ impl App {
         let cols = s.term.columns() as i64;
         let mut delta = (pt.line.0 - cur.line.0) as i64 * cols + (pt.column.0 as i64 - cur.column.0 as i64);
         if delta > 0 {
-            // Hacia la derecha, como mucho hasta el final de lo escrito: lo que sigue son huecos o
-            // la sugerencia de zsh, y → al final de la línea la aceptaría.
+            // Moving right, stop at the end of typed input: beyond that are blanks or zsh
+            // autosuggestions, and pressing → at the end of the line would accept them.
             let grid = s.term.grid();
             let bottom = s.term.bottommost_line();
             let mut end = 0;
@@ -3526,7 +3519,7 @@ impl App {
 
     fn tab_bar_click(&mut self, x: f32, y: f32, button: MouseButton) {
         let Some(bar) = &self.layout.bar else { return };
-        // Botones de los paneles inteligentes, arriba a la derecha.
+        // Smart panel buttons in the top right.
         let tools = [
             (bar.agents, crate::smart::Kind::Agents),
             (bar.ports, crate::smart::Kind::Ports),
@@ -3580,12 +3573,12 @@ impl App {
         }
     }
 
-    /// Clic en la barra de la ventana (fuera de las pestañas y los botones): la mueve o, con
-    /// doble clic, hace lo que diga macOS (ampliarla o minimizarla).
+    /// Clicking the window title bar (outside tabs and buttons): drags the window or, on
+    /// double-click, performs the macOS action (zoom or minimize).
     fn titlebar_press(&mut self) {
         let now = Instant::now();
         let double = self.mouse.last_bar_click.is_some_and(|t| now.duration_since(t) < Duration::from_millis(400));
-        // Tras un doble clic el siguiente vuelve a ser el primero: un triple no deshace el zoom.
+        // Reset after a double-click so a triple-click does not undo the zoom.
         self.mouse.last_bar_click = if double { None } else { Some(now) };
         if let Some(g) = &self.gfx {
             if double {
@@ -3605,8 +3598,8 @@ impl App {
         }
     }
 
-    /// Ruta bajo el ratón para la vista previa. `fresh`: mirarla aunque el ratón siga en la
-    /// misma (el contenido del panel ha cambiado).
+    /// Updates the hovered path for file preview. `fresh`: re-check even if the mouse stayed
+    /// on the same cell (pane content changed).
     fn update_peek(&mut self, x: f32, y: f32, fresh: bool) {
         let changed = match self.peek_hit(x, y, fresh) {
             Some((pid, hit)) => self.peek.set(pid, Some(hit), (x, y)),
@@ -3638,13 +3631,14 @@ impl App {
         let (pid, rect) = self.pane_at(x, y)?;
         let g = self.gfx.as_ref()?;
         let p = self.panes.get(&pid)?;
-        // Solo sobre el texto, no en el margen del panel. Todo en un único bloqueo y sin tocar
-        // el disco mientras se sujeta el candado del terminal.
+        // Only over text, not the pane margin. Do everything under a single lock and avoid
+        // touching the disk while holding the terminal lock.
         let pad = self.cfg.grid_pad(g.scale);
         let (cw, ch) = (g.fonts.cell_w, g.fonts.cell_h);
         let (extract, command) = {
             let s = p.shared.lock();
-            if s.term.mode().intersects(TermMode::MOUSE_MODE) {
+            // Programs using mouse reporting handle plain hover: require ⌘ for paths.
+            if s.term.mode().intersects(TermMode::MOUSE_MODE) && !self.cmd_held() {
                 return None;
             }
             let (ox, oy) = draw::grid_origin(&s.term, rect, pad, ch);
@@ -3667,7 +3661,7 @@ impl App {
             let command = block.and_then(|id| s.block(id)).and_then(|b| b.command.clone());
             (extract, command)
         };
-        // ¿Existe? Una ruta en un disco de red caído no tiene que parar la ventana al pasar por ella.
+        // Does it exist? A path on a stalled network mount must not block the window on hover.
         static DISK: crate::aside::Aside = crate::aside::Aside::new("peek-stat");
         let cwd = p.cwd();
         let hit = DISK.ask(Duration::from_millis(50), move || {
@@ -3677,14 +3671,14 @@ impl App {
         hit.flatten().map(|hit| (pid, hit))
     }
 
-    /// Lado máximo de la miniatura de Quick Look, en píxeles.
+    /// Maximum Quick Look thumbnail dimensions, in pixels.
     fn peek_thumb(&self) -> (u32, u32) {
         let s = self.gfx.as_ref().map_or(2.0, |g| g.scale);
         ((360.0 * s) as u32, (260.0 * s) as u32)
     }
 
     fn on_mouse_move(&mut self, x: f32, y: f32) {
-        // El chip del prompt bajo el ratón solo sigue resaltado si esta vez se vuelve a encontrar.
+        // The hovered prompt chip stays highlighted only if hit again on this move.
         let chip = self.hovered_chip.take();
         let url = self.url_hover.take();
         self.track_mouse(x, y, url.as_ref());
@@ -3693,8 +3687,8 @@ impl App {
         }
     }
 
-    /// `prev_url`: la dirección web que estaba bajo el ratón (`url_hover` se ha vaciado: solo sigue
-    /// si esta vez se vuelve a encontrar).
+    /// `prev_url`: previously hovered URL (`url_hover` was cleared and only persists if hit
+    /// again on this move).
     fn track_mouse(&mut self, x: f32, y: f32, prev_url: Option<&crate::urls::Hover>) {
         let prev_tools = self.show_top_tools();
         self.mouse.pos = (x, y);
@@ -3758,7 +3752,7 @@ impl App {
                 self.mouse.moved = true;
             }
             if self.mouse.moved {
-                // Desplazamiento automático al arrastrar fuera del panel.
+                // Auto-scroll when dragging past the pane edge.
                 if let Some(p) = self.panes.get(&pid) {
                     let mut s = p.shared.lock();
                     if y < rect.y {
@@ -3805,7 +3799,7 @@ impl App {
             }
             return;
         }
-        // Paleta abierta: tapa todo lo demás. Sobre una fila, la resalta y el cursor es una mano.
+        // Palette open: covers everything else. Highlight hovered row and show pointer cursor.
         if self.palette.is_some() {
             let row = self.palette_layout().and_then(|lay| lay.rows.iter().position(|r| r.contains(x, y)));
             self.set_cursor_icon(if row.is_some() { CursorIcon::Pointer } else { CursorIcon::Default });
@@ -3883,7 +3877,7 @@ impl App {
             return;
         }
 
-        // Sobre el buscador, sus botones; al terminal no le llega nada.
+        // Over the search bar, handle its buttons; nothing passes through to the terminal.
         if self.search_layout().is_some_and(|l| l.rect.contains(x, y)) {
             let b = self.search_button_at(x, y);
             self.set_search_hover(b);
@@ -3936,11 +3930,11 @@ impl App {
             self.redraw();
         }
         let over_path = (self.cmd_held() && self.peek.on(pid).is_some()) || self.clickable_path(pid, pt).is_some();
-        // Como al pulsar: sin ⌘ ni un programa que use el ratón.
+        // Same condition as clicking: no ⌘ and no mouse-reporting program.
         let chip =
             self.git_chip_hit(pid, rect, x, y).filter(|_| !self.cmd_held() && !mode.intersects(TermMode::MOUSE_MODE));
         self.hovered_chip = chip.map(|c| (pid, c.link));
-        // Direcciones web: sin ⌘ (con él, el enlace de siempre) ni un programa que use el ratón.
+        // Output URLs: no ⌘ (which uses normal hyperlink handling) and no mouse-reporting program.
         self.url_hover = if self.cmd_held() || mode.intersects(TermMode::MOUSE_MODE) || self.hovered_chip.is_some() {
             None
         } else {
@@ -3965,7 +3959,7 @@ impl App {
     }
 
     fn on_scroll(&mut self, delta: MouseScrollDelta) {
-        // El chip resaltado se iría con el texto: hasta que se mueva el ratón, ninguno.
+        // The highlighted chip would scroll away with the text: clear it until the mouse moves.
         if self.peek.clear() | self.hovered_chip.take().is_some() | self.url_hover.take().is_some() {
             self.redraw();
         }
@@ -3997,7 +3991,7 @@ impl App {
             return;
         }
         let (x, y) = self.mouse.pos;
-        // Sobre el menú de historial, la rueda recorre los comandos; fuera de él, lo cierra.
+        // Over the history menu, scrolling navigates commands; outside it, scrolling closes it.
         if let Some(h) = self.history.as_mut() {
             if self.history_drawn.as_ref().is_some_and(|d| d.rect.contains(x, y)) {
                 let ch = self.gfx.as_ref().map(|g| g.fonts.cell_h * 1.55).unwrap_or(24.0) as f64;
@@ -4054,8 +4048,8 @@ impl App {
 
     // ───────────────────────── Render ─────────────────────────
 
-    /// Pinta la ventana actual. `sync`: al cambiar de tamaño, el frame sale junto con el tamaño
-    /// nuevo de la ventana (ver `Renderer::submit`).
+    /// Paints the current window. `sync`: on resize, present synchronously with the new
+    /// window size (see `Renderer::submit`).
     fn render(&mut self, sync: bool) {
         static SCREENSHOT_NOW: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
         let screenshot_now = SCREENSHOT_NOW.get_or_init(|| std::env::var("MIDTERM_SCREENSHOT_NOW").ok()).as_deref();
@@ -4066,13 +4060,13 @@ impl App {
         self.check_history();
         self.prune_notices();
         let diff_covers = self.diff_covers();
-        // Abriéndose o cerrándose, lo que se ve de ella (`motion::SideAnim`).
+        // Current visible width while opening or closing (`motion::SideAnim`).
         let sliding = self.side_shown();
         let side_w = sliding.map_or_else(|| self.sidebar_width(), |s| s.0);
         let agents_vis = !diff_covers
             && self.smart_here(crate::smart::Kind::Agents).is_some_and(|id| !self.layout.folded.contains(&id));
-        // Datos de los paneles inteligentes (de todas las ventanas) y de los botones de la barra.
-        // Solo se construye la lista completa de filas si se ve la barra lateral o el panel de agentes.
+        // Data for smart panels (across all windows) and top-bar buttons.
+        // Only build the full row list when the sidebar or agents panel is visible.
         let need_agents = side_w > 0.0 || agents_vis;
         let (agent_rows, bar_state, any_agent) = if need_agents {
             let (rows, unseen) = self.agent_rows();
@@ -4083,13 +4077,13 @@ impl App {
             let (bar, any) = self.bar_state_fast();
             (Vec::new(), bar, any)
         };
-        // El permiso para los avisos de macOS se pide al ver el primer agente (el sistema pregunta
-        // una sola vez), no al primer aviso, que si no se perdería.
+        // Request macOS notification permission when the first agent is seen (OS prompts once),
+        // not on the first notice, which would otherwise be missed.
         if any_agent && self.cfg.agent_notifications {
             crate::notify::request_permission();
         }
         let spin = self.spin_step();
-        // Tras un momento sin actividad, el parpadeo lo lleva Core Animation (ver `blink`).
+        // After a brief idle period, Core Animation drives cursor blinking (see `blink`).
         let blink = self.blink_ms().filter(|&ms| ms >= blink::SHOW_MS).map(|_| self.blink_epoch);
         self.blink_drawn = blink.is_some();
         self.fade_drawn = self.prompt_fade().map(|(step, _)| step);
@@ -4106,7 +4100,7 @@ impl App {
         let window_focused = self.focused;
         let dim_inactive = self.cfg.dim_inactive_panes;
         let stats_rect = self.stats_follow();
-        // Con la barra lateral enfocada, los paneles se dibujan como sin foco.
+        // While the sidebar is focused, draw panes as unfocused.
         let diff_focus = self.diff_focused() || self.sidebar.focused;
         let hover = (!self.mouse.outside && !self.space_motion.dragging()).then_some(self.mouse.pos);
         let now = Instant::now();
@@ -4117,8 +4111,8 @@ impl App {
         let proc_rows = if visible(crate::smart::Kind::Procs) { self.proc_rows(&self.procs.list) } else { Vec::new() };
         let stopping = self.ports_stopping();
         let smart_data = self.smart_data(&agent_rows, &port_rows, &proc_rows, &stopping, spin);
-        // Plegada, el botón de desplegarla avisa de lo que espera: un agente que te necesita o
-        // que ha terminado sin que lo vieras.
+        // When collapsed, the toggle button badges pending attention: an agent needing input
+        // or one that finished unseen.
         let toggle_badge = if bar_state.waiting > 0 {
             Some(self.theme.ansi[3])
         } else if bar_state.unseen {
@@ -4127,10 +4121,9 @@ impl App {
             None
         };
         let occluded = self.occluded;
-        // Sin animaciones: con «Reducir movimiento», o si la ventana no se ve.
+        // Disable animations under Reduce Motion or when the window is occluded.
         let still = occluded || crate::anim::reduced();
-        // El botón bajo el ratón (se enciende con un fundido): de la barra, con las medidas del
-        // último frame, o de la cabecera de un panel.
+        // Hovered button (fades in): from the top bar (using last frame's layout) or a pane header.
         let over_bar = hover.and_then(|(x, y)| {
             let b = self.layout.bar.as_ref()?;
             [b.agents, b.ports, b.procs, b.stats, b.remote, b.revoke, b.update]
@@ -4144,24 +4137,24 @@ impl App {
             .or(self.web_pip_hover().map(HoverKey::Pip));
         self.hovers.set(lit, now);
         let bar_glow: [f32; 7] = std::array::from_fn(|i| self.hovers.amount(HoverKey::Bar(i as u8), now));
-        // El aviso breve de abajo: cuánto se ve y lo que le falta por subir. Al irse se funde en
-        // su sitio; con «Reducir movimiento», tampoco sube al entrar.
+        // Bottom toast: visibility and remaining upward slide. Fades out in place on exit;
+        // skips the slide-in under Reduce Motion.
         let toast_k = self.toast_presence(now);
         let leaving_home = self.home_leaving_alpha(now);
         let leaving =
             self.toast.as_ref().is_some_and(|(_, _, until)| now + TOAST_OUT.mul_f32(crate::anim::slow()) >= *until);
         let toast_rise = if still || leaving { 0.0 } else { 1.0 - toast_k.unwrap_or(1.0) };
         let flash = self.flash_alpha();
-        // Las páginas van encima de la ventana: los avisos y los toasts, a su izquierda.
+        // Web views float above the window: keep notices and toasts to their left.
         let web_free = self.web_free_right();
-        // Cada panel donde va en este frame (se mueven al dividir, cerrar, ampliar…: `motion`).
-        // Cambiando de espacio, los `left` primeros son del que se deja (`motion::SpaceAnim`).
+        // Each pane's position for this frame (animated on split, close, maximize…: `motion`).
+        // During a space switch, the first `left` entries belong to the outgoing space (`motion::SpaceAnim`).
         let (mut pane_jobs, left) = self.pane_jobs_split();
-        // Recolocando un panel: el hueco donde quedará y su etiqueta bajo el ratón, que tapa
-        // todo lo demás (la tarjeta que se arrastra se apaga).
+        // Rearranging a pane: drop slot and cursor label drawn above everything else
+        // (while the dragged card dims).
         let arrange = self.arrange_view(&mut pane_jobs);
-        // Los que flotan, de abajo arriba: cada uno tapa lo que tiene debajo (`set_occluders`).
-        // Las tarjetas que vuelven de flotar, al final: van por encima de las otras mientras llegan.
+        // Floating panes, bottom to top: each occludes what lies underneath (`set_occluders`).
+        // Cards returning from floating go last so they stay above others while landing.
         let mut card_chrome = self.card_chrome(&pane_jobs);
         let lifted = self.lifted();
         crate::sort::by_key(&mut card_chrome, |c| lifted.contains(&c.id()));
@@ -4172,14 +4165,14 @@ impl App {
         let upper = || card_chrome[base..].iter().chain(&float_chrome);
         let mut occluders: Vec<[f32; 4]> = upper().map(|c| c.frame()).collect();
         occluders.extend(arrange.as_ref().and_then(|a| a.occluder()));
-        // Lo mismo para las páginas, que van encima de todo lo que pinta Metal (`web_sync`).
+        // Same occlusion order for web views, which sit above Metal content (`web_sync`).
         let web_above: Vec<(usize, [f32; 4])> = upper()
             .map(|c| (c.id(), c.frame()))
             .chain(arrange.as_ref().and_then(|a| a.occluder()).map(|f| (usize::MAX, f)))
             .collect();
         let z_of = |id: usize| upper().position(|c| c.id() == id).map_or(0, |i| i + 1);
-        // Cambiando de espacio, los flotantes del que se deja siguen tapando lo suyo de debajo
-        // mientras se va (no lo del nuevo, con el que se funde).
+        // During a space switch, outgoing floats still occlude their own space underneath
+        // while fading out (not the incoming space they cross-fade with).
         let left_floats: Vec<(usize, [f32; 4])> = match &self.space_anim {
             Some(sa) => left_chrome
                 .iter()
@@ -4194,8 +4187,8 @@ impl App {
         let Some(g) = self.gfx.as_mut() else { return };
         g.last_frame = now;
         g.animation_due = None;
-        // Una transición repinta casi toda la ventana en cada frame: por Metal desde el primero
-        // (por CPU, los primeros irían a la mitad de frames por segundo).
+        // Transitions repaint nearly the whole window every frame: use Metal from frame one
+        // (CPU rendering would run at half the frame rate on the first frames).
         if transition {
             g.renderer.prefer_gpu();
         }
@@ -4221,8 +4214,8 @@ impl App {
                 redact: self.cfg.stream_mode,
             };
             self.queue.begin_frame();
-            // Las tarjetas autoajustadas del lienzo y, encima, los paneles flotantes libres. Con el
-            // ratón en su cabecera, el título que no cabe se desliza.
+            // Auto-fitted canvas cards, with free-floating panes on top. Hovering a header
+            // scrolls truncated titles.
             let header_hover = self.float_hover.filter(|(_, h)| h.on_header()).map(|(id, _)| id);
             draw::track_marquees(&mut self.marquees, header_hover.filter(|_| !diff_covers), now);
             let mut chrome_wake = |n: Option<f32>| {
@@ -4230,17 +4223,17 @@ impl App {
                     marquee_wake = Some(marquee_wake.map_or(n, |w: f32| w.min(n)));
                 }
             };
-            // Cambiando de espacio, nada se sale del escenario (`motion::SpaceAnim`).
+            // During a space switch, clip everything to the stage (`motion::SpaceAnim`).
             let stage = self.space_anim.as_ref().map(|a| [a.stage.x, a.stage.y, a.stage.w, a.stage.h]);
-            // Los paneles que se cierran se van por debajo de las tarjetas que quedan: lo de
-            // ellos que caiga bajo una no se dibuja, sea de la capa que sea (`set_occluders`).
-            // Al cambiar de espacio, el que se deja se funde con el nuevo, sin taparlo.
+            // Closing panes animate behind remaining cards: any part beneath a card is occluded
+            // across all layers (`set_occluders`). On a space switch, the outgoing space
+            // cross-fades with the incoming one instead of being clipped by it.
             let under: Vec<[f32; 4]> = if stage.is_some() {
                 Vec::new()
             } else {
                 card_chrome.iter().chain(&float_chrome).map(|c| c.frame()).collect()
             };
-            // Los marcos del espacio que se deja (o de los que se cierran), debajo de todo.
+            // Chrome for the outgoing space (or closing panes), drawn underneath.
             ctx.frame.set_clip(stage);
             ctx.frame.set_occluders(&under);
             for c in left_chrome.iter().filter(|_| !diff_covers) {
@@ -4248,14 +4241,14 @@ impl App {
             }
             let shown = |id: usize| card_chrome.iter().chain(&float_chrome).any(|c| c.id() == id);
             self.marquees.retain(|m| shown(m.id) && (m.hovered || m.shift > 0.0));
-            // Lo que se va apagando del panel anterior (ver `motion`), y el recorte de cada uno.
+            // Fading state for the previous pane (see `motion`) and per-pane clipping.
             let floating_folded = !bare_home;
             let mut faded: Option<(crate::renderer::Mark, f32)> = None;
             for k in 0..=pane_jobs.len() {
                 if let Some((m, a)) = faded.take() {
                     ctx.frame.fade_since(m, a);
                 }
-                // Los marcos del espacio de ahora, sobre lo que queda del que se deja.
+                // Chrome for the current space, drawn over what remains of the outgoing one.
                 if k == left && !diff_covers {
                     ctx.frame.set_clip(stage);
                     for (i, c) in card_chrome.iter().enumerate() {
@@ -4282,7 +4275,7 @@ impl App {
                     faded = Some((ctx.frame.mark(), job.alpha));
                 }
                 let (pid, rect, folded_here) = (&job.id, &job.rect, job.folded);
-                // También la de un panel que se cierra (`Dying::web`), mientras se va.
+                // Also include a closing browser pane (`Dying::web`) while animating out.
                 let wp = match self.webs.get_mut(pid) {
                     Some(w) => Some(w),
                     None => self.dying.iter_mut().find(|d| d.id == *pid).and_then(|d| d.web.as_mut()),
@@ -4304,7 +4297,7 @@ impl App {
                     } else {
                         let focused = Some(*pid) == focused_id && !diff_focus;
                         let info = wp.info();
-                        // La página (vista nativa) sigue al panel en las transiciones (`web_sync`).
+                        // The native web view follows the pane during transitions (`web_sync`).
                         wp.clip = job.clip;
                         wp.alpha = job.alpha;
                         wp.layout_to = job
@@ -4358,7 +4351,7 @@ impl App {
                     }
                     continue;
                 }
-                // Cerrándose con la pantalla de inicio puesta, se va con ella.
+                // Closing while showing the home screen: animate out with it.
                 if let Some(home) = self.dying.iter_mut().find(|d| d.id == *pid).and_then(|d| d.home.as_mut()) {
                     if folded_here {
                         let f = draw::Folded {
@@ -4394,15 +4387,15 @@ impl App {
                     draw::draw_folded(&mut ctx, &f, spin);
                     continue;
                 }
-                // Dejando la pantalla de inicio, el terminal aparece mientras ella se funde.
+                // Leaving the home screen: the terminal fades in as the home screen fades out.
                 let home_out = leaving_home.filter(|_| self.home_leaving.as_ref().is_some_and(|(id, ..)| id == pid));
                 let appearing = home_out.map(|_| ctx.frame.mark());
                 let focused = Some(*pid) == focused_id;
                 let search = self.search.as_mut().filter(|s| s.pane == *pid);
                 let link = self.hovered_link.as_ref().filter(|(p, _)| p == pid).map(|(_, l)| l);
                 let hovered_block = self.hovered_block.filter(|(p, _)| p == pid).map(|(_, b)| b);
-                // El chip resaltado: el de la rama mientras su menú está abierto o, si no, el que se
-                // puede pulsar bajo el ratón.
+                // Highlighted chip: the branch chip while its menu is open, or otherwise the
+                // clickable chip under the mouse.
                 let chip = self.branches.as_ref().filter(|m| m.pane == *pid).and(self.branch_chip.as_ref());
                 let chip = chip.or(self.hovered_chip.as_ref().filter(|(p, _)| p == pid).map(|(_, l)| l));
                 let drawn = draw::draw_pane(
@@ -4439,7 +4432,7 @@ impl App {
                 if let Some((m, a)) = appearing.zip(home_out) {
                     ctx.frame.fade_since(m, 1.0 - a);
                 }
-                // La pantalla de inicio que deja paso a esta terminal, fundiéndose encima.
+                // Home screen giving way to this terminal, fading out on top.
                 if let Some((a, (_, home, ..))) = home_out.zip(self.home_leaving.as_mut()) {
                     let m = ctx.frame.mark();
                     home.draw(&mut ctx, *rect, false, None);
@@ -4513,7 +4506,7 @@ impl App {
                 let r = Rect::new(0.0, 0.0, side_w, h);
                 self.sidebar.sliding = sliding.map(|s| s.2);
                 self.sidebar.open_file = self.file_panel.as_ref().and_then(|v| v.file.as_ref()).map(|f| f.path.clone());
-                // Con todos los agentes: los que no pasan su filtro o su búsqueda los funde ella.
+                // Pass all agents: the sidebar fades out those filtered out by tab or search.
                 self.sidebar.draw(
                     &mut ctx,
                     r,
@@ -4528,7 +4521,7 @@ impl App {
             {
                 crate::sidebar::draw_toggle(&mut ctx, t, false, self.sidebar.toggle_hover, toggle_badge);
             }
-            // Con el panel de cambios a pantalla completa no se ve ningún panel del terminal.
+            // When the changes panel is fullscreen, no terminal panes are visible.
             if let Some(s) = self.search.as_ref().filter(|_| !diff_covers) {
                 if let Some(r) = self.layout.rect_of(s.pane) {
                     let lay = draw::search_layout(ctx.fonts, ctx.scale, r);
@@ -4579,7 +4572,7 @@ impl App {
                     }
                 }
             }
-            // La paleta y las preferencias, al abrirse, se encienden bajando un poco hasta su sitio.
+            // Palette and preferences fade in with a subtle downward slide when opened.
             let drop = |k: f32| ((1.0 - k) * crate::anim::OPEN_DROP_PT * g.scale).round();
             if let Some(pal) = &self.palette {
                 let k = crate::anim::opening(pal.opened, now);
@@ -4608,12 +4601,12 @@ impl App {
             if bar.revoke.w > 0.0 {
                 remoteglue::draw_revoke(&mut ctx, bar.revoke, revoke);
             }
-            // Con el visor de teclas del modo directo, el aviso va encima.
+            // With the stream-mode keycast visible, stack the toast above it.
             let keys_h = crate::keycast::draw(&mut ctx, &self.keycast, (w, h), now);
             if let (Some((t, ..)), Some(k)) = (&self.toast, toast_k) {
                 draw::draw_toast(&mut ctx, t, (web_free.unwrap_or(w), h - keys_h), k, toast_rise);
             }
-            // Avisos de los agentes, bajo los botones (solo en la ventana enfocada).
+            // Agent notices below the top-bar buttons (focused window only).
             self.notices_drawn = if window_focused && self.palette.is_none() && self.prefs.is_none() {
                 let (right, top) =
                     (web_free.unwrap_or(w) - (10.0 * g.scale).round(), bar.height + (10.0 * g.scale).round());
@@ -4621,7 +4614,7 @@ impl App {
             } else {
                 Vec::new()
             };
-            // Qué hace cada botón de la barra, con su atajo.
+            // Tooltips for each top-bar button with its shortcut.
             if let Some((x, y)) = hover
                 .filter(|_| self.palette.is_none() && self.remote.card.is_none() && self.update.whats_new.is_none())
             {
@@ -4643,7 +4636,7 @@ impl App {
                 } else if let Some((r, label)) =
                     self.url_hover.as_ref().and_then(|u| u.tip()).filter(|(r, _)| r.contains(x, y))
                 {
-                    // Los botones de una dirección web; si debajo no cabe, encima.
+                    // Output URL action buttons; place above if there is no room below.
                     let tip_h = crate::smart::tooltip_height(ctx.fonts);
                     let anchor = if r.y + r.h + tip_h + 12.0 * ctx.scale > h {
                         Rect::new(r.x, (r.y - tip_h - 12.0 * ctx.scale).round(), r.w, 0.0)
@@ -4657,8 +4650,8 @@ impl App {
                     .filter(|_| !diff_covers && self.float_drag.is_none())
                     .find_map(|c| Some((c.id(), c.button_tip(ctx.scale)?)))
                 {
-                    // Los botones de la cabecera de un panel. Bajo el botón queda el panel; si es
-                    // una página, su vista nativa taparía la etiqueta: entonces va encima.
+                    // Pane header buttons. Below the button is the pane; if it is a web view,
+                    // the native view would cover the tooltip, so place it above instead.
                     let anchor = if self.webs.contains_key(&id) {
                         let tip_h = crate::smart::tooltip_height(ctx.fonts);
                         Rect::new(r.x, (r.y - tip_h - 12.0 * ctx.scale).round(), r.w, 0.0)
@@ -4678,8 +4671,8 @@ impl App {
             marquee_wake.filter(|_| !occluded).map(|secs| now + Duration::from_secs_f32(secs).max(MARQUEE_FRAME));
         self.frame.blink = blink;
         self.frame.sprite_epoch = Some(self.spin_epoch);
-        // Tapada del todo no se ve nada y la capa no devolvería drawables (esperaría hasta 1 s);
-        // al destaparse se repinta.
+        // When fully occluded nothing is visible and the layer would block up to 1s for a
+        // drawable; repaint once exposed again.
         let clear = self.theme.bg.alpha(self.cfg.background_opacity);
         if (!occluded || screenshot_now.is_some())
             && !g.renderer.draw(&self.frame, size.width, size.height, clear, sync)
@@ -4713,11 +4706,11 @@ impl App {
                 g.window.set_title(title);
             }
             title.clone_into(&mut self.last_title);
-            // AppKit recoloca los botones de la ventana al cambiar el título.
+            // AppKit repositions the window traffic lights when the title changes.
             windows::center_window_buttons(&g.window, draw::bar_height(&g.fonts, g.scale) / g.scale);
         }
 
-        // Prueba: volcar el frame a un PPM y salir (MIDTERM_SCREENSHOT=ruta).
+        // Test helper: dump the frame to a PPM and exit (MIDTERM_SCREENSHOT=path).
         if let Some(path) = screenshot_now {
             let px = g.renderer.read_pixels(size.width, size.height);
             let mut out = format!("P6\n{} {}\n255\n", size.width, size.height).into_bytes();
@@ -4735,13 +4728,13 @@ impl ApplicationHandler<UserEvent> for App {
         if self.gfx.is_some() {
             return;
         }
-        // La primera ventana se abre donde estaba la que iba primero en la sesión guardada (o la
-        // última que se cerró); las demás, en `restore_windows`.
+        // Open the first window at the position of the first saved window (or the last closed
+        // one); the rest are opened in `restore_windows`.
         let (session, sidebar_closed) = self.session_to_restore();
         let first = session.as_ref().and_then(|s| s.windows.first().and_then(|w| w.frame).or(s.last));
         let (size, pos) = sessionglue::place(el, first);
         self.zoom = session.as_ref().and_then(|s| s.windows.first()).map_or(0.0, |w| w.zoom);
-        // Plegada o no, como la dejó la última ventana (cada ventana recuperada, como estaba).
+        // Restore collapsed state from the last window (each restored window keeps its own).
         if sidebar_closed {
             self.sidebar.open = false;
         }
@@ -4775,9 +4768,9 @@ impl ApplicationHandler<UserEvent> for App {
                 self.switch_to(f);
             }
         }
-        // Sin sesión previa se entra por la pantalla inicial limpia (sin pestañas); con sesión
-        // recuperada ya se ven las tarjetas flotantes, sin partirlas con una pantalla de inicio
-        // extra salvo que `MIDTERM_HOME=1` lo pida expresamente.
+        // Without a saved session, open a clean home screen (no tabs); with a restored session,
+        // show the floating cards directly without adding an extra home screen unless
+        // `MIDTERM_HOME=1` explicitly requests it.
         let force_home = std::env::var("MIDTERM_HOME").as_deref() == Ok("1");
         if (!restored && homeglue::at_start()) || force_home {
             self.new_home_tab(self.initial_cwd.clone());
@@ -4785,7 +4778,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.new_tab(self.initial_cwd.clone());
         }
         for kind in std::mem::take(&mut self.initial_panels) {
-            // `--agents`: los agentes están en la barra lateral.
+            // `--agents`: agents live in the sidebar.
             if kind == crate::smart::Kind::Agents {
                 self.sidebar.open = true;
                 self.relayout();
@@ -4793,7 +4786,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.smart_shortcut(kind);
             }
         }
-        // Con la ventana ya abierta, para que dé tiempo a leerlos.
+        // Show after the window is open so there is time to read them.
         let notices: Vec<String> = self.startup_error.take().into_iter().chain(diffglue::rescued_notice()).collect();
         if !notices.is_empty() {
             self.toast(notices.join("\n"));
@@ -4804,10 +4797,10 @@ impl ApplicationHandler<UserEvent> for App {
         match ev {
             UserEvent::Wakeup(pid) => {
                 if self.panes.contains_key(&pid) {
-                    // `p.dirty` se limpia en `draw_pane` al pintar: así en ráfagas hay como mucho
-                    // un `Wakeup` por frame, y las pestañas ocultas o tapadas no despiertan el hilo
-                    // principal hasta volver a verse. Solo si está pendiente de `home_flush` se
-                    // limpia ya para no perder el siguiente trozo.
+                    // `p.dirty` is cleared in `draw_pane` during painting so bursts emit at most
+                    // one `Wakeup` per frame, and hidden/occluded tabs do not wake the main thread
+                    // until visible again. Clear it early only when pending `home_flush` or a
+                    // waiting notice so we do not miss the next chunk.
                     if self.home_pending.contains_key(&pid) || self.has_waiting_notice(pid) {
                         if let Some(p) = self.panes.get(&pid) {
                             p.dirty.store(false, std::sync::atomic::Ordering::Release);
@@ -4819,13 +4812,13 @@ impl ApplicationHandler<UserEvent> for App {
                 if self.has_waiting_notice(pid) {
                     self.sync_waiting_notices(Instant::now());
                 }
-                // El texto bajo el ratón puede haberse movido.
+                // Text under the mouse may have shifted.
                 if self.peek.on(pid).is_some() {
                     let (x, y) = self.mouse.pos;
                     self.update_peek(x, y, true);
                 }
-                // Ha arrancado o terminado un agente (cambia el logo de su pestaña) o ha cambiado
-                // el tema de su conversación (Claude Code `/goal`, Antigravity).
+                // An agent started or exited (updating its tab logo) or its conversation topic
+                // changed (Claude Code `/goal`, Antigravity).
                 let mut redraw = self.refresh_agent(pid);
                 let agy_query = self.panes.get_mut(&pid).and_then(|p| p.refresh_goal(&mut redraw));
                 if let Some(query) = agy_query {
@@ -4856,7 +4849,7 @@ impl ApplicationHandler<UserEvent> for App {
                     p.refresh_cwd_label();
                 }
                 self.home_flush(pid);
-                // Un comando puede haber cambiado ficheros (o de repositorio): se recarga el panel.
+                // A command may have modified files (or switched repos): reload the diff panel.
                 if self.diff.is_some() {
                     self.reload_diff();
                 }
@@ -4896,7 +4889,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             },
             UserEvent::Activity => {
-                // También con todas las ventanas ocultas, cuando no se dibuja la barra.
+                // Update even when all windows are hidden and the bar is not being drawn.
                 #[cfg(target_os = "macos")]
                 self.sync_dock_badge();
                 self.redraw_all();
@@ -4939,6 +4932,12 @@ impl ApplicationHandler<UserEvent> for App {
                     self.redraw();
                 }
             },
+            // The next autosave records it.
+            UserEvent::CodexThread(pid, asked, thread) => {
+                if let Some(p) = self.panes.get_mut(&pid) {
+                    p.codex_answer(asked, thread);
+                }
+            },
             UserEvent::Menu(action) => self.handle_menu(action),
             UserEvent::Remote(ev) => {
                 if let Some(ev) = ev.current() {
@@ -4956,10 +4955,9 @@ impl ApplicationHandler<UserEvent> for App {
                 self.agent_event(pane, None);
             },
             UserEvent::AgentDone { pane, ok, secs } => {
-                // Si hay prompts encolados y el agente terminó bien (sin estar bloqueado pidiendo permiso),
-                // enviamos automáticamente el siguiente mensaje de la cola.
-                // El agente se vuelve a mirar: puede haber salido ya, o no haberse mirado nunca si su
-                // pestaña no se ha visto.
+                // If prompts are queued and the agent finished cleanly (not waiting for permission),
+                // automatically send the next queued message.
+                // Re-check the agent: it may have exited or never been inspected if its tab was hidden.
                 if self.refresh_agent(pane) {
                     self.redraw_all();
                 }
@@ -4967,8 +4965,8 @@ impl ApplicationHandler<UserEvent> for App {
                     let st = crate::agentstatus::status(&p.shared.lock(), p.agent, Instant::now());
                     (p.agent, st.is_some_and(|st| st.state == crate::agentstatus::State::Waiting))
                 });
-                // Sale de la cola solo si se ha enviado: con un permiso pendiente, `send_prompt_to_pane`
-                // se niega y el mensaje espera al siguiente turno.
+                // Dequeue only if actually sent: with a pending permission, `send_prompt_to_pane`
+                // refuses and the message waits for the next turn.
                 let next = self.queue.after_turn(pane, ok, agent, waiting);
                 if next.is_some_and(|next| self.send_prompt_to_pane(pane, next)) {
                     self.queue.pop_next(pane);
@@ -4979,7 +4977,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 self.remote_agent_event(pane, Some((ok, secs)));
                 self.agent_event(pane, Some((ok, secs)));
-                // Lo que ha tocado el agente, en el árbol de ficheros.
+                // Reflect files touched by the agent in the file tree.
                 self.files_sync(true);
             },
             UserEvent::CommandDone { pane, exit, secs } => {
@@ -5004,7 +5002,7 @@ impl ApplicationHandler<UserEvent> for App {
             },
             UserEvent::Term(pid, mailbox) => {
                 self.switch_to_pane(pid);
-                // Se vacía aunque el panel ya no esté (recién cerrado, aún se puede reabrir).
+                // Drain even if the pane is gone (recently closed, still reopenable).
                 for e in mailbox.take() {
                     self.term_event(pid, e);
                 }
@@ -5027,11 +5025,10 @@ impl ApplicationHandler<UserEvent> for App {
             },
             WindowEvent::Resized(size) => {
                 self.relayout();
-                // Se pinta ya, sin esperar al repintado pedido: macOS manda un `Resized` por cada
-                // paso del zoom, pero no deja correr el bucle de eventos hasta que acaba. Si
-                // llegó mientras se atendía otro evento, winit lo guarda y lo entrega después,
-                // cuando la ventana ya tiene otro tamaño: entonces basta un repintado (si había
-                // varios, salen todos seguidos y solo se vería el último).
+                // Paint immediately without waiting for RedrawRequested: macOS sends `Resized` for
+                // each zoom step but pauses the event loop until done. If it arrived during another
+                // event, winit queues it and delivers it after the window size has moved on; then
+                // a normal redraw suffices (avoiding redundant renders when multiple queue up).
                 if self.gfx.as_ref().is_some_and(|g| g.window.inner_size() == size) {
                     self.render(true);
                 } else {
@@ -5039,8 +5036,8 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             },
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                // winit lo manda también al crear la ventana, con la escala que ya usó `init_gfx`:
-                // ahí las fuentes ya están cargadas y volver a cargarlas costaba ~25 ms de arranque.
+                // winit also fires this at window creation with the scale `init_gfx` already used:
+                // fonts are already loaded there, and reloading them added ~25 ms to startup.
                 let same = self.gfx.as_ref().is_some_and(|g| g.scale == scale_factor as f32);
                 if let Some(g) = self.gfx.as_mut() {
                     g.scale = scale_factor as f32;
@@ -5091,7 +5088,7 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     self.files_sync(true);
                 }
-                // El aviso de foco al programa (`CSI I` / `CSI O`) lo da `report_focus`.
+                // Program focus reporting (`CSI I` / `CSI O`) is handled by `report_focus`.
                 self.redraw();
             },
             WindowEvent::ModifiersChanged(m) => {
@@ -5113,9 +5110,9 @@ impl ApplicationHandler<UserEvent> for App {
             },
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => {
                 crate::os::touched();
-                // En Linux los atajos de los menús llegan aquí (en macOS, a la barra de menús).
+                // On Linux menu shortcuts arrive here (on macOS they go through the menu bar).
                 match crate::menu::shortcut(&event, self.mods) {
-                    // Ctrl+Mayús+Z en el editor es rehacer. Super+Z sigue siendo deshacer.
+                    // Ctrl+Shift+Z in the editor is redo. Super+Z remains undo.
                     #[cfg(any(windows, target_os = "linux"))]
                     Some(crate::menu::MenuAction::Undo)
                         if self.ctrl_shift && self.active_reader().is_some_and(|d| d.focused && d.editing()) =>
@@ -5152,7 +5149,7 @@ impl ApplicationHandler<UserEvent> for App {
                         || self.home_text(&text)
                         || self.web_text(&text)
                     {
-                        // El panel de cambios lo escribe si se está editando; si no, lo descarta.
+                        // The changes panel inserts it if editing; otherwise it discards it.
                     } else {
                         self.write_focused(text.into_bytes());
                     }
@@ -5219,7 +5216,7 @@ impl ApplicationHandler<UserEvent> for App {
                     el.exit();
                     return;
                 },
-                // Ya se avisó de esto y se ha vuelto a pedir: `exiting` guarda una copia.
+                // Already warned and requested again: `exiting` will rescue a backup copy.
                 Err(message) if self.exit_refused.as_ref() == Some(&message) => {
                     el.exit();
                     return;
@@ -5245,8 +5242,8 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(t) = self.bench_tick() {
             wake = Some(wake.map_or(t, |w: Instant| w.min(t)));
         }
-        // Ventana con el foco (la última activada, por si alguna no se ha enterado de perderlo)
-        // y su panel enfocado.
+        // Focused window (most recently activated, in case one missed focus-loss) and its
+        // focused pane.
         let mut front: Option<(u64, Option<usize>)> = None;
         if self.others.is_empty() {
             if let Some(t) = self.window_wake() {
@@ -5279,21 +5276,21 @@ impl ApplicationHandler<UserEvent> for App {
         crate::mcp::cleanup();
         self.save_session();
         self.flush_closed();
-        // Cierra los PTYs (SIGHUP a cada shell, sin esperar a que acaben: ver `Drop for Pane`)
-        // antes de soltar las ventanas.
+        // Close PTYs (sending SIGHUP to each shell without waiting: see `Drop for Pane`)
+        // before dropping the windows.
         self.panes.clear();
-        // Antes de que se cierre la conexión con el servidor gráfico (Linux).
+        // Must happen before the display server connection closes (Linux).
         self.clipboard.release();
-        // Lo que siga corriendo (`nohup`, demonios de los agentes) dejaría la app en el Dock
-        // «en segundo plano» aunque este proceso ya haya acabado.
+        // Surviving children (`nohup`, agent daemons) would keep the app in the Dock
+        // "in the background" even after this process exits.
         crate::os::close_leftovers(crate::pane::HANGUP_GRACE, self.update.helper);
     }
 }
 
 impl App {
-    /// Cuenta el foco a los paneles: lo gana `now` y lo pierde el que lo tenía. Se mira tras cada
-    /// tanda de eventos, así sirve para todo lo que lo mueve (ventana, pestaña, panel, cerrar…)
-    /// y no cuesta nada si no ha cambiado.
+    /// Reports focus changes to panes: `now` gains focus and the previous pane loses it.
+    /// Checked after every event batch so it covers all transitions (window, tab, pane, close…)
+    /// at negligible cost when unchanged.
     fn report_focus(&mut self, now: Option<usize>) {
         if now == self.focus_pane {
             return;
@@ -5307,8 +5304,8 @@ impl App {
         self.focus_pane = now;
     }
 
-    /// Temporizadores de la ventana actual (vista previa, aviso, indicador de actividad y
-    /// parpadeo del cursor): pide los frames que tocan y devuelve cuándo despertar.
+    /// Per-window timers (file preview, toast, spinner, and cursor blink): schedules due
+    /// frames and returns the next wake instant.
     fn window_wake(&mut self) -> Option<Instant> {
         let mut wake = self.smart_wake();
         if let Some(t) = self.sidebar_wake() {
@@ -5320,7 +5317,7 @@ impl App {
         if let Some(t) = self.update_wake() {
             wake = Some(wake.map_or(t, |w: Instant| w.min(t)));
         }
-        // Vista previa: se pide cuando el ratón lleva un momento sobre la ruta.
+        // File preview: start loading after the mouse hovers over a path briefly.
         if let Some(due) = self.peek.due() {
             if Instant::now() >= due {
                 let thumb = self.peek_thumb();
@@ -5333,7 +5330,7 @@ impl App {
         }
         if let Some((_, born, until)) = &self.toast {
             let now = Instant::now();
-            // Sin animaciones, ni entra ni se va: solo hace falta un frame al quitarlo.
+            // With animations off, no fade-in or fade-out: only one frame is needed on expiry.
             let slow = if crate::anim::off() { 0.0 } else { crate::anim::slow() };
             let (entered, leaves) =
                 (*born + TOAST_IN.mul_f32(slow), until.checked_sub(TOAST_OUT.mul_f32(slow)).unwrap_or(*until));
@@ -5341,14 +5338,14 @@ impl App {
                 self.toast = None;
                 self.redraw();
             } else if now < entered || now >= leaves {
-                // Entrando o yéndose: un frame por paso.
+                // Entering or leaving: one frame per step.
                 self.animate_after(crate::anim::FRAME);
             } else {
                 wake = Some(wake.map_or(leaves, |w: Instant| w.min(leaves)));
             }
         }
-        // Visor de teclas del modo directo: un frame al empezar a desvanecerse, uno por paso del
-        // fundido y el último para quitarlo.
+        // Stream-mode keycast: one frame when fade starts, one per fade step, and a final one
+        // to clear it.
         let keys = self.keycast.state(Instant::now());
         if keys.map(|k| k.1) != self.keycast_drawn {
             self.redraw();
@@ -5356,8 +5353,8 @@ impl App {
         if let Some((_, _, next)) = keys {
             wake = Some(wake.map_or(next, |w: Instant| w.min(next)));
         }
-        // El indicador de actividad lo anima Core Animation: no pide frames.
-        // Títulos de cabecera que se deslizan: un frame por paso mientras se mueven.
+        // The activity spinner is driven by Core Animation: no frame requests needed.
+        // Scrolling header titles: one frame per step while moving.
         if let Some(t) = self.marquee_wake {
             if Instant::now() >= t {
                 self.marquee_wake = None;
@@ -5366,8 +5363,8 @@ impl App {
                 wake = Some(wake.map_or(t, |w: Instant| w.min(t)));
             }
         }
-        // Parpadeo del cursor: un frame para pasárselo a Core Animation (o quitárselo) y ninguno
-        // mientras parpadea.
+        // Cursor blink: one frame to hand off to Core Animation (or reclaim it), and none
+        // while blinking.
         let blink = self.blink_ms();
         if blink.is_some_and(|ms| ms >= blink::SHOW_MS) != self.blink_drawn {
             self.redraw();
@@ -5413,7 +5410,7 @@ impl App {
                 wake = Some(wake.map_or(at, |w| w.min(at)));
             }
         }
-        // Fundido de los chips del primer prompt: un frame por paso mientras dura.
+        // First-prompt chip fade-in: one frame per step while active.
         let fade = self.prompt_fade();
         if fade.map(|(step, _)| step) != self.fade_drawn {
             self.redraw();
@@ -5421,8 +5418,7 @@ impl App {
         if let Some((_, next)) = fade {
             wake = Some(wake.map_or(next, |w: Instant| w.min(next)));
         }
-        // Barras de desplazamiento: un frame al empezar a desvanecerse, uno por paso del fundido
-        // y el último para borrarlas.
+        // Scrollbars: one frame when fading begins, one per fade step, and a final one to hide.
         let bars = self.scrollbars();
         if bars.map(|(step, _)| step) != self.scrollbar_drawn {
             self.redraw();
@@ -5433,13 +5429,13 @@ impl App {
         wake
     }
 
-    /// Barras de desplazamiento a la vista en los paneles visibles: un número que cambia con
-    /// cada paso de cualquiera de ellas y cuándo toca el siguiente.
+    /// Visible scrollbars across open panes: a state token that changes on each step plus
+    /// when the next step is due.
     fn scrollbars(&self) -> Option<(u64, Instant)> {
         if self.occluded {
             return None;
         }
-        // Las de las pantallas de inicio (y su deslizamiento), en vez de las de sus terminales.
+        // Use home screen scrollbars (and momentum) instead of their underlying terminals.
         let bars = self.layout.panes.iter().filter_map(|(id, _)| match self.homes.get(id) {
             Some(h) => h.scroll_wake(),
             None => self.panes.get(id)?.scrollbar(),
@@ -5447,8 +5443,8 @@ impl App {
         bars.reduce(|(a, t), (b, u)| (a + b, t.min(u)))
     }
 
-    /// Fundido del primer prompt en los paneles visibles de la ventana: un número que cambia
-    /// con cada paso de cualquiera de ellos y cuándo toca el siguiente.
+    /// First-prompt fade across visible panes in this window: a state token that changes on
+    /// each step plus when the next step is due.
     fn prompt_fade(&self) -> Option<(u64, Instant)> {
         if self.occluded {
             return None;
@@ -5473,20 +5469,20 @@ mod tests {
     fn tab_label_is_path_command_and_agent_topic() {
         assert_eq!(compose_label("~/Dev", None, None, None), "~/Dev");
         assert_eq!(compose_label("~/Dev", Some("npm run dev"), None, None), "~/Dev · npm run dev");
-        // Con un agente, solo lo que hace: ni la carpeta ni el comando.
+        // With an agent, show only what it is doing: neither the directory nor the command.
         assert_eq!(
             compose_label("~/Dev/midterm", Some("claude"), Some("Arreglar tests"), Some("Claude Code")),
             "Arreglar tests"
         );
-        // Antes del primer mensaje (se titula con su nombre, o con nada), el nombre del agente.
+        // Before the first message (titled with its own name or empty), show the agent name.
         assert_eq!(compose_label("~/Dev", Some("claude"), Some("Claude Code"), Some("Claude Code")), "Claude Code");
         assert_eq!(compose_label("~/Dev", Some("claude"), None, Some("Claude Code")), "Claude Code");
         assert_eq!(compose_label("~/Dev", Some("codex --yolo"), Some("~/Dev"), Some("Codex")), "Codex");
-        // Ni el programa, ni la carpeta, ni el título de la shell con la carpeta.
+        // Neither the program name, nor the directory, nor a shell title ending in the directory.
         assert_eq!(compose_label("~", Some("/usr/bin/htop -d 5"), Some("htop"), None), "~ · /usr/bin/htop -d 5");
         assert_eq!(compose_label("~/Dev", None, Some("midu@mac: ~/Dev"), None), "~/Dev");
         assert_eq!(compose_label("~/Dev", None, Some("vim notas.md"), None), "~/Dev · vim notas.md");
-        // Un comando de varias líneas cabe en una.
+        // A multi-line command collapses into a single line.
         assert_eq!(
             compose_label("~", Some("for f in *\ndo echo $f\ndone"), None, None),
             "~ · for f in * do echo $f done"
@@ -5494,11 +5490,11 @@ mod tests {
     }
 }
 
-/// Ganchos del banco de pruebas (`scripts/bench`), solo con la feature `bench`.
+/// Benchmark hooks (`scripts/bench`), enabled only with the `bench` feature.
 mod bench {
     use winit::dpi::LogicalSize;
 
-    /// Tamaño inicial de la ventana, en puntos: `MIDTERM_BENCH_SIZE=1512x950`.
+    /// Initial window size, in points: `MIDTERM_BENCH_SIZE=1512x950`.
     pub fn size() -> Option<LogicalSize<f64>> {
         #[cfg(feature = "bench")]
         {
@@ -5510,8 +5506,8 @@ mod bench {
         None
     }
 
-    /// `MIDTERM_BENCH_UNOCCLUDED=1`: la ventana pinta aunque esté tapada (las medidas no dependen
-    /// de lo que tenga delante).
+    /// `MIDTERM_BENCH_UNOCCLUDED=1`: paint even when occluded (measurements do not depend
+    /// on what is in front).
     pub fn ignore_occlusion() -> bool {
         cfg!(feature = "bench") && std::env::var_os("MIDTERM_BENCH_UNOCCLUDED").is_some()
     }
@@ -5522,25 +5518,25 @@ mod bench {
 
 #[cfg(feature = "bench")]
 thread_local! {
-    /// Redimensionados que quedan y cuándo toca el siguiente.
+    /// Remaining resize steps and when the next one is due.
     static BENCH_RESIZE: std::cell::Cell<(u32, Option<Instant>)> = const { std::cell::Cell::new((0, None)) };
 }
 
 #[cfg(feature = "bench")]
 impl App {
-    /// Con `BENCH_OUT`, cada 100 ms mira si existe
-    /// `$BENCH_OUT/cmd` y ejecuta sus líneas en la ventana actual: `tab`, `closetab`, `window`,
-    /// `palette`, `web URL` (la abre en el navegador de la pestaña), `do ACCIÓN` (split, prefs, agents, ports, procs, changes, find, theme…),
-    /// `search TEXTO` (abre el buscador con ese texto), `searchstep` (la coincidencia de encima),
-    /// `tabdrag I X Y` (agarra la pestaña I y la lleva a X, Y en puntos), `tabcancel`,
-    /// `notices` (avisos de muestra que no caducan), `news` (versiones nuevas de muestra; sin foco esperan a `focus 1`),
-    /// `mouse X Y` (el ratón ahí, en puntos),
-    /// `shot RUTA` (la ventana tal como la compone el sistema, a un PPM),
-    /// `resize N` (N cambios de tamaño, uno cada 30 ms), `size ANCHO ALTO` (en puntos),
-    /// `cast MODS TECLA` o `cast text TEXTO` (una tecla en el visor del modo directo),
-    /// `hover X Y` (mueve el ratón ahí como si fuera de verdad: vista previa, enlaces…),
-    /// `focus 1|0` (la ventana gana o pierde el foco, sin quitárselo a la app que se use), `quit`
-    /// (como ⌘Q). Al acabar deja `$BENCH_OUT/cmd-done`.
+    /// With `BENCH_OUT`, polls `$BENCH_OUT/cmd` every 100 ms and runs its lines in the current
+    /// window: `tab`, `closetab`, `window`, `palette`, `web URL` (opens in the tab's browser),
+    /// `do ACTION` (split, prefs, agents, ports, procs, changes, find, theme…),
+    /// `search TEXT` (opens search with that query), `searchstep` (previous match),
+    /// `tabdrag I X Y` (drags tab I to X, Y in points), `tabcancel`,
+    /// `notices` (non-expiring sample notices), `news` (sample updates; unfocused waits for `focus 1`),
+    /// `mouse X Y` (sets mouse position in points),
+    /// `shot PATH` (captures the OS-composited window to a PPM),
+    /// `resize N` (N resizes, one every 30 ms), `size WIDTH HEIGHT` (in points),
+    /// `cast MODS KEY` or `cast text TEXT` (pushes a key to the stream-mode keycast),
+    /// `hover X Y` (moves the mouse as if real: preview, links…),
+    /// `focus 1|0` (gains or loses window focus without stealing OS focus), `quit` (like ⌘Q).
+    /// Writes `$BENCH_OUT/cmd-done` when finished.
     fn bench_tick(&mut self) -> Option<Instant> {
         let dir = std::path::PathBuf::from(std::env::var_os("BENCH_OUT")?);
         let now = Instant::now();
@@ -5565,8 +5561,8 @@ impl App {
                         let url = it.next().unwrap_or("http://localhost:8000").to_string();
                         self.web_open(&url);
                     },
-                    // Lo que se abre fuera de midterm (en WSL, en Windows): `open URL|ruta`,
-                    // `opentext ruta`, `reveal ruta` y `notify título|cuerpo`.
+                    // External openers (on WSL, Windows): `open URL|path`, `opentext path`,
+                    // `reveal path`, and `notify title|body`.
                     Some("open") => platform::open(&it.collect::<Vec<_>>().join(" ")),
                     Some("opentext") => platform::open_text(std::path::Path::new(&it.collect::<Vec<_>>().join(" "))),
                     Some("reveal") => platform::reveal(std::path::Path::new(&it.collect::<Vec<_>>().join(" "))),
@@ -5603,9 +5599,9 @@ impl App {
                         }
                     },
                     Some("notices") => {
-                        // Avisos de muestra, ya entrados y sin caducar, para capturarlos: uno
-                        // terminado, uno que espera y uno que ha fallado. Se pintan como en la
-                        // ventana enfocada. Con un texto, es la orden que pide permiso.
+                        // Sample notices, already entered and non-expiring, for screenshots:
+                        // one finished, one waiting, and one failed. Rendered as in a focused
+                        // window. Optional trailing text overrides the permission command.
                         let command = it.collect::<Vec<_>>().join(" ");
                         use crate::agents::Agent;
                         use crate::agentstatus::State;
@@ -5660,7 +5656,7 @@ impl App {
                         }
                     },
                     Some("mouse") => {
-                        // Pone el ratón en (X, Y), en puntos.
+                        // Moves stored mouse position to (X, Y), in points.
                         let mut n = || it.next().and_then(|n| n.parse::<f32>().ok());
                         let (Some(x), Some(y)) = (n(), n()) else { continue };
                         let s = self.gfx.as_ref().map_or(1.0, |g| g.scale);
@@ -5683,7 +5679,7 @@ impl App {
                         self.on_mouse_move(x * s, y * s);
                     },
                     Some("click") => {
-                        // Clic izquierdo en (X, Y), en puntos (sin mover el ratón de verdad).
+                        // Left-click at (X, Y), in points (without moving the real cursor).
                         let mut n = || it.next().and_then(|n| n.parse::<f32>().ok());
                         let (Some(x), Some(y)) = (n(), n()) else { continue };
                         let s = self.gfx.as_ref().map_or(1.0, |g| g.scale);
@@ -5692,7 +5688,7 @@ impl App {
                         self.on_mouse_button(ElementState::Pressed, MouseButton::Left);
                         self.on_mouse_button(ElementState::Released, MouseButton::Left);
                     },
-                    // Arrastre con el botón izquierdo de (X0, Y0) a (X1, Y1), en puntos.
+                    // Left-button drag from (X0, Y0) to (X1, Y1), in points.
                     Some("drag") => {
                         let v: Vec<f32> = it.filter_map(|n| n.parse().ok()).collect();
                         let [x0, y0, x1, y1] = v[..] else { continue };
@@ -5703,8 +5699,8 @@ impl App {
                         self.on_mouse_move(x1 * s, y1 * s);
                         self.on_mouse_button(ElementState::Released, MouseButton::Left);
                     },
-                    // Un arrastre a trozos, para ver cómo va a medias: `press X Y`, luego `hover`
-                    // las veces que haga falta y `release`.
+                    // Step-by-step drag for inspecting mid-drag states: `press X Y`, then `hover`
+                    // as needed, then `release`.
                     Some("press") => {
                         let mut n = || it.next().and_then(|n| n.parse::<f32>().ok());
                         let (Some(x), Some(y)) = (n(), n()) else { continue };
@@ -5728,7 +5724,7 @@ impl App {
                         self.finish_tab_drag(false);
                     },
                     Some("release") => self.on_mouse_button(ElementState::Released, MouseButton::Left),
-                    // Teclas modificadoras pulsadas para lo que venga (`mods cmd`, `mods` las suelta).
+                    // Held modifier keys for subsequent commands (`mods cmd`, bare `mods` releases).
                     Some("mods") => {
                         let mut m = ModifiersState::empty();
                         for k in it {
@@ -5742,8 +5738,8 @@ impl App {
                         }
                         self.mods = m;
                     },
-                    // Rueda donde esté el ratón: `wheel DY` (puntos, como el trackpad) o
-                    // `wheel DY lines` (muescas de un ratón).
+                    // Scroll wheel at current mouse position: `wheel DY` (points, trackpad-like)
+                    // or `wheel DY lines` (mouse wheel notches).
                     Some("wheel") => {
                         let Some(dy) = it.next().and_then(|n| n.parse::<f32>().ok()) else { continue };
                         let s = self.gfx.as_ref().map_or(1.0, |g| g.scale);
@@ -5754,15 +5750,15 @@ impl App {
                         };
                         self.on_scroll(delta);
                     },
-                    // Texto para lo enfocado: la pantalla de inicio, el buscador de la barra lateral o
-                    // el fichero que se edita en el panel de cambios («\\n», salto de línea).
+                    // Text for the focused input: home screen, sidebar search, or file being
+                    // edited in the changes panel ("\\n" for newline).
                     Some("hometext") => {
                         let t = it.collect::<Vec<_>>().join(" ").replace("\\n", "\n");
                         if !self.diff_text(&t) && !self.sidebar_text(&t) {
                             self.home_text(&t);
                         }
                     },
-                    // Pestaña nueva con la pantalla de inicio, en DIR si se da.
+                    // New tab with the home screen, in DIR if provided.
                     Some("session") => self.new_home_tab(it.next().map(PathBuf::from)),
                     Some("homesend") => {
                         if let Some(id) = self.home_focused() {
@@ -5786,8 +5782,8 @@ impl App {
                             bench::window_shot(&g.window, path);
                         }
                     },
-                    // `shots PREFIJO N MS`: N capturas cada MS desde otro hilo (`PREFIJO_00.ppm`…), sin
-                    // parar el bucle de eventos: para ver las transiciones tal como salen.
+                    // `shots PREFIX N MS`: N captures every MS on a background thread (`PREFIX_00.ppm`…)
+                    // without blocking the event loop, to inspect transitions as rendered.
                     Some("shots") => {
                         let (prefix, n, ms) = (
                             it.next(),
@@ -5832,7 +5828,7 @@ impl App {
                             }
                         }
                     },
-                    // El último panel que flota, a píldora y de vuelta (en la app, con su botón).
+                    // Toggle the top floating pane to/from pill mode (via its button in the app).
                     Some("sidebar") => self.toggle_sidebar(),
                     Some("pill") => {
                         if let Some(id) = self.layout.floats.last().map(|g| g.id) {
@@ -5882,7 +5878,7 @@ impl App {
                             let _ = g.window.request_inner_size(LogicalSize::new(w, h));
                         }
                     },
-                    // Lleva la ventana a otra pantalla (se abre en la del ratón).
+                    // Moves the window to another display (opens on the mouse's display).
                     Some("pos") => {
                         let mut n = || it.next().and_then(|n| n.parse::<f64>().ok());
                         if let (Some(g), Some(x), Some(y)) = (&self.gfx, n(), n()) {

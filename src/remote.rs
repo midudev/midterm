@@ -1,14 +1,13 @@
-//! Control remoto desde el móvil: tus agentes y terminales, en una web que abres con un QR.
+//! Mobile remote control: your agents and terminals in a web app opened via QR code.
 //!
-//! midterm abre una conexión hacia fuera con un relé (un Worker de Cloudflare, ver `remote/`
-//! en el repositorio) y tu móvil abre otra; el relé solo las junta. Todo lo que se dicen va
-//! cifrado con AES-256-GCM con una clave que solo tienen ellos dos: va en el QR, detrás del `#`
-//! de la dirección, que el navegador nunca manda al servidor. Así el relé no puede leer tus
-//! terminales ni escribir en ellas.
+//! midterm opens an outbound connection to a relay (a Cloudflare Worker; see `remote/` in the
+//! repo) and your phone opens another; the relay only bridges them. All traffic is encrypted
+//! with AES-256-GCM using a shared key embedded in the QR code after `#`, which the browser
+//! never sends to the server. Thus the relay cannot read from or write to your terminals.
 //!
-//! Este módulo es la conexión (en su propio hilo, que duerme mientras no pasa nada), lo que se
-//! guarda y la protección contra mensajes repetidos. Qué se enseña y qué hace cada orden lo
-//! decide la App en el hilo principal (`app/remoteglue.rs`).
+//! This module manages the connection (on its own thread, sleeping when idle), persistence,
+//! and replay protection. What gets displayed and how commands are handled is decided by the
+//! App on the main thread (`app/remoteglue.rs`).
 
 pub mod link;
 mod peers;
@@ -36,36 +35,36 @@ use link::{Key, Msg, Ws, TO_HOST, TO_PHONE, TO_PUSH};
 use peers::{Check, Peers};
 use screen::Mirror;
 
-/// El relé por defecto (se cambia con `MIDTERM_REMOTE_RELAY` o `relay` en `remote.json`).
+/// Default relay URL (overridable via `MIDTERM_REMOTE_RELAY` or `relay` in `remote.json`).
 pub const DEFAULT_RELAY: &str = "https://midterm-remote.midudev.workers.dev";
 
-/// Mientras un móvil mira un panel con salida, cada cuánto se le manda lo nuevo; y en calma.
+/// Update interval while a phone views an active pane, and when idle.
 const FRAME_FAST: Duration = Duration::from_millis(50);
 const FRAME_CALM: Duration = Duration::from_millis(250);
-/// Tras este rato sin salida, el panel se mira con calma.
+/// Switch to the calm polling interval after this long with no output.
 const CALM_AFTER: Duration = Duration::from_secs(2);
-/// Cada cuánto se le pregunta a la App por las sesiones mientras hay algún móvil.
+/// How often to ask the App for session updates while any phone is connected.
 const TICK: Duration = Duration::from_secs(1);
-/// Latido con el relé, y lo que se espera sin noticias suyas antes de reconectar.
+/// Relay heartbeat interval, and silence timeout before reconnecting.
 const PING: Duration = Duration::from_secs(30);
 const DEAD: Duration = Duration::from_secs(75);
-/// Espera antes del primer reintento. Se dobla con cada fallo, hasta medio minuto.
+/// Initial reconnect backoff. Doubles on each failure, capped at 30 seconds.
 const RETRY: Duration = Duration::from_millis(500);
-/// Una conexión que dura menos cuenta como otro fallo. Si no, un relé que acepta y corta (o que
-/// limita) recibiría dos conexiones por segundo sin fin.
+/// Connections shorter than this count as a failure; otherwise a relay that accepts and
+/// immediately closes (or rate-limits) would be hammered twice per second forever.
 const STABLE: Duration = Duration::from_secs(60);
-/// Cada cuánto mira si otra instancia ha soltado el control remoto. Al principio, más a menudo: con
-/// un código nuevo, el hilo anterior tarda un momento en irse.
+/// How often to check whether another instance released remote control. Polled faster at
+/// first because after rotating the key the previous thread takes a moment to exit.
 const LOCK_EVERY: Duration = Duration::from_secs(10);
-/// Lo que puede fallar la lectura de `remote.json` sin cortar a los móviles.
+/// Grace period for transient `remote.json` read errors before disconnecting phones.
 const UNREADABLE: Duration = Duration::from_secs(10);
-/// Código con que el relé cierra la conexión de un equipo cuando otro entra en su sala.
+/// Close code sent by the relay when another host takes over the room.
 const REPLACED: u16 = 4001;
-/// Un mensaje del móvil más viejo (o del futuro) que esto se descarta: así nadie puede
-/// repetir una orden que grabó.
+/// Phone messages older (or further in the future) than this are dropped to prevent
+/// replaying recorded commands.
 const FRESH_MS: u64 = 120_000;
 
-// ───────────────────────── Lo que se guarda ─────────────────────────
+// ───────────────────────── Persistence ─────────────────────────
 
 #[derive(serde::Serialize, serde::Deserialize, Default, Clone)]
 pub struct Saved {
@@ -136,7 +135,7 @@ pub fn save(s: &Saved) -> io::Result<()> {
 fn save_to(path: &Path, s: &Saved) -> io::Result<()> {
     let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     crate::os::private_dir().create(dir)?;
-    // Fichero exclusivo 0600 en el mismo volumen. Nunca se trunca ni se sigue un temporal previo.
+    // Exclusive 0600 file on the same volume. Never truncates or follows an existing temp file.
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     #[cfg(unix)]
     serde_json::to_writer_pretty(&mut tmp, s)?;
@@ -153,7 +152,7 @@ pub fn relay_url(saved: &Saved) -> String {
         .or_else(|| saved.relay.clone())
         .unwrap_or_else(|| DEFAULT_RELAY.to_string());
     let trimmed = raw.trim().trim_end_matches('/');
-    // Normalizamos el host a minúsculas solo si la URL ya es un relé válido.
+    // Normalize host to lowercase only if the URL is already a valid relay.
     if link::valid_relay(trimmed) {
         if let Some(u) = link::parse_url(trimmed) {
             let scheme = if u.tls { "https" } else { "http" };
@@ -168,22 +167,22 @@ pub fn relay_url(saved: &Saved) -> String {
     trimmed.to_string()
 }
 
-/// La dirección que abre el móvil (la del QR).
+/// URL opened by the phone (encoded in the QR code).
 pub fn pair_url(relay: &str, key: &Key) -> String {
     format!("{relay}/#{}", key.b64())
 }
 
-// ───────────────────────── Hilo de la conexión ─────────────────────────
+// ───────────────────────── Connection thread ─────────────────────────
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LinkState {
     Connecting,
     Online,
     Failed(String),
-    /// Lo tiene otra instancia con este mismo perfil. En cuanto lo suelte, entra esta.
+    /// Held by another instance sharing this profile. This one takes over once it releases it.
     Busy,
-    /// Otro equipo ha entrado con esta clave. No se vuelve a intentar solo: los dos se echarían
-    /// uno al otro sin parar.
+    /// Another host connected with this key. Do not auto-reconnect, or the two would kick each
+    /// other out in an endless loop.
     Replaced,
 }
 
@@ -194,25 +193,25 @@ pub struct Phone {
     pub visible: bool,
 }
 
-/// Lo que el hilo le cuenta a la App.
+/// Events reported by the connection thread to the App.
 #[derive(Debug)]
 pub enum Event {
-    /// Otra instancia desactivó el acceso o cambió la clave.
+    /// Another instance disabled remote access or rotated the key.
     Revoked,
-    /// `remote.json` no es de fiar: permisos abiertos, un enlace, o contenido que no se entiende.
+    /// `remote.json` cannot be trusted: overly broad permissions, symlink, or unparseable content.
     BadFile,
     Link(LinkState),
     Phones(Vec<Phone>),
-    /// Una orden de un móvil, ya descifrada y comprobada.
+    /// Decrypted and verified command from a phone.
     Msg {
         phone: String,
         msg: Value,
     },
-    /// Mientras hay móviles: buen momento para mandarles el estado de las sesiones.
+    /// While phones are connected: periodic cue to send them session state.
     Tick,
 }
 
-/// Una orden en la cola del bucle de ventanas no puede sobrevivir a su enlace.
+/// A queued event-loop message cannot outlive its link.
 pub struct Pending {
     link: Weak<()>,
     event: Event,
@@ -233,7 +232,7 @@ enum Cmd {
     Stop,
 }
 
-/// El control remoto en marcha.
+/// Active remote control handle.
 pub struct Remote {
     _lifetime: Arc<()>,
     tx: mpsc::Sender<Cmd>,
@@ -242,9 +241,9 @@ pub struct Remote {
     pub relay: String,
     pub link: LinkState,
     pub phones: Vec<Phone>,
-    /// El estado de las sesiones que tienen los móviles (para no repetirlo).
+    /// Last session state sent to phones (to avoid resending duplicates).
     pub sent_state: String,
-    /// `caffeinate`: el Mac no se duerme solo mientras esté activo.
+    /// `caffeinate`: prevents the Mac from sleeping while remote control is active.
     #[cfg(target_os = "macos")]
     awake: Option<std::process::Child>,
 }
@@ -306,12 +305,12 @@ impl Remote {
         }
     }
 
-    /// Un mensaje para un móvil (o para todos).
+    /// Sends a message to one phone (or broadcasts to all).
     pub fn send(&self, to: Option<&str>, msg: Value) {
         self.cmd(Cmd::Send { to: to.map(str::to_string), msg });
     }
 
-    /// Un aviso push para los móviles que no están mirando (el relé decide a quién).
+    /// Sends a push notification to backgrounded phones (the relay chooses recipients).
     pub fn push(&self, msg: Value, topic: String) {
         self.cmd(Cmd::Push { msg, topic });
     }
@@ -324,7 +323,7 @@ impl Remote {
         self.cmd(Cmd::Unview { phone: phone.to_string() });
     }
 
-    /// Que el relé olvide los avisos de los móviles (al cambiar de clave).
+    /// Tells the relay to clear push subscriptions (when rotating the key).
     pub fn forget(&self) {
         self.cmd(Cmd::Forget);
     }
@@ -333,7 +332,7 @@ impl Remote {
         pair_url(&self.relay, &self.key)
     }
 
-    /// Ya no hay conexión que mantener: el Mac puede volver a dormirse.
+    /// No active connection to keep alive: let the Mac sleep again.
     pub fn release_awake(&mut self) {
         #[cfg(target_os = "macos")]
         if let Some(mut c) = self.awake.take() {
@@ -350,7 +349,7 @@ impl Drop for Remote {
     }
 }
 
-/// El nombre del Mac («MacBook Pro de …»), para el móvil.
+/// Host computer name (e.g. "MacBook Pro"), displayed on the phone.
 #[cfg(not(target_os = "macos"))]
 pub fn computer_name() -> String {
     crate::os::hostname()
@@ -368,23 +367,23 @@ pub fn computer_name() -> String {
         .unwrap_or_else(|| "Mac".into())
 }
 
-/// Lo que el hilo necesita de fuera (en las pruebas, otra cosa).
+/// External dependencies of the connection thread (mocked in tests).
 struct Host {
     notify: Box<dyn Fn(Event) + Send>,
     access: Box<dyn Fn(&Key) -> Access + Send>,
     unreadable: Duration,
-    /// Un solo control remoto por perfil: el relé admite un equipo por sala.
+    /// At most one remote instance per profile: the relay allows one host per room.
     lock: Box<dyn Fn() -> Option<std::fs::File> + Send>,
     retry: Duration,
 }
 
-/// ¿Sigue valiendo la clave, según `remote.json`?
+/// Whether the key is still authorized according to `remote.json`.
 #[derive(Clone, Debug, PartialEq)]
 enum Access {
     Granted,
     Revoked,
     BadFile,
-    /// El sistema no ha podido leerlo esta vez (sin descriptores libres, un fallo del disco…).
+    /// Transient OS read failure (e.g. out of file descriptors, disk error).
     Unreadable(String),
 }
 
@@ -393,7 +392,7 @@ fn access(saved: io::Result<Saved>, key: &Key) -> Access {
         Ok(s) if s.on && s.key.as_deref() == Some(&key.b64()) => Access::Granted,
         Ok(_) => Access::Revoked,
         Err(e) => {
-            // Un enlace simbólico, que `O_NOFOLLOW` no abre.
+            // Symlink rejected by `O_NOFOLLOW`.
             #[cfg(unix)]
             let link = e.raw_os_error() == Some(libc::ELOOP);
             #[cfg(windows)]
@@ -408,7 +407,7 @@ fn access(saved: io::Result<Saved>, key: &Key) -> Access {
     }
 }
 
-/// Lo que se espera tras `failures` fallos seguidos.
+/// Backoff delay after `failures` consecutive failures.
 fn retry_after(first: Duration, failures: u32) -> Duration {
     (first * (1 << failures.min(6))).min(first * 60)
 }
@@ -421,7 +420,7 @@ struct Net {
     wake: Wake,
     views: HashMap<String, (Mirror, Instant)>,
     peers: Peers,
-    /// Desde cuándo no se puede leer `remote.json`.
+    /// Timestamp when `remote.json` first became unreadable.
     unreadable: Option<Instant>,
     stop: bool,
 }
@@ -431,12 +430,12 @@ fn run(host: Host, key: Key, relay: String, rx: mpsc::Receiver<Cmd>, wake: Wake,
     let mut net = Net { link, host, key, rx, wake, views, peers, unreadable: None, stop: false };
     let room = net.key.room();
     let url = format!("{relay}/ws/{room}?role=host");
-    // Hasta que termine el hilo.
+    // Held until the thread exits.
     let Some(_lock) = net.lock() else { return };
     let mut failures = 0u32;
     while !net.stop {
         if !net.authorized() {
-            // Revocado, o sin poder comprobarlo: entonces se vuelve a mirar dentro de un rato.
+            // Revoked, or transiently unreadable: retry after a pause.
             failures += 1;
             net.pause(retry_after(net.host.retry, failures));
             continue;
@@ -476,7 +475,7 @@ fn run(host: Host, key: Key, relay: String, rx: mpsc::Receiver<Cmd>, wake: Wake,
 }
 
 impl Net {
-    /// Espera sin conexión, atento a lo que diga la App.
+    /// Waits while disconnected, still responding to commands from the App.
     fn pause(&mut self, wait: Duration) {
         let until = Instant::now() + wait;
         while !self.stop && Instant::now() < until {
@@ -485,7 +484,7 @@ impl Net {
         }
     }
 
-    /// El turno de esta instancia, o `None` si se acaba antes de que llegue.
+    /// Acquires this instance's lock, or returns `None` if stopped before acquiring it.
     fn lock(&mut self) -> Option<std::fs::File> {
         let mut tries = 0u32;
         while !self.stop {
@@ -505,9 +504,9 @@ impl Net {
         None
     }
 
-    /// Si otra ventana renueva el código, ninguna instancia debe reconectar con la clave anterior. Un
-    /// fallo pasajero al leer el fichero no es una revocación: se perdona un momento y, si sigue, se
-    /// corta a los móviles hasta poder comprobarlo.
+    /// If another window rotates the key, no instance may reconnect with the old one. A transient
+    /// file-read error is not a revocation: forgive it briefly, and if it persists, disconnect
+    /// phones until it can be verified again.
     fn authorized(&mut self) -> bool {
         let why = match (self.host.access)(&self.key) {
             Access::Granted => {
@@ -534,8 +533,8 @@ impl Net {
         (self.host.notify)(e);
     }
 
-    /// Espera a que llegue algo del relé o de la App, como mucho `timeout`. Devuelve si el
-    /// relé tiene algo que leer.
+    /// Waits up to `timeout` for activity from the relay or the App. Returns whether the relay
+    /// socket is readable and/or writable.
     #[cfg(windows)]
     fn wait(&self, ws: Option<&Ws>, timeout: Duration) -> (bool, bool) {
         let ready = ffi::win32::remote::wait(&self.wake, ws.map(|s| (s.tcp(), s.wants_write())), timeout);
@@ -570,8 +569,8 @@ impl Net {
         (readable, writable)
     }
 
-    /// Lo que pide la App. Sin conexión, lo que iba al relé se pierde (el móvil lo pedirá).
-    /// Devuelve `false` si falló el envío por el WebSocket y conviene reconectar.
+    /// Processes commands from the App. While offline, outbound relay messages are dropped (the
+    /// phone will re-request). Returns `false` if a WebSocket write failed and reconnecting is needed.
     fn commands(&mut self, mut ws: Option<&mut Ws>) -> bool {
         let mut ok = true;
         let mut forgot = false;
@@ -653,8 +652,8 @@ impl Net {
         let mut last_check = Instant::now();
         loop {
             let now = Instant::now();
-            // Cuánto dormir: deprisa si un móvil mira un panel que se mueve; si no, lo justo
-            // para el latido y las sesiones.
+            // Compute sleep timeout: short while a phone watches an active pane; otherwise just
+            // enough for heartbeats and session ticks.
             let mut timeout = PING.saturating_sub(now - last_ping);
             if !self.peers.is_empty() {
                 timeout = timeout.min(TICK.saturating_sub(now - last_tick));
@@ -668,14 +667,14 @@ impl Net {
             } else {
                 self.wait(Some(ws), timeout.max(Duration::from_millis(5)))
             };
-            // Procesar órdenes de la App antes de comprobar revocación garantiza que `Cmd::Forget`
-            // llegue al relé aunque `remote.json` ya se haya sobrescrito al revocar.
+            // Process App commands before checking revocation so `Cmd::Forget` still reaches the
+            // relay even if `remote.json` has already been overwritten during revocation.
             if !self.commands(Some(ws)) || self.stop {
                 return;
             }
             if readable || last_check.elapsed() >= TICK {
                 if !self.authorized() {
-                    // Quien ha revocado puede no tener conexión con el relé: que esta lo cuente.
+                    // The revoking instance may not be connected to the relay, so notify it here.
                     if self.stop {
                         let _ = ws.send_text(r#"{"t":"forget"}"#);
                     }
@@ -702,7 +701,7 @@ impl Net {
                 return;
             }
             let now = Instant::now();
-            // Lo nuevo de los paneles que se miran.
+            // Push updates for watched panes.
             let mut out = Vec::new();
             for (phone, (m, active)) in self.views.iter_mut() {
                 if let Some(f) = m.frame() {
@@ -763,13 +762,13 @@ impl Net {
                 match self.peers.check(&phone, &msg, now) {
                     Check::Accept => {},
                     Check::Ignore => return true,
-                    // Sin sesión todavía: la respuesta va atada a su saludo, que es de un solo uso.
+                    // No session yet: bind the reply to its single-use hello nonce.
                     Check::Clock => {
                         let reply = json!({ "t": "clock", "hello": msg["n"], "now": now });
                         return deliver(&self.key, ws, &phone, &reply);
                     },
                     Check::Gap => {
-                        // Obedecer a medias es peor: una orden sin la de antes puede ir a otro panel.
+                        // Partial execution is worse: a command missing its predecessor could hit another pane.
                         let ok = self.send(ws, Some(&phone), json!({ "t": "resync" }));
                         self.peers.end(&phone);
                         self.views.remove(&phone);
@@ -781,7 +780,7 @@ impl Net {
                     self.event(Event::Phones(self.peers.phones()));
                 }
                 if msg["t"] == "more" {
-                    // El historial lo da el propio hilo: no hace falta molestar a la App.
+                    // History is served directly by this thread without involving the App.
                     let have = msg["have"].as_u64().and_then(|v| usize::try_from(v).ok()).unwrap_or(usize::MAX);
                     let reply = self.views.get(&phone).filter(|(m, _)| msg["pane"].as_u64() == Some(m.pane as u64));
                     if let Some(r) = reply.map(|(m, _)| m.older(have)) {
@@ -796,7 +795,7 @@ impl Net {
     }
 }
 
-/// Cifra un mensaje y se lo manda al móvil `id`. `false` si la conexión ya no vale.
+/// Encrypts a message and sends it to phone `id`. Returns `false` if the connection failed.
 fn deliver(key: &Key, ws: &mut Ws, id: &str, msg: &Value) -> bool {
     let Some(sealed) = key.seal(TO_PHONE, msg.to_string().as_bytes()) else { return true };
     let mut out = Vec::with_capacity(8 + sealed.len());
@@ -812,8 +811,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
-    /// Un relé que acepta cada conexión y la cierra con `code`. Devuelve su dirección y cuántas
-    /// lleva.
+    /// Test relay that accepts each connection and closes it with `code`. Returns its URL and
+    /// connection counter.
     fn closing_relay(code: u16) -> (String, Arc<AtomicUsize>) {
         use base64::Engine;
         use sha1::Digest;
@@ -852,7 +851,7 @@ mod tests {
         thread: std::thread::JoinHandle<()>,
     }
 
-    /// El hilo de verdad, con esperas cortas y el cerrojo en `lock`.
+    /// Starts the real connection thread with short backoffs and lock file `lock`.
     fn start(relay: &str, lock: &Path) -> Running {
         let (tx, rx) = mpsc::channel();
         #[cfg(unix)]
@@ -905,11 +904,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (relay, count) = closing_relay(REPLACED);
         let host = start(&relay, &dir.path().join("remote.lock"));
-        // El hilo termina solo, tras una única conexión, y suelta el cerrojo.
+        // The thread exits on its own after a single connection and releases the lock.
         host.thread.join().unwrap();
         assert_eq!(count.load(Ordering::SeqCst), 1);
         assert_eq!(host.links.lock().unwrap().last(), Some(&LinkState::Replaced));
-        assert!(crate::os::lock_file(&dir.path().join("remote.lock")).is_some());
+        // Wait for lock: a forked process from another test may hold the fd until exec.
+        assert!(crate::os::wait_lock(&dir.path().join("remote.lock")).is_some());
     }
 
     #[test]
@@ -918,7 +918,7 @@ mod tests {
         let (relay, count) = closing_relay(1008);
         let host = start(&relay, &dir.path().join("remote.lock"));
         host.until(&LinkState::Failed("1008".into()));
-        // Con 20 ms de base las esperas son 40, 80, 160, 320, 640… A 20 ms fijos serían unas 40.
+        // With 20 ms base, delays are 40, 80, 160, 320, 640… Fixed 20 ms would make ~40 attempts.
         std::thread::sleep(Duration::from_millis(900));
         let n = count.load(Ordering::SeqCst);
         host.stop();
@@ -937,13 +937,13 @@ mod tests {
         assert_eq!(access(Ok(Saved::default()), &key), Access::Revoked);
         assert_eq!(access(Err(io::ErrorKind::PermissionDenied.into()), &key), Access::BadFile);
         assert_eq!(access(Err(serde_json::from_str::<Saved>("{").err().unwrap().into()), &key), Access::BadFile);
-        // EIO y EMFILE (los dos números valen en macOS y Linux).
+        // EIO and EMFILE (same errno values on macOS and Linux).
         #[cfg(unix)]
         for errno in [5, 24] {
             assert!(matches!(access(Err(io::Error::from_raw_os_error(errno)), &key), Access::Unreadable(_)));
         }
 
-        // El hilo: aguanta el fallo un momento, corta si sigue y vuelve cuando se puede leer.
+        // Thread behavior: tolerates a brief read error, disconnects if it persists, recovers when readable.
         let reads = Arc::new(Mutex::new(vec![Access::Granted]));
         let events = Arc::new(Mutex::new(Vec::new()));
         let (tx, rx) = mpsc::channel();
@@ -968,7 +968,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         assert!(!net.authorized() && !net.stop);
         assert!(events.lock().unwrap()[0].contains("os error 24"));
-        // Leerlo otra vez empieza la cuenta de cero.
+        // A successful read resets the grace timer.
         reads.lock().unwrap()[0] = Access::Granted;
         assert!(net.authorized());
         fail();
@@ -988,10 +988,10 @@ mod tests {
         let host = start(&relay, &path);
         host.until(&LinkState::Busy);
         assert_eq!(count.load(Ordering::SeqCst), 0);
-        // Con el control remoto en otra instancia, apagarlo aquí sigue siendo inmediato.
+        // Even while another instance holds remote control, stopping here is still immediate.
         host.stop();
         drop(first);
-        // Libre (el hilo anterior acaba de irse): entra sin anunciar nada.
+        // Unlocked (previous thread just exited): acquires immediately without reporting Busy.
         let host = start(&relay, &path);
         host.until(&LinkState::Replaced);
         assert!(!host.links.lock().unwrap().contains(&LinkState::Busy));

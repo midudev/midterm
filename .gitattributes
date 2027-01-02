@@ -1,4 +1,4 @@
-# Los scripts que se incrustan en el ejecutable conservan LF también en Windows.
+# Scripts embedded in the executable keep LF line endings on Windows too.
 * text=auto eol=lf
 *.ico binary
 *.png binary

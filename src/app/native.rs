@@ -1,6 +1,6 @@
-//! Lo que la ventana hace distinto en cada sistema: los botones de la barra de título, ampliar,
-//! la animación al abrirla, el doble clic en la barra y las opciones con que se crea. Un fichero
-//! por sistema con las mismas funciones; cada uno compila solo el suyo.
+//! Platform-specific window behavior: titlebar buttons, zooming, open animation, titlebar
+//! double-click, and creation attributes. One file per platform with the same functions; each
+//! target compiles only its own.
 
 #[cfg(any(windows, target_os = "linux"))]
 mod desktop;

@@ -1,19 +1,19 @@
-//! El panel de cambios dentro de la App: abrirlo, cargarlo en segundo plano y repartirle el
-//! teclado y el ratón. Vive aparte para que `app.rs` solo tenga los enganches.
+//! The diff panel inside the App: opening it, loading it in the background, and routing
+//! keyboard and mouse input to it. Lives separately so `app.rs` only holds the hooks.
 
 use super::*;
 use crate::diff::DiffSet;
 use crate::diffview::{DiffView, Intent};
 
-/// Número de cada carga, único en toda la vida de la app: una carga de un panel ya cerrado
-/// no se confunde con la del que se ha vuelto a abrir.
+/// Unique counter per load across the lifetime of the app: a load from a closed panel is never
+/// confused with one from a newly reopened panel.
 static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 pub(super) fn next_gen() -> u64 {
     GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Lo que dice al arrancar si la vez anterior dejó copias (también si se cerró de golpe al guardar).
+/// Startup notice if the previous run left rescued copies (including after an abrupt close while saving).
 pub(super) fn rescued_notice() -> Option<String> {
     let copies = crate::rescue::unseen();
     let names = copies.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy()).collect::<Vec<_>>();
@@ -31,7 +31,7 @@ impl App {
     }
 
     pub(super) fn open_source(&mut self, pane: usize, path: PathBuf, line: Option<usize>) {
-        // Lo editado en el fichero que ya estaba abierto se guarda antes de cambiar de fichero.
+        // Edits in the currently open file are saved before switching files.
         if !self.save_page() {
             return;
         }
@@ -79,13 +79,13 @@ impl App {
         self.active_reader().is_some_and(|d| d.focused)
     }
 
-    /// El panel (o la página de uso de los agentes) ocupa todo el contenido: no hace falta
-    /// dibujar el terminal.
+    /// The panel (or the agent usage page) covers the entire content area: no need to draw the
+    /// terminal.
     pub(super) fn diff_covers(&self) -> bool {
         self.active_reader().is_some_and(|d| d.covers) || self.stats.is_some()
     }
 
-    /// Área para los paneles del terminal dentro de `content` (descontando el panel acoplado).
+    /// Area for terminal panes inside `content` (excluding the docked panel).
     pub(super) fn diff_split(&self, content: Rect) -> Rect {
         match (self.active_reader(), &self.gfx) {
             (Some(d), Some(g)) => d.split(content, g.fonts.cell_w, draw::fold_width(&g.fonts, g.scale)).1,
@@ -93,7 +93,7 @@ impl App {
         }
     }
 
-    /// Guarda lo editado en el visor de ficheros. false (con el aviso) si no se ha podido.
+    /// Saves edits in the file viewer. Returns false (with a toast) if saving failed.
     pub(super) fn save_page(&mut self) -> bool {
         match self.file_panel.as_mut().map(DiffView::stop_edit) {
             Some(Err(msg)) => {
@@ -109,8 +109,8 @@ impl App {
         }
     }
 
-    /// ⌘E: lo abre; si ya está abierto, le da el foco (desplegándolo); si ya lo tenía, lo cierra.
-    /// Con el visor de ficheros enfocado, lo amplía o lo vuelve a acoplar.
+    /// ⌘E: opens it; if already open, focuses it (unfolding it); if already focused, closes it.
+    /// With the file viewer focused, maximizes or docks it back.
     pub(super) fn toggle_diff(&mut self) {
         if let Some(page) = self.file_panel.as_mut() {
             if page.focused && !page.folded {
@@ -131,7 +131,7 @@ impl App {
         }
     }
 
-    /// `midterm --diff`: la ventana se abre ya con el panel (cargando en paralelo al arranque).
+    /// `midterm --diff`: the window opens with the panel already visible (loading in parallel at startup).
     pub fn start_with_diff(&mut self) {
         let cwd = self.initial_cwd.clone().or_else(|| std::env::current_dir().ok()).unwrap_or_else(config::home_dir);
         let mut d = DiffView::new();
@@ -174,7 +174,7 @@ impl App {
     }
 
     pub(super) fn close_diff(&mut self) {
-        // Lo editado a mano se guarda; si no se puede, el panel sigue abierto con el aviso.
+        // Manual edits are saved; if saving fails, the panel stays open with the warning.
         if let Some(Err(msg)) = self.active_reader_mut().map(DiffView::stop_edit) {
             self.toast(msg);
             return;
@@ -186,7 +186,7 @@ impl App {
         }
     }
 
-    /// Pide otra vez los cambios a git, en otro hilo, para el repositorio del panel activo.
+    /// Re-fetches git changes on a background thread for the active pane's repository.
     pub(super) fn reload_diff(&mut self) {
         let cwd = self.focused_pane().and_then(|p| p.cwd());
         let Some(d) = self.diff.as_mut() else { return };
@@ -209,8 +209,8 @@ impl App {
         }
     }
 
-    /// Otro panel o pestaña del terminal: si está en otra carpeta, el panel lo sigue (y el árbol de
-    /// ficheros de la barra lateral).
+    /// Switched to another terminal pane or tab: if it is in another directory, the panel follows
+    /// it (along with the sidebar file tree).
     pub(super) fn diff_follow_focus(&mut self) {
         self.files_sync(false);
         let Some(d) = self.diff.as_ref() else { return };
@@ -236,7 +236,7 @@ impl App {
         self.redraw();
     }
 
-    /// Deja de editar a mano (guardando) al pasar el foco a otra cosa. false si no se ha podido.
+    /// Stops manual editing (saving changes) when focus moves elsewhere. Returns false on failure.
     pub(super) fn diff_stop_edit(&mut self) -> bool {
         let Some(d) = self.active_reader_mut() else { return true };
         match d.finish_edit() {
@@ -251,7 +251,7 @@ impl App {
         }
     }
 
-    /// Al cerrar la ventana: se guarda lo editado a mano en su panel de cambios y su visor.
+    /// On window close: saves manual edits in its diff panel and file viewer.
     pub(super) fn save_window_edits(&mut self) -> Result<(), String> {
         for d in [&mut self.file_panel, &mut self.diff].into_iter().flatten() {
             d.stop_edit()?;
@@ -259,8 +259,8 @@ impl App {
         Ok(())
     }
 
-    /// Si desaparece la última terminal también se cierran los paneles de su ventana.
-    /// Comprobar antes de quitarla para que un conflicto no dependa de poder abrir otra shell.
+    /// Closing the last terminal also closes its window's panels. Check before removing it so a
+    /// save conflict does not depend on being able to spawn another shell.
     pub(super) fn can_close_terminal(&mut self, id: usize) -> bool {
         self.tabs.len() != 1
             || !self.panes.contains_key(&id)
@@ -278,7 +278,7 @@ impl App {
         true
     }
 
-    /// Si no se puede salir, dejar delante la ventana que necesita atención.
+    /// If exiting is blocked, bring the window that needs attention to the front.
     pub(super) fn diff_save_on_exit(&mut self) -> Result<(), String> {
         let current = self.cur_id();
         for id in self.window_ids() {
@@ -294,8 +294,8 @@ impl App {
         Ok(())
     }
 
-    /// Ya no se puede cancelar la salida (se ha insistido, o se apaga el equipo): lo que no se
-    /// pueda guardar en su fichero queda en una copia, y se avisa al volver a abrir.
+    /// Exit can no longer be cancelled (user insisted, or system is shutting down): anything that
+    /// cannot be saved to its file is written to a rescue copy, and reported on next launch.
     pub(super) fn diff_rescue_on_exit(&mut self) {
         let current = self.cur_id();
         for id in self.window_ids() {
@@ -315,8 +315,8 @@ impl App {
         }
     }
 
-    /// ⌘F, ⌘G y ⌘⇧G con el visor de ficheros enfocado: su buscador (`step`: siguiente o
-    /// anterior). false si no es para él.
+    /// ⌘F, ⌘G, and ⌘⇧G while the file viewer is focused: its find bar (`step`: next or previous).
+    /// Returns false if not meant for it.
     pub(super) fn page_find(&mut self, step: Option<i32>) -> bool {
         let Some(d) = self.active_reader_mut().filter(|d| d.focused && d.is_page()) else { return false };
         let i = match step {
@@ -328,7 +328,7 @@ impl App {
         true
     }
 
-    /// Texto del método de entrada con el panel enfocado. true si el panel se lo queda.
+    /// IME text input while the panel is focused. Returns true if consumed by the panel.
     pub(super) fn diff_text(&mut self, text: &str) -> bool {
         if !self.diff_focused() {
             return false;
@@ -393,7 +393,7 @@ impl App {
         }
     }
 
-    /// Acepta o descarta un fragmento en otro hilo: git puede esperar a otro git, a un disco lento…
+    /// Stages or discards a hunk on a background thread: git may wait on another git process or slow disk.
     fn apply_hunk(&mut self, file: usize, hunk: usize, stage: bool) {
         let Some(d) = self.diff.as_mut().filter(|d| d.applying.is_none()) else { return };
         let Some((root, f)) = d.set.as_ref().and_then(|s| Some((s.root.clone(), s.files.get(file)?.clone()))) else {
@@ -421,22 +421,22 @@ impl App {
         self.toast(result.unwrap_or_else(|e| e));
         if let Some(d) = self.diff.as_mut().filter(|_| open) {
             d.applying = None;
-            // También si no se ha podido: lo normal es que en disco haya ya otra cosa.
+            // Even on failure: disk contents have usually changed in the meantime.
             self.reload_diff();
         }
     }
 
-    /// Teclas sin ⌘ con el panel enfocado. true si se las queda.
+    /// Non-⌘ keys while the panel is focused. Returns true if consumed.
     pub(super) fn diff_key(&mut self, ev: &KeyEvent) -> bool {
         if !self.diff_focused() || self.cmd_held() {
             return false;
         }
-        // ⌃⇥ sigue cambiando de pestaña, y ⌥⇥ de ventana.
+        // ⌃⇥ still switches tabs, and ⌥⇥ switches windows.
         if (self.mods.control_key() || self.mods.alt_key()) && ev.logical_key == Key::Named(NamedKey::Tab) {
             return false;
         }
         let mods = self.mods;
-        // En Linux las combinaciones habituales del editor también funcionan sin Mayús.
+        // On Linux, standard editor shortcuts also work without Shift.
         if mods.control_key() && !mods.alt_key() && self.active_reader().is_some_and(|d| d.editing()) {
             if let Key::Character(k) = ev.key_without_modifiers().as_ref() {
                 let key = k.to_lowercase();
@@ -461,7 +461,7 @@ impl App {
         true
     }
 
-    /// Atajos con ⌘ que tienen que ver con el panel. true si se ha encargado de él.
+    /// ⌘ shortcuts related to the panel. Returns true if handled.
     pub(super) fn diff_cmd(&mut self, ev: &KeyEvent) -> bool {
         let (shift, alt, ctrl) = (self.mods.shift_key(), self.mods.alt_key(), self.mods.control_key());
         let key = match ev.key_without_modifiers().as_ref() {
@@ -475,7 +475,7 @@ impl App {
             Key::Named(NamedKey::Enter) => "⏎".into(),
             _ => return false,
         };
-        // Editando a mano: ⌘S, ⌘Z, ⌘C, ⌘V… son de la edición.
+        // While manually editing: ⌘S, ⌘Z, ⌘C, ⌘V… belong to the editor.
         if !alt && !ctrl && self.active_reader().is_some_and(|d| d.focused && d.editing()) {
             let paste = (key == "v").then(|| self.clipboard.get());
             if let Some(i) = self.active_reader_mut().and_then(|d| d.edit_cmd(&key, shift, paste)) {
@@ -489,7 +489,7 @@ impl App {
         }
         let Some(d) = self.active_reader() else { return false };
         if !d.focused {
-            // ⌘⌥→ desde el panel del terminal más a la derecha: al panel de cambios.
+            // ⌘⌥→ from the rightmost terminal pane: move focus to the diff panel.
             let edge =
                 self.focused_id().is_some_and(|id| layout::neighbor(&self.layout.panes, id, Dir::Right).is_none());
             if key == "→" && alt && !ctrl && !d.covers && edge {
@@ -527,14 +527,14 @@ impl App {
             "g" if !alt && !ctrl && d.is_page() => {
                 self.page_find(Some(if shift { -1 } else { 1 }));
             },
-            // Acciones del terminal que no pintan nada con el panel enfocado.
+            // Terminal actions that make no sense while the panel is focused.
             "v" | "k" | "a" | "f" | "g" | "↑" | "↓" | "→" | "←" => {},
             _ => return false,
         }
         true
     }
 
-    /// Botón del ratón. true si era para el panel.
+    /// Mouse button event. Returns true if it was for the panel.
     pub(super) fn diff_mouse_button(&mut self, state: ElementState, button: MouseButton) -> bool {
         let (x, y) = self.mouse.pos;
         if state == ElementState::Pressed && self.web_pip_contains(x, y) {
@@ -560,7 +560,7 @@ impl App {
                 true
             },
             None => {
-                // Clic en el terminal: lo editado se guarda y el foco vuelve a él.
+                // Click in the terminal: save edits and return focus to it.
                 if !self.diff_stop_edit() {
                     return true;
                 }
@@ -573,7 +573,7 @@ impl App {
         }
     }
 
-    /// Movimiento del ratón. true si era para el panel.
+    /// Mouse movement event. Returns true if it was for the panel.
     pub(super) fn diff_mouse_move(&mut self, x: f32, y: f32) -> bool {
         let busy = self.mouse.selecting.is_some() && self.mouse.left_down
             || self.mouse.reporting.is_some()
@@ -603,7 +603,7 @@ impl App {
         inside
     }
 
-    /// Rueda o trackpad. true si era para el panel.
+    /// Scroll wheel or trackpad event. Returns true if it was for the panel.
     pub(super) fn diff_scroll(&mut self, delta: MouseScrollDelta) -> bool {
         let (x, y) = self.mouse.pos;
         let shift = self.mods.shift_key();
@@ -619,7 +619,7 @@ impl App {
         if shift && dx == 0.0 {
             std::mem::swap(&mut dx, &mut dy);
         }
-        // Un solo eje a la vez: en un gesto casi vertical, el trackpad no mueve el texto de lado.
+        // One axis at a time: during a mostly vertical gesture, the trackpad does not pan horizontally.
         if dx.abs() > dy.abs() {
             dy = 0.0;
         } else {

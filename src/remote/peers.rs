@@ -1,5 +1,5 @@
-//! El relé asigna identificadores de transporte. Solo el saludo cifrado de un móvil
-//! lo incorpora a la lista de la App. Cada conexión tiene su propia sesión.
+//! The relay assigns transport IDs. Only an encrypted greeting from a phone adds it
+//! to the App's list. Each connection has its own session.
 use std::collections::HashMap;
 
 use serde_json::Value;
@@ -13,7 +13,7 @@ const MAX_SEEN: usize = 32_768;
 pub(super) struct Peers {
     connected: HashMap<String, bool>,
     active: HashMap<String, Peer>,
-    // También se conservan al reconectar el WebSocket del Mac.
+    // Preserved across host WebSocket reconnects as well.
     seen: HashMap<String, i64>,
     last_cleanup: i64,
 }
@@ -28,19 +28,19 @@ struct Session {
     id: String,
     received: u64,
     sent: u64,
-    /// El móvil numera al enviar y sin saltos: si falta un número, es que alguien se ha quedado
-    /// un mensaje por el camino. La web de antes podía saltarse alguno.
+    /// The phone numbers outbound messages consecutively: a missing sequence number means a
+    /// message was dropped in transit. Older web clients could skip numbers.
     strict: bool,
 }
 
-/// Qué hacer con un mensaje que llega de un móvil.
+/// How to handle an incoming message from a phone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Check {
     Accept,
     Ignore,
-    /// Falta un mensaje anterior: nada de lo que venga detrás en esta sesión vale.
+    /// An earlier message is missing: nothing further in this session can be trusted.
     Gap,
-    /// Saluda con otra hora: el reloj del móvil (o el nuestro) va mal.
+    /// Greeting timestamp is out of range: the phone's (or host's) clock is off.
     Clock,
 }
 
@@ -87,12 +87,12 @@ impl Peers {
         self.active.retain(|id, _| self.connected.contains_key(id));
     }
 
-    /// Se acabó la sesión de este móvil. Para seguir tiene que conectarse y saludar otra vez.
+    /// Ends this phone's session. It must reconnect and greet again to continue.
     pub fn end(&mut self, id: &str) {
         self.active.remove(id);
     }
 
-    /// Solo se llama después de autenticar el mensaje con la clave del QR.
+    /// Must only be called after authenticating the message with the QR key.
     pub fn check(&mut self, phone: &str, msg: &Value, now: i64) -> Check {
         let (Some(ts), Some(n)) = (msg["ts"].as_i64(), msg["n"].as_str()) else { return Check::Ignore };
         if !self.connected.contains_key(phone) || !token(n, 12) || self.seen.contains_key(n) {
@@ -138,7 +138,7 @@ impl Peers {
             if session.strict && seq != session.received + 1 {
                 return Check::Gap;
             }
-            // Con el móvil escondido no se obedece, pero el número queda gastado: no falta.
+            // Ignore commands while the phone is hidden, but still consume the sequence number.
             if !visible {
                 if !session.strict {
                     return Check::Ignore;
@@ -151,7 +151,7 @@ impl Peers {
         check
     }
 
-    /// Las respuestas se vinculan al saludo original, también las de pantalla e historial.
+    /// Replies are bound to the original greeting, including screen and history updates.
     pub fn replies(&mut self, to: Option<&str>, msg: &mut Value, mut send: impl FnMut(&str, &Value)) {
         for (phone, peer) in &mut self.active {
             if to.is_some_and(|id| id != phone) {
@@ -267,14 +267,14 @@ mod tests {
         let cmd =
             |seq: u64| json!({"t":"text","ts":NOW,"n":format!("a{seq:011}"),"phone":ID,"session":id.clone(),"seq":seq});
         assert_eq!(p.check(ID, &cmd(1), NOW), Check::Accept);
-        // Repetir uno no rompe nada: se ignora.
+        // Replaying a message is harmlessly ignored.
         assert_eq!(p.check(ID, &cmd(1), NOW), Check::Ignore);
-        // Escondido no se obedece, pero no cuenta como que falta.
+        // Ignored while hidden, but does not count as missing.
         present(&mut p, false);
         assert_eq!(p.check(ID, &cmd(2), NOW), Check::Ignore);
         present(&mut p, true);
         assert_eq!(p.check(ID, &cmd(3), NOW), Check::Accept);
-        // El 4 no ha llegado.
+        // Sequence 4 never arrived.
         assert_eq!(p.check(ID, &cmd(5), NOW), Check::Gap);
         p.end(ID);
         assert!(p.is_empty());
@@ -290,10 +290,10 @@ mod tests {
         present(&mut p, true);
         assert_eq!(p.check(ID, &hi, NOW), Check::Clock);
         assert!(p.is_empty());
-        // Un saludo grabado de otra conexión no recibe ni la hora.
+        // A recorded greeting from another connection does not even get a clock reply.
         hi["phone"] = "phone_02".into();
         assert_eq!(p.check(ID, &hi, NOW), Check::Ignore);
-        // Con la hora corregida entra, y desde ahí una hora vieja se descarta sin más.
+        // Once the clock is fixed it is accepted, and stale timestamps are silently dropped thereafter.
         assert_eq!(p.check(ID, &hello("000000000002"), NOW), Check::Accept);
         hi["phone"] = ID.into();
         assert_eq!(p.check(ID, &hi, NOW), Check::Ignore);
@@ -315,7 +315,7 @@ mod tests {
         let mut p = Peers::default();
         session(&mut p, "000000000001");
         p.update(&json!([{"id":ID,"visible":true},{"id":"phone_02","visible":true},{"id":"phone_03","visible":true}]));
-        // Un saludo sin identificador de transporte (sin sesión) se rechaza siempre.
+        // A greeting missing its transport ID (or carrying a sequence) is always rejected.
         assert!(!p.accept("phone_02", &json!({"t":"hi","ts":NOW,"n":"000000000002"}), NOW));
         assert!(!p.accept("phone_02", &json!({"t":"hi","ts":NOW,"n":"000000000002","phone":"phone_02","seq":1}), NOW));
         assert!(p.accept("phone_02", &json!({"t":"hi","ts":NOW,"n":"000000000002","phone":"phone_02"}), NOW));

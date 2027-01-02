@@ -25,7 +25,7 @@ export default defineConfig({
 				exportName: "Room",
 			}),
 			ASSETS: bindings.assets(),
-			/** Conexiones y tráfico por IP (ver «Límites» en README.md). El número del espacio es único en la cuenta. */
+			/** Per-IP connections and traffic (see "Limits" in README.md). The namespace ID is unique per account. */
 			CONNECTS: bindings.rateLimit({
 				namespace: "75011",
 				simple: { limit: 60, period: 60 },

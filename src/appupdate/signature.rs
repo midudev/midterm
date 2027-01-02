@@ -1,5 +1,5 @@
-//! Comprueba el manifiesto con la clave pública incluida en Midterm.
-//! Si el equipo no tiene gpgv, la interfaz ofrece la descarga manual.
+//! Verifies the manifest using the public key bundled in Midterm.
+//! If the machine does not have gpgv, the UI offers a manual download.
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -13,7 +13,7 @@ pub(super) fn verifier() -> Option<PathBuf> {
 
 #[cfg(windows)]
 pub(super) fn verifier() -> Option<PathBuf> {
-    // Solo rutas de instalación, nunca el directorio de trabajo ni el PATH de un proyecto.
+    // Only installation paths, never the working directory or a project's PATH.
     ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
         .into_iter()
         .filter_map(std::env::var_os)
@@ -46,8 +46,8 @@ pub(super) fn verify(dir: &Path, manifest: &[u8], signature: &[u8]) -> io::Resul
     std::fs::write(dir.join("midterm.gpg"), key)?;
     std::fs::write(dir.join("sums"), manifest)?;
     std::fs::write(dir.join("sums.asc"), signature)?;
-    // gpgv de Git para Windows usa rutas MSYS. Con el directorio de trabajo ya
-    // aislado, el mismo nombre relativo funciona en MSYS, GnuPG nativo y Unix.
+    // Git for Windows' gpgv uses MSYS paths. With the working directory already
+    // isolated, the same relative name works in MSYS, native GnuPG, and Unix.
     let status = crate::os::command(verifier)
         .current_dir(dir)
         .env("GNUPGHOME", ".")

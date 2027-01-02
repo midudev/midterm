@@ -1,4 +1,4 @@
-//! Iconos de la interfaz, logos SVG de agentes y tecnologías, y catálogo de iconos de ficheros.
+//! UI icons, agent and technology SVG logos, and file icon catalog.
 
 #![forbid(unsafe_code)]
 

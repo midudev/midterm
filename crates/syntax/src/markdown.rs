@@ -1,15 +1,15 @@
-//! Markdown por líneas. El índice solo necesita saber si estamos en YAML o en un bloque
-//! de código. Los estilos en línea se calculan al pintar el tramo visible.
+//! Line-by-line Markdown highlighting. The index only needs to know whether we are inside YAML
+//! frontmatter or a fenced code block. Inline styles are computed when painting the visible slice.
 use super::*;
 
 type Spans = Vec<(u32, Tok)>;
 
-// NORMAL solo al principio del documento: un separador posterior nunca abre YAML.
+// NORMAL only at the start of the document: a later separator never opens YAML frontmatter.
 const BODY: u8 = 1;
 const FRONT: u8 = 2;
 
-// En un bloque, 1 bit para el delimitador, 4 para el lenguaje y 3 para el estado
-// del lexer de código. El índice 0 queda para Markdown y el 15 para cercas largas.
+// Inside a fenced block: 1 bit for the fence char, 4 for the language, and 3 for the inner code
+// lexer state. Index 0 is reserved for Markdown and 15 for long fences.
 const TILDE: u8 = 0x80;
 const INNER: u8 = 7;
 const UNTYPED: u8 = 1;
@@ -35,7 +35,7 @@ fn language(info: &str) -> u8 {
 fn embedded(lang: &Lang, text: &str, state: u8, out: Option<&mut Spans>) -> u8 {
     let Some(out) = out else { return code_state(lang, text, state) };
     let next = code(lang, text, state, out);
-    // Al pintar, el lenguaje del visor sigue siendo Markdown.
+    // When painting, the viewer's outer language is still Markdown.
     if lang.keys && !lang.tags {
         for (_, tok) in out {
             if *tok == Tok::Attr {
@@ -60,8 +60,8 @@ pub(super) fn line(text: &str, state: u8, out: Option<&mut Spans>) -> u8 {
             }
             return BODY;
         }
-        // Si el primer separador era una regla o falta el cierre, retomar Markdown
-        // al encontrar texto que no pueda ser una clave o una continuación de YAML.
+        // If the opening separator was a thematic break or lacks a closing fence, resume Markdown
+        // upon seeing text that cannot be a YAML key or continuation.
         if text.is_empty() || text.starts_with([' ', '\t', '#', '-']) || text.contains(':') {
             if let Some(out) = out {
                 embedded(&YAML, text, NORMAL, Some(out));
@@ -147,8 +147,8 @@ fn body(text: &str, t: &str, out: &mut Spans) {
     inline(text, i, base, out);
 }
 
-// Devuelve el principio del cierre. Un tramo de código admite comillas invertidas
-// sueltas en su interior si se abre con dos o más.
+// Returns the start of the closing delimiter. An inline code span allows stray backticks inside
+// when opened with two or more.
 fn closing(b: &[u8], start: usize, width: usize) -> Option<usize> {
     let c = b[start];
     let mut i = start + width;
@@ -168,8 +168,8 @@ fn closing(b: &[u8], start: usize, width: usize) -> Option<usize> {
     None
 }
 
-/// Lo que se busca el final de la dirección de un enlace: una línea de `[a]([a](…` no puede costar su
-/// largo al cuadrado.
+/// Lookahead cap for the end of a link destination: a line of `[a]([a](…` must not take
+/// quadratic time.
 const MAX_URL: usize = 8192;
 
 fn link(b: &[u8], start: usize) -> Option<(usize, usize)> {
@@ -206,9 +206,9 @@ fn inline(text: &str, mut i: usize, base: Tok, out: &mut Spans) {
     let mut style = base;
     let mut until = b.len();
     let mut skip = 0;
-    // Marcas de énfasis (`*`, `**`, `_` y `__`) que ya no tienen cierre en lo que queda.
+    // Emphasis markers (`*`, `**`, `_`, and `__`) known to have no closing match remaining.
     let mut alone = [false; 4];
-    // Hasta dónde se sabe que no hay más `>`: se busca una vez, no desde cada `<`.
+    // Position up to which no `>` exists: search once rather than from every `<`.
     let mut no_tag = 0;
     while i < b.len() {
         if i == until {

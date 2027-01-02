@@ -1,4 +1,4 @@
-//! Barra de menús nativa de macOS (`NSMenu`) y panel «Acerca de».
+//! Native macOS menu bar (`NSMenu`) and "About" panel.
 
 use std::ffi::CString;
 use std::sync::OnceLock;
@@ -19,7 +19,7 @@ type OnAction = Box<dyn Fn(isize) + Send + Sync>;
 static ON_ACTION: OnceLock<OnAction> = OnceLock::new();
 static TARGET: OnceLock<usize> = OnceLock::new();
 
-/// Modificadores del atajo de un elemento del menú.
+/// Shortcut modifiers for a menu item.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Modifiers {
     pub cmd: bool,
@@ -47,15 +47,15 @@ impl Modifiers {
     }
 }
 
-/// Qué dispara un elemento del menú al pulsarlo o activar su atajo.
+/// What a menu item triggers when clicked or invoked via its shortcut.
 #[derive(Clone, Debug)]
 pub enum Target {
-    /// Acción propia de midterm: llega a la función `on_action` con su identificador.
+    /// Custom midterm action: dispatched to `on_action` with its ID.
     Action(isize),
-    /// Selector estándar de AppKit enviado al First Responder (p. ej. `hide:`, `performMiniaturize:`).
+    /// Standard AppKit selector sent to the First Responder (e.g. `hide:`, `performMiniaturize:`).
     Standard(&'static str),
-    /// Intenta primero el selector estándar en el First Responder (WKWebView, NSOpenPanel…);
-    /// si nadie en la cadena responde (WinitView está enfocado), dispara `Action(fallback_id)`.
+    /// Tries the standard selector on the First Responder first (WKWebView, NSOpenPanel…);
+    /// if nothing in the responder chain handles it (WinitView is focused), fires `Action(fallback_id)`.
     ResponderOr { kind: ResponderKind, fallback_id: isize },
 }
 
@@ -69,7 +69,7 @@ pub enum ResponderKind {
     SelectAll,
 }
 
-/// Una entrada dentro de un menú.
+/// An entry inside a menu.
 #[derive(Clone, Debug)]
 pub enum Entry {
     Item { title: String, key: String, mods: Modifiers, target: Target },
@@ -77,8 +77,8 @@ pub enum Entry {
     Submenu(MenuSpec),
 }
 
-/// Papel especial que AppKit reconoce para añadir entradas del sistema (Servicios, lista de
-/// ventanas abiertas, buscador de Ayuda).
+/// Special role recognized by AppKit to inject system items (Services, open windows list,
+/// Help search bar).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     Normal,
@@ -94,7 +94,7 @@ pub struct MenuSpec {
     pub items: Vec<Entry>,
 }
 
-/// Datos para el panel nativo «Acerca de».
+/// Data for the native "About" panel.
 pub struct AboutInfo<'a> {
     pub name: &'a str,
     pub version: &'a str,
@@ -106,17 +106,17 @@ pub struct AboutInfo<'a> {
 
 fn dispatch_or_fallback(mtm: MainThreadMarker, sel: Sel, sender: &NSMenuItem) {
     let app = NSApplication::sharedApplication(mtm);
-    // NSWindow acepta undo: y redo: incluso sin cambios nativos. Si el teclado está en la
-    // vista de winit, el historial lo lleva Midterm. WebKit y los campos nativos son otras
-    // vistas y deben seguir recibiendo la acción por la cadena de respuesta.
+    // NSWindow accepts `undo:` and `redo:` even with no native edits. When keyboard focus is in
+    // the winit view, Midterm owns undo history. WebKit and native text fields are separate views
+    // and must continue receiving the action through the responder chain.
     let midterm_history = (sel == sel!(undo:) || sel == sel!(redo:))
         && app.keyWindow().is_some_and(|window| {
             let (Some(view), Some(first)) = (window.contentView(), window.firstResponder()) else { return false };
             std::ptr::eq(Retained::as_ptr(&view).cast(), Retained::as_ptr(&first))
         });
-    // SAFETY: enviamos un selector estándar de edición (copy:, paste:, etc.) al First Responder
-    // (`to: nil`) con el elemento del menú como remitente. Nuestro `MenuTarget` no está en la
-    // cadena de respuesta, así que nunca puede reentrar aquí.
+    // SAFETY: sends a standard editing selector (`copy:`, `paste:`, etc.) to the First Responder
+    // (`to: nil`) with the menu item as sender. Our `MenuTarget` is not in the responder chain, so
+    // it can never re-enter here.
     let handled = !midterm_history && unsafe { app.sendAction_to_from(sel, None, Some(sender)) };
     if !handled {
         if let Some(f) = ON_ACTION.get() {
@@ -126,12 +126,12 @@ fn dispatch_or_fallback(mtm: MainThreadMarker, sel: Sel, sender: &NSMenuItem) {
 }
 
 define_class!(
-    // SAFETY: NSObject no pide nada a sus subclases, y esta no implementa `Drop`.
+    // SAFETY: `NSObject` imposes no subclassing requirements, and this class does not implement `Drop`.
     #[unsafe(super(NSObject))]
     #[name = "MidtermMenuTarget"]
     struct MenuTarget;
 
-    // SAFETY: lo cumple cualquier subclase de NSObject.
+    // SAFETY: satisfied by every `NSObject` subclass.
     unsafe impl NSObjectProtocol for MenuTarget {}
 
     impl MenuTarget {
@@ -188,17 +188,17 @@ define_class!(
 
 fn target_object() -> &'static MenuTarget {
     let ptr = *TARGET.get_or_init(|| {
-        // SAFETY: `init` de una subclase de NSObject sin campos. Se retiene para toda la vida del
-        // proceso porque los `NSMenuItem` guardan su `target` como referencia débil.
+        // SAFETY: `init` on a fieldless `NSObject` subclass. Kept alive for the lifetime of the
+        // process because `NSMenuItem` holds its `target` weakly.
         let obj: Retained<MenuTarget> = unsafe { msg_send![MenuTarget::alloc(), init] };
         Retained::into_raw(obj) as usize
     });
-    // SAFETY: el puntero viene de `Retained::into_raw` y nunca se libera.
+    // SAFETY: pointer comes from `Retained::into_raw` and is never freed.
     unsafe { &*(ptr as *const MenuTarget) }
 }
 
-/// Registra el callback (solo la primera vez) e instala la barra de menús en `NSApplication`.
-/// Puede llamarse de nuevo más adelante (por ejemplo, al cambiar de idioma) para reconstruirla.
+/// Registers the callback (first call only) and installs the menu bar on `NSApplication`.
+/// Can be called again later (e.g. after switching language) to rebuild it.
 pub fn install(menus: &[MenuSpec], on_action: Option<Box<dyn Fn(isize) + Send + Sync>>) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     if let Some(cb) = on_action {
@@ -250,7 +250,7 @@ fn build_menu(
             Entry::Submenu(sub) => {
                 let sub_title = NSString::from_str(&sub.title);
                 let empty = NSString::from_str("");
-                // SAFETY: `initWithTitle:action:keyEquivalent:` es el inicializador designado.
+                // SAFETY: `initWithTitle:action:keyEquivalent:` is the designated initializer.
                 let item = unsafe {
                     NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &sub_title, None, &empty)
                 };
@@ -279,7 +279,7 @@ fn build_menu(
                         (Some(s), true, *fallback_id)
                     },
                 };
-                // SAFETY: inicializador designado de `NSMenuItem` en el hilo principal.
+                // SAFETY: designated initializer of `NSMenuItem` on the main thread.
                 let item = unsafe {
                     NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &ns_title, sel, &ns_key)
                 };
@@ -287,7 +287,7 @@ fn build_menu(
                     item.setKeyEquivalentModifierMask(mods.to_flags());
                 }
                 if use_target {
-                    // SAFETY: `MenuTarget` vive durante todo el proceso y responde al selector.
+                    // SAFETY: `MenuTarget` lives for the entire process and responds to the selector.
                     unsafe { item.setTarget(Some(target)) };
                     item.setTag(tag);
                 }
@@ -305,7 +305,7 @@ fn build_menu(
     menu
 }
 
-/// Abre el panel nativo «Acerca de» con descripción, enlaces clicables y copyright.
+/// Opens the native "About" panel with description, clickable links, and copyright.
 pub fn show_about(info: &AboutInfo<'_>) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let app = NSApplication::sharedApplication(mtm);
@@ -317,9 +317,9 @@ pub fn show_about(info: &AboutInfo<'_>) {
     let copyright = NSString::from_str(info.copyright);
     let credits = build_credits(info.tagline, info.links);
 
-    // SAFETY: todas las claves son `NSAboutPanelOptionKey` estándar de AppKit (incluida
-    // `"Copyright"`, documentada en `orderFrontStandardAboutPanelWithOptions:`) y los valores
-    // tienen el tipo que documenta Apple (`NSString` y `NSAttributedString`).
+    // SAFETY: all keys are standard AppKit `NSAboutPanelOptionKey` values (including `"Copyright"`,
+    // documented on `orderFrontStandardAboutPanelWithOptions:`) and values match Apple's documented
+    // types (`NSString` and `NSAttributedString`).
     let options = unsafe {
         let keys: [&NSString; 5] = [
             NSAboutPanelOptionApplicationName,
@@ -333,8 +333,8 @@ pub fn show_about(info: &AboutInfo<'_>) {
         NSDictionary::from_slices(&keys, &vals)
     };
 
-    // SAFETY: `orderFrontStandardAboutPanelWithOptions:` espera un diccionario con claves
-    // `NSAboutPanelOptionKey` y se llama en el hilo principal.
+    // SAFETY: `orderFrontStandardAboutPanelWithOptions:` expects a dictionary keyed by
+    // `NSAboutPanelOptionKey` and is called on the main thread.
     unsafe {
         app.orderFrontStandardAboutPanelWithOptions(&options);
     }
@@ -354,7 +354,7 @@ fn build_credits(tagline: &str, links: &[(&str, &str)]) -> Retained<NSAttributed
         let ns_text = NSString::from_str(text);
         let part = NSMutableAttributedString::initWithString(NSMutableAttributedString::alloc(), &ns_text);
         let range = NSRange::new(0, ns_text.length());
-        // SAFETY: los atributos son las constantes estándar de AppKit con sus tipos documentados.
+        // SAFETY: attributes are standard AppKit constants paired with their documented value types.
         unsafe {
             part.addAttribute_value_range(NSFontAttributeName, font.as_ref(), range);
             part.addAttribute_value_range(NSParagraphStyleAttributeName, style.as_ref(), range);

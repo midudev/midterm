@@ -1,6 +1,6 @@
-//! En macOS `background` necesita `fork`. Si coincide con la inicialización de
-//! Foundation en otro hilo, el hijo puede abortar antes de `exec`. Un binario
-//! independiente permite probarlo sin serializar las demás pruebas de FFI.
+//! On macOS `background` needs `fork`. If it overlaps with Foundation
+//! initialization on another thread, the child may abort before `exec`. A separate
+//! binary lets us test it without serializing the rest of the FFI tests.
 
 #[test]
 fn background_children_still_run() {

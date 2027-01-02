@@ -1,4 +1,4 @@
-// Material Icon Theme 5.41.0 (MIT). Generado con scripts/file-icons.py.
+// Material Icon Theme 5.41.0 (MIT). Generated with scripts/file-icons.py.
 #[rustfmt::skip]
 static CATALOG: &[Entry] = &[
     Entry { // 3d

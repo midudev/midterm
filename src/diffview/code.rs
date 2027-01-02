@@ -1,5 +1,5 @@
-//! Asistencia del editor. La lista local responde en la misma pulsación. El análisis puede
-//! afinarla después, salvo si el usuario ya se está desplazando por ella.
+//! Editor assistance. The local list responds on the same keystroke. Analysis can refine it
+//! afterward, unless the user is already navigating through it.
 use super::*;
 use crate::analysis::{self, Problem, Report, Worker};
 
@@ -158,7 +158,7 @@ impl DiffView {
         }
         self.code.problems = report.problems;
         if let Some(e) = &self.edit {
-            // Algunos analizadores sitúan un cierre ausente después del último salto.
+            // Some analyzers place a missing closing delimiter after the final newline.
             for p in &mut self.code.problems {
                 if p.line >= e.lines() {
                     p.line = e.lines() - 1;
@@ -281,7 +281,7 @@ impl DiffView {
     }
 }
 impl DiffView {
-    /// Mensaje completo al señalar la fila o saltar con F8, aunque la línea llegue al borde.
+    /// Full message when hovering the row or jumping with F8, even if the line reaches the edge.
     pub(super) fn draw_problem(&self, ctx: &mut Ctx, pal: &Pal) {
         if ctx.redact || self.finding() || self.code.visible() || !self.focused {
             return;

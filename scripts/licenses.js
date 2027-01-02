@@ -1,4 +1,4 @@
-// bun scripts/licenses.js actualiza los avisos con cargo-about. --check solo necesita Cargo y Bun.
+// bun scripts/licenses.js updates the notices with cargo-about. --check only needs Cargo and Bun.
 import { dirname, join } from "node:path";
 import { $ } from "bun";
 
@@ -36,8 +36,8 @@ if (Bun.argv.includes("--check")) {
   process.exit(0);
 }
 
-// Algunos .crate no traen la licencia del repositorio. Avisos de los LICENSE de las
-// revisiones indicadas en .cargo_vcs_info.json de estos paquetes, con el texto MIT.
+// Some .crate archives omit the repository's license file. Notices from the LICENSE files
+// at the revisions listed in each package's .cargo_vcs_info.json, paired with the MIT text.
 const upstream = new Map([
   [
     "profiling v1.0.18",
@@ -64,7 +64,7 @@ async function licenseText(entry, pkg, name) {
   return entry.text.replace("Copyright (c) <year> <copyright holders>", notice);
 }
 
-// cargo-about lee los manifiestos de todo el lock, incluidas las plataformas no compiladas.
+// cargo-about reads manifests from the entire lockfile, including unbuilt target platforms.
 await $`cargo metadata --locked --format-version 1`.quiet();
 const { licenses } =
   await $`cargo about generate --frozen --workspace --format json -c scripts/licenses.toml`.json();

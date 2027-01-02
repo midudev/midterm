@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compara dos builds con --features bench bajo el mismo compositor Wayland."""
+"""Compare two --features bench builds under the same Wayland compositor."""
 import os
 import statistics
 import subprocess
@@ -35,7 +35,7 @@ def measure(pid):
     proc = Path("/proc") / str(pid)
 
     def ticks():
-        # Después del nombre entre paréntesis, utime y stime son los campos 12 y 13.
+        # After the parenthesized name, utime and stime are fields 12 and 13.
         fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
         return int(fields[11]) + int(fields[12])
 

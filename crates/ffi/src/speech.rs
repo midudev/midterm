@@ -1,7 +1,7 @@
-//! Dictado: el reconocimiento de voz de macOS (`Speech`) y el micrófono (`AVAudioEngine`).
+//! Dictation: macOS speech recognition (`Speech`) and microphone capture (`AVAudioEngine`).
 //!
-//! Los mensajes van por el runtime (las clases se buscan por nombre): `objc2-speech` y
-//! `objc2-avf-audio` marcan como `unsafe` todos sus métodos, así que no ganaríamos nada.
+//! Messages go through the ObjC runtime (classes looked up by name): `objc2-speech` and
+//! `objc2-avf-audio` mark all their methods `unsafe`, so using them would add no safety.
 
 use std::ffi::CStr;
 use std::marker::PhantomData;
@@ -35,55 +35,55 @@ fn nsstring(s: &str) -> Retained<NSString> {
     NSString::from_str(s)
 }
 
-/// Permiso del reconocimiento de voz (`SFSpeechRecognizerAuthorizationStatus`: 0 sin decidir,
-/// 3 concedido; el resto, denegado). `None` si no hay reconocimiento de voz.
+/// Speech recognition authorization (`SFSpeechRecognizerAuthorizationStatus`: 0 not determined,
+/// 3 authorized, others denied). Returns `None` if speech recognition is unavailable.
 pub fn speech_permission() -> Option<isize> {
     let cls = class(c"SFSpeechRecognizer")?;
-    // SAFETY: método de clase de `SFSpeechRecognizer` sin argumentos.
+    // SAFETY: zero-argument class method on `SFSpeechRecognizer`.
     Some(unsafe { msg_send![cls, authorizationStatus] })
 }
 
-/// Pide el permiso del reconocimiento de voz; `done` se llama (en otro hilo) cuando se contesta.
+/// Requests speech recognition permission; invokes `done` (on another thread) upon response.
 pub fn ask_speech_permission(done: impl Fn() + Send + Sync + 'static) {
     let Some(cls) = class(c"SFSpeechRecognizer") else { return };
     let block = RcBlock::new(move |_status: isize| done());
-    // SAFETY: `requestAuthorization:` recibe un bloque `void (^)(SFSpeechRecognizerAuthorizationStatus)`;
-    // lo que hace se puede llamar desde cualquier hilo (`Send + Sync`).
+    // SAFETY: `requestAuthorization:` takes a `void (^)(SFSpeechRecognizerAuthorizationStatus)` block;
+    // the closure is safe to call from any thread (`Send + Sync`).
     unsafe {
         let _: () = msg_send![cls, requestAuthorization: &*block];
     }
 }
 
-/// Permiso del micrófono (`AVAuthorizationStatus`, con los mismos valores). `None` si no hay.
+/// Microphone authorization (`AVAuthorizationStatus`, using the same status values), or `None` if unavailable.
 pub fn mic_permission() -> Option<isize> {
     let cls = class(c"AVCaptureDevice")?;
-    // SAFETY: método de clase de `AVCaptureDevice` con un tipo de medio.
+    // SAFETY: class method on `AVCaptureDevice` taking a media type string.
     Some(unsafe { msg_send![cls, authorizationStatusForMediaType: &*nsstring(MEDIA_AUDIO)] })
 }
 
-/// Pide el permiso del micrófono; `done` se llama (en otro hilo) cuando se contesta.
+/// Requests microphone permission; invokes `done` (on another thread) upon response.
 pub fn ask_mic_permission(done: impl Fn() + Send + Sync + 'static) {
     let Some(cls) = class(c"AVCaptureDevice") else { return };
     let block = RcBlock::new(move |_granted: Bool| done());
-    // SAFETY: `requestAccessForMediaType:completionHandler:` recibe un tipo de medio y un bloque
-    // `void (^)(BOOL)`, que se puede llamar desde cualquier hilo.
+    // SAFETY: `requestAccessForMediaType:completionHandler:` takes a media type and a
+    // `void (^)(BOOL)` block that is safe to call from any thread.
     unsafe {
         let _: () = msg_send![cls, requestAccessForMediaType: &*nsstring(MEDIA_AUDIO), completionHandler: &*block];
     }
 }
 
-/// Los idiomas preferidos del sistema (Ajustes › General › Idioma), en orden.
+/// System preferred languages (Settings > General > Language), in order.
 pub fn preferred_languages() -> Vec<String> {
     let Some(cls) = class(c"NSLocale") else { return Vec::new() };
-    // SAFETY: `+[NSLocale preferredLanguages]` devuelve un NSArray de NSString.
+    // SAFETY: `+[NSLocale preferredLanguages]` returns an `NSArray<NSString>`.
     let list: Option<Retained<NSArray<NSString>>> = unsafe { msg_send![cls, preferredLanguages] };
     list.map(|l| l.iter().map(|s| s.to_string()).collect()).unwrap_or_default()
 }
 
-/// Los idiomas que sabe reconocer (identificadores de `NSLocale`).
+/// Locales supported by speech recognition (`NSLocale` identifiers).
 pub fn supported_locales() -> Vec<String> {
     let Some(cls) = class(c"SFSpeechRecognizer") else { return Vec::new() };
-    // SAFETY: `supportedLocales` devuelve un NSSet de NSLocale, y `allObjects` un NSArray con ellos.
+    // SAFETY: `supportedLocales` returns an `NSSet<NSLocale>`, and `allObjects` returns an `NSArray` of them.
     unsafe {
         let set: Option<Retained<AnyObject>> = msg_send![cls, supportedLocales];
         let all: Option<Retained<NSArray<AnyObject>>> = set.and_then(|s| msg_send![&*s, allObjects]);
@@ -97,12 +97,12 @@ pub fn supported_locales() -> Vec<String> {
     }
 }
 
-/// Un `SFSpeechRecognizer`.
+/// Wrapper around `SFSpeechRecognizer`.
 pub struct Recognizer(Retained<AnyObject>);
 
-/// Lo que llega del reconocedor.
+/// Events emitted by the recognizer.
 pub enum Recognized {
-    /// Lo oído hasta ahora, entero. `last`: la tarea ha terminado; `closes`: cierra una frase.
+    /// Full transcription heard so far. `last`: task finished; `closes`: finalizes a phrase.
     Heard {
         text: String,
         last: bool,
@@ -116,12 +116,12 @@ pub enum Recognized {
 }
 
 impl Recognizer {
-    /// El reconocedor del idioma `locale` o, si no lo hay, el de por defecto.
+    /// Creates a recognizer for `locale`, falling back to the system default if unavailable.
     pub fn new(locale: &str) -> Option<Recognizer> {
         let cls = class(c"SFSpeechRecognizer")?;
         let locale_cls = class(c"NSLocale")?;
-        // SAFETY: `localeWithLocaleIdentifier:` e `initWithLocale:` con sus tipos;
-        // `initWithLocale:` devuelve nil si el idioma no se reconoce.
+        // SAFETY: `localeWithLocaleIdentifier:` and `initWithLocale:` called with matching types;
+        // `initWithLocale:` returns nil if the locale is unsupported.
         unsafe {
             let locale: Option<Retained<AnyObject>> =
                 msg_send![locale_cls, localeWithLocaleIdentifier: &*nsstring(locale)];
@@ -132,20 +132,20 @@ impl Recognizer {
     }
 
     pub fn available(&self) -> bool {
-        // SAFETY: propiedad de `SFSpeechRecognizer`.
+        // SAFETY: property on `SFSpeechRecognizer`.
         unsafe { msg_send![&*self.0, isAvailable] }
     }
 
-    /// Puede reconocer en el propio equipo, sin red.
+    /// Whether on-device (offline) recognition is supported.
     pub fn on_device(&self) -> bool {
-        // SAFETY: propiedad de `SFSpeechRecognizer`.
+        // SAFETY: property on `SFSpeechRecognizer`.
         unsafe { msg_send![&*self.0, supportsOnDeviceRecognition] }
     }
 
-    /// Que las respuestas lleguen en el hilo principal (el del bucle de eventos).
+    /// Delivers recognition callbacks on the main thread (event loop).
     pub fn answer_on_main(&self) {
         let Some(q) = class(c"NSOperationQueue") else { return };
-        // SAFETY: `mainQueue` es un NSOperationQueue, lo que pide `setQueue:`.
+        // SAFETY: `mainQueue` is an `NSOperationQueue`, as expected by `setQueue:`.
         unsafe {
             let main: Option<Retained<AnyObject>> = msg_send![q, mainQueue];
             if let Some(main) = main {
@@ -154,11 +154,11 @@ impl Recognizer {
         }
     }
 
-    /// Empieza a reconocer lo que llegue a `request`; `f` recibe cada resultado.
+    /// Starts recognizing audio fed into `request`, invoking `f` for each result.
     pub fn recognize(&self, request: &Request, f: impl Fn(Recognized) + Send + Sync + 'static) -> Option<Task> {
         let handler = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
-            // SAFETY: el reconocedor da un `SFSpeechRecognitionResult` (o nil) y un NSError (o nil),
-            // vivos mientras dura la llamada.
+            // SAFETY: the recognizer passes an `SFSpeechRecognitionResult` (or nil) and an `NSError`
+            // (or nil), both valid for the duration of the callback.
             unsafe {
                 if let Some(r) = result.as_ref() {
                     let best: Option<Retained<AnyObject>> = msg_send![r, bestTranscription];
@@ -175,23 +175,23 @@ impl Recognizer {
                 }
             }
         });
-        // SAFETY: `recognitionTaskWithRequest:resultHandler:` con una petición y un bloque
-        // `void (^)(SFSpeechRecognitionResult *, NSError *)`.
+        // SAFETY: `recognitionTaskWithRequest:resultHandler:` called with a request and a
+        // `void (^)(SFSpeechRecognitionResult *, NSError *)` block.
         let task: Option<Retained<AnyObject>> =
             unsafe { msg_send![&*self.0, recognitionTaskWithRequest: &*request.0, resultHandler: &*handler] };
         task.map(Task)
     }
 }
 
-/// Una `SFSpeechAudioBufferRecognitionRequest`: el audio que se le va dando.
+/// Wrapper around `SFSpeechAudioBufferRecognitionRequest` that receives audio buffers.
 pub struct Request(Retained<AnyObject>);
 
 impl Request {
-    /// Para dictar, con resultados parciales y puntuación. `on_device`: sin red. `context`:
-    /// palabras que debe esperar.
+    /// Creates a dictation request with partial results and punctuation. `on_device`: offline
+    /// only. `context`: hint words to bias recognition.
     pub fn new(on_device: bool, context: &[String]) -> Option<Request> {
         let cls = class(c"SFSpeechAudioBufferRecognitionRequest")?;
-        // SAFETY: propiedades de `SFSpeechRecognitionRequest` con sus tipos.
+        // SAFETY: properties on `SFSpeechRecognitionRequest` called with matching types.
         unsafe {
             let request: Option<Retained<AnyObject>> = msg_send![cls, new];
             let request = request?;
@@ -209,44 +209,44 @@ impl Request {
         }
     }
 
-    /// Ya no llega más audio.
+    /// Signals that no more audio will be appended.
     pub fn end_audio(&self) {
-        // SAFETY: método de `SFSpeechAudioBufferRecognitionRequest`.
+        // SAFETY: method on `SFSpeechAudioBufferRecognitionRequest`.
         unsafe {
             let _: () = msg_send![&*self.0, endAudio];
         }
     }
 
     fn append(&self, buffer: &AnyObject) {
-        // SAFETY: `buffer` es un `AVAudioPCMBuffer`; la petición está hecha para recibirlo desde el
-        // hilo del micrófono.
+        // SAFETY: `buffer` is an `AVAudioPCMBuffer`; the request is designed to accept buffers
+        // from the audio capture thread.
         unsafe {
             let _: () = msg_send![&*self.0, appendAudioPCMBuffer: buffer];
         }
     }
 }
 
-/// Una `SFSpeechRecognitionTask`.
+/// Wrapper around `SFSpeechRecognitionTask`.
 pub struct Task(Retained<AnyObject>);
 
 impl Task {
     pub fn cancel(&self) {
-        // SAFETY: método de `SFSpeechRecognitionTask`.
+        // SAFETY: method on `SFSpeechRecognitionTask`.
         unsafe {
             let _: () = msg_send![&*self.0, cancel];
         }
     }
 }
 
-/// La petición en curso, compartida con el hilo del audio, que le da el micrófono. Cambia cuando
-/// se abre otra tarea.
+/// Active recognition request shared with the audio thread feeding microphone buffers. Replaced
+/// whenever a new recognition task starts.
 pub struct Feed(Mutex<Option<Request>>);
 
-// SAFETY: `SFSpeechAudioBufferRecognitionRequest` está hecha para recibir audio desde el hilo de
-// la escucha del micrófono (`appendAudioPCMBuffer:`) mientras el principal la crea y la cierra; el
-// cerrojo ordena el cambio de una petición a otra, y la petición no sale de él.
+// SAFETY: `SFSpeechAudioBufferRecognitionRequest` is designed to receive audio from the microphone
+// tap thread (`appendAudioPCMBuffer:`) while the main thread creates and ends it; the mutex
+// serializes request transitions and keeps the request confined to the lock.
 unsafe impl Send for Feed {}
-// SAFETY: como `Send`: todo acceso pasa por el cerrojo.
+// SAFETY: same as `Send`: all access goes through the mutex.
 unsafe impl Sync for Feed {}
 
 impl Default for Feed {
@@ -256,14 +256,14 @@ impl Default for Feed {
 }
 
 impl Feed {
-    /// El audio pasa a ir a `request`.
+    /// Routes subsequent audio buffers to `request`.
     pub fn set(&self, request: Request) {
         if let Ok(mut r) = self.0.lock() {
             *r = Some(request);
         }
     }
 
-    /// Ya no llega más audio a la petición en curso (que sigue siéndolo).
+    /// Ends audio on the current request while keeping it installed.
     pub fn end_audio(&self) {
         if let Ok(r) = self.0.lock() {
             if let Some(r) = r.as_ref() {
@@ -272,7 +272,7 @@ impl Feed {
         }
     }
 
-    /// Cierra la petición en curso: ya no hay ninguna.
+    /// Closes and clears the current request.
     pub fn close(&self) {
         if let Ok(mut r) = self.0.lock() {
             if let Some(r) = r.take() {
@@ -290,7 +290,7 @@ impl Feed {
     }
 }
 
-/// Las muestras de un búfer del micrófono (`f32`), por canal.
+/// Per-channel `f32` audio samples from a microphone buffer.
 pub struct Frames<'a> {
     data: *const *mut f32,
     stride: usize,
@@ -300,12 +300,12 @@ pub struct Frames<'a> {
 }
 
 impl Frames<'_> {
-    /// Las del búfer `buffer` (un `AVAudioPCMBuffer` en `f32`), si las hay.
+    /// Extracts frames from `buffer` (an `f32` `AVAudioPCMBuffer`), if non-empty.
     ///
     /// # Safety
-    /// `buffer` es un `AVAudioPCMBuffer` en `f32`.
+    /// `buffer` must be an `f32` `AVAudioPCMBuffer`.
     unsafe fn of(buffer: &AnyObject, fallback_channels: usize) -> Option<Frames<'_>> {
-        // SAFETY: propiedades de `AVAudioPCMBuffer` y `AVAudioFormat`.
+        // SAFETY: properties on `AVAudioPCMBuffer` and `AVAudioFormat`.
         let (len, data, stride, format): (u32, *const *mut f32, usize, *mut AnyObject) = unsafe {
             (
                 msg_send![buffer, frameLength],
@@ -351,11 +351,11 @@ impl Frames<'_> {
         self.channels
     }
 
-    /// La muestra `i` del canal `c`.
+    /// Sample `i` of channel `c`.
     pub fn sample(&self, c: usize, i: usize) -> f32 {
         assert!(c < self.channels && i < self.len, "muestra fuera del búfer");
-        // SAFETY: dentro del búfer: entrelazado (`stride` > 1), todo va en el primer canal; si
-        // no, cada canal tiene el suyo de `len` muestras.
+        // SAFETY: bounds-checked above; when interleaved (`stride > 1`), all samples live in
+        // channel 0; otherwise each channel has its own buffer of `len` samples.
         unsafe {
             if self.stride > 1 {
                 *(*self.data).add(i * self.stride + c)
@@ -366,15 +366,16 @@ impl Frames<'_> {
     }
 }
 
-/// El micrófono: un `AVAudioEngine` con su entrada.
+/// Microphone wrapper around `AVAudioEngine` and its input node.
 pub struct Mic(Retained<AnyObject>);
 
 impl Mic {
-    /// La entrada de audio del sistema, con sus canales y su frecuencia. `None` sin micrófono:
-    /// el formato viene vacío, y poner la escucha con él lanzaría una excepción de Objective-C.
+    /// Opens the system audio input, returning its channel count and sample rate. Returns `None`
+    /// if no microphone is available (its format is empty, and installing a tap would throw an
+    /// Objective-C exception).
     pub fn open() -> Option<(Mic, u32, f64)> {
         let cls = class(c"AVAudioEngine")?;
-        // SAFETY: métodos de `AVAudioEngine`, `AVAudioInputNode` y `AVAudioFormat` con sus tipos.
+        // SAFETY: methods on `AVAudioEngine`, `AVAudioInputNode`, and `AVAudioFormat` with matching types.
         unsafe {
             let engine: Option<Retained<AnyObject>> = msg_send![cls, new];
             let engine = engine?;
@@ -394,9 +395,9 @@ impl Mic {
         }
     }
 
-    /// Pone la escucha. `pick` recibe cada búfer en el hilo del audio y dice
-    /// qué canal lleva la voz: con varios, solo ese pasa (en mono) a la petición de `feed`; con
-    /// uno, el búfer tal cual. Falla si el micrófono se ha desconectado desde `open`.
+    /// Installs the audio tap. `pick` runs on the audio thread for each buffer and selects which
+    /// channel carries voice: with multiple channels, only that channel is forwarded (as mono) to
+    /// `feed`; with one channel, the buffer is forwarded as-is. Fails if the mic disconnected since `open`.
     pub fn listen(
         &self,
         rate: f64,
@@ -408,14 +409,14 @@ impl Mic {
         let pcm = class(c"AVAudioPCMBuffer").ok_or("AVAudioPCMBuffer")?;
         let chans = channels as usize;
         let tap = RcBlock::new(move |buffer: *mut AnyObject, _when: *mut AnyObject| {
-            // SAFETY: AVAudioEngine da un `AVAudioPCMBuffer` del formato de la entrada (`chans`
-            // canales en `f32`) vivo mientras dura la llamada.
+            // SAFETY: `AVAudioEngine` passes an `AVAudioPCMBuffer` in the input format (`chans`
+            // `f32` channels) valid for the duration of the callback.
             let Some(buffer) = (unsafe { buffer.as_ref() }) else { return };
-            // SAFETY: como arriba.
+            // SAFETY: same as above.
             let Some(frames) = (unsafe { Frames::of(buffer, chans) }) else { return };
             let c = pick(&frames);
-            // SAFETY: un `AVAudioPCMBuffer` nuevo de `mono` (un canal `f32`) con sitio para
-            // `len` muestras, en el que se escriben esas.
+            // SAFETY: allocates a new mono (`f32`) `AVAudioPCMBuffer` with capacity for `len`
+            // samples and writes the selected channel into it.
             let feed_buf: Option<Retained<AnyObject>> = mono.as_ref().filter(|_| c < chans).and_then(|fmt| unsafe {
                 let n = frames.len();
                 let a: Allocated<AnyObject> = msg_send![pcm, alloc];
@@ -434,26 +435,26 @@ impl Mic {
             });
             feed.append(feed_buf.as_deref().unwrap_or(buffer));
         });
-        // SAFETY: la entrada de un `AVAudioEngine`, que es un `AVAudioNode`; lo que toca el bloque se
-        // puede usar desde el hilo del audio (`Send + Sync`, la petición bajo su cerrojo, el formato
-        // solo se lee).
+        // SAFETY: the input node of an `AVAudioEngine` is an `AVAudioNode`; everything captured
+        // by the block is safe on the audio thread (`Send + Sync`, request behind mutex, format
+        // read-only).
         unsafe {
             let input: Option<Retained<AnyObject>> = msg_send![&*self.0, inputNode];
             install_tap(&*input.ok_or("inputNode")?, &tap)
         }
     }
 
-    /// Enciende el micrófono. Antes prepara el motor: no se hace aparte porque `prepare` no tiene
-    /// cómo contar un fallo.
+    /// Starts the microphone. Implicitly prepares the engine; `prepare` is not called separately
+    /// because it cannot report errors.
     pub fn start(&self) -> Result<(), String> {
-        // SAFETY: método de `AVAudioEngine`.
+        // SAFETY: method on `AVAudioEngine`.
         let started: Result<(), Retained<NSError>> = unsafe { msg_send![&*self.0, startAndReturnError: _] };
         started.map_err(|e| e.localizedDescription().to_string())
     }
 
-    /// Quita la escucha y apaga el micrófono.
+    /// Removes the tap and stops the microphone.
     pub fn stop(&self) {
-        // SAFETY: métodos de `AVAudioEngine` y `AVAudioInputNode`.
+        // SAFETY: methods on `AVAudioEngine` and `AVAudioInputNode`.
         unsafe {
             let input: Option<Retained<AnyObject>> = msg_send![&*self.0, inputNode];
             if let Some(input) = input {
@@ -464,19 +465,19 @@ impl Mic {
     }
 }
 
-/// Lo que recibe una escucha: el `AVAudioPCMBuffer` y su `AVAudioTime`.
+/// Tap callback signature receiving the `AVAudioPCMBuffer` and its `AVAudioTime`.
 type Tap = dyn Fn(*mut AnyObject, *mut AnyObject);
 
-/// Pone `tap` a la salida de `node`. Con la variante que da el error (macOS 27): la otra lanza una
-/// excepción de Objective-C si el micrófono ya no está, y con `panic = "abort"` ni siquiera
-/// `objc2::exception::catch` puede recogerla: cerraría la app.
+/// Installs `tap` on `node`'s output using the error-returning variant (macOS 27): the legacy
+/// selector throws an Objective-C exception if the mic is gone, which cannot be caught with
+/// `panic = "abort"` and would crash the app.
 ///
 /// # Safety
-/// `node` es un `AVAudioNode` y `tap` se puede llamar desde cualquier hilo.
+/// `node` must be an `AVAudioNode` and `tap` must be safe to call from any thread.
 unsafe fn install_tap(node: &AnyObject, tap: &RcBlock<Tap>) -> Result<(), String> {
     let none: Option<&AnyObject> = None;
     let mut error: *mut NSError = std::ptr::null_mut();
-    // SAFETY: lo garantiza quien llama. `error` apunta a un `NSError` del autorelease pool o a nada.
+    // SAFETY: guaranteed by caller. `error` points to an autoreleased `NSError` or null.
     unsafe {
         let ok: bool = msg_send![
             node, installTapOnBus: 0usize, bufferSize: 1024u32, format: none, error: &mut error, block: &**tap
@@ -489,17 +490,17 @@ unsafe fn install_tap(node: &AnyObject, tap: &RcBlock<Tap>) -> Result<(), String
     }
 }
 
-/// Formato de un canal `f32` a `rate` Hz.
+/// Single-channel `f32` audio format at `rate` Hz.
 fn mono_format(rate: f64) -> Option<Retained<AnyObject>> {
-    // SAFETY: inicializador de `AVAudioFormat` con sus tipos.
+    // SAFETY: `AVAudioFormat` initializer called with matching types.
     unsafe {
         let a: Allocated<AnyObject> = msg_send![class(c"AVAudioFormat")?, alloc];
         msg_send![a, initStandardFormatWithSampleRate: rate, channels: 1u32]
     }
 }
 
-/// Pruebas: pasa a la petición de `feed` el audio del fichero `path`, a su ritmo, y después
-/// silencio, mientras `alive`. `samples` recibe las muestras del primer canal de cada trozo.
+/// Testing helper: streams audio from `path` into `feed` in real time, followed by silence, while
+/// `alive` is true. `samples` receives the first channel's samples for each chunk.
 pub fn feed_file(path: &Path, feed: Arc<Feed>, alive: Arc<AtomicBool>, samples: impl Fn(&[f32]) + Send + 'static) {
     let Some(path) = path.to_str().map(str::to_string) else { return };
     std::thread::spawn(move || {
@@ -508,8 +509,8 @@ pub fn feed_file(path: &Path, feed: Arc<Feed>, alive: Arc<AtomicBool>, samples: 
         else {
             return;
         };
-        // SAFETY: métodos de `NSURL`, `AVAudioFile`, `AVAudioFormat` y `AVAudioPCMBuffer` con sus
-        // tipos; los búferes son de un canal `f32` (el formato de proceso) con 1024 muestras.
+        // SAFETY: `NSURL`, `AVAudioFile`, `AVAudioFormat`, and `AVAudioPCMBuffer` methods called
+        // with matching types; buffers hold 1024 frames in the file's `f32` processing format.
         unsafe {
             let url: Option<Retained<AnyObject>> = msg_send![url_cls, fileURLWithPath: &*nsstring(&path)];
             let Some(url) = url else { return };
@@ -559,25 +560,25 @@ pub fn feed_file(path: &Path, feed: Arc<Feed>, alive: Arc<AtomicBool>, samples: 
 mod tests {
     use super::*;
 
-    /// Sin tocar el micrófono: la escucha se pone en un nodo mezclador.
+    /// Without touching the microphone: installs the tap on a mixer node.
     #[test]
     fn a_tap_that_cannot_be_installed_is_an_error_not_an_exception() {
         let new = |name| -> Retained<AnyObject> {
-            // SAFETY: inicializadores sin argumentos.
+            // SAFETY: zero-argument initializers.
             unsafe { msg_send![class(name).unwrap(), new] }
         };
         let (engine, node) = (new(c"AVAudioEngine"), new(c"AVAudioMixerNode"));
         let tap: RcBlock<Tap> = RcBlock::new(|_: *mut AnyObject, _: *mut AnyObject| {});
-        // SAFETY: un nodo, con un bloque que no hace nada.
+        // SAFETY: valid node with a no-op block.
         let install = || unsafe { install_tap(&node, &tap) };
-        // Todavía no es de ningún motor.
+        // Not attached to any engine yet.
         assert!(install().is_err());
-        // SAFETY: método de `AVAudioEngine`.
+        // SAFETY: method on `AVAudioEngine`.
         unsafe {
             let _: () = msg_send![&*engine, attachNode: &*node];
         }
         install().unwrap();
-        // Solo cabe una.
+        // Only one tap can be installed per bus.
         assert!(install().is_err());
     }
 }

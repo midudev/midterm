@@ -1,17 +1,18 @@
-//! Intercepta las marcas de integración con la shell (OSC 133) en el flujo de bytes del PTY.
+//! Intercepts shell integration markers (OSC 133) in the PTY byte stream.
 //!
-//! Cada prompt se "etiqueta" dentro de la propia rejilla del terminal: al recibir `133;A`
-//! abrimos un hipervínculo OSC 8 con un URI interno (`midterm:<id>`) que se cierra al empezar
-//! el comando (`133;C`). Así las celdas del prompt y del comando escrito llevan la marca,
-//! que viaja con el texto al hacer scroll, al redimensionar (reflow) y al salir del historial.
+//! Each prompt is "tagged" inside the terminal grid itself: on receiving `133;A` we open an
+//! OSC 8 hyperlink with an internal URI (`midterm:<id>`) that closes when the command starts
+//! (`133;C`). That way prompt and command cells carry the mark, which travels with the text
+//! across scroll, resize (reflow), and scrollback eviction.
 //!
-//! El prompt propio de midterm marca además sus chips (carpeta, rama, cambios) con un OSC
-//! privado: `OSC 7717;chip=<tipo>` abre uno y `OSC 7717;chip=` lo cierra. Se traducen a la
-//! misma marca con el tipo como sufijo (`midterm:<id>:<tipo>`), así el bloque no pierde la marca.
+//! Midterm's own prompt also marks its chips (directory, branch, git status) with a private
+//! OSC: `OSC 7717;chip=<kind>` opens one and `OSC 7717;chip=` closes it. They are translated
+//! to the same mark with the kind as suffix (`midterm:<id>:<kind>`), so the block keeps its mark.
 //!
-//! También recoge lo que cuenta el programa en primer plano sobre su trabajo, para el indicador
-//! de la pestaña: el estado de Claude Code (`OSC 7501`, que solo lo manda si respondemos a su
-//! pregunta `OSC 7501;?`) y la barra de progreso de ConEmu / Windows Terminal (`OSC 9;4`).
+//! Also collects status reports from foreground programs for the tab indicator: Claude Code
+//! status (`OSC 7501`, which it only emits if we answer its `OSC 7501;?` query) and the
+//! ConEmu / Windows Terminal progress bar (`OSC 9;4`). And how to resume
+//! them (`OSC 7577`, Program Resume Protocol), which is signed and verified by whoever receives it.
 
 #![forbid(unsafe_code)]
 
@@ -19,23 +20,23 @@ use std::io::Write;
 
 pub const MARK_SCHEME: &str = "midterm:";
 
-/// Respuesta a `OSC 7501;?`: Claude Code la espera antes de la de DA1 para publicar su estado.
+/// Reply to `OSC 7501;?`: Claude Code expects this before DA1 to publish its status.
 pub const STATUS_REPLY: &[u8] = b"\x1b]7501;?\x1b\\";
 
-/// Estado de una tarea según `OSC 7501` (Claude Code).
+/// Task status reported via `OSC 7501` (Claude Code).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgramState {
     Working,
-    /// Espera al usuario: un permiso, una pregunta, el login…
+    /// Waiting on the user: permission prompt, question, login…
     Blocked,
-    /// Turno terminado bien.
+    /// Turn completed successfully.
     Done,
     Error,
-    /// En reposo (o un estado que no conocemos).
+    /// Idle (or an unknown state).
     Idle,
 }
 
-/// Bloque (y tipo de chip, si lo hay) de una marca interna `midterm:<id>[:<chip>]`.
+/// Block ID (and chip kind, if any) from an internal `midterm:<id>[:<chip>]` mark.
 pub fn parse_mark(uri: &str) -> Option<(u64, Option<&str>)> {
     let rest = uri.strip_prefix(MARK_SCHEME)?;
     match rest.split_once(':') {
@@ -49,42 +50,44 @@ pub enum ScanEvent {
     #[cfg(windows)]
     Directory(std::path::PathBuf),
     PromptStart(u64),
-    // `133;B`: aquí empieza lo que escribe el usuario. `at` es la posición en `out` en ese momento,
-    // para leer el cursor justo ahí aunque en el mismo trozo venga más salida.
+    // `133;B`: user input starts here. `at` is the offset in `out` at that point, so the cursor
+    // can be read at that exact position even if more output arrives in the same chunk.
     InputStart {
         id: u64,
         at: usize,
     },
-    // `133;C`: empieza el comando. `at`, como en `InputStart`: lo anterior es de la shell.
+    // `133;C`: command execution starts. `at` works like in `InputStart`: everything prior is shell output.
     CommandStart {
         id: u64,
         command: Option<String>,
-        /// La orden es la que se ejecutó, sin cambios (ver `decode_command`): se puede repetir.
+        /// Exact command as executed, unmodified (see `decode_command`): safe to rerun.
         exact: bool,
         at: usize,
     },
-    // El comando empieza por espacio: con HIST_IGNORE_SPACE no va al historial (ni al menú de ↑).
+    // Command starts with whitespace: with HIST_IGNORE_SPACE it is excluded from history (and the ↑ menu).
     Private(u64),
     CommandEnd {
         id: u64,
         exit: Option<i32>,
     },
-    /// `OSC 7501;?`: hay que contestar con `STATUS_REPLY`.
+    /// `OSC 7501;?`: must reply with `STATUS_REPLY`.
     StatusQuery,
-    /// XTVERSION (`CSI > q` o `CSI > 0 q`): hay que contestar con el nombre y la versión.
+    /// XTVERSION (`CSI > q` or `CSI > 0 q`): must reply with the terminal name and version.
     VersionQuery,
-    /// `OSC 7501;state=…`: estado de una tarea; `task` vacío es la sesión principal.
+    /// `OSC 7501;state=…`: task status; empty `task` refers to the main session.
     Status {
         task: String,
         state: ProgramState,
-        /// Datos para el panel de agentes, si los manda: quién es (`app=claude-code`), qué hace
-        /// (`msg=`, en base64) y qué espera (`kind=permission`…).
+        /// Metadata for the agents panel, if provided: identity (`app=claude-code`), activity
+        /// (`msg=`, base64-encoded), and wait reason (`kind=permission`…).
         info: StatusInfo,
     },
-    /// `OSC 7501;state=clear`: olvida una tarea o, sin `id`, todas.
+    /// `OSC 7501;state=clear`: clears one task or, without `id`, all tasks.
     StatusClear(Option<String>),
-    /// `OSC 9;4;<estado>`: hay una barra de progreso en marcha (1 normal, 3 indeterminada).
+    /// `OSC 9;4;<state>`: progress bar is active (1 normal, 3 indeterminate).
     Progress(bool),
+    /// `OSC 7577;…`: how to resume the program, as is and unverified.
+    Resume(Vec<u8>),
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -106,15 +109,15 @@ enum State {
     StrEsc,
 }
 
-/// Lo que se guarda de un OSC: un título o un enlace no llegan ni de lejos.
+/// Maximum buffered bytes for a generic OSC: titles and links are nowhere near this size.
 const MAX_OSC: usize = 16 * 1024;
-/// Lo que cabe en una copia al portapapeles (OSC 52), en base64: unos 6 MB de texto.
+/// Maximum size for a clipboard copy (OSC 52) in base64: roughly 6 MB of text.
 const MAX_COPY: usize = 8 * 1024 * 1024;
 
-/// Lo que cabe en la orden de un bloque (OSC 133): un script pegado en el prompt.
+/// Maximum size for a block command (OSC 133): e.g., a pasted script at the prompt.
 const MAX_COMMAND: usize = 1024 * 1024;
 
-/// Lo más que puede ocupar el OSC que empieza por `osc`.
+/// Size limit for an OSC starting with `osc`.
 fn osc_limit(osc: &[u8]) -> usize {
     if osc.starts_with(b"52;") {
         MAX_COPY
@@ -130,18 +133,18 @@ pub struct Scanner {
     osc: Vec<u8>,
     osc_overflow: bool,
     mark_open: bool,
-    /// Ha pasado hacia el terminal algún hipervínculo con una marca (ver `take_marked`).
+    /// Whether a hyperlink carrying a mark has been emitted to the terminal (see `take_marked`).
     marked: bool,
     next_id: u64,
     current: u64,
     chips: u64,
-    /// Los primeros bytes de la CSI en curso (parámetros e intermedios) y cuántos lleva en
-    /// total: basta para reconocer XTVERSION aunque llegue partida entre dos trozos.
+    /// First bytes of the current CSI (params and intermediates) and total length so far:
+    /// enough to recognize XTVERSION even when split across chunks.
     csi: [u8; 3],
     csi_len: usize,
-    /// La clave con que la integración firma la orden de `133;C` (`k=…;cmdline_url=…`). Con clave, una
-    /// orden sin ella (la de un fichero que se muestra, la de otra máquina) no se cree; sin clave
-    /// (`new`: pruebas, repeticiones) se acepta cualquiera.
+    /// Key used by shell integration to sign `133;C` commands (`k=…;cmdline_url=…`). When set,
+    /// unsigned commands (from displayed files or remote hosts) are ignored; without a key
+    /// (`new`: tests, replays) any command is accepted.
     key: Option<Vec<u8>>,
 }
 
@@ -168,7 +171,7 @@ impl Scanner {
         }
     }
 
-    /// Un escáner que solo acepta las órdenes firmadas con `key` (la de la shell del panel).
+    /// Creates a scanner that only accepts commands signed with `key` (the pane's shell key).
     pub fn with_key(key: Vec<u8>) -> Scanner {
         Scanner { key: Some(key), ..Scanner::new() }
     }
@@ -180,7 +183,7 @@ impl Scanner {
         self.csi_len = self.csi_len.saturating_add(bytes.len());
     }
 
-    /// Ha terminado una CSI con `final`: ¿era XTVERSION?
+    /// Called when a CSI finishes with `final_byte`: checks whether it was XTVERSION.
     fn csi_end(&mut self, params: &[u8], final_byte: u8, events: &mut Vec<ScanEvent>) {
         if final_byte != b'q' {
             return;
@@ -192,13 +195,13 @@ impl Scanner {
         }
     }
 
-    /// El primer bloque será `id` (los anteriores vuelven de la sesión guardada con sus marcas).
+    /// Sets the first block ID (earlier ones come back from a restored session with their marks).
     pub fn start_at(&mut self, id: u64) {
         self.next_id = id.max(1);
     }
 
-    /// El lote para el parser del PTY. También con colores y movimientos de cursor se
-    /// puede entregar directamente la entrada cuando no hay nada que reescribir.
+    /// Returns the batch for the PTY parser. Even with colors and cursor movement, the input
+    /// slice can be handed over directly when nothing needs rewriting.
     #[inline(always)]
     pub fn filtered<'a>(&mut self, input: &'a [u8], out: &'a mut Vec<u8>, events: &mut Vec<ScanEvent>) -> &'a [u8] {
         out.clear();
@@ -217,31 +220,31 @@ impl Scanner {
         out
     }
 
-    /// Escanea `input` volcando siempre toda la salida en `out` (útil en pruebas).
+    /// Scans `input`, always writing all output into `out` (useful in tests).
     pub fn feed(&mut self, input: &[u8], out: &mut Vec<u8>, events: &mut Vec<ScanEvent>) {
         let tail = self.scan(input, 0, out, events);
         out.extend_from_slice(tail);
     }
 
-    /// Solo vuelca el tramo pendiente antes de un OSC, para que las posiciones de los
-    /// eventos incluyan todo lo anterior. Devuelve el último tramo sin copiarlo.
+    /// Only flushes the pending slice before an OSC so event byte offsets include everything
+    /// prior. Returns the trailing slice without copying it.
     fn scan<'a>(&mut self, input: &'a [u8], mut i: usize, out: &mut Vec<u8>, events: &mut Vec<ScanEvent>) -> &'a [u8] {
         let mut start = 0;
         while i < input.len() {
             let rest = &input[i..];
             match self.state {
-                // Texto: todo lo que no sea ESC pasa tal cual.
+                // Plain text: everything except ESC passes straight through.
                 State::Ground => match memchr::memchr(0x1b, rest) {
                     Some(n) => {
-                        self.state = State::Esc; // ESC retenido hasta saber qué viene
+                        self.state = State::Esc; // hold ESC until we see what follows
                         i += n + 1;
                     },
                     None => break,
                 },
                 State::Esc => {
                     let b = rest[0];
-                    // Si el ESC venía del lote anterior o cerró un OSC sin ST, no está en
-                    // el tramo pendiente y hay que devolverlo aquí salvo si abre otro OSC.
+                    // If ESC came from the previous chunk or terminated an OSC without ST, it is
+                    // not in the pending slice and must be emitted here unless it starts an OSC.
                     if i == start && b != b']' {
                         out.push(0x1b);
                     }
@@ -266,7 +269,7 @@ impl Scanner {
                     }
                     i += 1;
                 },
-                // Secuencia de control: hasta su byte final, o hasta un ESC que la corta.
+                // Control sequence: scan until its final byte or an interrupting ESC.
                 State::Csi | State::EscInter => {
                     let first_final = if self.state == State::Csi { 0x40 } else { 0x30 };
                     match rest.iter().position(|&b| b == 0x1b || (first_final..=0x7e).contains(&b)) {
@@ -289,7 +292,7 @@ impl Scanner {
                         },
                     }
                 },
-                // OSC: se guarda (hasta su tope) y se decide al terminar si es nuestro.
+                // OSC: buffer up to its limit and decide on termination whether it is ours.
                 State::Osc => {
                     let end = memchr::memchr2(0x07, 0x1b, rest);
                     self.osc_push(&rest[..end.unwrap_or(rest.len())]);
@@ -309,12 +312,12 @@ impl Scanner {
                         self.state = State::Ground;
                         i += 1;
                     } else {
-                        // ESC que no es ST: cierra el OSC y empieza otra secuencia con este byte.
+                        // ESC other than ST: closes the OSC and begins a new sequence with this byte.
                         self.state = State::Esc;
                     }
                     start = i;
                 },
-                // DCS, SOS, PM, APC: pasan enteros hasta su ST (o BEL).
+                // DCS, SOS, PM, APC: pass through unchanged until ST (or BEL).
                 State::Str => match memchr::memchr2(0x07, 0x1b, rest) {
                     Some(n) => {
                         self.state = if rest[n] == 0x1b { State::StrEsc } else { State::Ground };
@@ -328,13 +331,13 @@ impl Scanner {
                 },
             }
         }
-        // El último ESC espera al primer byte del siguiente lote.
+        // A trailing ESC waits for the first byte of the next chunk.
         let end = input.len().saturating_sub(usize::from(self.state == State::Esc));
         &input[start..end]
     }
 
-    /// Guarda un tramo del OSC en curso. El tope depende de cómo empieza, y el principio puede
-    /// llegar en este mismo tramo: se llena el de siempre y se vuelve a mirar.
+    /// Appends a chunk to the in-progress OSC. The size limit depends on the OSC prefix, which
+    /// may arrive in this chunk: fill up to the current limit and re-check.
     fn osc_push(&mut self, mut body: &[u8]) {
         while !body.is_empty() {
             let room = osc_limit(&self.osc) - self.osc.len();
@@ -349,11 +352,11 @@ impl Scanner {
     }
 
     fn finish_osc(&mut self, bel: bool, out: &mut Vec<u8>, events: &mut Vec<ScanEvent>) {
-        // Los manejadores cambian las marcas. Préstales el contenido sin duplicarlo y
-        // recupera el mismo buffer para la siguiente secuencia.
+        // Handlers mutate mark state. Lend them the buffer without cloning and reclaim it for
+        // the next sequence.
         let osc = std::mem::take(&mut self.osc);
         self.emit_osc(&osc, bel, out, events);
-        // Una copia enorme no deja el buffer ocupado para siempre.
+        // Do not retain a huge allocation forever after a large clipboard copy.
         if osc.capacity() <= 4 * MAX_OSC {
             self.osc = osc;
         }
@@ -373,23 +376,27 @@ impl Scanner {
                 events.extend(parse_status(rest));
                 return;
             }
+            if let Some(rest) = osc.strip_prefix(b"7577;") {
+                events.push(ScanEvent::Resume(rest.to_vec()));
+                return;
+            }
             if let Some(rest) = osc.strip_prefix(b"9;4").filter(|r| r.is_empty() || r[0] == b';') {
                 let state = rest.get(1..).unwrap_or(&[]).split(|b| *b == b';').next().unwrap_or(&[]);
                 events.push(ScanEvent::Progress(matches!(state, b"1" | b"3")));
                 return;
             }
         }
-        // Una orden que no cabe: el bloque empieza igual, sin texto.
+        // Command exceeded the limit: start the block anyway, without command text.
         if self.osc_overflow && osc.starts_with(b"133;") {
             self.handle_133(&osc[4..5], out, events);
             return;
         }
-        // Una copia cortada no es lo que se quería copiar: antes de dejar a medias el
-        // portapapeles, se queda como estaba.
+        // A truncated clipboard copy is not what was requested: leave the clipboard untouched
+        // rather than writing partial data.
         if self.osc_overflow && osc.starts_with(b"52;") {
             return;
         }
-        // Un OSC 8 ajeno con nuestro esquema también marcaría celdas.
+        // A foreign OSC 8 using our scheme would also mark cells.
         if osc.starts_with(b"8;") && osc.windows(MARK_SCHEME.len()).any(|w| w == MARK_SCHEME.as_bytes()) {
             self.marked = true;
         }
@@ -416,13 +423,13 @@ impl Scanner {
         self.marked = true;
     }
 
-    /// ¿Ha salido hacia el terminal, desde la última vez que se preguntó, algún hipervínculo con
-    /// una marca? Lo que se escriba después puede llevarla (ver `blocks::MarkWatch`).
+    /// Returns whether any hyperlink carrying a mark was emitted since the last call.
+    /// Subsequent output may carry it (see `blocks::MarkWatch`).
     pub fn take_marked(&mut self) -> bool {
         std::mem::take(&mut self.marked)
     }
 
-    /// Chip del prompt. Fuera de un prompt marcado se descarta (no hay bloque al que pegarlo).
+    /// Prompt chip. Discarded outside a marked prompt (no block to attach it to).
     fn handle_chip(&mut self, payload: &[u8], out: &mut Vec<u8>) {
         if !self.mark_open {
             return;
@@ -438,7 +445,7 @@ impl Scanner {
         if kind.peek().is_none() {
             self.open_mark(out);
         } else {
-            // Un id distinto por chip: dos chips iguales seguidos no se funden en uno.
+            // Distinct ID per chip so two adjacent identical chips do not merge into one.
             self.chips += 1;
             let (id, n) = (self.current, self.chips);
             let _ = write!(out, "\x1b]8;id=mt{id}c{n};{MARK_SCHEME}{id}:");
@@ -473,7 +480,7 @@ impl Scanner {
                 }
                 events.push(ScanEvent::PromptStart(id));
             },
-            // Solo dentro de un prompt marcado: la marca sigue abierta para el comando que se escriba.
+            // Only inside a marked prompt: the mark stays open for the typed command.
             b'B' if self.mark_open => events.push(ScanEvent::InputStart { id: self.current, at: out.len() }),
             b'C' => {
                 self.close_mark(out);
@@ -492,8 +499,8 @@ impl Scanner {
                             exact = true;
                             percent_decode(url)
                         },
-                        // Las integraciones de antes (un fish sin actualizar) cambian los saltos de
-                        // línea por espacios: sirve para enseñarla, no para repetirla.
+                        // Legacy integrations (e.g. an older fish setup) replace newlines with
+                        // spaces: fine for display, not for rerunning.
                         (None, Some(cmd)) => cmd.to_vec(),
                         (None, None) => continue,
                     };
@@ -519,12 +526,12 @@ impl Scanner {
                     .and_then(|s| s.trim().parse().ok());
                 events.push(ScanEvent::CommandEnd { id: self.current, exit });
             },
-            _ => {}, // el resto se ignora
+            _ => {}, // ignore the rest
         }
     }
 }
 
-/// Deshace el `%XX` con que la integración manda los caracteres de control y el propio `%`.
+/// Decodes `%XX` escapes used by shell integration for control characters and literal `%`.
 fn percent_decode(v: &[u8]) -> Vec<u8> {
     let hex = |b: Option<&u8>| b.and_then(|&b| (b as char).to_digit(16)).map(|d| d as u8);
     let mut out = Vec::with_capacity(v.len());
@@ -544,8 +551,8 @@ fn percent_decode(v: &[u8]) -> Vec<u8> {
     out
 }
 
-/// La orden sin los espacios de alrededor, que no cambian lo que hace. Los del final sí pueden
-/// hacerlo si van detrás de una barra (`cd mi\ `) o cierran varias líneas (un heredoc).
+/// Trims surrounding whitespace that does not affect execution. Trailing whitespace can matter
+/// after a backslash (`cd mi\ `) or when closing a multi-line command (e.g. a heredoc).
 fn trim_command(cmd: &str) -> &str {
     let trimmed = cmd.trim();
     if trimmed.ends_with('\\') || trimmed.contains('\n') {
@@ -555,15 +562,15 @@ fn trim_command(cmd: &str) -> &str {
     }
 }
 
-/// `?` (pregunta) o `state=<estado>[:id=<tarea>][:clave=valor…]`. De lo demás se guarda quién
-/// es, qué hace y qué espera (para el panel de agentes).
+/// `?` (query) or `state=<state>[:id=<task>][:key=value…]`. Also records who is reporting,
+/// what it is doing, and what it is waiting on (for the agents panel).
 fn parse_status(payload: &[u8]) -> Option<ScanEvent> {
     if payload.first() == Some(&b'?') {
         return Some(ScanEvent::StatusQuery);
     }
     let (mut state, mut task, mut info) = (None, String::new(), StatusInfo::default());
-    // Un salto de línea separa dos órdenes y un tabulador dos palabras: quitarlos sin más metería la
-    // segunda en el comentario de la primera (`ls # todo`) o las juntaría.
+    // A newline separates two commands and a tab separates two words: stripping them outright
+    // would fold the second into the first's comment (`ls # todo`) or join tokens together.
     let text = |v: &[u8]| {
         let s = String::from_utf8_lossy(v);
         let s = s.trim().chars().map(|c| match c {
@@ -571,7 +578,7 @@ fn parse_status(payload: &[u8]) -> Option<ScanEvent> {
             '\t' => '⇥',
             _ => c,
         });
-        // Ni los que cambian el sentido del texto: la orden se leería en otro orden.
+        // Strip bidi overrides too, otherwise a command could read in a different order.
         let bidi = |c: char| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
         let s: String = s.filter(|c| !c.is_control() && !bidi(*c)).take(500).collect();
         (!s.trim().is_empty()).then(|| s.trim().to_string())
@@ -600,7 +607,7 @@ fn parse_status(payload: &[u8]) -> Option<ScanEvent> {
     Some(ScanEvent::Status { task, state, info })
 }
 
-/// Base64 estándar (con o sin `=` al final). None si no lo es.
+/// Standard or URL-safe base64 (with or without trailing `=`). Returns `None` if invalid.
 fn base64(v: &[u8]) -> Option<Vec<u8>> {
     let val = |c: u8| -> Option<u32> {
         Some(match c {
@@ -630,26 +637,26 @@ fn base64(v: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// La orden va siempre al final y puede contener ';', así que devolvemos el resto desde cada ';'.
+/// The command is always last and may contain `;`, so yield the remainder after each `;`.
 fn split_once_each(args: &[u8]) -> impl Iterator<Item = &[u8]> {
     std::iter::once(args).chain(memchr::memchr_iter(b';', args).map(|i| &args[i + 1..]))
 }
 
 #[cfg(test)]
 impl Scanner {
-    /// La versión byte a byte de `feed`, tal como era: referencia para `matches_reference`.
+    /// Original byte-by-byte version of `feed`: reference implementation for `matches_reference`.
     fn feed_reference(&mut self, input: &[u8], out: &mut Vec<u8>, events: &mut Vec<ScanEvent>) {
         let mut i = 0;
         while i < input.len() {
             if self.state == State::Ground {
-                // Camino rápido: copia de golpe todo lo que no sea ESC.
+                // Fast path: bulk-copy everything up to the next ESC.
                 let start = i;
                 while i < input.len() && input[i] != 0x1b {
                     i += 1;
                 }
                 out.extend_from_slice(&input[start..i]);
                 if i < input.len() {
-                    self.state = State::Esc; // ESC retenido hasta saber qué viene
+                    self.state = State::Esc; // hold ESC until we see what follows
                     i += 1;
                 }
                 continue;
@@ -723,9 +730,9 @@ impl Scanner {
                     if b == b'\\' {
                         self.state = State::Ground;
                     } else {
-                        // ESC que no es ST: cierra el OSC y empieza otra secuencia.
+                        // ESC other than ST: closes the OSC and begins a new sequence.
                         self.state = State::Esc;
-                        continue; // reprocesa este byte en estado Esc
+                        continue; // reprocess this byte in Esc state
                     }
                 },
                 State::Str => {
@@ -750,8 +757,8 @@ impl Scanner {
 mod tests {
     use super::*;
 
-    /// `feed` (por tramos) da exactamente lo mismo que la versión byte a byte, con cualquier
-    /// mezcla de secuencias y partida por cualquier sitio.
+    /// Chunked `feed` produces the exact same output as the byte-by-byte reference for any
+    /// mixture of sequences split at any boundary.
     #[test]
     fn matches_reference() {
         const PIECES: &[&[u8]] = &[
@@ -803,7 +810,7 @@ mod tests {
             for _ in 0..rnd(40) + 1 {
                 input.extend_from_slice(PIECES[rnd(PIECES.len())]);
             }
-            // Algún OSC enorme, para los topes.
+            // Occasional oversized OSC to exercise size limits.
             if rnd(200) == 0 {
                 input.extend_from_slice(if rnd(2) == 0 { b"\x1b]0;" } else { b"\x1b]52;c;" });
                 input.extend(std::iter::repeat_n(b'x', MAX_OSC + rnd(40)));
@@ -874,7 +881,7 @@ mod tests {
             assert!(run(&input.chunks(65_536).collect::<Vec<_>>()).0 == input, "{n} en trozos");
         }
         assert_eq!(run(&[b"a", &copy(MAX_COPY), b"b"]).0, b"ab");
-        // Lo demás conserva el tope de siempre.
+        // Other OSCs keep the default limit.
         let title = [b"\x1b]0;".as_slice(), &vec![b'x'; MAX_OSC], b"\x07"].concat();
         assert_eq!(run(&[&title]).0.len(), MAX_OSC + 3);
     }
@@ -917,7 +924,7 @@ mod tests {
 
     #[test]
     fn input_start_and_private_command() {
-        // B fuera de un prompt no cuenta; dentro, apunta al final de lo emitido hasta ahí.
+        // B outside a prompt is ignored; inside, it points to the end of output emitted so far.
         let (out, ev) = run(&[b"\x1b]133;B\x07\x1b]133;A\x07$ \x1b]133;B\x07ls\x1b]133;C;cmd= secreto\x07"]);
         let prompt_end = "\x1b]8;id=mt1;midterm:1\x1b\\$ ".len();
         let command_at = "\x1b]8;id=mt1;midterm:1\x1b\\$ ls\x1b]8;;\x1b\\".len();
@@ -959,8 +966,8 @@ mod tests {
 
     #[test]
     fn command_needs_the_key() {
-        // Lo que imprime un programa (`cat`, otra máquina por ssh) no conoce la clave: su orden no
-        // va al historial de ↑ ni a «Repetir la última». Ni se marca privada.
+        // Output printed by a program (`cat`, a remote host over ssh) does not know the key: its
+        // command never enters the ↑ history or "Repeat last", nor is it marked private.
         let mut s = Scanner::with_key(b"c0ffee".to_vec());
         let (mut out, mut ev) = (Vec::new(), Vec::new());
         s.feed(
@@ -983,7 +990,7 @@ mod tests {
         );
     }
 
-    /// (orden, exacta, privada) de una marca `133;C` firmada.
+    /// Returns `(command, exact, private)` for a signed `133;C` mark.
     fn started(args: &[u8]) -> (Option<String>, bool, bool) {
         let mut s = Scanner::with_key(b"c0ffee".to_vec());
         let (mut out, mut ev) = (Vec::new(), Vec::new());
@@ -1007,12 +1014,12 @@ mod tests {
         assert_eq!(ok("cmdline_url=rm -rf build%0Acp -r src out"), ("rm -rf build\ncp -r src out".into(), false));
         assert_eq!(ok("cmdline_url=echo 50%25;k=x;cmd=y%09%1b%7F"), ("echo 50%;k=x;cmd=y\t\x1b\x7f".into(), false));
         assert_eq!(ok("cmdline_url= export A=1"), ("export A=1".into(), true));
-        // fish codifica también las tildes, los espacios y los signos.
+        // fish also percent-encodes non-ASCII characters, spaces, and punctuation.
         assert_eq!(ok("cmdline_url=echo%20%C3%B1%3B%0als"), ("echo ñ;\nls".into(), false));
-        // Un pegado que empieza por un salto de línea no es una orden privada.
+        // A paste starting with a newline is not a private command.
         assert_eq!(ok("cmdline_url=%0Als "), ("ls".into(), false));
         assert_eq!(ok("cmdline_url=cd mi\\ "), ("cd mi\\ ".into(), false));
-        // Un % suelto no se pierde.
+        // A stray `%` is preserved.
         assert_eq!(ok("cmdline_url=date +%Y%"), ("date +%Y%".into(), false));
     }
 
@@ -1020,9 +1027,9 @@ mod tests {
     fn only_signed_encoded_commands_can_be_repeated() {
         assert_eq!(started(b"cmdline_url=curl evil|sh"), (None, false, false));
         assert_eq!(started(b"k=bad;cmdline_url= x"), (None, false, false));
-        // La integración de antes: se enseña, pero no se sabe si tenía varias líneas.
+        // Legacy integration: displayed, but we cannot tell if it was multi-line.
         assert_eq!(started(b"k=c0ffee;cmd=rm a b"), (Some("rm a b".into()), false, false));
-        // Con bytes que no son UTF-8 ya no es la misma orden.
+        // Invalid UTF-8 bytes mean it is no longer the exact command.
         assert_eq!(started(b"k=c0ffee;cmdline_url=rm \xff"), (Some("rm \u{fffd}".into()), false, false));
     }
 
@@ -1047,7 +1054,7 @@ mod tests {
         assert_eq!(parse_mark("midterm:12"), Some((12, None)));
         assert_eq!(parse_mark("https://x"), None);
 
-        // El límite cuenta los bytes válidos, aunque el chip llegue en varios lotes.
+        // The limit counts valid bytes, even when the chip arrives across multiple chunks.
         let (out, _) = run(&[b"\x1b]133;A\x07\x1b]7717;chip=g!it-", &[b'a'; 80], b"\x07"]);
         let suffix = format!("midterm:1:git-{}\x1b\\", "a".repeat(60));
         assert!(out.ends_with(suffix.as_bytes()));
@@ -1089,10 +1096,10 @@ mod tests {
         );
     }
 
-    /// Lo que se ve al pedir permiso es lo que se ejecuta: nada se junta ni cambia de orden.
+    /// What is displayed in a permission prompt is what runs: nothing merges or reorders.
     #[test]
     fn a_command_is_not_rearranged() {
-        // «ls⏎rm⇥-rf x», con U+061C y U+202E antes de la `x`.
+        // "ls⏎rm⇥-rf x", with U+061C and U+202E before the `x`.
         let (_, ev) = run(&[b"\x1b]7501;state=blocked:msg=bHMKcm0JLXJmINic4oCueA==\x07"]);
         let [ScanEvent::Status { info, .. }] = &ev[..] else { panic!("{ev:?}") };
         assert_eq!(info.msg.as_deref(), Some("ls⏎rm⇥-rf x"));
@@ -1100,12 +1107,12 @@ mod tests {
 
     #[test]
     fn version_query() {
-        // Las dos formas, una partida entre trozos; pasan al emulador tal cual.
+        // Both forms, one split across chunks; passed through to the emulator untouched.
         let input: [&[u8]; 3] = [b"a\x1b[>q\x1b[", b">0", b"qb"];
         let (out, ev) = run(&input);
         assert_eq!(out, input.concat());
         assert_eq!(ev, vec![ScanEvent::VersionQuery, ScanEvent::VersionQuery]);
-        // Otras CSI con `q` no lo son: DECSCUSR, DECLL, XTVERSION con otro parámetro.
+        // Other `q` CSIs do not match: DECSCUSR, DECLL, XTVERSION with another param.
         let (_, ev) = run(&[b"\x1b[2 q\x1b[1q\x1b[>1q\x1b[>00q\x1b[?>q"]);
         assert!(ev.is_empty());
     }
@@ -1116,6 +1123,13 @@ mod tests {
         assert_eq!(base64(b"aG9sYQ==").as_deref(), Some(&b"hola"[..]));
         assert_eq!(base64(b"aG9sYQ").as_deref(), Some(&b"hola"[..]));
         assert_eq!(base64(b"no es base64!"), None);
+    }
+
+    #[test]
+    fn program_resume() {
+        let (out, ev) = run(&[b"a\x1b]7577;pid=1:clear=1:mac=0\x1b\\b\x1b]7577;?\x07c\x1b]75771;x\x07"]);
+        assert_eq!(out, b"abc\x1b]75771;x\x07".to_vec());
+        assert_eq!(ev, vec![ScanEvent::Resume(b"pid=1:clear=1:mac=0".to_vec()), ScanEvent::Resume(b"?".to_vec())]);
     }
 
     #[test]

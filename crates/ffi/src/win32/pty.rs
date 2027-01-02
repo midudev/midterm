@@ -1,7 +1,7 @@
-//! ConPTY con dos canales síncronos independientes. Así midterm conserva los mismos
-//! lectores por lotes y el mismo parser de Alacritty en todos los sistemas.
-//! Al terminar la shell o cerrar un panel, un hilo de espera cierra la pseudoconsola.
-//! ClosePseudoConsole puede bloquear hasta que el lector consuma el último frame.
+//! ConPTY with two independent synchronous pipes, so midterm keeps the same batched
+//! readers and Alacritty parser across all platforms.
+//! When the shell exits or a pane closes, a waiter thread closes the pseudoconsole.
+//! ClosePseudoConsole may block until the reader consumes the last frame.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
@@ -20,8 +20,8 @@ use windows_sys::Win32::System::Threading::*;
 
 use super::wide;
 
-// Drop de Pty solo señala al hilo de cierre. Si main termina antes de que este
-// ejecute ClosePseudoConsole, puede quedar una shell con su carpeta bloqueada.
+// Dropping Pty only signals the closer thread. If main exits before it calls
+// ClosePseudoConsole, a shell may stay alive holding a lock on its directory.
 static SESSIONS: Mutex<usize> = Mutex::new(0);
 static CLOSED: Condvar = Condvar::new();
 
@@ -44,8 +44,8 @@ impl Drop for Session {
     }
 }
 
-/// Solo al salir, después de soltar todos los paneles. Un mismo plazo para todas
-/// las consolas, incluso en Windows anteriores a 11 24H2 donde el cierre bloquea.
+/// Called only on exit, after dropping all panes. One shared deadline for all
+/// consoles, including Windows versions before 11 24H2 where closing blocks.
 pub fn wait_for_shutdown(grace: Duration) {
     let active = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
     drop(CLOSED.wait_timeout_while(active, grace, |count| *count != 0));
@@ -55,7 +55,7 @@ struct Console(HPCON);
 
 impl Drop for Console {
     fn drop(&mut self) {
-        // SAFETY: CreatePseudoConsole tuvo éxito y el único dueño es Console.
+        // SAFETY: CreatePseudoConsole succeeded and Console is the sole owner.
         unsafe {
             ClosePseudoConsole(self.0);
         }
@@ -79,7 +79,7 @@ impl Pty {
 
     pub fn resize(&self, cols: u16, lines: u16) {
         if let Some(ref console) = *self.console.lock().unwrap_or_else(|e| e.into_inner()) {
-            // SAFETY: el cerrojo impide que se cierre durante la llamada.
+            // SAFETY: the mutex prevents closing during the call.
             unsafe {
                 ResizePseudoConsole(console.0, size(cols, lines));
             }
@@ -89,15 +89,15 @@ impl Pty {
 
 impl Drop for Pty {
     fn drop(&mut self) {
-        // SAFETY: el hilo que espera tiene otra referencia al mismo evento.
+        // SAFETY: the waiter thread holds another reference to the same event.
         unsafe {
             SetEvent(self.close.as_raw_handle());
         }
     }
 }
 
-/// Citas compatibles con CommandLineToArgvW. Se pasa también la ruta de la aplicación
-/// por separado: una ruta con espacios no puede elegir otro ejecutable.
+/// Quoting compatible with CommandLineToArgvW. The application path is also passed
+/// separately so a path containing spaces cannot resolve to a different executable.
 fn command_line(exe: &Path, args: &[String]) -> Result<Vec<u16>> {
     let mut line = vec![b'"' as u16];
     line.extend(exe.as_os_str().encode_wide());
@@ -168,8 +168,8 @@ fn start(
     let dir = wide(cwd.as_os_str()).ok_or(io::ErrorKind::InvalidInput)?;
     let mut line = command_line(exe, args)?;
     let vars = environment(env)?;
-    // SAFETY: la lista de atributos vive en memoria alineada hasta después de
-    // CreateProcessW. El HPCON va por valor y no se hereda ningún handle de la app.
+    // SAFETY: the attribute list lives in aligned memory until after CreateProcessW.
+    // The HPCON is passed by value and no handles from the app are inherited.
     unsafe {
         let mut bytes = 0;
         InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut bytes);
@@ -183,8 +183,8 @@ fn start(
         }
         let mut info = STARTUPINFOEXW::default();
         info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-        // Con los tres handles a NULL, la shell abre los canales de ConPTY incluso
-        // cuando midterm se lanza desde otro terminal con stdout redirigido.
+        // With all three handles set to NULL, the shell opens the ConPTY channels even
+        // when midterm is launched from another terminal with redirected stdout.
         info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         info.lpAttributeList = attrs;
         let mut child = PROCESS_INFORMATION::default();
@@ -219,10 +219,10 @@ fn start(
     }
 }
 
-// ConPTY exige E/S síncrona. No dependemos de que std::io::pipe la use en Windows.
+// ConPTY requires synchronous I/O. Do not rely on std::io::pipe using it on Windows.
 fn channel() -> Result<(File, File)> {
     let (mut reader, mut writer) = (null_mut(), null_mut());
-    // SAFETY: CreatePipe entrega dos handles privados y cada File consume uno.
+    // SAFETY: CreatePipe returns two private handles and each File takes ownership of one.
     unsafe {
         if windows_sys::Win32::System::Pipes::CreatePipe(&mut reader, &mut writer, null(), 0) == 0 {
             return Err(Error::last_os_error());
@@ -231,7 +231,7 @@ fn channel() -> Result<(File, File)> {
     }
 }
 
-/// Devuelve (sesión, salida, entrada). La salida se drena hasta EOF aunque se cierre el panel.
+/// Returns (session, output, input). Output is drained to EOF even if the pane is closed.
 pub fn spawn(
     exe: &Path,
     args: &[String],
@@ -242,7 +242,7 @@ pub fn spawn(
 ) -> Result<(Pty, File, File)> {
     let (input, writer) = channel()?;
     let (reader, output) = channel()?;
-    // SAFETY: evento privado sin nombre. Se comparte por Arc entre el panel y el hilo.
+    // SAFETY: private unnamed event, shared via Arc between the pane and the thread.
     let close = unsafe {
         let handle = CreateEventW(null(), 1, 0, null());
         if handle.is_null() {
@@ -251,7 +251,7 @@ pub fn spawn(
         Arc::new(OwnedHandle::from_raw_handle(handle))
     };
     let mut id = 0;
-    // SAFETY: las dos tuberías están abiertas y separadas. Windows duplica sus extremos.
+    // SAFETY: both pipes are open and distinct. Windows duplicates their endpoints.
     let hr =
         unsafe { CreatePseudoConsole(size(cols, lines), input.as_raw_handle(), output.as_raw_handle(), 0, &mut id) };
     if hr < 0 {
@@ -262,20 +262,20 @@ pub fn spawn(
     let (child, pid) = start(&console, exe, args, cwd, env)?;
     let console = Arc::new(Mutex::new(Some(console)));
     let pty = Pty { pid, console: console.clone(), close: close.clone() };
-    // Registrar antes de lanzar el hilo, incluso si se cierra al aparecer la ventana.
+    // Register before spawning the thread, even if closed as soon as the window appears.
     let session = Session::register();
     std::thread::Builder::new().name("conpty-exit".into()).spawn(move || {
         let handles = [child.as_raw_handle(), close.as_raw_handle()];
-        // SAFETY: se mantienen vivos el proceso y el evento mientras se espera.
+        // SAFETY: the process and event handles stay alive for the duration of the wait.
         let closed_by_pane = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) == WAIT_OBJECT_0 + 1 };
         let to_close = console.lock().unwrap_or_else(|e| e.into_inner()).take();
         drop(to_close);
         if closed_by_pane {
-            // Si el panel se cierra durante el arranque, la shell puede no recibir
-            // CTRL_CLOSE_EVENT. Dejarle tiempo de salir y reservar el último segundo
-            // del plazo de la app para que Windows termine de liberar sus recursos.
-            // SAFETY: solo el handle devuelto por CreateProcessW para nuestra shell.
-            // No se busca por PID ni se termina el árbol de programas independientes.
+            // If the pane closes during startup, the shell may miss CTRL_CLOSE_EVENT.
+            // Give it time to exit and reserve the final second of the app's shutdown
+            // grace period for Windows to finish releasing its resources.
+            // SAFETY: uses only the handle returned by CreateProcessW for our shell.
+            // Does not look up by PID or terminate unrelated process trees.
             unsafe {
                 if WaitForSingleObject(child.as_raw_handle(), 2000) == WAIT_TIMEOUT {
                     TerminateProcess(child.as_raw_handle(), 1);
