@@ -6,7 +6,8 @@ use super::*;
 use winit::dpi::LogicalPosition;
 
 pub(super) use super::native::{
-    center_window_buttons, keep_window_still, mouse_in_window, set_window_animation, show_window, titlebar_double_click,
+    center_window_buttons, keep_window_still, mouse_in_window, set_title_bar_dark, set_window_animation, show_window,
+    titlebar_double_click,
 };
 
 macro_rules! per_window {
@@ -260,6 +261,13 @@ impl App {
         }
     }
 
+    /// Matches the title bar of every window to the current theme.
+    pub(super) fn sync_title_bars(&self) {
+        for g in self.gfx.iter().chain(self.others.iter().filter_map(|w| w.gfx.as_ref())) {
+            set_title_bar_dark(&g.window, self.theme.dark);
+        }
+    }
+
     /// Redraws the window where the pane is visible, if it is visible in any.
     pub(super) fn redraw_pane(&self, pid: usize) {
         if self.pane_visible(pid) {
@@ -311,6 +319,7 @@ impl App {
         }
         self.stamp = self.next_stamp();
         self.apply_window_opacity();
+        self.sync_title_bars();
         true
     }
 
