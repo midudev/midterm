@@ -28,7 +28,7 @@ pub fn monospace_families() -> Vec<String> {
 pub fn main_display_scale() -> Option<f32> {
     let mode = core_graphics::display::CGDisplay::main().display_mode()?;
     let (px, pt) = (mode.pixel_width(), mode.width());
-    (pt > 0).then(|| px as f32 / pt as f32)
+    (pt > 0).then_some(px as f32 / pt as f32)
 }
 
 /// The system font has no family name to request from crossfont: we request it from CoreText
