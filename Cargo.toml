@@ -1,14 +1,27 @@
 [package]
 name = "midterm"
-version = "0.3.0"
 edition = "2021"
 # La mínima compatible con las dependencias de Cargo.lock, incluida tree-sitter-language.
 rust-version = "1.90"
 description = "Una terminal mínima, rápida y ligera para macOS, Linux y Windows"
 license = "GPL-3.0-only"
 
+# La de midterm. No va en [package] para poder reutilizar lo compilado entre versiones (ver src/bin/midterm.rs).
+[package.metadata]
+version = "0.3.0"
+
+[lib]
+name = "midterm_app"
+doctest = false
+
+[[bin]]
+name = "midterm"
+path = "src/bin/midterm.rs"
+test = false
+
 [workspace]
 members = [
+    "crates/alloc",
     "crates/ffi",
     "crates/platform",
     "crates/i18n",
@@ -28,6 +41,7 @@ toml = "1"
 libc = "0.2"
 # Todo el código `unsafe` (llamadas a C y Objective-C) va en este crate, tras funciones seguras.
 midterm-ffi = { path = "crates/ffi" }
+midterm-alloc = { path = "crates/alloc" }
 # Lo que cambia de un sistema a otro sin `unsafe` (abrir enlaces, carpetas, WSL): un fichero por sistema.
 midterm-platform = { path = "crates/platform" }
 # Subsistemas estables en crates propios para paralelizar compilaciones limpias y evitar recompilarlos en incrementales.
@@ -149,8 +163,8 @@ codegen-units = 16
 panic = "abort"
 strip = true
 
-# Las descargas de macOS, Linux y Windows conservan LTO completa; las unidades de `release`
-# paralelizan la fase previa antes de fundir todo el programa en un solo módulo.
+# La descarga de macOS lleva LTO completa; las unidades de `release` paralelizan la fase previa
+# antes de fundir todo el programa en un solo módulo. Las de Linux y Windows, la fina (packages.yml).
 [profile.production]
 inherits = "release"
 lto = "fat"

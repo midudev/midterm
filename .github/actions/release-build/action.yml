@@ -1,57 +1,77 @@
-name: Reuse the previous release build
-description: Restores the target folder that the last successful tag run of this workflow saved
-# Una etiqueta no usa la caché normal: cualquier job de main puede escribir en ella. Aquí solo
-# entra lo que compiló otra etiqueta v*, que crea únicamente el administrador del repositorio.
-# Cargo recompila lo que haya cambiado. Sin nada que reutilizar se compila todo.
+name: Reuse the build of main
+description: Restores what packages.yml last compiled in main, and fetches the crates
+# packages.yml no usa la caché normal: cualquier job de main puede escribir en ella. Aquí solo entra
+# lo que compiló ese mismo flujo en main, de donde salen también las releases. Cargo recompila lo que
+# haya cambiado. Sin nada que reutilizar se compila todo. Lo guarda scripts/pack-release-build.sh.
 inputs:
-  workflow:
-    description: File name of the workflow
-    required: true
   name:
-    description: Name of the artifact
+    description: Name of the artifacts
+    required: true
+  target:
+    description: Target triple
     required: true
 runs:
   using: composite
   steps:
-    - id: previous
-      shell: bash
-      env:
-        GH_TOKEN: ${{ github.token }}
-        WORKFLOW: ${{ inputs.workflow }}
-        NAME: ${{ inputs.name }}
-      run: |
-        api() { curl -fsS --retry 3 --max-time 20 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/$1"; }
-        # El nombre del artefacto no demuestra nada: se mira qué ejecución lo subió.
-        for run in $(api "artifacts?name=$NAME&per_page=100" | jq -r '[.artifacts[]
-            | select((.expired | not) and .size_in_bytes < 600000000 and (.workflow_run.head_branch | test("^v[0-9]+[.][0-9]+[.][0-9]+")))
-            | .workflow_run.id][:5][]' | tr -d '\r'); do
-          if api "runs/$run" | jq -e --arg path ".github/workflows/$WORKFLOW" \
-              '.event == "push" and .conclusion == "success" and (.path | split("@")[0]) == $path' >/dev/null; then
-            echo "Reusing the build of run $run"
-            echo "run=$run" >>"$GITHUB_OUTPUT"
-            break
-          fi
-        done
-      continue-on-error: true
-
-    - id: download
-      if: steps.previous.outputs.run != ''
-      continue-on-error: true
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      with:
-        name: ${{ inputs.name }}
-        run-id: ${{ steps.previous.outputs.run }}
-        github-token: ${{ github.token }}
-        path: target/release-build
-
     - shell: bash
       env:
-        DOWNLOAD: ${{ steps.download.outcome }}
+        GH_TOKEN: ${{ github.token }}
+        NAME: ${{ inputs.name }}
+        TARGET: ${{ inputs.target }}
       run: |
-        if [ "$DOWNLOAD" = success ]; then
-          tar --zstd -xf target/release-build/target.tar.zst
-          rm -r target/release-build
+        # Varias rutas en una llamada: en Windows arrancar cada proceso cuesta casi un segundo.
+        api() {
+          curl -fsSL --retry 3 --connect-timeout 10 -H "Authorization: Bearer $GH_TOKEN" \
+            "${@/#/$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/}"
+        }
+        # fetch artefacto bytes carpeta. Si nadie lo ha bajado antes, una sola conexión no pasa de
+        # 20 MB/s: en ocho trozos tarda un segundo.
+        fetch() {
+          local url i part=$(($2 / 8 + 1)) pulls=()
+          url=$(curl -fsS --retry 3 --connect-timeout 10 -o /dev/null -w '%{redirect_url}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip") || return
+          for i in {0..7}; do
+            # Alguna conexión se queda a medias: a los 8 s se empieza otra.
+            curl -fsS --retry 4 --retry-delay 1 --connect-timeout 5 --max-time 8 \
+              --range "$((i * part))-$((i * part + part - 1))" -o "$RUNNER_TEMP/$1.$i" "$url" &
+            pulls+=("$!")
+          done
+          for i in "${pulls[@]}"; do wait "$i" || return; done
+          cat "$RUNNER_TEMP/$1".{0..7} | tar -C "$3" --zstd -xf -
+        }
+        registry=
+        # El último campo se queda con el retorno de carro que jq añade en Windows.
+        while read -r build size run sha _; do
+          # Los nombres no demuestran nada: se mira qué ejecución lo subió y que su commit esté en main.
+          # Con `main` a secas valdría también una etiqueta que se llamara igual.
+          registry=$(api "compare/refs%2Fheads%2Fmain...$sha" "actions/runs/$run" \
+            "actions/runs/$run/artifacts?name=$NAME.registry.tar.zst" |
+            jq -rs --arg sha "$sha" 'select((.[0].status | IN("behind", "identical")) and .[1].head_sha == $sha
+              and .[1].event == "push" and .[1].conclusion == "success"
+              and (.[1].path | split("@")[0]) == ".github/workflows/packages.yml")
+              | .[2].artifacts[0] | select(.) | "\(.id) \(.size_in_bytes) "') || true
+          [ -z "$registry" ] || break
+        done < <(api "actions/artifacts?name=$NAME.target.tar.zst&per_page=100" | jq -r '[.artifacts[]
+          | select((.expired | not) and .size_in_bytes < 600000000)
+          | "\(.id) \(.size_in_bytes)" as $build | .workflow_run
+          | select(.head_branch == "main") | "\($build) \(.id) \(.head_sha) "][:5][]')
+
+        # Los crates ya van desempaquetados: cargo solo descarga los que falten, al compilar.
+        crates=false
+        if [ -n "$registry" ]; then
+          echo "Reusing the build of ${sha:0:7} (run $run)"
+          fetch "$build" "$size" . &
+          target=$!
+          home=$HOME/.cargo
+          if [ -n "${CARGO_HOME:-}" ]; then home=$(cygpath "$CARGO_HOME"); fi
+          mkdir -p "$home"
+          read -r registry size _ <<<"$registry"
+          if fetch "$registry" "$size" "$home"; then crates=true; fi
+          if ! wait "$target"; then
+            echo "::warning::Nothing is reused: the previous build is incomplete"
+            rm -rf target
+          fi
         fi
-        # En un contenedor la carpeta es de otro usuario y git no se fía de ella.
-        git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        [ "$crates" = true ] || cargo fetch --locked --target "$TARGET"
         scripts/ci-dates.sh

@@ -22,10 +22,6 @@ pub const MARK_SCHEME: &str = "midterm:";
 /// Respuesta a `OSC 7501;?`: Claude Code la espera antes de la de DA1 para publicar su estado.
 pub const STATUS_REPLY: &[u8] = b"\x1b]7501;?\x1b\\";
 
-/// Respuesta a XTVERSION (`CSI > q`): nombre y versión del terminal. Claude Code solo pregunta si
-/// hay actualizaciones sincronizadas (DECRQM 2026) cuando el terminal se ha presentado así.
-pub const VERSION_REPLY: &[u8] = concat!("\x1bP>|midterm ", env!("CARGO_PKG_VERSION"), "\x1b\\").as_bytes();
-
 /// Estado de una tarea según `OSC 7501` (Claude Code).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgramState {
@@ -75,7 +71,7 @@ pub enum ScanEvent {
     },
     /// `OSC 7501;?`: hay que contestar con `STATUS_REPLY`.
     StatusQuery,
-    /// XTVERSION (`CSI > q` o `CSI > 0 q`): hay que contestar con `VERSION_REPLY`.
+    /// XTVERSION (`CSI > q` o `CSI > 0 q`): hay que contestar con el nombre y la versión.
     VersionQuery,
     /// `OSC 7501;state=…`: estado de una tarea; `task` vacío es la sesión principal.
     Status {
@@ -1112,7 +1108,6 @@ mod tests {
         // Otras CSI con `q` no lo son: DECSCUSR, DECLL, XTVERSION con otro parámetro.
         let (_, ev) = run(&[b"\x1b[2 q\x1b[1q\x1b[>1q\x1b[>00q\x1b[?>q"]);
         assert!(ev.is_empty());
-        assert!(VERSION_REPLY.starts_with(b"\x1bP>|midterm ") && VERSION_REPLY.ends_with(b"\x1b\\"));
     }
 
     #[test]

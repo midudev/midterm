@@ -1,0 +1,139 @@
+# Las pruebas en Windows y la aplicación sin optimizar, en x64 y ARM64. Lo que se distribuye se
+# compila en packages.yml.
+name: Windows checks
+
+on:
+  push:
+    branches: [main, "release/v*", "windows/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  # Sin los .pdb, que son la décima parte de la caché.
+  CARGO_PROFILE_DEV_STRIP: symbols
+  CARGO_PROFILE_TEST_STRIP: symbols
+
+# Cada parte en su máquina y a la vez. Las pruebas y la aplicación sin optimizar solo recompilan lo
+# que ha cambiado.
+jobs:
+  test:
+    name: Windows tests (${{ matrix.arch }})
+    # El commit de una release ya ha pasado por aquí en su rama cuando llega a main.
+    if: github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'chore(release)') || github.event_name != 'push'
+    strategy: &machines
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env: &incremental
+      # Cargo la desactiva en CI, pero aquí lo compilado se conserva entre ejecuciones.
+      CARGO_INCREMENTAL: "1"
+      # El disco local del runner: desempaqueta las dependencias en 7 s, no en 30.
+      CARGO_HOME: D:\cargo
+    defaults: &pwsh
+      run:
+        shell: pwsh
+    steps:
+      # actions/checkout tarda aquí 14 s, contando lo que limpia al acabar.
+      - &checkout
+        name: Check out
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git init -q
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" fetch -q --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      # Los pasos en paralelo la comparten: así se descarga una vez, al preparar el trabajo.
+      - &cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: false
+        with:
+          path: unused
+          key: unused
+
+      - parallel:
+          - &fetch
+            uses: ./.github/actions/cargo-fetch
+            with:
+              target: ${{ matrix.target }}
+          - uses: ./.github/actions/cargo-target
+            with:
+              name: windows-tests-${{ matrix.arch }}
+              path: target/debug
+          - name: Create the WSL distributions
+            if: matrix.arch == 'x64'
+            timeout-minutes: 3
+            run: ./scripts/test-windows-wsl.ps1 -Prepare
+
+      - name: Test native shells, IPC and renderer
+        run: cargo test --workspace --locked --no-fail-fast
+
+      - name: Open a real Linux shell through WSL and ConPTY
+        if: matrix.arch == 'x64'
+        timeout-minutes: 6
+        run: ./scripts/test-windows-wsl.ps1
+
+  app:
+    name: Windows ${{ matrix.arch }}
+    # En la rama de una release, packages.yml prueba el ejecutable optimizado.
+    if: ${{ !startsWith(github.ref, 'refs/heads/release/') && (github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'chore(release)') || github.event_name != 'push') }}
+    strategy: *machines
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env: *incremental
+    defaults: *pwsh
+    steps:
+      - *checkout
+      - *cache
+      - parallel:
+          - *fetch
+          - uses: ./.github/actions/cargo-target
+            with:
+              name: windows-dev-${{ matrix.arch }}
+              path: |
+                target/debug
+                target/${{ matrix.target }}/debug
+
+      - name: Build and verify the portable executable
+        run: ./scripts/package-windows.ps1 -Arch ${{ matrix.arch }} -Step Build -CargoProfile dev
+
+      - parallel:
+          - name: Launch the app with Direct3D 12 and CPU rendering
+            run: |
+              if ($env:GITHUB_REF -like 'refs/heads/windows/*') {
+                $env:MIDTERM_TEST_FRAMES = "$env:RUNNER_TEMP/frames"
+              }
+              ./scripts/test-windows.ps1 -Arch ${{ matrix.arch }}
+          - name: Make the per-user MSI installer
+            run: ./scripts/package-windows.ps1 -Arch ${{ matrix.arch }} -Step Installer -CargoProfile dev
+
+      - name: Install and remove the MSI
+        run: ./scripts/test-windows.ps1 -Arch ${{ matrix.arch }} -Installer
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: startsWith(github.ref, 'refs/heads/windows/')
+        with:
+          name: frames-${{ matrix.arch }}
+          retention-days: 1
+          path: ${{ runner.temp }}/frames/*.ppm
+          if-no-files-found: error

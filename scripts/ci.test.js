@@ -17,44 +17,44 @@ const yaml = (path) => Bun.YAML.parse(readFileSync(join(root, path), "utf8"));
 const steps = (list = []) =>
   list.flatMap((s) => [s, ...steps(s?.parallel)]).filter((s) => s?.uses);
 
-/**
- * Las condiciones con que un paso no llega a restaurar la caché en una etiqueta. Enteras: con un
- * `||` detrás ya no lo aseguran, así que una nueva hay que mirarla y añadirla aquí.
- */
+// Cualquier job de main puede escribir en la caché de Actions: con lo que saliera de ahí podrían cambiar
+// los paquetes que se firman. Una acción nueva hay que mirarla y añadirla aquí.
 const SAFE = new Set([
-  "false",
-  "github.ref_type != 'tag'",
-  "github.ref == 'refs/heads/main'",
-  "github.ref != 'refs/heads/main' && github.ref_type != 'tag'",
-  "github.event_name == 'pull_request' && !startsWith(steps.restore.outputs.cache-matched-key, steps.key.outputs.same)",
+  "actions/checkout",
+  "actions/upload-artifact",
+  "actions/download-artifact",
+  "./.github/actions/release-build",
 ]);
 
-// Cualquier job de main puede escribir en la caché, y las pruebas de una etiqueta corren en la misma
-// ejecución que firma la release: con lo que saliera de ahí podrían cambiar sus artefactos.
-test("a tag never restores a cache", () => {
-  const actions = readdirSync(join(root, ".github/actions")).map(
-    (a) => `.github/actions/${a}/action.yml`,
+test("what is signed never comes from a cache", () => {
+  const used = [
+    ...["packages", "release", "linux-repo"].flatMap((name) =>
+      Object.values(yaml(`.github/workflows/${name}.yml`).jobs).flatMap((job) =>
+        steps(job.steps),
+      ),
+    ),
+    ...steps(yaml(".github/actions/release-build/action.yml").runs.steps),
+  ].map((step) => step.uses.split("@")[0]);
+  expect(used.length).toBeGreaterThan(10);
+  expect(used.filter((action) => !SAFE.has(action))).toEqual([]);
+});
+
+// Lo que entra en una release sale de main y de una rama que sube el mantenedor, y se firma en una
+// etiqueta que solo él puede crear. Un pull request no puede lanzar ninguno de los dos.
+test("only main and a release branch build, and only a tag signs", () => {
+  const packages = yaml(".github/workflows/packages.yml");
+  const release = yaml(".github/workflows/release.yml");
+  expect(packages.on).toEqual({
+    push: { branches: ["main", "release/v*"] },
+    workflow_dispatch: null,
+  });
+  expect(release.on).toEqual({ push: { tags: ["v*"] } });
+  const secrets = readdirSync(join(root, ".github/workflows")).filter((name) =>
+    readFileSync(join(root, ".github/workflows", name), "utf8").includes(
+      "secrets.",
+    ),
   );
-  const workflows = readdirSync(join(root, ".github/workflows")).map(
-    (w) => `.github/workflows/${w}`,
-  );
-  const all = [
-    ...actions.map((path) => [path, steps(yaml(path).runs.steps)]),
-    ...workflows
-      .map((path) => [path, yaml(path)])
-      .filter(([, w]) => w.on.push?.tags)
-      .map(([path, w]) => [
-        path,
-        Object.values(w.jobs).flatMap((job) => steps(job.steps)),
-      ]),
-  ];
-  const caches = all.flatMap(([path, list]) =>
-    list
-      .filter((s) => s.uses.startsWith("actions/cache"))
-      .map((s) => [path, String(s.if)]),
-  );
-  expect(caches.length).toBeGreaterThan(6);
-  expect(caches.filter(([, when]) => !SAFE.has(when))).toEqual([]);
+  expect(secrets.sort()).toEqual(["linux-repo.yml", "release.yml"]);
 });
 
 // `grep -F` busca cada línea del nombre por separado: una copiada de las sumas firmadas bastaría.

@@ -13,9 +13,6 @@ Set-Location "$PSScriptRoot/.."
 $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
 if ($version -notmatch '^(\d+\.\d+\.\d+)(?:-[0-9A-Za-z.]+)?$') { throw "Invalid version $version" }
 $numeric = $Matches[1]
-if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
-    throw "Cargo.toml ($version) does not match $env:GITHUB_REF_NAME"
-}
 $dist = (New-Item -ItemType Directory -Force target/dist).FullName
 $temp = (New-Item -ItemType Directory -Force "target/win-$Arch").FullName
 $base = "$dist/Midterm-$version-windows-$Arch"
@@ -52,8 +49,15 @@ if ($Step -ne 'Installer') {
     $oldFlags = $env:RUSTFLAGS
     try {
         $env:RUSTFLAGS = '-C llvm-args=-inline-threshold=100 -C target-feature=+crt-static'
+        # Con lld, la optimización final de lo que no ha cambiado sale de target/lto-cache (ver packages.yml).
+        $link = @()
+        if ($CargoProfile -eq 'production') {
+            $env:RUSTFLAGS += ' -C linker-plugin-lto'
+            $link = '-C', 'linker=rust-lld', '-C', 'link-arg=/lldltocache:target/lto-cache', '-C', 'link-arg=/lldltocachepolicy:cache_size_bytes=150m',
+                '-C', 'link-arg=/opt:lldlto=3', '-C', 'link-arg=/opt:lldltocgo=3', '-C', 'link-arg=/mllvm:-inline-threshold=100'
+        }
         $target = if ($Arch -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
-        cargo rustc --target $target --profile $CargoProfile --locked --bin midterm -- -C "link-arg=$temp/midterm.res" -C 'link-arg=/MANIFEST:NO' -C 'link-arg=/DEPENDENTLOADFLAG:0x800'
+        cargo rustc --target $target --profile $CargoProfile --locked --bin midterm -- -C "link-arg=$temp/midterm.res" -C 'link-arg=/MANIFEST:NO' -C 'link-arg=/DEPENDENTLOADFLAG:0x800' @link
         if ($LASTEXITCODE) { throw 'MSVC build failed' }
     } finally { $env:RUSTFLAGS = $oldFlags }
     $folder = if ($CargoProfile -eq 'dev') { 'debug' } else { $CargoProfile }
@@ -77,8 +81,9 @@ if ($Step -ne 'Build') {
     $compression = if ($CargoProfile -eq 'dev') { 'none' } else { 'high' }
     & $candle -nologo -arch $Arch "-dVersion=$numeric" "-dLicense=$temp/license.rtf" "-dExe=$base.exe" "-dCompression=$compression" -out "$temp/midterm.wixobj" assets/windows/midterm.wxs
     if ($LASTEXITCODE) { throw 'WiX compiler failed' }
-    # Las reglas de Windows Installer (ICE) se comprueban en x64: el .wxs es el mismo.
-    $checks = @(if ($Arch -eq 'arm64') { '-sval' })
+    # Las reglas de Windows Installer (ICE) se comprueban en cada cambio, en x64 y con dev: el .wxs
+    # es siempre el mismo.
+    $checks = @(if ($Arch -eq 'arm64' -or $CargoProfile -ne 'dev') { '-sval' })
     & $light @checks -nologo -ext WixUIExtension -cultures:en-us -spdb -out "$base.msi" "$temp/midterm.wixobj"
     if ($LASTEXITCODE) { throw 'WiX linker failed' }
     Get-FileHash "$base.exe", "$base.msi" -Algorithm SHA256

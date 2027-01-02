@@ -1,6 +1,5 @@
 [package]
 name = "midterm-ffi"
-version = "0.3.0"
 edition = "2021"
 rust-version = "1.90"
 description = "La frontera de midterm con C y Objective-C: el único código con `unsafe`, tras funciones seguras"

@@ -1,0 +1,86 @@
+# Al subir una etiqueta vX.Y.Z (la versión de Cargo.toml): firma los paquetes que ya se compilaron y
+# probaron en la rama release/vX.Y.Z, en este mismo commit, y los adjunta a la release, que crea como
+# borrador si no existe. Aquí no se compila nada. Al publicarla, linux-repo.yml los sube a los
+# repositorios de apt, dnf/zypper y pacman.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  attach:
+    name: Sign and attach to the release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # La clave de firma va en los secretos de este entorno (no en los del repositorio), que solo
+    # deja entrar a las etiquetas v*: un workflow en otra rama no la ve. Ver docs/linux.md.
+    environment: release
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # El commit decide qué se compiló y cómo: el workflow de la rama sale de él. Con `push` no vale
+      # lo que lance un fork ni a mano.
+      - name: Find the packages of this commit
+        id: packages
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::The tag is $TAG but Cargo.toml says $version"
+            exit 1
+          fi
+          for workflow in checks.yml linux-checks.yml windows-checks.yml packages.yml; do
+            run=$(gh run list --workflow "$workflow" --commit "$GITHUB_SHA" --branch "release/$TAG" \
+              --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+            if [ -z "$run" ]; then
+              echo "::error::$workflow has not passed in release/$TAG for this commit. See scripts/release.sh"
+              exit 1
+            fi
+          done
+          echo "run=$run" >>"$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: midterm-*
+          path: dist
+          merge-multiple: true
+          run-id: ${{ steps.packages.outputs.run }}
+          github-token: ${{ github.token }}
+
+      # Los .rpm llevan la firma dentro; los de Arch, al lado (.sig). Los .deb no se firman: apt
+      # comprueba el índice del repositorio, que firma linux-repo.yml. Ese flujo solo publica lo que
+      # esté en SHA256SUMS, que va firmado (SHA256SUMS.asc).
+      - name: Sign the packages and their checksums
+        env:
+          PACKAGES_SIGNING_KEY: ${{ secrets.PACKAGES_SIGNING_KEY }}
+        run: |
+          command -v rpmsign >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq rpm >/dev/null; }
+          gpg --batch --quiet --import <<<"$PACKAGES_SIGNING_KEY"
+          mkdir windows
+          mv dist/*.exe dist/*.msi windows/
+          scripts/linux-repo.sh sign dist
+          scripts/linux-repo.sh checksums dist
+          scripts/linux-repo.sh checksums windows
+          for file in SHA256SUMS SHA256SUMS.asc; do mv "windows/$file" "windows/${file/SUMS/SUMS-windows}"; done
+          mv windows/* dist/
+
+      - name: Attach them to the release
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --verify-tag --generate-notes --title "Midterm ${TAG#v}" ||
+              gh release view "$TAG" >/dev/null
+          fi
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          scripts/upload-release.sh "$TAG" dist/*

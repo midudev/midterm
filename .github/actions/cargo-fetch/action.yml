@@ -9,15 +9,17 @@ runs:
   steps:
     - id: paths
       shell: bash
-      run: echo "home=${CARGO_HOME:-$HOME/.cargo}" >>"$GITHUB_OUTPUT"
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: github.ref_type != 'tag'
+      run: |
+        echo "home=${CARGO_HOME:-$HOME/.cargo}" >>"$GITHUB_OUTPUT"
+        echo "lock=$(git hash-object Cargo.lock)" >>"$GITHUB_OUTPUT"
+    # Los crates, ya desempaquetados: en Windows `cargo fetch` tarda 10 s aunque no falte ninguno.
+    - id: crates
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: |
-          ${{ steps.paths.outputs.home }}/registry/cache
-          ${{ steps.paths.outputs.home }}/registry/index
-        key: crates-${{ runner.os }}-${{ inputs.target || runner.arch }}-${{ hashFiles('Cargo.lock') }}
-    - shell: bash
+        path: ${{ steps.paths.outputs.home }}/registry
+        key: registry-${{ runner.os }}-${{ inputs.target || runner.arch }}-${{ steps.paths.outputs.lock }}
+    - if: steps.crates.outputs.cache-hit != 'true'
+      shell: bash
       env:
         TARGET: ${{ inputs.target }}
       run: cargo fetch --locked ${TARGET:+--target "$TARGET"}

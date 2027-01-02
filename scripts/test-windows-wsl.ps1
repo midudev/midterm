@@ -51,7 +51,7 @@ function Remove-Distribution([int]$Version) {
 
 function Test-Terminal([int]$Version) {
     $env:MIDTERM_TEST_WSL_DISTRO = "MidtermCI-$Version"
-    Invoke-Limited "WSL $Version terminal" 60 'cargo test --locked --bin midterm pane::windows::tests::wsl_conpty -- --exact --ignored'
+    Invoke-Limited "WSL $Version terminal" 60 'cargo test --locked --lib pane::windows::tests::wsl_conpty -- --exact --ignored'
 }
 
 if ($Prepare) {

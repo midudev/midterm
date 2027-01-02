@@ -1,9 +1,9 @@
-//! midterm — una terminal mínima para macOS, Linux y Windows escrita en Rust.
+//! midterm — una terminal mínima para macOS, Linux y Windows escrita en Rust. El ejecutable, que solo
+//! pone la versión, es `src/bin/midterm.rs`.
 
 // Lo que necesita C u Objective-C sin versión segura va en `crates/ffi`, detrás de funciones
 // seguras: aquí el compilador no deja escribir código inseguro.
 #![forbid(unsafe_code)]
-#![cfg_attr(windows, windows_subsystem = "windows")]
 
 /// `eprintln!` sin el pánico (que cierra la app y todas sus sesiones) cuando no se puede escribir:
 /// la terminal desde la que se abrió midterm puede haberse cerrado.
@@ -87,9 +87,13 @@ mod webpane;
 mod webpip;
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
+
+#[cfg(not(feature = "memstats"))]
+extern crate midterm_alloc as _;
 
 #[cfg(feature = "memstats")]
-pub mod memstats {
+mod memstats {
     use std::sync::atomic::Ordering;
 
     pub use ffi::alloc::{ALLOCATED, PEAK};
@@ -108,6 +112,13 @@ pub mod memstats {
 }
 
 use winit::event_loop::{ControlFlow, EventLoop};
+
+static VERSION: OnceLock<&str> = OnceLock::new();
+
+/// La de `Cargo.toml`. La da el ejecutable, para que cambiarla no recompile nada de aquí.
+fn version() -> &'static str {
+    VERSION.get().copied().unwrap_or("0.0.0")
+}
 
 /// The app sets the language when it loads the config; messages printed before that call this.
 fn use_config_language() {
@@ -131,7 +142,8 @@ fn cli_directory(dir: &std::path::Path) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
-fn main() {
+pub fn run(version: &'static str) {
+    let _ = VERSION.set(version);
     #[cfg(windows)]
     ffi::win32::harden_dll_search();
     // `midterm mcp`: el servidor MCP que lanzan los agentes (ver `mcp`), sin ventanas. Antes de
@@ -201,7 +213,7 @@ fn main() {
             "--version" | "-V" => {
                 #[cfg(windows)]
                 ffi::win32::attach_cli();
-                println!("midterm {}", env!("CARGO_PKG_VERSION"));
+                println!("midterm {version}");
                 return;
             },
             "--licenses" => {
@@ -234,7 +246,7 @@ fn main() {
                 #[cfg(windows)]
                 ffi::win32::attach_cli();
                 use_config_language();
-                println!("midterm {}\n\n{}", env!("CARGO_PKG_VERSION"), i18n::t(i18n::S::CliHelp));
+                println!("midterm {version}\n\n{}", i18n::t(i18n::S::CliHelp));
                 #[cfg(windows)]
                 println!("  --shell   pwsh | powershell | cmd | git-bash | wsl[:distro] | <.exe>");
                 return;

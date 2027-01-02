@@ -2,8 +2,7 @@ name: macOS and web checks
 
 on:
   push:
-    branches: [main]
-    tags: ["v*"]
+    branches: [main, "release/v*"]
   pull_request:
   workflow_dispatch:
 
@@ -12,7 +11,7 @@ permissions:
 
 concurrency:
   group: checks-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   macos:

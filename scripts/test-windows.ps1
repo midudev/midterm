@@ -238,7 +238,16 @@ function Test-PortableUpdate {
 
 function Invoke-Msi([string]$Action) {
     $log = "$env:RUNNER_TEMP\midterm-$Action.log"
-    $p = Start-Process msiexec.exe -ArgumentList "/$Action ""$base.msi"" /qn /norestart /l*v ""$log""" -Wait -PassThru
+    # Tarda 2 s, pero a veces se queda esperando a su servicio: se corta y se repite una vez.
+    foreach ($attempt in 1, 2) {
+        $p = Start-Process msiexec.exe -ArgumentList "/$Action ""$base.msi"" /qn /norestart /l*v ""$log""" -PassThru
+        $null = $p.Handle
+        if ($p.WaitForExit(40000)) { break }
+        Write-Host "::warning::msiexec /$Action did not finish in 40 s"
+        Get-Content $log -Tail 15 -ErrorAction SilentlyContinue | Out-Host
+        Get-Process msiexec -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        if ($attempt -eq 2) { throw "MSI /$Action timed out twice" }
+    }
     if ($p.ExitCode -ne 0) {
         Select-String -Path $log -Pattern 'Return value 3' -Context 6,1 | Out-Host
         throw "MSI /$Action failed: $($p.ExitCode)"
