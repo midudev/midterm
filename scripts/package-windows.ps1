@@ -49,8 +49,15 @@ if ($Step -ne 'Installer') {
     $oldFlags = $env:RUSTFLAGS
     try {
         $env:RUSTFLAGS = '-C llvm-args=-inline-threshold=100 -C target-feature=+crt-static'
+        # Con lld, la optimización final de lo que no ha cambiado sale de target/lto-cache (ver packages.yml).
+        $link = @()
+        if ($CargoProfile -eq 'production') {
+            $env:RUSTFLAGS += ' -C linker-plugin-lto'
+            $link = '-C', 'linker=rust-lld', '-C', 'link-arg=/lldltocache:target/lto-cache', '-C', 'link-arg=/lldltocachepolicy:cache_size_bytes=150m',
+                '-C', 'link-arg=/opt:lldlto=3', '-C', 'link-arg=/opt:lldltocgo=3', '-C', 'link-arg=/mllvm:-inline-threshold=100'
+        }
         $target = if ($Arch -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
-        cargo rustc --target $target --profile $CargoProfile --locked --bin midterm -- -C "link-arg=$temp/midterm.res" -C 'link-arg=/MANIFEST:NO' -C 'link-arg=/DEPENDENTLOADFLAG:0x800'
+        cargo rustc --target $target --profile $CargoProfile --locked --bin midterm -- -C "link-arg=$temp/midterm.res" -C 'link-arg=/MANIFEST:NO' -C 'link-arg=/DEPENDENTLOADFLAG:0x800' @link
         if ($LASTEXITCODE) { throw 'MSVC build failed' }
     } finally { $env:RUSTFLAGS = $oldFlags }
     $folder = if ($CargoProfile -eq 'dev') { 'debug' } else { $CargoProfile }

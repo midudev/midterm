@@ -88,6 +88,9 @@ mod webpip;
 
 use std::path::PathBuf;
 
+#[cfg(not(feature = "memstats"))]
+extern crate midterm_alloc as _;
+
 #[cfg(feature = "memstats")]
 pub mod memstats {
     use std::sync::atomic::Ordering;
@@ -201,7 +204,7 @@ fn main() {
             "--version" | "-V" => {
                 #[cfg(windows)]
                 ffi::win32::attach_cli();
-                println!("midterm {}", env!("CARGO_PKG_VERSION"));
+                println!("midterm {}", env!("MIDTERM_VERSION"));
                 return;
             },
             "--licenses" => {
@@ -234,7 +237,7 @@ fn main() {
                 #[cfg(windows)]
                 ffi::win32::attach_cli();
                 use_config_language();
-                println!("midterm {}\n\n{}", env!("CARGO_PKG_VERSION"), i18n::t(i18n::S::CliHelp));
+                println!("midterm {}\n\n{}", env!("MIDTERM_VERSION"), i18n::t(i18n::S::CliHelp));
                 #[cfg(windows)]
                 println!("  --shell   pwsh | powershell | cmd | git-bash | wsl[:distro] | <.exe>");
                 return;

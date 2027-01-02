@@ -33,8 +33,9 @@ runs:
             -H "Authorization: Bearer $GH_TOKEN" \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$1/zip") || return
           for i in {0..7}; do
-            curl -fsS --retry 3 --connect-timeout 10 --range "$((i * part))-$((i * part + part - 1))" \
-              -o "$RUNNER_TEMP/$1.$i" "$url" &
+            # Alguna conexión se queda a medias: a los 8 s se empieza otra.
+            curl -fsS --retry 4 --retry-delay 1 --connect-timeout 5 --max-time 8 \
+              --range "$((i * part))-$((i * part + part - 1))" -o "$RUNNER_TEMP/$1.$i" "$url" &
             pulls+=("$!")
           done
           for i in "${pulls[@]}"; do wait "$i" || return; done

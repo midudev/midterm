@@ -158,7 +158,7 @@ git init -q --bare -b main tap.git
 git init -q --bare -b main origin.git
 mkdir src
 touch src/main.rs
-printf '[package]\nname = "midterm"\nversion = "%s"\n' "$VERSION" >Cargo.toml
+printf '[package]\nname = "midterm"\n\n[package.metadata]\nversion = "%s"\n' "$VERSION" >Cargo.toml
 cargo generate-lockfile --offline
 git init -q -b main
 git remote add origin "$sandbox/origin.git"

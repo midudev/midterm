@@ -1,14 +1,18 @@
 [package]
 name = "midterm"
-version = "0.3.0"
 edition = "2021"
 # La mínima compatible con las dependencias de Cargo.lock, incluida tree-sitter-language.
 rust-version = "1.90"
 description = "Una terminal mínima, rápida y ligera para macOS, Linux y Windows"
 license = "GPL-3.0-only"
 
+# La de midterm. No va en [package] para poder reutilizar lo compilado entre versiones (ver build.rs).
+[package.metadata]
+version = "0.3.0"
+
 [workspace]
 members = [
+    "crates/alloc",
     "crates/ffi",
     "crates/platform",
     "crates/i18n",
@@ -28,6 +32,7 @@ toml = "1"
 libc = "0.2"
 # Todo el código `unsafe` (llamadas a C y Objective-C) va en este crate, tras funciones seguras.
 midterm-ffi = { path = "crates/ffi" }
+midterm-alloc = { path = "crates/alloc" }
 # Lo que cambia de un sistema a otro sin `unsafe` (abrir enlaces, carpetas, WSL): un fichero por sistema.
 midterm-platform = { path = "crates/platform" }
 # Subsistemas estables en crates propios para paralelizar compilaciones limpias y evitar recompilarlos en incrementales.

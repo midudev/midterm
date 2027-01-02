@@ -22,7 +22,9 @@ O directamente `./scripts/install.sh`, que compila e instala (o actualiza) `/App
 
 `cargo fast` deja sin optimizar el crate principal. Conserva las dependencias optimizadas y la caché incremental entre ejecuciones. Para usar la terminal a diario, `dev-fast` también optimiza el código de la app. Cada perfil guarda su propia caché. Mantén el mismo perfil al editar para aprovecharla.
 
-Las compilaciones locales en `release` usan ThinLTO para paralelizar la optimización. El paquete de macOS usa `production`, con LTO completa (con unidades de código en paralelo en la fase previa). Los de Linux y Windows usan el mismo perfil con ThinLTO, que tarda la mitad en GitHub Actions sin diferencia medible de rendimiento, a cambio de un ejecutable entre un 4 y un 9 % mayor.
+Las compilaciones locales en `release` usan ThinLTO para paralelizar la optimización. El paquete de macOS usa `production`, con LTO completa (con unidades de código en paralelo en la fase previa). Los de Linux y Windows usan el mismo perfil con ThinLTO, hecha por `lld`, que guarda en `target/lto-cache` las dependencias ya optimizadas: de una release a otra solo se optimiza lo que cambia.
+
+La versión está en `[package.metadata]` de `Cargo.toml` y el código la lee con `env!("MIDTERM_VERSION")`. Como versión del paquete cambiaría el identificador del crate y obligaría a compilarlo todo de nuevo en cada release. Por lo mismo, los crates de `crates/` no llevan versión.
 
 Para probar la aplicación y sus clientes en paralelo, usa Bun 1.5.0 desde la raíz.
 
@@ -154,7 +156,7 @@ Con una copia de los archivos de una versión firmada puedes verificar las dos a
 MIDTERM_TEST_PACKAGES=/ruta/a/la/descarga cargo test --locked stages_real_release_packages -- --ignored
 ```
 
-Inicia sesión con `gh auth login` con acceso de escritura a Midterm y al tap. `release.sh X.Y.Z` actualiza la versión en Cargo y el plist, crea el commit `chore(release): vX.Y.Z` y lo sube a una rama temporal, `release/vX.Y.Z`. GitHub compila y prueba ahí los paquetes de Linux y Windows mientras el Mac pasa las pruebas, compila, firma y notariza. Cuando todo ha salido bien, sube a la vez el commit a `main` y la etiqueta, borra la rama y adjunta el ZIP y su suma al borrador. Si algo falla antes, revierte el commit, borra la rama y el número de versión queda libre. Si una máquina de Actions deja de responder, corta la ejecución a los seis minutos y repite lo que faltaba.
+Inicia sesión con `gh auth login` con acceso de escritura a Midterm y al tap. `release.sh X.Y.Z` actualiza la versión en `Cargo.toml` y el plist, crea el commit `chore(release): vX.Y.Z` y lo sube a una rama temporal, `release/vX.Y.Z`. GitHub compila y prueba ahí los paquetes de Linux y Windows mientras el Mac pasa las pruebas, compila, firma y notariza. Cuando todo ha salido bien, sube a la vez el commit a `main` y la etiqueta, borra la rama y adjunta el ZIP y su suma al borrador. Si algo falla antes, revierte el commit, borra la rama y el número de versión queda libre. Si una máquina de Actions deja de responder, corta la ejecución a los seis minutos y repite lo que faltaba.
 
 En la rama corren las pruebas de [macOS y web](../.github/workflows/checks.yml), [Linux](../.github/workflows/linux-checks.yml) y [Windows](../.github/workflows/windows-checks.yml), y [Packages](../.github/workflows/packages.yml), que compila, empaqueta y prueba lo que se distribuye, incluida la instalación y desinstalación del MSI. La etiqueta lanza [Release](../.github/workflows/release.yml), que no compila nada: comprueba que los cuatro flujos han pasado en ese mismo commit, firma los paquetes y los adjunta al borrador.
 

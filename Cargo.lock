@@ -1213,7 +1213,7 @@ dependencies = [
 
 [[package]]
 name = "midterm"
-version = "0.3.0"
+version = "0.0.0"
 dependencies = [
  "aes-gcm",
  "alacritty_terminal",
@@ -1228,6 +1228,7 @@ dependencies = [
  "jiff",
  "libc",
  "memchr",
+ "midterm-alloc",
  "midterm-ffi",
  "midterm-i18n",
  "midterm-icons",
@@ -1258,8 +1259,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "midterm-alloc"
+version = "0.0.0"
+
+[[package]]
 name = "midterm-ffi"
-version = "0.3.0"
+version = "0.0.0"
 dependencies = [
  "block2 0.6.2",
  "copypasta",
@@ -1283,26 +1288,26 @@ dependencies = [
 
 [[package]]
 name = "midterm-i18n"
-version = "0.3.0"
+version = "0.0.0"
 
 [[package]]
 name = "midterm-icons"
-version = "0.3.0"
+version = "0.0.0"
 
 [[package]]
 name = "midterm-platform"
-version = "0.3.0"
+version = "0.0.0"
 
 [[package]]
 name = "midterm-scanner"
-version = "0.3.0"
+version = "0.0.0"
 dependencies = [
  "memchr",
 ]
 
 [[package]]
 name = "midterm-syntax"
-version = "0.3.0"
+version = "0.0.0"
 dependencies = [
  "tree-sitter",
  "tree-sitter-css",

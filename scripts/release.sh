@@ -144,15 +144,12 @@ check_packages() (
 # Se arma antes de tocar la versión. Tras subir la etiqueta, el borrador se puede retomar
 # con --publish y ya no se reescribe el historial local.
 undo() {
+  [ -z "$tests" ] || kill "$tests" 2>/dev/null || true
   if [ "$building" = true ]; then
     git push --quiet origin ":refs/heads/$branch" || echo "Borra la rama $branch de GitHub" >&2
   fi
   if [ -z "$release_commit" ]; then
-    local files=(Cargo.toml Cargo.lock assets/Info.plist) toml
-    for toml in crates/*/Cargo.toml; do
-      [ -f "$toml" ] && files+=("$toml")
-    done
-    git restore --staged --worktree -- "${files[@]}"
+    git restore --staged --worktree -- Cargo.toml assets/Info.plist
   elif [ "$(git rev-parse HEAD)" = "$release_commit" ]; then
     if [ "$(git rev-parse -q --verify "refs/tags/$tag" || true)" = "$release_commit" ]; then
       git tag -d "$tag" >/dev/null
@@ -172,20 +169,13 @@ create_draft() {
   base=$(git rev-parse HEAD)
   release_commit=
   building=false
+  tests=
   trap undo EXIT
   trap 'exit 130' INT TERM
   if [ "$version" != "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" ]; then
-    local toml
-    for toml in Cargo.toml crates/*/Cargo.toml; do
-      [ -f "$toml" ] || continue
-      sed -i '' "1,/^version = /s/^version = \".*\"/version = \"$version\"/" "$toml"
-    done
+    sed -i '' "1,/^version = /s/^version = \".*\"/version = \"$version\"/" Cargo.toml
     sed -i '' '/<key>CFBundleShortVersionString<\/key>/{n;s|<string>.*</string>|<string>'"$version"'</string>|;}' assets/Info.plist
-    cargo update --workspace --quiet
-    git add Cargo.toml Cargo.lock assets/Info.plist
-    for toml in crates/*/Cargo.toml; do
-      [ -f "$toml" ] && git add "$toml"
-    done
+    git add Cargo.toml assets/Info.plist
   fi
   git commit --quiet --allow-empty -m "chore(release): $tag"
   release_commit=$(git rev-parse HEAD)
@@ -194,8 +184,18 @@ create_draft() {
   # etiqueta, que ya no se puede mover, solo se crea si sale bien todo.
   building=true
   git push --quiet --force origin "$release_commit:refs/heads/$branch"
-  cargo test --locked --workspace --no-fail-fast
+  local tests_log
+  tests_log=$(mktemp)
+  cargo test --locked --workspace --no-fail-fast >"$tests_log" 2>&1 &
+  tests=$!
   NO_BUILD=0 NO_NOTARIZE=0 ./scripts/package-macos.sh
+  # Compilar a la vez puede agotar el plazo de alguna prueba: si falla, se repiten solas.
+  if ! wait "$tests"; then
+    grep -E '^test .* FAILED$|panicked at|^error' "$tests_log" >&2 || tail -40 "$tests_log" >&2
+    cargo test --locked --workspace --no-fail-fast
+  fi
+  tests=
+  rm -f "$tests_log"
   xcrun stapler validate "$dist/Midterm.app" >/dev/null
   [ "$(git rev-parse HEAD)" = "$release_commit" ] && [ -z "$(git status --porcelain)" ] ||
     die "ha cambiado el código durante la compilación"

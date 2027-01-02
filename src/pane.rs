@@ -26,12 +26,16 @@ use winit::event_loop::EventLoopProxy;
 use crate::agents::{self, Agent};
 use crate::config;
 use crate::guard;
-use crate::scanner::{ProgramState, ScanEvent, Scanner, STATUS_REPLY, VERSION_REPLY};
+use crate::scanner::{ProgramState, ScanEvent, Scanner, STATUS_REPLY};
 
 mod codex;
 mod outbox;
 
 use outbox::{Mailbox, PtyInput};
+
+/// Respuesta a XTVERSION (`CSI > q`): nombre y versión del terminal. Claude Code solo pregunta si
+/// hay actualizaciones sincronizadas (DECRQM 2026) cuando el terminal se ha presentado así.
+const VERSION_REPLY: &[u8] = concat!("\x1bP>|midterm ", env!("MIDTERM_VERSION"), "\x1b\\").as_bytes();
 
 #[cfg(unix)]
 const ZSHENV: &str = include_str!("../assets/shell/zsh/.zshenv");
@@ -648,7 +652,7 @@ impl Pane {
         env.insert("TERM".into(), "xterm-256color".into());
         env.insert("COLORTERM".into(), "truecolor".into());
         env.insert("TERM_PROGRAM".into(), "midterm".into());
-        env.insert("TERM_PROGRAM_VERSION".into(), env!("CARGO_PKG_VERSION").into());
+        env.insert("TERM_PROGRAM_VERSION".into(), env!("MIDTERM_VERSION").into());
         // Claude Code solo usa la salida sincronizada (2026) y el scroll por regiones (DECSTBM) en
         // los terminales que conoce por `TERM_PROGRAM`, y DECSTBM lo decide al arrancar, solo por
         // el entorno. Aquí funcionan los dos (el motor es el de Alacritty, que sí está en su lista).

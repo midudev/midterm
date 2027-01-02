@@ -17,10 +17,9 @@ runs:
       env:
         NAME: ${{ inputs.name }}
       run: |
-        # Lo que obliga a recompilar las dependencias. La versión de los crates propios no cuenta.
+        # Lo que obliga a recompilar las dependencias.
         lock=$({
-          awk '/^name = "midterm/ { getline; next } 1' Cargo.lock
-          cat .cargo/config.toml
+          cat Cargo.lock .cargo/config.toml
           sed -n '/^\[profile/,/^$/p' Cargo.toml
           env | grep '^CARGO_PROFILE' | sort || true
         } | git hash-object --stdin)
