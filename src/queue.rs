@@ -25,12 +25,24 @@ pub enum Intent {
     Close,
     /// A message was just added to the queue for pane `usize`.
     Enqueued(usize),
+    /// The composer of pane `usize` was clicked: that pane must take the keyboard.
+    Focus(usize),
 }
 
 struct Composer {
     pane: usize,
     text: String,
     cursor: usize,
+}
+
+impl Composer {
+    /// Typed or pasted text. Line breaks are kept (the prompt is sent as a single paste) and
+    /// drawn as spaces, since the field is one line tall.
+    fn insert(&mut self, text: &str) {
+        let clean = crate::input::plain_text(text).replace('\t', "    ");
+        self.text.insert_str(self.cursor, &clean);
+        self.cursor += clean.len();
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -61,10 +73,6 @@ impl PromptQueue {
         Self::default()
     }
 
-    pub fn is_editing(&self) -> bool {
-        self.composer.is_some()
-    }
-
     pub fn editing_pane(&self) -> Option<usize> {
         self.composer.as_ref().map(|c| c.pane)
     }
@@ -85,6 +93,14 @@ impl PromptQueue {
             }
         }
         self.composer = Some(Composer { pane, text: String::new(), cursor: 0 });
+    }
+
+    /// Text for the open composer that does not arrive as a key: composed (dead keys, IME,
+    /// system dictation), pasted, or dropped. Returns `false` if the composer is closed.
+    pub fn insert(&mut self, text: &str) -> bool {
+        let Some(c) = self.composer.as_mut() else { return false };
+        c.insert(text);
+        true
     }
 
     /// Appends a prompt to the pane's queue if it is non-empty and not full.
@@ -218,16 +234,14 @@ impl PromptQueue {
                 Intent::Redraw
             },
             Key::Named(NamedKey::Space) => {
-                c.text.insert(c.cursor, ' ');
-                c.cursor += 1;
+                c.insert(" ");
                 Intent::Redraw
             },
             _ if !mods.super_key() && !mods.control_key() => {
                 if let Some(txt) = ev.text.as_deref() {
                     let clean: String = txt.chars().filter(|ch| !ch.is_control()).collect();
                     if !clean.is_empty() {
-                        c.text.insert_str(c.cursor, &clean);
-                        c.cursor += clean.len();
+                        c.insert(&clean);
                         return Intent::Redraw;
                     }
                 }
@@ -241,21 +255,35 @@ impl PromptQueue {
         self.hits.clear();
     }
 
-    pub fn click(&mut self, x: f32, y: f32) -> bool {
-        let Some(action) = self.hits.iter().rev().find(|h| h.rect.contains(x, y)).map(|h| h.action) else {
-            return false;
-        };
-        match action {
-            HitAction::Remove(pane, idx) => self.remove(pane, idx),
-            HitAction::OpenComposer(pane) => self.open(pane),
-        }
-        true
+    /// Click on the queue bar, or `None` if it falls outside its controls.
+    pub fn click(&mut self, x: f32, y: f32) -> Option<Intent> {
+        let action = self.hits.iter().rev().find(|h| h.rect.contains(x, y)).map(|h| h.action)?;
+        Some(match action {
+            HitAction::Remove(pane, idx) => {
+                self.remove(pane, idx);
+                Intent::Redraw
+            },
+            HitAction::OpenComposer(pane) => {
+                self.open(pane);
+                Intent::Focus(pane)
+            },
+        })
     }
 
     /// Draws the queue bar at the bottom of pane `pane` if it has messages or an open composer.
-    pub fn draw(&mut self, ctx: &mut Ctx, pane: usize, rect: Rect, hover: Option<(f32, f32)>) {
+    /// `typing`: the composer has the keyboard, so it shows the caret and any `preedit`. Returns
+    /// the caret position (for the IME candidate window).
+    pub fn draw(
+        &mut self,
+        ctx: &mut Ctx,
+        pane: usize,
+        rect: Rect,
+        hover: Option<(f32, f32)>,
+        typing: bool,
+        preedit: Option<&str>,
+    ) -> Option<(f32, f32)> {
         if !self.has_ui(pane) {
-            return;
+            return None;
         }
         const UI: u8 = font::UI;
         const SM: u8 = font::UI | font::SMALL;
@@ -333,7 +361,7 @@ impl PromptQueue {
 
                 let text_x = br.x + bw + (8.0 * s).round();
                 let max_w = (close_r.x - text_x - (6.0 * s).round()).max(20.0 * s);
-                let shown = ctx.fit(&msg.text, max_w, SM);
+                let shown = ctx.fit(&one_line(&msg.text), max_w, SM);
                 ctx.text(L_PANE_UI, text_x, y + ((row_h - sm_h) / 2.0).round(), &shown, theme.fg.alpha(0.9), SM);
 
                 if over_x {
@@ -354,27 +382,50 @@ impl PromptQueue {
         }
 
         // Open composer for queueing the next message.
-        if let Some(c) = self.composer.as_ref().filter(|c| c.pane == pane) {
-            let ir = Rect::new(card.x + pad, y + (2.0 * s).round(), card.w - 2.0 * pad, input_h);
-            let ibg = if theme.dark { Color::hex("#191919").unwrap() } else { theme.bg };
-            ctx.rounded(L_TOP, ir, (5.0 * s).round(), ibg);
-            ctx.border(L_TOP, ir, line, theme.accent.alpha(0.55));
-            let tx = ir.x + (8.0 * s).round();
-            let ty = ir.y + ((ir.h - ui_h) / 2.0).round();
-            let avail = (ir.w - 16.0 * s).max(20.0 * s);
-            if c.text.is_empty() {
-                let ph = ctx.fit(t(S::QueuePlaceholder), avail, UI);
-                ctx.text(L_TOP, tx, ty, &ph, theme.muted, UI);
-                ctx.frame.rect(L_TOP, tx, ty, (1.5 * s).round(), ui_h, theme.accent);
-            } else {
-                let shown = ctx.fit(&c.text, avail, UI);
-                let _ = ctx.text(L_TOP, tx, ty, &shown, theme.fg, UI);
-                let prefix = &c.text[..c.cursor.min(c.text.len())];
-                let cx = (tx + ctx.text_width_in(prefix, UI)).min(ir.x + ir.w - (8.0 * s).round());
-                ctx.frame.rect(L_TOP, cx.round(), ty, (1.5 * s).round(), ui_h, theme.accent);
+        let c = self.composer.as_ref().filter(|c| c.pane == pane)?;
+        let ir = Rect::new(card.x + pad, y + (2.0 * s).round(), card.w - 2.0 * pad, input_h);
+        let ibg = if theme.dark { Color::hex("#191919").unwrap() } else { theme.bg };
+        ctx.rounded(L_TOP, ir, (5.0 * s).round(), ibg);
+        ctx.border(L_TOP, ir, line, if typing { theme.accent.alpha(0.55) } else { theme.border });
+        self.hits.push(Hit { rect: ir, action: HitAction::OpenComposer(pane) });
+        let tx = ir.x + (8.0 * s).round();
+        let ty = ir.y + ((ir.h - ui_h) / 2.0).round();
+        let avail = (ir.w - 16.0 * s).max(20.0 * s);
+        let caret_w = (1.5 * s).round();
+        let preedit = preedit.filter(|_| typing).unwrap_or_default();
+        let mut cx = tx;
+        if c.text.is_empty() && preedit.is_empty() {
+            let ph = ctx.fit(t(S::QueuePlaceholder), avail, UI);
+            ctx.text(L_TOP, tx, ty, &ph, theme.muted, UI);
+        } else {
+            // Masked as a whole (a slice could hide part of a secret from the mask), which keeps
+            // the character count, then trimmed from the left until the caret fits.
+            let (before, after) = c.text.split_at(c.cursor);
+            let caret = before.chars().count() + preedit.chars().count();
+            let line = one_line(&[before, preedit, after].concat());
+            let shown = ctx.shown(&line).into_owned();
+            let at = shown.char_indices().nth(caret).map_or(shown.len(), |(i, _)| i);
+            let start = ctx.tail_start(&shown[..at], avail - caret_w, UI);
+            let visible = ctx.fit(&shown[start..], avail, UI);
+            ctx.text(L_TOP, tx, ty, &visible, theme.fg, UI);
+            cx = (tx + ctx.text_width_in(&shown[start..at], UI)).round();
+            // The text being composed, underlined up to the caret.
+            let pre_w = ctx.text_width_in(preedit, UI).min(cx - tx);
+            if pre_w > 0.0 {
+                ctx.frame.rect(L_TOP, cx - pre_w, ty + ui_h - caret_w, pre_w, caret_w, theme.accent);
             }
         }
+        if !typing {
+            return None;
+        }
+        ctx.frame.rect(L_TOP, cx, ty, caret_w, ui_h, theme.accent);
+        Some((cx, ty))
     }
+}
+
+/// `text` for a single-line field: line breaks become spaces, so byte offsets stay valid.
+fn one_line(text: &str) -> String {
+    text.replace('\n', " ")
 }
 
 #[cfg(test)]
@@ -398,6 +449,34 @@ mod tests {
         assert_eq!(q.pop_next(1).as_deref(), Some("tercero"));
         assert_eq!(q.pop_next(1), None);
         assert_eq!(q.len(1), 0);
+    }
+
+    #[test]
+    fn composed_and_pasted_text_lands_at_the_composer_caret() {
+        let mut q = PromptQueue::new();
+        // Closed: the text belongs to the terminal.
+        assert!(!q.insert("á"));
+        q.open(1);
+        assert!(q.insert("revisa "));
+        assert!(q.insert("la sesión"));
+        q.composer.as_mut().unwrap().cursor = "revisa ".len();
+        assert!(q.insert("\u{1b}[31mya\r\n\t"));
+        let c = q.composer.as_ref().unwrap();
+        // No escapes; the line break survives and is only flattened when drawn.
+        assert_eq!(c.text, "revisa [31mya\n    la sesión");
+        assert_eq!(&c.text[c.cursor..], "la sesión");
+        assert_eq!(one_line(&c.text), "revisa [31mya     la sesión");
+        assert_eq!(one_line(&c.text).len(), c.text.len());
+    }
+
+    #[test]
+    fn clicking_the_composer_asks_for_the_keyboard() {
+        let mut q = PromptQueue::new();
+        let rect = Rect::new(0.0, 0.0, 10.0, 10.0);
+        q.hits.push(Hit { rect, action: HitAction::OpenComposer(7) });
+        assert_eq!(q.click(50.0, 50.0), None);
+        assert_eq!(q.click(5.0, 5.0), Some(Intent::Focus(7)));
+        assert_eq!(q.editing_pane(), Some(7));
     }
 
     #[test]

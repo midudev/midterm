@@ -809,7 +809,8 @@ impl App {
         if self.sidebar.focused {
             return self.sidebar.caret().filter(|_| self.sidebar_width() > 0.0).map(Caret::Sidebar);
         }
-        if self.diff_focused() || self.diff_covers() {
+        // The queue composer draws its own steady caret, and the terminal's is then unfocused.
+        if self.diff_focused() || self.diff_covers() || self.composer_pane().is_some() {
             return None;
         }
         let id = self.focused_id()?;
@@ -1767,7 +1768,32 @@ impl App {
             return;
         }
         self.queue.open(id);
+        self.focus_composer(id);
+    }
+
+    /// Gives the keyboard to the queue composer of pane `id`.
+    fn focus_composer(&mut self, id: usize) {
+        if let Some(d) = self.active_reader_mut() {
+            d.focused = false;
+        }
+        self.focus_pane(id);
         self.redraw();
+    }
+
+    /// Pane whose queue composer has the keyboard. An open composer in a pane without focus keeps
+    /// its draft but receives nothing: keys, composed text, and pastes all go by this.
+    fn composer_pane(&self) -> Option<usize> {
+        let id = self.queue.editing_pane().filter(|&id| self.focused_id() == Some(id))?;
+        (!self.sidebar.focused && !self.diff_focused()).then_some(id)
+    }
+
+    /// Text for the queue composer (composed, pasted, or dropped). Returns true if consumed.
+    fn composer_text(&mut self, text: &str) -> bool {
+        let consumed = self.composer_pane().is_some() && self.queue.insert(text);
+        if consumed {
+            self.redraw();
+        }
+        consumed
     }
 
     /// Pane running an agent in the active tab, or the tab's first terminal.
@@ -2214,6 +2240,9 @@ impl App {
     }
 
     fn paste_text(&mut self, text: &str) {
+        if self.composer_text(text) {
+            return;
+        }
         let Some(p) = self.focused_pane() else { return };
         let mode = *p.shared.lock().term.mode();
         if text.is_empty() && !mode.contains(TermMode::BRACKETED_PASTE) {
@@ -2809,11 +2838,10 @@ impl App {
         if self.history.is_some() && self.history_key(&ev) {
             return;
         }
-        if self.queue.is_editing() {
+        if self.composer_pane().is_some() {
             match self.queue.key(&ev, self.mods) {
                 crate::queue::Intent::None => {},
-                crate::queue::Intent::Redraw | crate::queue::Intent::Close => self.redraw(),
-                crate::queue::Intent::Enqueued(_) => self.redraw(),
+                _ => self.redraw(),
             }
             return;
         }
@@ -2864,6 +2892,32 @@ impl App {
         let plain = ev.key_without_modifiers();
         if let Some(bytes) = input::key_bytes(&ev.logical_key, &plain, ev.text.as_deref(), km, mode) {
             self.write_focused(bytes);
+        }
+    }
+
+    /// Composed text: dead keys (`´` + `a`), IME candidates, system dictation. Follows the same
+    /// order as `on_key`, so "á" always lands where "a" would.
+    fn commit_text(&mut self, text: String) {
+        self.preedit = None;
+        if self.cfg.show_keys() {
+            self.cast_key(crate::keycast::Cast::Text(text.clone()));
+        }
+        if let Some(p) = self.prefs.as_mut() {
+            if p.type_text(&text) {
+                self.redraw();
+            }
+        } else if let Some(pal) = self.palette.as_mut() {
+            pal.query.push_str(&text);
+            pal.refilter();
+            self.redraw();
+        } else if self.composer_text(&text) {
+        } else if let Some(s) = self.search.as_mut() {
+            s.query.push_str(&text);
+            self.update_search();
+        } else if self.diff_text(&text) || self.sidebar_text(&text) || self.home_text(&text) || self.web_text(&text) {
+            // The changes panel inserts it if editing; otherwise it discards it.
+        } else {
+            self.write_focused(text.into_bytes());
         }
     }
 
@@ -3195,12 +3249,14 @@ impl App {
         if self.home_mouse_button(state, button) {
             return;
         }
-        if state == ElementState::Pressed
-            && button == MouseButton::Left
-            && self.queue.click(self.mouse.pos.0, self.mouse.pos.1)
-        {
-            self.redraw();
-            return;
+        if state == ElementState::Pressed && button == MouseButton::Left {
+            if let Some(intent) = self.queue.click(self.mouse.pos.0, self.mouse.pos.1) {
+                match intent {
+                    crate::queue::Intent::Focus(id) => self.focus_composer(id),
+                    _ => self.redraw(),
+                }
+                return;
+            }
         }
 
         if button == MouseButton::Left && !pressed {
@@ -4098,6 +4154,7 @@ impl App {
         let title_owned = self.window_title();
         let title = title_owned.as_str();
         let window_focused = self.focused;
+        let composing = self.composer_pane();
         let dim_inactive = self.cfg.dim_inactive_panes;
         let stats_rect = self.stats_follow();
         // While the sidebar is focused, draw panes as unfocused.
@@ -4404,7 +4461,7 @@ impl App {
                     PaneDraw {
                         rect: *rect,
                         pad,
-                        focused: focused && !diff_focus,
+                        focused: focused && !diff_focus && composing != Some(*pid),
                         window_focused,
                         dim: dim_inactive && multi && !focused,
                         search,
@@ -4427,7 +4484,11 @@ impl App {
                 }
                 crate::urls::draw(&mut ctx, pane, *rect, pad, self.url_hover.as_ref().filter(|h| h.pane == *pid));
                 if !diff_covers {
-                    self.queue.draw(&mut ctx, *pid, *rect, hover);
+                    let typing = composing == Some(*pid) && window_focused;
+                    let caret = self.queue.draw(&mut ctx, *pid, *rect, hover, typing, self.preedit.as_deref());
+                    if caret.is_some() {
+                        cursor_px = caret;
+                    }
                 }
                 if let Some((m, a)) = appearing.zip(home_out) {
                     ctx.frame.fade_since(m, 1.0 - a);
@@ -5128,32 +5189,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.preedit = (!text.is_empty()).then_some(text);
                     self.redraw();
                 },
-                Ime::Commit(text) => {
-                    self.preedit = None;
-                    if self.cfg.show_keys() {
-                        self.cast_key(crate::keycast::Cast::Text(text.clone()));
-                    }
-                    if let Some(p) = self.prefs.as_mut() {
-                        if p.type_text(&text) {
-                            self.redraw();
-                        }
-                    } else if let Some(pal) = self.palette.as_mut() {
-                        pal.query.push_str(&text);
-                        pal.refilter();
-                        self.redraw();
-                    } else if let Some(s) = self.search.as_mut() {
-                        s.query.push_str(&text);
-                        self.update_search();
-                    } else if self.diff_text(&text)
-                        || self.sidebar_text(&text)
-                        || self.home_text(&text)
-                        || self.web_text(&text)
-                    {
-                        // The changes panel inserts it if editing; otherwise it discards it.
-                    } else {
-                        self.write_focused(text.into_bytes());
-                    }
-                },
+                Ime::Commit(text) => self.commit_text(text),
                 _ => {},
             },
             WindowEvent::CursorMoved { position, .. } => self.on_mouse_move(position.x as f32, position.y as f32),
@@ -5758,6 +5794,15 @@ impl App {
                             self.home_text(&t);
                         }
                     },
+                    // Composed text (dead keys, IME), and pasted text without using the clipboard.
+                    Some("ime") => {
+                        let t = it.collect::<Vec<_>>().join(" ");
+                        self.commit_text(t);
+                    },
+                    Some("pastetext") => {
+                        let t = it.collect::<Vec<_>>().join(" ").replace("\\n", "\n");
+                        self.paste_text(&t);
+                    },
                     // New tab with the home screen, in DIR if provided.
                     Some("session") => self.new_home_tab(it.next().map(PathBuf::from)),
                     Some("homesend") => {
@@ -5864,6 +5909,7 @@ impl App {
                             Some("prevtab") => Action::PrevTab,
                             Some("nexttab") => Action::NextTab,
                             Some("selectall") => Action::SelectAll,
+                            Some("queue") => Action::QueuePrompt,
                             _ => continue,
                         };
                         self.do_action(a);
