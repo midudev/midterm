@@ -13,7 +13,7 @@ Una terminal nativa para trabajar con agentes de programación. Sin Electron, si
 
 ## Instalar
 
-- **macOS 27 o posterior, Apple Silicon:** [descarga la aplicación](https://github.com/midudev/midterm/releases/latest).
+- **macOS 15 (Sequoia) o posterior, Apple Silicon:** [descarga la aplicación](https://github.com/midudev/midterm/releases/latest).
 - **Windows 10 (1809) o posterior:** [descarga el instalador o el `.exe` portátil](https://github.com/midudev/midterm/releases/latest).
 - **Linux y WSL2:** [usa apt, dnf, zypper o pacman](docs/linux.md#con-el-gestor-de-paquetes), o [descarga el AppImage](https://github.com/midudev/midterm/releases/latest).
 

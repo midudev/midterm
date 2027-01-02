@@ -468,24 +468,31 @@ impl Mic {
 /// Tap callback signature receiving the `AVAudioPCMBuffer` and its `AVAudioTime`.
 type Tap = dyn Fn(*mut AnyObject, *mut AnyObject);
 
-/// Installs `tap` on `node`'s output using the error-returning variant (macOS 27): the legacy
-/// selector throws an Objective-C exception if the mic is gone, which cannot be caught with
-/// `panic = "abort"` and would crash the app.
+/// Installs `tap` on `node`'s output using the error-returning variant on macOS 27+, falling back
+/// to the standard `installTapOnBus:bufferSize:format:block:` selector on macOS 15–26.
 ///
 /// # Safety
 /// `node` must be an `AVAudioNode` and `tap` must be safe to call from any thread.
 unsafe fn install_tap(node: &AnyObject, tap: &RcBlock<Tap>) -> Result<(), String> {
     let none: Option<&AnyObject> = None;
-    let mut error: *mut NSError = std::ptr::null_mut();
-    // SAFETY: guaranteed by caller. `error` points to an autoreleased `NSError` or null.
+    // SAFETY: guaranteed by caller. We check `respondsToSelector:` before invoking the macOS 27+
+    // error-returning variant so macOS 15–26 use the standard selector safely.
     unsafe {
-        let ok: bool = msg_send![
-            node, installTapOnBus: 0usize, bufferSize: 1024u32, format: none, error: &mut error, block: &**tap
-        ];
-        match error.as_ref() {
-            _ if ok => Ok(()),
-            Some(e) => Err(e.localizedDescription().to_string()),
-            None => Err("installTapOnBus".into()),
+        let has_err: bool =
+            msg_send![node, respondsToSelector: objc2::sel!(installTapOnBus:bufferSize:format:error:block:)];
+        if has_err {
+            let mut error: *mut NSError = std::ptr::null_mut();
+            let ok: bool = msg_send![
+                node, installTapOnBus: 0usize, bufferSize: 1024u32, format: none, error: &mut error, block: &**tap
+            ];
+            match error.as_ref() {
+                _ if ok => Ok(()),
+                Some(e) => Err(e.localizedDescription().to_string()),
+                None => Err("installTapOnBus".into()),
+            }
+        } else {
+            let _: () = msg_send![node, installTapOnBus: 0usize, bufferSize: 1024u32, format: none, block: &**tap];
+            Ok(())
         }
     }
 }

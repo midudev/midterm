@@ -43,6 +43,8 @@ fi
 BIN="$APP/Contents/MacOS/midterm"
 [ "$(lipo -archs "$BIN")" = arm64 ] || die "el binario no es arm64"
 [ "$("$BIN" --version)" = "midterm $VERSION" ] || die "la versión del binario no coincide con Cargo.toml"
+MINOS=$(vtool -show-build "$BIN" | awk '$1 == "minos" { print $2 }')
+[ "$MINOS" = "$(plutil -extract LSMinimumSystemVersion raw "$APP/Contents/Info.plist")" ] || die "el binario pide macOS $MINOS, distinto del Info.plist"
 cmp -s assets/file-icons/LICENSE "$APP/Contents/Resources/LICENSE-File-Icons.txt" || die "falta la licencia de los iconos"
 rm -f "$ZIP" "$ZIP.sha256" "$DIST/midterm.rb"
 if [ -n "$DEVID" ]; then
@@ -86,7 +88,7 @@ cat >> "$NOTES" <<EOF
 brew install --cask midudev/tap/midterm
 \`\`\`
 
-Or unzip \`Midterm-$VERSION-macos-arm64.zip\` and move **Midterm.app** to \`/Applications\`. Requires macOS 27 or later on Apple Silicon.
+Or unzip \`Midterm-$VERSION-macos-arm64.zip\` and move **Midterm.app** to \`/Applications\`. Requires macOS 15 (Sequoia) or later on Apple Silicon.
 
 ### Windows
 

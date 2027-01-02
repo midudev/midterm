@@ -15,7 +15,12 @@ concurrency:
 
 jobs:
   macos:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest version midterm runs on, and the newest one with a runner.
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -42,7 +47,7 @@ jobs:
               target: aarch64-apple-darwin
           - uses: ./.github/actions/cargo-target
             with:
-              name: macos-checks
+              name: ${{ matrix.os }}-checks
               path: target/debug
           - name: Check the formatting
             run: cargo fmt --all --check
@@ -50,13 +55,8 @@ jobs:
         run: cargo check --workspace --locked --all-targets
       - name: Check the benchmark and memory instrumentation
         run: cargo check --workspace --locked --all-targets --all-features
-      - name: Run native tests on supported hosts
-        run: |
-          if [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 27 ]; then
-            cargo test --workspace --locked --no-fail-fast
-          else
-            echo "::notice::Native tests need macOS 27 or later. They also run locally before signing."
-          fi
+      - name: Run the native tests
+        run: cargo test --workspace --locked --no-fail-fast
 
   web:
     runs-on: ubuntu-24.04

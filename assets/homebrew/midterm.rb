@@ -13,7 +13,7 @@ cask "midterm" do
   end
 
   depends_on arch: :arm64
-  depends_on macos: :golden_gate
+  depends_on macos: :sequoia
 
   app "Midterm.app"
   binary "#{appdir}/Midterm.app/Contents/MacOS/midterm"

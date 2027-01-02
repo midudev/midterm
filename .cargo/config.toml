@@ -1,6 +1,6 @@
-# midterm only runs on macOS 27 or later; must match LSMinimumSystemVersion.
+# midterm runs on macOS 15 (Sequoia) or later; must match LSMinimumSystemVersion.
 [env]
-MACOSX_DEPLOYMENT_TARGET = "27.0"
+MACOSX_DEPLOYMENT_TARGET = "15.0"
 
 # Less inlining than `opt-level = 3`: shrinks the release binary by ~165 KB (-8%) with no
 # measurable difference in throughput, `pty-parse` thread CPU, or ms per frame (scripts/bench, 2026-11-18).

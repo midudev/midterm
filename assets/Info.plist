@@ -21,7 +21,7 @@
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
-    <string>27.0</string>
+    <string>15.0</string>
     <!-- malloc returns freed memory to the OS (see src/lib.rs) -->
     <key>LSEnvironment</key>
     <dict>

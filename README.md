@@ -13,7 +13,7 @@ A native terminal for working with coding agents. No Electron, no account, no te
 
 ## Install
 
-- **macOS 27 or later, Apple Silicon:** [download the app](https://github.com/midudev/midterm/releases/latest).
+- **macOS 15 (Sequoia) or later, Apple Silicon:** [download the app](https://github.com/midudev/midterm/releases/latest).
 - **Windows 10 (1809) or later:** [download the installer or the portable `.exe`](https://github.com/midudev/midterm/releases/latest).
 - **Linux and WSL2:** [use apt, dnf, zypper or pacman](docs/manual.en.md#install-on-linux-and-wsl2), or [download the AppImage](https://github.com/midudev/midterm/releases/latest).
 
