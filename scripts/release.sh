@@ -82,15 +82,17 @@ watch_run() {
       success) return ;;
       running) ;;
       stuck)
-        if [ "$retried" = false ]; then
-          retried=true
-          echo "Una máquina no responde. Se repite lo que no ha terminado…"
-          gh api --silent -X POST "repos/{owner}/{repo}/actions/runs/$run/force-cancel" || true
-          for _ in {1..30}; do
-            sleep "$POLL"
-            gh run rerun "$run" --failed 2>/dev/null && break
-          done
-        fi ;;
+        if [ "$retried" = true ]; then
+          echo "La ejecución $run ha vuelto a quedarse colgada" >&2
+          return 1
+        fi
+        retried=true
+        echo "Una máquina no responde. Se repite lo que no ha terminado…"
+        gh api --silent -X POST "repos/{owner}/{repo}/actions/runs/$run/force-cancel" || true
+        for _ in {1..30}; do
+          sleep "$POLL"
+          gh run rerun "$run" --failed 2>/dev/null && break
+        done ;;
       *)
         gh run view "$run" || true
         return 1 ;;

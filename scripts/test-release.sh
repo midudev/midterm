@@ -55,7 +55,7 @@ case "$1 $2" in
     job='"status":"completed"' state=completed end=success
     if [ "$3" = "${FAIL_RUN:-}" ]; then
       end=failure
-    elif [ "$3" = "${STUCK_RUN:-}" ] && [ ! -e "relaunched-$3" ]; then
+    elif [ "$3" = "${STUCK_RUN:-}" ] && { [ "${STUCK_AGAIN:-0}" = 1 ] || [ ! -e "relaunched-$3" ]; }; then
       job='"status":"in_progress","startedAt":"2027-01-01T00:00:00Z"' state=in_progress end=
     fi
     echo "{\"status\":\"$state\",\"conclusion\":\"$end\",\"jobs\":[{$job}]}" | jq -r "$7" ;;
@@ -186,7 +186,11 @@ for run in 41 42 43 44; do
   grep -q "Viendo $run" log || { cat log; exit 1; }
   untouched
 done
-rm watched-*
+# Si al repetirla se vuelve a colgar, no se espera más.
+STUCK_RUN=42 STUCK_AGAIN=1 expect_failure "$VERSION"
+grep -q '42 ha vuelto a quedarse colgada' log && [ -e relaunched-42 ] || { cat log; exit 1; }
+untouched
+rm watched-* cancelled-* relaunched-*
 
 echo SHA256SUMS >packages
 echo SHA256SUMS.asc >>packages

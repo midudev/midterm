@@ -44,10 +44,10 @@ runs:
         # El último campo se queda con el retorno de carro que jq añade en Windows.
         while read -r build size run sha tag _; do
           # Los nombres no demuestran nada: se mira qué ejecución lo subió y que su commit sea el de
-          # la etiqueta.
-          registry=$(api "commits/$tag" "actions/runs/$run" \
+          # la etiqueta. Con commits/$tag valdría también una rama que se llamara igual.
+          registry=$(api "git/ref/tags/$tag" "actions/runs/$run" \
             "actions/runs/$run/artifacts?name=$NAME.registry.tar.zst" |
-            jq -rs --arg sha "$sha" 'select(.[0].sha == $sha and .[1].head_sha == $sha
+            jq -rs --arg sha "$sha" 'select(.[0].object.sha == $sha and .[1].head_sha == $sha
               and .[1].event == "push" and .[1].conclusion == "success"
               and (.[1].path | split("@")[0]) == ".github/workflows/packages.yml")
               | .[2].artifacts[0] | select(.) | "\(.id) \(.size_in_bytes) "') || true
