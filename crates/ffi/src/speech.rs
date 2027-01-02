@@ -3,7 +3,7 @@
 //! Messages go through the ObjC runtime (classes looked up by name): `objc2-speech` and
 //! `objc2-avf-audio` mark all their methods `unsafe`, so using them would add no safety.
 
-use std::ffi::CStr;
+use std::ffi::{c_void, CStr};
 use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -468,33 +468,41 @@ impl Mic {
 /// Tap callback signature receiving the `AVAudioPCMBuffer` and its `AVAudioTime`.
 type Tap = dyn Fn(*mut AnyObject, *mut AnyObject);
 
-/// Installs `tap` on `node`'s output using the error-returning variant on macOS 27+, falling back
-/// to the standard `installTapOnBus:bufferSize:format:block:` selector on macOS 15–26.
+/// Installs `tap` on `node`'s output. The selector that returns the error is new in macOS 27. The
+/// previous one throws an Objective-C exception (if the mic is gone, for example), which Rust
+/// cannot catch: `tap.m` does.
 ///
 /// # Safety
 /// `node` must be an `AVAudioNode` and `tap` must be safe to call from any thread.
 unsafe fn install_tap(node: &AnyObject, tap: &RcBlock<Tap>) -> Result<(), String> {
     let none: Option<&AnyObject> = None;
-    // SAFETY: guaranteed by caller. We check `respondsToSelector:` before invoking the macOS 27+
-    // error-returning variant so macOS 15–26 use the standard selector safely.
+    // SAFETY: guaranteed by caller. `error` points to an autoreleased `NSError` or null.
     unsafe {
-        let has_err: bool =
-            msg_send![node, respondsToSelector: objc2::sel!(installTapOnBus:bufferSize:format:error:block:)];
-        if has_err {
-            let mut error: *mut NSError = std::ptr::null_mut();
-            let ok: bool = msg_send![
-                node, installTapOnBus: 0usize, bufferSize: 1024u32, format: none, error: &mut error, block: &**tap
-            ];
-            match error.as_ref() {
-                _ if ok => Ok(()),
-                Some(e) => Err(e.localizedDescription().to_string()),
-                None => Err("installTapOnBus".into()),
-            }
-        } else {
-            let _: () = msg_send![node, installTapOnBus: 0usize, bufferSize: 1024u32, format: none, block: &**tap];
-            Ok(())
+        if !msg_send![node, respondsToSelector: objc2::sel!(installTapOnBus:bufferSize:format:error:block:)] {
+            return install_tap_before_27(node, tap);
+        }
+        let mut error: *mut NSError = std::ptr::null_mut();
+        let ok: bool = msg_send![
+            node, installTapOnBus: 0usize, bufferSize: 1024u32, format: none, error: &mut error, block: &**tap
+        ];
+        match error.as_ref() {
+            _ if ok => Ok(()),
+            Some(e) => Err(e.localizedDescription().to_string()),
+            None => Err("installTapOnBus".into()),
         }
     }
+}
+
+/// # Safety
+/// Same as `install_tap`.
+unsafe fn install_tap_before_27(node: &AnyObject, tap: &RcBlock<Tap>) -> Result<(), String> {
+    extern "C" {
+        fn midterm_install_tap(node: *const AnyObject, frames: u32, tap: *const c_void) -> *mut NSString;
+    }
+    // SAFETY: guaranteed by caller. A block is passed by pointer, and the reason is an autoreleased
+    // string or null.
+    let reason = unsafe { midterm_install_tap(node, 1024, std::ptr::from_ref(&**tap).cast()).as_ref() };
+    reason.map_or(Ok(()), |reason| Err(reason.to_string()))
 }
 
 /// Single-channel `f32` audio format at `rate` Hz.
@@ -577,15 +585,22 @@ mod tests {
         let (engine, node) = (new(c"AVAudioEngine"), new(c"AVAudioMixerNode"));
         let tap: RcBlock<Tap> = RcBlock::new(|_: *mut AnyObject, _: *mut AnyObject| {});
         // SAFETY: valid node with a no-op block.
-        let install = || unsafe { install_tap(&node, &tap) };
+        let installs: [&dyn Fn() -> Result<(), String>; 2] =
+            unsafe { [&|| install_tap(&node, &tap), &|| install_tap_before_27(&node, &tap)] };
         // Not attached to any engine yet.
-        assert!(install().is_err());
+        assert!(installs.iter().all(|install| install().is_err()));
         // SAFETY: method on `AVAudioEngine`.
         unsafe {
             let _: () = msg_send![&*engine, attachNode: &*node];
         }
-        install().unwrap();
-        // Only one tap can be installed per bus.
-        assert!(install().is_err());
+        for install in installs {
+            install().unwrap();
+            // Only one tap can be installed per bus.
+            assert!(install().is_err());
+            // SAFETY: method on `AVAudioNode`.
+            unsafe {
+                let _: () = msg_send![&*node, removeTapOnBus: 0usize];
+            }
+        }
     }
 }

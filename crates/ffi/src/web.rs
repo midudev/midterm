@@ -2421,13 +2421,13 @@ impl View {
         }
     }
 
-    /// Runs the body of an async function (`return`, `await`) in the page and returns its result
-    /// as text. If a body is not valid JavaScript (`SyntaxError`, raised before running anything),
-    /// tries the next one. `done` is called once on the main thread.
+    /// Runs the body of a function (`return`) in the page and returns its result as text. If a body
+    /// is not valid JavaScript (`SyntaxError`, raised before running anything), tries the next one.
+    /// `done` is called once on the main thread.
     ///
-    /// `gesture`: counts as user-initiated (opening windows, copying…). Only use for actions on
-    /// the page: inspecting the page also runs its own code (overridden methods), which could
-    /// abuse the gesture.
+    /// `gesture`: counts as user-initiated (opening windows, copying…), and the body can `await`.
+    /// Only use for actions on the page: inspecting the page also runs its own code (overridden
+    /// methods), which could abuse the gesture.
     pub fn eval(&self, bodies: Vec<String>, gesture: bool, done: impl FnOnce(Result<String, String>) + 'static) {
         run_js(self.view.clone(), bodies.into(), Run { isolated: false, gesture }, Box::new(done));
     }
@@ -2533,12 +2533,13 @@ struct Run {
 }
 
 fn run_js(view: Retained<AnyObject>, mut bodies: VecDeque<String>, run: Run, done: JsDone) {
-    let sel = sel!(_callAsyncJavaScript:arguments:inFrame:inContentWorld:withUserGesture:completionHandler:);
-    let world = AnyClass::get(c"WKContentWorld");
+    // The public API always counts as a user gesture. Before macOS 27 the private one that does not
+    // has no async variant.
+    let quiet = sel!(_evaluateJavaScript:withSourceURL:inFrame:inContentWorld:withUserGesture:completionHandler:);
     // SAFETY: live view on the main thread.
-    let Some(world) = world.filter(|_| unsafe { responds(&view, sel) }) else {
+    if !run.gesture && !unsafe { responds(&view, quiet) } {
         return done(Err("This WebKit cannot run JavaScript for midterm.".into()));
-    };
+    }
     let Some(body) = bodies.pop_front() else { return done(Err("Nothing to run.".into())) };
     let state = Cell::new(Some((done, bodies)));
     let target = view.clone();
@@ -2563,19 +2564,32 @@ fn run_js(view: Retained<AnyObject>, mut bodies: VecDeque<String>, run: Run, don
     // SAFETY: live view on the main thread; null arguments and frame mean the main frame with no
     // arguments. WebKit invokes the block on the main thread.
     unsafe {
+        let world = class!(WKContentWorld);
         let world: *mut AnyObject =
             if run.isolated { msg_send![world, defaultClientWorld] } else { msg_send![world, pageWorld] };
-        let src = NSString::from_str(&body);
         let none: *mut AnyObject = std::ptr::null_mut();
-        let _: () = msg_send![
-            &*view,
-            _callAsyncJavaScript: &*src,
-            arguments: none,
-            inFrame: none,
-            inContentWorld: world,
-            withUserGesture: run.gesture,
-            completionHandler: &*block
-        ];
+        if run.gesture {
+            let src = NSString::from_str(&body);
+            let _: () = msg_send![
+                &*view,
+                callAsyncJavaScript: &*src,
+                arguments: none,
+                inFrame: none,
+                inContentWorld: world,
+                completionHandler: &*block
+            ];
+        } else {
+            let src = NSString::from_str(&format!("(function () {{\n{body}\n}})()"));
+            let _: () = msg_send![
+                &*view,
+                _evaluateJavaScript: &*src,
+                withSourceURL: none,
+                inFrame: none,
+                inContentWorld: world,
+                withUserGesture: false,
+                completionHandler: &*block
+            ];
+        }
     }
 }
 

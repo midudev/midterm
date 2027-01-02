@@ -967,7 +967,8 @@ impl WebView {
         self.view.eval(bodies, true, done);
     }
 
-    /// Like `eval`, for inspecting the page: nothing it triggers counts as a user gesture.
+    /// Like `eval`, for inspecting the page: nothing it triggers counts as a user gesture. The body
+    /// cannot `await`.
     pub fn look(&self, bodies: Vec<String>, done: impl FnOnce(Result<String, String>) + 'static) {
         self.view.eval(bodies, false, done);
     }

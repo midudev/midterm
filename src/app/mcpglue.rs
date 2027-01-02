@@ -548,11 +548,11 @@ impl App {
 
 // ───────────────────────── Page actions ─────────────────────────
 
-/// Wrapper that calls `call` on `PAGE_JS` (`M.click({…})`) and returns its text; anything thrown
-/// comes back prefixed with `EVAL_THREW`.
+/// Wrapper that calls `call` on `PAGE_JS` (`M.rect({…})`), which must not be async, and returns its
+/// text; anything thrown comes back prefixed with `EVAL_THREW`.
 fn page_body(call: &str) -> Vec<String> {
     vec![format!(
-        "const M = {PAGE_JS};\ntry {{\nreturn String(await {call});\n}} catch (e) {{\nreturn '{EVAL_THREW}' + (e && e.message ? e.message : String(e));\n}}"
+        "const M = {PAGE_JS};\ntry {{\nreturn String({call});\n}} catch (e) {{\nreturn '{EVAL_THREW}' + (e && e.message ? e.message : String(e));\n}}"
     )]
 }
 
@@ -1265,8 +1265,11 @@ mod tests {
 
     #[test]
     fn page_calls_and_results() {
-        let body = &page_body("M.click({})")[0];
-        assert!(body.starts_with("const M = ") && body.contains("await M.click({})") && body.contains(EVAL_THREW));
+        let body = &page_body("M.rect({})")[0];
+        assert!(body.starts_with("const M = ") && body.contains("M.rect({})") && body.contains(EVAL_THREW));
+        // `look` cannot wait.
+        assert!(!body.contains("await"));
+        assert!(action_body("M.click({})")[0].contains("await M.click({})"));
         assert_eq!(page_result(Ok("Clicked.".into())), Ok("Clicked.".into()));
         assert_eq!(page_result(Ok(format!("{EVAL_THREW}@e3 is stale"))), Err("@e3 is stale".into()));
         assert_eq!(page_result(Err("WebKit".into())), Err("WebKit".into()));

@@ -1268,6 +1268,7 @@ name = "midterm-ffi"
 version = "0.0.0"
 dependencies = [
  "block2 0.6.2",
+ "cc",
  "copypasta",
  "core-foundation 0.10.1",
  "core-text 22.0.0",
