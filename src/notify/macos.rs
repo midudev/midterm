@@ -53,7 +53,9 @@ pub fn send(pane: usize, title: &str, body: &str) {
         content.setTitle(&NSString::from_str(title));
         content.setBody(&NSString::from_str(body));
         content.setThreadIdentifier(&NSString::from_str(&format!("midterm.{pane}")));
-        content.setSound(Some(&UNNotificationSound::defaultSound()));
+        if super::sound_enabled() {
+            content.setSound(Some(&UNNotificationSound::defaultSound()));
+        }
         let request =
             UNNotificationRequest::requestWithIdentifier_content_trigger(&NSString::from_str(&id), &content, None);
         center().addNotificationRequest_withCompletionHandler(&request, None);

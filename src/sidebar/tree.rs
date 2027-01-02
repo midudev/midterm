@@ -140,6 +140,23 @@ impl Tree {
         self.root.as_deref()
     }
 
+    /// Returns `(path, is_dir)` for the tree row at `(x, y)`, or the project root if clicking
+    /// empty space inside the file tree body.
+    pub(super) fn item_at(&self, x: f32, y: f32) -> Option<(PathBuf, bool)> {
+        if !self.body.contains(x, y) {
+            return None;
+        }
+        if self.row_h > 0.0 && y >= self.first_y {
+            let idx = ((y - self.first_y + self.scroll) / self.row_h).floor() as isize;
+            if idx >= 0 {
+                if let Some(row) = self.rows.get(idx as usize) {
+                    return Some((row.path.clone(), row.kind == Kind::Dir));
+                }
+            }
+        }
+        self.root.clone().map(|r| (r, true))
+    }
+
     /// Search query changed: scroll to top and clear selection.
     pub(super) fn reset(&mut self) {
         self.selected = None;

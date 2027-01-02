@@ -24,6 +24,7 @@ use crate::diff::{DiffSet, FileDiff, Kind, Status};
 use crate::diffedit::{self, Edit, Motion, Pos, SaveError, SaveMode, StartError};
 use crate::draw::{truncate, Ctx, SearchButton, SEARCH_CAP};
 use crate::font;
+use crate::gitrun::Op;
 use crate::i18n::{self, S};
 use crate::icons::Icon;
 use crate::layout::Rect;
@@ -55,6 +56,8 @@ enum Row {
     Header(u32),
     /// File and line in the diff.
     Line(u32, u32),
+    /// Side-by-side diff pair: file, optional left (old) line index, optional right (new) line index.
+    Pair(u32, Option<u32>, Option<u32>),
     /// Hidden context: new lines `from..to`, before `hunk`.
     Gap {
         file: u32,
@@ -82,7 +85,9 @@ impl Row {
 
     fn file(self) -> Option<u32> {
         match self {
-            Row::Header(f) | Row::Line(f, _) | Row::Src(f, _) | Row::Note(f) | Row::Foot(f) => Some(f),
+            Row::Header(f) | Row::Line(f, _) | Row::Pair(f, _, _) | Row::Src(f, _) | Row::Note(f) | Row::Foot(f) => {
+                Some(f)
+            },
             Row::Gap { file, .. } => Some(file),
             Row::Space => None,
         }
@@ -112,6 +117,9 @@ enum Hit {
     Undo,
     Redo,
     Problems,
+    SplitToggle,
+    CommitBtn,
+    PushBtn,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -151,6 +159,8 @@ pub enum Intent {
         hunk: usize,
         stage: bool,
     },
+    /// Git command for the whole repository. A commit still lacks its message.
+    Git(Op),
     /// Return focus to the terminal.
     Unfocus,
 }
@@ -208,6 +218,7 @@ impl FilePage {
 /// The file viewer search box (⌘F).
 struct Find {
     query: String,
+    opts: crate::search::SearchOptions,
     /// Matches from top to bottom (0-based line and byte range), at most `SEARCH_CAP`.
     hits: Vec<(usize, Range<usize>)>,
     /// The current match index in `hits`.
@@ -229,6 +240,8 @@ pub struct DiffView {
     pub cwd: Option<PathBuf>,
     pub focused: bool,
     pub maximized: bool,
+    /// Side-by-side diff mode (toggled with `v` or header pill).
+    pub side_by_side: bool,
     /// Folded into a vertical tab on the right (never at the same time as `maximized`).
     pub folded: bool,
     /// Fraction of the width occupied when docked.
@@ -292,6 +305,7 @@ impl DiffView {
             cwd: None,
             focused: true,
             maximized: false,
+            side_by_side: false,
             folded: false,
             frac: 0.5,
             fold_w: 0.0,
@@ -596,12 +610,38 @@ impl DiffView {
                             if h.new_first() > prev_end {
                                 gap(&mut rows, prev_end, h.new_first(), hi as u32);
                             }
-                            for li in h.first..h.end {
-                                let kind = f.lines[li].kind;
-                                if kind != Kind::Ctx && (li == h.first || f.lines[li - 1].kind == Kind::Ctx) {
-                                    changes.push(rows.len());
+                            if self.side_by_side {
+                                let mut li = h.first;
+                                while li < h.end {
+                                    if f.lines[li].kind == Kind::Ctx {
+                                        rows.push(Row::Pair(fi, Some(li as u32), Some(li as u32)));
+                                        li += 1;
+                                    } else {
+                                        changes.push(rows.len());
+                                        let mut dels = Vec::new();
+                                        let mut adds = Vec::new();
+                                        while li < h.end && f.lines[li].kind != Kind::Ctx {
+                                            if f.lines[li].kind == Kind::Del {
+                                                dels.push(li as u32);
+                                            } else {
+                                                adds.push(li as u32);
+                                            }
+                                            li += 1;
+                                        }
+                                        let n = dels.len().max(adds.len());
+                                        for k in 0..n {
+                                            rows.push(Row::Pair(fi, dels.get(k).copied(), adds.get(k).copied()));
+                                        }
+                                    }
                                 }
-                                rows.push(Row::Line(fi, li as u32));
+                            } else {
+                                for li in h.first..h.end {
+                                    let kind = f.lines[li].kind;
+                                    if kind != Kind::Ctx && (li == h.first || f.lines[li - 1].kind == Kind::Ctx) {
+                                        changes.push(rows.len());
+                                    }
+                                    rows.push(Row::Line(fi, li as u32));
+                                }
                             }
                             prev_end = prev_end.max(h.new_end());
                         }
@@ -892,6 +932,18 @@ impl DiffView {
             "e" => self.toggle_context(),
             "i" => self.edit_here(),
             "c" => self.start_comment(),
+            "v" if self.file.is_none() => {
+                self.side_by_side = !self.side_by_side;
+                self.rebuild();
+                Intent::Redraw
+            },
+            "C" if self.file.is_none() => Intent::Git(Op::Commit(String::new())),
+            "S" if self.file.is_none() => Intent::Git(Op::StageAll),
+            "U" if self.file.is_none() => {
+                self.current_path().map_or(Intent::None, |path| Intent::Git(Op::Unstage(path)))
+            },
+            "P" if self.file.is_none() => Intent::Git(Op::Push),
+            "Z" if self.file.is_none() => Intent::Git(Op::Stash),
             "s" => self.hunk_action(true),
             "r" => Intent::Reload,
             "y" => self.current_path().map(Intent::Copy).unwrap_or(Intent::None),
@@ -976,6 +1028,12 @@ impl DiffView {
                 let l = f.lines[li as usize];
                 (l.kind != Kind::Del && diffedit::editable(f)).then_some(Hit::Code(fi, l.new))
             },
+            Row::Pair(fi, _, Some(rli)) => {
+                let f = &files[fi as usize];
+                let l = f.lines[rli as usize];
+                (l.kind != Kind::Del && diffedit::editable(f)).then_some(Hit::Code(fi, l.new))
+            },
+            Row::Pair(_, _, None) => None,
             Row::Src(fi, n) => diffedit::editable(&files[fi as usize]).then_some(Hit::Code(fi, n)),
             Row::Note(_) | Row::Foot(_) | Row::Space => None,
         }
@@ -988,6 +1046,15 @@ impl DiffView {
         let at = |row: Row| match row {
             Row::Line(fi, li) => {
                 let (file, li) = (fi as usize, li as usize);
+                let f = set.files.get(file)?;
+                let l = f.lines.get(li)?;
+                let hunk = f.hunks.iter().position(|h| (h.first..h.end).contains(&li));
+                let line = if l.new > 0 { l.new } else { l.old };
+                Some(Target { file, hunk, line, snippet: f.text(l).trim().to_owned() })
+            },
+            Row::Pair(fi, lli, rli) => {
+                let li = rli.or(lli)? as usize;
+                let file = fi as usize;
                 let f = set.files.get(file)?;
                 let l = f.lines.get(li)?;
                 let hunk = f.hunks.iter().position(|h| (h.first..h.end).contains(&li));
@@ -1429,7 +1496,13 @@ impl DiffView {
             .filter(|(a, b)| a.line == b.line)
             .map(|(a, b)| e.line(a.line)[a.col..b.col].to_string())
             .unwrap_or_default();
-        self.find = Some(Find { query: picked, hits: Vec::new(), current: None, focused: true });
+        self.find = Some(Find {
+            query: picked,
+            opts: crate::search::SearchOptions::default(),
+            hits: Vec::new(),
+            current: None,
+            focused: true,
+        });
         self.find_refresh();
         self.find_pick();
         Intent::Redraw
@@ -1440,7 +1513,7 @@ impl DiffView {
         let (Some(f), Some(e)) = (self.find.as_mut(), self.edit.as_ref()) else { return };
         f.hits.clear();
         f.current = None;
-        let Some(needle) = Needle::new(&f.query) else { return };
+        let Some(needle) = Needle::with(&f.query, f.opts) else { return };
         for i in 0..e.lines() {
             let hits = &mut f.hits;
             let more = needle.each_in(e.line(i), &mut |r| {
@@ -1937,11 +2010,42 @@ impl DiffView {
                 self.drag = Some(Drag::Thumb { grab: thumb_h / 2.0 });
                 Intent::Redraw
             },
+            Some(Hit::Find(Some(SearchButton::Case))) => {
+                if let Some(f) = self.find.as_mut() {
+                    f.opts.case = !f.opts.case;
+                }
+                self.find_refresh();
+                self.find_pick();
+                Intent::Redraw
+            },
+            Some(Hit::Find(Some(SearchButton::WholeWord))) => {
+                if let Some(f) = self.find.as_mut() {
+                    f.opts.word = !f.opts.word;
+                }
+                self.find_refresh();
+                self.find_pick();
+                Intent::Redraw
+            },
+            Some(Hit::Find(Some(SearchButton::Regex))) => {
+                if let Some(f) = self.find.as_mut() {
+                    f.opts.regex = !f.opts.regex;
+                }
+                self.find_refresh();
+                self.find_pick();
+                Intent::Redraw
+            },
             Some(Hit::Find(Some(SearchButton::Prev))) => self.find_step(-1),
             Some(Hit::Find(Some(SearchButton::Next))) => self.find_step(1),
             Some(Hit::Find(Some(SearchButton::Close))) => self.find_close(),
             Some(Hit::Find(None)) => self.open_find(),
             // Only registered when folded (and folded already returned above).
+            Some(Hit::SplitToggle) => {
+                self.side_by_side = !self.side_by_side;
+                self.rebuild();
+                Intent::Redraw
+            },
+            Some(Hit::CommitBtn) => Intent::Git(Op::Commit(String::new())),
+            Some(Hit::PushBtn) => Intent::Git(Op::Push),
             Some(Hit::Fold) | None => focus,
         })
     }
@@ -2188,6 +2292,55 @@ impl DiffView {
                     if y + rect.h > body.y && y < bottom {
                         hits.push((clip(rect, body), Hit::Header(fi)));
                     }
+                },
+                Row::Pair(_, left_li, right_li) => {
+                    let half = (g.inner_w / 2.0).floor();
+                    let mid_x = g.inner_x + half;
+                    let num_w = ((f.digits as f32).max(2.0) + 1.0) * cw;
+                    let hscroll_cols = self.hscroll.floor().max(0.0) as usize;
+                    let draw_half =
+                        |ctx: &mut Ctx, scratch: &mut Vec<(u32, Tok)>, hx: f32, hw: f32, li: Option<u32>| {
+                            let Some(li) = li else {
+                                ctx.frame.rect(L_TERM, hx, y, hw, ch, pal.bg.mix(pal.fg, 0.015));
+                                return;
+                            };
+                            let l = f.lines[li as usize];
+                            let (bg, em, mark) = match l.kind {
+                                Kind::Add => (Some(pal.add_bg), pal.add_em, pal.add),
+                                Kind::Del => (Some(pal.del_bg), pal.del_em, pal.del),
+                                Kind::Ctx => (None, pal.bg, pal.muted),
+                            };
+                            if let Some(bg) = bg {
+                                ctx.frame.rect(L_TERM, hx, y, hw, ch, bg);
+                                ctx.frame.rect(L_TERM, hx, y, (2.0 * s).round(), ch, mark);
+                            }
+                            let num = if l.kind == Kind::Del { l.old } else { l.new };
+                            if num > 0 {
+                                let snum = num.to_string();
+                                let nx = hx + num_w - (snum.len() as f32 + 0.5) * cw;
+                                ctx.text(L_TERM, nx, y, &snum, pal.faint, font::REGULAR);
+                            }
+                            let code_x = hx + num_w + 0.5 * cw;
+                            let clip_x = hx + hw - 0.5 * cw;
+                            let text = f.text(&l);
+                            let hide: &[Range<usize>] = if ctx.redact { f.line_mask(li as usize) } else { &[] };
+                            draw_code(
+                                ctx,
+                                &pal,
+                                f.lang,
+                                hide,
+                                text,
+                                l.state,
+                                f.emph(&l),
+                                em,
+                                (code_x, y, clip_x),
+                                hscroll_cols,
+                                scratch,
+                            );
+                        };
+                    draw_half(ctx, scratch, g.inner_x, half, left_li);
+                    draw_half(ctx, scratch, mid_x + line, (g.inner_w - half - line).max(0.0), right_li);
+                    ctx.frame.rect(L_TERM, mid_x, y, line, ch, theme.border);
                 },
                 Row::Line(_, li) => {
                     let l = f.lines[li as usize];
@@ -2464,6 +2617,7 @@ impl DiffView {
         let lay = crate::draw::search_layout(ctx.fonts, ctx.scale, self.body);
         let state = crate::draw::SearchBox {
             query: &f.query,
+            opts: f.opts,
             count: f.hits.len(),
             index: f.current.map(|i| i + 1),
             hover: match self.hover {
@@ -2603,7 +2757,52 @@ impl DiffView {
             }
         }
         let stats_w: f32 = stats.iter().map(|(t, _)| ctx.text_width(t) + cw).sum::<f32>();
-        let mut sx = right - stats_w;
+        let mut stats_x = right - stats_w;
+        // Left edge of what is already on the right.
+        let mut sx = stats_x;
+
+        // To their left, the view toggle, Commit and Push.
+        if self.set.as_ref().is_some_and(|st| st.error.is_none()) {
+            let sm = font::UI | font::SMALL;
+            let sm_h = ctx.fonts.cell(sm).h;
+            let pill_h = (bar.h * 0.62).round();
+            let py = (bar.y + (bar.h - pill_h) / 2.0).round();
+            let pty = (py + (pill_h - sm_h) / 2.0).round();
+            let split_label = if self.side_by_side { i18n::t(S::DiffUnifiedBtn) } else { i18n::t(S::DiffSplitBtn) };
+            let pills = [
+                (Hit::PushBtn, i18n::t(S::DiffPushBtn), false),
+                (Hit::CommitBtn, i18n::t(S::DiffCommitBtn), false),
+                (Hit::SplitToggle, split_label, self.side_by_side),
+            ];
+            let mut px = sx - (6.0 * s).round();
+            for (hit, label, active) in pills {
+                let pw = (ctx.text_width_in(label, sm) + 12.0 * s).round();
+                if px - pw < bar.x + 18.0 * cw {
+                    break;
+                }
+                let pr = Rect::new(px - pw, py, pw, pill_h);
+                let hovered = self.hover == Some(hit);
+                let bg = if active {
+                    pal.accent.alpha(0.22)
+                } else if hovered {
+                    pal.hover
+                } else {
+                    theme.fg.alpha(0.06)
+                };
+                ctx.rounded(L_UI, pr, (4.0 * s).round(), bg);
+                let fg = if active {
+                    pal.accent
+                } else if hovered {
+                    pal.fg
+                } else {
+                    pal.muted
+                };
+                ctx.text(L_UI, pr.x + (6.0 * s).round(), pty, label, fg, sm);
+                self.hits.push((pr, hit));
+                px -= pw + (4.0 * s).round();
+            }
+            sx = px;
+        }
 
         // Branch and repository on the left.
         let mut x = bar.x + (cw * 1.5).round();
@@ -2636,7 +2835,7 @@ impl DiffView {
         }
         if sx > x {
             for (t, c) in &stats {
-                sx = ctx.text(L_UI, sx, ty, t, *c, font::REGULAR) + cw;
+                stats_x = ctx.text(L_UI, stats_x, ty, t, *c, font::REGULAR) + cw;
             }
         }
     }

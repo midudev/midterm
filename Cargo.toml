@@ -50,6 +50,8 @@ midterm-icons = { path = "crates/icons" }
 midterm-scanner = { path = "crates/scanner" }
 midterm-syntax = { path = "crates/syntax" }
 memchr = "2"
+# Already in the tree through tree-sitter.
+regex = "1"
 unicode-width = "0.2"
 # Mobile remote control (`remote`): system TLS (Security.framework on macOS, OpenSSL
 # on Linux) to talk to the relay, end-to-end AES-256-GCM, and QR pairing. No tokio

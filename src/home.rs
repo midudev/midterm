@@ -53,7 +53,7 @@ struct Launcher {
     agent: Agent,
     bin: &'static str,
     prompt: PromptArg,
-    /// Flag to run without asking for approval.
+    /// Flag to run without asking for approval. Empty if the CLI has none.
     full: &'static str,
     /// Flag to select the model, if supported in interactive mode.
     model: ModelFlag,
@@ -116,9 +116,73 @@ const LAUNCHERS: &[Launcher] = &[
         full: "--brave",
         model: ModelFlag::Equals("--model"),
     },
+    // The ones below have no model list, so their own default is used.
+    Launcher { agent: Agent::Qwen, bin: "qwen", prompt: PromptArg::Flag("-i"), full: "--yolo", model: ModelFlag::None },
+    Launcher {
+        agent: Agent::Kiro,
+        bin: "kiro-cli",
+        prompt: PromptArg::Positional,
+        full: "--trust-all-tools",
+        model: ModelFlag::None,
+    },
+    Launcher {
+        agent: Agent::Vibe,
+        bin: "vibe",
+        prompt: PromptArg::Positional,
+        full: "--auto-approve",
+        model: ModelFlag::None,
+    },
+    Launcher {
+        agent: Agent::Cline,
+        bin: "cline",
+        prompt: PromptArg::Positional,
+        full: "--auto-approve true",
+        model: ModelFlag::None,
+    },
+    Launcher {
+        agent: Agent::Kilo,
+        bin: "kilo",
+        prompt: PromptArg::Flag("--prompt"),
+        full: "--auto",
+        model: ModelFlag::None,
+    },
+    Launcher {
+        agent: Agent::Hermes,
+        bin: "hermes",
+        prompt: PromptArg::Flag("-q"),
+        full: "--yolo",
+        model: ModelFlag::None,
+    },
+    // Goose takes its approval mode from its settings, and Pi never asks.
+    Launcher {
+        agent: Agent::Goose,
+        bin: "goose",
+        prompt: PromptArg::Flag("run -s --text"),
+        full: "",
+        model: ModelFlag::None,
+    },
+    Launcher { agent: Agent::Pi, bin: "pi", prompt: PromptArg::Positional, full: "", model: ModelFlag::None },
 ];
 
 impl Launcher {
+    /// What goes right after the binary: the subcommand or flag for its interactive mode.
+    fn mode(&self) -> &'static str {
+        match self.agent {
+            Agent::Kiro | Agent::Hermes => " chat",
+            Agent::Cline => " --tui",
+            _ => "",
+        }
+    }
+
+    /// Flag to ask for approval, for CLIs that approve everything unless told otherwise.
+    fn ask(&self) -> &'static str {
+        if self.agent == Agent::Cline {
+            "--auto-approve false"
+        } else {
+            ""
+        }
+    }
+
     /// Shell command to launch the agent with its flags and prompt (if any).
     fn command(&self, prompt: &str, full: bool, model: Option<&str>, shell: &str) -> String {
         #[cfg(windows)]
@@ -136,10 +200,11 @@ impl Launcher {
         };
         #[cfg(unix)]
         let quote_arg = |s: &str| quote(s, shell);
-        let mut cmd = self.bin.to_string();
-        if full {
+        let mut cmd = format!("{}{}", self.bin, self.mode());
+        let access = if full { self.full } else { self.ask() };
+        if !access.is_empty() {
             cmd.push(' ');
-            cmd.push_str(self.full);
+            cmd.push_str(access);
         }
         if let Some(m) = model.filter(|m| !m.is_empty()) {
             match self.model {
@@ -1890,7 +1955,8 @@ impl Home {
         let cy = (y + (bar_h - ch) / 2.0).round();
         let cp = (u * 0.4).round();
         let access = t(if self.full { S::HomeFullAccess } else { S::HomeAskFirst });
-        let aw = Self::chip_w(ctx, true, access);
+        let has_access = !LAUNCHERS[self.agent].full.is_empty();
+        let aw = if has_access { Self::chip_w(ctx, true, access) } else { 0.0 };
         let tab = ctx.keys_width("⇥");
         let gap = (u * 0.5).round();
         let chip_gap = (u * 0.8).round();
@@ -1937,8 +2003,10 @@ impl Home {
             next_x = mr.x + mr.w + chip_gap;
         }
 
-        let ai = if self.full { Icon::ShieldOff } else { Icon::Shield };
-        self.chip(ctx, next_x, cy, ch, Some(ai), None, access, Some(Hit::Access));
+        if has_access {
+            let ai = if self.full { Icon::ShieldOff } else { Icon::Shield };
+            self.chip(ctx, next_x, cy, ch, Some(ai), None, access, Some(Hit::Access));
+        }
     }
 
     /// Open popup menu (agents, models, or folders), anchored to its chip: below if it fits, else above.
@@ -2189,6 +2257,16 @@ mod tests {
         );
         let opencode = LAUNCHERS.iter().find(|l| l.agent == Agent::OpenCode).unwrap();
         assert_eq!(opencode.command("hola", false, Some("ignored"), "bash"), "opencode --prompt 'hola'");
+        let of = |agent, prompt, full| {
+            LAUNCHERS.iter().find(|l| l.agent == agent).unwrap().command(prompt, full, None, "bash")
+        };
+        assert_eq!(of(Agent::Kiro, "hola", true), "kiro-cli chat --trust-all-tools 'hola'");
+        assert_eq!(of(Agent::Hermes, "hola", false), "hermes chat -q 'hola'");
+        assert_eq!(of(Agent::Goose, "hola", true), "goose run -s --text 'hola'");
+        assert_eq!(of(Agent::Goose, "", false), "goose");
+        // Cline approves everything by default when given a prompt.
+        assert_eq!(of(Agent::Cline, "hola", false), "cline --tui --auto-approve false 'hola'");
+        assert_eq!(of(Agent::Cline, "hola", true), "cline --tui --auto-approve true 'hola'");
     }
 
     #[test]

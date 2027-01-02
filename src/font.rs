@@ -73,6 +73,8 @@ pub struct Cell {
 
 pub struct Fonts {
     rasterizer: Rasterizer,
+    family: String,
+    px: f32,
     size: Size,
     keys: [FontKey; 4],
     small_key: FontKey,
@@ -173,6 +175,8 @@ impl Fonts {
 
         Ok(Fonts {
             rasterizer,
+            family,
+            px,
             size,
             keys: [regular, bold, italic, bold_italic],
             small_key,
@@ -265,6 +269,31 @@ impl Fonts {
             // Glyph missing across all fallback fonts: draw the "tofu" box returned by the font.
             Err(crossfont::Error::MissingGlyph(g)) => g,
             Err(_) => RasterizedGlyph::default(),
+        }
+    }
+
+    /// Rasterizes a multi-character programming ligature sequence (e.g. `"->"`, `"==="`) using
+    /// the platform shaping engine, returning `None` if the active font does not ligate `seq`.
+    pub fn rasterize_ligature(&self, seq: &str, style: u8) -> Option<RasterizedGlyph> {
+        #[cfg(target_os = "macos")]
+        {
+            let bold = style & BOLD != 0;
+            let italic = style & ITALIC != 0;
+            let (rgb, width, height, left, top) = ffi::text::shape_ligature(&self.family, self.px, bold, italic, seq)?;
+            Some(RasterizedGlyph {
+                character: seq.chars().next().unwrap_or(' '),
+                width,
+                height,
+                top,
+                left,
+                advance: (0, 0),
+                buffer: crossfont::BitmapBuffer::Rgb(rgb),
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (seq, style, &self.family, self.px);
+            None
         }
     }
 }

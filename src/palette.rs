@@ -26,6 +26,7 @@ pub enum Action {
     FloatPane,
     Find,
     SearchAgents,
+    SearchInFiles,
     Clear,
     CopyLastOutput,
     CopyLastCommand,
@@ -38,6 +39,13 @@ pub enum Action {
     ToggleTheme,
     ToggleStream,
     ToggleStreamKeys,
+    ToggleBroadcast,
+    ToggleLigatures,
+    ToggleQuake,
+    RenameSpace,
+    SaveLayout,
+    NewWorktree,
+    ExportOutput,
     Preferences,
     CheckUpdates,
     OpenConfig,
@@ -65,6 +73,7 @@ pub const ACTIONS: &[(Action, S, &str)] = &[
     (Action::SplitDown, S::ActSplitDown, "⇧⌘D"),
     (Action::Find, S::ActFind, "⌘F"),
     (Action::SearchAgents, S::ActSearchAgents, "⇧⌘F"),
+    (Action::SearchInFiles, S::ActSearchInFiles, "⇧⌘G"),
     (Action::Changes, S::ActChanges, "⌘E"),
     (Action::Files, S::ActFiles, "⇧⌘E"),
     (Action::Agents, S::ActAgents, "⇧⌘A"),
@@ -98,6 +107,15 @@ pub const ACTIONS: &[(Action, S, &str)] = &[
     (Action::ToggleTheme, S::ActToggleTheme, ""),
     (Action::ToggleStream, S::ActToggleStream, ""),
     (Action::ToggleStreamKeys, S::ActToggleStreamKeys, ""),
+    (Action::ToggleBroadcast, S::ActToggleBroadcast, "⌥⇧⌘B"),
+    #[cfg(target_os = "macos")]
+    (Action::ToggleLigatures, S::ActToggleLigatures, ""),
+    #[cfg(target_os = "macos")]
+    (Action::ToggleQuake, S::ActToggleQuake, ""),
+    (Action::RenameSpace, S::ActRenameSpace, ""),
+    (Action::SaveLayout, S::ActSaveLayout, ""),
+    (Action::NewWorktree, S::ActNewWorktree, ""),
+    (Action::ExportOutput, S::ActExportOutput, ""),
     (Action::SelectAll, S::ActSelectAll, "⌘A"),
     (Action::ToggleFullscreen, S::ActToggleFullscreen, "⌃⌘F"),
     (Action::Preferences, S::ActPreferences, "⌘,"),
@@ -124,7 +142,11 @@ pub struct ProjectTask {
 #[derive(Clone, Debug)]
 pub enum Item {
     Task(ProjectTask),
-    Action { action: Action, label: &'static str, hint: &'static str },
+    Layout(crate::layouts::SavedLayout),
+    Worktree(crate::worktree::Worktree),
+    Snippet(crate::config::Snippet),
+    Ssh(crate::ssh::SshHost),
+    Action { action: Action, label: &'static str, hint: String },
     History(String),
 }
 
@@ -132,6 +154,10 @@ impl Item {
     pub fn label(&self) -> &str {
         match self {
             Self::Task(task) => &task.name,
+            Self::Layout(layout) => &layout.name,
+            Self::Worktree(wt) => wt.branch.as_deref().unwrap_or(&wt.head),
+            Self::Snippet(sn) => &sn.name,
+            Self::Ssh(host) => &host.alias,
             Self::Action { label, .. } => label,
             Self::History(cmd) => cmd,
         }
@@ -140,6 +166,10 @@ impl Item {
     pub fn hint(&self) -> &str {
         match self {
             Self::Task(task) => task.detail.as_deref().unwrap_or(&task.command),
+            Self::Layout(_) => t(S::LayoutHint),
+            Self::Worktree(_) => t(S::WorktreeHint),
+            Self::Snippet(sn) => sn.description.as_deref().unwrap_or(t(S::SnippetHint)),
+            Self::Ssh(_) => t(S::SshHint),
             Self::Action { hint, .. } => hint,
             Self::History(_) => t(S::PaletteHistoryHint),
         }
@@ -161,15 +191,46 @@ pub struct Palette {
 }
 
 impl Palette {
+    #[cfg(test)]
     pub fn new(cwd: Option<&Path>, remote_on: bool, shell: &str) -> Palette {
+        Self::with_extras(cwd, remote_on, shell, &std::collections::BTreeMap::new(), &[])
+    }
+
+    pub fn with_extras(
+        cwd: Option<&Path>,
+        remote_on: bool,
+        shell: &str,
+        keybindings: &std::collections::BTreeMap<String, String>,
+        snippets: &[crate::config::Snippet],
+    ) -> Palette {
         let tasks = cwd.map(|c| load_project_tasks_for_shell(c, shell)).unwrap_or_default();
         let mut items: Vec<Item> = tasks.into_iter().map(Item::Task).collect();
-        items.extend(
-            ACTIONS
-                .iter()
-                .filter(|(action, _, _)| remote_on || *action != Action::RevokeRemote)
-                .map(|(action, label, hint)| Item::Action { action: *action, label: t(*label), hint }),
-        );
+        for sn in snippets {
+            if !sn.name.is_empty() && !sn.command.is_empty() {
+                items.push(Item::Snippet(sn.clone()));
+            }
+        }
+        if cwd.is_some() {
+            for layout in crate::layouts::load_all() {
+                items.push(Item::Layout(layout));
+            }
+        }
+        if let Some(dir) = cwd {
+            if let Ok(wts) = crate::worktree::list(dir) {
+                if wts.len() > 1 {
+                    for wt in wts {
+                        items.push(Item::Worktree(wt));
+                    }
+                }
+            }
+        }
+        items.extend(ACTIONS.iter().filter(|(action, _, _)| remote_on || *action != Action::RevokeRemote).map(
+            |(action, label, hint)| Item::Action {
+                action: *action,
+                label: t(*label),
+                hint: crate::keybindings::hint_for(keybindings, *action).unwrap_or_else(|| (*hint).to_string()),
+            },
+        ));
         #[cfg(windows)]
         for (shell, label) in [
             ("pwsh", "PowerShell 7"),
@@ -179,10 +240,13 @@ impl Palette {
             ("wsl", "WSL"),
         ] {
             if crate::pane::windows::resolve(shell).is_ok() {
-                items.push(Item::Action { action: Action::NewShell(shell), label, hint: t(S::ActNewTab) });
+                items.push(Item::Action { action: Action::NewShell(shell), label, hint: t(S::ActNewTab).to_string() });
             }
         }
         let default_count = items.len();
+        for host in crate::ssh::load_hosts() {
+            items.push(Item::Ssh(host));
+        }
         items.extend(load_history(shell, 3000).into_iter().map(Item::History));
         let opened = std::time::Instant::now();
         let mut p = Palette { query: String::new(), items, default_count, results: Vec::new(), selected: 0, opened };
@@ -217,6 +281,28 @@ impl Palette {
                     let det_s = task.detail.as_deref().and_then(|d| q.score(d));
                     if let Some(best) = [name_s, cmd_s, det_s].into_iter().flatten().max() {
                         task_scored.push((best, i));
+                    }
+                },
+                Item::Layout(layout) => {
+                    if let Some(s) = q.score(&layout.name) {
+                        other_scored.push((s + 8, i));
+                    }
+                },
+                Item::Worktree(wt) => {
+                    let name = wt.branch.as_deref().unwrap_or(&wt.head);
+                    if let Some(s) = q.score(name).or_else(|| q.score(&wt.path.to_string_lossy())) {
+                        other_scored.push((s + 7, i));
+                    }
+                },
+                Item::Snippet(sn) => {
+                    if let Some(s) = q.score(&sn.name).or_else(|| q.score(&sn.command)) {
+                        other_scored.push((s + 8, i));
+                    }
+                },
+                Item::Ssh(host) => {
+                    let detail = host.detail();
+                    if let Some(s) = q.score(&host.alias).or_else(|| q.score(&detail)) {
+                        other_scored.push((s + 5, i));
                     }
                 },
                 Item::Action { label, .. } => {

@@ -20,15 +20,16 @@ const HOME_OUT: Duration = Duration::from_millis(220);
 /// line is omitted from zsh history.
 const NO_HISTORY_KEY: &[u8] = b"\x1b[7717~";
 
-/// Start on the home screen, except during benchmark runs and when given a startup command
-/// (`MIDTERM_RUN`), which expect a shell. `MIDTERM_HOME=1` forces it.
-pub(super) fn at_start() -> bool {
+/// Start on the home screen when `enabled` (from `config.start_screen`), except during benchmark
+/// runs and when given a startup command (`MIDTERM_RUN`), which expect a shell. `MIDTERM_HOME=1`
+/// or `0` overrides the setting.
+pub(super) fn at_start(enabled: bool) -> bool {
     #[cfg(windows)]
     if crate::pane::windows::SHELL.get().is_some() {
         return false;
     }
     let set = |k: &str| std::env::var_os(k).is_some();
-    std::env::var("MIDTERM_HOME").map_or(!set("MIDTERM_BENCH_SIZE") && !set("MIDTERM_RUN"), |v| v == "1")
+    std::env::var("MIDTERM_HOME").map_or(enabled && !set("MIDTERM_BENCH_SIZE") && !set("MIDTERM_RUN"), |v| v == "1")
 }
 
 /// zsh is already in line-editing mode (`133;B` has arrived): the terminal is in raw mode. Right

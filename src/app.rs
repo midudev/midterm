@@ -22,6 +22,7 @@ use crate::blink;
 use crate::blocks::{self, LinkHit};
 use crate::clipboard::{self, Clipboard};
 use crate::config::{self, Config, Theme};
+use crate::confirm::{ConfirmDialog, PendingAction};
 use crate::draw::{self, Ctx, PaneDraw, Search, SearchButton, TabBar};
 use crate::font::Fonts;
 use crate::history::{self, HistoryMenu};
@@ -41,6 +42,7 @@ mod floatglue;
 mod homeglue;
 mod maxglue;
 mod mcpglue;
+mod menuglue;
 mod motion;
 mod native;
 mod newsglue;
@@ -89,13 +91,17 @@ struct Tab {
     maximized: Option<usize>,
     /// Identity for animating the tab bar (`tabmotion`): stays constant as tabs open or close.
     uid: u64,
+    /// Optional user-assigned space name (overrides automatic folder summary).
+    custom_name: Option<String>,
+    /// Broadcast keyboard/paste input to every terminal pane in this space.
+    broadcast: bool,
 }
 
 impl Tab {
     fn new(root: Root, focused: usize, maximized: Option<usize>) -> Tab {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let uid = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Tab { root, focused, activity: None, maximized, uid }
+        Tab { root, focused, activity: None, maximized, uid, custom_name: None, broadcast: false }
     }
 }
 
@@ -108,6 +114,7 @@ struct Mouse {
     click_count: u8,
     last_click: Option<(Instant, usize, i32, usize)>,
     last_bar_click: Option<Instant>,
+    last_tab_click: Option<(Instant, usize)>,
     reporting: Option<(usize, u8)>,
     last_report: Option<(i32, usize)>,
     icon: CursorIcon,
@@ -137,6 +144,7 @@ impl Default for Mouse {
             click_count: 0,
             last_click: None,
             last_bar_click: None,
+            last_tab_click: None,
             reporting: None,
             last_report: None,
             icon: CursorIcon::Default,
@@ -293,6 +301,8 @@ pub struct App {
     marquee_wake: Option<Instant>,
     /// Cursor blink: last activity (typing, cursor move…), which caret blinks (`Caret`),
     /// and the opacity drawn in the last frame.
+    /// Keys held down that a program wants to know when they are released, and its pane.
+    keys_down: Vec<(winit::keyboard::PhysicalKey, usize)>,
     blink_epoch: Instant,
     blink_at: Option<Caret>,
     /// Whether the last frame delegated cursor blinking to Core Animation (see `blink`).
@@ -340,6 +350,8 @@ pub struct App {
     smart_tick: Option<Instant>,
     /// Highlight flash on the pane just jumped to (from the agents panel, a notice, or ⌘J).
     flash: Option<(usize, Instant)>,
+    /// Last terminal bell attended to.
+    bell_at: Option<Instant>,
     /// Layout transition for the current tab (see `motion`).
     layout_anim: Option<motion::LayoutAnim>,
     /// Switching spaces (see `motion::SpaceAnim`).
@@ -377,6 +389,16 @@ pub struct App {
     home_models: HashMap<crate::agents::Agent, Vec<crate::models::ModelOption>>,
     home_models_fetching: std::collections::HashSet<crate::agents::Agent>,
     home_models_fetched: std::collections::HashSet<crate::agents::Agent>,
+    /// Active confirmation dialog (multiline paste warning or close confirmation).
+    confirm: Option<ConfirmDialog>,
+    /// Active right-click context menu.
+    context_menu: Option<crate::contextmenu::ContextMenu>,
+    /// Active single-line text input dialog (rename space, save layout, worktree, commit, file CRUD).
+    input_dialog: Option<crate::promptinput::InputDialog>,
+    /// Active full-text project content search modal (`⇧⌘G`).
+    project_search: Option<crate::projectsearch::ProjectSearch>,
+    /// Active global Quake/dropdown hotkey handle (when `quake_mode = true`).
+    quake_hotkey: Option<crate::quake::HotkeyHandle>,
     /// Active voice dictation (from a home screen), if any.
     voice: Option<crate::voice::Voice>,
     /// Browser panes (see `webglue`), across all windows.
@@ -562,6 +584,7 @@ impl App {
             space_marquees: Vec::new(),
             space_motion: Default::default(),
             marquee_wake: None,
+            keys_down: Vec::new(),
             blink_epoch: Instant::now(),
             blink_at: None,
             blink_drawn: false,
@@ -589,6 +612,7 @@ impl App {
             smart_hover: None,
             smart_tick: None,
             flash: None,
+            bell_at: None,
             layout_anim: None,
             space_anim: None,
             side_anim: None,
@@ -603,6 +627,11 @@ impl App {
             home_models: HashMap::new(),
             home_models_fetching: std::collections::HashSet::new(),
             home_models_fetched: std::collections::HashSet::new(),
+            confirm: None,
+            context_menu: None,
+            input_dialog: None,
+            project_search: None,
+            quake_hotkey: None,
             voice: None,
             webs: HashMap::new(),
             web_pips: HashMap::new(),
@@ -838,18 +867,39 @@ impl App {
     }
 
     fn write_focused(&mut self, bytes: impl Into<Vec<u8>>) {
+        let bytes: Vec<u8> = bytes.into();
+        self.write_each(|_| Some(bytes.clone()));
+    }
+
+    /// Terminals that receive what is typed: the focused one, or all of a space with broadcast.
+    fn typing_targets(&self) -> Vec<usize> {
+        let Some(focused) = self.focused_id() else { return Vec::new() };
+        let mut ids = Vec::new();
+        match self.tabs.get(self.active).filter(|t| t.broadcast && !self.homes.contains_key(&focused)) {
+            Some(tab) => {
+                tab.root.panes(&mut ids);
+                ids.retain(|id| !self.homes.contains_key(id));
+            },
+            None => ids.push(focused),
+        }
+        ids
+    }
+
+    /// Writes to every target what `encode` gives for its mode: each program may have asked for a
+    /// different keyboard or paste format.
+    fn write_each(&mut self, encode: impl Fn(TermMode) -> Option<Vec<u8>>) {
         if self.file_panel.as_ref().is_some_and(|view| view.focused) {
             return;
         }
         let mut scrolled = false;
-        if let Some(p) = self.focused_pane() {
-            {
-                let mut s = p.shared.lock();
-                if s.term.grid().display_offset() != 0 {
-                    s.term.scroll_display(Scroll::Bottom);
-                    scrolled = true;
-                }
+        for p in self.typing_targets().into_iter().filter_map(|id| self.panes.get(&id)) {
+            let mut s = p.shared.lock();
+            let Some(bytes) = encode(*s.term.mode()) else { continue };
+            if s.term.grid().display_offset() != 0 {
+                s.term.scroll_display(Scroll::Bottom);
+                scrolled = true;
             }
+            drop(s);
             p.write(bytes);
         }
         // Keep the cursor solid while typing. Only force an immediate redraw if we scrolled
@@ -862,6 +912,10 @@ impl App {
 
     /// Starts version update checks for Midterm and agents.
     pub fn start_updates(&mut self) {
+        crate::notify::set_sound(self.cfg.notification_sound);
+        if self.cfg.quake_mode && self.quake_hotkey.is_none() {
+            self.quake_hotkey = crate::quake::register(&self.cfg.quake_hotkey, self.proxy.clone());
+        }
         // Otherwise it goes unnoticed: agents never get the tools and updates need a manual download.
         if std::env::current_exe().is_ok_and(|exe| crate::os::translocated(&exe)) {
             self.toast(i18n::t(S::Translocated));
@@ -1338,7 +1392,7 @@ impl App {
         self.close_orphan_tab();
         // Closing the last card returns to a clean home screen (closing from home closes the
         // window in `reap_windows`).
-        if self.tabs.is_empty() && !was_bare_home && homeglue::at_start() {
+        if self.tabs.is_empty() && !was_bare_home && homeglue::at_start(self.cfg.start_screen) {
             self.new_home_tab(last_cwd);
             return;
         }
@@ -1462,20 +1516,10 @@ impl App {
                 self.new_windows.push(windows::NewWindow { cwd: Some(cwd), tab: None, pos, size: None, zoom: 0.0 });
             },
             Action::MoveTabToWindow => self.tab_to_new_window(),
-            Action::CloseTab => {
-                if self.tabs.len() > 1 {
-                    self.close_tab_by_hand(self.active);
-                } else if !self.bare_home() {
-                    if let Some(id) = self.focused_id() {
-                        self.close_pane_by_hand(id);
-                    }
-                } else {
-                    self.close_tab_by_hand(self.active);
-                }
-            },
+            Action::CloseTab => self.ask_close_tab(self.active),
             Action::ClosePane => {
                 if let Some(id) = self.focused_id() {
-                    self.close_pane_by_hand(id);
+                    self.ask_close_pane(id);
                 }
             },
             Action::ReopenClosed => {
@@ -1503,6 +1547,7 @@ impl App {
             Action::FloatPane => self.toggle_float(),
             Action::Find => self.find_here(),
             Action::SearchAgents => self.search_agents(),
+            Action::SearchInFiles => self.open_project_search(),
             Action::Clear => self.clear(),
             Action::CopyLastOutput => self.copy_block(true),
             Action::CopyLastCommand => self.copy_block(false),
@@ -1519,6 +1564,38 @@ impl App {
             },
             Action::ToggleStream => self.toggle_stream(),
             Action::ToggleStreamKeys => self.toggle_stream_keys(),
+            Action::ToggleBroadcast => {
+                if let Some(t) = self.tabs.get_mut(self.active) {
+                    t.broadcast = !t.broadcast;
+                    let on = t.broadcast;
+                    self.toast(i18n::t(if on { S::BroadcastOnToast } else { S::BroadcastOffToast }));
+                    self.redraw();
+                }
+            },
+            Action::ToggleLigatures => {
+                let old = self.cfg.clone();
+                self.cfg.ligatures = !self.cfg.ligatures;
+                let _ = prefs::save(&prefs::changed_keys(&old, &self.cfg));
+                self.apply_config(&old);
+                self.redraw_all();
+            },
+            Action::ToggleQuake => {
+                if let Some(g) = &self.gfx {
+                    crate::quake::toggle_window(&g.window, self.cfg.quake_height);
+                }
+            },
+            Action::RenameSpace => {
+                if let Some(uid) = self.tabs.get(self.active).map(|t| t.uid) {
+                    self.prompt_rename_space(uid);
+                }
+            },
+            Action::SaveLayout => self.prompt_save_layout(),
+            Action::NewWorktree => self.prompt_new_worktree(),
+            Action::ExportOutput => {
+                if let Some(id) = self.focused_id() {
+                    self.export_pane_output(id);
+                }
+            },
             Action::Preferences => self.toggle_prefs(),
             Action::CheckUpdates => self.check_app_updates(true),
             Action::Stats => self.toggle_stats(),
@@ -1554,7 +1631,20 @@ impl App {
             Action::Procs => self.smart_shortcut(crate::smart::Kind::Procs),
             Action::JumpAgent => self.jump_to_agent(),
             Action::QueuePrompt => self.open_queue_composer(),
-            Action::Quit => self.exit = true,
+            Action::Quit => {
+                if self.should_confirm_quit() {
+                    self.confirm = Some(ConfirmDialog::new(
+                        i18n::t(S::ConfirmQuitTitle).into(),
+                        i18n::t(S::ConfirmQuitBody).into(),
+                        i18n::t(S::ConfirmQuitButton).into(),
+                        true,
+                        PendingAction::Quit,
+                    ));
+                    self.redraw();
+                } else {
+                    self.exit = true;
+                }
+            },
         }
     }
 
@@ -1852,9 +1942,25 @@ impl App {
                 };
                 p.reply(f(ws));
             },
-            TermEvent::Bell if !self.focused => {
-                if let Some(g) = &self.gfx {
-                    g.window.request_user_attention(Some(UserAttentionType::Informational));
+            TermEvent::Bell => {
+                // A program can ring it in a loop.
+                const EVERY: Duration = Duration::from_millis(250);
+                if self.bell_at.is_some_and(|at| at.elapsed() < EVERY) {
+                    return;
+                }
+                self.bell_at = Some(Instant::now());
+                match self.cfg.bell.as_str() {
+                    "sound" => crate::os::beep(),
+                    "visual" => {
+                        self.flash = Some((pid, Instant::now()));
+                        self.redraw();
+                    },
+                    _ => {},
+                }
+                if !self.focused {
+                    if let Some(g) = &self.gfx {
+                        g.window.request_user_attention(Some(UserAttentionType::Informational));
+                    }
                 }
             },
             _ => {},
@@ -1985,6 +2091,14 @@ impl App {
             self.notices.retain(|n| n.clipboard.is_none());
         }
         crate::updates::set_enabled(self.cfg.update_agents);
+        crate::notify::set_sound(self.cfg.notification_sound);
+        if self.cfg.quake_mode != old.quake_mode || self.cfg.quake_hotkey != old.quake_hotkey {
+            self.quake_hotkey = if self.cfg.quake_mode {
+                crate::quake::register(&self.cfg.quake_hotkey, self.proxy.clone())
+            } else {
+                None
+            };
+        }
         self.theme = self.build_theme();
         let tc = pane::term_config(self.cfg.scrollback, cursor_shape(&self.cfg), self.cfg.cursor_blink);
         for p in self.panes.values() {
@@ -2245,7 +2359,152 @@ impl App {
         if text.is_empty() && !mode.contains(TermMode::BRACKETED_PASTE) {
             return;
         }
-        self.write_focused(input::paste_bytes(text, mode));
+        let clean = input::plain_text(text);
+        // Without bracketed paste, each line break runs what precedes it.
+        let runs = |id: &usize| {
+            self.panes.get(id).is_some_and(|p| !p.shared.lock().term.mode().contains(TermMode::BRACKETED_PASTE))
+        };
+        if self.cfg.confirm_multiline_paste && clean.contains('\n') && self.typing_targets().iter().any(runs) {
+            let Some(pane) = self.focused_id() else { return };
+            let title = match clean.lines().count() {
+                1 => i18n::t(S::ConfirmPasteLine).into(),
+                n => i18n::tf(S::ConfirmPasteTitle, &[&n]),
+            };
+            let first = clean.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
+            let action = PendingAction::Paste { pane, text: clean };
+            self.confirm = Some(ConfirmDialog::new(title, first, i18n::t(S::ConfirmPasteButton).into(), false, action));
+            self.redraw();
+            return;
+        }
+        self.write_each(|mode| Some(input::paste_bytes(text, mode)));
+    }
+
+    /// Closes tab `ti`, asking first if the user wants it (`confirm_close`).
+    fn ask_close_tab(&mut self, ti: usize) {
+        let Some(uid) = self.tabs.get(ti).map(|t| t.uid) else { return };
+        if self.should_confirm_tab(ti) {
+            self.confirm_closing(PendingAction::CloseTab(uid), self.tab_busy(ti));
+        } else {
+            self.close_tab_uid(uid);
+        }
+    }
+
+    fn ask_close_pane(&mut self, id: usize) {
+        if self.should_confirm_pane(id) {
+            self.confirm_closing(PendingAction::ClosePane(id), self.pane_busy(id));
+        } else {
+            self.close_pane_by_hand(id);
+        }
+    }
+
+    fn ask_close_other_tabs(&mut self, uid: u64) {
+        let others = || (0..self.tabs.len()).filter(|&ti| self.tabs[ti].uid != uid);
+        if others().any(|ti| self.should_confirm_tab(ti)) {
+            let busy = others().any(|ti| self.tab_busy(ti));
+            self.confirm_closing(PendingAction::CloseOtherTabs(uid), busy);
+        } else {
+            self.close_other_tabs(uid);
+        }
+    }
+
+    fn confirm_closing(&mut self, action: PendingAction, busy: bool) {
+        self.confirm = Some(ConfirmDialog::new(
+            i18n::t(S::ConfirmCloseTitle).into(),
+            i18n::t(if busy { S::ConfirmCloseBody } else { S::ConfirmCloseAny }).into(),
+            i18n::t(S::ConfirmCloseButton).into(),
+            true,
+            action,
+        ));
+        self.redraw();
+    }
+
+    fn close_tab_uid(&mut self, uid: u64) {
+        let Some(ti) = self.tabs.iter().position(|t| t.uid == uid) else { return };
+        match self.focused_id() {
+            // The only tab: its active card.
+            Some(id) if self.tabs.len() == 1 && !self.bare_home() => self.close_pane_by_hand(id),
+            _ => self.close_tab_by_hand(ti),
+        }
+    }
+
+    fn close_other_tabs(&mut self, uid: u64) {
+        let others: Vec<u64> = self.tabs.iter().map(|t| t.uid).filter(|u| *u != uid).collect();
+        // If that one is gone, closing "the others" would close them all.
+        if others.len() == self.tabs.len() {
+            return;
+        }
+        for other in others {
+            if let Some(ti) = self.tabs.iter().position(|t| t.uid == other) {
+                self.close_tab_by_hand(ti);
+            }
+        }
+    }
+
+    fn pane_busy(&self, id: usize) -> bool {
+        self.panes.get(&id).is_some_and(|p| {
+            if p.agent.is_some() {
+                return true;
+            }
+            let s = p.shared.lock();
+            s.running().is_some() || (!s.at_prompt && !s.program.is_empty())
+        })
+    }
+
+    fn should_confirm_pane(&self, id: usize) -> bool {
+        match self.cfg.confirm_close.as_str() {
+            "always" => true,
+            "running" => self.pane_busy(id),
+            _ => false,
+        }
+    }
+
+    fn should_confirm_tab(&self, ti: usize) -> bool {
+        match self.cfg.confirm_close.as_str() {
+            "always" => true,
+            "running" => self.tab_busy(ti),
+            _ => false,
+        }
+    }
+
+    fn tab_busy(&self, ti: usize) -> bool {
+        self.tabs.get(ti).is_some_and(|t| {
+            let mut ids = Vec::new();
+            t.root.panes(&mut ids);
+            ids.into_iter().any(|id| self.pane_busy(id))
+        })
+    }
+
+    fn should_confirm_quit(&self) -> bool {
+        match self.cfg.confirm_close.as_str() {
+            "always" => !self.panes.is_empty(),
+            "running" => self.panes.keys().any(|&id| self.pane_busy(id)),
+            _ => false,
+        }
+    }
+
+    fn handle_confirm_intent(&mut self, intent: crate::confirm::Intent) {
+        use crate::confirm::Intent;
+        let action = match intent {
+            Intent::None => return,
+            Intent::Cancel => None,
+            Intent::Confirm(action) => Some(action),
+        };
+        self.confirm = None;
+        match action {
+            None => {},
+            Some(PendingAction::Paste { pane, text }) => {
+                // It was confirmed for that pane, not for whichever has the focus now.
+                if self.focused_id() == Some(pane) {
+                    self.write_each(|mode| Some(input::paste_bytes(&text, mode)));
+                }
+            },
+            Some(PendingAction::ClosePane(id)) => self.close_pane_by_hand(id),
+            Some(PendingAction::CloseTab(uid)) => self.close_tab_uid(uid),
+            Some(PendingAction::CloseOtherTabs(uid)) => self.close_other_tabs(uid),
+            Some(PendingAction::Quit) => self.exit = true,
+            Some(PendingAction::Git(root, op)) => self.git_start(root, op),
+        }
+        self.redraw();
     }
 
     /// Copies the output (or command) of the selected block, or the latest finished block.
@@ -2367,6 +2626,7 @@ impl App {
             }
             let at_shell = s.at_prompt || !s.integration;
             s.term.selection = None;
+            s.images.clear();
             s.term.grid_mut().clear_history();
             if at_shell {
                 s.term.clear_screen(ClearMode::All);
@@ -2419,7 +2679,7 @@ impl App {
             self.redraw();
             return;
         }
-        s.needle = crate::search::Needle::new(&s.query);
+        s.needle = crate::search::Needle::with(&s.query, s.opts);
         let mut t = p.shared.lock();
         if let Some(needle) = &s.needle {
             let origin = Point::new(t.term.bottommost_line(), t.term.last_column());
@@ -2478,7 +2738,9 @@ impl App {
     /// Search bar button under (x, y), if clickable: ↑ and ↓ require matches.
     fn search_button_at(&self, x: f32, y: f32) -> Option<SearchButton> {
         let has = self.search.as_ref().is_some_and(|s| s.count > 0);
-        self.search_layout()?.button_at(x, y).filter(|b| *b == SearchButton::Close || has)
+        self.search_layout()?.button_at(x, y).filter(|b| {
+            matches!(b, SearchButton::Close | SearchButton::Case | SearchButton::WholeWord | SearchButton::Regex) || has
+        })
     }
 
     fn set_search_hover(&mut self, b: Option<SearchButton>) {
@@ -2506,6 +2768,34 @@ impl App {
                 self.update_search();
             },
             _ => {
+                if self.mods.alt_key() && !self.mods.control_key() && !self.mods.super_key() {
+                    if let Key::Character(c) = ev.key_without_modifiers().as_ref() {
+                        match c.to_ascii_lowercase().as_str() {
+                            "c" => {
+                                if let Some(s) = self.search.as_mut() {
+                                    s.opts.case = !s.opts.case;
+                                }
+                                self.update_search();
+                                return true;
+                            },
+                            "w" => {
+                                if let Some(s) = self.search.as_mut() {
+                                    s.opts.word = !s.opts.word;
+                                }
+                                self.update_search();
+                                return true;
+                            },
+                            "r" => {
+                                if let Some(s) = self.search.as_mut() {
+                                    s.opts.regex = !s.opts.regex;
+                                }
+                                self.update_search();
+                                return true;
+                            },
+                            _ => {},
+                        }
+                    }
+                }
                 if self.mods.control_key() {
                     return false;
                 }
@@ -2532,7 +2822,13 @@ impl App {
             tab.root.panes(&mut ids);
             ids.into_iter().find_map(|id| self.panes.get(&id).and_then(|p| p.cwd()))
         });
-        self.palette = Some(Palette::new(cwd.as_deref(), self.remote.link.is_some(), self.focused_shell()));
+        self.palette = Some(Palette::with_extras(
+            cwd.as_deref(),
+            self.remote.link.is_some(),
+            self.focused_shell(),
+            &self.cfg.keybindings,
+            &self.cfg.snippets,
+        ));
         self.palette_scroll = 0;
         self.palette_hover = None;
         self.redraw();
@@ -2549,6 +2845,32 @@ impl App {
         self.palette = None;
         match item {
             Item::Action { action, .. } => self.do_action(action),
+            Item::Layout(layout) => self.open_saved_layout(&layout),
+            Item::Worktree(wt) => self.open_worktree(wt.path, wt.branch),
+            Item::Snippet(sn) => {
+                let mode = self.focused_pane().map(|p| *p.shared.lock().term.mode()).unwrap_or(TermMode::empty());
+                if let Some(bytes) = input::command_bytes(self.focused_shell(), &sn.command, sn.run, mode) {
+                    self.write_focused(bytes);
+                } else {
+                    self.paste_text(&sn.command);
+                }
+            },
+            Item::Ssh(host) => {
+                let cmd = host.command();
+                let at_prompt = self.focused_pane().is_some_and(|p| {
+                    let s = p.shared.lock();
+                    s.at_prompt || !s.integration
+                });
+                if at_prompt {
+                    let mut bytes = input::clear_command(self.focused_shell()).to_vec();
+                    bytes.extend_from_slice(cmd.as_bytes());
+                    bytes.push(b'\r');
+                    self.write_focused(bytes);
+                } else {
+                    self.new_tab(None);
+                    self.write_focused(format!("{cmd}\r").into_bytes());
+                }
+            },
             Item::Task(task) => {
                 let ok = self.focused_pane().is_some_and(|p| {
                     let s = p.shared.lock();
@@ -2647,11 +2969,19 @@ impl App {
             let Some(block) = s.blocks.back().map(|b| b.id) else { return false };
             (block, history::typed_text(&s))
         };
+        // Before fish 4 what is typed is not known: its own ↑ already searches by it.
+        if typed.is_none() && p.shell_name == "fish" {
+            return false;
+        }
         // In a multi-line command, ↑ moves up a line (handled by zsh).
         if typed.as_deref().is_some_and(|t| t.contains('\n')) {
             return false;
         }
-        let entries = history::merge(history::read_file(), history::session(self.panes.values()), history::LIMIT);
+        let entries = history::merge(
+            history::read_file(p.shell_name == "fish"),
+            history::session(self.panes.values()),
+            history::LIMIT,
+        );
         if entries.is_empty() {
             return false;
         }
@@ -2771,7 +3101,11 @@ impl App {
     // ───────────────────────── Keyboard ─────────────────────────
 
     fn on_key(&mut self, ev: KeyEvent) {
-        if ev.state != ElementState::Pressed || self.preedit.is_some() {
+        if self.preedit.is_some() {
+            return;
+        }
+        if ev.state == ElementState::Released {
+            self.key_released(&ev);
             return;
         }
         if ev.logical_key == Key::Named(NamedKey::Escape) && self.finish_tab_drag(false) {
@@ -2801,6 +3135,26 @@ impl App {
         // Typing dismisses the file preview (reappears on mouse move).
         if self.peek.clear() {
             self.redraw();
+        }
+        if let Some(ps) = self.project_search.as_mut() {
+            let intent = ps.key(&ev, self.mods);
+            self.handle_project_search_intent(intent);
+            return;
+        }
+        if let Some(dlg) = self.input_dialog.as_mut() {
+            let intent = dlg.key(&ev, self.mods);
+            self.handle_input_intent(intent);
+            return;
+        }
+        if let Some(menu) = self.context_menu.as_mut() {
+            let intent = menu.key(&ev);
+            self.handle_menu_intent(intent);
+            return;
+        }
+        if let Some(dlg) = self.confirm.as_ref() {
+            let intent = dlg.key(&ev);
+            self.handle_confirm_intent(intent);
+            return;
         }
         if self.prefs.is_some() {
             self.prefs_key(&ev);
@@ -2845,6 +3199,21 @@ impl App {
         if self.search.is_some() && !self.cmd_held() && self.search_key(&ev) {
             return;
         }
+        if let Some(binding) = crate::keybindings::resolve(&self.cfg.keybindings, &ev, self.mods) {
+            match binding {
+                crate::keybindings::Binding::Action(a) => self.do_action(a),
+                crate::keybindings::Binding::Focus(d) => self.focus_dir(d),
+                crate::keybindings::Binding::Resize(d) => self.resize_focused(d),
+                crate::keybindings::Binding::Copy => {
+                    if !self.copy_selection() && self.focused_pane().is_some_and(|p| p.selected_block.is_some()) {
+                        self.copy_block(true);
+                    }
+                },
+                crate::keybindings::Binding::Paste => self.paste(),
+                crate::keybindings::Binding::Unbind => {},
+            }
+            return;
+        }
         if self.cmd_held() {
             if !self.sidebar_cmd(&ev) && !self.home_cmd(&ev) && !self.smart_cmd_key(&ev) && !self.web_cmd_key(&ev) {
                 self.cmd_shortcut(&ev);
@@ -2887,8 +3256,26 @@ impl App {
 
         let km = KeyMods::from(m, self.alt_is_meta());
         let plain = ev.key_without_modifiers();
-        if let Some(bytes) = input::key_bytes(&ev.logical_key, &plain, ev.text.as_deref(), km, mode) {
-            self.write_focused(bytes);
+        let kind = if ev.repeat { input::KeyEventKind::Repeat } else { input::KeyEventKind::Press };
+        // Only what reached a program is later reported as released, and to that same program.
+        self.keys_down.retain(|(key, _)| *key != ev.physical_key);
+        if mode.contains(TermMode::REPORT_EVENT_TYPES) {
+            self.keys_down.push((ev.physical_key, pid));
+        }
+        self.write_each(|mode| input::key_bytes_event(&ev.logical_key, &plain, ev.text.as_deref(), km, mode, kind));
+    }
+
+    /// Programs can ask for key releases (Kitty protocol). Unlike a press, it does not scroll.
+    fn key_released(&mut self, ev: &KeyEvent) {
+        let Some(i) = self.keys_down.iter().position(|(key, _)| *key == ev.physical_key) else { return };
+        let (_, pid) = self.keys_down.swap_remove(i);
+        let Some(pane) = self.panes.get(&pid) else { return };
+        let mode = *pane.shared.lock().term.mode();
+        let km = KeyMods::from(self.mods, self.alt_is_meta());
+        let plain = ev.key_without_modifiers();
+        let kind = input::KeyEventKind::Release;
+        if let Some(bytes) = input::key_bytes_event(&ev.logical_key, &plain, None, km, mode, kind) {
+            pane.write(bytes);
         }
     }
 
@@ -2916,6 +3303,19 @@ impl App {
     /// without a field to type in, it is discarded instead of reaching the terminal underneath.
     fn overlay_text(&mut self, text: &str) -> bool {
         let text = &input::one_line(text);
+        if let Some(ps) = self.project_search.as_mut() {
+            ps.type_text(text);
+            self.redraw();
+            return true;
+        }
+        if let Some(dlg) = self.input_dialog.as_mut() {
+            dlg.type_text(text);
+            self.redraw();
+            return true;
+        }
+        if self.context_menu.is_some() || self.confirm.is_some() {
+            return true;
+        }
         if let Some(p) = self.prefs.as_mut() {
             p.type_text(text);
         } else if self.remote.card.is_some() || self.update.whats_new.is_some() {
@@ -3004,6 +3404,8 @@ impl App {
             "f" if alt => self.do_action(Action::FloatPane),
             "f" if shift => self.do_action(Action::SearchAgents),
             "f" => self.find_here(),
+            "g" if shift && self.search.is_none() => self.do_action(Action::SearchInFiles),
+            "b" if shift && (alt || cfg!(not(target_os = "macos"))) => self.do_action(Action::ToggleBroadcast),
             "g" => self.search_step(if shift { Direction::Right } else { Direction::Left }),
             "k" => self.do_action(Action::Clear),
             "p" => self.open_palette(),
@@ -3159,6 +3561,35 @@ impl App {
             self.do_action(Action::RevokeRemote);
             return;
         }
+        if let Some(ps) = self.project_search.as_mut() {
+            if pressed && button == MouseButton::Left {
+                let intent = ps.click(x, y);
+                self.handle_project_search_intent(intent);
+            }
+            return;
+        }
+        if let Some(dlg) = self.input_dialog.as_ref() {
+            if pressed && button == MouseButton::Left {
+                let intent = dlg.click(x, y);
+                self.handle_input_intent(intent);
+            }
+            return;
+        }
+        if let Some(menu) = self.context_menu.as_ref() {
+            if pressed {
+                let intent =
+                    if button == MouseButton::Left { menu.click(x, y) } else { crate::contextmenu::Intent::Close };
+                self.handle_menu_intent(intent);
+            }
+            return;
+        }
+        if let Some(dlg) = self.confirm.as_ref() {
+            if pressed && button == MouseButton::Left {
+                let intent = dlg.click(x, y);
+                self.handle_confirm_intent(intent);
+            }
+            return;
+        }
         if let Some(p) = self.prefs.as_mut() {
             if pressed && button == MouseButton::Left {
                 let intent = p.click(x, y, &self.cfg);
@@ -3226,6 +3657,24 @@ impl App {
         if pressed && self.search_layout().is_some_and(|l| l.rect.contains(x, y)) {
             if button == MouseButton::Left {
                 match self.search_button_at(x, y) {
+                    Some(SearchButton::Case) => {
+                        if let Some(s) = self.search.as_mut() {
+                            s.opts.case = !s.opts.case;
+                        }
+                        self.update_search();
+                    },
+                    Some(SearchButton::WholeWord) => {
+                        if let Some(s) = self.search.as_mut() {
+                            s.opts.word = !s.opts.word;
+                        }
+                        self.update_search();
+                    },
+                    Some(SearchButton::Regex) => {
+                        if let Some(s) = self.search.as_mut() {
+                            s.opts.regex = !s.opts.regex;
+                        }
+                        self.update_search();
+                    },
                     Some(SearchButton::Prev) => self.search_step(Direction::Left),
                     Some(SearchButton::Next) => self.search_step(Direction::Right),
                     Some(SearchButton::Close) => {
@@ -3348,6 +3797,10 @@ impl App {
         if pressed {
             if Some(pid) != self.focused_id() {
                 self.focus_pane(pid);
+            }
+            if button == MouseButton::Right && !reporting {
+                self.open_pane_context_menu(pid, x, y);
+                return;
             }
             if button == MouseButton::Left && self.cmd_held() {
                 let link = self.hovered_link.as_ref().filter(|(p, _)| *p == pid).map(|(_, l)| l.uri.clone());
@@ -3629,8 +4082,24 @@ impl App {
             let i = hit.index;
             let close_hit = hit.close.contains(x, y);
             if (button == MouseButton::Middle && self.tabs.len() > 1) || (button == MouseButton::Left && close_hit) {
-                self.close_tab_by_hand(i);
+                self.ask_close_tab(i);
+            } else if button == MouseButton::Right {
+                self.select_tab(i);
+                self.open_tab_context_menu(i, x, y);
             } else if button == MouseButton::Left {
+                let now = Instant::now();
+                let dbl = self
+                    .mouse
+                    .last_tab_click
+                    .is_some_and(|(t, idx)| idx == i && now.duration_since(t) < Duration::from_millis(380));
+                self.mouse.last_tab_click = if dbl { None } else { Some((now, i)) };
+                if dbl {
+                    self.select_tab(i);
+                    if let Some(uid) = self.tabs.get(i).map(|t| t.uid) {
+                        self.prompt_rename_space(uid);
+                    }
+                    return;
+                }
                 let pill = hit.pill;
                 let draggable = bar.tabs.len() > 1;
                 self.select_tab(i);
@@ -3777,6 +4246,42 @@ impl App {
         if self.show_top_tools() != prev_tools {
             self.relayout();
             self.redraw();
+        }
+        if let Some(ps) = self.project_search.as_mut() {
+            let changed = ps.mouse_move(x, y);
+            let over = ps.hover.is_some();
+            if changed {
+                self.redraw();
+            }
+            self.set_cursor_icon(if over { CursorIcon::Pointer } else { CursorIcon::Default });
+            return;
+        }
+        if let Some(dlg) = self.input_dialog.as_mut() {
+            let changed = dlg.mouse_move(x, y);
+            let over = dlg.hover.is_some();
+            if changed {
+                self.redraw();
+            }
+            self.set_cursor_icon(if over { CursorIcon::Pointer } else { CursorIcon::Default });
+            return;
+        }
+        if let Some(menu) = self.context_menu.as_mut() {
+            let changed = menu.mouse_move(x, y);
+            let over = menu.hovered();
+            if changed {
+                self.redraw();
+            }
+            self.set_cursor_icon(if over { CursorIcon::Pointer } else { CursorIcon::Default });
+            return;
+        }
+        if let Some(dlg) = self.confirm.as_mut() {
+            let changed = dlg.mouse_move(x, y);
+            let over = dlg.hover.is_some();
+            if changed {
+                self.redraw();
+            }
+            self.set_cursor_icon(if over { CursorIcon::Pointer } else { CursorIcon::Default });
+            return;
         }
         if self.web_pip_interacting() && self.web_pip_mouse_move(x, y) {
             return;
@@ -4039,6 +4544,30 @@ impl App {
         if self.peek.clear() | self.hovered_chip.take().is_some() | self.url_hover.take().is_some() {
             self.redraw();
         }
+        if let Some(ps) = self.project_search.as_mut() {
+            let step = match delta {
+                MouseScrollDelta::LineDelta(_, dy) => {
+                    if dy > 0.0 {
+                        -1
+                    } else {
+                        1
+                    }
+                },
+                MouseScrollDelta::PixelDelta(pos) => {
+                    if pos.y > 0.0 {
+                        -1
+                    } else {
+                        1
+                    }
+                },
+            };
+            ps.scroll_by(step);
+            self.redraw();
+            return;
+        }
+        if self.confirm.is_some() || self.context_menu.is_some() || self.input_dialog.is_some() {
+            return;
+        }
         if let Some(p) = self.prefs.as_mut() {
             let ch = self.gfx.as_ref().map(|g| g.fonts.cell_h * 1.6).unwrap_or(24.0) as f64;
             let rows = match delta {
@@ -4289,6 +4818,7 @@ impl App {
                 theme: &self.theme,
                 scale: g.scale,
                 redact: self.cfg.stream_mode,
+                ligatures: self.cfg.ligatures && cfg!(target_os = "macos"),
             };
             self.queue.begin_frame();
             // Auto-fitted canvas cards, with free-floating panes on top. Hovering a header
@@ -4679,6 +5209,24 @@ impl App {
             if let Some(card) = self.update.whats_new.as_mut() {
                 updateglue::draw_whats_new(&mut ctx, card, (w, h), bar.height, now);
             }
+            if let Some(dlg) = self.confirm.as_mut() {
+                dlg.draw(&mut ctx, w, h);
+            }
+            if let Some(menu) = self.context_menu.as_mut() {
+                menu.draw(&mut ctx, w, h);
+            }
+            if let Some(dlg) = self.input_dialog.as_mut() {
+                dlg.draw(&mut ctx, w, h);
+            }
+            if let Some(ps) = self.project_search.as_mut() {
+                let k = crate::anim::opening(ps.opened, now);
+                let top = bar.height + 40.0 * g.scale - drop(k);
+                let mark = ctx.frame.mark();
+                ps.draw(&mut ctx, w, h, top);
+                if k < 1.0 {
+                    ctx.frame.fade_since(mark, k);
+                }
+            }
             if bar.revoke.w > 0.0 {
                 remoteglue::draw_revoke(&mut ctx, bar.revoke, revoke);
             }
@@ -4853,7 +5401,7 @@ impl ApplicationHandler<UserEvent> for App {
         // show the floating cards directly without adding an extra home screen unless
         // `MIDTERM_HOME=1` explicitly requests it.
         let force_home = std::env::var("MIDTERM_HOME").as_deref() == Ok("1");
-        if (!restored && homeglue::at_start()) || force_home {
+        if (!restored && homeglue::at_start(self.cfg.start_screen)) || force_home {
             self.new_home_tab(self.initial_cwd.clone());
         } else if !restored || self.initial_cwd.is_some() {
             self.new_tab(self.initial_cwd.clone());
@@ -4961,8 +5509,10 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             },
             UserEvent::HunkApplied(id, result) => self.hunk_applied(id, result),
+            UserEvent::Git(id, done) => self.git_done(id, *done),
             UserEvent::Branches { pane, id, list } => self.branches_loaded(pane, id, list),
             UserEvent::Files(loaded) => self.files_loaded(*loaded),
+            UserEvent::ProjectHits(id, hits) => self.project_hits(id, hits),
             UserEvent::Peek(loaded) => {
                 self.switch_to_peek(&loaded);
                 if self.peek.loaded(*loaded) {
@@ -4982,6 +5532,11 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Ports(list) => self.ports_loaded(list),
             UserEvent::Procs(snap) => self.procs_loaded(*snap),
             UserEvent::FocusPane(pane) => self.go_to_pane(pane),
+            UserEvent::QuakeToggle => {
+                if let Some(g) = &self.gfx {
+                    crate::quake::toggle_window(&g.window, self.cfg.quake_height);
+                }
+            },
             UserEvent::Picked { pane: Some(pane), folder, paths } => {
                 self.switch_to_pane(pane);
                 self.home_picked(pane, folder, paths);
@@ -5734,15 +6289,16 @@ impl App {
                         self.mouse.outside = false;
                         self.on_mouse_move(x * s, y * s);
                     },
-                    Some("click") => {
-                        // Left-click at (X, Y), in points (without moving the real cursor).
+                    Some(click @ ("click" | "rclick")) => {
+                        // Left or right click at (X, Y), in points (without moving the real cursor).
+                        let button = if click == "click" { MouseButton::Left } else { MouseButton::Right };
                         let mut n = || it.next().and_then(|n| n.parse::<f32>().ok());
                         let (Some(x), Some(y)) = (n(), n()) else { continue };
                         let s = self.gfx.as_ref().map_or(1.0, |g| g.scale);
                         self.mouse.outside = false;
                         self.on_mouse_move(x * s, y * s);
-                        self.on_mouse_button(ElementState::Pressed, MouseButton::Left);
-                        self.on_mouse_button(ElementState::Released, MouseButton::Left);
+                        self.on_mouse_button(ElementState::Pressed, button);
+                        self.on_mouse_button(ElementState::Released, button);
                     },
                     // Left-button drag from (X0, Y0) to (X1, Y1), in points.
                     Some("drag") => {
@@ -5930,7 +6486,12 @@ impl App {
                             Some("nexttab") => Action::NextTab,
                             Some("selectall") => Action::SelectAll,
                             Some("queue") => Action::QueuePrompt,
-                            _ => continue,
+                            // Any other action, by its name in `[keybindings]`.
+                            Some(name) => match crate::keybindings::parse_binding(name) {
+                                Some(crate::keybindings::Binding::Action(a)) => a,
+                                _ => continue,
+                            },
+                            None => continue,
                         };
                         self.do_action(a);
                     },

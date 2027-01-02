@@ -284,6 +284,7 @@ impl Voice {
                 if self.transcript.heard(&text, closes || last) {
                     self.last_change = Instant::now();
                     u.text = Some(self.transcript.text());
+                    vlog!("texto: {}", self.transcript.text());
                 }
                 if !text.trim().is_empty() {
                     self.quick_fails = 0;

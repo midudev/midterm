@@ -4,6 +4,7 @@
 use super::*;
 use crate::diff::DiffSet;
 use crate::diffview::{DiffView, Intent};
+use crate::gitrun::Op;
 
 /// Unique counter per load across the lifetime of the app: a load from a closed panel is never
 /// confused with one from a newly reopened panel.
@@ -396,6 +397,25 @@ impl App {
                 self.toast(crate::i18n::t(crate::i18n::S::DiffNoAgent));
             },
             Intent::ApplyHunk { file, hunk, stage } => self.apply_hunk(file, hunk, stage),
+            Intent::Git(op) => {
+                let Some((root, branch)) =
+                    self.diff.as_ref().and_then(|d| d.set.as_ref()).map(|s| (s.root.clone(), s.branch.clone()))
+                else {
+                    return;
+                };
+                let label = crate::diff::tilde(&root);
+                // A single key must not publish anything or clear the working tree.
+                let (title, body, button) = match op {
+                    Op::Push => (i18n::tf(S::ConfirmPushTitle, &[&branch]), S::ConfirmPushBody, S::DiffPushBtn),
+                    Op::Stash => (i18n::tf(S::ConfirmStashTitle, &[&label]), S::ConfirmStashBody, S::StashButton),
+                    Op::Commit(message) => return self.prompt_git_commit(root, message),
+                    op => return self.git_start(root, op),
+                };
+                let action = PendingAction::Git(root, op);
+                self.confirm =
+                    Some(ConfirmDialog::new(title, i18n::t(body).into(), i18n::t(button).into(), false, action));
+                self.redraw();
+            },
             Intent::Unfocus => {
                 if !self.diff_stop_edit() {
                     return;
@@ -438,6 +458,46 @@ impl App {
             d.applying = None;
             // Even on failure: disk contents have usually changed in the meantime.
             self.reload_diff();
+        }
+    }
+
+    /// Runs a git command in the background. `git_done` tells how it went.
+    pub(super) fn git_start(&mut self, root: PathBuf, op: Op) {
+        let id = next_gen();
+        let proxy = self.proxy.clone();
+        let started = crate::gitrun::start(root, op, move |done| {
+            let _ = proxy.send_event(UserEvent::Git(id, Box::new(done)));
+        });
+        match started {
+            Ok(()) => {
+                // No hunk can be staged or discarded meanwhile.
+                if let Some(d) = self.diff.as_mut().filter(|d| d.applying.is_none()) {
+                    d.applying = Some(id);
+                }
+                self.toast(i18n::t(S::GitRunning));
+            },
+            Err(e) => self.toast(e),
+        }
+    }
+
+    pub(super) fn git_done(&mut self, id: u64, done: crate::gitrun::Done) {
+        let open = self.switch_to_diff(id);
+        self.toast(done.message());
+        if let Some(d) = self.diff.as_mut().filter(|_| open) {
+            d.applying = None;
+            self.reload_diff();
+        }
+        match (done.op, done.result) {
+            (Op::Worktree(branch), Ok(Some(path))) => self.open_worktree(path, Some(branch)),
+            // A hook may have rejected it: the message is not lost.
+            (Op::Commit(message), Err(_)) if self.input_dialog.is_none() && self.confirm.is_none() => {
+                if let Some(root) =
+                    self.diff.as_ref().filter(|_| open).and_then(|d| d.set.as_ref()).map(|s| s.root.clone())
+                {
+                    self.prompt_git_commit(root, message);
+                }
+            },
+            _ => {},
         }
     }
 

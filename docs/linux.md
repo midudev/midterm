@@ -103,10 +103,11 @@ Al abrir la ventana, midterm busca una GPU con Vulkan mediante wgpu. Si solo enc
 | Parpadeo del cursor e indicadores de actividad | Los anima Core Animation, sin frames | Un frame por cambio. En CPU se repintan solo las baldosas afectadas. El cursor se enciende y apaga sin fundido |
 | Menús | Barra de menús | Sus atajos, con Ctrl+Mayús donde macOS lleva ⌘ (ver abajo). El resto está en la paleta (Ctrl+Mayús+P). «Acerca de» abre la página del proyecto |
 | Navegador integrado | WKWebView | No hay: los enlaces se abren en el navegador del sistema y las herramientas MCP `browser_*` no se ofrecen a los agentes |
+| Ligaduras y modo desplegable | Sí | No |
 | Dictado por voz | SFSpeechRecognizer | No hay: el botón del micrófono no aparece |
 | Avisos | UserNotifications | `notify-send`, y al pulsar el aviso se va al panel. En WSL, avisos de Windows (PowerShell) |
 | Elegir carpeta | `NSOpenPanel` | `zenity` o `kdialog` |
-| Portapapeles | `NSPasteboard` (texto, ficheros, imágenes) | Texto, por Wayland o X11 (copypasta, el de Alacritty) |
+| Portapapeles | `NSPasteboard` (texto, ficheros, imágenes) | Texto, ficheros (`text/uri-list`) e imágenes (`image/png`) vía Wayland (`wl-paste`) o X11 (`xclip`) |
 | Tiempo sin usar el equipo (control remoto) | El de toda la sesión | El de midterm: no hay una forma común de saberlo en X11, Wayland y WSLg |
 | «Reducir movimiento» | Accesibilidad de macOS | `gsettings` de GNOME |
 | Idioma del sistema | `AppleLocale` | `LC_ALL`, `LC_MESSAGES` o `LANG` y, sin ellas, el `LANG` de `/etc/default/locale` o `/etc/locale.conf` |

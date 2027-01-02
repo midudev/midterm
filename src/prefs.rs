@@ -15,9 +15,13 @@ use crate::themes;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Field {
     Language,
+    StartScreen,
+    CheckUpdates,
     Theme,
     Font,
     FontSize,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Ligatures,
     LineHeight,
     Padding,
     Cursor,
@@ -26,6 +30,12 @@ pub enum Field {
     Animations,
     Opacity,
     Blur,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    QuakeMode,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    QuakeHeight,
+    Prompt,
+    Shell,
     Scrollback,
     OptionAsAlt,
     CopyOnSelect,
@@ -34,15 +44,18 @@ pub enum Field {
     HistoryMenu,
     Autosuggest,
     FilePreview,
+    Bell,
     Notify,
     AgentNotify,
+    NotificationSound,
+    ConfirmClose,
+    ConfirmPaste,
     AgentQuotas,
     AgentTools,
     /// Only listed on macOS, the only system with a built-in browser.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     IsolatedBrowser,
     UpdateAgents,
-    CheckUpdates,
     RestoreSession,
     StreamMode,
     StreamKeys,
@@ -68,11 +81,18 @@ enum Entry {
 const ENTRIES: &[Entry] = &[
     Entry::Section(S::SecGeneral),
     Entry::Field(Field::Language),
+    Entry::Field(Field::StartScreen),
     Entry::Field(Field::CheckUpdates),
+    #[cfg(target_os = "macos")]
+    Entry::Field(Field::QuakeMode),
+    #[cfg(target_os = "macos")]
+    Entry::Field(Field::QuakeHeight),
     Entry::Section(S::SecAppearance),
     Entry::Field(Field::Theme),
     Entry::Field(Field::Font),
     Entry::Field(Field::FontSize),
+    #[cfg(target_os = "macos")]
+    Entry::Field(Field::Ligatures),
     Entry::Field(Field::LineHeight),
     Entry::Field(Field::Padding),
     Entry::Field(Field::Cursor),
@@ -82,6 +102,8 @@ const ENTRIES: &[Entry] = &[
     Entry::Field(Field::Blur),
     Entry::Field(Field::Animations),
     Entry::Section(S::SecTerminal),
+    Entry::Field(Field::Prompt),
+    Entry::Field(Field::Shell),
     Entry::Field(Field::Scrollback),
     Entry::Field(Field::OptionAsAlt),
     Entry::Field(Field::CopyOnSelect),
@@ -90,8 +112,12 @@ const ENTRIES: &[Entry] = &[
     Entry::Field(Field::HistoryMenu),
     Entry::Field(Field::Autosuggest),
     Entry::Field(Field::FilePreview),
+    Entry::Field(Field::Bell),
     Entry::Field(Field::Notify),
     Entry::Field(Field::AgentNotify),
+    Entry::Field(Field::NotificationSound),
+    Entry::Field(Field::ConfirmClose),
+    Entry::Field(Field::ConfirmPaste),
     Entry::Field(Field::AgentQuotas),
     Entry::Field(Field::AgentTools),
     #[cfg(target_os = "macos")]
@@ -124,6 +150,27 @@ const OPTION_ALT: &[(&str, S)] =
     &[("none", S::AltNone), ("left", S::AltLeft), ("right", S::AltRight), ("both", S::AltBoth)];
 const CLIPBOARD_READ: &[(&str, S)] =
     &[("ask", S::ClipboardReadAsk), ("allow", S::ClipboardReadAllow), ("deny", S::ClipboardReadDeny)];
+const PROMPTS: &[(&str, S)] = &[("midterm", S::PromptMidterm), ("shell", S::PromptShell)];
+const BELLS: &[(&str, S)] = &[("none", S::BellNone), ("visual", S::BellVisual), ("sound", S::BellSound)];
+const CONFIRM_CLOSE: &[(&str, S)] =
+    &[("never", S::ConfirmNever), ("running", S::ConfirmRunning), ("always", S::ConfirmAlways)];
+#[cfg(unix)]
+const SHELLS: &[(&str, &str)] = &[
+    ("", ""),
+    ("/bin/zsh", "zsh"),
+    ("/bin/bash", "bash"),
+    ("/opt/homebrew/bin/fish", "fish"),
+    ("/usr/bin/fish", "fish"),
+];
+#[cfg(windows)]
+const SHELLS: &[(&str, &str)] = &[
+    ("", ""),
+    ("pwsh", "PowerShell 7"),
+    ("powershell", "Windows PowerShell"),
+    ("git-bash", "Git Bash"),
+    ("cmd", "CMD"),
+    ("wsl", "WSL"),
+];
 const SCROLLBACK: &[usize] = &[1_000, 2_000, 5_000, 10_000, 20_000, 50_000, 100_000];
 const NOTIFY: &[f32] = &[3.0, 5.0, 10.0, 30.0, 60.0, f32::INFINITY];
 
@@ -131,17 +178,27 @@ impl Field {
     fn kind(self) -> Kind {
         match self {
             Field::Theme | Field::Font => Kind::List,
-            Field::FontSize | Field::LineHeight | Field::Padding | Field::Opacity | Field::StreamFontSize => {
-                Kind::Number
-            },
+            Field::FontSize
+            | Field::LineHeight
+            | Field::Padding
+            | Field::Opacity
+            | Field::QuakeHeight
+            | Field::StreamFontSize => Kind::Number,
             Field::Language
+            | Field::Prompt
+            | Field::Shell
             | Field::Cursor
             | Field::CursorColor
             | Field::Scrollback
             | Field::OptionAsAlt
             | Field::ClipboardRead
+            | Field::Bell
+            | Field::ConfirmClose
             | Field::Notify => Kind::Choice,
-            Field::CursorBlink
+            Field::StartScreen
+            | Field::Ligatures
+            | Field::QuakeMode
+            | Field::CursorBlink
             | Field::Animations
             | Field::Blur
             | Field::CopyOnSelect
@@ -150,6 +207,8 @@ impl Field {
             | Field::Autosuggest
             | Field::FilePreview
             | Field::AgentNotify
+            | Field::NotificationSound
+            | Field::ConfirmPaste
             | Field::AgentQuotas
             | Field::AgentTools
             | Field::IsolatedBrowser
@@ -165,9 +224,11 @@ impl Field {
     fn label(self) -> &'static str {
         t(match self {
             Field::Language => S::FieldLanguage,
+            Field::StartScreen => S::FieldStartScreen,
             Field::Theme => S::FieldTheme,
             Field::Font => S::FieldFont,
             Field::FontSize => S::FieldFontSize,
+            Field::Ligatures => S::FieldLigatures,
             Field::LineHeight => S::FieldLineHeight,
             Field::Padding => S::FieldPadding,
             Field::Cursor => S::FieldCursor,
@@ -176,6 +237,10 @@ impl Field {
             Field::Animations => S::FieldAnimations,
             Field::Opacity => S::FieldOpacity,
             Field::Blur => S::FieldBlur,
+            Field::QuakeMode => S::FieldQuakeMode,
+            Field::QuakeHeight => S::FieldQuakeHeight,
+            Field::Prompt => S::FieldPrompt,
+            Field::Shell => S::FieldShell,
             Field::Scrollback => S::FieldScrollback,
             Field::OptionAsAlt => S::FieldOptionAsAlt,
             Field::CopyOnSelect => S::FieldCopyOnSelect,
@@ -184,8 +249,12 @@ impl Field {
             Field::HistoryMenu => S::FieldHistoryMenu,
             Field::Autosuggest => S::FieldAutosuggest,
             Field::FilePreview => S::FieldFilePreview,
+            Field::Bell => S::FieldBell,
             Field::Notify => S::FieldNotify,
             Field::AgentNotify => S::FieldAgentNotify,
+            Field::NotificationSound => S::FieldNotificationSound,
+            Field::ConfirmClose => S::FieldConfirmClose,
+            Field::ConfirmPaste => S::FieldConfirmPaste,
             Field::AgentQuotas => S::FieldAgentQuotas,
             Field::AgentTools => S::FieldAgentTools,
             Field::IsolatedBrowser => S::FieldIsolatedBrowser,
@@ -202,9 +271,11 @@ impl Field {
     fn help(self) -> &'static str {
         t(match self {
             Field::Language => S::HelpLanguage,
+            Field::StartScreen => S::HelpStartScreen,
             Field::Theme => S::HelpTheme,
             Field::Font => S::HelpFont,
             Field::FontSize => S::HelpFontSize,
+            Field::Ligatures => S::HelpLigatures,
             Field::LineHeight => S::HelpLineHeight,
             Field::Padding => S::HelpPadding,
             Field::Cursor => S::HelpCursor,
@@ -213,6 +284,10 @@ impl Field {
             Field::Animations => S::HelpAnimations,
             Field::Opacity => S::HelpOpacity,
             Field::Blur => S::HelpBlur,
+            Field::QuakeMode => S::HelpQuakeMode,
+            Field::QuakeHeight => S::HelpQuakeHeight,
+            Field::Prompt => S::HelpPrompt,
+            Field::Shell => S::HelpShell,
             Field::Scrollback => S::HelpScrollback,
             Field::OptionAsAlt => S::HelpOptionAsAlt,
             Field::CopyOnSelect => S::HelpCopyOnSelect,
@@ -221,8 +296,12 @@ impl Field {
             Field::HistoryMenu => S::HelpHistoryMenu,
             Field::Autosuggest => S::HelpAutosuggest,
             Field::FilePreview => S::HelpFilePreview,
+            Field::Bell => S::HelpBell,
             Field::Notify => S::HelpNotify,
             Field::AgentNotify => S::HelpAgentNotify,
+            Field::NotificationSound => S::HelpNotificationSound,
+            Field::ConfirmClose => S::HelpConfirmClose,
+            Field::ConfirmPaste => S::HelpConfirmPaste,
             Field::AgentQuotas => S::HelpAgentQuotas,
             Field::AgentTools => S::HelpAgentTools,
             Field::IsolatedBrowser => S::HelpIsolatedBrowser,
@@ -250,6 +329,7 @@ fn number_spec(f: Field) -> (f32, f32, f32) {
         Field::FontSize | Field::StreamFontSize => (6.0, 72.0, 1.0),
         Field::LineHeight => (0.8, 2.0, 0.05),
         Field::Padding => (config::MIN_PADDING, 40.0, 1.0),
+        Field::QuakeHeight => (0.2, 0.95, 0.05),
         _ => (0.3, 1.0, 0.05),
     }
 }
@@ -260,6 +340,7 @@ fn number_get(cfg: &Config, f: Field) -> f32 {
         Field::StreamFontSize => cfg.stream_font_size,
         Field::LineHeight => cfg.line_height,
         Field::Padding => cfg.padding,
+        Field::QuakeHeight => cfg.quake_height,
         _ => cfg.background_opacity,
     }
 }
@@ -270,12 +351,16 @@ fn number_set(cfg: &mut Config, f: Field, v: f32) {
         Field::StreamFontSize => cfg.stream_font_size = v,
         Field::LineHeight => cfg.line_height = v,
         Field::Padding => cfg.padding = v,
+        Field::QuakeHeight => cfg.quake_height = v,
         _ => cfg.background_opacity = v,
     }
 }
 
 fn toggle(cfg: &mut Config, f: Field) -> &mut bool {
     match f {
+        Field::StartScreen => &mut cfg.start_screen,
+        Field::Ligatures => &mut cfg.ligatures,
+        Field::QuakeMode => &mut cfg.quake_mode,
         Field::CursorBlink => &mut cfg.cursor_blink,
         Field::Animations => &mut cfg.animations,
         Field::Blur => &mut cfg.background_blur,
@@ -284,6 +369,8 @@ fn toggle(cfg: &mut Config, f: Field) -> &mut bool {
         Field::Autosuggest => &mut cfg.autosuggest,
         Field::FilePreview => &mut cfg.file_preview,
         Field::AgentNotify => &mut cfg.agent_notifications,
+        Field::NotificationSound => &mut cfg.notification_sound,
+        Field::ConfirmPaste => &mut cfg.confirm_multiline_paste,
         Field::AgentQuotas => &mut cfg.agent_quotas,
         Field::AgentTools => &mut cfg.agent_tools,
         Field::IsolatedBrowser => &mut cfg.isolated_browser,
@@ -298,6 +385,9 @@ fn toggle(cfg: &mut Config, f: Field) -> &mut bool {
 
 fn toggle_get(cfg: &Config, f: Field) -> bool {
     match f {
+        Field::StartScreen => cfg.start_screen,
+        Field::Ligatures => cfg.ligatures,
+        Field::QuakeMode => cfg.quake_mode,
         Field::CursorBlink => cfg.cursor_blink,
         Field::Animations => cfg.animations,
         Field::Blur => cfg.background_blur,
@@ -306,6 +396,8 @@ fn toggle_get(cfg: &Config, f: Field) -> bool {
         Field::Autosuggest => cfg.autosuggest,
         Field::FilePreview => cfg.file_preview,
         Field::AgentNotify => cfg.agent_notifications,
+        Field::NotificationSound => cfg.notification_sound,
+        Field::ConfirmPaste => cfg.confirm_multiline_paste,
         Field::AgentQuotas => cfg.agent_quotas,
         Field::AgentTools => cfg.agent_tools,
         Field::IsolatedBrowser => cfg.isolated_browser,
@@ -385,6 +477,30 @@ fn value_label(cfg: &Config, f: Field) -> String {
         Field::LineHeight => format!("{:.2}", cfg.line_height),
         Field::Padding => format!("{} pt", fmt_num(cfg.padding)),
         Field::Opacity => format!("{} %", (cfg.background_opacity * 100.0).round()),
+        Field::QuakeHeight => format!("{} %", (cfg.quake_height * 100.0).round()),
+        Field::Prompt => PROMPTS
+            .iter()
+            .find(|(id, _)| *id == cfg.prompt)
+            .map(|(_, l)| t(*l).to_string())
+            .unwrap_or_else(|| t(S::PromptMidterm).into()),
+        Field::Shell => match cfg.shell.as_deref().filter(|s| !s.is_empty()) {
+            None => t(S::ShellDefault).into(),
+            Some(s) => SHELLS
+                .iter()
+                .find(|(id, _)| *id == s)
+                .map(|(_, label)| (*label).to_string())
+                .unwrap_or_else(|| s.rsplit(['/', '\\']).next().unwrap_or(s).to_string()),
+        },
+        Field::Bell => BELLS
+            .iter()
+            .find(|(id, _)| *id == cfg.bell)
+            .map(|(_, l)| t(*l).to_string())
+            .unwrap_or_else(|| t(S::BellNone).into()),
+        Field::ConfirmClose => CONFIRM_CLOSE
+            .iter()
+            .find(|(id, _)| *id == cfg.confirm_close)
+            .map(|(_, l)| t(*l).to_string())
+            .unwrap_or_else(|| t(S::ConfirmNever).into()),
         Field::Cursor => CURSORS
             .iter()
             .find(|(id, _)| matches!((cfg.cursor_style.as_str(), *id), (a, b) if a == b || (a == "bar" && b == "beam")))
@@ -407,7 +523,10 @@ fn value_label(cfg: &Config, f: Field) -> String {
         Field::Scrollback => fmt_lines(cfg.scrollback),
         Field::Notify if cfg.notify_after_secs.is_infinite() => t(S::NotifyNever).into(),
         Field::Notify => tf(S::NotifyAfter, &[&fmt_num(cfg.notify_after_secs)]),
-        Field::CursorBlink
+        Field::StartScreen
+        | Field::Ligatures
+        | Field::QuakeMode
+        | Field::CursorBlink
         | Field::Animations
         | Field::Blur
         | Field::CopyOnSelect
@@ -416,6 +535,8 @@ fn value_label(cfg: &Config, f: Field) -> String {
         | Field::Autosuggest
         | Field::FilePreview
         | Field::AgentNotify
+        | Field::NotificationSound
+        | Field::ConfirmPaste
         | Field::AgentQuotas
         | Field::AgentTools
         | Field::IsolatedBrowser
@@ -431,9 +552,7 @@ fn value_label(cfg: &Config, f: Field) -> String {
 /// Options for a list field: (value, display label).
 fn list_options(f: Field, fonts: &[String]) -> Vec<(String, String)> {
     match f {
-        Field::Theme => {
-            themes::THEMES.iter().map(|(id, l)| (id.to_string(), themes::display(id, l).to_string())).collect()
-        },
+        Field::Theme => themes::all_entries(),
         _ => {
             fonts.iter().map(|n| (n.clone(), if n == "Hack" { tf(S::FontBundled, &[n]) } else { n.clone() })).collect()
         },
@@ -470,6 +589,29 @@ fn adjust(cfg: &mut Config, f: Field, delta: i32, fonts: &[String], wrap: bool) 
             Field::Language => {
                 let i = Lang::ALL.iter().position(|(l, _, _)| *l == Lang::from_id(&cfg.language)).unwrap_or(0);
                 cfg.language = Lang::ALL[step(i, delta, Lang::ALL.len(), true)].1.into();
+            },
+            Field::Prompt => {
+                let i = PROMPTS.iter().position(|(id, _)| *id == cfg.prompt).unwrap_or(0);
+                cfg.prompt = PROMPTS[step(i, delta, PROMPTS.len(), true)].0.into();
+            },
+            Field::Shell => {
+                let cur = cfg.shell.as_deref().unwrap_or("");
+                let avail: Vec<&str> = SHELLS
+                    .iter()
+                    .map(|(id, _)| *id)
+                    .filter(|id| id.is_empty() || cfg!(windows) || std::path::Path::new(id).exists())
+                    .collect();
+                let i = avail.iter().position(|id| *id == cur).unwrap_or(0);
+                let next = avail[step(i, delta, avail.len(), true)];
+                cfg.shell = (!next.is_empty()).then(|| next.to_string());
+            },
+            Field::Bell => {
+                let i = BELLS.iter().position(|(id, _)| *id == cfg.bell).unwrap_or(0);
+                cfg.bell = BELLS[step(i, delta, BELLS.len(), true)].0.into();
+            },
+            Field::ConfirmClose => {
+                let i = CONFIRM_CLOSE.iter().position(|(id, _)| *id == cfg.confirm_close).unwrap_or(0);
+                cfg.confirm_close = CONFIRM_CLOSE[step(i, delta, CONFIRM_CLOSE.len(), true)].0.into();
             },
             Field::Cursor => {
                 let i = CURSORS.iter().position(|(id, _)| *id == cfg.cursor_style).unwrap_or(0);
@@ -550,12 +692,25 @@ pub fn changed_keys(old: &Config, new: &Config) -> Vec<(&'static str, String)> {
         ("line_height", old.line_height, new.line_height),
         ("padding", old.padding, new.padding),
         ("background_opacity", old.background_opacity, new.background_opacity),
+        ("quake_height", old.quake_height, new.quake_height),
         ("notify_after_secs", old.notify_after_secs, new.notify_after_secs),
         ("stream_font_size", old.stream_font_size, new.stream_font_size),
     ] {
         if a != b {
             out.push((key, toml_float(b)));
         }
+    }
+    if old.prompt != new.prompt {
+        out.push(("prompt", toml_str(&new.prompt)));
+    }
+    if old.shell != new.shell {
+        out.push(("shell", toml_str(new.shell.as_deref().unwrap_or(""))));
+    }
+    if old.bell != new.bell {
+        out.push(("bell", toml_str(&new.bell)));
+    }
+    if old.confirm_close != new.confirm_close {
+        out.push(("confirm_close", toml_str(&new.confirm_close)));
     }
     if old.cursor_style != new.cursor_style {
         out.push(("cursor_style", toml_str(&new.cursor_style)));
@@ -573,6 +728,9 @@ pub fn changed_keys(old: &Config, new: &Config) -> Vec<(&'static str, String)> {
         out.push(("scrollback", new.scrollback.to_string()));
     }
     for (key, a, b) in [
+        ("start_screen", old.start_screen, new.start_screen),
+        ("ligatures", old.ligatures, new.ligatures),
+        ("quake_mode", old.quake_mode, new.quake_mode),
         ("cursor_blink", old.cursor_blink, new.cursor_blink),
         ("animations", old.animations, new.animations),
         ("background_blur", old.background_blur, new.background_blur),
@@ -581,6 +739,8 @@ pub fn changed_keys(old: &Config, new: &Config) -> Vec<(&'static str, String)> {
         ("autosuggest", old.autosuggest, new.autosuggest),
         ("file_preview", old.file_preview, new.file_preview),
         ("agent_notifications", old.agent_notifications, new.agent_notifications),
+        ("notification_sound", old.notification_sound, new.notification_sound),
+        ("confirm_multiline_paste", old.confirm_multiline_paste, new.confirm_multiline_paste),
         ("agent_quotas", old.agent_quotas, new.agent_quotas),
         ("agent_tools", old.agent_tools, new.agent_tools),
         ("isolated_browser", old.isolated_browser, new.isolated_browser),

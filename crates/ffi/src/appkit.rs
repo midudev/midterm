@@ -115,3 +115,147 @@ impl Drop for Awake {
         }
     }
 }
+
+extern "C" {
+    fn NSBeep();
+}
+
+/// Plays the system alert sound.
+pub fn beep() {
+    // SAFETY: `NSBeep` is a standard AppKit C function with no arguments.
+    unsafe { NSBeep() };
+}
+
+/// Positions `ns_window` flush at the top edge of the active screen at `height_frac` of its visible
+/// height (Quake/dropdown mode) and toggles between frontmost and hidden.
+pub fn toggle_quake_window(ns_window: &NSWindow, height_frac: f32) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    if app.isActive() && ns_window.isVisible() && !ns_window.isMiniaturized() {
+        app.hide(None);
+        return;
+    }
+    // Position across the top of the current screen's visible frame (below the menu bar).
+    // SAFETY: `NSScreen.mainScreen` and `visibleFrame` are standard AppKit main-thread queries.
+    unsafe {
+        let screen: Option<Retained<AnyObject>> = msg_send![objc2::class!(NSScreen), mainScreen];
+        if let Some(screen) = screen {
+            let vf: NSRect = msg_send![&*screen, visibleFrame];
+            let h = (vf.size.height * (height_frac.clamp(0.2, 0.95) as f64)).round();
+            let frame = NSRect {
+                origin: NSPoint { x: vf.origin.x, y: vf.origin.y + vf.size.height - h },
+                size: NSSize { width: vf.size.width, height: h },
+            };
+            ns_window.setFrame_display(frame, true);
+        }
+    }
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+    ns_window.makeKeyAndOrderFront(None);
+}
+
+// ── Global Hotkey (Carbon HIToolbox, no Accessibility permission required) ──
+
+#[link(name = "Carbon", kind = "framework")]
+extern "C" {
+    fn GetApplicationEventTarget() -> *mut std::ffi::c_void;
+    fn InstallEventHandler(
+        target: *mut std::ffi::c_void,
+        handler: extern "C" fn(*mut std::ffi::c_void, *mut std::ffi::c_void, *mut std::ffi::c_void) -> i32,
+        num_types: u32,
+        list: *const EventTypeSpec,
+        user_data: *mut std::ffi::c_void,
+        out_ref: *mut *mut std::ffi::c_void,
+    ) -> i32;
+    fn RegisterEventHotKey(
+        keycode: u32,
+        modifiers: u32,
+        id: EventHotKeyId,
+        target: *mut std::ffi::c_void,
+        options: u32,
+        out_ref: *mut *mut std::ffi::c_void,
+    ) -> i32;
+    fn UnregisterEventHotKey(hotkey: *mut std::ffi::c_void) -> i32;
+}
+
+#[repr(C)]
+struct EventTypeSpec {
+    event_class: u32,
+    event_kind: u32,
+}
+
+#[repr(C)]
+struct EventHotKeyId {
+    signature: u32,
+    id: u32,
+}
+
+static HOTKEY_CB: std::sync::Mutex<Option<Box<dyn Fn() + Send + 'static>>> = std::sync::Mutex::new(None);
+static HOTKEY_HANDLER_INSTALLED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+extern "C" fn hotkey_handler(
+    _next: *mut std::ffi::c_void,
+    _event: *mut std::ffi::c_void,
+    _user: *mut std::ffi::c_void,
+) -> i32 {
+    if let Ok(guard) = HOTKEY_CB.lock() {
+        if let Some(cb) = guard.as_ref() {
+            cb();
+        }
+    }
+    0
+}
+
+/// Active global hotkey registration; unregisters automatically when dropped.
+pub struct GlobalHotKey {
+    handle: *mut std::ffi::c_void,
+}
+
+impl GlobalHotKey {
+    /// Registers a system-wide macOS hotkey using Carbon virtual keycode and modifier mask
+    /// (`cmdKey=256, shiftKey=512, optionKey=2048, controlKey=4096`).
+    pub fn register(keycode: u32, modifiers: u32, on_press: impl Fn() + Send + 'static) -> Option<Self> {
+        // kEventClassKeyboard = 'keyb', kEventHotKeyPressed = 5
+        const KEYB: u32 = u32::from_be_bytes(*b"keyb");
+        const PRESSED: u32 = 5;
+        const SIG: u32 = u32::from_be_bytes(*b"MTRM");
+
+        if let Ok(mut cb) = HOTKEY_CB.lock() {
+            *cb = Some(Box::new(on_press));
+        }
+        // SAFETY: `GetApplicationEventTarget`, `InstallEventHandler`, and `RegisterEventHotKey`
+        // are standard Carbon HIToolbox functions called on the main thread.
+        unsafe {
+            let target = GetApplicationEventTarget();
+            HOTKEY_HANDLER_INSTALLED.get_or_init(|| {
+                let spec = EventTypeSpec { event_class: KEYB, event_kind: PRESSED };
+                let mut handler_ref: *mut std::ffi::c_void = std::ptr::null_mut();
+                let _ = InstallEventHandler(target, hotkey_handler, 1, &spec, std::ptr::null_mut(), &mut handler_ref);
+            });
+            let mut handle: *mut std::ffi::c_void = std::ptr::null_mut();
+            let id = EventHotKeyId { signature: SIG, id: 1 };
+            let status = RegisterEventHotKey(keycode, modifiers, id, target, 0, &mut handle);
+            if status == 0 && !handle.is_null() {
+                Some(Self { handle })
+            } else {
+                None
+            }
+        }
+    }
+}
+
+impl Drop for GlobalHotKey {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            // SAFETY: `self.handle` was returned by `RegisterEventHotKey` and is unregistered once.
+            unsafe {
+                let _ = UnregisterEventHotKey(self.handle);
+            }
+            self.handle = std::ptr::null_mut();
+        }
+    }
+}

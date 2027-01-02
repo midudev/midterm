@@ -396,6 +396,15 @@ impl Sidebar {
         self.tree.root()
     }
 
+    /// Returns `(path, is_dir)` for a right-click inside the file tree.
+    pub fn tree_item_at(&self, x: f32, y: f32) -> Option<(PathBuf, bool)> {
+        if self.files_shown() {
+            self.tree.item_at(x, y)
+        } else {
+            None
+        }
+    }
+
     fn tree_intent(&mut self, a: tree::Act) -> Intent {
         match a {
             tree::Act::None => Intent::None,

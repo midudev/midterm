@@ -37,9 +37,45 @@ pub fn word_edit(key: &Key, mods: ModifiersState, mode: TermMode, agent: bool) -
     }
 }
 
+/// Key event type for Kitty keyboard protocol (`REPORT_EVENT_TYPES`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyEventKind {
+    Press,
+    Repeat,
+    Release,
+}
+
 /// `key`: logical key; `plain`: key without modifiers (for Ctrl/Alt + letter);
 /// `text`: text produced by the keypress (with Option already composed if not Meta).
+#[cfg(test)]
 pub fn key_bytes(key: &Key, plain: &Key, text: Option<&str>, m: KeyMods, mode: TermMode) -> Option<Vec<u8>> {
+    key_bytes_event(key, plain, text, m, mode, KeyEventKind::Press)
+}
+
+/// Encodes a key event into PTY bytes, honoring the Kitty keyboard protocol (`CSI u`) when enabled
+/// by the running application (`DISAMBIGUATE_ESC_CODES`, `REPORT_ALL_KEYS_AS_ESC`,
+/// `REPORT_EVENT_TYPES`, `REPORT_ASSOCIATED_TEXT`).
+pub fn key_bytes_event(
+    key: &Key,
+    plain: &Key,
+    text: Option<&str>,
+    m: KeyMods,
+    mode: TermMode,
+    kind: KeyEventKind,
+) -> Option<Vec<u8>> {
+    let kitty = mode.intersects(TermMode::DISAMBIGUATE_ESC_CODES | TermMode::REPORT_ALL_KEYS_AS_ESC);
+    if kind == KeyEventKind::Release {
+        if !(kitty && mode.contains(TermMode::REPORT_EVENT_TYPES)) {
+            return None;
+        }
+        return kitty_key_bytes(key, plain, None, m, mode, kind);
+    }
+    if kitty {
+        if let Some(b) = kitty_key_bytes(key, plain, text, m, mode, kind) {
+            return Some(b);
+        }
+    }
+
     if let Key::Named(named) = key {
         if let Some(b) = named_key(*named, m, mode) {
             return Some(b);
@@ -78,6 +114,105 @@ pub fn key_bytes(key: &Key, plain: &Key, text: Option<&str>, m: KeyMods, mode: T
         return None;
     }
     Some(t.as_bytes().to_vec())
+}
+
+/// Kitty keyboard protocol: only what would be ambiguous in the old encoding becomes an escape
+/// sequence (`CSI … u`), or every key with `REPORT_ALL_KEYS_AS_ESC`. Returns `None` for what is
+/// still sent the old way.
+fn kitty_key_bytes(
+    key: &Key,
+    plain: &Key,
+    text: Option<&str>,
+    m: KeyMods,
+    mode: TermMode,
+    kind: KeyEventKind,
+) -> Option<Vec<u8>> {
+    let all = mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC);
+    let release = kind == KeyEventKind::Release;
+    // Without event types, a repeat is one more press.
+    let event = match kind {
+        KeyEventKind::Repeat if mode.contains(TermMode::REPORT_EVENT_TYPES) => 2,
+        KeyEventKind::Release => 3,
+        _ => 1,
+    };
+    let p = m.param();
+    if let Key::Named(named) = key {
+        if let Some(seq) = kitty_named_key(*named, p, event) {
+            return Some(seq);
+        }
+    }
+    let (code, escape) = match (key, plain) {
+        (Key::Named(NamedKey::Escape), _) => (27, true),
+        // So that the shell still works if a program leaves the mode on, these three keep their
+        // usual byte, and therefore cannot tell when they are released.
+        (Key::Named(NamedKey::Enter), _) => (13, p > 1 && !release),
+        (Key::Named(NamedKey::Tab), _) => (9, p > 1 && !release),
+        (Key::Named(NamedKey::Backspace), _) => (127, p > 1 && !release),
+        (Key::Named(NamedKey::Space), _) => (32, m.ctrl || m.meta || release),
+        (_, Key::Character(s)) | (Key::Character(s), _) => {
+            let c = s.chars().next()?;
+            (c.to_lowercase().next().unwrap_or(c) as u32, m.ctrl || m.meta || release)
+        },
+        _ => return None,
+    };
+    if !all && !escape {
+        return None;
+    }
+    let text = text.filter(|_| mode.contains(TermMode::REPORT_ASSOCIATED_TEXT) && !release);
+    Some(csi_u(code, p, event, text.unwrap_or_default()))
+}
+
+fn csi_u(code: u32, mods: u8, event: u8, text: &str) -> Vec<u8> {
+    let text: Vec<String> = text.chars().filter(|c| !c.is_control()).map(|c| (c as u32).to_string()).collect();
+    let mut s = format!("\x1b[{code}");
+    if event > 1 {
+        s += &format!(";{mods}:{event}");
+    } else if mods > 1 || !text.is_empty() {
+        s += &format!(";{mods}");
+    }
+    if !text.is_empty() {
+        s += &format!(";{}", text.join(":"));
+    }
+    s.push('u');
+    s.into_bytes()
+}
+
+/// Arrows, editing, and function keys: the usual sequences, with the event if it is not a press.
+fn kitty_named_key(k: NamedKey, mods: u8, event: u8) -> Option<Vec<u8>> {
+    let suffix = |base: u8, tail: char| {
+        match (base, mods, event) {
+            (1, 1, 1) => format!("\x1b[{tail}"),
+            (_, 1, 1) => format!("\x1b[{base}{tail}"),
+            (_, _, 1) => format!("\x1b[{base};{mods}{tail}"),
+            _ => format!("\x1b[{base};{mods}:{event}{tail}"),
+        }
+        .into_bytes()
+    };
+    Some(match k {
+        NamedKey::ArrowUp => suffix(1, 'A'),
+        NamedKey::ArrowDown => suffix(1, 'B'),
+        NamedKey::ArrowRight => suffix(1, 'C'),
+        NamedKey::ArrowLeft => suffix(1, 'D'),
+        NamedKey::Home => suffix(1, 'H'),
+        NamedKey::End => suffix(1, 'F'),
+        NamedKey::Insert => suffix(2, '~'),
+        NamedKey::Delete => suffix(3, '~'),
+        NamedKey::PageUp => suffix(5, '~'),
+        NamedKey::PageDown => suffix(6, '~'),
+        NamedKey::F1 => suffix(1, 'P'),
+        NamedKey::F2 => suffix(1, 'Q'),
+        NamedKey::F3 => suffix(13, '~'),
+        NamedKey::F4 => suffix(1, 'S'),
+        NamedKey::F5 => suffix(15, '~'),
+        NamedKey::F6 => suffix(17, '~'),
+        NamedKey::F7 => suffix(18, '~'),
+        NamedKey::F8 => suffix(19, '~'),
+        NamedKey::F9 => suffix(20, '~'),
+        NamedKey::F10 => suffix(21, '~'),
+        NamedKey::F11 => suffix(23, '~'),
+        NamedKey::F12 => suffix(24, '~'),
+        _ => return None,
+    })
 }
 
 fn ctrl_char(c: char) -> Option<u8> {
@@ -379,5 +514,58 @@ mod tests {
         assert_eq!(one_line("cargo test\n"), "cargo test");
         assert_eq!(one_line("\r\none\r\ntwo\nthree\t4\x1b"), "one two three 4 ");
         assert_eq!(one_line(" ñandú 👍 "), " ñandú 👍 ");
+    }
+
+    #[test]
+    fn kitty_protocol() {
+        let (dis, all, text) =
+            (TermMode::DISAMBIGUATE_ESC_CODES, TermMode::REPORT_ALL_KEYS_AS_ESC, TermMode::REPORT_ASSOCIATED_TEXT);
+        let events = dis | TermMode::REPORT_EVENT_TYPES;
+        let none = KeyMods::default();
+        let (ctrl, shift) = (KeyMods { ctrl: true, ..none }, KeyMods { shift: true, ..none });
+        let named = |k: NamedKey, m, mode, kind| {
+            let typed = (k == NamedKey::Space).then_some(" ");
+            let bytes = key_bytes_event(&Key::Named(k), &Key::Named(k), typed, m, mode, kind);
+            String::from_utf8(bytes.unwrap_or_default()).unwrap()
+        };
+        let letter = |c: &str, m, mode, kind| {
+            let bytes = key_bytes_event(&ch(c), &ch(&c.to_lowercase()), Some(c), m, mode, kind);
+            String::from_utf8(bytes.unwrap_or_default()).unwrap()
+        };
+        use KeyEventKind::{Press, Release, Repeat};
+        use NamedKey::{ArrowUp, Backspace, Enter, Escape, Space, Tab, F1, F5};
+
+        // What collides in the old encoding stops colliding. The rest stays the same.
+        assert_eq!(letter("i", ctrl, dis, Press), "\x1b[105;5u");
+        assert_eq!(named(Tab, none, dis, Press), "\t");
+        assert_eq!(named(Escape, none, dis, Press), "\x1b[27u");
+        assert_eq!(named(Enter, none, dis, Press), "\r");
+        assert_eq!(named(Enter, shift, dis, Press), "\x1b[13;2u");
+        assert_eq!(named(Enter, ctrl, dis, Press), "\x1b[13;5u");
+        assert_eq!(letter("A", shift, dis, Press), "A");
+        assert_eq!(named(Space, shift, dis, Press), " ");
+        assert_eq!(named(Space, ctrl, dis, Press), "\x1b[32;5u");
+        assert_eq!(named(ArrowUp, none, dis | TermMode::APP_CURSOR, Press), "\x1b[A");
+        assert_eq!(named(ArrowUp, ctrl, dis, Press), "\x1b[1;5A");
+        assert_eq!(named(F1, none, dis, Press), "\x1b[P");
+        assert_eq!(named(F5, shift, dis, Press), "\x1b[15;2~");
+
+        // Repeats and releases only if asked for. Held text is still text.
+        assert_eq!(letter("a", none, dis, Release), "");
+        assert_eq!(named(ArrowUp, none, dis, Repeat), "\x1b[A");
+        assert_eq!(letter("a", none, events, Repeat), "a");
+        assert_eq!(letter("a", ctrl, events, Repeat), "\x1b[97;5:2u");
+        assert_eq!(letter("a", none, events, Release), "\x1b[97;1:3u");
+        assert_eq!(named(ArrowUp, none, events, Release), "\x1b[1;1:3A");
+        // Enter would reach the shell that started the program as garbage.
+        for key in [Enter, Tab, Backspace] {
+            assert_eq!(named(key, none, events, Release), "");
+            assert_eq!(named(key, shift, events, Release), "");
+        }
+        assert_eq!(named(Enter, none, events | all, Release), "\x1b[13;1:3u");
+
+        assert_eq!(letter("a", none, dis | all, Press), "\x1b[97u");
+        assert_eq!(letter("A", shift, dis | all | text, Press), "\x1b[97;2;65u");
+        assert_eq!(named(Enter, none, dis | all | text, Press), "\x1b[13u");
     }
 }

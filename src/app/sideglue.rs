@@ -313,6 +313,12 @@ impl App {
                 self.sidebar.press(x, y, cmd)
             },
             MouseButton::Middle => self.sidebar.middle_press(x, y),
+            MouseButton::Right => {
+                if let Some((path, is_dir)) = self.sidebar.tree_item_at(x, y) {
+                    self.open_tree_context_menu(path, is_dir, x, y);
+                }
+                return true;
+            },
             _ => return true,
         };
         if self.sidebar.focused {

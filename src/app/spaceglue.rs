@@ -100,7 +100,9 @@ impl App {
         }
 
         let empty = i18n::t(S::SpaceEmpty);
-        let (icons, label) = summarize_space(agents, has_terminal, projects, fallback_icon, fallback_label, empty);
+        let (icons, auto_label) = summarize_space(agents, has_terminal, projects, fallback_icon, fallback_label, empty);
+        let base_label = t.custom_name.clone().unwrap_or(auto_label);
+        let label = if t.broadcast { format!("⇄ {base_label}") } else { base_label };
         Some(TabInfo { key: t.uid, label, active: i == self.active, activity: t.activity, status, icons })
     }
 
@@ -109,7 +111,7 @@ impl App {
         let cwd = cwd.or_else(|| self.term_pane().and_then(|p| p.cwd()));
         let dims = self.content_rect().map(|r| self.dims_for(r)).unwrap_or(Dims { cols: 80, rows: 24 });
         let Some(id) = self.spawn_pane(cwd, dims) else { return };
-        if homeglue::at_start() {
+        if homeglue::at_start(self.cfg.start_screen) {
             self.attach_home(id);
         }
         self.animate_space(self.tabs.len());

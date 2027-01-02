@@ -16,6 +16,8 @@
 //!   (`diff.submodule`).
 //!
 //! Reads also have a timeout (`read`).
+//!
+//! What the user orders (commit, push, worktrees…) is in `gitrun`.
 
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -58,7 +60,7 @@ pub(crate) fn command(bin: &str, dir: &Path, args: &[&str]) -> Result<Command, S
 fn filters_in(args: &[&str]) -> Option<bool> {
     // Everything after `--` is a path: a file might be named `apply`.
     let args = args.split(|a| *a == "--").next().unwrap_or_default();
-    let reads = args.iter().any(|a| matches!(*a, "status" | "diff" | "add" | "apply"));
+    let reads = args.iter().any(|a| matches!(*a, "status" | "diff" | "add" | "apply" | "reset"));
     reads.then(|| args.contains(&"apply") && !args.contains(&"--cached"))
 }
 
@@ -69,6 +71,11 @@ pub(crate) fn read(cmd: &mut Command, input: Option<Vec<u8>>) -> Result<Output, 
         std::io::ErrorKind::TimedOut => t(S::GitTimeout).into(),
         _ => format!("git: {e}"),
     })
+}
+
+/// Does the repo define any filter disabled here? See `filtered`.
+pub(crate) fn has_filters(bin: &str, dir: &Path) -> Result<bool, String> {
+    repo_filters(bin, dir, keys(false)).map(|off| !off.is_empty())
 }
 
 /// Does `path` go through a filter disabled here? What would be shown (or staged in the index)

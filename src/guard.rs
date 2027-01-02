@@ -385,6 +385,17 @@ mod tests {
         term
     }
 
+    /// The scanner writes this when a command ends (`KEYBOARD_RESET`).
+    #[test]
+    fn a_finished_command_leaves_no_keyboard_mode() {
+        use alacritty_terminal::term::TermMode;
+        for set in ["\x1b[>1u", "\x1b[>1u\x1b[>31u", "\x1b[=5u", "\x1b[>1u\x1b[=3;2u"] {
+            assert!(run(&[set.as_bytes()]).mode().intersects(TermMode::KITTY_KEYBOARD_PROTOCOL), "{set:?}");
+            let term = run(&[set.as_bytes(), b"\x1b[<99u\x1b[=0u"]);
+            assert!(!term.mode().intersects(TermMode::KITTY_KEYBOARD_PROTOCOL), "{set:?}");
+        }
+    }
+
     #[test]
     fn a_cell_keeps_a_bounded_number_of_marks() {
         // Repeated via REP, typed directly, and returning to the same cell from another.

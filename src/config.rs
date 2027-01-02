@@ -1,5 +1,6 @@
 //! Configuration (TOML) and themes.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -86,7 +87,39 @@ pub struct Config {
     pub stream_keys: bool,
     /// Text size in stream mode, in points (replaces `font_size`).
     pub stream_font_size: f32,
+    /// Show the agent start screen on startup and new spaces; false opens a plain shell directly.
+    pub start_screen: bool,
+    /// Enable OpenType programming font ligatures (`->`, `=>`, `!=`, `===`…) when the font supports them.
+    pub ligatures: bool,
+    /// Terminal bell behavior: "none", "visual", or "sound".
+    pub bell: String,
+    /// Play system notification sound for desktop notifications.
+    pub notification_sound: bool,
+    /// Confirm before closing panes/tabs/windows: "never", "running", or "always".
+    pub confirm_close: String,
+    /// Ask confirmation before pasting multiple lines when bracketed paste is inactive.
+    pub confirm_multiline_paste: bool,
+    /// Global dropdown (Quake-style) window mode toggled by `quake_hotkey`.
+    pub quake_mode: bool,
+    /// Global hotkey to show/hide Midterm when `quake_mode = true` (e.g. "ctrl+`" or "alt+space").
+    pub quake_hotkey: String,
+    /// Screen height fraction (0.20–0.95) when `quake_mode = true`.
+    pub quake_height: f32,
+    /// Custom keybindings: `"cmd+shift+d" = "split_right"` (or `"none"` to unbind).
+    pub keybindings: BTreeMap<String, String>,
+    /// Reusable command/prompt snippets accessible from the command palette (`⌘P`).
+    pub snippets: Vec<Snippet>,
     pub colors: ColorOverrides,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Snippet {
+    pub name: String,
+    pub command: String,
+    pub description: Option<String>,
+    /// When true, executes immediately (appends Enter); when false, inserts without running.
+    pub run: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -150,6 +183,17 @@ impl Default for Config {
             stream_mode: false,
             stream_keys: true,
             stream_font_size: 18.0,
+            start_screen: true,
+            ligatures: true,
+            bell: "none".into(),
+            notification_sound: true,
+            confirm_close: "never".into(),
+            confirm_multiline_paste: true,
+            quake_mode: false,
+            quake_hotkey: "ctrl+`".into(),
+            quake_height: 0.45,
+            keybindings: BTreeMap::new(),
+            snippets: Vec::new(),
             colors: ColorOverrides::default(),
         }
     }
@@ -192,8 +236,29 @@ background_blur = false   # macOS: blur behind the window (with opacity < 1)
 stream_mode = false       # mask recognized secret patterns, enlarge text and show keystrokes according to stream_keys
 stream_keys = true        # with stream_mode: show the keys you press at the bottom of the window
 stream_font_size = 18.0   # text size while stream_mode is on
+start_screen = true       # show agent launcher on launch and new spaces; false opens a shell directly
+ligatures = true          # font ligatures (->, =>, !=, ===) when supported by the chosen font
+bell = "none"             # "none" | "visual" | "sound"
+notification_sound = true # play sound in desktop notifications
+confirm_close = "never"   # "never" | "running" | "always"
+confirm_multiline_paste = true # confirm pasting multiple lines without bracketed paste
+quake_mode = false        # global dropdown mode toggled by quake_hotkey
+quake_hotkey = "ctrl+`"   # global shortcut when quake_mode = true
+quake_height = 0.45       # dropdown height fraction (0.20–0.95)
 # Themes: "system", "dark", "light", "dracula", "nord", "one-dark", "tokyo-night",
-#         "catppuccin-mocha", "catppuccin-latte", "gruvbox-dark", "gruvbox-light".
+#         "catppuccin-mocha", "catppuccin-latte", "gruvbox-dark", "gruvbox-light",
+#         "rose-pine", "rose-pine-dawn", "kanagawa", "solarized-dark", "solarized-light",
+#         "monokai-pro", "everforest-dark", "ayu-dark", "github-dark", "github-light",
+#         or custom theme files in ~/.config/midterm/themes/.
+
+# [keybindings]           # custom shortcuts (or "none" to unbind)
+# "cmd+shift+h" = "focus_left"
+# "cmd+shift+l" = "focus_right"
+
+# [[snippets]]            # reusable commands or prompts in ⌘P
+# name = "Git status"
+# command = "git status -sb"
+# run = true
 
 # [colors]                # on top of the Geist theme; default «Vercel Dark»
 # background = "#000000"
@@ -383,6 +448,10 @@ impl Config {
         self.scrollback = self.scrollback.min(200_000);
         self.background_opacity =
             if self.background_opacity.is_nan() { 1.0 } else { self.background_opacity.clamp(0.3, 1.0) };
+        self.quake_height = if self.quake_height.is_nan() { 0.45 } else { self.quake_height.clamp(0.2, 0.95) };
+        if self.shell.as_deref().is_some_and(|s| s.trim().is_empty()) {
+            self.shell = None;
+        }
         self
     }
 }

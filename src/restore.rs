@@ -90,6 +90,9 @@ pub struct WinState {
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct TabState {
+    /// Optional user-assigned space name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Focused pane: its index among the tree leaves, in order.
     pub focused: usize,
     /// Maximized pane (⇧⌘↩), indexed the same way as `focused`.
@@ -145,6 +148,9 @@ pub struct NodeState {
     pub codex: Option<String>,
     /// Same, for Antigravity.
     pub antigravity: Option<String>,
+    /// Command to resume the latest conversation of any other agent (see `NodeState::continues`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_continue: Option<String>,
     /// Browser pane: the page it was showing.
     pub url: Option<String>,
 }
@@ -159,6 +165,11 @@ impl NodeState {
         self.antigravity = (self.claude.is_none() && agent == Some(Agent::Antigravity))
             .then(|| crate::goal::antigravity_conversation(pids))
             .flatten();
+        self.agent_continue = if self.claude.is_none() && self.codex.is_none() && self.antigravity.is_none() {
+            agent.and_then(continue_command).map(str::to_string)
+        } else {
+            None
+        };
     }
 
     /// Command to resume the conversation that was running in the pane, if any.
@@ -166,6 +177,31 @@ impl NodeState {
         [(Agent::Claude, &self.claude), (Agent::Codex, &self.codex), (Agent::Antigravity, &self.antigravity)]
             .into_iter()
             .find_map(|(agent, id)| resume_command(agent, id.as_deref()?))
+            .or_else(|| self.continues().and_then(continue_command).map(str::to_string))
+    }
+}
+
+/// Command to resume the latest conversation, for agents whose conversation id is not known (leading
+/// space keeps it out of shell history).
+fn continue_command(agent: Agent) -> Option<&'static str> {
+    Some(match agent {
+        Agent::Gemini => " gemini --resume",
+        Agent::OpenCode => " opencode --continue",
+        Agent::Copilot => " copilot --continue",
+        Agent::Qwen => " qwen --continue",
+        Agent::Goose => " goose session -r",
+        Agent::Kimi => " kimi --continue",
+        _ => return None,
+    })
+}
+
+impl NodeState {
+    /// Agent that would be resumed with its latest conversation, which may also be another pane's.
+    pub fn continues(&self) -> Option<Agent> {
+        let cmd = self.agent_continue.as_deref()?;
+        // Read back from a file: only the exact commands above are run.
+        let agent = Agent::from_program(cmd.split_whitespace().next()?)?;
+        (continue_command(agent) == Some(cmd)).then_some(agent)
     }
 }
 
@@ -694,7 +730,8 @@ pub fn dump<T: EventListener>(term: &Term<T>, end: i32) -> Vec<u8> {
                 p.write(&mut out);
                 pen = p;
             }
-            let h = cell.hyperlink().filter(|_| link_bytes < LINKS_MAX);
+            // Images are not saved: their cells are left blank.
+            let h = cell.hyperlink().filter(|h| link_bytes < LINKS_MAX && crate::images::cell_image(h.uri()).is_none());
             if h != link {
                 let from = out.len();
                 write_link(&mut out, h.as_ref());
@@ -925,6 +962,11 @@ mod tests {
         assert_eq!(node(None, Some("$(rm -rf)")).resume(), None);
         let codex = NodeState { codex: Some("c-3".into()), ..node(None, None) };
         assert_eq!(codex.resume().as_deref(), Some(" codex resume c-3"));
+        let latest = |cmd: &str| NodeState { agent_continue: Some(cmd.into()), ..node(None, None) };
+        assert_eq!(latest(" opencode --continue").resume().as_deref(), Some(" opencode --continue"));
+        assert_eq!(latest(" opencode --continue").continues(), Some(Agent::OpenCode));
+        assert_eq!(latest(" opencode --continue; rm -rf ~").resume(), None);
+        assert_eq!(latest(" claude --resume").resume(), None);
         assert_eq!(toml::from_str::<NodeState>(&toml::to_string(&codex).unwrap()).unwrap(), codex);
         // Round-trips through TOML, and files from older versions still parse.
         let text = toml::to_string(&node(None, Some("b-2"))).unwrap();
@@ -1002,7 +1044,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("session");
         let node = |screen: &str| NodeState { kind: "term".into(), screen: Some(screen.into()), ..Default::default() };
-        let tab = |nodes| TabState { focused: 0, maximized: None, floats: Vec::new(), nodes };
+        let tab = |nodes| TabState { name: None, focused: 0, maximized: None, floats: Vec::new(), nodes };
         let mut s = Session::new();
         s.windows =
             vec![WinState { tabs: vec![tab(vec![node("1-1.ans")]), tab(vec![node("1-2.ans")])], ..Default::default() }];
@@ -1043,6 +1085,7 @@ mod tests {
                 sidebar_closed: true,
                 active: 0,
                 tabs: vec![TabState {
+                    name: Some("Backend".into()),
                     focused: 1,
                     maximized: Some(0),
                     floats: vec![FloatState {

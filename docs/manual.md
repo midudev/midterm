@@ -26,9 +26,9 @@ Para el tuyo (starship, p10k…): `prompt = "shell"`.
 
 #### Buscar en el historial
 
-**Historial con `↑`** (zsh, como Warp): en el prompt, `↑` abre un menú con tus últimos comandos y cuándo se ejecutaron (el más reciente abajo), filtrado por lo escrito (`git`+`↑`: solo los de git) y mientras escribes. `↑↓` elige, `↩` ejecuta, `⇥` o clic lo deja para editar y `Esc` (o `↓` desde el último) cierra.
+**Historial con `↑`** (como Warp): en el prompt, `↑` abre un menú con tus últimos comandos y cuándo se ejecutaron (el más reciente abajo), filtrado por lo escrito (`git`+`↑`: solo los de git) y mientras escribes. `↑↓` elige, `↩` ejecuta, `⇥` o clic lo deja para editar y `Esc` (o `↓` desde el último) cierra.
 
-Junta `~/.zsh_history` con lo de esta sesión aunque zsh no lo haya guardado y omite los que empiezan por espacio. En comandos de varias líneas, `↑` sube de línea. `history_menu = false` lo desactiva.
+Junta el historial de tu shell (zsh, bash o fish) con lo de esta sesión aunque no se haya guardado y omite los que empiezan por espacio. En comandos de varias líneas, `↑` sube de línea. `history_menu = false` lo desactiva.
 
 #### Completar comandos y rutas
 
@@ -74,6 +74,22 @@ Sus botones lo pliegan en una píldora con su estado (un clic la abre), lo devue
 
 Llevado al borde de la zona se marca la columna (o fila) que ocupará y, al soltarlo, vuelve al mosaico; en otro sitio sigue flotando. Se recuerdan al cerrar.
 
+#### Nombres, plantillas y varios terminales a la vez
+
+- **Menú del botón derecho**: en un terminal, copiar, pegar, dividir, limpiar o **exportar su salida** a un fichero. En una pestaña, **renombrar**, duplicar, cerrar las demás o guardarla como plantilla.
+- **Plantillas**: «Guardar espacio como plantilla» recuerda la carpeta de cada terminal y cómo está dividido el espacio. Se abren desde la paleta y se guardan en `layouts.toml`, junto a `config.toml`.
+- **Escritura sincronizada** (`⌥⇧⌘B`): lo que escribes o pegas va a todos los terminales del espacio. Con el mismo atajo se apaga.
+- **Worktrees de Git**: «Nuevo git worktree» en la paleta pide el nombre de la rama, la crea si no existe y la abre en un espacio nuevo. Los que ya tienes también salen en la paleta.
+- **SSH**: la paleta ofrece los servidores de `~/.ssh/config`.
+
+#### Confirmar antes de cerrar
+
+Con `confirm_close = "running"`, Midterm pregunta antes de cerrar un panel, una pestaña o la aplicación si hay algo en marcha; con `"always"`, siempre. Por defecto no pregunta (`"never"`): lo cerrado se recupera con `⌘Z`.
+
+#### Desplegar Midterm con un atajo (macOS)
+
+Con `quake_mode = true`, `⌃\`` muestra u oculta Midterm desde cualquier aplicación, pegado arriba de la pantalla. `quake_hotkey` cambia el atajo y `quake_height`, la altura.
+
 #### Desactivar las animaciones
 
 **Transiciones**: al dividir, cerrar, ampliar, plegar o mover paneles, cada uno se desliza a su sitio (~200 ms).
@@ -84,7 +100,7 @@ Con «Reducir movimiento» (Ajustes del Sistema → Accesibilidad) no se anima. 
 
 **La sesión vuelve al abrir**: al salir (`⌘Q`, Dock, apagar o cerrar sesión) se guardan ventanas (sitio y tamaño), pestañas, divisiones, paneles inteligentes y lo que mostraba cada terminal (colores y bloques). Al abrir vuelve igual, cada terminal en su carpeta con lo anterior sobre el prompt y una línea tenue «Sesión recuperada · fecha».
 
-Lo que corría no sigue, pero las conversaciones de Claude Code, Codex y Antigravity se reanudan (`claude --resume`, `codex resume` y `agy --resume` con su id). La de Codex, solo si no hay duda de cuál es: la comunica él mismo (`OSC 7577`) o, si no lo hace (por ejemplo, con acceso total al disco), es la única de esa carpeta con el nombre que muestra el título. Si aún no tiene nombre o has cambiado los elementos del título en la configuración de Codex, puede que no se reanude. Cerrar la última ventana la descarta (solo se recuerda dónde estaba).
+Lo que corría no sigue, pero las conversaciones de Claude Code, Codex y Antigravity se reanudan (`claude --resume`, `codex resume` y `agy --resume` con su id). La de Codex, solo si no hay duda de cuál es: la comunica él mismo (`OSC 7577`) o, si no lo hace (por ejemplo, con acceso total al disco), es la única de esa carpeta con el nombre que muestra el título. Si aún no tiene nombre o has cambiado los elementos del título en la configuración de Codex, puede que no se reanude. Gemini CLI, opencode, Copilot, Qwen Code, Goose y Kimi no dan su id: se reabre la última conversación del agente, y solo si ese agente no está en otro panel, para no abrir la misma dos veces. Cerrar la última ventana la descarta (solo se recuerda dónde estaba).
 
 **Salir en macOS lo cierra todo** (también al cerrar la última ventana), incluso lo que separaste del terminal: servidores de `tmux` y `screen`, procesos con `nohup` o `setsid` y demonios de los agentes. Reciben SIGTERM y, a los 3 segundos, SIGKILL los que sigan. Es a propósito: mientras quede alguno, el Dock enseña la app «Ejecutándose en segundo plano». Para que algo siga al salir, no lo arranques desde Midterm (por ejemplo, usa `launchd`) o déjalo en otra máquina. Cerrar una pestaña, un panel o una ventana, si queda otra, no los toca. En Linux, lo que separas del terminal sigue al salir.
 
@@ -109,6 +125,14 @@ Se recarga al terminar cada comando y al volver a la ventana, y sigue al termina
 - `y` copia la ruta, `r` recarga y `Esc` cierra; `⌘⌥←/→` mueven el foco entre terminal y panel.
 - `midterm --diff` abre con el panel ya abierto.
 
+#### Commit, push y stash
+
+- `C` o **Commit** pide el mensaje y confirma lo preparado; si no hay nada preparado, todos los cambios. Si el commit falla (por un hook, por ejemplo), el diálogo vuelve con tu mensaje.
+- `S` prepara todo, `U` quita el fichero de lo preparado, `P` o **Push** sube la rama y `Z` guarda los cambios en el stash. Push y stash preguntan antes.
+- `v` cambia entre la vista unificada y la de lado a lado.
+
+Estas órdenes son como escribirlas tú en el terminal: usan tus hooks, tu firma y tus credenciales. Van en segundo plano, de una en una.
+
 Solo dibuja lo visible (200 000 líneas cuestan como 20) y pide los cambios a `git` en otro hilo (~15 ms en un repo normal). Sin librerías: `git` y un resaltador propio de ~1000 líneas.
 
 Al consultar un repositorio, Midterm no ejecuta los hooks, filtros ni programas que defina su configuración. Por eso no cuenta los cambios sin confirmar dentro de los submódulos, y los ficheros que pasan por un filtro propio del repositorio se preparan o descartan desde el terminal. Git LFS instalado para tu usuario funciona igual que siempre.
@@ -124,7 +148,16 @@ Se relee cada 3 s mientras se ve (cada 12 s con la ventana detrás), al terminar
 - Clic en una carpeta la despliega o la pliega; en un fichero, lo abre en el visor de midterm (el código y el texto; lo demás, con su app). `⌘`+clic: en el Finder.
 - Arrastrar un fichero o una carpeta a un terminal escribe su ruta (en la pantalla de inicio, lo adjunta), como al soltarlo desde el Finder.
 - Con el foco en la barra: `↑↓`/`j k` eligen, `→`/`l` despliega (o entra), `←`/`h` pliega (o sube a la carpeta de arriba), `↩` abre y `Esc` vuelve a los agentes. El botón de arriba pliega todas las carpetas.
+- El botón derecho abre el menú del fichero o la carpeta: abrir, mostrar en el Finder, copiar la ruta, crear un fichero o una carpeta, renombrar o mover a la papelera.
 - El buscador (`/` o `⇧⌘F`) busca por nombre en todo el proyecto (los ficheros que git sigue o no ignora; fuera de un repo, sin carpetas ocultas ni de dependencias) y `↩` abre el primero.
+
+#### Buscar texto en el proyecto
+
+`⇧⌘G` busca un texto en los ficheros del proyecto mientras escribes, en segundo plano. `↑↓` eligen y `↩` abre el fichero por esa línea. Se saltan los ficheros que Git ignora, los binarios y los muy grandes.
+
+Tanto aquí como en `⌘F`, tres botones distinguen mayúsculas, buscan palabras completas o usan expresiones regulares. Sin el primero, las mayúsculas solo cuentan si escribes alguna.
+
+#### Cómo se leen los ficheros
 
 `git status` (sin `--ignored`, que recorre lo ignorado: 25 veces más lento) y `git check-ignore` solo con lo que se ve, en otro hilo (~20 ms); las carpetas se leen al desplegarlas.
 
@@ -382,6 +415,14 @@ Por defecto, Midterm te pide permiso cuando un programa intenta leer el portapap
 
 **Y además**: enlaces OSC 8, arrastrar ficheros pega su ruta, aviso en el Dock al terminar un comando largo con la ventana en segundo plano y recarga de `config.toml` al volver a la ventana.
 
+**Imágenes**: Midterm enseña las que envían los programas con el protocolo gráfico de Kitty o con Sixel (`chafa`, `timg`, `yazi`…). Por seguridad no abre los ficheros que le indique un programa: la imagen tiene que llegar por el terminal. No se guardan con la sesión.
+
+**Teclado de Kitty** (CSI u): los programas que lo piden distinguen combinaciones como `⇧↩` o `⌃I`. Al terminar cada comando, el teclado vuelve a la normalidad aunque el programa se haya cerrado de golpe.
+
+**Campana**: desactivada por defecto. `bell = "visual"` hace un destello en el panel y `"sound"`, el sonido del sistema.
+
+**Pegar varias líneas** en un programa que las ejecutaría según llegan pide confirmación. `confirm_multiline_paste = false` lo quita.
+
 **Compatibilidad**: truecolor, cursiva y negrita, subrayado ondulado y de colores, CJK y emoji, ratón (vim, htop, lazygit…), bracketed paste, portapapeles OSC 52, actualizaciones sincronizadas y scroll por regiones (Claude Code solo los usa en terminales que conoce, salvo con `CLAUDE_CODE_FORCE_SYNC_OUTPUT`, que midterm pone en cada pestaña), XTVERSION, eventos de foco por panel (sin foco, Claude Code anima a medio ritmo y no prepara la sugerencia del siguiente prompt), estado de Claude Code (OSC 7501), barra de progreso (OSC 9;4), IME y teclas muertas (tildes con teclado español). Los caracteres de caja y de bloque los dibuja midterm para que encajen sin huecos.
 
 ## Atajos
@@ -414,6 +455,9 @@ Por defecto, Midterm te pide permiso cuando un programa intenta leer el portapap
 | `⇥` o `→` (con sugerencia) | Aceptarla (`⌥→`: palabra a palabra) |
 | `⌘F`, `↩` / `⇧↩` | Buscar en el panel, coincidencia anterior / siguiente |
 | `⇧⌘F` | Buscar agentes (en la barra lateral) |
+| `⇧⌘G` | Buscar texto en los ficheros del proyecto |
+| `⌥⇧⌘B` | Escribir en todos los terminales del espacio |
+| Botón derecho | Menú del terminal, la pestaña o el fichero |
 | `⌘↑` / `⌘↓` | Bloque anterior / siguiente |
 | `⌘C` | Copiar selección (o salida del bloque seleccionado) |
 | `⌘⇧O` / `⌘⇧C` | Copiar salida / comando del bloque |
@@ -476,6 +520,23 @@ background_blur = false    # desenfoca lo de detrás (con opacidad < 1)
 stream_mode = false        # modo directo: tapa secretos, agranda el texto y enseña las teclas
 stream_keys = true         # con el modo directo, enseña las teclas
 stream_font_size = 18.0    # tamaño del texto con el modo directo
+start_screen = true        # al abrir, la pantalla de los agentes; false abre un terminal
+ligatures = true           # macOS: ligaduras (->, =>, !=, ===) si la fuente las trae
+bell = "none"              # "none" | "visual" | "sound"
+notification_sound = true  # sonido en los avisos del sistema
+confirm_close = "never"    # "never" | "running" | "always"
+confirm_multiline_paste = true # preguntar al pegar varias líneas que se ejecutarían solas
+quake_mode = false         # macOS: mostrar u ocultar Midterm con quake_hotkey
+quake_hotkey = "ctrl+`"    # se pulsa desde cualquier aplicación
+quake_height = 0.45        # parte de la pantalla que ocupa (0.20–0.95)
+
+[keybindings]              # tus atajos; "none" quita uno
+# "cmd+shift+h" = "focus_left"
+
+# [[snippets]]             # comandos o prompts que salen en ⌘P
+# name = "Git status"
+# command = "git status -sb"
+# run = true               # ejecutarlo al elegirlo; si no, queda escrito
 
 [colors]                   # opcional, sobre el tema elegido
 # background = "#000000"
@@ -483,7 +544,11 @@ stream_font_size = 18.0    # tamaño del texto con el modo directo
 # palette = ["#2a2a2a", ...16 colores]
 ```
 
-Temas: `system` (claro u oscuro según macOS, y cambia solo), `dark` y `light` (Geist), `dracula`, `nord`, `one-dark`, `tokyo-night`, `catppuccin-mocha`, `catppuccin-latte`, `gruvbox-dark` y `gruvbox-light`.
+Temas: `system` (claro u oscuro según macOS, y cambia solo), `dark` y `light` (Geist), `dracula`, `nord`, `one-dark`, `tokyo-night`, `catppuccin-mocha`, `catppuccin-latte`, `gruvbox-dark`, `gruvbox-light`, `rose-pine`, `rose-pine-dawn`, `kanagawa`, `solarized-dark`, `solarized-light`, `monokai-pro`, `everforest-dark`, `ayu-dark`, `github-dark`, `github-light`.
+
+Para usar uno propio, guárdalo en la carpeta `themes/`, junto a `config.toml`, y elígelo por el nombre del fichero. Sirven los de Ghostty y los TOML con `background`, `foreground` y `palette`.
+
+En `[keybindings]`, las acciones se escriben en inglés, como `split_right`, `close_pane`, `toggle_broadcast`, `focus_left` o `resize_up`.
 
 Con teclado español deja `option_as_alt = "none"`: Option escribe `@ # | \ [ ] { } ~`, y `⌥←/→/⌫` funcionan igual.
 
@@ -491,16 +556,9 @@ Con teclado español deja `option_as_alt = "none"`: Option escribe `@ # | \ [ ] 
 
 En **zsh** se activa sola: midterm lo arranca con un `ZDOTDIR` temporal que carga tu configuración y añade hooks que emiten OSC 133 (inicio de prompt, de lo que escribes y del comando, y fin con código de salida), sin tocar tus ficheros. Con `prompt = "midterm"` sustituye `PROMPT` y `RPROMPT` solo dentro de midterm; cada chip va entre un OSC privado (`OSC 7717;chip=<tipo>`) que midterm convierte en una marca sobre sus celdas. Con `prompt = "shell"` deja tu prompt (oh-my-zsh, p10k, starship…).
 
-En **fish**, añade a `~/.config/fish/config.fish`:
+En **fish** (macOS y Linux) también se activa sola, sin tocar tu `config.fish`: bloques, historial y reanudación de agentes. Si añadiste el fragmento que recomendaba este manual, puedes quitarlo; mientras siga ahí, Midterm lo sustituye.
 
-```fish
-set -g __mt_k $MIDTERM_KEY; set -e MIDTERM_KEY
-function __mt_prompt --on-event fish_prompt; printf '\e]133;A\a'; end
-function __mt_pre --on-event fish_preexec; printf '\e]133;C;k=%s;cmdline_url=%s\a' "$__mt_k" (string escape --style=url -- "$argv"); end
-function __mt_post --on-event fish_postexec; printf '\e]133;D;%s\a' $status; end
-```
-
-La orden de cada bloque va firmada con la clave que midterm da a cada panel en `MIDTERM_KEY` (`k=`): sin ella no entra en el historial de ↑ ni en «Repetir la última», para que lo que se muestra en el terminal (un `cat`, otra máquina por ssh) no pueda colar órdenes. Va codificada (`cmdline_url=`) para conservar los saltos de línea. Si tienes en fish el fragmento de una versión anterior (con `cmd=`), cámbialo por este: con aquel, «Repetir último comando» solo deja la orden escrita, sin ejecutarla, porque no sabe si tenía varias líneas.
+La orden de cada bloque va firmada con la clave que midterm da a cada panel en `MIDTERM_KEY` (`k=`): sin ella no entra en el historial de ↑ ni en «Repetir la última», para que lo que se muestra en el terminal (un `cat`, otra máquina por ssh) no pueda colar órdenes. Va codificada (`cmdline_url=`) para conservar los saltos de línea.
 
 En macOS y Linux, **bash 4.4 o posterior** también marca el inicio y el fin de cada comando. El bash 3.2 incluido en macOS abre la terminal sin bloques. El prompt de Midterm, las sugerencias y el resaltado en la línea de comandos requieren zsh.
 
@@ -530,8 +588,8 @@ $midterm = "$env:LOCALAPPDATA\Programs\Midterm\midterm.exe"
 & $midterm --shell wsl:Ubuntu
 ```
 
-Los atajos son los mismos que en Linux. Midterm usa Direct3D 12 y pasa a CPU si no hay aceleración. Puedes forzar el modo CPU con `$env:MIDTERM_RENDER = 'cpu'` en PowerShell. Los enlaces se abren en el navegador habitual. El navegador integrado WebKit, el dictado y el desenfoque de fondo son exclusivos de macOS. Para trabajar con agentes y puertos de una distribución Linux, también puedes ejecutar Midterm para Linux en WSLg.
+Los atajos son los mismos que en Linux. Midterm usa Direct3D 12 y pasa a CPU si no hay aceleración. Puedes forzar el modo CPU con `$env:MIDTERM_RENDER = 'cpu'` en PowerShell. Los enlaces se abren en el navegador habitual. El navegador integrado WebKit, el dictado, las ligaduras, el modo desplegable y el desenfoque de fondo son exclusivos de macOS. Para trabajar con agentes y puertos de una distribución Linux, también puedes ejecutar Midterm para Linux en WSLg.
 
 ## Lo que no hace (a propósito)
 
-IA, cuentas, telemetría, ligaduras, protocolo gráfico de kitty y pestañas nativas de macOS (cada una sería otra ventana con su contexto GL: más RAM).
+IA, cuentas, telemetría y pestañas nativas de macOS (cada una sería otra ventana con su contexto GL: más RAM).

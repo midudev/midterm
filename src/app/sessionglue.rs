@@ -405,7 +405,13 @@ impl App {
             });
         }
         let at = |id: usize| leaves.iter().position(|l| *l == id);
-        TabState { focused: at(tab.focused).unwrap_or(0), maximized: tab.maximized.and_then(at), floats, nodes }
+        TabState {
+            name: tab.custom_name.clone(),
+            focused: at(tab.focused).unwrap_or(0),
+            maximized: tab.maximized.and_then(at),
+            floats,
+            nodes,
+        }
     }
 
     fn save_node(
@@ -442,6 +448,9 @@ impl App {
                         st.profile.clone_from(&p.profile);
                     }
                     st.set_conversation(p.agent, &p.foreground_pids(), codex.get(id));
+                    if st.continues().is_some_and(|a| self.agent_elsewhere(a, *id)) {
+                        st.agent_continue = None;
+                    }
                     let resume = st.resume().is_some();
                     let shot = match shots {
                         Shots::Exit(screens) => {
@@ -463,6 +472,12 @@ impl App {
                 nodes.push(st);
             },
         }
+    }
+
+    /// Whether `agent` also runs in a pane other than `pane`: resuming its latest conversation could
+    /// then open the same one twice.
+    pub(super) fn agent_elsewhere(&self, agent: crate::agents::Agent, pane: usize) -> bool {
+        self.panes.iter().any(|(id, p)| *id != pane && p.agent == Some(agent))
     }
 
     /// Open saved session windows from oldest to frontmost (leaving the frontmost active). The
@@ -585,7 +600,9 @@ impl App {
         }
         let focused = leaves.get(t.focused).map(|(id, _)| *id).filter(|id| ids.contains(id)).unwrap_or(ids[0]);
         let maximized = t.maximized.and_then(|i| leaves.get(i)).map(|(id, _)| *id).filter(|id| ids.contains(id));
-        Some(Tab::new(crate::layout::Root { tree: root, floats }, focused, maximized))
+        let mut tab = Tab::new(crate::layout::Root { tree: root, floats }, focused, maximized);
+        tab.custom_name = t.name.clone();
+        Some(tab)
     }
 
     /// Rebuild one node from the saved preorder tree with fresh ids, recording each leaf in `leaves`.

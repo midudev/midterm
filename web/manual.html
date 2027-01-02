@@ -116,7 +116,7 @@
 <section id="search-your-history" class="level4">
 <h4>Search your history</h4>
 <ul>
-<li><strong>History</strong>. Press <code>↑</code> at the prompt to see commands and when they ran. Type to filter, move with <code>↑↓</code>, press <code>↩︎</code> to run, <code>⇥</code> or click to edit, or <code>Esc</code> to dismiss. In a multiline command, <code>↑</code> moves up one line. The menu combines <code>~/.zsh_history</code> with the current session, excluding commands that start with a space. To disable it, set <code>history_menu = false</code>.</li>
+<li><strong>History</strong>. Press <code>↑</code> at the prompt to see commands and when they ran. Type to filter, move with <code>↑↓</code>, press <code>↩︎</code> to run, <code>⇥</code> or click to edit, or <code>Esc</code> to dismiss. In a multiline command, <code>↑</code> moves up one line. The menu combines your shell’s history (zsh, bash or fish) with the current session, excluding commands that start with a space. To disable it, set <code>history_menu = false</code>.</li>
 </ul>
 </section>
 <section id="complete-commands-and-paths" class="level4">
@@ -149,6 +149,24 @@
 <li><strong>Float</strong> a pane over the others with <code>⌥⌘F</code> when there are at least two panes. Drag its header to move it and its edges or corners to resize. It snaps to the nearest corner when the window changes size. The header buttons collapse it to a status indicator, dock it or close it. Drag it to an edge to dock there.</li>
 </ul>
 </section>
+<section id="names-layouts-and-typing-in-several-terminals" class="level4">
+<h4>Names, layouts and typing in several terminals</h4>
+<ul>
+<li><strong>Right-click menu</strong>. In a terminal, copy, paste, split, clear or <strong>export its output</strong> to a file. On a tab, <strong>rename</strong> it, duplicate it, close the others or save it as a layout.</li>
+<li><strong>Layouts</strong>. “Save current space as layout” remembers each terminal’s directory and how the space is split. Open layouts from the palette. They are stored in <code>layouts.toml</code>, next to <code>config.toml</code>.</li>
+<li><strong>Broadcast input</strong> (<code>⌥⇧⌘B</code>) sends what you type or paste to every terminal in the space. Press it again to stop.</li>
+<li><strong>Git worktrees</strong>. “New git worktree” in the palette asks for a branch name, creates the branch if needed and opens it in a new space. Existing worktrees are listed there too.</li>
+<li><strong>SSH</strong>. The palette offers the servers in <code>~/.ssh/config</code>.</li>
+</ul>
+</section>
+<section id="confirm-before-closing" class="level4">
+<h4>Confirm before closing</h4>
+<p>Set <code>confirm_close = "running"</code> to be asked before closing a pane, a tab or the app while something is running, or <code>"always"</code> to be asked every time. By default Midterm doesn’t ask (<code>"never"</code>), because <code>⌘Z</code> brings back what you closed.</p>
+</section>
+<section id="drop-midterm-down-with-a-shortcut-macos" class="level4">
+<h4>Drop Midterm down with a shortcut (macOS)</h4>
+<p>With <code>quake_mode = true</code>, <code>⌃\`` shows or hides Midterm from any app, attached to the top of the screen. Change the shortcut with </code>quake_hotkey<code>and the height with</code>quake_height`.</p>
+</section>
 <section id="turn-off-animations" class="level4">
 <h4>Turn off animations</h4>
 <ul>
@@ -157,7 +175,7 @@
 </section>
 <section id="restore-your-session" class="level4">
 <h4>Restore your session</h4>
-<p><strong>Session restore</strong> saves window positions and sizes, tabs, splits, tool panes, terminal output, colors and command blocks on quit, shutdown or logout. Each terminal reopens in its directory with a dated divider above the new prompt. Commands stop on quit. Claude Code, Codex and Antigravity conversations resume with <code>claude --resume</code>, <code>codex resume</code> and <code>agy --resume</code> using their session IDs. Codex conversations resume only when there is no doubt which one it is: Codex reports it (<code>OSC 7577</code>) or, when it doesn’t (with full disk access, for example), it is the only one in that folder with the name shown in the title. Unnamed conversations, or a customized Codex title, may not resume. Closing the last window discards the session but remembers its position. The first running instance saves and restores your session in the <code>session/</code> folder inside your system’s data directory (see Configuration). Set <code>restore_session = false</code> to turn restoration off.</p>
+<p><strong>Session restore</strong> saves window positions and sizes, tabs, splits, tool panes, terminal output, colors and command blocks on quit, shutdown or logout. Each terminal reopens in its directory with a dated divider above the new prompt. Commands stop on quit. Claude Code, Codex and Antigravity conversations resume with <code>claude --resume</code>, <code>codex resume</code> and <code>agy --resume</code> using their session IDs. Codex conversations resume only when there is no doubt which one it is: Codex reports it (<code>OSC 7577</code>) or, when it doesn’t (with full disk access, for example), it is the only one in that folder with the name shown in the title. Unnamed conversations, or a customized Codex title, may not resume. Gemini CLI, opencode, Copilot, Qwen Code, Goose and Kimi don’t give their session ID, so the agent’s latest conversation reopens, and only if that agent isn’t in another pane, to avoid opening the same one twice. Closing the last window discards the session but remembers its position. The first running instance saves and restores your session in the <code>session/</code> folder inside your system’s data directory (see Configuration). Set <code>restore_session = false</code> to turn restoration off.</p>
 <p><strong>Quitting on macOS closes everything</strong> (closing the last window quits too), including processes you detached from the terminal: <code>tmux</code> and <code>screen</code> servers, anything started with <code>nohup</code> or <code>setsid</code>, and agent daemons. They receive SIGTERM, and whatever is still running after 3 seconds receives SIGKILL. This is deliberate: while one of them is alive, the Dock shows the app as running in the background. To keep something running after you quit, start it outside Midterm (with <code>launchd</code>, for example) or on another machine. Closing a tab, a pane or any window but the last leaves detached processes alone. On Linux, detached processes keep running after you quit.</p>
 <p>If Midterm cannot read your session or detects an incompatible version, it warns you and leaves the saved folder intact. To start fresh, quit Midterm and move <code>session/</code> to a private location. The backup may contain sensitive terminal output. If two starts in a row crash right after restoring your session, the next one sets it aside as <code>session.failed-&lt;date&gt;</code> in the same directory, tells you and starts clean.</p>
 </section>
@@ -175,6 +193,15 @@
 <li>Copy a path with <code>y</code>, reload with <code>r</code> and close with <code>Esc</code>. Move focus with <code>⌘⌥←</code> and <code>⌘⌥→</code>.</li>
 </ul>
 <p>Midterm runs Git on a background thread and renders only visible lines.</p>
+</section>
+<section id="commit-push-and-stash" class="level4">
+<h4>Commit, push and stash</h4>
+<ul>
+<li>Press <code>C</code> or <strong>Commit</strong> to write a message and commit what is staged, or all changes if nothing is. If the commit fails (because of a hook, for example), the dialog comes back with your message.</li>
+<li>Press <code>S</code> to stage everything, <code>U</code> to unstage the file, <code>P</code> or <strong>Push</strong> to push the branch and <code>Z</code> to stash your changes. Push and stash ask first.</li>
+<li>Press <code>v</code> to switch between the unified and side-by-side views.</li>
+</ul>
+<p>These work as if you typed them in the terminal, with your hooks, signing and credentials. They run in the background, one at a time.</p>
 <p>When it inspects a repository, Midterm does not run hooks, filters or programs defined by that repository's configuration. Uncommitted changes inside submodules are therefore not counted, and files that go through a repository-defined filter must be staged or discarded from the terminal. Git LFS installed for your user works as usual.</p>
 </section>
 <section id="explore-project-files" class="level4">
@@ -184,8 +211,14 @@
 <li>Click a folder to toggle it or a file to open it. Code and text open inside Midterm. Other files use their default apps. Use <code>⌘</code>-click to reveal an item in Finder.</li>
 <li>Drag items into a terminal to insert paths or onto the start screen to attach them.</li>
 <li>Use <code>↑↓</code> or <code>j k</code> to select, <code>→</code> or <code>l</code> to expand or enter, <code>←</code> or <code>h</code> to collapse or move up, <code>↩︎</code> to open and <code>Esc</code> to return to agents. The header button collapses all folders.</li>
+<li>Right-click a file or folder to open it, reveal it in Finder, copy its path, create a file or folder, rename it or move it to the Trash.</li>
 <li>Search by name with <code>/</code> or <code>⇧⌘F</code>. Press <code>↩︎</code> to open the first result. Search includes tracked and non-ignored files, skipping hidden and dependency folders outside Git.</li>
 </ul>
+</section>
+<section id="search-text-in-the-project" class="level4">
+<h4>Search text in the project</h4>
+<p>Press <code>⇧⌘G</code> to search the project’s files as you type, in the background. Select with <code>↑↓</code> and press <code>↩︎</code> to open the file at that line. Files ignored by Git, binaries and very large files are skipped.</p>
+<p>Here and in <code>⌘F</code>, three buttons match case, match whole words or use regular expressions. With the first one off, case only matters if you type a capital letter.</p>
 </section>
 </section>
 <section id="agents-and-activity" class="level3">
@@ -439,6 +472,10 @@
 <h4>Terminal support</h4>
 <p>By default, Midterm asks before a program reads the clipboard via OSC 52. <strong>Approve</strong> shares the contents once with the pane shown in the prompt. Reject or dismiss the prompt to keep the clipboard private.</p>
 <p><strong>Always allow in all panes</strong> saves <code>clipboard_read = "allow"</code>. It answers this request and allows programs in any pane to read the clipboard in the future without prompting. Other pending requests are discarded. In <strong>Preferences → Clipboard read (OSC 52)</strong>, choose <strong>Ask</strong> (<code>"ask"</code>) to review each read again or <strong>Deny</strong> (<code>"deny"</code>) to block all reads.</p>
+<p><strong>Images</strong>. Midterm shows the images that programs send with the Kitty graphics protocol or Sixel (<code>chafa</code>, <code>timg</code>, <code>yazi</code> and others). For your safety it doesn’t open files named by a program: the image has to arrive through the terminal. Images are not saved with the session.</p>
+<p><strong>Kitty keyboard protocol</strong> (CSI u). Programs that request it can tell apart combinations such as <code>⇧↩︎</code> or <code>⌃I</code>. The keyboard goes back to normal after each command, even if the program crashed.</p>
+<p><strong>Bell</strong>. Off by default. Set <code>bell = "visual"</code> to flash the pane or <code>"sound"</code> to play the system sound.</p>
+<p><strong>Pasting several lines</strong> into a program that would run them as they arrive asks for confirmation. Turn it off with <code>confirm_multiline_paste = false</code>.</p>
 <p>Midterm supports 24-bit color, bold, italics, colored and wavy underlines, CJK, emoji, IME, dead keys, mouse input, bracketed paste, OSC 8 links, OSC 52 clipboard access, synchronized updates, scroll regions, XTVERSION, per-pane focus events, OSC 7501 and OSC 9;4. It draws box and block characters directly to avoid gaps. Drag files into a terminal to insert their paths. Long commands can signal completion in the Dock while the window is in the background.</p>
 </section>
 </section>
@@ -558,6 +595,18 @@
 <td>Search agents in the sidebar</td>
 </tr>
 <tr>
+<td><code>⇧⌘G</code></td>
+<td>Search text in the project’s files</td>
+</tr>
+<tr>
+<td><code>⌥⇧⌘B</code></td>
+<td>Type in every terminal of the space</td>
+</tr>
+<tr>
+<td>Right-click</td>
+<td>Menu for the terminal, tab or file</td>
+</tr>
+<tr>
 <td><code>⌘↑</code> / <code>⌘↓</code></td>
 <td>Previous / next command block</td>
 </tr>
@@ -669,28 +718,43 @@ background_blur = false    # Blur behind translucent windows
 stream_mode = false        # Mask secrets, enlarge text and show keystrokes
 stream_keys = true         # Show keystrokes in stream mode
 stream_font_size = 18.0    # Text size in stream mode
+start_screen = true        # Start on the agents screen, or false for a terminal
+ligatures = true           # macOS: ligatures (-&gt;, =&gt;, !=, ===) if the font has them
+bell = &quot;none&quot;              # &quot;none&quot;, &quot;visual&quot; or &quot;sound&quot;
+notification_sound = true  # Play a sound with system notifications
+confirm_close = &quot;never&quot;    # &quot;never&quot;, &quot;running&quot; or &quot;always&quot;
+confirm_multiline_paste = true # Ask before pasting lines that would run on their own
+quake_mode = false         # macOS: show or hide Midterm with quake_hotkey
+quake_hotkey = &quot;ctrl+`&quot;    # Works from any app
+quake_height = 0.45        # Share of the screen it takes (0.20–0.95)
+
+[keybindings]              # Your shortcuts, or &quot;none&quot; to remove one
+# &quot;cmd+shift+h&quot; = &quot;focus_left&quot;
+
+# [[snippets]]             # Commands or prompts listed in the palette
+# name = &quot;Git status&quot;
+# command = &quot;git status -sb&quot;
+# run = true               # Run it when chosen; otherwise it is only typed
 
 [colors]                   # Optional theme overrides
 # background = &quot;#000000&quot;
 # accent = &quot;#52a9ff&quot;
 # palette = [&quot;#2a2a2a&quot;, ...16 colors]</code></pre>
-<p>Choose <code>system</code> to follow the system appearance or pick <code>dark</code>, <code>light</code>, <code>dracula</code>, <code>nord</code>, <code>one-dark</code>, <code>tokyo-night</code>, <code>catppuccin-mocha</code>, <code>catppuccin-latte</code>, <code>gruvbox-dark</code> or <code>gruvbox-light</code>.</p>
+<p>Choose <code>system</code> to follow the system appearance or pick <code>dark</code>, <code>light</code>, <code>dracula</code>, <code>nord</code>, <code>one-dark</code>, <code>tokyo-night</code>, <code>catppuccin-mocha</code>, <code>catppuccin-latte</code>, <code>gruvbox-dark</code>, <code>gruvbox-light</code>, <code>rose-pine</code>, <code>rose-pine-dawn</code>, <code>kanagawa</code>, <code>solarized-dark</code>, <code>solarized-light</code>, <code>monokai-pro</code>, <code>everforest-dark</code>, <code>ayu-dark</code>, <code>github-dark</code> or <code>github-light</code>.</p>
+<p>To use your own theme, save it in the <code>themes/</code> folder next to <code>config.toml</code> and choose it by its file name. Ghostty themes work, and so do TOML files with <code>background</code>, <code>foreground</code> and <code>palette</code>.</p>
+<p>Actions in <code>[keybindings]</code> are names such as <code>split_right</code>, <code>close_pane</code>, <code>toggle_broadcast</code>, <code>focus_left</code> or <code>resize_up</code>.</p>
 <p>On a Spanish keyboard, keep <code>option_as_alt = "none"</code> to type <code>@ # | \ [ ] { } ~</code> with Option. Word navigation and deletion shortcuts still work.</p>
 </section>
 <section id="shell-integration" class="level2">
 <h2>Shell integration</h2>
 <p><strong>zsh</strong> integration runs automatically. A temporary <code>ZDOTDIR</code> loads your configuration and installs hooks for OSC 133 prompt, input, command and exit status events. Your shell files stay unchanged. With <code>prompt = "midterm"</code>, Midterm replaces <code>PROMPT</code> and <code>RPROMPT</code> inside the app. Each label uses a private <code>OSC 7717;chip=&lt;type&gt;</code> marker. Use <code>prompt = "shell"</code> to keep your own prompt.</p>
-<p>For <strong>fish</strong>, add the following to <code>~/.config/fish/config.fish</code>.</p>
-<pre class="fish"><code>set -g __mt_k $MIDTERM_KEY; set -e MIDTERM_KEY
-function __mt_prompt --on-event fish_prompt; printf &#39;\e]133;A\a&#39;; end
-function __mt_pre --on-event fish_preexec; printf &#39;\e]133;C;k=%s;cmdline_url=%s\a&#39; &quot;$__mt_k&quot; (string escape --style=url -- &quot;$argv&quot;); end
-function __mt_post --on-event fish_postexec; printf &#39;\e]133;D;%s\a&#39; $status; end</code></pre>
-<p>Midterm signs each block’s command with the pane’s <code>MIDTERM_KEY</code>. Unsigned commands stay out of history and the repeat action so terminal output cannot insert commands there. The command travels encoded (<code>cmdline_url=</code>) to keep its line breaks. If your fish configuration has the snippet from an earlier version (with <code>cmd=</code>), replace it with this one. With the old snippet, <strong>Rerun Last Command</strong> only types the command without running it, because Midterm cannot tell whether it had several lines.</p>
+<p><strong>fish</strong> integration also runs automatically on macOS and Linux, without changing your <code>config.fish</code>. You get command blocks, history and agent resume. If you added the snippet this manual used to suggest, you can remove it. Until then, Midterm replaces it.</p>
+<p>Midterm signs each block’s command with the pane’s <code>MIDTERM_KEY</code>. Unsigned commands stay out of history and the repeat action so terminal output cannot insert commands there. The command travels encoded (<code>cmdline_url=</code>) to keep its line breaks.</p>
 <p>On macOS and Linux, <strong>bash 4.4 or later</strong> also marks the start and end of each command. The bash 3.2 bundled with macOS opens without command blocks. The Midterm prompt, inline suggestions and syntax highlighting require zsh.</p>
 </section>
 <section id="by-design" class="level2">
 <h2>By design</h2>
-<p>Midterm leaves AI and accounts to your agents. It has no telemetry, font ligatures, Kitty graphics protocol or native macOS tabs.</p>
+<p>Midterm leaves AI and accounts to your agents. It has no telemetry or native macOS tabs.</p>
 </section>
 <section id="updating-midterm" class="level2">
 <h2>Updating Midterm</h2>
@@ -715,7 +779,7 @@ Get-FileHash .\Midterm-*-windows-x64.msi -Algorithm SHA256</code></pre>
 &amp; $midterm --shell cmd --cwd &quot;$env:USERPROFILE&quot;
 &amp; $midterm --shell git-bash
 &amp; $midterm --shell wsl:Ubuntu</code></pre>
-<p>The keyboard uses the <a href="#linux-shortcuts">Linux shortcuts</a>. Midterm uses Direct3D 12 and falls back to CPU rendering. Set <code>$env:MIDTERM_RENDER = 'cpu'</code> in PowerShell to force CPU mode. Links open in your default browser. WebKit panes, dictation and background blur are available on macOS. To work with agents and ports inside a Linux distribution, you can also run the <a href="#linux">Linux build under WSLg</a>.</p>
+<p>The keyboard uses the <a href="#linux-shortcuts">Linux shortcuts</a>. Midterm uses Direct3D 12 and falls back to CPU rendering. Set <code>$env:MIDTERM_RENDER = 'cpu'</code> in PowerShell to force CPU mode. Links open in your default browser. WebKit panes, dictation, font ligatures, dropdown mode and background blur are only available on macOS. To work with agents and ports inside a Linux distribution, you can also run the <a href="#linux">Linux build under WSLg</a>.</p>
 </section>
 </section>
 <section id="linux" class="level2">
@@ -792,6 +856,11 @@ sudo apt install libx11-6 libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxkbcommon
 <td>System browser. Agents have no <code>browser_*</code> tools.</td>
 </tr>
 <tr>
+<td>Font ligatures and dropdown mode</td>
+<td>Supported</td>
+<td>Unavailable</td>
+</tr>
+<tr>
 <td>Dictation</td>
 <td>SFSpeechRecognizer</td>
 <td>Unavailable</td>
@@ -809,7 +878,7 @@ sudo apt install libx11-6 libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxkbcommon
 <tr>
 <td>Clipboard</td>
 <td>Text, files and images</td>
-<td>Text over Wayland or X11</td>
+<td>Text, files (<code>text/uri-list</code>), and images (<code>image/png</code>) via Wayland (<code>wl-paste</code>) or X11 (<code>xclip</code>)</td>
 </tr>
 <tr>
 <td>Idle time for remote control</td>

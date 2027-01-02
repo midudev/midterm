@@ -403,6 +403,15 @@ impl Frame {
         self.push_quad(layer, [x, y, w, h], [0.0, 0.0, 1.0, 1.0], [1.0, 1.0, 1.0], (alpha, alpha), 2.0);
     }
 
+    /// Draws an atlas-backed RGBA entry (e.g. inline terminal image) stretched to `w`×`h`.
+    pub fn glyph_stretched(&mut self, layer: usize, g: &GlyphEntry, x: f32, y: f32, w: f32, h: f32) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let kind = if g.color { 1.0 } else { 0.0 };
+        self.push_quad(layer, [x, y, w, h], g.uv, [1.0, 1.0, 1.0], (1.0, 1.0), kind);
+    }
+
     pub fn glyph(&mut self, layer: usize, g: &GlyphEntry, x: f32, baseline_y: f32, c: Color) {
         self.glyph_fade(layer, g, x, baseline_y, c, |_| 1.0);
     }
@@ -641,6 +650,13 @@ pub struct Glyphs {
     /// Direct lookup table for printable ASCII, avoiding a hash per cell.
     ascii: [Option<GlyphEntry>; 95],
     cache: HashMap<(char, u8), Option<GlyphEntry>, BuildHasherDefault<GlyphHasher>>,
+    /// Ligatures already looked up, by their characters and style. `None` if the font lacks it.
+    ligatures: HashMap<([char; 4], u8), Option<GlyphEntry>>,
+    /// Images of the panes in the color atlas, with the last frame that showed each one.
+    inline_images: HashMap<u64, (GlyphEntry, u32)>,
+    /// Current frame and pixels of the images it shows (see `inline_image`).
+    inline_frame: u32,
+    inline_area: usize,
     atlas_reset: bool,
     /// Incremented whenever atlases are rebuilt, invalidating frames built against older UVs.
     epoch: u64,
@@ -653,6 +669,10 @@ impl Glyphs {
             color: Atlas::new(256, true),
             ascii: [None; 95],
             cache: HashMap::default(),
+            ligatures: HashMap::new(),
+            inline_images: HashMap::new(),
+            inline_frame: 0,
+            inline_area: 0,
             atlas_reset: false,
             epoch: 1,
         }
@@ -662,6 +682,8 @@ impl Glyphs {
     pub fn clear_glyphs(&mut self) {
         self.ascii.fill(None);
         self.cache.clear();
+        self.ligatures.clear();
+        self.inline_images.clear();
         self.epoch += 1;
         // Fresh atlases at initial size (on macOS, backed by new textures so in-flight frames
         // keep reading the previous ones).
@@ -671,6 +693,8 @@ impl Glyphs {
 
     /// Returns `true` if an atlas had to be rebuilt during the last frame (requires a redraw).
     pub fn take_atlas_reset(&mut self) -> bool {
+        self.inline_frame = self.inline_frame.wrapping_add(1);
+        self.inline_area = 0;
         std::mem::take(&mut self.atlas_reset)
     }
 
@@ -707,6 +731,67 @@ impl Glyphs {
         } else {
             self.cache.insert((c, style), Some(entry));
         }
+        Some(entry)
+    }
+
+    /// Looks up or rasterizes a programming font ligature sequence (e.g. `"->"`, `"==="`).
+    /// At most four characters.
+    pub fn ligature(&mut self, fonts: &Fonts, seq: &[char], style: u8) -> Option<GlyphEntry> {
+        let mut key = (['\0'; 4], style);
+        for (slot, c) in key.0.iter_mut().zip(seq) {
+            *slot = *c;
+        }
+        if let Some(cached) = self.ligatures.get(&key) {
+            return *cached;
+        }
+        let Some(g) = fonts.rasterize_ligature(&seq.iter().collect::<String>(), style) else {
+            self.ligatures.insert(key, None);
+            return None;
+        };
+        if g.width <= 0 || g.height <= 0 {
+            self.ligatures.insert(key, None);
+            return None;
+        }
+        let (data, color) = match g.buffer {
+            BitmapBuffer::Rgb(buf) => {
+                let mut out = Vec::with_capacity((g.width * g.height) as usize);
+                for px in buf.as_chunks::<3>().0 {
+                    out.push(coverage(px));
+                }
+                (out, false)
+            },
+            BitmapBuffer::Rgba(buf) => (buf, true),
+        };
+        let uv = self.upload(color, g.width, g.height, &data)?;
+        let entry =
+            GlyphEntry { left: g.left as f32, top: g.top as f32, w: g.width as f32, h: g.height as f32, uv, color };
+        self.ligatures.insert(key, Some(entry));
+        Some(entry)
+    }
+
+    /// Image of a pane (see `images`), identified by `id`. `None` if too many are visible at once:
+    /// if they did not fit together in the atlas, it would be rebuilt on every frame.
+    pub fn inline_image(&mut self, id: u64, px: &crate::images::Pixels) -> Option<GlyphEntry> {
+        const MAX_AREA: usize = MAX_ATLAS as usize * MAX_ATLAS as usize / 2;
+        let known = self.inline_images.get(&id).copied();
+        if let Some((entry, frame)) = known {
+            if frame == self.inline_frame {
+                return Some(entry);
+            }
+        }
+        let area = px.width as usize * px.height as usize;
+        if self.inline_area + area > MAX_AREA {
+            return None;
+        }
+        let entry = match known {
+            Some((entry, _)) => entry,
+            None => {
+                let uv = self.upload(true, px.width as i32, px.height as i32, &px.rgba)?;
+                GlyphEntry { left: 0.0, top: 0.0, w: px.width as f32, h: px.height as f32, uv, color: true }
+            },
+        };
+        self.inline_area += area;
+        self.inline_images.insert(id, (entry, self.inline_frame));
         Some(entry)
     }
 
@@ -819,6 +904,11 @@ impl Glyphs {
                 self.epoch += 1;
                 self.ascii.fill(None);
                 self.cache.retain(|_, e| e.map(|e| e.color != color).unwrap_or(true));
+                if color {
+                    self.inline_images.clear();
+                } else {
+                    self.ligatures.clear();
+                }
                 self.atlas_reset = true;
                 atlas.insert(w, h, data)
             },

@@ -368,6 +368,7 @@ impl App {
                     }
                     cmd
                 },
+                None if n.continues().is_some_and(|a| self.agent_elsewhere(a, usize::MAX)) => None,
                 None => n.resume(),
             };
             let banner = (!screen.is_empty()).then(|| restore::add_banner(&mut screen, &mut blocks, &text));

@@ -20,6 +20,9 @@ use std::io::Write;
 
 pub const MARK_SCHEME: &str = "midterm:";
 
+/// Undoes every keyboard mode set through the Kitty protocol (`CSI < u` and `CSI = u`).
+const KEYBOARD_RESET: &[u8] = b"\x1b[<99u\x1b[=0u";
+
 /// Reply to `OSC 7501;?`: Claude Code expects this before DA1 to publish its status.
 pub const STATUS_REPLY: &[u8] = b"\x1b]7501;?\x1b\\";
 
@@ -88,6 +91,17 @@ pub enum ScanEvent {
     Progress(bool),
     /// `OSC 7577;…`: how to resume the program, as is and unverified.
     Resume(Vec<u8>),
+    /// Kitty graphics command (`APC G<data> ST`). `at`: offset in `out` right after it, so the
+    /// image lands where the cursor was even if more output arrives in the same chunk.
+    KittyGraphic {
+        data: Vec<u8>,
+        at: usize,
+    },
+    /// Sixel image (`DCS <params> q<data> ST`), same `at`.
+    Sixel {
+        data: Vec<u8>,
+        at: usize,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -107,7 +121,14 @@ enum State {
     OscEsc,
     Str,
     StrEsc,
+    /// Inside an APC or DCS, which may carry an image.
+    Gfx,
+    /// ESC seen inside one: ends it if `\` follows, and otherwise starts another sequence.
+    GfxEsc,
 }
+
+/// Maximum size for one image sequence. Kitty images arrive in 4 KB pieces; a Sixel one is whole.
+const MAX_GRAPHIC: usize = 16 * 1024 * 1024;
 
 /// Maximum buffered bytes for a generic OSC: titles and links are nowhere near this size.
 const MAX_OSC: usize = 16 * 1024;
@@ -132,6 +153,13 @@ pub struct Scanner {
     state: State,
     osc: Vec<u8>,
     osc_overflow: bool,
+    gfx: Vec<u8>,
+    /// Introducer of the current APC (`_`) or DCS (`P`).
+    gfx_kind: u8,
+    /// Its header says it is an image. Until known, only the header is buffered.
+    gfx_image: bool,
+    /// Not an image, or too large: pass it through without buffering.
+    gfx_skip: bool,
     mark_open: bool,
     /// Whether a hyperlink carrying a mark has been emitted to the terminal (see `take_marked`).
     marked: bool,
@@ -160,6 +188,10 @@ impl Scanner {
             state: State::Ground,
             osc: Vec::new(),
             osc_overflow: false,
+            gfx: Vec::new(),
+            gfx_kind: 0,
+            gfx_image: false,
+            gfx_skip: false,
             mark_open: false,
             marked: false,
             next_id: 1,
@@ -258,11 +290,12 @@ impl Scanner {
                             self.osc.clear();
                             self.osc_overflow = false;
                         },
+                        b'_' | b'P' => self.gfx_start(b),
                         b'[' => {
                             self.state = State::Csi;
                             self.csi_len = 0;
                         },
-                        b'P' | b'X' | b'^' | b'_' => self.state = State::Str,
+                        b'X' | b'^' => self.state = State::Str,
                         0x1b => {},
                         0x20..=0x2f => self.state = State::EscInter,
                         _ => self.state = State::Ground,
@@ -317,7 +350,33 @@ impl Scanner {
                     }
                     start = i;
                 },
-                // DCS, SOS, PM, APC: pass through unchanged until ST (or BEL).
+                // APC, DCS: passed through unchanged, keeping a copy if they carry an image. They end
+                // where the emulator's parser ends them: ESC, CAN, or SUB.
+                State::Gfx => match memchr::memchr3(0x1b, 0x18, 0x1a, rest) {
+                    Some(n) => {
+                        self.gfx_push(&rest[..n]);
+                        self.state = if rest[n] == 0x1b { State::GfxEsc } else { State::Ground };
+                        i += n + 1;
+                    },
+                    None => {
+                        self.gfx_push(rest);
+                        break;
+                    },
+                },
+                State::GfxEsc => {
+                    if rest[0] == b'\\' {
+                        // The ESC was held back at the end of the previous chunk.
+                        if i == start {
+                            out.push(0x1b);
+                        }
+                        i += 1;
+                        self.state = State::Ground;
+                        self.gfx_finish(out.len() + i - start, events);
+                    } else {
+                        self.state = State::Esc;
+                    }
+                },
+                // SOS, PM: pass through unchanged until ST (or BEL).
                 State::Str => match memchr::memchr2(0x07, 0x1b, rest) {
                     Some(n) => {
                         self.state = if rest[n] == 0x1b { State::StrEsc } else { State::Ground };
@@ -332,8 +391,59 @@ impl Scanner {
             }
         }
         // A trailing ESC waits for the first byte of the next chunk.
-        let end = input.len().saturating_sub(usize::from(self.state == State::Esc));
+        let held = matches!(self.state, State::Esc | State::GfxEsc);
+        let end = input.len().saturating_sub(usize::from(held));
         &input[start..end]
+    }
+
+    fn gfx_start(&mut self, kind: u8) {
+        self.state = State::Gfx;
+        self.gfx.clear();
+        self.gfx_kind = kind;
+        self.gfx_image = false;
+        self.gfx_skip = false;
+    }
+
+    fn gfx_push(&mut self, chunk: &[u8]) {
+        /// Sixel parameters before the `q`: three numbers at most.
+        const MAX_HEADER: usize = 32;
+        if self.gfx_skip || chunk.is_empty() {
+            return;
+        }
+        if self.gfx.len().saturating_add(chunk.len()) > MAX_GRAPHIC {
+            self.gfx = Vec::new();
+            self.gfx_skip = true;
+            return;
+        }
+        self.gfx.extend_from_slice(chunk);
+        if self.gfx_image {
+            return;
+        }
+        if self.gfx_kind == b'_' {
+            self.gfx_image = self.gfx[0] == b'G';
+            self.gfx_skip = !self.gfx_image;
+        } else {
+            let end = self.gfx.iter().position(|b| !(b.is_ascii_digit() || *b == b';'));
+            self.gfx_image = end.is_some_and(|p| p <= MAX_HEADER && self.gfx[p] == b'q');
+            self.gfx_skip = !self.gfx_image && (end.is_some() || self.gfx.len() > MAX_HEADER);
+        }
+        if self.gfx_skip {
+            self.gfx.clear();
+        }
+    }
+
+    fn gfx_finish(&mut self, at: usize, events: &mut Vec<ScanEvent>) {
+        let mut data = std::mem::take(&mut self.gfx);
+        if self.gfx_skip || !self.gfx_image {
+            return;
+        }
+        if self.gfx_kind == b'_' {
+            data.remove(0);
+            events.push(ScanEvent::KittyGraphic { data, at });
+        } else if let Some(q) = data.iter().position(|&b| b == b'q') {
+            data.drain(..=q);
+            events.push(ScanEvent::Sixel { data, at });
+        }
     }
 
     /// Appends a chunk to the in-progress OSC. The size limit depends on the OSC prefix, which
@@ -520,6 +630,9 @@ impl Scanner {
             },
             b'D' => {
                 self.close_mark(out);
+                // A program that crashed leaves its keyboard mode on, and the shell would receive
+                // escape sequences instead of keys. One that wants it turns it on again later.
+                out.extend_from_slice(KEYBOARD_RESET);
                 let exit = std::str::from_utf8(args)
                     .ok()
                     .and_then(|s| s.split(';').next())
@@ -674,7 +787,12 @@ impl Scanner {
                         out.extend_from_slice(b"\x1b[");
                         self.state = State::Csi;
                     },
-                    b'P' | b'X' | b'^' | b'_' => {
+                    b'_' | b'P' => {
+                        out.push(0x1b);
+                        out.push(b);
+                        self.gfx_start(b);
+                    },
+                    b'X' | b'^' => {
                         out.push(0x1b);
                         out.push(b);
                         self.state = State::Str;
@@ -731,6 +849,27 @@ impl Scanner {
                         self.state = State::Ground;
                     } else {
                         // ESC other than ST: closes the OSC and begins a new sequence.
+                        self.state = State::Esc;
+                        continue; // reprocess this byte in Esc state
+                    }
+                },
+                State::Gfx => match b {
+                    0x1b => self.state = State::GfxEsc,
+                    0x18 | 0x1a => {
+                        out.push(b);
+                        self.state = State::Ground;
+                    },
+                    _ => {
+                        out.push(b);
+                        self.gfx_push(&[b]);
+                    },
+                },
+                State::GfxEsc => {
+                    if b == b'\\' {
+                        out.extend_from_slice(b"\x1b\\");
+                        self.state = State::Ground;
+                        self.gfx_finish(out.len(), events);
+                    } else {
                         self.state = State::Esc;
                         continue; // reprocess this byte in Esc state
                     }
@@ -793,6 +932,10 @@ mod tests {
             b"9;4;1",
             b"8;;http://x",
             b"8;;",
+            b"Gi=1;QQ",
+            b"1;2q#1~",
+            b"+q54",
+            b"\x18",
             b"31",
             b"?25h",
             b"\xc3\xb1",
@@ -869,6 +1012,52 @@ mod tests {
         let input = b"hola \x1b[31mrojo\x1b[0m \x1b]0;titulo\x07 \x1b(B fin \x1bPq#0\x1b\\";
         let (out, ev) = run(&[input]);
         assert_eq!(out, input.to_vec());
+        assert_eq!(ev, [ScanEvent::Sixel { data: b"#0".to_vec(), at: input.len() }]);
+    }
+
+    #[test]
+    fn images_are_copied_with_the_offset_where_they_end() {
+        let kitty = |data: &[u8], at| ScanEvent::KittyGraphic { data: data.to_vec(), at };
+        let sixel = |data: &[u8], at| ScanEvent::Sixel { data: data.to_vec(), at };
+        let (out, ev) = run(&[b"ab\x1b_Gi=1,a=q;AAAA\x1b\\cd"]);
+        assert_eq!((out.len(), ev), (21, vec![kitty(b"i=1,a=q;AAAA", 19)]));
+        assert_eq!(run(&[b"\x1bP0;1;q#1~\x1b\\"]).1, [sixel(b"#1~", 12)]);
+        // Split anywhere, including inside the terminator.
+        let (out, ev) = run(&[b"\x1b", b"_", b"Ga=T;QUJD\x1b", b"\\x"]);
+        assert_eq!((out.as_slice(), ev.len()), (&b"\x1b_Ga=T;QUJD\x1b\\x"[..], 1));
+        // Not images: terminal capability and setting queries, tmux passthrough, another APC.
+        for other in [&b"\x1bP+q544e\x1b\\"[..], b"\x1bP$qm\x1b\\", b"\x1bPtmux;q\x1b\\", b"\x1b_hi\x1b\\"] {
+            assert_eq!(run(&[other]), (other.to_vec(), vec![]));
+        }
+    }
+
+    /// A program dies halfway through an image: as in the emulator, the next escape sequence ends
+    /// it. Otherwise the shell's marks would be lost until something happened to emit an ST.
+    #[test]
+    fn an_unfinished_image_does_not_swallow_what_follows() {
+        for open in [&b"\x1b_Gm=1;AAAA"[..], b"\x1bPq#1~~", b"\x1bP+q"] {
+            let (_, ev) = run(&[open, b"\r\n\x1b[0m\x1b]133;A\x07$ "]);
+            assert_eq!(ev, [ScanEvent::PromptStart(1)]);
+            let (_, ev) = run(&[open, b"\x1b", b"]133;A\x07$ "]);
+            assert_eq!(ev, [ScanEvent::PromptStart(1)]);
+            let (_, ev) = run(&[open, b"\x18plain\x1b]133;A\x07$ "]);
+            assert_eq!(ev, [ScanEvent::PromptStart(1)]);
+        }
+    }
+
+    #[test]
+    fn a_huge_image_is_dropped_without_keeping_it() {
+        let mut s = Scanner::new();
+        let (mut out, mut ev) = (Vec::new(), Vec::new());
+        s.feed(b"\x1bPq", &mut out, &mut ev);
+        let chunk = vec![b'~'; 1 << 20];
+        for _ in 0..20 {
+            out.clear();
+            s.feed(&chunk, &mut out, &mut ev);
+            assert!(s.gfx.capacity() <= 2 * MAX_GRAPHIC);
+        }
+        assert_eq!(s.gfx.capacity(), 0);
+        s.feed(b"\x1b\\", &mut out, &mut ev);
         assert!(ev.is_empty());
     }
 
@@ -891,7 +1080,7 @@ mod tests {
         let (out, ev) = run(&[b"\x1b]133;A\x07$ ls\r\n\x1b]133;C;cmd=ls -la; echo hi\x07files\r\n\x1b]133;D;2\x07"]);
         let command_at = "\x1b]8;id=mt1;midterm:1\x1b\\$ ls\r\n\x1b]8;;\x1b\\".len();
         let s = String::from_utf8(out).unwrap();
-        assert_eq!(s, "\x1b]8;id=mt1;midterm:1\x1b\\$ ls\r\n\x1b]8;;\x1b\\files\r\n");
+        assert_eq!(s, "\x1b]8;id=mt1;midterm:1\x1b\\$ ls\r\n\x1b]8;;\x1b\\files\r\n\x1b[<99u\x1b[=0u");
         assert_eq!(
             ev,
             vec![

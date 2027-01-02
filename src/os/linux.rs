@@ -15,6 +15,24 @@ use crate::pane::UserEvent;
 /// Nothing to configure: winit picks Wayland when available (WSLg has it), otherwise X11.
 pub fn event_loop(_builder: &mut EventLoopBuilder<UserEvent>, _background: bool) {}
 
+/// Plays the desktop's bell sound if `canberra-gtk-play` is installed. One at a time.
+pub fn beep() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static PLAYING: AtomicBool = AtomicBool::new(false);
+    if PLAYING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let _ = std::process::Command::new("canberra-gtk-play")
+            .args(["-i", "bell"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        PLAYING.store(false, Ordering::Release);
+    });
+}
+
 /// Nothing left to close on exit: closing each terminal sends SIGHUP to its processes, and
 /// anything detached from it (`nohup`, `setsid`) belongs to the OS, not midterm.
 pub fn close_leftovers(_grace: Duration, _spare: Option<u32>) {}

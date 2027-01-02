@@ -59,6 +59,11 @@ pub fn hostname() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_default()
 }
 
+/// Plays the default Windows alert sound (used when `bell = "sound"`).
+pub fn beep() {
+    ffi::win32::beep();
+}
+
 pub fn installed_exe() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     (!exe.components().any(|c| c.as_os_str().eq_ignore_ascii_case("target"))).then_some(exe)

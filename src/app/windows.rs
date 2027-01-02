@@ -39,6 +39,10 @@ per_window! {
     focused: bool = true,
     search: Option<Search> = None,
     palette: Option<Palette> = None,
+    confirm: Option<ConfirmDialog> = None,
+    context_menu: Option<crate::contextmenu::ContextMenu> = None,
+    input_dialog: Option<crate::promptinput::InputDialog> = None,
+    project_search: Option<crate::projectsearch::ProjectSearch> = None,
     palette_scroll: usize = 0,
     palette_hover: Option<usize> = None,
     history: Option<HistoryMenu> = None,
@@ -211,6 +215,17 @@ impl App {
         id.is_some_and(|id| self.switch_to(id))
     }
 
+    /// Makes the window whose project search is waiting for `id` the current one.
+    pub(super) fn switch_to_project_search(&mut self, id: u64) -> bool {
+        let waits = |s: &Option<crate::projectsearch::ProjectSearch>| s.as_ref().is_some_and(|s| s.awaits(id));
+        if waits(&self.project_search) {
+            return true;
+        }
+        let window = self.others.iter().find(|w| waits(&w.project_search));
+        let window = window.and_then(|w| w.gfx.as_ref().map(|g| g.window.id()));
+        window.is_some_and(|window| self.switch_to(window))
+    }
+
     /// Makes the window whose file tree awaits this job the current one. Returns false if none.
     pub(super) fn switch_to_files(&mut self, gen: u64) -> bool {
         if self.sidebar.files_expects(gen) {
@@ -331,7 +346,7 @@ impl App {
                 self.active = 0;
                 self.structure_changed();
             },
-            None if homeglue::at_start() => self.new_home_tab(req.cwd),
+            None if homeglue::at_start(self.cfg.start_screen) => self.new_home_tab(req.cwd),
             None => self.new_tab(req.cwd),
         }
         true

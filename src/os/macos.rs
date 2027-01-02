@@ -58,6 +58,11 @@ pub fn hostname() -> String {
     objc2_foundation::NSProcessInfo::processInfo().hostName().to_string()
 }
 
+/// Plays the macOS alert sound (used when `bell = "sound"`).
+pub fn beep() {
+    ffi::appkit::beep();
+}
+
 /// Seconds since the last keyboard or mouse input in this session, in any app.
 pub fn idle_seconds() -> f64 {
     ffi::idle::seconds()

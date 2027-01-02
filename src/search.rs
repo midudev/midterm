@@ -1,8 +1,8 @@
-//! Terminal search: matches the literal query typed in the search box (no regex).
+//! Search in the terminal, the file viewer, and the project's files.
 //!
-//! Previously used alacritty's `RegexSearch` with an escaped query, which pulls in the entire
-//! regex engine and its Unicode tables (~570 KB of binary size) just for literal search. Preserves
-//! the same behavior:
+//! The text is matched as typed, walking the grid directly. Whole words and regular expressions
+//! (optional) go through the `regex` crate, which tree-sitter already brings in and whose time is
+//! linear in the text, whatever the pattern.
 //! - Smart case: case-insensitive when the query has no uppercase letters, case-sensitive otherwise.
 //! - Matches may cross soft-wrapped lines (`WRAPLINE`), but not real line breaks.
 //! - Wide characters count once and the match spans both of their cells.
@@ -14,11 +14,22 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Direction, Line, Point};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::Term;
+use regex::{Regex, RegexBuilder};
 
 pub use alacritty_terminal::term::search::Match;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SearchOptions {
+    /// Match the case even if the query has no uppercase letters.
+    pub case: bool,
+    pub word: bool,
+    pub regex: bool,
+}
+
 /// Prepared search query ready for matching.
 pub struct Needle {
+    /// Whole words or a regular expression. The other fields are not used then.
+    pattern: Option<Regex>,
     chars: Vec<char>,
     /// No uppercase letters in query: match case-insensitively.
     fold: bool,
@@ -30,8 +41,21 @@ pub struct Needle {
 
 impl Needle {
     /// Returns `None` if the query is empty.
+    #[cfg(test)]
     pub fn new(query: &str) -> Option<Needle> {
-        let fold = !query.chars().any(char::is_uppercase);
+        Needle::with(query, SearchOptions::default())
+    }
+
+    /// Also returns `None` if the regular expression is not valid (or not yet: it is being typed).
+    pub fn with(query: &str, opts: SearchOptions) -> Option<Needle> {
+        if query.is_empty() {
+            return None;
+        }
+        if opts.word || opts.regex {
+            let pattern = Some(pattern(query, opts)?);
+            return Some(Needle { pattern, chars: Vec::new(), fold: false, fallback: Vec::new(), ascii: None });
+        }
+        let fold = !opts.case && !query.chars().any(char::is_uppercase);
         let chars: Vec<char> = query.chars().map(|c| if fold { lower(c) } else { c }).collect();
         if chars.is_empty() {
             return None;
@@ -49,12 +73,16 @@ impl Needle {
         }
         // Bound suffix comparisons: use KMP for longer queries.
         let ascii = (query.len() <= 32 && query.is_ascii()).then(|| Box::from(query.as_bytes()));
-        Some(Needle { chars, fold, fallback, ascii })
+        Some(Needle { pattern: None, chars, fold, fallback, ascii })
     }
 
     /// Passes non-overlapping byte-range matches in a line of text to `f` until it returns `false`.
-    /// Used by the file viewer search.
+    /// Used by the file viewer and the project search.
     pub fn each_in(&self, text: &str, f: &mut dyn FnMut(std::ops::Range<usize>) -> bool) -> bool {
+        if let Some(re) = &self.pattern {
+            // `a*` also matches nothing, everywhere.
+            return re.find_iter(text).filter(|m| !m.is_empty()).all(|m| f(m.range()));
+        }
         if let Some(q) = &self.ascii {
             // A non-ASCII letter can fold to ASCII when lowercased (e.g. İ).
             if !self.fold || text.is_ascii() {
@@ -96,6 +124,26 @@ impl Needle {
         }
         true
     }
+}
+
+fn pattern(query: &str, opts: SearchOptions) -> Option<Regex> {
+    let build = |pattern: &str, fold: bool| {
+        RegexBuilder::new(pattern).case_insensitive(fold).size_limit(1 << 20).dfa_size_limit(1 << 20).build().ok()
+    };
+    let mut source = if opts.regex { query.to_string() } else { regex::escape(query) };
+    // `\S` or `\W` are not uppercase letters of the text.
+    let mut escaped = false;
+    let upper = query.chars().any(|c| {
+        let skip = std::mem::take(&mut escaped);
+        escaped = opts.regex && c == '\\' && !skip;
+        !skip && c.is_uppercase()
+    });
+    if opts.word {
+        // On its own it must be valid: `a)(b` would be inside the group.
+        build(&source, false)?;
+        source = format!(r"\b{{start-half}}(?:{source})\b{{end-half}}");
+    }
+    build(&source, !opts.case && !upper)
 }
 
 fn lower(c: char) -> char {
@@ -212,6 +260,9 @@ fn line_matches<T>(
     f: &mut dyn FnMut(Match) -> bool,
 ) -> bool {
     let cols = term.columns();
+    if let Some(re) = &needle.pattern {
+        return pattern_matches(term, re, first, last, f);
+    }
     starts.clear();
     for l in first.0..=last.0 {
         let row = &term.grid()[Line(l)];
@@ -246,6 +297,33 @@ fn line_matches<T>(
     true
 }
 
+/// Like `line_matches` for a pattern, which needs the text of the whole logical line.
+fn pattern_matches<T>(term: &Term<T>, re: &Regex, first: Line, last: Line, f: &mut dyn FnMut(Match) -> bool) -> bool {
+    let mut text = String::new();
+    // For each character, where it starts in `text` and the cells it takes.
+    let mut cells: Vec<(usize, Point, Point)> = Vec::new();
+    for l in first.0..=last.0 {
+        let row = &term.grid()[Line(l)];
+        for col in 0..term.columns() {
+            let cell = &row[Column(col)];
+            if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                continue;
+            }
+            let wide = cell.flags.contains(Flags::WIDE_CHAR) && col + 1 < term.columns();
+            let start = Point::new(Line(l), Column(col));
+            cells.push((text.len(), start, Point::new(Line(l), Column(col + usize::from(wide)))));
+            text.push(cell.c);
+        }
+    }
+    // `$` is the end of what is written, not of the row.
+    let text = text.trim_end_matches(' ');
+    re.find_iter(text).filter(|m| !m.is_empty()).all(|m| {
+        let a = cells.partition_point(|c| c.0 < m.start());
+        let b = cells.partition_point(|c| c.0 < m.end()) - 1;
+        f(cells[a].1..=cells[b].2)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,9 +343,50 @@ mod tests {
     }
 
     fn all(t: &Term<VoidListener>, q: &str) -> Vec<Match> {
+        all_with(t, q, SearchOptions::default())
+    }
+
+    fn all_with(t: &Term<VoidListener>, q: &str, opts: SearchOptions) -> Vec<Match> {
         let start = pt(t.grid().topmost_line().0, 0);
         let end = Point::new(t.grid().bottommost_line(), t.grid().last_column());
-        within(t, &Needle::new(q).unwrap(), start, end, usize::MAX)
+        within(t, &Needle::with(q, opts).unwrap(), start, end, usize::MAX)
+    }
+
+    const WORD: SearchOptions = SearchOptions { case: false, word: true, regex: false };
+    const REGEX: SearchOptions = SearchOptions { case: false, word: false, regex: true };
+
+    #[test]
+    fn whole_words_and_case() {
+        let t = term(40, 2, "cat scatter CAT --all x--all ab-ab-ab");
+        assert_eq!(all_with(&t, "cat", WORD), [pt(0, 0)..=pt(0, 2), pt(0, 12)..=pt(0, 14)]);
+        assert_eq!(all_with(&t, "cat", SearchOptions { case: true, ..WORD }), [pt(0, 0)..=pt(0, 2)]);
+        assert_eq!(all_with(&t, "Cat", WORD), []);
+        // The query may start or end with a symbol, and is still literal.
+        assert_eq!(all_with(&t, "--all", WORD), [pt(0, 16)..=pt(0, 20)]);
+        assert_eq!(all_with(&t, "b-ab", WORD), []);
+        assert_eq!(all_with(&t, "a.", WORD), []);
+        let case = SearchOptions { case: true, ..Default::default() };
+        assert_eq!(all_with(&t, "cat", case), [pt(0, 0)..=pt(0, 2), pt(0, 5)..=pt(0, 7)]);
+    }
+
+    #[test]
+    fn regular_expressions() {
+        let t = term(10, 4, "err 404 漢字 5\r\nfin 2000  ");
+        // Across the soft-wrapped line, and with wide characters.
+        assert_eq!(all_with(&t, r"\d{3,}", REGEX), [pt(0, 4)..=pt(0, 6), pt(2, 4)..=pt(2, 7)]);
+        assert_eq!(all_with(&t, "漢.", REGEX), [pt(0, 8)..=pt(1, 1)]);
+        // `$` ignores the blank cells, and `^` only matches where the line really starts.
+        assert_eq!(all_with(&t, r"\d+$", REGEX), [pt(1, 3)..=pt(1, 3), pt(2, 4)..=pt(2, 7)]);
+        assert_eq!(all_with(&t, r"^\w", REGEX), [pt(0, 0)..=pt(0, 0), pt(2, 0)..=pt(2, 0)]);
+        // `\S` does not count as an uppercase letter.
+        assert_eq!(all_with(&t, r"E\S+", REGEX), []);
+        assert_eq!(all_with(&term(5, 1, "Fin"), r"f\S+", REGEX), [pt(0, 0)..=pt(0, 2)]);
+        // It matches nothing in many places: those are not results.
+        assert_eq!(all_with(&t, "z*", REGEX), []);
+        for bad in ["(", "[a", "a)(b", "*", r"\", "(a{1000}){1000}"] {
+            assert!(Needle::with(bad, REGEX).is_none(), "{bad}");
+            assert!(Needle::with(bad, SearchOptions { word: true, ..REGEX }).is_none(), "{bad}");
+        }
     }
 
     #[test]

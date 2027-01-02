@@ -61,7 +61,7 @@ impl Agent {
 
     /// Resolves an agent from an executable or script name (`claude`, `codex-aarch64-apple-darwin`,
     /// `/opt/homebrew/bin/gemini`…).
-    fn from_program(path: &str) -> Option<Agent> {
+    pub fn from_program(path: &str) -> Option<Agent> {
         let file = path.rsplit(['/', '\\']).next().unwrap_or(path).to_ascii_lowercase();
         let name = [".js", ".mjs", ".cjs", ".py", ".sh", ".exe", ".cmd", ".ps1", ".bat"]
             .iter()

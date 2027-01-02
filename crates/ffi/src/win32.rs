@@ -51,6 +51,16 @@ pub fn attach_cli() {
     }
 }
 
+/// Plays the default alert sound without waiting for it to end.
+pub fn beep() {
+    use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
+    use windows_sys::Win32::UI::WindowsAndMessaging::MB_OK;
+    // SAFETY: no pointers; the sound plays on its own.
+    unsafe {
+        MessageBeep(MB_OK);
+    }
+}
+
 pub const APP_ID: &str = "dev.midu.midterm";
 
 pub fn app_id() {

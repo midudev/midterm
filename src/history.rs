@@ -41,24 +41,57 @@ fn now_secs() -> u64 {
 /// equally fast (and memory-light) even with multi-megabyte histories.
 const TAIL_BYTES: u64 = 512 * 1024;
 
-/// zsh or bash history in chronological order (oldest first), including duplicates.
-pub fn read_file() -> Vec<Entry> {
+/// zsh, bash, or fish history in chronological order (oldest first), including duplicates. Reads the
+/// first one that exists, starting with fish's if that is the shell in use.
+pub fn read_file(fish: bool) -> Vec<Entry> {
     let home = crate::config::home_dir();
-    let mut candidates = Vec::new();
-    if let Some(z) = std::env::var_os("ZDOTDIR") {
-        candidates.push(PathBuf::from(z).join(".zsh_history"));
+    let fish_history = || {
+        let data = std::env::var_os("XDG_DATA_HOME").map_or_else(|| home.join(".local/share"), PathBuf::from);
+        Some(parse_fish(&read_tail(&data.join("fish/fish_history"))?))
+    };
+    let other = || {
+        let zdotdir = std::env::var_os("ZDOTDIR").map(|z| PathBuf::from(z).join(".zsh_history"));
+        let files = [".zsh_history", ".zhistory", ".bash_history"].map(|f| home.join(f));
+        let mut b = zdotdir.into_iter().chain(files).find_map(|p| read_tail(&p))?;
+        demetafy(&mut b);
+        Some(parse(&b))
+    };
+    let found = if fish { fish_history().or_else(other) } else { other().or_else(fish_history) };
+    found.unwrap_or_default()
+}
+
+/// Parses fish's own format (`- cmd: …`, then `  when: 1700000000`).
+fn parse_fish(bytes: &[u8]) -> Vec<Entry> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut out: Vec<Entry> = Vec::new();
+    for line in text.lines() {
+        if let Some(cmd) = line.strip_prefix("- cmd: ") {
+            out.push(Entry { cmd: fish_unescape(cmd), when: None });
+        } else if let Some(when) = line.strip_prefix("  when: ") {
+            if let Some(last) = out.last_mut() {
+                last.when = when.trim().parse().ok();
+            }
+        }
     }
-    candidates.push(home.join(".zsh_history"));
-    candidates.push(home.join(".zhistory"));
-    candidates.push(home.join(".bash_history"));
-    candidates
-        .iter()
-        .find_map(|p| read_tail(p))
-        .map(|mut b| {
-            demetafy(&mut b);
-            parse(&b)
-        })
-        .unwrap_or_default()
+    out.retain(|e| !e.cmd.trim().is_empty());
+    out
+}
+
+/// fish only escapes the backslash and the newline.
+fn fish_unescape(cmd: &str) -> String {
+    let mut out = String::with_capacity(cmd.len());
+    let mut chars = cmd.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some(c) => out.push(c),
+                None => out.push('\\'),
+            },
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn read_tail(path: &std::path::Path) -> Option<Vec<u8>> {
@@ -614,6 +647,19 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_fish_history_entries() {
+        let raw = b"- cmd: git status\n  when: 1700000001\n- cmd: echo a\\nb\n  when: 1700000002\n";
+        let entries = parse_fish(raw);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].cmd, "git status");
+        assert_eq!(entries[0].when, Some(1700000001));
+        assert_eq!(entries[1].cmd, "echo a\nb");
+        assert_eq!(entries[1].when, Some(1700000002));
+        // A backslash followed by an `n` is not a line break.
+        assert_eq!(parse_fish(b"- cmd: printf a\\\\nb\n")[0].cmd, "printf a\\nb");
+    }
 
     fn e(cmd: &str, when: Option<u64>) -> Entry {
         Entry { cmd: cmd.into(), when }

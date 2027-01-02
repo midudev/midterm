@@ -15,6 +15,7 @@ use crate::config::{Color, Theme};
 use crate::font::{self, Fonts};
 use crate::guard::MAX_ZEROWIDTH;
 use crate::icons::Icon;
+use crate::images::ImageStore;
 use crate::layout::Rect;
 use crate::palette::{Item, Palette};
 use crate::pane::{Activity, Pane};
@@ -29,6 +30,8 @@ pub struct Ctx<'a> {
     pub scale: f32,
     /// Streaming mode: text is displayed with secrets masked (see `redact`).
     pub redact: bool,
+    /// Font ligatures enabled (`config.ligatures`, true by default).
+    pub ligatures: bool,
 }
 
 impl Ctx<'_> {
@@ -95,6 +98,16 @@ impl Ctx<'_> {
         } else {
             std::borrow::Cow::Borrowed(s)
         }
+    }
+
+    /// The end of `s` that fits in `max`: in a text field, where the cursor is.
+    pub fn tail<'s>(&self, s: &'s str, max: f32, style: u8) -> &'s str {
+        let mut w = 0.0;
+        let from = s.char_indices().rev().take_while(|(_, c)| {
+            w += self.fonts.advance(*c, style);
+            w <= max
+        });
+        &s[from.last().map_or(s.len(), |(i, _)| i)..]
     }
 
     /// Truncates `s` with "…" so it does not exceed `max` pixels in the font for `style`.
@@ -454,6 +467,7 @@ pub fn query_color(index: usize, theme: &Theme, colors: &Colors) -> Color {
 pub struct Search {
     pub pane: usize,
     pub query: String,
+    pub opts: search::SearchOptions,
     pub needle: Option<Needle>,
     pub current: Option<Match>,
     /// Total matches across the pane (up to `SEARCH_CAP`).
@@ -469,7 +483,16 @@ pub const SEARCH_CAP: usize = 10_000;
 
 impl Search {
     pub fn new(pane: usize) -> Search {
-        Search { pane, query: String::new(), needle: None, current: None, count: 0, index: None, hover: None }
+        Search {
+            pane,
+            query: String::new(),
+            opts: search::SearchOptions::default(),
+            needle: None,
+            current: None,
+            count: 0,
+            index: None,
+            hover: None,
+        }
     }
 
     /// Counts all matches in the pane and locates the current match among them.
@@ -495,6 +518,12 @@ impl Search {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SearchButton {
+    /// Toggle strict case sensitivity (`Aa`).
+    Case,
+    /// Toggle whole-word matching (`ab`).
+    WholeWord,
+    /// Toggle regular expression matching (`.*`).
+    Regex,
     /// Match above.
     Prev,
     /// Match below.
@@ -743,6 +772,7 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
     let mut chip_cells = chips.iter().peekable();
     let plain_fg = resolve(AnsiColor::Named(NamedColor::Foreground), theme, colors);
     let plain_grid = !ctx.redact && selection.is_none() && matches.is_empty() && chips.is_empty();
+    let mut liga_skip: (i32, usize) = (-1, 0);
     for ind in content.display_iter {
         let p = ind.point;
         let row = p.line.0 + offset;
@@ -751,8 +781,10 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
         }
         let cell: &Cell = ind.cell;
         // Plain text fast path: no chips, marks, attributes, or custom colors.
-        // Cells needing richer rendering fall through to the full path.
+        // Cells needing richer rendering (or potential ligature starts) fall through to the full path.
         if plain_grid
+            && !(row == liga_skip.0 && p.column.0 < liga_skip.1)
+            && !(ctx.ligatures && crate::ligatures::is_starter(cell.c))
             && cell.extra.is_none()
             && cell.flags.difference(Flags::WRAPLINE).is_empty()
             && cell.fg == AnsiColor::Named(NamedColor::Foreground)
@@ -871,10 +903,47 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
                 if cell.flags.contains(Flags::ITALIC) {
                     style |= font::ITALIC;
                 }
-                ctx.glyph(text, cell.c, style, x, y, fg);
-                if let Some(zw) = cell.zerowidth() {
-                    for &z in zw.iter().take(MAX_ZEROWIDTH) {
-                        ctx.glyph(text, z, style, x, y, fg);
+                let skipped = row == liga_skip.0 && col < liga_skip.1;
+                let mut drew_ligature = skipped;
+                if !skipped && ctx.ligatures && !block && text == L_TERM && crate::ligatures::is_starter(cell.c) {
+                    let grid_row = &term.grid()[p.line];
+                    let style_mask = Flags::BOLD | Flags::ITALIC | Flags::DIM | Flags::INVERSE | Flags::HIDDEN;
+                    let base_flags = cell.flags & style_mask;
+                    let mut chars = [cell.c, ' ', ' ', ' '];
+                    let mut count = 1usize;
+                    while count < 4 && col + count < cols {
+                        let next_pt = Point::new(p.line, Column(col + count));
+                        if (cursor_visible && next_pt == cursor_pt)
+                            || selection.is_some_and(|s| s.contains(next_pt))
+                            || secrets.hides(row as usize, col + count)
+                        {
+                            break;
+                        }
+                        let next_cell = &grid_row[Column(col + count)];
+                        if next_cell.fg != cell.fg
+                            || next_cell.bg != cell.bg
+                            || (next_cell.flags & style_mask) != base_flags
+                        {
+                            break;
+                        }
+                        chars[count] = next_cell.c;
+                        count += 1;
+                    }
+                    let matched = crate::ligatures::match_len(&chars[..count]);
+                    if matched >= 2 {
+                        if let Some(lg) = ctx.renderer.ligature(ctx.fonts, &chars[..matched], style) {
+                            ctx.frame.glyph(text, &lg, x, y + ctx.fonts.cell(style).baseline, fg);
+                            liga_skip = (row, col + matched);
+                            drew_ligature = true;
+                        }
+                    }
+                }
+                if !drew_ligature {
+                    ctx.glyph(text, cell.c, style, x, y, fg);
+                    if let Some(zw) = cell.zerowidth() {
+                        for &z in zw.iter().take(MAX_ZEROWIDTH) {
+                            ctx.glyph(text, z, style, x, y, fg);
+                        }
                     }
                 }
             }
@@ -928,6 +997,17 @@ pub fn draw_pane(ctx: &mut Ctx, pane: &Pane, d: PaneDraw) -> PaneDrawn {
             let x = ox + link.start as f32 * cw + row_dx[row as usize];
             let w = (link.end + 1 - link.start) as f32 * cw;
             ctx.frame.rect(L_DECOR, x, y, w, ctx.fonts.underline_h.max(1.0), theme.accent);
+        }
+    }
+
+    if !shared.images.is_empty() && !ctx.redact {
+        for row in 0..rows {
+            let line = Line(row as i32 - offset);
+            if line < term.topmost_line() || line > term.bottommost_line() {
+                continue;
+            }
+            let (x, y) = (ox + row_dx[row], oy + row as f32 * ch + row_dy[row]);
+            draw_image_row(ctx, &shared.images, term, line, (x, y));
         }
     }
 
@@ -1274,6 +1354,43 @@ const DIFF_FONT: u8 = font::SMALL;
 /// Chip kind (`dir`, `git`, `diff`, `tech-…`) parsed from its hyperlink mark.
 fn chip_kind(link: &Hyperlink) -> &str {
     crate::scanner::parse_mark(link.uri()).and_then(|(_, k)| k).unwrap_or("")
+}
+
+/// Draws the part of each image that the cells of `line` show (see `images`). `at`: where the row
+/// starts.
+fn draw_image_row<T>(ctx: &mut Ctx, images: &ImageStore, term: &Term<T>, line: Line, at: (f32, f32)) {
+    let cols = term.columns();
+    let grid = term.grid();
+    let cells = &grid[line];
+    let (cw, ch) = (ctx.fonts.cell_w, ctx.fonts.cell_h);
+    // In a pane narrower than when it arrived, the end of each row wraps onto the next: not drawn.
+    let wrapped =
+        line > term.topmost_line() && grid[Line(line.0 - 1)][Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+    let mut c = 0;
+    while c < cols {
+        let start = c;
+        let image = crate::images::cell_of(&cells[Column(c)]);
+        c += 1;
+        let Some((uid, row, from)) = image else { continue };
+        while c < cols && crate::images::cell_of(&cells[Column(c)]) == image {
+            c += 1;
+        }
+        if start < from || (wrapped && start == 0) {
+            continue;
+        }
+        let Some(img) = images.get(uid) else { continue };
+        let (x0, x1) = ((start - from) as f32, ((c - from) as f32).min(img.cols));
+        let (y0, y1) = (row as f32, (row as f32 + 1.0).min(img.rows));
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        let Some(mut entry) = ctx.renderer.inline_image(uid, &img.pixels) else { continue };
+        let [u0, v0, u1, v1] = entry.uv;
+        let (du, dv) = ((u1 - u0) / img.cols, (v1 - v0) / img.rows);
+        entry.uv = [u0 + x0 * du, v0 + y0 * dv, u0 + x1 * du, v0 + y1 * dv];
+        let x = at.0 + start as f32 * cw;
+        ctx.frame.glyph_stretched(L_TERM, &entry, x, at.1, (x1 - x0) * cw, (y1 - y0) * ch);
+    }
 }
 
 /// Chips on row `line`, in left-to-right order.
@@ -2295,7 +2412,7 @@ pub fn draw_grip(ctx: &mut Ctx, line: Rect, grip: Grip) {
 
 pub struct SearchLayout {
     pub rect: Rect,
-    pub buttons: [(SearchButton, Rect); 3],
+    pub buttons: [(SearchButton, Rect); 6],
 }
 
 impl SearchLayout {
@@ -2304,12 +2421,12 @@ impl SearchLayout {
     }
 }
 
-/// Search bar floating at top-right of the pane, with ↑ ↓ and × buttons on the right.
+/// Search bar floating at top-right of the pane, with `Aa`, `ab`, `.*`, ↑, ↓, and × buttons.
 pub fn search_layout(fonts: &Fonts, scale: f32, pane: Rect) -> SearchLayout {
     let (cw, ch) = (fonts.cell_w, fonts.cell_h);
     let m = (8.0 * scale).round();
     let h = (ch * 1.9).round();
-    let w = (cw * 46.0).min(pane.w - 2.0 * m).max(0.0).round();
+    let w = (cw * 54.0).min(pane.w - 2.0 * m).max(0.0).round();
     let rect = Rect::new((pane.x + pane.w - m - w).round(), (pane.y + m).round(), w, h);
     let inset = (5.0 * scale).round();
     let side = h - 2.0 * inset;
@@ -2317,20 +2434,32 @@ pub fn search_layout(fonts: &Fonts, scale: f32, pane: Rect) -> SearchLayout {
     let close = Rect::new(rect.x + rect.w - inset - side, rect.y + inset, side, side);
     let next = Rect::new(close.x - gap - side, close.y, side, side);
     let prev = Rect::new(next.x - gap - side, close.y, side, side);
+    let regex = Rect::new(prev.x - gap * 3.0 - side, close.y, side, side);
+    let word = Rect::new(regex.x - gap - side, close.y, side, side);
+    let case = Rect::new(word.x - gap - side, close.y, side, side);
     SearchLayout {
         rect,
-        buttons: [(SearchButton::Prev, prev), (SearchButton::Next, next), (SearchButton::Close, close)],
+        buttons: [
+            (SearchButton::Case, case),
+            (SearchButton::WholeWord, word),
+            (SearchButton::Regex, regex),
+            (SearchButton::Prev, prev),
+            (SearchButton::Next, next),
+            (SearchButton::Close, close),
+        ],
     }
 }
 
 pub fn draw_search(ctx: &mut Ctx, lay: &SearchLayout, s: &Search) {
-    let state = SearchBox { query: &s.query, count: s.count, index: s.index, hover: s.hover, caret: true };
+    let state =
+        SearchBox { query: &s.query, opts: s.opts, count: s.count, index: s.index, hover: s.hover, caret: true };
     draw_search_box(ctx, lay, &state, crate::i18n::t(crate::i18n::S::SearchPlaceholder));
 }
 
 /// State displayed by the search card (terminal or file viewer).
 pub struct SearchBox<'a> {
     pub query: &'a str,
+    pub opts: search::SearchOptions,
     pub count: usize,
     pub index: Option<usize>,
     pub hover: Option<SearchButton>,
@@ -2365,17 +2494,47 @@ pub fn draw_search_box(ctx: &mut Ctx, lay: &SearchLayout, s: &SearchBox, placeho
     ctx.rounded(L_UI, r, radius, if none { theme.error.alpha(0.8) } else { theme.border });
     ctx.rounded(L_UI, Rect::new(r.x + line, r.y + line, r.w - 2.0 * line, r.h - 2.0 * line), radius - line, bg);
 
-    // Buttons: ↑ and ↓ are only enabled when matches exist.
+    // Buttons: Aa, ab, .* toggles plus ↑, ↓, × navigation.
     for (b, br) in lay.buttons {
-        let enabled = b == SearchButton::Close || s.count > 0;
+        let is_toggle = matches!(b, SearchButton::Case | SearchButton::WholeWord | SearchButton::Regex);
+        let active = match b {
+            SearchButton::Case => s.opts.case,
+            SearchButton::WholeWord => s.opts.word,
+            SearchButton::Regex => s.opts.regex,
+            _ => false,
+        };
+        let enabled = is_toggle || b == SearchButton::Close || s.count > 0;
         let hovered = enabled && s.hover == Some(b);
-        if hovered {
+        if active {
+            ctx.rounded(L_UI, br, (5.0 * sc).round(), theme.accent.alpha(if theme.dark { 0.24 } else { 0.16 }));
+        } else if hovered {
             ctx.rounded(L_UI, br, (5.0 * sc).round(), theme.fg.alpha(if theme.dark { 0.10 } else { 0.07 }));
+        }
+        if is_toggle {
+            let label = match b {
+                SearchButton::Case => "Aa",
+                SearchButton::WholeWord => "ab",
+                SearchButton::Regex => ".*",
+                _ => "",
+            };
+            let style = font::UI | font::SMALL | if active { font::BOLD } else { 0 };
+            let cell = ctx.fonts.cell(style);
+            let tw = ctx.text_width_in(label, style);
+            let c = if active {
+                theme.accent
+            } else if hovered {
+                theme.fg
+            } else {
+                theme.muted
+            };
+            ctx.text(L_UI, br.x + (br.w - tw) / 2.0, br.y + (br.h - cell.h) / 2.0, label, c, style);
+            continue;
         }
         let icon = match b {
             SearchButton::Prev => Icon::ArrowUp,
             SearchButton::Next => Icon::ArrowDown,
             SearchButton::Close => Icon::Close,
+            _ => unreachable!(),
         };
         // Matching the button's parity centers the icon on integer pixels.
         let mut px = (br.h * 0.55).round();
@@ -2655,6 +2814,19 @@ pub fn draw_palette(
                     row.y + ((row.h - ui_sm.h) / 2.0).round(),
                     &hint_fit,
                     theme.muted,
+                    UI_SM,
+                );
+            },
+            Item::Layout(_) | Item::Worktree(_) | Item::Snippet(_) | Item::Ssh(_) => {
+                let hint_w = ctx.text_width_in(item.hint(), UI_SM);
+                let label = ctx.fit(item.label(), (right - hint_w - 2.0 * cw - text_x).max(cw), UI);
+                ctx.text(L_TOP, text_x, ty, &label, theme.fg, UI);
+                ctx.text(
+                    L_TOP,
+                    (right - hint_w).round(),
+                    row.y + ((row.h - ui_sm.h) / 2.0).round(),
+                    item.hint(),
+                    theme.accent,
                     UI_SM,
                 );
             },

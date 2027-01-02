@@ -421,6 +421,9 @@ strings! {
     GitMissing => "Couldn’t find Git. Check your installation and PATH.", "No se encuentra Git. Comprueba la instalación y el PATH.";
     GitMissingMac => "git isn't available (install the Command Line Tools)", "git no está disponible (instala las Command Line Tools)";
     NotARepo => "Not a git repository", "No es un repositorio git";
+    GitBusy => "Git is still working on the previous command", "Git todavía está con la orden anterior";
+    GitRunning => "Running git…", "Ejecutando git…";
+    DiffRepoFilters => "This repository runs its own Git filters. Use git in the terminal.", "Este repositorio aplica sus propios filtros de Git. Usa git en la terminal.";
     GitTimeout => "Git is not responding: is the disk available?", "Git no responde: ¿está disponible el disco?";
     LargeFile => "Large file ({} MB)", "Fichero grande ({} MB)";
     BinaryFile => "Binary file", "Fichero binario";
@@ -920,6 +923,133 @@ strings! {
     WhatsNewEmpty => "Internal improvements, nothing visible.", "Mejoras internas, sin cambios a la vista.";
     WhatsNewNotes => "Notes on GitHub", "Notas en GitHub";
     WhatsNewClose => "Got it", "Entendido";
+
+    // ── New preferences & configuration ──
+    FieldPrompt => "Prompt style", "Estilo del prompt";
+    HelpPrompt => "Midterm's built-in chips (folder, branch, git status) or your own shell prompt (Starship, p10k…).",
+        "Chips propios de Midterm (carpeta, rama, estado de git) o tu propio prompt de la shell (Starship, p10k…).";
+    PromptMidterm => "Midterm", "Midterm";
+    PromptShell => "Shell (custom)", "Shell (tuyo)";
+    FieldShell => "Default shell", "Shell predeterminada";
+    HelpShell => "Shell launched in new terminals. System default uses $SHELL (or PowerShell on Windows).",
+        "Shell que se abre en terminales nuevos. Predeterminada usa $SHELL (o PowerShell en Windows).";
+    ShellDefault => "System default", "Predeterminada";
+    FieldStartScreen => "Start screen", "Pantalla de inicio";
+    HelpStartScreen => "Show the agent launcher when opening Midterm or a new space. Turn off to open a shell directly.",
+        "Muestra el lanzador de agentes al abrir Midterm o un espacio nuevo. Desactívalo para abrir la terminal directa.";
+    FieldLigatures => "Font ligatures", "Ligaduras tipográficas";
+    HelpLigatures => "Combine operator sequences like ->, =>, != and === when supported by the selected font.",
+        "Combina secuencias como ->, =>, != y === cuando la fuente elegida las incluye.";
+    FieldBell => "Terminal bell", "Campana del terminal";
+    HelpBell => "How Midterm reacts when a program rings the terminal bell (BEL).",
+        "Cómo reacciona Midterm cuando un programa hace sonar la campana del terminal (BEL).";
+    BellNone => "Off", "Desactivada";
+    BellVisual => "Visual flash", "Destello visual";
+    BellSound => "System sound", "Sonido del sistema";
+    FieldNotificationSound => "Notification sound", "Sonido en avisos";
+    HelpNotificationSound => "Play a sound with desktop notifications when an agent finishes or needs you.",
+        "Reproduce un sonido en los avisos de escritorio cuando un agente termina o te necesita.";
+    FieldConfirmClose => "Confirm before closing", "Confirmar al cerrar";
+    HelpConfirmClose => "Ask for confirmation before closing a pane, tab, or window.",
+        "Pide confirmación antes de cerrar un panel, pestaña o ventana.";
+    ConfirmNever => "Never", "Nunca";
+    ConfirmRunning => "When busy", "Si hay procesos";
+    ConfirmAlways => "Always", "Siempre";
+    FieldConfirmPaste => "Multiline paste warning", "Aviso al pegar varias líneas";
+    HelpConfirmPaste => "Ask before pasting multiple lines into a shell or SSH session without bracketed paste.",
+        "Pregunta antes de pegar varias líneas en una shell o sesión SSH sin pegado delimitado.";
+    FieldQuakeMode => "Dropdown mode (Quake)", "Modo desplegable (Quake)";
+    HelpQuakeMode => "Toggle Midterm from anywhere using a global hotkey, sliding from the top of the screen.",
+        "Muestra u oculta Midterm desde cualquier app con un atajo global en la parte superior de la pantalla.";
+    FieldQuakeHeight => "Dropdown height", "Altura desplegable";
+    HelpQuakeHeight => "Fraction of the screen height used in dropdown mode.",
+        "Porcentaje de la altura de pantalla usado en modo desplegable.";
+
+    // ── Confirmations & guards ──
+    ConfirmCancel => "Cancel", "Cancelar";
+    ConfirmPasteTitle => "Paste {} lines?", "¿Pegar {} líneas?";
+    ConfirmPasteLine => "Paste and run this line?", "¿Pegar y ejecutar esta línea?";
+    ConfirmPasteButton => "Paste", "Pegar";
+    ConfirmCloseTitle => "Close active session?", "¿Cerrar sesión activa?";
+    ConfirmCloseBody => "A process or agent is still running here.", "Todavía hay un proceso o agente ejecutándose aquí.";
+    ConfirmCloseAny => "You can reopen it right away with Undo.", "Puedes recuperarla enseguida con Deshacer.";
+    ConfirmCloseButton => "Close", "Cerrar";
+    ConfirmQuitTitle => "Quit Midterm?", "¿Salir de Midterm?";
+    ConfirmQuitBody => "There are running processes or agents in open panes.", "Hay procesos o agentes ejecutándose en paneles abiertos.";
+    ConfirmQuitButton => "Quit", "Salir";
+
+    // ── Context menu, rename, layouts, broadcast & export ──
+    CtxCopy => "Copy", "Copiar";
+    CtxPaste => "Paste", "Pegar";
+    CtxSelectAll => "Select all", "Seleccionar todo";
+    CtxSplitRight => "Split right", "Dividir a la derecha";
+    CtxSplitDown => "Split down", "Dividir abajo";
+    CtxClear => "Clear screen", "Limpiar pantalla";
+    CtxOpenFolder => "Open folder in file manager", "Abrir carpeta en el explorador";
+    CtxExportOutput => "Export output to file…", "Exportar salida a fichero…";
+    CtxRenameSpace => "Rename space…", "Renombrar espacio…";
+    CtxDuplicateSpace => "Duplicate space", "Duplicar espacio";
+    CtxCloseOtherSpaces => "Close other spaces", "Cerrar otros espacios";
+    CtxSaveLayout => "Save space as layout…", "Guardar espacio como plantilla…";
+    ActToggleBroadcast => "Toggle broadcast input to all panes", "Activar/desactivar escritura sincronizada";
+    ActRenameSpace => "Rename current space", "Renombrar espacio actual";
+    ActSaveLayout => "Save current space as layout", "Guardar espacio como plantilla";
+    ActExportOutput => "Export pane output to file", "Exportar salida del panel a fichero";
+    ActToggleLigatures => "Toggle font ligatures", "Activar/desactivar ligaduras tipográficas";
+    BroadcastOnToast => "Broadcast input enabled for this space", "Escritura sincronizada activada en este espacio";
+    BroadcastOffToast => "Broadcast input disabled", "Escritura sincronizada desactivada";
+    RenameSpacePrompt => "Rename space", "Renombrar espacio";
+    RenameSpacePlaceholder => "Space name (leave empty for automatic)", "Nombre del espacio (vacío para automático)";
+    SaveLayoutPrompt => "Save workspace layout", "Guardar plantilla de espacio";
+    SaveLayoutPlaceholder => "Layout name (e.g. Frontend + API)", "Nombre de la plantilla (ej. Frontend + API)";
+    LayoutSavedToast => "Saved layout “{}”", "Plantilla «{}» guardada";
+    LayoutHint => "Layout", "Plantilla";
+    ExportedToast => "Output saved to {}", "Salida guardada en {}";
+    InputConfirm => "OK", "Aceptar";
+
+    // ── Git worktrees & enhanced diff actions ──
+    ActNewWorktree => "New git worktree in new space", "Nuevo git worktree en nuevo espacio";
+    NewWorktreePrompt => "Create git worktree", "Crear git worktree";
+    NewWorktreePlaceholder => "Branch name (e.g. feat/auth)", "Nombre de la rama (ej. feat/auth)";
+    WorktreeHint => "Worktree", "Worktree";
+    WorktreeCreatedToast => "Opened worktree “{}”", "Worktree «{}» abierto";
+    DiffSplitBtn => "Split", "Lado a lado";
+    DiffUnifiedBtn => "Unified", "Unificado";
+    DiffCommitBtn => "Commit", "Commit";
+    DiffPushBtn => "Push", "Push";
+    CommitPrompt => "Commit what is staged, or everything", "Commit de lo preparado, o de todo";
+    ConfirmPushTitle => "Push “{}”?", "¿Subir «{}»?";
+    ConfirmPushBody => "Its commits are published to the remote (git push).", "Sus commits se publican en el remoto (git push).";
+    ConfirmStashTitle => "Stash the changes in {}?", "¿Guardar en stash los cambios de {}?";
+    ConfirmStashBody => "New files too. Get them back with git stash pop.", "También los ficheros nuevos. Se recuperan con git stash pop.";
+    StashButton => "Stash", "Guardar";
+    BadBranchName => "That branch name can’t be used", "Ese nombre de rama no vale";
+    CommitPlaceholder => "feat: describe your changes", "feat: describe tus cambios";
+    CommittedToast => "Committed changes", "Cambios confirmados (commit)";
+    PushedToast => "Pushed to remote", "Cambios subidos al remoto";
+    StashedToast => "Saved changes to git stash", "Cambios guardados en git stash";
+    StagedAllToast => "Staged all changes", "Todos los cambios preparados (stage)";
+    UnstagedToast => "Unstaged {}", "Quitado de stage: {}";
+
+    // ── File tree CRUD, project grep, SSH & snippets ──
+    CtxOpen => "Open", "Abrir";
+    CtxReveal => "Reveal in file manager", "Mostrar en el explorador";
+    CtxCopyPath => "Copy path", "Copiar ruta";
+    CtxNewFile => "New file…", "Nuevo fichero…";
+    CtxNewFolder => "New folder…", "Nueva carpeta…";
+    CtxRename => "Rename…", "Renombrar…";
+    FileNamePlaceholder => "name.ext", "nombre.ext";
+    FolderNamePlaceholder => "folder", "carpeta";
+    BadFileName => "That name can’t be used", "Ese nombre no vale";
+    NameTaken => "There is already something with that name", "Ya hay algo con ese nombre";
+    CtxDelete => "Move to Trash", "Mover a la papelera";
+    ActSearchInFiles => "Search text in project files", "Buscar texto en los ficheros del proyecto";
+    ProjectSearchPlaceholder => "Search text across project…", "Buscar texto en el proyecto…";
+    Searching => "Searching…", "Buscando…";
+    ProjectSearchNoResults => "No matches in project", "Sin coincidencias en el proyecto";
+    SshHint => "SSH", "SSH";
+    SnippetHint => "Snippet", "Snippet";
+    ActToggleQuake => "Toggle dropdown window (Quake mode)", "Mostrar/ocultar ventana desplegable (Quake)";
 }
 
 #[cfg(test)]

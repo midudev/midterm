@@ -2,6 +2,7 @@
 //! the notification brings Midterm to the front with that agent's pane. Each platform sends them
 //! its own way (`macos.rs`, `linux.rs`, `windows.rs`) behind the same API.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,16 @@ type OnClick = Box<dyn Fn(usize) + Send + Sync>;
 
 static ON_CLICK: OnceLock<OnClick> = OnceLock::new();
 static AVAILABLE: OnceLock<bool> = OnceLock::new();
+static SOUND: AtomicBool = AtomicBool::new(true);
+
+pub fn set_sound(enabled: bool) {
+    SOUND.store(enabled, Ordering::Relaxed);
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn sound_enabled() -> bool {
+    SOUND.load(Ordering::Relaxed)
+}
 
 /// Maximum notifications allowed per pane within each `WINDOW`. Agent status (`OSC 7501`) is text
 /// any program can write: a single file must not flood Notification Center. Leaving room for a

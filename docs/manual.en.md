@@ -18,7 +18,7 @@ Click anywhere in the command to move the cursor. Use `⌥←` and `⌥→` to m
 
 #### Search your history
 
-- **History**. Press `↑` at the prompt to see commands and when they ran. Type to filter, move with `↑↓`, press `↩` to run, `⇥` or click to edit, or `Esc` to dismiss. In a multiline command, `↑` moves up one line. The menu combines `~/.zsh_history` with the current session, excluding commands that start with a space. To disable it, set `history_menu = false`.
+- **History**. Press `↑` at the prompt to see commands and when they ran. Type to filter, move with `↑↓`, press `↩` to run, `⇥` or click to edit, or `Esc` to dismiss. In a multiline command, `↑` moves up one line. The menu combines your shell’s history (zsh, bash or fish) with the current session, excluding commands that start with a space. To disable it, set `history_menu = false`.
 
 #### Complete commands and paths
 
@@ -43,13 +43,29 @@ The start screen fills the window until you open a terminal or agent. Each pane 
 
 - **Float** a pane over the others with `⌥⌘F` when there are at least two panes. Drag its header to move it and its edges or corners to resize. It snaps to the nearest corner when the window changes size. The header buttons collapse it to a status indicator, dock it or close it. Drag it to an edge to dock there.
 
+#### Names, layouts and typing in several terminals
+
+- **Right-click menu**. In a terminal, copy, paste, split, clear or **export its output** to a file. On a tab, **rename** it, duplicate it, close the others or save it as a layout.
+- **Layouts**. “Save current space as layout” remembers each terminal’s directory and how the space is split. Open layouts from the palette. They are stored in `layouts.toml`, next to `config.toml`.
+- **Broadcast input** (`⌥⇧⌘B`) sends what you type or paste to every terminal in the space. Press it again to stop.
+- **Git worktrees**. “New git worktree” in the palette asks for a branch name, creates the branch if needed and opens it in a new space. Existing worktrees are listed there too.
+- **SSH**. The palette offers the servers in `~/.ssh/config`.
+
+#### Confirm before closing
+
+Set `confirm_close = "running"` to be asked before closing a pane, a tab or the app while something is running, or `"always"` to be asked every time. By default Midterm doesn’t ask (`"never"`), because `⌘Z` brings back what you closed.
+
+#### Drop Midterm down with a shortcut (macOS)
+
+With `quake_mode = true`, `⌃\`` shows or hides Midterm from any app, attached to the top of the screen. Change the shortcut with `quake_hotkey` and the height with `quake_height`.
+
 #### Turn off animations
 
 - **Motion**. Pane movements take about 200 ms. Midterm respects Reduce Motion. Set `animations = false` to disable transitions, fades, hover effects, scrolling titles and window zoom. The cursor blinks without fading and activity indicators still spin.
 
 #### Restore your session
 
-**Session restore** saves window positions and sizes, tabs, splits, tool panes, terminal output, colors and command blocks on quit, shutdown or logout. Each terminal reopens in its directory with a dated divider above the new prompt. Commands stop on quit. Claude Code, Codex and Antigravity conversations resume with `claude --resume`, `codex resume` and `agy --resume` using their session IDs. Codex conversations resume only when there is no doubt which one it is: Codex reports it (`OSC 7577`) or, when it doesn’t (with full disk access, for example), it is the only one in that folder with the name shown in the title. Unnamed conversations, or a customized Codex title, may not resume. Closing the last window discards the session but remembers its position. The first running instance saves and restores your session in the `session/` folder inside your system’s data directory (see Configuration). Set `restore_session = false` to turn restoration off.
+**Session restore** saves window positions and sizes, tabs, splits, tool panes, terminal output, colors and command blocks on quit, shutdown or logout. Each terminal reopens in its directory with a dated divider above the new prompt. Commands stop on quit. Claude Code, Codex and Antigravity conversations resume with `claude --resume`, `codex resume` and `agy --resume` using their session IDs. Codex conversations resume only when there is no doubt which one it is: Codex reports it (`OSC 7577`) or, when it doesn’t (with full disk access, for example), it is the only one in that folder with the name shown in the title. Unnamed conversations, or a customized Codex title, may not resume. Gemini CLI, opencode, Copilot, Qwen Code, Goose and Kimi don’t give their session ID, so the agent’s latest conversation reopens, and only if that agent isn’t in another pane, to avoid opening the same one twice. Closing the last window discards the session but remembers its position. The first running instance saves and restores your session in the `session/` folder inside your system’s data directory (see Configuration). Set `restore_session = false` to turn restoration off.
 
 **Quitting on macOS closes everything** (closing the last window quits too), including processes you detached from the terminal: `tmux` and `screen` servers, anything started with `nohup` or `setsid`, and agent daemons. They receive SIGTERM, and whatever is still running after 3 seconds receives SIGKILL. This is deliberate: while one of them is alive, the Dock shows the app as running in the background. To keep something running after you quit, start it outside Midterm (with `launchd`, for example) or on another machine. Closing a tab, a pane or any window but the last leaves detached processes alone. On Linux, detached processes keep running after you quit.
 
@@ -69,6 +85,14 @@ Press `⌘E` or click the branch or changes label to see the active repository�
 
 Midterm runs Git on a background thread and renders only visible lines.
 
+#### Commit, push and stash
+
+- Press `C` or **Commit** to write a message and commit what is staged, or all changes if nothing is. If the commit fails (because of a hook, for example), the dialog comes back with your message.
+- Press `S` to stage everything, `U` to unstage the file, `P` or **Push** to push the branch and `Z` to stash your changes. Push and stash ask first.
+- Press `v` to switch between the unified and side-by-side views.
+
+These work as if you typed them in the terminal, with your hooks, signing and credentials. They run in the background, one at a time.
+
 When it inspects a repository, Midterm does not run hooks, filters or programs defined by that repository's configuration. Uncommitted changes inside submodules are therefore not counted, and files that go through a repository-defined filter must be staged or discarded from the terminal. Git LFS installed for your user works as usual.
 
 #### Explore project files
@@ -78,7 +102,14 @@ When it inspects a repository, Midterm does not run hooks, filters or programs d
 - Click a folder to toggle it or a file to open it. Code and text open inside Midterm. Other files use their default apps. Use `⌘`-click to reveal an item in Finder.
 - Drag items into a terminal to insert paths or onto the start screen to attach them.
 - Use `↑↓` or `j k` to select, `→` or `l` to expand or enter, `←` or `h` to collapse or move up, `↩` to open and `Esc` to return to agents. The header button collapses all folders.
+- Right-click a file or folder to open it, reveal it in Finder, copy its path, create a file or folder, rename it or move it to the Trash.
 - Search by name with `/` or `⇧⌘F`. Press `↩` to open the first result. Search includes tracked and non-ignored files, skipping hidden and dependency folders outside Git.
+
+#### Search text in the project
+
+Press `⇧⌘G` to search the project’s files as you type, in the background. Select with `↑↓` and press `↩` to open the file at that line. Files ignored by Git, binaries and very large files are skipped.
+
+Here and in `⌘F`, three buttons match case, match whole words or use regular expressions. With the first one off, case only matters if you type a capital letter.
 
 ### Agents and activity
 
@@ -286,6 +317,14 @@ By default, Midterm asks before a program reads the clipboard via OSC 52. **Appr
 
 **Always allow in all panes** saves `clipboard_read = "allow"`. It answers this request and allows programs in any pane to read the clipboard in the future without prompting. Other pending requests are discarded. In **Preferences → Clipboard read (OSC 52)**, choose **Ask** (`"ask"`) to review each read again or **Deny** (`"deny"`) to block all reads.
 
+**Images**. Midterm shows the images that programs send with the Kitty graphics protocol or Sixel (`chafa`, `timg`, `yazi` and others). For your safety it doesn’t open files named by a program: the image has to arrive through the terminal. Images are not saved with the session.
+
+**Kitty keyboard protocol** (CSI u). Programs that request it can tell apart combinations such as `⇧↩` or `⌃I`. The keyboard goes back to normal after each command, even if the program crashed.
+
+**Bell**. Off by default. Set `bell = "visual"` to flash the pane or `"sound"` to play the system sound.
+
+**Pasting several lines** into a program that would run them as they arrive asks for confirmation. Turn it off with `confirm_multiline_paste = false`.
+
 Midterm supports 24-bit color, bold, italics, colored and wavy underlines, CJK, emoji, IME, dead keys, mouse input, bracketed paste, OSC 8 links, OSC 52 clipboard access, synchronized updates, scroll regions, XTVERSION, per-pane focus events, OSC 7501 and OSC 9;4. It draws box and block characters directly to avoid gaps. Drag files into a terminal to insert their paths. Long commands can signal completion in the Dock while the window is in the background.
 
 ## Shortcuts
@@ -318,6 +357,9 @@ Midterm supports 24-bit color, bold, italics, colored and wavy underlines, CJK, 
 | `⇥` or `→` with a suggestion | Accept it. Use `⌥→` for one word. |
 | `⌘F`, `↩` / `⇧↩` | Search pane, previous / next match |
 | `⇧⌘F` | Search agents in the sidebar |
+| `⇧⌘G` | Search text in the project’s files |
+| `⌥⇧⌘B` | Type in every terminal of the space |
+| Right-click | Menu for the terminal, tab or file |
 | `⌘↑` / `⌘↓` | Previous / next command block |
 | `⌘C` | Copy selection or selected block output |
 | `⌘⇧O` / `⌘⇧C` | Copy block output / command |
@@ -375,6 +417,23 @@ background_blur = false    # Blur behind translucent windows
 stream_mode = false        # Mask secrets, enlarge text and show keystrokes
 stream_keys = true         # Show keystrokes in stream mode
 stream_font_size = 18.0    # Text size in stream mode
+start_screen = true        # Start on the agents screen, or false for a terminal
+ligatures = true           # macOS: ligatures (->, =>, !=, ===) if the font has them
+bell = "none"              # "none", "visual" or "sound"
+notification_sound = true  # Play a sound with system notifications
+confirm_close = "never"    # "never", "running" or "always"
+confirm_multiline_paste = true # Ask before pasting lines that would run on their own
+quake_mode = false         # macOS: show or hide Midterm with quake_hotkey
+quake_hotkey = "ctrl+`"    # Works from any app
+quake_height = 0.45        # Share of the screen it takes (0.20–0.95)
+
+[keybindings]              # Your shortcuts, or "none" to remove one
+# "cmd+shift+h" = "focus_left"
+
+# [[snippets]]             # Commands or prompts listed in the palette
+# name = "Git status"
+# command = "git status -sb"
+# run = true               # Run it when chosen; otherwise it is only typed
 
 [colors]                   # Optional theme overrides
 # background = "#000000"
@@ -382,7 +441,11 @@ stream_font_size = 18.0    # Text size in stream mode
 # palette = ["#2a2a2a", ...16 colors]
 ```
 
-Choose `system` to follow the system appearance or pick `dark`, `light`, `dracula`, `nord`, `one-dark`, `tokyo-night`, `catppuccin-mocha`, `catppuccin-latte`, `gruvbox-dark` or `gruvbox-light`.
+Choose `system` to follow the system appearance or pick `dark`, `light`, `dracula`, `nord`, `one-dark`, `tokyo-night`, `catppuccin-mocha`, `catppuccin-latte`, `gruvbox-dark`, `gruvbox-light`, `rose-pine`, `rose-pine-dawn`, `kanagawa`, `solarized-dark`, `solarized-light`, `monokai-pro`, `everforest-dark`, `ayu-dark`, `github-dark` or `github-light`.
+
+To use your own theme, save it in the `themes/` folder next to `config.toml` and choose it by its file name. Ghostty themes work, and so do TOML files with `background`, `foreground` and `palette`.
+
+Actions in `[keybindings]` are names such as `split_right`, `close_pane`, `toggle_broadcast`, `focus_left` or `resize_up`.
 
 On a Spanish keyboard, keep `option_as_alt = "none"` to type `@ # | \ [ ] { } ~` with Option. Word navigation and deletion shortcuts still work.
 
@@ -390,22 +453,15 @@ On a Spanish keyboard, keep `option_as_alt = "none"` to type `@ # | \ [ ] { } ~`
 
 **zsh** integration runs automatically. A temporary `ZDOTDIR` loads your configuration and installs hooks for OSC 133 prompt, input, command and exit status events. Your shell files stay unchanged. With `prompt = "midterm"`, Midterm replaces `PROMPT` and `RPROMPT` inside the app. Each label uses a private `OSC 7717;chip=<type>` marker. Use `prompt = "shell"` to keep your own prompt.
 
-For **fish**, add the following to `~/.config/fish/config.fish`.
+**fish** integration also runs automatically on macOS and Linux, without changing your `config.fish`. You get command blocks, history and agent resume. If you added the snippet this manual used to suggest, you can remove it. Until then, Midterm replaces it.
 
-```fish
-set -g __mt_k $MIDTERM_KEY; set -e MIDTERM_KEY
-function __mt_prompt --on-event fish_prompt; printf '\e]133;A\a'; end
-function __mt_pre --on-event fish_preexec; printf '\e]133;C;k=%s;cmdline_url=%s\a' "$__mt_k" (string escape --style=url -- "$argv"); end
-function __mt_post --on-event fish_postexec; printf '\e]133;D;%s\a' $status; end
-```
-
-Midterm signs each block’s command with the pane’s `MIDTERM_KEY`. Unsigned commands stay out of history and the repeat action so terminal output cannot insert commands there. The command travels encoded (`cmdline_url=`) to keep its line breaks. If your fish configuration has the snippet from an earlier version (with `cmd=`), replace it with this one. With the old snippet, **Rerun Last Command** only types the command without running it, because Midterm cannot tell whether it had several lines.
+Midterm signs each block’s command with the pane’s `MIDTERM_KEY`. Unsigned commands stay out of history and the repeat action so terminal output cannot insert commands there. The command travels encoded (`cmdline_url=`) to keep its line breaks.
 
 On macOS and Linux, **bash 4.4 or later** also marks the start and end of each command. The bash 3.2 bundled with macOS opens without command blocks. The Midterm prompt, inline suggestions and syntax highlighting require zsh.
 
 ## By design
 
-Midterm leaves AI and accounts to your agents. It has no telemetry, font ligatures, Kitty graphics protocol or native macOS tabs.
+Midterm leaves AI and accounts to your agents. It has no telemetry or native macOS tabs.
 
 ## Updating Midterm
 
@@ -441,7 +497,7 @@ $midterm = "$env:LOCALAPPDATA\Programs\Midterm\midterm.exe"
 & $midterm --shell wsl:Ubuntu
 ```
 
-The keyboard uses the [Linux shortcuts](#linux-shortcuts). Midterm uses Direct3D 12 and falls back to CPU rendering. Set `$env:MIDTERM_RENDER = 'cpu'` in PowerShell to force CPU mode. Links open in your default browser. WebKit panes, dictation and background blur are available on macOS. To work with agents and ports inside a Linux distribution, you can also run the [Linux build under WSLg](#linux).
+The keyboard uses the [Linux shortcuts](#linux-shortcuts). Midterm uses Direct3D 12 and falls back to CPU rendering. Set `$env:MIDTERM_RENDER = 'cpu'` in PowerShell to force CPU mode. Links open in your default browser. WebKit panes, dictation, font ligatures, dropdown mode and background blur are only available on macOS. To work with agents and ports inside a Linux distribution, you can also run the [Linux build under WSLg](#linux).
 
 ## Linux
 
@@ -526,10 +582,11 @@ Midterm tries hardware Vulkan through wgpu when opening a Linux window. Without 
 | Cursor and activity | Core Animation | The cursor blinks without fading. The CPU renderer repaints only the affected tiles. |
 | Menus | System menu bar | Shortcuts and the command palette |
 | Browser | Built-in WebKit | System browser. Agents have no `browser_*` tools. |
+| Font ligatures and dropdown mode | Supported | Unavailable |
 | Dictation | SFSpeechRecognizer | Unavailable |
 | Notifications | UserNotifications | `notify-send` or Windows notifications via PowerShell on WSL |
 | Folder picker | NSOpenPanel | `zenity` or `kdialog` |
-| Clipboard | Text, files and images | Text over Wayland or X11 |
+| Clipboard | Text, files and images | Text, files (`text/uri-list`), and images (`image/png`) via Wayland (`wl-paste`) or X11 (`xclip`) |
 | Idle time for remote control | Whole desktop | Midterm only |
 | Reduced motion | System accessibility settings | GNOME `gsettings` |
 | System language | `AppleLocale` | `LC_ALL`, `LC_MESSAGES` or `LANG`, then `LANG` from `/etc/default/locale` or `/etc/locale.conf` |

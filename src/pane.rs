@@ -26,6 +26,7 @@ use winit::event_loop::EventLoopProxy;
 use crate::agents::{self, Agent};
 use crate::config;
 use crate::guard;
+use crate::images;
 use crate::scanner::{ProgramState, ScanEvent, Scanner, STATUS_REPLY};
 
 mod codex;
@@ -44,6 +45,8 @@ const ZSHENV: &str = include_str!("../assets/shell/zsh/.zshenv");
 #[cfg(unix)]
 const ZSH_INTEGRATION: &str = include_str!("../assets/shell/midterm.zsh");
 const BASH_INTEGRATION: &str = include_str!("../assets/shell/midterm.bash");
+#[cfg(unix)]
+const FISH_INTEGRATION: &str = include_str!("../assets/shell/midterm.fish");
 const MAX_BLOCKS: usize = 2000;
 
 /// Rows occupied by the first custom prompt above the cursor: the chips row and the blank row
@@ -81,12 +84,16 @@ pub enum UserEvent {
     Diff(Box<crate::diff::DiffSet>),
     /// A hunk was staged or discarded (message to show), or failed (reason why).
     HunkApplied(u64, Result<String, String>),
+    /// A git command ordered from diff panel `u64` (or from the palette) has finished.
+    Git(u64, Box<crate::gitrun::Done>),
     /// Branches that did not arrive in time to open menu `id` with them.
     Branches {
         pane: usize,
         id: u64,
         list: Result<Vec<crate::branches::Branch>, String>,
     },
+    /// Results of project search `u64` (see `crate::projectsearch`).
+    ProjectHits(u64, Vec<crate::projectsearch::Hit>),
     /// Project files loaded for the sidebar (see `crate::filetree`).
     Files(Box<crate::filetree::Loaded>),
     Analysis(u64, u64, Box<crate::analysis::Report>),
@@ -100,6 +107,9 @@ pub enum UserEvent {
     Procs(Box<crate::procs::Snapshot>),
     /// An agent's macOS notification was clicked: jump to its pane.
     FocusPane(usize),
+    /// Global Quake/dropdown hotkey was pressed.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    QuakeToggle,
     /// The pane's agent (OSC 7501) is now waiting for the user: a permission, a question…
     AgentWaiting(usize),
     /// The pane's agent has finished a turn.
@@ -305,6 +315,10 @@ pub struct Shared {
     /// The pane has focus: its window is focused and it is the active pane in the active tab
     /// (see `Pane::set_focus`).
     pub focused: bool,
+    /// Images shown by the cells (see `images`).
+    pub images: images::ImageStore,
+    /// Cell size in pixels: how many cells an image takes.
+    pub cell: (f32, f32),
 }
 
 /// Maximum time to hide the pane while waiting for the agent to start (the shell may take
@@ -593,6 +607,7 @@ pub fn term_config(scrollback: usize, cursor: CursorShape, blink: bool) -> TermC
         default_cursor_style: CursorStyle { shape: cursor, blinking: blink },
         // Alacritty only emits the request. The App checks permission before reading or replying.
         osc52: Osc52::CopyPaste,
+        kitty_keyboard: true,
         ..Default::default()
     }
 }
@@ -653,6 +668,8 @@ impl Pane {
             restored_banner: opts.restore.as_ref().and_then(|r| r.banner),
             veil: None,
             focused: false,
+            images: Default::default(),
+            cell,
         }));
 
         let shell = opts.shell.clone().unwrap_or_else(default_shell);
@@ -703,6 +720,15 @@ impl Pane {
             if opts.integration && shell_name == "bash" && bash_is_modern(&shell) {
                 if let Some(script) = shell_integration_files().map(|f| f.bash) {
                     args = bash_integration(&script, opts.restore.as_ref().and_then(|r| r.run.as_deref()), &mut env);
+                }
+            }
+            if opts.integration && shell_name == "fish" {
+                if let Some(script) = shell_integration_files().map(|f| f.fish) {
+                    if let Some(cmd) = opts.restore.as_ref().and_then(|r| r.run.as_deref()) {
+                        env.insert("MIDTERM_RUN".into(), cmd.into());
+                    }
+                    let src = crate::input::quoted(&script.to_string_lossy());
+                    args = vec!["-l".into(), "--init-command".into(), format!("source {src}")];
                 }
             }
             if opts.integration && shell_name == "zsh" {
@@ -954,6 +980,7 @@ impl Pane {
         }
         self.dims = dims;
         let mut s = self.shared.lock();
+        s.cell = cell;
         s.term.resize(dims);
         // Reflowing lines shifts row positions.
         s.above_hint.set(None);
@@ -1371,6 +1398,7 @@ fn reader_loop(
     let mut marks = crate::blocks::MarkWatch::default();
     let mut codex_turn = codex::Turn::default();
     let mut codex_reports = crate::codexresume::Reports::new(resume_key);
+    let mut decoder = images::Decoder::default();
     let notify = |dirty: &AtomicBool| {
         if !dirty.swap(true, Ordering::AcqRel) {
             let _ = proxy.send_event(UserEvent::Wakeup(id));
@@ -1404,10 +1432,20 @@ fn reader_loop(
         let out = scanner.filtered(&buf, &mut scratch, &mut events);
         // Before advancing the parser: queries are followed by a DA1 that the emulator answers,
         // and our replies must arrive ahead of its reply (and in order).
+        let mut pictures = images::Queue::default();
         for ev in &events {
             match ev {
                 ScanEvent::StatusQuery => reply.reply(STATUS_REPLY),
                 ScanEvent::VersionQuery => reply.reply(version_reply()),
+                // Decoded without holding the lock: a large one takes a while.
+                ScanEvent::KittyGraphic { data, at } => {
+                    let (order, answer) = decoder.kitty(data);
+                    pictures.push(*at, order);
+                    if let Some(answer) = answer {
+                        reply.reply(answer);
+                    }
+                },
+                ScanEvent::Sixel { data, at } => pictures.push(*at, decoder.sixel(data)),
                 _ => {},
             }
         }
@@ -1416,7 +1454,9 @@ fn reader_loop(
         let was_buffered = parser.sync_timeout().sync_timeout().is_some();
         let buffered;
         {
-            let mut s = shared.lock();
+            let mut guard = shared.lock();
+            let s = &mut *guard;
+            let cell = s.cell;
             if !buf.is_empty() {
                 s.last_output = Some(Instant::now());
             }
@@ -1438,18 +1478,20 @@ fn reader_loop(
                 cuts.swap(0, 1);
             }
             for (at, wipe) in cuts.into_iter().flatten().filter(|(at, _)| *at <= out.len()) {
+                from = pictures.write(&mut parser, (&mut s.term, &mut s.images), cell, out, from..at);
                 guard::advance(&mut parser, &mut s.term, &out[from..at]);
                 from = at;
                 if wipe {
                     wipe_all(&mut s.term);
                 } else if let Some((bid, _)) = input {
-                    input_at = crate::history::input_offset(&s, bid);
+                    input_at = crate::history::input_offset(s, bid);
                 }
             }
+            from = pictures.write(&mut parser, (&mut s.term, &mut s.images), cell, out, from..out.len());
             guard::advance(&mut parser, &mut s.term, &out[from..]);
             buffered = parser.sync_timeout().sync_timeout().is_some();
             marks.output(&s.term, &s.above_hint, scanner.take_marked(), buffered);
-            report_blur(&s, &mut focus_mode, &reply);
+            report_blur(s, &mut focus_mode, &reply);
             if !events.is_empty() || codex_turn.deadline().is_some() {
                 codex_turn.update(&mut events, s.program_since.is_some(), &s.term, buffered, Instant::now());
             }
@@ -1469,6 +1511,11 @@ fn reader_loop(
                         s.input_at = None;
                         s.forget_program();
                         s.block_mut(bid);
+                        // After clearing the screen no one shows the previous images.
+                        if s.term.history_size() == 0 {
+                            let Shared { term, images, .. } = &mut *s;
+                            images.sweep(term);
+                        }
                         while s.blocks.len() > MAX_BLOCKS {
                             s.blocks.pop_front();
                         }
@@ -1547,6 +1594,8 @@ fn reader_loop(
                         codex_reports.read(&body, crate::restore::now_secs() as i64);
                         s.codex = codex_reports.thread().cloned();
                     },
+                    // Already placed along with the text.
+                    ScanEvent::KittyGraphic { .. } | ScanEvent::Sixel { .. } => {},
                 }
             }
             if !buffered && s.program_app.as_deref() == Some("codex") && s.program_kind.as_deref() == Some("question") {
@@ -1634,6 +1683,7 @@ pub(crate) fn trim_top_blank_rows<T: EventListener>(term: &mut Term<T>) {
             cell.c == ' '
                 && cell.bg == Color::Named(NamedColor::Background)
                 && !cell.flags.intersects(visible)
+                && images::cell_of(cell).is_none()
                 // Cells carrying the prompt mark have `extra`: empty slice, not `None`.
                 && cell.zerowidth().is_none_or(|z| z.is_empty())
         })
@@ -1695,9 +1745,11 @@ struct ShellFiles {
     #[cfg(unix)]
     zsh: PathBuf,
     bash: PathBuf,
+    #[cfg(unix)]
+    fish: PathBuf,
 }
 
-/// Writes (once per launch) the zsh and bash shell integration files.
+/// Writes (once per launch) the zsh, bash, and fish shell integration files.
 fn shell_integration_files() -> Option<ShellFiles> {
     static FILES: OnceLock<Option<ShellFiles>> = OnceLock::new();
     FILES
@@ -1720,12 +1772,16 @@ fn shell_integration_files() -> Option<ShellFiles> {
             #[cfg(unix)]
             let zsh = write(dir.join("midterm.zsh"), ZSH_INTEGRATION)?;
             let bash = write(dir.join("midterm.bash"), BASH_INTEGRATION)?;
+            #[cfg(unix)]
+            let fish = write(dir.join("midterm.fish"), FISH_INTEGRATION)?;
             Some(ShellFiles {
                 #[cfg(unix)]
                 zdotdir,
                 #[cfg(unix)]
                 zsh,
                 bash,
+                #[cfg(unix)]
+                fish,
             })
         })
         .clone()

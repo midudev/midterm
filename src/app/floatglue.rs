@@ -638,7 +638,7 @@ impl App {
             if let Some((g, hit)) = self.card_at(x, y) {
                 match hit {
                     FloatHit::NewTerminal => self.open_terminal(None, Some(g.id)),
-                    FloatHit::Close => self.close_pane_by_hand(g.id),
+                    FloatHit::Close => self.ask_close_pane(g.id),
                     FloatHit::Maximize => self.toggle_maximize_pane(g.id),
                     FloatHit::Undock => self.float_pane(g.id),
                     FloatHit::Header => {
