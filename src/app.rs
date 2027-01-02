@@ -1515,6 +1515,7 @@ impl App {
             Action::ToggleTheme => {
                 self.cfg.theme = if self.theme.dark { "light".into() } else { "dark".into() };
                 self.theme = self.build_theme();
+                self.sync_title_bars();
                 self.redraw_all();
             },
             Action::ToggleStream => self.toggle_stream(),
@@ -1986,6 +1987,7 @@ impl App {
         }
         crate::updates::set_enabled(self.cfg.update_agents);
         self.theme = self.build_theme();
+        self.sync_title_bars();
         let tc = pane::term_config(self.cfg.scrollback, cursor_shape(&self.cfg), self.cfg.cursor_blink);
         for p in self.panes.values() {
             p.shared.lock().term.set_options(tc.clone());
@@ -4835,6 +4837,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         self.theme = self.build_theme();
         self.apply_window_opacity();
+        self.sync_title_bars();
         self.init_notifications();
         self.remote_boot();
         crate::menu::install(self.proxy.clone());
@@ -5145,6 +5148,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::ThemeChanged(t) => {
                 themes::set_system_dark(t != winit::window::Theme::Light);
                 self.theme = self.build_theme();
+                self.sync_title_bars();
                 self.redraw_all();
             },
             WindowEvent::Focused(f) => {
@@ -5162,6 +5166,8 @@ impl ApplicationHandler<UserEvent> for App {
                     self.peek.clear();
                 }
                 if f {
+                    // On any change to Windows settings, winit puts the system theme back.
+                    self.sync_title_bars();
                     self.reload_config(false);
                     self.show_news();
                     if self.diff.is_some() {

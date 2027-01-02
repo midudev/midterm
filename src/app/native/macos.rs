@@ -41,6 +41,9 @@ pub fn apply_config(window: &Window, cfg: &Config) {
     window.set_option_as_alt(option_as_alt(cfg));
 }
 
+/// The title bar is transparent: the tab bar underneath already uses the theme.
+pub fn set_title_bar_dark(_window: &Window, _dark: bool) {}
+
 /// Vertically centers the standard window buttons (close, miniaturize, zoom) in a `bar_h`-point
 /// bar. AppKit places them at its shorter titlebar height and repositions them on resize, focus,
 /// or fullscreen changes, so this must be re-applied after each change. No-op in fullscreen

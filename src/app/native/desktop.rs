@@ -26,6 +26,16 @@ pub fn window_attrs(attrs: WindowAttributes, _cfg: &Config) -> WindowAttributes 
 
 pub fn apply_config(_window: &Window, _cfg: &Config) {}
 
+/// Draws the system title bar dark or light to match Midterm's theme, whatever Windows uses.
+#[cfg(windows)]
+pub fn set_title_bar_dark(window: &Window, dark: bool) {
+    use winit::window::Theme;
+    window.set_theme(Some(if dark { Theme::Dark } else { Theme::Light }));
+}
+
+#[cfg(target_os = "linux")]
+pub fn set_title_bar_dark(_window: &Window, _dark: bool) {}
+
 pub fn center_window_buttons(_window: &Window, _bar_h: f32) {}
 
 pub fn toggle_zoom(window: &Window) {
