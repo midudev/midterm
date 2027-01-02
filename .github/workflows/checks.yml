@@ -14,7 +14,8 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  macos:
+  macos-versions:
+    name: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -57,6 +58,17 @@ jobs:
         run: cargo check --workspace --locked --all-targets --all-features
       - name: Run the native tests
         run: cargo test --workspace --locked --no-fail-fast
+
+  # The branch rules ask for a check with this name, whichever versions are tested.
+  macos:
+    needs: macos-versions
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: test "$RESULT" = success
+        env:
+          RESULT: ${{ needs.macos-versions.result }}
 
   web:
     runs-on: ubuntu-24.04
