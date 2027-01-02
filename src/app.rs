@@ -1985,6 +1985,9 @@ impl App {
         if self.cfg.agent_tools != old.agent_tools {
             self.configure_agent_tools();
         }
+        if self.cfg.isolated_browser != old.isolated_browser {
+            self.web_restart();
+        }
         if self.cfg.agent_quotas != old.agent_quotas {
             self.account_usage = crate::usage::Monitor::load(self.cfg.agent_quotas);
         }
@@ -2112,6 +2115,7 @@ impl App {
                             self.toast(e);
                             // Do not enable permissions that failed to persist.
                             if cfg.agent_tools && !self.cfg.agent_tools
+                                || !cfg.isolated_browser && self.cfg.isolated_browser
                                 || cfg.update_agents && !self.cfg.update_agents
                                 || cfg.agent_quotas && !self.cfg.agent_quotas
                                 || cfg.clipboard_read == "allow" && self.cfg.clipboard_read != "allow"

@@ -70,6 +70,8 @@ pub struct Config {
     /// Midterm tools for agents (see `mcp`): the socket and registering only with installed
     /// agents (`mcpsetup`).
     pub agent_tools: bool,
+    /// The built-in browser (macOS) neither uses nor saves cookies and logins on disk.
+    pub isolated_browser: bool,
     /// On quit, save windows (and their positions), tabs, panes, and visible terminal contents,
     /// restoring everything on launch; Claude Code conversations resume.
     pub restore_session: bool,
@@ -141,6 +143,7 @@ impl Default for Config {
             update_agents: true,
             check_updates: true,
             agent_tools: true,
+            isolated_browser: false,
             restore_session: true,
             background_opacity: 1.0,
             background_blur: false,
@@ -182,6 +185,7 @@ agent_quotas = true       # show account quotas in the sidebar (agents may conta
 update_agents = true      # let installed agents run their own update commands in the background
 check_updates = true      # check GitHub on launch and every few hours for a new version of midterm
 agent_tools = true        # register Midterm with local agents via MCP and allow access to other panes and, on macOS, the built-in browser
+isolated_browser = false  # macOS: the built-in browser starts without saved cookies or logins and forgets new ones when its last pane closes
 restore_session = true    # on quit, keep windows, tabs, panes and their scrollback; Claude Code conversations resume
 background_opacity = 1.0  # 0.3–1.0; below 1 the window is translucent
 background_blur = false   # macOS: blur behind the window (with opacity < 1)

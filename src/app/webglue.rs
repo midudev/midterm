@@ -144,12 +144,22 @@ impl App {
             Some(_) => self.ensure_web_notify(),
         }
         let Some(w) = self.webs.get_mut(&id) else { return true };
-        w.view = WebView::new(id, web::DEFAULT_BG);
+        w.view = WebView::new(id, web::DEFAULT_BG, self.cfg.isolated_browser);
         match &w.view {
             Some(v) => v.load(&w.url),
             None => w.failed = true,
         }
         !w.failed
+    }
+
+    /// `isolated_browser` changed: open pages start over at their current address, with or without
+    /// the saved logins. WebKit cannot switch an existing view, and one left behind would keep
+    /// offering agents the sessions the user has just hidden. Each view is recreated on display.
+    pub(super) fn web_restart(&mut self) {
+        for w in self.webs.values_mut().filter(|w| w.view.is_some()) {
+            w.restart();
+        }
+        self.redraw_all();
     }
 
     pub(super) fn web_navigate(&mut self, id: usize, url: &str) {
@@ -269,6 +279,7 @@ impl App {
             let outside = clip.map(outside_of).unwrap_or_default();
             floats[from..].iter().map(|(_, h)| *h).chain(pip_hole).chain(outside).collect()
         };
+        let isolated = self.cfg.isolated_browser;
         // Also pages of closing panes (`Dying::web`), while animating out. Pages drawn without a
         // layout slot (turning into a pill, folding) are also shown.
         let live = self.webs.iter_mut().map(|(id, w)| (*id, false, w));
@@ -289,7 +300,7 @@ impl App {
                 continue;
             }
             if w.view.is_none() && !w.failed && !ghost {
-                w.view = WebView::new(*id, bg);
+                w.view = WebView::new(*id, bg, isolated);
                 match &w.view {
                     Some(v) => v.load(&w.url),
                     None => {
@@ -335,7 +346,9 @@ impl App {
                 continue;
             }
             if pip.view.is_none() && !pip.failed {
-                pip.view = WebView::new(*id, pip_bg);
+                // Midterm's own viewer, with no logins of its own; isolated, it would keep the
+                // panes' data alive after the last of them closes.
+                pip.view = WebView::new(*id, pip_bg, false);
                 match &pip.view {
                     Some(_) => pip.load(),
                     None => {

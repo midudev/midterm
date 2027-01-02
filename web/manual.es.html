@@ -315,6 +315,7 @@
 <h4>Conectar un agente por MCP</h4>
 <p><strong>Herramientas MCP</strong> está activado por defecto. Permite que los agentes dentro de Midterm lean lo que aparece en otros paneles, incluidos datos sensibles. En macOS también pueden controlar el navegador integrado. Si vas a trabajar con un proyecto o agente que no conoces, desactiva la opción en Preferencias o con <code>agent_tools = false</code> antes de abrirlo.</p>
 <p>El navegador integrado conserva tus sesiones iniciadas, así que un agente puede actuar en esos sitios como si fueras tú. El texto de una página o de otro panel también puede intentar darle instrucciones: revisa lo que hace donde tus cuentas importen. La barra del navegador muestra <strong>Agente activo</strong> mientras alguno usa la página.</p>
+<p>Para que no tengan acceso a esas sesiones, activa <strong>Navegador aislado</strong> en Preferencias o con <code>isolated_browser = true</code>. El navegador empieza entonces sin cookies ni sesiones guardadas, como una ventana privada, y olvida las nuevas al cerrar su último panel. Al cambiar la opción, las páginas abiertas se vuelven a cargar. Tus sesiones guardadas siguen ahí si la desactivas.</p>
 <p>Midterm registra su servidor MCP una vez por usuario en Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, opencode y Pi, si están instalados. Reinicia las sesiones de agente que estuvieran abiertas. Si lo quitas de un agente, Midterm respeta esa decisión salvo que muevas la aplicación. Encontrarás <code>mcp-agents.json</code> y <code>mcp-agents.log</code> en la carpeta de datos.</p>
 <p>En otros agentes, configura como servidor stdio el ejecutable de Midterm con el argumento <code>mcp</code>. Al desactivar la opción se bloquean al momento las llamadas nuevas, incluso en las conexiones abiertas. Se conservan las entradas de configuración de los agentes. Si arrancas con la opción desactivada, Midterm omite el registro y no abre el servidor MCP.</p>
 </section>
@@ -713,6 +714,7 @@ agent_notifications = true # aviso de macOS cuando un agente te necesita o termi
 update_agents = true       # ejecutar la actualización de cada agente
 agent_quotas = true        # consultar las cuotas de la barra lateral
 agent_tools = true         # permitir el acceso MCP a otros paneles
+isolated_browser = false   # macOS: navegador integrado sin cookies ni sesiones guardadas
 check_updates = true       # buscar nuevas versiones de Midterm
 restore_session = true     # guardar sesiones y salida del terminal
 background_opacity = 1.0   # 0.3–1.0

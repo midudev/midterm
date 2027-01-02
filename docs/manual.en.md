@@ -142,6 +142,8 @@ Press `⌘L` to enter an address. Enter `3000` or `:3000` for `localhost:3000`, 
 
 The built-in browser keeps you signed in between sessions, so an agent can act on those sites as you. Text on a page or in another pane can also try to give the agent instructions, so review what it does where your accounts matter. The browser bar shows **Agent active** while one is using the page.
 
+To keep those logins away from agents, turn on **Isolated browser** in Preferences or set `isolated_browser = true`. The browser then starts without saved cookies or logins, like a private window, and forgets new ones when its last pane closes. Changing the setting reloads open pages. Your saved logins are still there if you turn it off.
+
 Midterm registers its MCP server once per user with installed versions of Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, opencode and Pi. Restart existing agent sessions after registration. Removing a registration keeps it removed unless you move the app. Registration logs are in `mcp-agents.json` and `mcp-agents.log` in the data directory.
 
 For another agent, use the installed Midterm executable with the `mcp` argument as a stdio server. Disabling the setting blocks new tool calls immediately, including on open connections. It leaves existing agent configuration entries in place. With the option off at startup, Midterm skips registration and does not start the MCP listener.
@@ -365,6 +367,7 @@ agent_notifications = true # System notifications in the background
 update_agents = true       # Run each agent’s update command
 agent_quotas = true        # Check account quotas for the sidebar
 agent_tools = true         # Allow MCP access to other panes
+isolated_browser = false   # macOS: built-in browser without saved cookies or logins
 check_updates = true       # Check for new Midterm releases
 restore_session = true     # Save sessions and terminal output
 background_opacity = 1.0   # 0.3–1.0

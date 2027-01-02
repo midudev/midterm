@@ -219,6 +219,8 @@ Con la página enfocada, los `⌘` son de midterm salvo los de editar (`⌘C/V/X
 
 El navegador integrado conserva tus sesiones iniciadas, así que un agente puede actuar en esos sitios como si fueras tú. El texto de una página o de otro panel también puede intentar darle instrucciones: revisa lo que hace donde tus cuentas importen. La barra del navegador muestra **Agente activo** mientras alguno usa la página.
 
+Para que no tengan acceso a esas sesiones, activa **Navegador aislado** en Preferencias o con `isolated_browser = true`. El navegador empieza entonces sin cookies ni sesiones guardadas, como una ventana privada, y olvida las nuevas al cerrar su último panel. Al cambiar la opción, las páginas abiertas se vuelven a cargar. Tus sesiones guardadas siguen ahí si la desactivas.
+
 Midterm registra su servidor MCP una vez por usuario en Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, opencode y Pi, si están instalados. Reinicia las sesiones de agente que estuvieran abiertas. Si lo quitas de un agente, Midterm respeta esa decisión salvo que muevas la aplicación. Encontrarás `mcp-agents.json` y `mcp-agents.log` en la carpeta de datos.
 
 En otros agentes, configura como servidor stdio el ejecutable de Midterm con el argumento `mcp`. Al desactivar la opción se bloquean al momento las llamadas nuevas, incluso en las conexiones abiertas. Se conservan las entradas de configuración de los agentes. Si arrancas con la opción desactivada, Midterm omite el registro y no abre el servidor MCP.
@@ -466,6 +468,7 @@ agent_notifications = true # aviso de macOS cuando un agente te necesita o termi
 update_agents = true       # ejecutar la actualización de cada agente
 agent_quotas = true        # consultar las cuotas de la barra lateral
 agent_tools = true         # permitir el acceso MCP a otros paneles
+isolated_browser = false   # macOS: navegador integrado sin cookies ni sesiones guardadas
 check_updates = true       # buscar nuevas versiones de Midterm
 restore_session = true     # guardar sesiones y salida del terminal
 background_opacity = 1.0   # 0.3–1.0

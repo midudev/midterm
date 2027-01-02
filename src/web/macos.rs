@@ -614,11 +614,12 @@ pub struct WebView {
 
 impl WebView {
     /// Creates the view for `pane`, not yet attached to any window. Returns `None` if WebKit
-    /// cannot be loaded. `bg`: under-page color shown outside the page (sRGB).
-    pub fn new(pane: usize, bg: [f32; 4]) -> Option<WebView> {
+    /// cannot be loaded. `bg`: under-page color shown outside the page (sRGB). `isolated`: see
+    /// `ffi::web::View::new`.
+    pub fn new(pane: usize, bg: [f32; 4], isolated: bool) -> Option<WebView> {
         listen();
         let [r, g, b, _] = bg.map(|v| v as f64);
-        let view = ffi::web::View::new([r, g, b], CONSOLE_JS, CONSOLE_HANDLER)?;
+        let view = ffi::web::View::new([r, g, b], CONSOLE_JS, CONSOLE_HANDLER, isolated)?;
         let shared = Rc::new(Shared::new(pane));
         VIEWS.with(|v| v.borrow_mut().insert(view.id(), shared.clone()));
         Some(WebView {

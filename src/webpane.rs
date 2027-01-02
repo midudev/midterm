@@ -122,6 +122,15 @@ impl WebPane {
         }
     }
 
+    /// Drops the view, keeping its address for the next one.
+    pub fn restart(&mut self) {
+        if let Some(url) = self.view.take().and_then(|v| v.url()) {
+            self.url = url;
+        }
+        self.failed = false;
+        self.picking = false;
+    }
+
     pub fn info(&self) -> Info {
         let Some(v) = &self.view else {
             return Info { url: Some(self.url.clone()), ..Default::default() };

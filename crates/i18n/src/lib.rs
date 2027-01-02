@@ -280,6 +280,9 @@ strings! {
     FieldAgentTools => "Agent tools (MCP)", "Herramientas MCP";
     HelpAgentTools => "Lets agents read other panes and control the built-in browser.",
         "Permite a los agentes leer otros paneles y usar el navegador integrado.";
+    FieldIsolatedBrowser => "Isolated browser", "Navegador aislado";
+    HelpIsolatedBrowser => "The built-in browser ignores your saved logins and forgets new ones when you close it.",
+        "El navegador integrado no usa tus sesiones guardadas y olvida las nuevas al cerrarlo.";
     FieldRestoreSession => "Restore session", "Recuperar la sesión";
     FieldStreamMode => "Stream mode", "Modo directo";
     FieldStreamFontSize => "Font size when streaming", "Tamaño en directo";

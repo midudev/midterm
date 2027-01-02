@@ -132,7 +132,7 @@ pub fn main() {
         }
     });
 
-    let view = ffi::web::View::new([0.0, 0.0, 0.0], "", "midtermConsole").expect("main thread View");
+    let view = ffi::web::View::new([0.0, 0.0, 0.0], "", "midtermConsole", false).expect("main thread View");
     assert!(!view.painted(), "fresh view must not draw white background before a real page paints");
     view.load("about:blank");
     // Only the first load also waits for WebKit's processes to start up.

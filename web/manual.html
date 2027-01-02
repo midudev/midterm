@@ -274,6 +274,7 @@
 <h4>Connect an agent with MCP</h4>
 <p><strong>Agent tools (MCP)</strong> is on by default. It lets agents running inside Midterm read the output of other panes, including sensitive text. On macOS, agents can also control the built-in browser. Before starting an untrusted agent or project, turn this setting off in Preferences or set <code>agent_tools = false</code>.</p>
 <p>The built-in browser keeps you signed in between sessions, so an agent can act on those sites as you. Text on a page or in another pane can also try to give the agent instructions, so review what it does where your accounts matter. The browser bar shows <strong>Agent active</strong> while one is using the page.</p>
+<p>To keep those logins away from agents, turn on <strong>Isolated browser</strong> in Preferences or set <code>isolated_browser = true</code>. The browser then starts without saved cookies or logins, like a private window, and forgets new ones when its last pane closes. Changing the setting reloads open pages. Your saved logins are still there if you turn it off.</p>
 <p>Midterm registers its MCP server once per user with installed versions of Claude Code, Codex, Grok Build, Antigravity, Copilot CLI, opencode and Pi. Restart existing agent sessions after registration. Removing a registration keeps it removed unless you move the app. Registration logs are in <code>mcp-agents.json</code> and <code>mcp-agents.log</code> in the data directory.</p>
 <p>For another agent, use the installed Midterm executable with the <code>mcp</code> argument as a stdio server. Disabling the setting blocks new tool calls immediately, including on open connections. It leaves existing agent configuration entries in place. With the option off at startup, Midterm skips registration and does not start the MCP listener.</p>
 </section>
@@ -660,6 +661,7 @@ agent_notifications = true # System notifications in the background
 update_agents = true       # Run each agent’s update command
 agent_quotas = true        # Check account quotas for the sidebar
 agent_tools = true         # Allow MCP access to other panes
+isolated_browser = false   # macOS: built-in browser without saved cookies or logins
 check_updates = true       # Check for new Midterm releases
 restore_session = true     # Save sessions and terminal output
 background_opacity = 1.0   # 0.3–1.0

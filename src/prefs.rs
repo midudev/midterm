@@ -38,6 +38,9 @@ pub enum Field {
     AgentNotify,
     AgentQuotas,
     AgentTools,
+    /// Only listed on macOS, the only system with a built-in browser.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    IsolatedBrowser,
     UpdateAgents,
     CheckUpdates,
     RestoreSession,
@@ -91,6 +94,8 @@ const ENTRIES: &[Entry] = &[
     Entry::Field(Field::AgentNotify),
     Entry::Field(Field::AgentQuotas),
     Entry::Field(Field::AgentTools),
+    #[cfg(target_os = "macos")]
+    Entry::Field(Field::IsolatedBrowser),
     Entry::Field(Field::UpdateAgents),
     Entry::Field(Field::RestoreSession),
     Entry::Section(S::SecStream),
@@ -147,6 +152,7 @@ impl Field {
             | Field::AgentNotify
             | Field::AgentQuotas
             | Field::AgentTools
+            | Field::IsolatedBrowser
             | Field::UpdateAgents
             | Field::CheckUpdates
             | Field::RestoreSession
@@ -182,6 +188,7 @@ impl Field {
             Field::AgentNotify => S::FieldAgentNotify,
             Field::AgentQuotas => S::FieldAgentQuotas,
             Field::AgentTools => S::FieldAgentTools,
+            Field::IsolatedBrowser => S::FieldIsolatedBrowser,
             Field::UpdateAgents => S::FieldUpdateAgents,
             Field::CheckUpdates => S::FieldCheckUpdates,
             Field::RestoreSession => S::FieldRestoreSession,
@@ -218,6 +225,7 @@ impl Field {
             Field::AgentNotify => S::HelpAgentNotify,
             Field::AgentQuotas => S::HelpAgentQuotas,
             Field::AgentTools => S::HelpAgentTools,
+            Field::IsolatedBrowser => S::HelpIsolatedBrowser,
             Field::UpdateAgents => S::HelpUpdateAgents,
             Field::CheckUpdates => S::HelpCheckUpdates,
             Field::RestoreSession => S::HelpRestoreSession,
@@ -278,6 +286,7 @@ fn toggle(cfg: &mut Config, f: Field) -> &mut bool {
         Field::AgentNotify => &mut cfg.agent_notifications,
         Field::AgentQuotas => &mut cfg.agent_quotas,
         Field::AgentTools => &mut cfg.agent_tools,
+        Field::IsolatedBrowser => &mut cfg.isolated_browser,
         Field::UpdateAgents => &mut cfg.update_agents,
         Field::CheckUpdates => &mut cfg.check_updates,
         Field::RestoreSession => &mut cfg.restore_session,
@@ -299,6 +308,7 @@ fn toggle_get(cfg: &Config, f: Field) -> bool {
         Field::AgentNotify => cfg.agent_notifications,
         Field::AgentQuotas => cfg.agent_quotas,
         Field::AgentTools => cfg.agent_tools,
+        Field::IsolatedBrowser => cfg.isolated_browser,
         Field::UpdateAgents => cfg.update_agents,
         Field::CheckUpdates => cfg.check_updates,
         Field::RestoreSession => cfg.restore_session,
@@ -408,6 +418,7 @@ fn value_label(cfg: &Config, f: Field) -> String {
         | Field::AgentNotify
         | Field::AgentQuotas
         | Field::AgentTools
+        | Field::IsolatedBrowser
         | Field::UpdateAgents
         | Field::CheckUpdates
         | Field::RestoreSession
@@ -572,6 +583,7 @@ pub fn changed_keys(old: &Config, new: &Config) -> Vec<(&'static str, String)> {
         ("agent_notifications", old.agent_notifications, new.agent_notifications),
         ("agent_quotas", old.agent_quotas, new.agent_quotas),
         ("agent_tools", old.agent_tools, new.agent_tools),
+        ("isolated_browser", old.isolated_browser, new.isolated_browser),
         ("update_agents", old.update_agents, new.update_agents),
         ("check_updates", old.check_updates, new.check_updates),
         ("restore_session", old.restore_session, new.restore_session),
@@ -1345,6 +1357,7 @@ mod tests {
         new.agent_notifications = false;
         new.agent_quotas = false;
         new.agent_tools = !base.agent_tools;
+        new.isolated_browser = !base.isolated_browser;
         new.update_agents = !base.update_agents;
         new.check_updates = false;
         new.restore_session = false;
@@ -1352,7 +1365,7 @@ mod tests {
         new.stream_keys = false;
         new.stream_font_size = 20.0;
         let keys = changed_keys(&base, &new);
-        assert_eq!(keys.len(), 28);
+        assert_eq!(keys.len(), 29);
         let mut text = config::default_text();
         for (k, v) in &keys {
             text = set_root_key(&text, k, v);

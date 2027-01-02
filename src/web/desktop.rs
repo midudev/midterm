@@ -41,7 +41,7 @@ pub struct WebView {
 }
 
 impl WebView {
-    pub fn new(_pane: usize, _bg: [f32; 4]) -> Option<WebView> {
+    pub fn new(_pane: usize, _bg: [f32; 4], _isolated: bool) -> Option<WebView> {
         None
     }
 

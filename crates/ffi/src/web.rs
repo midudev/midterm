@@ -22,7 +22,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use block2::{DynBlock, RcBlock};
-use objc2::rc::{Allocated, Retained};
+use objc2::rc::{Allocated, Retained, Weak};
 use objc2::runtime::{AnyClass, AnyObject, AnyProtocol, Bool, ClassBuilder, Sel};
 use objc2::{class, msg_send, sel, MainThreadMarker};
 use objc2_app_kit::NSView;
@@ -101,6 +101,8 @@ thread_local! {
     /// navigations are intercepted before WebKit opens the request, making a single request to the
     /// local server instead of two.
     static UIR_ORIGINS: RefCell<HashSet<(String, u16)>> = RefCell::new(HashSet::new());
+    /// In-memory website data shared by the isolated views (see `isolated_store`).
+    static ISOLATED: RefCell<Weak<AnyObject>> = RefCell::new(Weak::default());
     /// Ephemeral `NSURLSession` that delivers responses on the main thread.
     static LOCAL_SESSION: OnceCell<Option<Retained<AnyObject>>> = const { OnceCell::new() };
     /// Regions covering each view from above (see `View::set_holes`), in host-view points:
@@ -1936,13 +1938,33 @@ fn safari_version() -> &'static str {
     })
 }
 
+/// Website data for isolated views, like a private window: nothing is read from or written to disk,
+/// and it is shared so a login works across panes. Only the views retain it, so closing the last one
+/// forgets everything. Main thread only.
+fn isolated_store() -> Option<Retained<AnyObject>> {
+    MainThreadMarker::new()?;
+    let cls = AnyClass::get(c"WKWebsiteDataStore")?;
+    ISOLATED.with(|slot| {
+        let live = slot.borrow().load();
+        live.or_else(|| {
+            // SAFETY: public class method with no arguments, returning an autoreleased object.
+            let store: Option<Retained<AnyObject>> = unsafe { msg_send![cls, nonPersistentDataStore] };
+            *slot.borrow_mut() = store.as_ref().map(Weak::from_retained).unwrap_or_default();
+            store
+        })
+    })
+}
+
 impl View {
     /// Creates a new view, not yet attached to any window. `bg`: sRGB color shown beyond the page
     /// bounds. `script` is injected at the start of every main-frame document, and anything sent
     /// to the `console` handler (`webkit.messageHandlers.<console>.postMessage`) arrives as
-    /// `Event::Console`. Returns `None` off the main thread or if WebKit cannot be loaded.
-    pub fn new(bg: [f64; 3], script: &str, console: &str) -> Option<View> {
+    /// `Event::Console`. `isolated`: without the cookies and logins saved on disk (see
+    /// `isolated_store`). Returns `None` off the main thread or if WebKit cannot be loaded.
+    pub fn new(bg: [f64; 3], script: &str, console: &str, isolated: bool) -> Option<View> {
         MainThreadMarker::new()?;
+        // If it cannot be isolated, no view: never fall back to the saved logins.
+        let store = if isolated { Some(isolated_store()?) } else { None };
         let cls = web_class()?;
         let delegate = delegate()?;
         let config_cls = AnyClass::get(c"WKWebViewConfiguration")?;
@@ -1956,6 +1978,9 @@ impl View {
             if responds(&config, sel!(setApplicationNameForUserAgent:)) {
                 let ua = NSString::from_str(&format!("Version/{} Safari/605.1.15", safari_version()));
                 let _: () = msg_send![&*config, setApplicationNameForUserAgent: &*ua];
+            }
+            if let Some(store) = &store {
+                let _: () = msg_send![&*config, setWebsiteDataStore: &**store];
             }
             // Do not force HTTPS on local servers or HTTP development resources.
             if responds(&config, sel!(setUpgradeKnownHostsToHTTPS:)) {

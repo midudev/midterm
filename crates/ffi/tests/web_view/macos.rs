@@ -49,6 +49,15 @@ fn host_class() -> &'static AnyClass {
     b.register()
 }
 
+fn run_in(view: &View, body: &str, gesture: bool) -> Result<String, String> {
+    let out: Rc<RefCell<Option<Result<String, String>>>> = Rc::default();
+    let put = out.clone();
+    view.eval(vec![body.into()], gesture, move |r| *put.borrow_mut() = Some(r));
+    assert!(pump_until(SOON, || out.borrow().is_some()), "no answer to {body}");
+    let r = out.borrow_mut().take().unwrap();
+    r
+}
+
 struct Stage {
     app: Retained<AnyObject>,
     window: Retained<AnyObject>,
@@ -62,7 +71,7 @@ impl Stage {
         let events: Rc<RefCell<Vec<Event>>> = Rc::default();
         let log = events.clone();
         ffi::web::set_handler(move |_, ev| log.borrow_mut().push(ev));
-        let view = View::new([0.0, 0.0, 0.0], "", "midtermConsole").expect("main thread View");
+        let view = View::new([0.0, 0.0, 0.0], "", "midtermConsole", false).expect("main thread View");
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), SIZE);
         // SAFETY: AppKit on the main thread using its public API signatures.
         let (app, window, host) = unsafe {
@@ -117,12 +126,7 @@ impl Stage {
     }
 
     fn run(&self, body: &str, gesture: bool) -> Result<String, String> {
-        let out: Rc<RefCell<Option<Result<String, String>>>> = Rc::default();
-        let put = out.clone();
-        self.view.eval(vec![body.into()], gesture, move |r| *put.borrow_mut() = Some(r));
-        assert!(pump_until(SOON, || out.borrow().is_some()), "no answer to {body}");
-        let r = out.borrow_mut().take().unwrap();
-        r
+        run_in(&self.view, body, gesture)
     }
 
     /// Dispatches an event through the app queue like real events (`currentEvent` points to it
@@ -199,6 +203,7 @@ pub fn main() {
     windows_need_a_click(&stage);
     looking_is_not_a_gesture(&stage);
     only_the_user_picks(&stage);
+    isolated_pages_know_nothing(&stage);
     a_crashing_page_is_left_alone(&stage);
     println!("web view: ok");
 }
@@ -393,6 +398,39 @@ fn only_the_user_picks(s: &Stage) {
         assert_eq!(s.js("return String(document.getElementById('__midterm_picker_root'))"), "null");
     }
     s.focus_host();
+}
+
+/// Isolated views do not see what the others saved, nor the other way around; they share their own
+/// data, which is gone once the last of them closes.
+fn isolated_pages_know_nothing(s: &Stage) {
+    const READ: &str = "return document.cookie + '|' + Object.keys(localStorage).sort()";
+    let open = || {
+        let view = View::new([0.0, 0.0, 0.0], "", "midtermConsole", true).expect("isolated view");
+        view.load_html("<p>hi</p>", "http://localhost:9/");
+        let ready = "return document.readyState + ' ' + location.host";
+        assert!(pump_until(SOON, || run_in(&view, ready, false).as_deref() == Ok("complete localhost:9")));
+        view
+    };
+    let read = |view: &View| run_in(view, READ, false).unwrap();
+    s.page("<p>hi</p>");
+    s.js("document.cookie = 'saved=1; max-age=600'; localStorage.saved = 1");
+    assert_eq!(s.js(READ), "saved=1|saved");
+
+    // Like one turn of the app's event loop, which releases what WebKit returned autoreleased.
+    objc2::rc::autoreleasepool(|_| {
+        let first = open();
+        assert_eq!(read(&first), "|", "an isolated page sees the saved logins");
+        run_in(&first, "document.cookie = 'mine=1; max-age=600'; localStorage.mine = 1", false).unwrap();
+        let second = open();
+        assert!(pump_until(SOON, || read(&second) == "mine=1|mine"), "{}", read(&second));
+        drop(first);
+        assert_eq!(read(&second), "mine=1|mine", "closing one page must not log out the others");
+    });
+    assert_eq!(s.js(READ), "saved=1|saved", "an isolated page reached the saved data");
+    pump(QUIET);
+    objc2::rc::autoreleasepool(|_| assert_eq!(read(&open()), "|", "the isolated data outlived its last page"));
+
+    s.js("document.cookie = 'saved=; max-age=0'; localStorage.clear()");
 }
 
 /// A crashing web content process reloads automatically, but not endlessly; manual reload still works.

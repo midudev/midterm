@@ -11,7 +11,7 @@ Keep pairing links and QR codes, shell history, private keys, tokens and agent l
 - Session restoration can save terminal output locally. Use `restore_session = false` to turn it off.
 - To show sidebar quotas, Midterm can run configured agent CLIs and contact their providers using your existing sessions. Set `agent_quotas = false` to stop these checks and hide the accounts. Local usage statistics are separate.
 - Agent tools can give agents access to other panes and, on macOS, the built-in browser. Set `agent_tools = false` to disable access. Background updates of installed agents have a separate `update_agents` setting. Both options are on by default. You can disable them independently in Preferences.
-- The built-in browser on macOS keeps cookies and logins between sessions. A page or file can contain text written to mislead an agent, and an agent with access to the browser can act on any site where you are signed in. Avoid signing in to sensitive accounts there, or turn agent tools off.
+- The built-in browser on macOS keeps cookies and logins between sessions. A page or file can contain text written to mislead an agent, and an agent with access to the browser can act on any site where you are signed in. Avoid signing in to sensitive accounts there, turn on **Isolated browser** in Preferences so it does not use saved logins, or turn agent tools off.
 - Voice dictation on macOS uses Apple's speech recognition. It runs on your Mac when the language supports it. Otherwise Apple receives the audio.
 - Remote control is off until you turn it on. A paired phone can send input to your sessions. Treat the pairing link like a password. If you shared it accidentally, revoke access from Midterm on the computer.
 - By default, remote control uses a relay run by the Midterm maintainer on Cloudflare. It cannot read the encrypted messages, but it sees IP addresses, room identifiers, connection times, message sizes and push subscriptions. It also serves the phone web app, which handles the key, so a compromised relay could serve a modified app. To avoid depending on it, [deploy your own](remote/README.md) and set `MIDTERM_REMOTE_RELAY`.
@@ -34,7 +34,7 @@ Por defecto, los agentes instalados se actualizan en segundo plano y las herrami
 
 Para mostrar la cuota disponible, Midterm puede ejecutar los agentes configurados y consultar a sus proveedores con tus sesiones existentes. Desactiva **Cuotas de los agentes** (`agent_quotas = false`) para detener esas consultas y ocultar las cuentas. Las estadísticas locales son independientes.
 
-El navegador integrado de macOS conserva las cookies y las sesiones iniciadas. Una página o un fichero pueden llevar texto escrito para engañar a un agente, y un agente con acceso al navegador puede actuar en los sitios donde has entrado. Evita iniciar sesión ahí en cuentas delicadas o desactiva las herramientas MCP.
+El navegador integrado de macOS conserva las cookies y las sesiones iniciadas. Una página o un fichero pueden llevar texto escrito para engañar a un agente, y un agente con acceso al navegador puede actuar en los sitios donde has entrado. Evita iniciar sesión ahí en cuentas delicadas, activa **Navegador aislado** en Preferencias para que no use las sesiones guardadas o desactiva las herramientas MCP.
 
 El dictado de macOS usa el reconocimiento de voz de Apple. Funciona en tu Mac si el idioma lo permite. Si no, Apple recibe el audio.
 
