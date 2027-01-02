@@ -94,8 +94,7 @@ pub fn installed_exe() -> Option<std::path::PathBuf> {
 /// without moving it runs from a read-only App Translocation copy that vanishes on exit, leaving
 /// agents pointing at a missing server. Once moved to Applications, it gets registered.
 fn installed_in(exe: &std::path::Path) -> bool {
-    exe.to_str().is_some_and(|p| p.contains(".app/Contents/MacOS/"))
-        && !exe.components().any(|c| c.as_os_str() == "AppTranslocation")
+    exe.to_str().is_some_and(|p| p.contains(".app/Contents/MacOS/")) && !super::translocated(exe)
 }
 
 #[cfg(test)]

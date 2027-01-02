@@ -311,7 +311,7 @@ pub fn install_blocker(target: Option<&Target>) -> Option<S> {
     }
     match target.kind {
         InstallKind::MacApp => {
-            if target.path.components().any(|c| c.as_os_str() == "AppTranslocation") {
+            if crate::os::translocated(&target.path) {
                 return Some(S::UpdateBlockerTranslocation);
             }
             if !path_writable(&target.path) {

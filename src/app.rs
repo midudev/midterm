@@ -862,6 +862,13 @@ impl App {
 
     /// Starts version update checks for Midterm and agents.
     pub fn start_updates(&mut self) {
+        // Otherwise it goes unnoticed: agents never get the tools and updates need a manual download.
+        if std::env::current_exe().is_ok_and(|exe| crate::os::translocated(&exe)) {
+            self.toast(i18n::t(S::Translocated));
+            if let Some((.., until)) = self.toast.as_mut() {
+                *until = Instant::now() + TOAST_MAX;
+            }
+        }
         self.start_app_updates();
         crate::updates::start(self.proxy.clone(), self.cfg.update_agents);
     }

@@ -22,6 +22,12 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::*;
 
+/// Whether `path` is inside an App Translocation copy: macOS runs a downloaded app from a read-only
+/// mount that vanishes on exit until the user moves it out of the folder it was downloaded to.
+pub fn translocated(path: &std::path::Path) -> bool {
+    path.components().any(|c| c.as_os_str() == "AppTranslocation")
+}
+
 /// Tools executed without a terminal (git, agents, code analysis).
 pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     let cmd = std::process::Command::new(program);

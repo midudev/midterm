@@ -903,6 +903,8 @@ strings! {
         "Instala GnuPG (gpgv) para verificar las actualizaciones desde Midterm.";
     UpdateBlockerTranslocation => "Move Midterm to the Applications folder to update it from the app.",
         "Mueve Midterm a la carpeta Aplicaciones para poder actualizarla desde la app.";
+    Translocated => "Move Midterm to the Applications folder and reopen it: until then it can't update itself or connect its tools to your agents.",
+        "Mueve Midterm a la carpeta Aplicaciones y vuelve a abrir la app: hasta entonces no podrá actualizarse ni conectar sus herramientas con los agentes.";
     UpdateBlockerPermission => "Your user doesn't have permission to replace Midterm in its folder.",
         "Tu usuario no tiene permiso para cambiar Midterm en su carpeta.";
     UpdateBlockerSystemPkg => "Midterm is managed by your system package manager.",
